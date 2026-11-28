@@ -321,6 +321,10 @@ export function handleGitHubWorkflowJobEvent(
     );
   }
 
+  if (job.head_branch === null) {
+    return { status: "no_matching_task" };
+  }
+
   const headBranch = nonEmptyString(job.head_branch);
   if (!headBranch) {
     return workflowJobValidationError(

@@ -303,7 +303,6 @@ describe("GitHub workflow_job webhook (served authenticated Fastify + SQL.js)", 
           run_id: 100,
           status: "completed",
           conclusion: "success",
-          head_branch: null,
           head_sha: "abc",
         },
       }),
@@ -652,5 +651,138 @@ describe("GitHub workflow_job webhook (served authenticated Fastify + SQL.js)", 
     expect(otherRows).toHaveLength(1);
     expect(otherRows[0].status).toBe("queued");
     expect(otherRows[0].commitSha).toBe("other-sha");
+  });
+
+  it("returns no_matching_task without 400 when workflow_job.head_branch is null (tag-triggered job)", async () => {
+    app = await buildApp();
+    const db = getDb();
+    const beforePipelines = db.select().from(pipelineEvents).all().length;
+
+    const res = await postGitHubCi(app, {
+      action: "completed",
+      repository: { full_name: "waterworkshq/orcy" },
+      workflow_job: {
+        id: 1,
+        run_id: 9002,
+        status: "completed",
+        conclusion: "success",
+        head_branch: null,
+        head_sha: "tagsha",
+      },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.payload)).toEqual({ status: "no_matching_task" });
+    expect(db.select().from(pipelineEvents).all().length).toBe(beforePipelines);
+  });
+
+  it("enforces authenticated habitat scope and refuses ambiguous tokens on /webhooks/gitlab-ci", async () => {
+    app = await buildApp();
+    const db = getDb();
+
+    db.update(habitats)
+      .set({
+        ciCdSettings: {
+          githubSecret: WEBHOOK_SECRET,
+          gitlabSecret: "hab1-gitlab-token",
+          taskPattern: "mission/([0-9a-f-]{36})",
+        },
+      })
+      .where(eq(habitats.id, habitatId))
+      .run();
+
+    const otherHabitat = habitatRepo.createHabitat({ name: "Other GitLab Habitat" });
+    db.update(habitats)
+      .set({
+        ciCdSettings: {
+          githubSecret: null,
+          gitlabSecret: "hab2-gitlab-token",
+          taskPattern: "mission/([0-9a-f-]{36})",
+        },
+      })
+      .where(eq(habitats.id, otherHabitat.id))
+      .run();
+    rebuildCache();
+
+    const otherColumn = columnRepo.createColumn({
+      habitatId: otherHabitat.id,
+      name: "Todo",
+      order: 0,
+      requiresClaim: false,
+    });
+    const otherMission = missionRepo.createMission({
+      habitatId: otherHabitat.id,
+      columnId: otherColumn.id,
+      title: "Other GitLab Mission",
+      createdBy: "user-1",
+    });
+    const otherTask = taskRepo.createTask({
+      missionId: otherMission.id,
+      title: "Other GitLab Task",
+      createdBy: "user-1",
+    });
+
+    // Delivery authenticated for habitat 1 referencing a task in habitat 2 is refused.
+    const crossRes = await app.inject({
+      method: "POST",
+      url: "/api/webhooks/gitlab-ci",
+      headers: {
+        "content-type": "application/json",
+        "x-gitlab-token": "hab1-gitlab-token",
+      },
+      payload: {
+        object_kind: "pipeline",
+        object_attributes: {
+          id: 501,
+          status: "success",
+          ref: `mission/${otherTask.id}`,
+          sha: "gl1",
+        },
+        project: {
+          path_with_namespace: "waterworkshq/orcy",
+          web_url: "https://gitlab.com/waterworkshq/orcy",
+        },
+      },
+    });
+    expect(crossRes.statusCode).toBe(200);
+    expect(JSON.parse(crossRes.payload)).toEqual({ status: "no_matching_task" });
+    expect(pipelineRepo.getByTaskId(otherTask.id)).toHaveLength(0);
+
+    // Duplicate GitLab token across two habitats is refused as ambiguous.
+    db.update(habitats)
+      .set({
+        ciCdSettings: {
+          githubSecret: null,
+          gitlabSecret: "hab1-gitlab-token",
+          taskPattern: "mission/([0-9a-f-]{36})",
+        },
+      })
+      .where(eq(habitats.id, otherHabitat.id))
+      .run();
+    rebuildCache();
+
+    const ambigRes = await app.inject({
+      method: "POST",
+      url: "/api/webhooks/gitlab-ci",
+      headers: {
+        "content-type": "application/json",
+        "x-gitlab-token": "hab1-gitlab-token",
+      },
+      payload: {
+        object_kind: "build",
+        build_id: 77,
+        build_name: "test",
+        build_status: "success",
+        ref: `mission/${taskId}`,
+        sha: "gl2",
+        pipeline_id: 502,
+        project: {
+          path_with_namespace: "waterworkshq/orcy",
+          web_url: "https://gitlab.com/waterworkshq/orcy",
+        },
+      },
+    });
+    expect(ambigRes.statusCode).toBe(200);
+    expect(JSON.parse(ambigRes.payload)).toEqual({ status: "ambiguous_signature_habitat" });
+    expect(pipelineRepo.getByTaskId(taskId)).toHaveLength(0);
   });
 });
