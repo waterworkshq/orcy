@@ -60,10 +60,10 @@ vi.mock("../services/automationAttemptLifecycle.js", async (importOriginal) => {
 });
 
 /**
- * Wraps the real run repository so a test can make the run count a pass takes
- * before an attempt fail, as a broken database would.
+ * Wraps the real run repository so a test can make one of the run counts a
+ * pass takes fail, as a broken database would.
  */
-const counts = vi.hoisted(() => ({ failNextBeforeAttempt: false }));
+const counts = vi.hoisted(() => ({ failNextBeforeAttempt: false, failNextNewerOccurrence: false }));
 vi.mock("../repositories/automationRuleRun.js", async (importOriginal) => {
   const actual = await importOriginal<
     typeof import("../repositories/automationRuleRun.js")
@@ -71,12 +71,39 @@ vi.mock("../repositories/automationRuleRun.js", async (importOriginal) => {
   return {
     ...actual,
     countRunsByFingerprint: (habitatId: string, fingerprint: string) => {
-      // Only that count carries the trigger id a pass gives its attempts.
-      if (counts.failNextBeforeAttempt && fingerprint.includes("scan:overdue_by:")) {
+      // Only the count before an attempt carries the trigger id a pass gives its attempts.
+      const beforeAttempt = fingerprint.includes("scan:overdue_by:");
+      if (counts.failNextBeforeAttempt && beforeAttempt) {
         counts.failNextBeforeAttempt = false;
         throw new Error("injected: the run count before the attempt failed");
       }
+      if (counts.failNextNewerOccurrence && !beforeAttempt) {
+        counts.failNextNewerOccurrence = false;
+        throw new Error("injected: the run count for a newer occurrence failed");
+      }
       return actual.countRunsByFingerprint(habitatId, fingerprint);
+    },
+  };
+});
+
+/**
+ * Wraps the real Task repository so a test can make the next Task read fail.
+ * `repositories/task.ts` only re-exports this module, so this is where a read
+ * made through either path is intercepted.
+ */
+const reads = vi.hoisted(() => ({ failNextTask: false }));
+vi.mock("../repositories/taskCrud.js", async (importOriginal) => {
+  const actual = await importOriginal<
+    typeof import("../repositories/taskCrud.js")
+  >();
+  return {
+    ...actual,
+    getTaskById: (id: string) => {
+      if (reads.failNextTask) {
+        reads.failNextTask = false;
+        throw new Error("injected: the Task read failed");
+      }
+      return actual.getTaskById(id);
     },
   };
 });
@@ -938,5 +965,42 @@ describe("a guard that skips the attempt at the threshold", () => {
     // Two hours after the first run the cooldown has ended.
     expect(await reconsider(at(first + 121))).toEqual(NOTHING_DUE);
     expect(statusesOf(threshold)).toEqual(["skipped", "skipped", "skipped", "succeeded"]);
+  });
+});
+
+describe("a read that fails before an attempt", () => {
+  /** Two due waits on one rule; `breakFirstRead` makes the pass's read for the first of them fail. */
+  async function firstReadFailing(breakFirstRead: () => void) {
+    openTask({ dueAt: DEADLINE });
+    openTask({ dueAt: DEADLINE });
+    const threshold = overdueRule(OVERDUE_BY_60);
+    expect(scan(NOW)).toBe(2);
+    await settled([threshold, 2]);
+    attempts.ids.length = 0;
+    vi.setSystemTime(at(whenDue(60)));
+
+    breakFirstRead();
+    expect(await reconsiderDueOverdueThresholds(Date.now())).toEqual(pass(1, 1, 1));
+    await settled([threshold, 3]);
+    // The healthy wait ran in that pass. The other was not attempted, so it is
+    // not counted as one, and it stays parked.
+    expect(attempts.ids).toHaveLength(1);
+    expect(statusesOf(threshold)).toEqual(["skipped", "skipped", "succeeded"]);
+
+    expect(await reconsider(at(whenDue(60) + 1))).toEqual(pass(1, 1));
+    expect(statusesOf(threshold)).toEqual(["skipped", "skipped", "succeeded", "succeeded"]);
+    expect(await reconsider(at(whenDue(60) + 2))).toEqual(NOTHING_DUE);
+  }
+
+  it("of the Task does not stop the pass, and the wait is looked at again", async () => {
+    await firstReadFailing(() => {
+      reads.failNextTask = true;
+    });
+  });
+
+  it("for a newer occurrence does not stop the pass, and the wait is looked at again", async () => {
+    await firstReadFailing(() => {
+      counts.failNextNewerOccurrence = true;
+    });
   });
 });

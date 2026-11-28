@@ -10,7 +10,7 @@
  * restart the scan reports every still-overdue Task again and its rules are
  * evaluated afresh.
  */
-import type { AutomationConditionResult, AutomationRule, Task } from "@orcy/shared";
+import type { AutomationConditionResult, AutomationRule } from "@orcy/shared";
 import { buildFingerprint } from "@orcy/shared";
 import * as missionRepo from "../repositories/mission.js";
 import * as ruleRepo from "../repositories/automationRule.js";
@@ -41,7 +41,11 @@ interface ParkedThreshold {
 interface PassReport {
   attempted: number;
   executed: number;
-  /** Attempts that threw. A wait whose attempt threw before it started is tried again on the next pass. */
+  /**
+   * Waits the pass could not carry to a disposition: an attempt that threw, or
+   * a wait whose rule, Task or run count could not be read. Only one that
+   * applied nothing is looked at again on the next pass.
+   */
   failed: number;
 }
 
@@ -101,24 +105,62 @@ function stillCurrent(key: string, entry: ParkedThreshold): boolean {
 }
 
 /**
- * The parked rule and Task as they are now, or null when either stopped being
- * eligible. A rule is read once between attempts: many Tasks wait on one
- * rule, and an attempt yields, so the cache is dropped after each.
+ * The rule and due time of a wait this pass should attempt, or null when it is
+ * not this pass's to attempt: a newer wait replaced it, it is not due yet, it
+ * is no longer eligible and so dropped, or its rule, Task or run count could
+ * not be read. A wait that could not be read stays parked and is looked at
+ * again on the next pass, since nothing was attempted for it.
  */
-function parkedTarget(
+function dueTarget(
+  key: string,
   entry: ParkedThreshold,
+  nowMs: number,
   rules: Map<string, AutomationRule | null>,
-): { rule: AutomationRule; task: Task; dueMs: number | null } | null {
-  if (!rules.has(entry.ruleId)) rules.set(entry.ruleId, ruleRepo.getAutomationRuleById(entry.ruleId));
-  const rule = rules.get(entry.ruleId) ?? null;
-  if (!rule?.enabled || rule.trigger.type !== "event" || rule.trigger.eventType !== "task.overdue") {
+  report: PassReport,
+): { rule: AutomationRule; dueMs: number } | null {
+  try {
+    // A newer wait replaced this one while an earlier attempt ran.
+    if (parked.get(key) !== entry) return null;
+    if (!rules.has(entry.ruleId)) {
+      rules.set(entry.ruleId, ruleRepo.getAutomationRuleById(entry.ruleId));
+    }
+    const rule = rules.get(entry.ruleId) ?? null;
+    const task =
+      !rule?.enabled || rule.trigger.type !== "event" || rule.trigger.eventType !== "task.overdue"
+        ? null
+        : taskRepo.getTaskById(entry.taskId);
+    const mission =
+      task && !(OVERDUE_TERMINAL_STATUSES as readonly string[]).includes(task.status)
+        ? missionRepo.getMissionById(task.missionId)
+        : null;
+    const dueMs =
+      mission && mission.habitatId === entry.habitatId && mission.dueAt !== null
+        ? storedDeadlineEpochMs(mission.dueAt)
+        : null;
+    // No due time: the rule, the Task or its deadline is gone.
+    if (rule === null || dueMs === null) {
+      parked.delete(key);
+      return null;
+    }
+    // An edited condition is evaluated against the current rule right away.
+    // The lifecycle parks the rule again if it is still waiting on a threshold.
+    const edited = conditionOf(rule) !== entry.ruleCondition;
+    if (!edited && nowMs < dueMs + entry.minutes * 60_000) return null;
+    // A newer overdue occurrence was evaluated since. Its own wait, if it
+    // needed one, replaced this one; otherwise this one no longer applies.
+    if (supersededByNewerEvent(entry)) {
+      parked.delete(key);
+      return null;
+    }
+    return { rule, dueMs };
+  } catch (err) {
+    report.failed++;
+    logger.error(
+      { err, ruleId: entry.ruleId, taskId: entry.taskId },
+      "Could not read an overdue threshold wait; it is looked at again on the next pass",
+    );
     return null;
   }
-  const task = taskRepo.getTaskById(entry.taskId);
-  if (!task || (OVERDUE_TERMINAL_STATUSES as readonly string[]).includes(task.status)) return null;
-  const mission = missionRepo.getMissionById(task.missionId);
-  if (mission?.habitatId !== entry.habitatId) return null;
-  return { rule, task, dueMs: mission.dueAt === null ? null : storedDeadlineEpochMs(mission.dueAt) };
 }
 
 /**
@@ -140,27 +182,13 @@ async function runPass(nowMs: number): Promise<PassReport> {
   // Only the waits parked when the pass began. One parked or parked again
   // while the pass runs, a requeued wait included, is left for the next pass.
   const waits = [...parked];
+  // Rules read since the last attempt. Many Tasks wait on one rule, and an
+  // attempt yields to edits, so the cache is dropped after each.
   const rules = new Map<string, AutomationRule | null>();
   const requeued: Array<[key: string, entry: ParkedThreshold]> = [];
   for (const [key, entry] of waits) {
-    // A newer wait replaced this one while an earlier attempt ran.
-    if (parked.get(key) !== entry) continue;
-    const target = parkedTarget(entry, rules);
-    // No due time: the rule, the Task or its deadline is gone.
-    if (!target || target.dueMs === null) {
-      parked.delete(key);
-      continue;
-    }
-    // An edited condition is evaluated against the current rule right away.
-    // The lifecycle parks the rule again if it is still waiting on a threshold.
-    const edited = conditionOf(target.rule) !== entry.ruleCondition;
-    if (!edited && nowMs < target.dueMs + entry.minutes * 60_000) continue;
-    // A newer overdue occurrence was evaluated since. Its own wait, if it
-    // needed one, replaced this one; otherwise this one no longer applies.
-    if (supersededByNewerEvent(entry)) {
-      parked.delete(key);
-      continue;
-    }
+    const target = dueTarget(key, entry, nowMs, rules, report);
+    if (!target) continue;
 
     parked.delete(key);
     report.attempted++;
