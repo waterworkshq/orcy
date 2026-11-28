@@ -321,15 +321,14 @@ export function handleGitHubWorkflowJobEvent(
     );
   }
 
-  if (job.head_branch === null) {
-    return { status: "no_matching_task" };
-  }
-
-  const headBranch = nonEmptyString(job.head_branch);
-  if (!headBranch) {
-    return workflowJobValidationError(
-      "Invalid workflow_job payload: missing workflow_job.head_branch",
-    );
+  let headBranch: string | null = null;
+  if (job.head_branch !== null) {
+    headBranch = nonEmptyString(job.head_branch);
+    if (!headBranch) {
+      return workflowJobValidationError(
+        "Invalid workflow_job payload: missing workflow_job.head_branch",
+      );
+    }
   }
 
   const jobStatus = nonEmptyString(job.status);
@@ -352,6 +351,10 @@ export function handleGitHubWorkflowJobEvent(
 
   if (job.head_sha !== undefined && job.head_sha !== null && typeof job.head_sha !== "string") {
     return workflowJobValidationError("Invalid workflow_job payload: invalid workflow_job.head_sha");
+  }
+
+  if (headBranch === null) {
+    return { status: "no_matching_task" };
   }
 
   return handlePipelineEvent({
