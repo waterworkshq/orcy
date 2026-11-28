@@ -110,31 +110,26 @@ export function HabitatSettingsDialog({
   const [exportOpen, setExportOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [tabSaving, setTabSaving] = useState(false);
-  const [hasFailedGeneralSave, setHasFailedGeneralSave] = useState(false);
-
-  // Fence close actions to the dialog open/habitat instance that initiated a save.
-  const instance = useMemo(() => ({ alive: open }), [open, habitat.id]);
+  // Fence close actions and failed-draft tracking to the dialog open/habitat instance.
+  const instance = useMemo(
+    () => ({ alive: open, hasFailedGeneralSave: false }),
+    [open, habitat.id],
+  );
   useEffect(() => {
     instance.alive = open;
+    if (!open) {
+      instance.hasFailedGeneralSave = false;
+    }
     return () => {
       instance.alive = false;
+      instance.hasFailedGeneralSave = false;
     };
   }, [instance, open]);
-
-  useEffect(() => {
-    if (!open) {
-      setHasFailedGeneralSave(false);
-    }
-  }, [open]);
-
-  useEffect(() => {
-    setHasFailedGeneralSave(false);
-  }, [habitat.id]);
 
   const handleFailedGeneralSaveChange = useCallback(
     (hasFailed: boolean) => {
       if (!instance.alive) return;
-      setHasFailedGeneralSave(hasFailed);
+      instance.hasFailedGeneralSave = hasFailed;
     },
     [instance],
   );
@@ -145,7 +140,7 @@ export function HabitatSettingsDialog({
         onUpdate(updated, { keepOpen: true });
         return;
       }
-      setHasFailedGeneralSave(false);
+      instance.hasFailedGeneralSave = false;
       onUpdate(updated);
     },
     [onUpdate, instance],
@@ -153,13 +148,13 @@ export function HabitatSettingsDialog({
 
   const handleOtherTabUpdate = useCallback(
     (updated: PublicHabitat) => {
-      if (!instance.alive || hasFailedGeneralSave) {
+      if (!instance.alive || instance.hasFailedGeneralSave) {
         onUpdate(updated, { keepOpen: true });
       } else {
         onUpdate(updated);
       }
     },
-    [onUpdate, instance, hasFailedGeneralSave],
+    [onUpdate, instance],
   );
 
   const handleDialogClose = useCallback(() => {

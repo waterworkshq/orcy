@@ -64,10 +64,13 @@ export const GeneralTab = forwardRef<GeneralTabHandle, GeneralTabProps>(function
       },
       "Habitat settings saved",
     );
-    if (saved && mountedRef.current) {
+    if (!mountedRef.current) return;
+    if (saved) {
       onClose();
+    } else {
+      onFailedSaveChange?.(true);
     }
-  }, [saveSettings, name, boardName, description, onClose]);
+  }, [saveSettings, name, boardName, description, onClose, onFailedSaveChange]);
 
   useImperativeHandle(ref, () => ({ save: handleSave }), [handleSave]);
 

@@ -757,4 +757,99 @@ describe("General Habitat settings cross-tab persistence via HabitatPage", () =>
     });
     await screen.findByText("Pending Retry Name");
   });
+
+  it("reads current failed General draft state when an earlier Automation operation completes afterward", async () => {
+    const automationPatch = deferred<Response>();
+    let serverHabitat = makeHabitat({ id: "h1", name: "Original Habitat", description: "Original desc" });
+    let failGeneral = true;
+    let getCount = 0;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/automation-rules")) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "/api/habitats/h1" && (!init?.method || init.method === "GET")) {
+        getCount += 1;
+        return new Response(
+          JSON.stringify({ habitat: serverHabitat, columns: [], missions: [] }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "/api/habitats/h1" && init?.method === "PATCH") {
+        const body = JSON.parse(String(init.body)) as Partial<PublicHabitat>;
+        if ("automationSettings" in body) {
+          serverHabitat = { ...serverHabitat, ...body };
+          return automationPatch.promise;
+        }
+        if ("name" in body && failGeneral) {
+          failGeneral = false;
+          return new Response(JSON.stringify({ error: "General failed while automation pending" }), {
+            status: 500,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        serverHabitat = { ...serverHabitat, ...body };
+        return new Response(JSON.stringify({ habitat: serverHabitat }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      throw new Error(`Unexpected request ${init?.method ?? "GET"} ${url}`);
+    });
+
+    renderHabitatPage();
+    await screen.findByText("Original Habitat");
+
+    // Start an Automation toggle PATCH first and hold it in flight.
+    fireEvent.click(screen.getByTitle("Habitat settings"));
+    fireEvent.click(screen.getByRole("button", { name: "Automation" }));
+    fireEvent.click(screen.getByRole("switch", { name: "Toggle automation action execution" }));
+
+    // Switch to General, edit draft, and fail General save before Automation resolves.
+    fireEvent.click(screen.getByRole("button", { name: "General" }));
+    fireEvent.change(screen.getByDisplayValue("Original Habitat"), {
+      target: { value: "Concurrent Name" },
+    });
+    fireEvent.change(screen.getByDisplayValue("Original desc"), {
+      target: { value: "Concurrent Desc" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain(
+        "General failed while automation pending",
+      );
+    });
+    const getsBeforeAutomationComplete = getCount;
+
+    // Complete the earlier Automation operation now.
+    await act(async () => {
+      automationPatch.resolve(
+        new Response(JSON.stringify({ habitat: serverHabitat }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+    });
+
+    await waitFor(() => {
+      expect(getCount).toBeGreaterThan(getsBeforeAutomationComplete);
+    });
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(screen.getByDisplayValue("Concurrent Name")).toBeTruthy();
+    expect(screen.getByDisplayValue("Concurrent Desc")).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toContain(
+      "General failed while automation pending",
+    );
+
+    // Retrying General now succeeds, persists, and closes the dialog.
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    await screen.findByText("Concurrent Name");
+  });
 });
