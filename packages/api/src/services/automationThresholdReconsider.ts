@@ -10,12 +10,7 @@
  * restart the scan reports every still-overdue Task again and its rules are
  * evaluated afresh.
  */
-import type {
-  AutomationConditionResult,
-  AutomationRule,
-  AutomationRuleRun,
-  Task,
-} from "@orcy/shared";
+import type { AutomationConditionResult, AutomationRule, Task } from "@orcy/shared";
 import { buildFingerprint } from "@orcy/shared";
 import * as missionRepo from "../repositories/mission.js";
 import * as ruleRepo from "../repositories/automationRule.js";
@@ -37,8 +32,8 @@ interface ParkedThreshold {
   minutes: number;
   /** The rule's condition as evaluated for this wait. A pass evaluates the rule again once its condition differs. */
   ruleCondition: string;
-  /** The run in which the overdue event evaluated this wait. A newer event run for the same rule and Task makes the wait stale. */
-  evaluatedRunId: string;
+  /** Overdue events evaluated for this rule and Task so far, this one included. A larger count means a newer occurrence. */
+  eventRuns: number;
   /** The `task.overdue` event's payload, replayed so `raw.*` conditions see the same data. */
   payload: Record<string, unknown>;
 }
@@ -54,6 +49,18 @@ const parked = new Map<string, ParkedThreshold>();
 const keyOf = (ruleId: string, taskId: string) => `${ruleId} ${taskId}`;
 const conditionOf = (rule: AutomationRule) => JSON.stringify(rule.condition);
 
+const fingerprintOf = (entry: ParkedThreshold, triggerEventId: string | null) =>
+  buildFingerprint(entry.habitatId, entry.ruleId, "task.overdue", triggerEventId, "task", entry.taskId);
+
+/**
+ * Runs recorded for the entry's rule and Task under a trigger id. A count,
+ * not an ordering: `startedAt` keeps milliseconds only, so two runs of the
+ * same tick cannot be told apart by it.
+ */
+function runsRecorded(entry: ParkedThreshold, triggerEventId: string | null): number {
+  return runRepo.countRunsByFingerprint(entry.habitatId, fingerprintOf(entry, triggerEventId));
+}
+
 /** Parks a `task.overdue` rule whose evaluation came back false while an `overdue_by` threshold is still unmet. Never throws: parking is a side effect of ingestion, not part of its result. */
 export function parkOverdueThreshold(input: {
   rule: AutomationRule;
@@ -61,45 +68,31 @@ export function parkOverdueThreshold(input: {
   taskId: string | null;
   payload: Record<string, unknown>;
   conditionResult: AutomationConditionResult | null;
-  /** The run that produced `conditionResult`. */
-  evaluatedRunId: string;
 }): void {
   try {
     if (!input.taskId || !input.conditionResult) return;
     const minutes = pendingOverdueByMinutes(input.rule.condition, input.conditionResult);
     if (minutes === null) return;
-    // The newest evaluation wins: a Task that stopped being overdue and became overdue again starts a new wait.
-    parked.set(keyOf(input.rule.id, input.taskId), {
+    const entry: ParkedThreshold = {
       ruleId: input.rule.id,
       habitatId: input.habitatId,
       taskId: input.taskId,
       minutes,
       ruleCondition: conditionOf(input.rule),
-      evaluatedRunId: input.evaluatedRunId,
+      eventRuns: 0,
       payload: input.payload,
-    });
+    };
+    entry.eventRuns = runsRecorded(entry, null);
+    // The newest evaluation wins: a Task that stopped being overdue and became overdue again starts a new wait.
+    parked.set(keyOf(input.rule.id, input.taskId), entry);
   } catch (err) {
     logger.warn({ err, ruleId: input.rule.id }, "Could not park overdue threshold");
   }
 }
 
-/** The newest run an overdue event produced for the entry's rule and Task, or null when none is recorded. */
-function newestEventRun(entry: ParkedThreshold): AutomationRuleRun | null {
-  const fingerprint = buildFingerprint(
-    entry.habitatId,
-    entry.ruleId,
-    "task.overdue",
-    null,
-    "task",
-    entry.taskId,
-  );
-  return runRepo.getRunsByFingerprint(entry.habitatId, fingerprint, { limit: 1 })[0] ?? null;
-}
-
-/** Whether an overdue event newer than the one that evaluated `entry` was recorded for its rule and Task. */
+/** Whether an overdue event was evaluated for the entry's rule and Task since the one that evaluated `entry`. */
 function supersededByNewerEvent(entry: ParkedThreshold): boolean {
-  const newest = newestEventRun(entry);
-  return newest !== null && newest.id !== entry.evaluatedRunId;
+  return runsRecorded(entry, null) > entry.eventRuns;
 }
 
 /** Whether a claimed `entry` is still the newest wait of its rule and Task: no newer wait is parked and no newer overdue event was evaluated. */
@@ -107,9 +100,16 @@ function stillCurrent(key: string, entry: ParkedThreshold): boolean {
   return !parked.has(key) && !supersededByNewerEvent(entry);
 }
 
-/** The parked rule and Task as they are now, or null when either stopped being eligible. */
-function parkedTarget(entry: ParkedThreshold): { rule: AutomationRule; task: Task; dueMs: number | null } | null {
-  const rule = ruleRepo.getAutomationRuleById(entry.ruleId);
+/**
+ * The parked rule and Task as they are now, or null when either stopped being
+ * eligible. Each rule is read once per pass: many Tasks wait on one rule.
+ */
+function parkedTarget(
+  entry: ParkedThreshold,
+  rules: Map<string, AutomationRule | null>,
+): { rule: AutomationRule; task: Task; dueMs: number | null } | null {
+  if (!rules.has(entry.ruleId)) rules.set(entry.ruleId, ruleRepo.getAutomationRuleById(entry.ruleId));
+  const rule = rules.get(entry.ruleId) ?? null;
   if (!rule?.enabled || rule.trigger.type !== "event" || rule.trigger.eventType !== "task.overdue") {
     return null;
   }
@@ -121,22 +121,14 @@ function parkedTarget(entry: ParkedThreshold): { rule: AutomationRule; task: Tas
 }
 
 /**
- * Whether the lifecycle reserved a run row for the attempt that started at
- * `startedAt`. Unknown counts as reserved, so a wait is never retried on a guess.
+ * Whether the lifecycle reserved a run row for an attempt: one more run is
+ * recorded for its trigger than when it began. Only one pass runs at a time
+ * and it attempts a wait once, so no other attempt could have added that run.
+ * Unknown counts as reserved, so a wait is never retried on a guess.
  */
-function attemptReserved(entry: ParkedThreshold, triggerEventId: string, startedAt: string): boolean {
+function attemptReserved(entry: ParkedThreshold, triggerEventId: string, runsBefore: number): boolean {
   try {
-    const fingerprint = buildFingerprint(
-      entry.habitatId,
-      entry.ruleId,
-      "task.overdue",
-      triggerEventId,
-      "task",
-      entry.taskId,
-    );
-    return runRepo.getRunsByFingerprint(entry.habitatId, fingerprint).some(
-      (run) => run.startedAt === startedAt,
-    );
+    return runsRecorded(entry, triggerEventId) > runsBefore;
   } catch {
     return true;
   }
@@ -147,17 +139,12 @@ async function runPass(nowMs: number): Promise<PassReport> {
   // Only the waits parked when the pass began. One parked or parked again
   // while the pass runs, a requeued wait included, is left for the next pass.
   const waits = [...parked];
+  const rules = new Map<string, AutomationRule | null>();
   const requeued: Array<[key: string, entry: ParkedThreshold]> = [];
   for (const [key, entry] of waits) {
     // A newer wait replaced this one while an earlier attempt ran.
     if (parked.get(key) !== entry) continue;
-    // A newer overdue occurrence was evaluated since. Its own wait, if it
-    // needed one, replaced this one; otherwise this one no longer applies.
-    if (supersededByNewerEvent(entry)) {
-      parked.delete(key);
-      continue;
-    }
-    const target = parkedTarget(entry);
+    const target = parkedTarget(entry, rules);
     // No due time: the rule, the Task or its deadline is gone.
     if (!target || target.dueMs === null) {
       parked.delete(key);
@@ -167,11 +154,17 @@ async function runPass(nowMs: number): Promise<PassReport> {
     // The lifecycle parks the rule again if it is still waiting on a threshold.
     const edited = conditionOf(target.rule) !== entry.ruleCondition;
     if (!edited && nowMs < target.dueMs + entry.minutes * 60_000) continue;
+    // A newer overdue occurrence was evaluated since. Its own wait, if it
+    // needed one, replaced this one; otherwise this one no longer applies.
+    if (supersededByNewerEvent(entry)) {
+      parked.delete(key);
+      continue;
+    }
 
     parked.delete(key);
     report.attempted++;
     const triggerEventId = `scan:overdue_by:${entry.taskId}:${entry.habitatId}`;
-    const startedAt = new Date().toISOString();
+    const runsBefore = runsRecorded(entry, triggerEventId);
     try {
       const disposition = await attemptRuleRun({
         rule: target.rule,
@@ -184,11 +177,11 @@ async function runPass(nowMs: number): Promise<PassReport> {
           targetId: entry.taskId,
           payload: entry.payload,
         },
-        now: startedAt,
       });
       if (disposition.kind === "executed") report.executed++;
       // A later threshold in the same condition parks the rule again, unless a
-      // newer overdue occurrence was evaluated while this attempt ran.
+      // newer overdue occurrence was evaluated while this attempt ran. The
+      // pass gives a threshold one evaluation, so any other skip is final.
       if (
         disposition.kind === "skipped" &&
         disposition.reason === "condition_false" &&
@@ -200,16 +193,15 @@ async function runPass(nowMs: number): Promise<PassReport> {
           taskId: entry.taskId,
           payload: entry.payload,
           conditionResult: disposition.run.conditionResult,
-          evaluatedRunId: newestEventRun(entry)?.id ?? entry.evaluatedRunId,
         });
       }
     } catch (err) {
       report.failed++;
       // Actions run only after the lifecycle reserves a run row for the
-      // attempt, so a row started at `startedAt` means this failure may have
+      // attempt, so one more run than before means this failure may have
       // left effects behind. That wait is left alone; any other threw before
       // it began and is tried again on the next pass.
-      if (attemptReserved(entry, triggerEventId, startedAt)) {
+      if (attemptReserved(entry, triggerEventId, runsBefore)) {
         logger.error(
           { err, ruleId: entry.ruleId, taskId: entry.taskId },
           "Overdue threshold attempt failed after it started; it is not retried",

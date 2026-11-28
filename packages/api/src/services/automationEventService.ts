@@ -475,7 +475,6 @@ export async function ingestEvent(
           taskId: trigger.targetId,
           payload,
           conditionResult: disposition.run.conditionResult,
-          evaluatedRunId: disposition.run.id,
         });
       }
     } catch (err) {

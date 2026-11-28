@@ -474,6 +474,22 @@ export function getRunsByFingerprint(
     .all() as unknown as AutomationRuleRun[];
 }
 
+/** Number of runs recorded for a fingerprint, whatever their status. Unlike {@link getRunsByFingerprint} it needs no order, so runs that share a timestamp count apart. */
+export function countRunsByFingerprint(habitatId: string, fingerprint: string): number {
+  const db = getDb();
+  const result = db
+    .select({ count: sql<number>`count(*)` })
+    .from(automationRuleRuns)
+    .where(
+      and(
+        eq(automationRuleRuns.habitatId, habitatId),
+        eq(automationRuleRuns.fingerprint, fingerprint),
+      ),
+    )
+    .get();
+  return result?.count ?? 0;
+}
+
 export function getRunCountForRuleSince(
   ruleId: string,
   sinceIso: string,

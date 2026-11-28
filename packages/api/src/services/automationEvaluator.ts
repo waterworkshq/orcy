@@ -310,32 +310,45 @@ function evaluateOverdueBy(
 }
 
 /**
- * Fewest minutes among the `overdue_by` leaves an unmet condition result is
- * still waiting on, or null when none is. A leaf under `not` is satisfied while
- * its threshold is unmet, so it never waits.
+ * How many minutes overdue the Mission must be before an unmet condition can
+ * hold, counting only `overdue_by` thresholds as changing with time; null
+ * when no threshold can make it hold. `and` needs its latest threshold and
+ * `or` its earliest. A threshold under `not` holds while it is unmet, and a
+ * met threshold never goes back, so nothing waits on behalf of a `not`.
  */
 export function pendingOverdueByMinutes(
   condition: AutomationCondition,
   result: AutomationConditionResult | undefined,
-  inverted = false,
 ): number | null {
-  if (!result) return null;
+  const minutes = minutesUntilHolds(condition, result, false);
+  return Number.isFinite(minutes) ? minutes : null;
+}
+
+/** Minutes overdue before the condition, or its negation when `inverted`, holds: 0 holds now and Infinity never. */
+function minutesUntilHolds(
+  condition: AutomationCondition,
+  result: AutomationConditionResult | undefined,
+  inverted: boolean,
+): number {
+  // A missing result can never be shown to hold.
+  if (!result) return Infinity;
   switch (condition.type) {
     case "and":
     case "or": {
-      const waiting = (condition.children ?? [])
-        .map((child, index) => pendingOverdueByMinutes(child, result.children?.[index], inverted))
-        .filter((minutes): minutes is number => minutes !== null);
-      return waiting.length > 0 ? Math.min(...waiting) : null;
+      const waits = (condition.children ?? []).map((child, index) =>
+        minutesUntilHolds(child, result.children?.[index], inverted),
+      );
+      if (waits.length === 0) return result.matched !== inverted ? 0 : Infinity;
+      // `not(a and b)` is `not a or not b`, so a `not` swaps the combinator.
+      return (condition.type === "and") !== inverted ? Math.max(...waits) : Math.min(...waits);
     }
     case "not":
-      return pendingOverdueByMinutes(condition.child, result.children?.[0], !inverted);
+      return minutesUntilHolds(condition.child, result.children?.[0], !inverted);
     case "overdue_by":
-      return !inverted && !result.matched && Number.isFinite(condition.minutes)
-        ? condition.minutes
-        : null;
+      if (inverted) return result.matched ? Infinity : 0;
+      return result.matched ? 0 : Number.isFinite(condition.minutes) ? condition.minutes : Infinity;
     default:
-      return null;
+      return result.matched !== inverted ? 0 : Infinity;
   }
 }
 
