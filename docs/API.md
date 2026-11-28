@@ -491,12 +491,45 @@ reach it inside the body limit.
 }
 ```
 
+**Response `400` — `AMBIGUOUS_LEGACY_TITLE`:** A legacy v1/v2 export
+contains a title-based reference that matches multiple Tasks or Missions,
+such as a comment referring to a duplicated Task title. The import is refused
+before an import attempt is reserved or Habitat state is written.
+
+```json
+{
+  "error": "Legacy import rejected due to ambiguous title reference(s): comment reference to ambiguous task title \"Shared Task Title\" (1 comment(s)). Make referenced task/mission titles unique in the legacy export or import a v3 manifest with explicit IDs.",
+  "code": "AMBIGUOUS_LEGACY_TITLE",
+  "details": {
+    "totalAmbiguities": 1,
+    "truncated": false,
+    "ambiguities": [
+      { "kind": "duplicate_task_title_in_comment", "taskTitle": "Shared Task Title", "commentRefCount": 1 }
+    ]
+  }
+}
+```
+
+The message summarizes at most three ambiguities; `details.ambiguities`
+contains at most five, with `totalAmbiguities` and `truncated` indicating
+whether details were omitted. Title previews are single-line and limited to
+120 UTF-16 code units, including any truncation ellipsis. Mission dependency
+ambiguities use `kind`, `missionTitle`, and `refCount`. Unrelated input such
+as comment bodies and descriptions is not included. Make the referenced
+Task or Mission titles unique in the legacy export, or import a v3 manifest
+with explicit IDs, then retry.
+
 ### POST /habitats/:id/import
 
 Import an export document into an existing Habitat. Deletes the existing
 Habitat data first, then reconstructs from the export. Returns the same
 canonical shape as `POST /habitats/import`, and raises the request collection
 cap to 16,384 per collection in the same way.
+
+**Response `400` — `AMBIGUOUS_LEGACY_TITLE`:** The same bounded error and
+remediation described for [`POST /habitats/import`](#post-habitatsimport)
+apply. The import is refused before an attempt is reserved or the existing
+Habitat is changed.
 
 ### GET /habitats/:id/events
 
@@ -2478,6 +2511,7 @@ Get the full effort report for a task, including totals broken down by source an
       "metadata": null
     }
   ],
+  "entriesComplete": true,
   "warnings": []
 }
 ```
@@ -2492,8 +2526,11 @@ Get the full effort report for a task, including totals broken down by source an
 | `accuracy.basis` | string | Which data was used: `logged_effort`, `inferred_only`, `total_accounted`, or `unavailable` |
 | `bySource` | object | Minutes aggregated by source type |
 | `byActor` | array | Minutes aggregated by actor with name resolution |
-| `entries` | array | All effort entries (including corrections) with actor names |
+| `entries` | array | Up to the oldest 1,000 effort entries (including corrections) with actor names |
+| `entriesComplete` | boolean | Whether `entries` contains every effort entry, including corrections |
 | `warnings` | string[] | Data quality warnings (e.g., overlap between logged and inferred) |
+
+Totals, source and actor breakdowns cover all entries even when `entriesComplete` is false. To retrieve later detail, call `GET /tasks/:id/effort-entries?limit=1000&offset=1000` and continue increasing `offset` by the number of rows returned. Keep `includeCorrections=true` (the default) to match the report. Entries are ordered by `recordedAt` ascending; ordering among equal timestamps is unspecified. Offset pages are live reads, not a snapshot: concurrent changes or tied timestamps can make traversal unstable.
 
 **Response `404`:** Task not found.
 
@@ -2508,6 +2545,8 @@ List all effort entries for a task, with actor name resolution.
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
 | `includeCorrections` | string | `true` | Set to `false` to exclude correction entries |
+| `limit` | integer | `100` | Page size from 1 to 1,000 |
+| `offset` | integer | `0` | Number of matching entries to skip |
 
 **Response `200`:**
 
