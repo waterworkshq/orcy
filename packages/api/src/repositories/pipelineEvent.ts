@@ -106,21 +106,24 @@ export function findByProviderAndRunIdForHabitat(
   repo: string,
   runId: string,
   habitatId: string,
+  taskId?: string,
 ): PipelineEvent | null {
   const db = getDb();
+  const conditions = [
+    eq(pipelineEvents.provider, provider),
+    eq(pipelineEvents.repo, repo),
+    eq(pipelineEvents.runId, runId),
+    eq(missions.habitatId, habitatId),
+  ];
+  if (taskId) {
+    conditions.push(eq(pipelineEvents.taskId, taskId));
+  }
   const rows = db
     .select({ pipelineEvent: pipelineEvents })
     .from(pipelineEvents)
     .innerJoin(tasks, eq(pipelineEvents.taskId, tasks.id))
     .innerJoin(missions, eq(tasks.missionId, missions.id))
-    .where(
-      and(
-        eq(pipelineEvents.provider, provider),
-        eq(pipelineEvents.repo, repo),
-        eq(pipelineEvents.runId, runId),
-        eq(missions.habitatId, habitatId),
-      ),
-    )
+    .where(and(...conditions))
     .limit(1)
     .all();
   return rows.length > 0 ? (rows[0].pipelineEvent as PipelineEvent) : null;

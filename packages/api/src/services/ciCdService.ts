@@ -164,6 +164,7 @@ function handlePipelineEvent(args: PipelineEventArgs): { status: string; taskId?
     args.repo,
     args.runId,
     args.authorizedHabitatId,
+    taskId,
   );
 
   let pipelineRecord: {
