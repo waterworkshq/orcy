@@ -491,12 +491,45 @@ reach it inside the body limit.
 }
 ```
 
+**Response `400` — `AMBIGUOUS_LEGACY_TITLE`:** A legacy v1/v2 export
+contains a title-based reference that matches multiple Tasks or Missions,
+such as a comment referring to a duplicated Task title. The import is refused
+before an import attempt is reserved or Habitat state is written.
+
+```json
+{
+  "error": "Legacy import rejected due to ambiguous title reference(s): comment reference to ambiguous task title \"Shared Task Title\" (1 comment(s)). Make referenced task/mission titles unique in the legacy export or import a v3 manifest with explicit IDs.",
+  "code": "AMBIGUOUS_LEGACY_TITLE",
+  "details": {
+    "totalAmbiguities": 1,
+    "truncated": false,
+    "ambiguities": [
+      { "kind": "duplicate_task_title_in_comment", "taskTitle": "Shared Task Title", "commentRefCount": 1 }
+    ]
+  }
+}
+```
+
+The message summarizes at most three ambiguities; `details.ambiguities`
+contains at most five, with `totalAmbiguities` and `truncated` indicating
+whether details were omitted. Title previews are single-line and limited to
+120 UTF-16 code units, including any truncation ellipsis. Mission dependency
+ambiguities use `kind`, `missionTitle`, and `refCount`. Unrelated input such
+as comment bodies and descriptions is not included. Make the referenced
+Task or Mission titles unique in the legacy export, or import a v3 manifest
+with explicit IDs, then retry.
+
 ### POST /habitats/:id/import
 
 Import an export document into an existing Habitat. Deletes the existing
 Habitat data first, then reconstructs from the export. Returns the same
 canonical shape as `POST /habitats/import`, and raises the request collection
 cap to 16,384 per collection in the same way.
+
+**Response `400` — `AMBIGUOUS_LEGACY_TITLE`:** The same bounded error and
+remediation described for [`POST /habitats/import`](#post-habitatsimport)
+apply. The import is refused before an attempt is reserved or the existing
+Habitat is changed.
 
 ### GET /habitats/:id/events
 
@@ -1002,6 +1035,8 @@ Update mission fields. Supports optimistic locking via `version`.
 | `releaseGateType` | enum/null | no | `patch`, `minor`, `major`, or `null` to clear the gate |
 | `releaseGateVersion` | string/null | no | Version pin, or `null` to clear |
 | `version` | integer | no | Optimistic lock version |
+
+Fields left out of the body keep their stored values — an omitted `dueAt` leaves the deadline exactly as stored, down to its precision. The nullable fields (`dueAt`, `slaMinutes`, `releaseGateType`, `releaseGateVersion`, `releaseDeadlineType`, `releaseDeadlineVersion`) take an explicit `null` to clear them; the rest reject `null` — send `""` for `description`, `[]` for `labels`, and a non-empty `title`.
 
 If `version` is provided and doesn't match the current version, returns `409` with version conflict details.
 
@@ -2194,6 +2229,8 @@ List the watcher rows for a task and whether the authenticated human is one of t
 
 Get habitat-wide time tracking and estimation metrics, including per-agent breakdowns.
 
+**Auth:** Agent or Human. Humans must be members of the habitat's team when it has one; agents can access existing habitats. Returns **403** for a human without access and **404** if the habitat does not exist.
+
 **Response `200`:**
 
 ```json
@@ -2476,6 +2513,7 @@ Get the full effort report for a task, including totals broken down by source an
       "metadata": null
     }
   ],
+  "entriesComplete": true,
   "warnings": []
 }
 ```
@@ -2490,8 +2528,11 @@ Get the full effort report for a task, including totals broken down by source an
 | `accuracy.basis` | string | Which data was used: `logged_effort`, `inferred_only`, `total_accounted`, or `unavailable` |
 | `bySource` | object | Minutes aggregated by source type |
 | `byActor` | array | Minutes aggregated by actor with name resolution |
-| `entries` | array | All effort entries (including corrections) with actor names |
+| `entries` | array | Up to the oldest 1,000 effort entries (including corrections) with actor names |
+| `entriesComplete` | boolean | Whether `entries` contains every effort entry, including corrections |
 | `warnings` | string[] | Data quality warnings (e.g., overlap between logged and inferred) |
+
+Totals, source and actor breakdowns cover all entries even when `entriesComplete` is false. To retrieve later detail, call `GET /tasks/:id/effort-entries?limit=1000&offset=1000` and continue increasing `offset` by the number of rows returned. Keep `includeCorrections=true` (the default) to match the report. Entries are ordered by `recordedAt` ascending; ordering among equal timestamps is unspecified. Offset pages are live reads, not a snapshot: concurrent changes or tied timestamps can make traversal unstable.
 
 **Response `404`:** Task not found.
 
@@ -2506,6 +2547,8 @@ List all effort entries for a task, with actor name resolution.
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
 | `includeCorrections` | string | `true` | Set to `false` to exclude correction entries |
+| `limit` | integer | `100` | Page size from 1 to 1,000 |
+| `offset` | integer | `0` | Number of matching entries to skip |
 
 **Response `200`:**
 
@@ -4042,13 +4085,15 @@ Templates provide pre-defined mission structures for consistent mission creation
 
 ### GET /habitats/:habitatId/templates
 
-List all templates. Returns global templates (habitatId=null) and habitat-specific templates.
+List all templates for a habitat. Returns global templates (`habitatId = null`) and templates belonging to the requested habitat.
 
-**Query Parameters:**
+**Auth:** Local actor (agent API key or human JWT).
+
+**Path Parameters:**
 
 | Param | Type | Description |
 |-------|------|-------------|
-| `habitatId` | UUID | Filter to habitat-specific templates only |
+| `habitatId` | UUID | Habitat ID to include habitat-specific templates for (always returns global templates as well) |
 
 **Response `200`:**
 
@@ -4145,6 +4190,30 @@ Delete a template.
 **Response `204`:** No content.
 
 **Response `403`:** The template is a default template (`Cannot delete default template`) — the default-template restriction applies to admins too.
+
+**Response `404`:** Template not found (`Template not found`) — returned only for an authorized admin request, since the `adminOnly` guard runs before the route handler.
+
+### POST /templates/:id/usage
+
+Increment a template's usage count.
+
+**Auth:** Local actor (agent API key or human JWT).
+
+**Path Parameters:**
+
+| Param | Type | Description |
+|-------|------|-------------|
+| `id` | UUID | Template ID |
+
+**Response `200`:**
+
+```json
+{
+  "success": true
+}
+```
+
+**Response `404`:** Template not found (`Template not found`).
 
 ---
 
@@ -7084,6 +7153,12 @@ Recipient actions are state transitions on a live delivery. **Cleared is the ter
 **Subscription PUT/DELETE authority:** both `/api` and `/api/v1` require a human JWT and URL-Habitat access. These two writes recheck current Habitat existence and Team membership in the same immediate transaction as the target lookup and mutation; PUT also reads its updated row inside that transaction. Any current Team member (including a viewer) may use them on that Team's Habitat; authenticated humans may use them on personal Habitats. Target lookup and final mutation bind subscription ID **and** URL Habitat. PUT also binds its result read to both keys; DELETE returns a boolean derived from its scoped delete count. After the applicable validation and authorization checks pass, a foreign or absent subscription returns generic `404` `Subscription not found` for PUT, or `200 {"deleted":false}` for DELETE, with no subscription fields. Missing PUT deliberately changes from the previous repository-error `500` to `404`. An inaccessible URL Habitat remains `403`; a missing Habitat is `404`.
 
 PUT retains body-validation-before-target-lookup ordering and requires the authenticated user's `admin` role for an explicitly supplied `required` field (including `false`). This does not add a stored-required-row policy: same-Habitat callers retain the existing ability to disable a required row or delete it without editing its `required` flag. The trusted legacy preference migration continues to use its existing internal updater.
+
+**Admin clearance:** requires a human admin JWT and access to the requested Habitat. The body is `{ deliveryIds: string[] }` (at least one ID). The response is `{ habitatId, cleared, errors }`, where `cleared` counts the **distinct deliveries that newly transitioned to `cleared` on that request** — a delivery already in the terminal `cleared` state transitions nothing and contributes zero, so repeating the same clear reports `cleared: 0` and leaves the persisted row untouched (no `clearedAt` or `updatedAt` restamp). Duplicate IDs of one initially eligible delivery change at most one row and report one transition. An ID that matches no delivery contributes an `errors` entry (`Delivery not found: <id>`) and no transition; every other error is reported the same way. The terminal-state guard is enforced by the writer's own statement-time predicate, so a racing request cannot re-clear an already-cleared delivery.
+
+A clearance reads the event first, then commits the delivery's `cleared` transition, then writes the event's history summary. Each outcome is reported separately. If reading the event fails, nothing was written: the delivery is left live with no summary recorded, so a later attempt can still clear it and record its history. If the transition fails, the row is untouched and contributes neither a count nor a transition. If the summary write fails, the transition has already been committed: the delivery counts toward `cleared` and the failure still appears in `errors`.
+
+A cleared delivery does not necessarily carry a history summary. The summary is written only when the event row was found, and it can fail after the transition is committed — in that case the delivery is left cleared with no summary recorded for it. The receipt reports the failure but does not roll the transition back.
 
 **Delivery monitor:** requires a human admin JWT and access to the requested Habitat (including current membership for a team-owned Habitat). Returns `{ attempts: NotificationDeliveryAttempt[] }` across all recipient types and IDs in that Habitat only. Attempts are ordered globally by `createdAt` descending, then `id` descending for ties; the limit applies to attempts, including multiple attempts for a single delivery. An empty Habitat or unmatched channel returns `{ attempts: [] }`.
 
