@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useImperativeHandle, forwardRef, useCallback } from "react";
+import React, { useState, useEffect, useImperativeHandle, forwardRef, useCallback, useRef } from "react";
 import { Button } from "../../ui/Button.js";
 import { useHabitatSettingsSaver } from "../../../hooks/useHabitatSettingsSaver.js";
 
@@ -9,6 +9,7 @@ interface GeneralTabProps {
   onUpdate: (habitat: import("../../../types/index.js").PublicHabitat) => void;
   onClose: () => void;
   onSavingChange?: (saving: boolean) => void;
+  onFailedSaveChange?: (hasFailedSave: boolean) => void;
   onExportOpen: () => void;
   onImportOpen: () => void;
   onDeleteOpen: () => void;
@@ -26,6 +27,7 @@ export const GeneralTab = forwardRef<GeneralTabHandle, GeneralTabProps>(function
     onUpdate,
     onClose,
     onSavingChange,
+    onFailedSaveChange,
     onExportOpen,
     onImportOpen,
     onDeleteOpen,
@@ -34,28 +36,55 @@ export const GeneralTab = forwardRef<GeneralTabHandle, GeneralTabProps>(function
 ) {
   const [name, setName] = useState(boardName);
   const [description, setDescription] = useState(boardDescription);
-  const { saving, saveSettings } = useHabitatSettingsSaver({ habitatId: habitatId, onUpdate });
+  const { saving, error, saveSettings } = useHabitatSettingsSaver({ habitatId: habitatId, onUpdate });
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     onSavingChange?.(saving);
   }, [saving, onSavingChange]);
 
+  useEffect(() => {
+    if (error !== null) {
+      onFailedSaveChange?.(true);
+    }
+  }, [error, onFailedSaveChange]);
+
   const handleSave = useCallback(async () => {
-    await saveSettings(
+    const saved = await saveSettings(
       {
         name: name.trim() || boardName,
         description: description.trim(),
       },
       "Habitat settings saved",
     );
-    onClose();
-  }, [saveSettings, name, boardName, description, onClose]);
+    if (!mountedRef.current) return;
+    if (saved) {
+      onClose();
+    } else {
+      onFailedSaveChange?.(true);
+    }
+  }, [saveSettings, name, boardName, description, onClose, onFailedSaveChange]);
 
   useImperativeHandle(ref, () => ({ save: handleSave }), [handleSave]);
 
   return (
     <>
       <div className="space-y-4">
+        {error && (
+          <div
+            role="alert"
+            className="rounded border border-destructive/20 bg-destructive/10 p-3 text-sm text-destructive"
+          >
+            {error}
+          </div>
+        )}
         <div>
           <label className="mb-1 block text-sm font-medium">Habitat Name</label>
           <input

@@ -1,4 +1,4 @@
-import React, { useState, useRef, useCallback } from "react";
+import React, { useState, useRef, useCallback, useEffect, useMemo } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "../ui/Dialog.js";
 import { Button } from "../ui/Button.js";
 import { ConfirmDialog } from "../ui/ConfirmDialog.js";
@@ -84,11 +84,16 @@ const SAVE_LABELS: Partial<Record<SettingsTab, string>> = {
   roadmap: "Save Roadmap Settings",
 };
 
+export interface HabitatSettingsUpdateOptions {
+  /** Keep the settings dialog open when another tab saves over an unpersisted failed General draft. */
+  keepOpen?: boolean;
+}
+
 interface HabitatSettingsDialogProps {
   habitat: PublicHabitat;
   open: boolean;
   onClose: () => void;
-  onUpdate: (habitat: PublicHabitat) => void;
+  onUpdate: (habitat: PublicHabitat, options?: HabitatSettingsUpdateOptions) => void;
   onDelete: () => void;
 }
 
@@ -105,6 +110,57 @@ export function HabitatSettingsDialog({
   const [exportOpen, setExportOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [tabSaving, setTabSaving] = useState(false);
+  // Fence close actions and failed-draft tracking to the dialog open/habitat instance.
+  const instance = useMemo(
+    () => ({ alive: open, hasFailedGeneralSave: false }),
+    [open, habitat.id],
+  );
+  useEffect(() => {
+    instance.alive = open;
+    if (!open) {
+      instance.hasFailedGeneralSave = false;
+    }
+    return () => {
+      instance.alive = false;
+      instance.hasFailedGeneralSave = false;
+    };
+  }, [instance, open]);
+
+  const handleFailedGeneralSaveChange = useCallback(
+    (hasFailed: boolean) => {
+      if (!instance.alive) return;
+      instance.hasFailedGeneralSave = hasFailed;
+    },
+    [instance],
+  );
+
+  const handleGeneralUpdate = useCallback(
+    (updated: PublicHabitat) => {
+      if (!instance.alive) {
+        onUpdate(updated, { keepOpen: true });
+        return;
+      }
+      instance.hasFailedGeneralSave = false;
+      onUpdate(updated);
+    },
+    [onUpdate, instance],
+  );
+
+  const handleOtherTabUpdate = useCallback(
+    (updated: PublicHabitat) => {
+      if (!instance.alive || instance.hasFailedGeneralSave) {
+        onUpdate(updated, { keepOpen: true });
+      } else {
+        onUpdate(updated);
+      }
+    },
+    [onUpdate, instance],
+  );
+
+  const handleDialogClose = useCallback(() => {
+    if (!instance.alive) return;
+    onClose();
+  }, [onClose, instance]);
 
   const generalRef = useRef<GeneralTabHandle>(null);
   const notificationsRef = useRef<NotificationsTabHandle>(null);
@@ -167,7 +223,7 @@ export function HabitatSettingsDialog({
 
   return (
     <>
-      <Dialog open={open} onClose={onClose}>
+      <Dialog open={open} onClose={handleDialogClose}>
         <DialogHeader>
           <DialogTitle>Habitat Settings</DialogTitle>
         </DialogHeader>
@@ -194,9 +250,10 @@ export function HabitatSettingsDialog({
               habitatId={habitat.id}
               boardName={habitat.name}
               boardDescription={habitat.description}
-              onUpdate={onUpdate}
-              onClose={onClose}
+              onUpdate={handleGeneralUpdate}
+              onClose={handleDialogClose}
               onSavingChange={handleTabSavingChange}
+              onFailedSaveChange={handleFailedGeneralSaveChange}
               onExportOpen={() => setExportOpen(true)}
               onImportOpen={() => setImportOpen(true)}
               onDeleteOpen={() => setDeleteOpen(true)}
@@ -217,7 +274,7 @@ export function HabitatSettingsDialog({
               ref={retryRef}
               habitatId={habitat.id}
               boardRetrySettings={habitat.retrySettings}
-              onUpdate={onUpdate}
+              onUpdate={handleOtherTabUpdate}
               onSavingChange={handleTabSavingChange}
             />
           </div>
@@ -226,7 +283,7 @@ export function HabitatSettingsDialog({
               ref={anomalyRef}
               habitatId={habitat.id}
               boardAnomalySettings={habitat.anomalySettings}
-              onUpdate={onUpdate}
+              onUpdate={handleOtherTabUpdate}
               onSavingChange={handleTabSavingChange}
             />
           </div>
@@ -235,7 +292,7 @@ export function HabitatSettingsDialog({
               ref={autoAssignRef}
               habitatId={habitat.id}
               boardAutoAssignSettings={habitat.autoAssignSettings}
-              onUpdate={onUpdate}
+              onUpdate={handleOtherTabUpdate}
               onSavingChange={handleTabSavingChange}
             />
           </div>
@@ -244,7 +301,7 @@ export function HabitatSettingsDialog({
               ref={prioritizationRef}
               habitatId={habitat.id}
               boardPrioritizationSettings={habitat.prioritizationSettings}
-              onUpdate={onUpdate}
+              onUpdate={handleOtherTabUpdate}
               onSavingChange={handleTabSavingChange}
             />
           </div>
@@ -256,7 +313,7 @@ export function HabitatSettingsDialog({
               ref={automationRef}
               habitatId={habitat.id}
               boardAutomationSettings={habitat.automationSettings}
-              onUpdate={onUpdate}
+              onUpdate={handleOtherTabUpdate}
               onSavingChange={handleTabSavingChange}
             />
           </div>
@@ -271,7 +328,7 @@ export function HabitatSettingsDialog({
               ref={worktreeRef}
               habitatId={habitat.id}
               boardGitWorktreeSettings={habitat.gitWorktreeSettings}
-              onUpdate={onUpdate}
+              onUpdate={handleOtherTabUpdate}
               onSavingChange={handleTabSavingChange}
             />
           </div>
@@ -290,7 +347,7 @@ export function HabitatSettingsDialog({
               ref={triageRef}
               habitatId={habitat.id}
               boardTriageSettings={habitat.triageSettings}
-              onUpdate={onUpdate}
+              onUpdate={handleOtherTabUpdate}
               onSavingChange={handleTabSavingChange}
             />
           </div>
@@ -299,7 +356,7 @@ export function HabitatSettingsDialog({
               ref={roadmapRef}
               habitatId={habitat.id}
               boardRoadmapSettings={habitat.roadmapSettings}
-              onUpdate={onUpdate}
+              onUpdate={handleOtherTabUpdate}
               onSavingChange={handleTabSavingChange}
             />
           </div>
@@ -308,7 +365,7 @@ export function HabitatSettingsDialog({
           </div>
         </DialogContent>
         <DialogFooter>
-          <Button variant="ghost" onClick={onClose} disabled={tabSaving}>
+          <Button variant="ghost" onClick={handleDialogClose} disabled={tabSaving}>
             Cancel
           </Button>
           {hasSaveButton && (
