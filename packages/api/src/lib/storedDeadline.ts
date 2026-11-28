@@ -31,18 +31,18 @@ export function storedDeadlineEpochMs(value: string): number | null {
     const minutes = Number(zone.slice(1, 3)) * 60 + Number(zone.slice(-2));
     offsetMs = zone.startsWith("-") ? -minutes * 60_000 : minutes * 60_000;
   }
-  const instant = new Date(
-    Date.UTC(
-      Number(year),
-      Number(month) - 1,
-      Number(day),
-      Number(hour),
-      Number(minute),
-      Number(second),
-      Number(fraction.padEnd(3, "0")),
-    ),
+  // Date.UTC maps years 0-99 onto 1900-1999, and correcting the year afterwards
+  // would undo a rollover such as December 31 at 24:00. The Gregorian calendar
+  // repeats every 400 years, so the instant is built 400 years later and that
+  // span taken back: leap years and rollover then follow the written year.
+  const ms = Date.UTC(
+    Number(year) + 400,
+    Number(month) - 1,
+    Number(day),
+    Number(hour),
+    Number(minute),
+    Number(second),
+    Number(fraction.padEnd(3, "0")),
   );
-  // Date.UTC maps years 0-99 onto 1900-1999.
-  instant.setUTCFullYear(Number(year));
-  return instant.getTime() - offsetMs;
+  return ms - 146_097 * 86_400_000 - offsetMs;
 }

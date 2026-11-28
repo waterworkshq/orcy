@@ -30,21 +30,31 @@ import { sseBroadcaster } from "../sse/broadcaster.js";
 
 /**
  * Wraps the real lifecycle so a test can hold one attempt while the world
- * moves on. A held attempt still runs through the real `attemptRuleRun` once
- * released, and `ids` records every attempt's trigger id.
+ * moves on, or make one throw. A held attempt still runs through the real
+ * `attemptRuleRun` once released, and `ids` records every attempt's trigger id.
  */
-const attempts = vi.hoisted(() => ({ hold: null as Promise<void> | null, ids: [] as string[] }));
+const attempts = vi.hoisted(() => ({
+  hold: null as Promise<void> | null,
+  ids: [] as string[],
+  failNext: null as "before" | "after" | null,
+}));
 vi.mock("../services/automationAttemptLifecycle.js", async (importOriginal) => {
   const actual = await importOriginal<
     typeof import("../services/automationAttemptLifecycle.js")
   >();
   return {
     ...actual,
-    attemptRuleRun: (input: Parameters<typeof actual.attemptRuleRun>[0]) => {
+    attemptRuleRun: async (input: Parameters<typeof actual.attemptRuleRun>[0]) => {
       attempts.ids.push(String(input.trigger.triggerEventId));
+      const failure = attempts.failNext;
+      attempts.failNext = null;
       const hold = attempts.hold;
       attempts.hold = null;
-      return hold ? hold.then(() => actual.attemptRuleRun(input)) : actual.attemptRuleRun(input);
+      if (hold) await hold;
+      if (failure === "before") throw new Error("injected: the attempt threw before it started");
+      const disposition = await actual.attemptRuleRun(input);
+      if (failure === "after") throw new Error("injected: the attempt threw after it started");
+      return disposition;
     },
   };
 });
@@ -55,9 +65,15 @@ const MINUTE = 60_000;
 const DEADLINE = "2026-10-17T11:50:00.000Z";
 const OVERDUE_BY_60: AutomationCondition = { type: "overdue_by", minutes: 60 };
 const URGENT: AutomationCondition = { type: "label_contains", label: "urgent" };
-const NOTHING_DUE = { attempted: 0, executed: 0 };
+const NOTHING_DUE = { attempted: 0, executed: 0, failed: 0 };
 /** Minutes after NOW at which a rule waiting on `minutes` of a `DEADLINE` Mission is due: the Task is ten minutes overdue at NOW. */
 const whenDue = (minutes: number) => minutes - 10;
+/** What a pass reports: attempts, how many executed, and how many threw. */
+const pass = (attempted: number, executed: number, failed = 0) => ({
+  attempted,
+  executed,
+  failed,
+});
 
 let owner: { habitatId: string; columnId: string };
 
@@ -150,7 +166,7 @@ function statusesOf(rule: AutomationRule): string[] {
 
 describe("storedDeadlineEpochMs", () => {
   // One instant in each form the import routes can store, then text SQLite
-  // rejects or reads loosely.
+  // rejects or reads loosely, rollover, and early years.
   const TEXTS = [
     "2026-10-17T11:50:00.000Z",
     "2026-10-17T11:50:00Z",
@@ -181,6 +197,20 @@ describe("storedDeadlineEpochMs", () => {
     " 2026-10-17T11:50:00.000Z ",
     "20261017T115000.000Z",
     "2026-10-17T11:50:00,000",
+    "2026-12-31T24:00:00",
+    "2026-12-31T24:00:00.000Z",
+    "2024-12-31 24:00",
+    "2026-01-01T24:00:00",
+    "0000-02-29T11:50:00.000Z",
+    "0004-02-29",
+    "0001-02-29T11:50:00.000Z",
+    "0100-02-29T11:50:00.000Z",
+    "0096-02-29T24:00:00",
+    "0000-12-31T24:00:00",
+    "0099-12-31T24:00:00",
+    "0000-01-01T00:00:00.000Z",
+    "0000-02-30T00:00:00.000Z",
+    "0001-02-30T00:00:00.000Z",
     "not a date",
     "",
   ];
@@ -227,7 +257,7 @@ describe("a task.overdue rule", () => {
     }
     expect(statusesOf(threshold)).toEqual(["skipped"]);
 
-    expect(await reconsider(at(whenDue(60)))).toEqual({ attempted: 1, executed: 1 });
+    expect(await reconsider(at(whenDue(60)))).toEqual(pass(1, 1));
     expect(statusesOf(threshold)).toEqual(["skipped", "succeeded"]);
     const runs = listRunsByRule(threshold.id).runs;
     expect(runs.map((run) => run.triggerEventId).sort()).toEqual(
@@ -273,7 +303,7 @@ describe("a task.overdue rule", () => {
 
       expect(await reconsider(at(whenDue(60) - 1))).toEqual(NOTHING_DUE);
       expect(statusesOf(later)).toEqual(["skipped"]);
-      expect(await reconsider(at(whenDue(60)))).toEqual({ attempted: 1, executed: 1 });
+      expect(await reconsider(at(whenDue(60)))).toEqual(pass(1, 1));
       expect(statusesOf(later)).toEqual(["skipped", "succeeded"]);
     });
   });
@@ -292,7 +322,7 @@ describe("a task.overdue rule", () => {
 
     expect(scan(NOW)).toBe(1);
     await settled([unlabelled, 1], [unlabelledAndLate, 1], [lateWithPayload, 1]);
-    expect(await reconsider(at(whenDue(60)))).toEqual({ attempted: 2, executed: 1 });
+    expect(await reconsider(at(whenDue(60)))).toEqual(pass(2, 1));
     expect(await reconsider(at(24 * 60))).toEqual(NOTHING_DUE);
 
     // Seen once, at its event.
@@ -317,12 +347,12 @@ describe("a task.overdue rule", () => {
 
     expect(scan(NOW)).toBe(1);
     await settled([both, 1], [either, 1], [untilLater, 1]);
-    expect(await reconsider(at(whenDue(60)))).toEqual({ attempted: 3, executed: 2 });
+    expect(await reconsider(at(whenDue(60)))).toEqual(pass(3, 2));
     expect(statusesOf(both)).toEqual(["skipped", "skipped"]);
     expect(statusesOf(either)).toEqual(["skipped", "succeeded"]);
     expect(statusesOf(untilLater)).toEqual(["skipped", "succeeded"]);
 
-    expect(await reconsider(at(whenDue(120)))).toEqual({ attempted: 1, executed: 1 });
+    expect(await reconsider(at(whenDue(120)))).toEqual(pass(1, 1));
     expect(statusesOf(both)).toEqual(["skipped", "skipped", "succeeded"]);
     expect(await reconsider(at(24 * 60))).toEqual(NOTHING_DUE);
   });
@@ -362,16 +392,39 @@ describe("a task.overdue rule", () => {
 
     // An hour from now: the Task stops being overdue, so the first threshold time passes unused.
     updateMission(mission.id, { dueAt: at(60).toISOString() });
-    expect(scan(at(61 - 10), notified)).toBe(0);
+    expect(scan(at(51), notified)).toBe(0);
     expect(await reconsider(at(whenDue(60)))).toEqual(NOTHING_DUE);
     expect(statusesOf(threshold)).toEqual(["skipped"]);
 
     // Reported overdue again; the wait now belongs to the new deadline.
     expect(scan(at(61), notified)).toBe(1);
     await settled([threshold, 2]);
-    expect(await reconsider(at(60 + 60 - 1))).toEqual(NOTHING_DUE);
-    expect(await reconsider(at(60 + 60))).toEqual({ attempted: 1, executed: 1 });
+    expect(await reconsider(at(119))).toEqual(NOTHING_DUE);
+    expect(await reconsider(at(120))).toEqual(pass(1, 1));
     expect(statusesOf(threshold)).toEqual(["skipped", "skipped", "succeeded"]);
+  });
+
+  it("drops the wait when the Task is reported overdue again and the newer occurrence needs none", async () => {
+    const { mission } = openTask({ dueAt: DEADLINE });
+    const threshold = overdueRule(OVERDUE_BY_60);
+    const notified = new Set<string>();
+    expect(scan(NOW, notified)).toBe(1);
+    await settled([threshold, 1]);
+
+    // The deadline moves away, then to an hour before the clock: reported
+    // overdue again and already past the threshold, so the rule runs at once.
+    const again = 70;
+    updateMission(mission.id, { dueAt: at(again + 10).toISOString() });
+    expect(scan(at(again - 1), notified)).toBe(0);
+    updateMission(mission.id, { dueAt: at(again - 60).toISOString() });
+    expect(scan(at(again), notified)).toBe(1);
+    await settled([threshold, 2]);
+    expect(statusesOf(threshold)).toEqual(["skipped", "succeeded"]);
+
+    // The first occurrence's wait does not run the rule a second time.
+    expect(await reconsider(at(again))).toEqual(NOTHING_DUE);
+    expect(await reconsider(at(24 * 60))).toEqual(NOTHING_DUE);
+    expect(statusesOf(threshold)).toEqual(["skipped", "succeeded"]);
   });
 
   it("does not run for a rule disabled while waiting", async () => {
@@ -418,7 +471,7 @@ describe("a task.overdue rule", () => {
     expect(reconsiderDueOverdueThresholds(Date.now())).toBe(first);
 
     release();
-    expect(await first).toEqual({ attempted: 2, executed: 2 });
+    expect(await first).toEqual(pass(2, 2));
     expect(attempts.ids).toHaveLength(2);
     expect(new Set(attempts.ids).size).toBe(2);
     expect(statusesOf(threshold)).toEqual(["skipped", "skipped", "succeeded", "succeeded"]);
@@ -437,7 +490,7 @@ describe("a task.overdue rule", () => {
     // The pass claims the wait for the first deadline and is held inside its attempt.
     expect(scan(at(held), notified)).toBe(0);
     const release = holdNextAttempt();
-    const pass = reconsiderDueOverdueThresholds(Date.now());
+    const firstPass = reconsiderDueOverdueThresholds(Date.now());
     await vi.waitFor(() => expect(attempts.ids).toHaveLength(1));
 
     // Meanwhile the rule's threshold is raised, the deadline moves away, and
@@ -451,12 +504,202 @@ describe("a task.overdue rule", () => {
 
     // Released, the held attempt finds five minutes overdue and skips.
     release();
-    expect(await pass).toEqual({ attempted: 1, executed: 0 });
+    expect(await firstPass).toEqual(pass(1, 0));
     await settled([threshold, 3]);
 
     // The newer wait keeps the two-hour threshold.
     expect(await reconsider(at(held + 6 + 120 - 1))).toEqual(NOTHING_DUE);
-    expect(await reconsider(at(held + 6 + 120))).toEqual({ attempted: 1, executed: 1 });
+    expect(await reconsider(at(held + 6 + 120))).toEqual(pass(1, 1));
     expect(statusesOf(threshold)).toEqual(["skipped", "skipped", "skipped", "succeeded"]);
+  });
+});
+
+describe("a rule edited while its wait is parked", () => {
+  it("waits for a lowered threshold from the edit on", async () => {
+    openTask({ dueAt: DEADLINE });
+    const threshold = overdueRule({ type: "overdue_by", minutes: 120 });
+    const notified = new Set<string>();
+    expect(scan(NOW, notified)).toBe(1);
+    await settled([threshold, 1]);
+
+    // Twenty minutes overdue when the threshold comes down to thirty.
+    updateAutomationRule(threshold.id, { condition: { type: "overdue_by", minutes: 30 } });
+    expect(await reconsider(at(10))).toEqual(pass(1, 0));
+    await settled([threshold, 2]);
+    expect(await reconsider(at(whenDue(30) - 1))).toEqual(NOTHING_DUE);
+    expect(await reconsider(at(whenDue(30)))).toEqual(pass(1, 1));
+    expect(statusesOf(threshold)).toEqual(["skipped", "skipped", "succeeded"]);
+
+    // No second event, and nothing left for the threshold it parked with.
+    expect(scan(at(whenDue(120)), notified)).toBe(0);
+    expect(await reconsider(at(whenDue(120)))).toEqual(NOTHING_DUE);
+    expect(statusesOf(threshold)).toHaveLength(3);
+  });
+
+  it("runs at the next pass when a lowered threshold is already met", async () => {
+    openTask({ dueAt: DEADLINE });
+    const threshold = overdueRule({ type: "overdue_by", minutes: 120 });
+    const notified = new Set<string>();
+    expect(scan(NOW, notified)).toBe(1);
+    await settled([threshold, 1]);
+
+    updateAutomationRule(threshold.id, { condition: { type: "overdue_by", minutes: 5 } });
+    expect(await reconsider(at(10))).toEqual(pass(1, 1));
+    expect(statusesOf(threshold)).toEqual(["skipped", "succeeded"]);
+    expect(scan(at(11), notified)).toBe(0);
+    expect(await reconsider(at(whenDue(120)))).toEqual(NOTHING_DUE);
+  });
+
+  it("waits for a raised threshold", async () => {
+    openTask({ dueAt: DEADLINE });
+    const threshold = overdueRule({ type: "overdue_by", minutes: 30 });
+    expect(scan(NOW)).toBe(1);
+    await settled([threshold, 1]);
+
+    // Fifteen minutes overdue when the threshold goes up to two hours.
+    updateAutomationRule(threshold.id, { condition: { type: "overdue_by", minutes: 120 } });
+    expect(await reconsider(at(5))).toEqual(pass(1, 0));
+    await settled([threshold, 2]);
+    expect(await reconsider(at(whenDue(30)))).toEqual(NOTHING_DUE);
+    expect(await reconsider(at(whenDue(120)))).toEqual(pass(1, 1));
+    expect(statusesOf(threshold)).toEqual(["skipped", "skipped", "succeeded"]);
+  });
+
+  it("is evaluated at the next pass, once, when its threshold is removed", async () => {
+    openTask({ dueAt: DEADLINE });
+    const threshold = overdueRule(OVERDUE_BY_60);
+    const notified = new Set<string>();
+    expect(scan(NOW, notified)).toBe(1);
+    await settled([threshold, 1]);
+
+    updateAutomationRule(threshold.id, { condition: { type: "always" } });
+    expect(await reconsider(at(10))).toEqual(pass(1, 1));
+    expect(statusesOf(threshold)).toEqual(["skipped", "succeeded"]);
+    expect(scan(at(11), notified)).toBe(0);
+    expect(await reconsider(at(11))).toEqual(NOTHING_DUE);
+    expect(await reconsider(at(whenDue(60)))).toEqual(NOTHING_DUE);
+  });
+
+  it("does not run when its threshold is removed and what is left does not hold", async () => {
+    openTask({ dueAt: DEADLINE });
+    const threshold = overdueRule(OVERDUE_BY_60);
+    expect(scan(NOW)).toBe(1);
+    await settled([threshold, 1]);
+
+    // The Task carries no label.
+    updateAutomationRule(threshold.id, { condition: URGENT });
+    expect(await reconsider(at(10))).toEqual(pass(1, 0));
+    await settled([threshold, 2]);
+    expect(await reconsider(at(whenDue(60)))).toEqual(NOTHING_DUE);
+    expect(await reconsider(at(24 * 60))).toEqual(NOTHING_DUE);
+    expect(statusesOf(threshold)).toEqual(["skipped", "skipped"]);
+  });
+
+  it("still needs the rest of the edited condition", async () => {
+    openTask({ dueAt: DEADLINE });
+    const threshold = overdueRule({ type: "overdue_by", minutes: 120 });
+    expect(scan(NOW)).toBe(1);
+    await settled([threshold, 1]);
+
+    updateAutomationRule(threshold.id, {
+      condition: { type: "and", children: [{ type: "overdue_by", minutes: 30 }, URGENT] },
+    });
+    expect(await reconsider(at(10))).toEqual(pass(1, 0));
+    await settled([threshold, 2]);
+    // The lowered threshold is reached; the label is still missing.
+    expect(await reconsider(at(whenDue(30)))).toEqual(pass(1, 0));
+    await settled([threshold, 3]);
+    expect(await reconsider(at(24 * 60))).toEqual(NOTHING_DUE);
+    expect(statusesOf(threshold)).toEqual(["skipped", "skipped", "skipped"]);
+  });
+
+  it("is not run again for an occurrence that already ran", async () => {
+    openTask({ dueAt: DEADLINE });
+    const threshold = overdueRule(OVERDUE_BY_60);
+    expect(scan(NOW)).toBe(1);
+    await settled([threshold, 1]);
+    expect(await reconsider(at(whenDue(60)))).toEqual(pass(1, 1));
+
+    updateAutomationRule(threshold.id, { condition: { type: "always" } });
+    expect(await reconsider(at(whenDue(60) + 1))).toEqual(NOTHING_DUE);
+    expect(statusesOf(threshold)).toEqual(["skipped", "succeeded"]);
+  });
+});
+
+describe("an attempt that throws", () => {
+  it("is tried on the next pass, and leaves the other waits to this pass", async () => {
+    openTask({ dueAt: DEADLINE });
+    openTask({ dueAt: DEADLINE });
+    const threshold = overdueRule(OVERDUE_BY_60);
+    expect(scan(NOW)).toBe(2);
+    await settled([threshold, 2]);
+    attempts.ids.length = 0;
+    vi.setSystemTime(at(whenDue(60)));
+
+    attempts.failNext = "before";
+    expect(await reconsiderDueOverdueThresholds(Date.now())).toEqual(pass(2, 1, 1));
+    await settled([threshold, 3]);
+    // Each wait was attempted once in that pass; the thrown one was not revisited.
+    expect(attempts.ids).toHaveLength(2);
+    expect(new Set(attempts.ids).size).toBe(2);
+    expect(statusesOf(threshold)).toEqual(["skipped", "skipped", "succeeded"]);
+
+    expect(await reconsider(at(whenDue(60) + 1))).toEqual(pass(1, 1));
+    expect(statusesOf(threshold)).toEqual(["skipped", "skipped", "succeeded", "succeeded"]);
+    expect(await reconsider(at(whenDue(60) + 2))).toEqual(NOTHING_DUE);
+  });
+
+  it("is not tried again once it had started", async () => {
+    openTask({ dueAt: DEADLINE });
+    const threshold = overdueRule(OVERDUE_BY_60);
+    expect(scan(NOW)).toBe(1);
+    await settled([threshold, 1]);
+    attempts.ids.length = 0;
+    vi.setSystemTime(at(whenDue(60)));
+
+    // Its actions ran before the failure; the run row is there to show it.
+    attempts.failNext = "after";
+    expect(await reconsiderDueOverdueThresholds(Date.now())).toEqual(pass(1, 0, 1));
+    await settled([threshold, 2]);
+    expect(statusesOf(threshold)).toEqual(["skipped", "succeeded"]);
+
+    expect(await reconsider(at(whenDue(60) + 1))).toEqual(NOTHING_DUE);
+    expect(await reconsider(at(24 * 60))).toEqual(NOTHING_DUE);
+    expect(attempts.ids).toHaveLength(1);
+    expect(statusesOf(threshold)).toEqual(["skipped", "succeeded"]);
+  });
+
+  it("does not bring its wait back over a newer occurrence", async () => {
+    const { mission } = openTask({ dueAt: DEADLINE });
+    const threshold = overdueRule(OVERDUE_BY_60);
+    const notified = new Set<string>();
+    expect(scan(NOW, notified)).toBe(1);
+    await settled([threshold, 1]);
+    attempts.ids.length = 0;
+    const held = whenDue(60);
+
+    // The pass claims the wait and its attempt is held.
+    attempts.failNext = "before";
+    const release = holdNextAttempt();
+    expect(scan(at(held), notified)).toBe(0);
+    const firstPass = reconsiderDueOverdueThresholds(Date.now());
+    await vi.waitFor(() => expect(attempts.ids).toHaveLength(1));
+
+    // Meanwhile the Task is reported overdue again, already past its
+    // threshold, so the rule runs at that event and no wait is parked.
+    updateMission(mission.id, { dueAt: at(held + 30).toISOString() });
+    expect(scan(at(held + 11), notified)).toBe(0);
+    updateMission(mission.id, { dueAt: at(held - 49).toISOString() });
+    expect(scan(at(held + 11), notified)).toBe(1);
+    await settled([threshold, 2]);
+
+    // Released, the held attempt throws before it starts.
+    release();
+    expect(await firstPass).toEqual(pass(1, 0, 1));
+    expect(await reconsider(at(held + 12))).toEqual(NOTHING_DUE);
+    expect(await reconsider(at(24 * 60))).toEqual(NOTHING_DUE);
+    expect(statusesOf(threshold)).toEqual(["skipped", "succeeded"]);
+    // One attempt by a pass in all: the newer occurrence ran at its own event.
+    expect(attempts.ids.filter((id) => id !== "null")).toHaveLength(1);
   });
 });
