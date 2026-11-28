@@ -7,6 +7,7 @@ import type {
 } from "@orcy/shared";
 import type { AutomationEvaluationContext } from "./automationContextBuilder.js";
 import * as pluginManager from "../plugins/pluginManager.js";
+import { storedDeadlineEpochMs } from "../lib/storedDeadline.js";
 
 /** Maximum nesting depth allowed for recursive AND/OR/NOT condition trees before {@link ConditionDepthExceededError} is thrown. */
 export const MAX_CONDITION_DEPTH = 5;
@@ -288,10 +289,15 @@ function evaluateOverdueBy(
     return { matched: false, conditionType: "overdue_by", reason: "Missing mission context" };
   }
   const dueAt = ctx.mission.dueAt;
-  if (!dueAt) {
-    return { matched: false, conditionType: "overdue_by", reason: "Mission has no dueAt" };
+  // Read like the overdue scan: a legacy SQLite timestamp without an offset is UTC, not local time.
+  const dueMs = dueAt === null ? null : storedDeadlineEpochMs(dueAt);
+  if (dueMs === null) {
+    return {
+      matched: false,
+      conditionType: "overdue_by",
+      reason: dueAt === null ? "Mission has no dueAt" : "Mission dueAt is not a timestamp",
+    };
   }
-  const dueMs = new Date(dueAt).getTime();
   const nowMs = Date.now();
   const overdueMs = nowMs - dueMs;
   const overdueMinutes = overdueMs / 60000;
@@ -301,6 +307,36 @@ function evaluateOverdueBy(
     conditionType: "overdue_by",
     reason: `Overdue by ${overdueMinutes.toFixed(1)} min ${matched ? ">=" : "<"} ${minutes} min`,
   };
+}
+
+/**
+ * Fewest minutes among the `overdue_by` leaves an unmet condition result is
+ * still waiting on, or null when none is. A leaf under `not` is satisfied while
+ * its threshold is unmet, so it never waits.
+ */
+export function pendingOverdueByMinutes(
+  condition: AutomationCondition,
+  result: AutomationConditionResult | undefined,
+  inverted = false,
+): number | null {
+  if (!result) return null;
+  switch (condition.type) {
+    case "and":
+    case "or": {
+      const waiting = (condition.children ?? [])
+        .map((child, index) => pendingOverdueByMinutes(child, result.children?.[index], inverted))
+        .filter((minutes): minutes is number => minutes !== null);
+      return waiting.length > 0 ? Math.min(...waiting) : null;
+    }
+    case "not":
+      return pendingOverdueByMinutes(condition.child, result.children?.[0], !inverted);
+    case "overdue_by":
+      return !inverted && !result.matched && Number.isFinite(condition.minutes)
+        ? condition.minutes
+        : null;
+    default:
+      return null;
+  }
 }
 
 function evaluateLabelContains(

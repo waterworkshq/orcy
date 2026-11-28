@@ -12,6 +12,10 @@ import { generateAllDigests as generateAllHabitatDigests } from "./habitatDigest
 import { generateAllDigests as generateAllNotificationDigests } from "./notificationDigestService.js";
 import { regenerateAllSkills } from "./habitatSkillService.js";
 import { runAllScans } from "./automationScanService.js";
+import {
+  OVERDUE_TERMINAL_STATUSES,
+  reconsiderDueOverdueThresholds,
+} from "./automationThresholdReconsider.js";
 import { runScheduledClearance } from "./notificationClearanceService.js";
 import {
   getStalePluginRunThresholdMinutes,
@@ -53,7 +57,7 @@ export function checkOverdueTasks(
       .innerJoin(missions, eq(tasks.missionId, missions.id))
       .where(
         and(
-          notInArray(tasks.status, ["done", "approved", "failed"]),
+          notInArray(tasks.status, [...OVERDUE_TERMINAL_STATUSES]),
           or(
             sql`${deadlineJulianday(missions.dueAt)} < julianday('now')`,
             sql`${deadlineJulianday(missions.slaDeadlineAt)} < julianday('now')`,
@@ -113,6 +117,18 @@ export function startAllSchedulers(log: FastifyBaseLogger): { stop: () => void }
       checkOverdueTasks(overdueNotifiedIds, (err) => {
         log.error({ err }, "Error checking overdue tasks");
       });
+    }, 60_000),
+  );
+
+  intervals.push(
+    setInterval(() => {
+      reconsiderDueOverdueThresholds()
+        .then((report) => {
+          if (report.attempted > 0) log.info(report, "Overdue thresholds reconsidered");
+        })
+        .catch((err) => {
+          log.error({ err }, "Error reconsidering overdue thresholds");
+        });
     }, 60_000),
   );
 

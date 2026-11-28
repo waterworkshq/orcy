@@ -1310,6 +1310,7 @@ Server-side rules that react to events with bounded actions:
 | `automationSimulationService.ts` | Preview — condition tree, action previews, no side effects |
 | `automationEventService.ts` | Ingests server events → finds matching rules → applies guards |
 | `automationScanService.ts` | Scheduled scans (mission_blocked, sprint_ending, agent_silent, evidence_gap_open, signal_pattern_clustered, agent_quality_degraded, orphan_mission_unmapped) |
+| `automationThresholdReconsider.ts` | Re-attempts a `task.overdue` rule whose `overdue_by` threshold was unmet when the event arrived, once the threshold is reached; one pass at a time, no second event, dropped when the rule, Task or deadline is no longer eligible |
 | `automationTemplateRenderer.ts` | `{{task.title}}` token substitution with ~30 allowed tokens |
 
 ### Safety Guards
