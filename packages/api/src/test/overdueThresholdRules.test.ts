@@ -59,6 +59,28 @@ vi.mock("../services/automationAttemptLifecycle.js", async (importOriginal) => {
   };
 });
 
+/**
+ * Wraps the real run repository so a test can make the run count a pass takes
+ * before an attempt fail, as a broken database would.
+ */
+const counts = vi.hoisted(() => ({ failNextBeforeAttempt: false }));
+vi.mock("../repositories/automationRuleRun.js", async (importOriginal) => {
+  const actual = await importOriginal<
+    typeof import("../repositories/automationRuleRun.js")
+  >();
+  return {
+    ...actual,
+    countRunsByFingerprint: (habitatId: string, fingerprint: string) => {
+      // Only that count carries the trigger id a pass gives its attempts.
+      if (counts.failNextBeforeAttempt && fingerprint.includes("scan:overdue_by:")) {
+        counts.failNextBeforeAttempt = false;
+        throw new Error("injected: the run count before the attempt failed");
+      }
+      return actual.countRunsByFingerprint(habitatId, fingerprint);
+    },
+  };
+});
+
 const NOW = new Date("2026-10-17T12:00:00.500Z");
 const MINUTE = 60_000;
 /** Ten minutes before NOW. */
@@ -576,6 +598,33 @@ describe("a task.overdue rule", () => {
     expect(await reconsider(at(whenDue(60) + 1))).toEqual(NOTHING_DUE);
   });
 
+  it("reads the rule again after an attempt, so one disabled meanwhile is not run for the next wait", async () => {
+    openTask({ dueAt: DEADLINE });
+    openTask({ dueAt: DEADLINE });
+    const threshold = overdueRule(OVERDUE_BY_60);
+    expect(scan(NOW)).toBe(2);
+    await settled([threshold, 2]);
+    attempts.ids.length = 0;
+
+    // The first wait's attempt is held inside the lifecycle.
+    vi.setSystemTime(at(whenDue(60)));
+    const release = holdNextAttempt();
+    const firstPass = reconsiderDueOverdueThresholds(Date.now());
+    await vi.waitFor(() => expect(attempts.ids).toHaveLength(1));
+
+    // Meanwhile the rule is disabled.
+    setRuleEnabled(threshold.id, false);
+    release();
+    expect(await firstPass).toEqual(pass(1, 1));
+    await settled([threshold, 3]);
+
+    // The held attempt had already started. The second wait is dropped, not
+    // run on the rule as it was before.
+    expect(attempts.ids).toHaveLength(1);
+    expect(statusesOf(threshold)).toEqual(["skipped", "skipped", "succeeded"]);
+    expect(await reconsider(at(whenDue(60) + 1))).toEqual(NOTHING_DUE);
+  });
+
   it("does not let an attempt already in flight overwrite a newer wait", async () => {
     const { mission } = openTask({ dueAt: DEADLINE });
     const threshold = overdueRule(OVERDUE_BY_60);
@@ -740,6 +789,27 @@ describe("an attempt that throws", () => {
     // Each wait was attempted once in that pass; the thrown one was not revisited.
     expect(attempts.ids).toHaveLength(2);
     expect(new Set(attempts.ids).size).toBe(2);
+    expect(statusesOf(threshold)).toEqual(["skipped", "skipped", "succeeded"]);
+
+    expect(await reconsider(at(whenDue(60) + 1))).toEqual(pass(1, 1));
+    expect(statusesOf(threshold)).toEqual(["skipped", "skipped", "succeeded", "succeeded"]);
+    expect(await reconsider(at(whenDue(60) + 2))).toEqual(NOTHING_DUE);
+  });
+
+  it("is tried on the next pass when the run count before it fails", async () => {
+    openTask({ dueAt: DEADLINE });
+    openTask({ dueAt: DEADLINE });
+    const threshold = overdueRule(OVERDUE_BY_60);
+    expect(scan(NOW)).toBe(2);
+    await settled([threshold, 2]);
+    attempts.ids.length = 0;
+    vi.setSystemTime(at(whenDue(60)));
+
+    counts.failNextBeforeAttempt = true;
+    expect(await reconsiderDueOverdueThresholds(Date.now())).toEqual(pass(2, 1, 1));
+    await settled([threshold, 3]);
+    // The wait whose count failed was not attempted; the other one ran.
+    expect(attempts.ids).toHaveLength(1);
     expect(statusesOf(threshold)).toEqual(["skipped", "skipped", "succeeded"]);
 
     expect(await reconsider(at(whenDue(60) + 1))).toEqual(pass(1, 1));

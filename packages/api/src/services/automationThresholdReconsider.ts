@@ -102,7 +102,8 @@ function stillCurrent(key: string, entry: ParkedThreshold): boolean {
 
 /**
  * The parked rule and Task as they are now, or null when either stopped being
- * eligible. Each rule is read once per pass: many Tasks wait on one rule.
+ * eligible. A rule is read once between attempts: many Tasks wait on one
+ * rule, and an attempt yields, so the cache is dropped after each.
  */
 function parkedTarget(
   entry: ParkedThreshold,
@@ -164,8 +165,10 @@ async function runPass(nowMs: number): Promise<PassReport> {
     parked.delete(key);
     report.attempted++;
     const triggerEventId = `scan:overdue_by:${entry.taskId}:${entry.habitatId}`;
-    const runsBefore = runsRecorded(entry, triggerEventId);
+    // Null until the runs recorded before the attempt were counted.
+    let runsBefore: number | null = null;
     try {
+      runsBefore = runsRecorded(entry, triggerEventId);
       const disposition = await attemptRuleRun({
         rule: target.rule,
         source: "scan",
@@ -200,8 +203,8 @@ async function runPass(nowMs: number): Promise<PassReport> {
       // Actions run only after the lifecycle reserves a run row for the
       // attempt, so one more run than before means this failure may have
       // left effects behind. That wait is left alone; any other threw before
-      // it began and is tried again on the next pass.
-      if (attemptReserved(entry, triggerEventId, runsBefore)) {
+      // the attempt began and is tried again on the next pass.
+      if (runsBefore !== null && attemptReserved(entry, triggerEventId, runsBefore)) {
         logger.error(
           { err, ruleId: entry.ruleId, taskId: entry.taskId },
           "Overdue threshold attempt failed after it started; it is not retried",
@@ -214,6 +217,9 @@ async function runPass(nowMs: number): Promise<PassReport> {
         requeued.push([key, entry]);
       }
     }
+    // The attempt yielded, and the rule may have been disabled, edited or
+    // deleted meanwhile. Later waits read it again.
+    rules.clear();
   }
   // A newer wait for the same rule and Task always wins. A requeued wait that
   // a newer occurrence superseded meanwhile is dropped by the next pass.
