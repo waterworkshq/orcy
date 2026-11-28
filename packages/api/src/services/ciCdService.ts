@@ -70,7 +70,7 @@ interface GitHubWorkflowJobEvent {
     name?: string;
     status: string;
     conclusion?: string | null;
-    head_branch: string;
+    head_branch: string | null;
     head_sha?: string;
     run_id: number;
     repository?: { full_name?: string };
