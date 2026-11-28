@@ -9,6 +9,7 @@ interface GeneralTabProps {
   onUpdate: (habitat: import("../../../types/index.js").PublicHabitat) => void;
   onClose: () => void;
   onSavingChange?: (saving: boolean) => void;
+  onFailedSaveChange?: (hasFailedSave: boolean) => void;
   onExportOpen: () => void;
   onImportOpen: () => void;
   onDeleteOpen: () => void;
@@ -26,6 +27,7 @@ export const GeneralTab = forwardRef<GeneralTabHandle, GeneralTabProps>(function
     onUpdate,
     onClose,
     onSavingChange,
+    onFailedSaveChange,
     onExportOpen,
     onImportOpen,
     onDeleteOpen,
@@ -39,6 +41,10 @@ export const GeneralTab = forwardRef<GeneralTabHandle, GeneralTabProps>(function
   useEffect(() => {
     onSavingChange?.(saving);
   }, [saving, onSavingChange]);
+
+  useEffect(() => {
+    onFailedSaveChange?.(error !== null);
+  }, [error, onFailedSaveChange]);
 
   const handleSave = useCallback(async () => {
     const saved = await saveSettings(

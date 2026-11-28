@@ -240,6 +240,7 @@ export function HabitatPage() {
   useEffect(() => {
     if (prevHabitatIdRef.current !== habitatId) {
       setCreateTaskDialog((dialog) => dialog?.habitatId === habitatId ? dialog : null);
+      setShowBoardSettings(false);
       clearMissionSelection();
       clearSelectionOnHabitatChange(habitatId ?? "");
     }
@@ -552,12 +553,15 @@ export function HabitatPage() {
       )}
       {board && showBoardSettings && (
         <HabitatSettingsDialog
+          key={board.id}
           habitat={board}
           open={showBoardSettings}
           onClose={() => setShowBoardSettings(false)}
-          onUpdate={(_b) => {
+          onUpdate={(_b, options) => {
             qc.invalidateQueries({ queryKey: queryKeys.habitats.detail(habitatId!) });
-            setShowBoardSettings(false);
+            if (!options?.keepOpen) {
+              setShowBoardSettings(false);
+            }
           }}
           onDelete={() => {
             setShowBoardSettings(false);
