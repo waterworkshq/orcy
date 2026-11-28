@@ -17,8 +17,8 @@
  *      an actionable message.
  *   3. No bare `pnpm` is ever invoked and no global pnpm is installed
  *      (forbidden-command stubs fail the test if touched).
- *   4. Download, extraction, build, and the final `exec node …installer`
- *      order are unchanged.
+ *   4. Download, extraction, build, staging and the installer keep their order,
+ *      all of it under the one supervisor (see 8).
  *   5. The installer is handed off as a STANDALONE copy: the built installer
  *      package is deployed, production-only, into ~/.orcy/installer through
  *      the same pinned runner once the build is done — carrying the dependency
@@ -36,23 +36,27 @@
  *      terminal instead, so the interactive wizard can read its answers.
  *   8. One installer run at a time per ORCY_HOME. The lock is a directory,
  *      created atomically; a second run stops before it touches anything
- *      and is told which lock to remove by hand if no run is active. The
- *      lock is held until nothing of the run is running — on success, failure,
- *      a termination request — is released only by the run that created it,
- *      kept and named when something of the run is still running, and the
- *      installer's exit status becomes the script's. A signal sent to the
- *      script's process stops the installer and every process it started,
- *      before the lock is released, with no process-listing tool where there
- *      is a /proc to look at; the dead waiting to be reaped do not count as
- *      running; the installer keeps reading the terminal, and Ctrl-Z and
- *      resume are passed on; and an
+ *      and is told which lock to remove by hand if no run is active. From the
+ *      download to the installer, the work runs in one process group under a
+ *      supervisor. The lock is held until the work has ended and nothing of
+ *      the run is running — a worker left behind by the install, the build or
+ *      the staging keeps it, whatever became of that step — on success,
+ *      failure, a termination request; it is released only by the run that
+ *      created it, kept and named when something of the run is still running,
+ *      and the work's exit status becomes the script's. A signal sent to the
+ *      script's process stops the work and every process it started, before
+ *      the lock is released, and nothing outside the run's group; with no
+ *      process-listing tool where there is a /proc to look at; the dead
+ *      waiting to be reaped do not count as running; the installer keeps
+ *      reading the terminal, and Ctrl-Z and resume are passed on; and an
  *      interrupted or cancelled run never exits 0. An installer left moved
  *      aside by an interrupted promotion is restored before anything fallible
  *      runs. A stale backup that cannot be cleared stops promotion with the
  *      working installer untouched; a backup that cannot be deleted after
  *      promotion does not stop the handoff.
- *   9. The supervisor reaches node as the program that was written: the shell
- *      script parses, and the program inside it parses.
+ *   9. The supervisor, and inside it the anchor, reach node as the programs
+ *      that were written, and the work reaches the shell as it was written:
+ *      the shell script parses, and so does each program inside it.
  */
 import { describe, it, expect, afterAll } from "vitest";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
@@ -81,14 +85,16 @@ function processTable(): [pid: string, args: string][] {
     .filter((row): row is RegExpExecArray => row !== null)
     .map((row) => [row[1], row[2]]);
 }
-/** The PID of a scenario's anchor — the process started for its installer's
- *  entry point, recognisable by the program it carries — or 0 when there is none.
- *  The supervisor carries that same program inside its own, and names the lock:
- *  that is what tells the two apart. */
+/** The PID of a scenario's anchor — the process the supervisor starts for its
+ *  work, recognisable by the program it carries and by the Orcy home it is
+ *  handed — or 0 when there is none. The supervisor carries that same program
+ *  inside its own and names the lock: that is what tells the two apart. */
 function anchorOf(home: string): number {
-  const entry = path.join(home, ".orcy", "installer", "dist", "index.js");
   const anchor = processTable().find(
-    ([, args]) => args.includes(entry) && args.includes("1 << 30") && !args.includes("ORCY_INSTALLER_LOCK"),
+    ([, args]) =>
+      args.includes(path.join(home, ".orcy")) &&
+      args.includes("1 << 30") &&
+      !args.includes("ORCY_INSTALLER_LOCK"),
   );
   return Number(anchor?.[0] ?? 0);
 }
@@ -102,7 +108,10 @@ afterAll(() => {
     if (fs.existsSync(worker)) {
       stopFixture(
         fs.readFileSync(worker, "utf8").trim(),
-        (args) => args.includes("setInterval(() => {}, 1000)") || /^build[\s\S]{0,2}orker \(1\)$/.test(args.trim()),
+        (args) =>
+          args.includes("setInterval(() => {}, 1000)") ||
+          args.includes("from-a-worker") ||
+          /^build[\s\S]{0,2}orker \(1\)$/.test(args.trim()),
       );
     }
     const anchor = anchorOf(home);
@@ -196,6 +205,17 @@ async function until(condition: () => boolean): Promise<void> {
   }
 }
 
+/** The program of a worker that a step leaves behind (`buildScenario`'s `workerAt`):
+ *  it waits for its permit, then writes into the directory it was started in. */
+const LEFTOVER_WORKER = [
+  "const fs = require(\"node:fs\");",
+  "const timer = setInterval(() => {",
+  "  if (!fs.existsSync(process.env.ORCY_FAKE_WORKER_PERMIT)) return;",
+  "  clearInterval(timer);",
+  "  fs.writeFileSync(\"from-a-worker\", \"written by a worker the step left behind\\n\");",
+  "}, 20);",
+].join("");
+
 const onExit = (child: ChildProcess): Promise<void> =>
   new Promise<void>((resolve) => child.once("exit", () => resolve()));
 
@@ -218,6 +238,10 @@ interface Scenario {
   installer: InstallerBehavior;
   /** How long the scenario's (successful) build step takes. */
   slowBuildMs?: number;
+  /** The step that leaves a worker behind, still at work once the step is over. */
+  workerAt?: "install" | "build" | "staging";
+  /** Whether the build step fails, with status 47. */
+  failBuild?: boolean;
   /** Whether another run's lock replaces the scenario's during its build. */
   swapLockDuringBuild?: boolean;
   /** `<home>/supervisor.clock` — what the supervisor is told the time is, once
@@ -236,8 +260,10 @@ interface Scenario {
  * left by another run; `installer` drives the fake installer; `failBackupRemoval`
  * makes `rm` refuse to remove the previous installer's backup; `slowBuildMs`
  * makes the (successful) build step take that long; `swapLockDuringBuild` replaces the
- * lock with another run's while the build runs; `clock` puts the supervisor's
- * clock in the test's hand, started by the installer on its way out.
+ * lock with another run's while the build runs; `workerAt` makes that step leave
+ * a worker behind, in the source tree, until `worker-permit` exists in the HOME;
+ * `failBuild` makes the build step fail; `clock` puts the supervisor's clock in
+ * the test's hand, started by the installer on its way out.
  */
 
 /** What the fake installer should do once it has started: wait, exit with a status, replace the lock, leave a child behind. */
@@ -274,6 +300,8 @@ function buildScenario(opts: {
   failBackupRemoval?: boolean;
   slowBuildMs?: number;
   swapLockDuringBuild?: boolean;
+  workerAt?: "install" | "build" | "staging";
+  failBuild?: boolean;
   clock?: boolean;
 }): Scenario {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "orcy-installsh-"));
@@ -496,9 +524,19 @@ printf 'skill\\n' > "$dir/packages/installer/skills/overview.md"
   // in for the real one: it stages the built package files and injects the
   // workspace package as a real copy, under the last argument as the target.
   // With failDeploy it reports the failure the real one would.
+  // A step that leaves a worker behind — `workerAt` names it. The worker is a
+  // real process of the run, in the run's process group, and outlives its step:
+  // it writes into the source tree it was started in once its permit exists.
+  const leaveWorker = (step: "install" | "build" | "staging"): string =>
+    opts.workerAt === step
+      ? `
+    node -e '${LEFTOVER_WORKER}' </dev/null >/dev/null 2>&1 &
+    echo $! > "$ORCY_FAKE_CHILD_PID"`
+      : "";
   const deploy = `
 case "$*" in
   *" -r build")
+    [ -z "$ORCY_FAKE_FAIL_BUILD" ] || exit 47${leaveWorker("build")}
     [ -z "$ORCY_FAKE_BUILD_MS" ] || node -e 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.argv[1]))' "$ORCY_FAKE_BUILD_MS"
     if [ -n "$ORCY_FAKE_SWAP_LOCK" ]; then
       rm -rf "${path.join(home, ".orcy", "bootstrap.lock")}"
@@ -506,7 +544,11 @@ case "$*" in
       echo 424242 > "${path.join(home, ".orcy", "bootstrap.lock")}/pid"
     fi
     ;;
+  *" install "*)
+${leaveWorker("install")}
+    ;;
   *" deploy "*)
+${leaveWorker("staging")}
     for a in "$@"; do target="$a"; done
     mkdir -p "$target/dist" "$target/skills" "$target/node_modules/@orcy"
     cp "$PWD/packages/installer/dist/index.js" "$target/dist/" 2>/dev/null
@@ -563,6 +605,8 @@ exec "${resolveBin("rm")}" "$@"
     installer: { clock: opts.clock, ...opts.installer },
     slowBuildMs: opts.slowBuildMs,
     swapLockDuringBuild: opts.swapLockDuringBuild,
+    workerAt: opts.workerAt,
+    failBuild: opts.failBuild,
     clock,
   };
 }
@@ -577,6 +621,9 @@ function installerEnv(s: Scenario): NodeJS.ProcessEnv {
     ORCY_FAKE_INSTALLER: JSON.stringify(s.installer),
     ORCY_FAKE_BUILD_MS: s.slowBuildMs ? String(s.slowBuildMs) : "",
     ORCY_FAKE_SWAP_LOCK: s.swapLockDuringBuild ? "1" : "",
+    ORCY_FAKE_WORKER_AT: s.workerAt ?? "",
+    ORCY_FAKE_FAIL_BUILD: s.failBuild ? "1" : "",
+    ORCY_FAKE_WORKER_PERMIT: path.join(s.home, "worker-permit"),
     ORCY_FAKE_CHILD_PID: path.join(s.home, "child.pid"),
     ORCY_FAKE_INSTALLER_PID: path.join(s.home, "installer.pid"),
     ORCY_FAKE_CLOCK: s.clock,
@@ -1056,6 +1103,62 @@ describe("install.sh — one installer run at a time", () => {
     process.kill(worker, "SIGKILL");
   }, 15_000);
 
+  it.each(["install", "build", "staging"] as const)(
+    "keeps the lock, and says which one to remove, once a run whose %s left a worker behind has ended",
+    (step) => {
+      // The run itself went well: the installer ran and exited 0. Its worker is
+      // still at work in the tree the next run would replace, so the lock is not
+      // this run's to give back — whichever step started the worker.
+      const s = buildScenario({ workerAt: step });
+      const r = runInstallSh(s);
+      expect(fs.existsSync(s.markerPath)).toBe(true);
+      expect(r.status).toBe(1);
+      expect(output(r)).toContain("still running, so the lock is kept");
+      expect(output(r)).toContain(`remove ${s.lockDir} and run this again.`);
+      expect(fs.existsSync(s.lockDir)).toBe(true);
+      const worker = Number(fs.readFileSync(path.join(s.home, "child.pid"), "utf8"));
+      expect(isRunning(worker)).toBe(true);
+      process.kill(worker, "SIGKILL");
+    },
+    15_000,
+  );
+
+  it("keeps the lock while a failed run's build worker is still at work, so a second run cannot take the tree over under it", async () => {
+    // The build leaves a worker behind; the run then fails at staging and ends.
+    // The worker is still at work in the source tree, which a second run would
+    // delete and extract anew under it — so the lock is not the failed run's to
+    // give back while its worker is.
+    const s = buildScenario({ failDeploy: true, workerAt: "build" });
+    const first = runInstallSh(s);
+    expect(first.status).toBe(1);
+    expect(output(first)).toMatch(/failed to prepare the installer/i);
+    const worker = Number(fs.readFileSync(path.join(s.home, "child.pid"), "utf8"));
+    expect(worker).toBeGreaterThan(0);
+    expect(isRunning(worker)).toBe(true);
+    expect(fs.existsSync(s.lockDir)).toBe(true);
+    expect(output(first)).toContain("still running, so the lock is kept");
+    // The second run stops before it touches anything: the tree stays the first run's.
+    const before = readLog(s);
+    const second = runInstallSh(s);
+    expect(second.status).toBe(1);
+    expect(output(second)).toMatch(/another orcy installer run may be in progress/i);
+    expect(readLog(s)).toEqual(before);
+    // The worker's write lands in the tree it was started in — and the lock
+    // outlives the worker, as the first run said: by hand it goes.
+    fs.writeFileSync(path.join(s.home, "worker-permit"), "");
+    await until(() => !isRunning(worker));
+    expect(fs.readFileSync(path.join(s.srcDir, "from-a-worker"), "utf8")).toContain("worker");
+    expect(fs.existsSync(s.lockDir)).toBe(true);
+  }, 20_000);
+
+  it("gives the run the status of the step that failed before the handoff, and releases the lock", () => {
+    const s = buildScenario({ failBuild: true });
+    const r = runInstallSh(s);
+    expect(r.status).toBe(47);
+    expect(fs.existsSync(s.markerPath)).toBe(false);
+    expect(fs.existsSync(s.lockDir)).toBe(false);
+  });
+
   it("releases the lock when the last process of the run ends at the deadline, not long before", async () => {
     // The supervisor's clock is the test's here. It starts at the installer's
     // exit, as the deadline does, and says the deadline has passed only once the
@@ -1225,27 +1328,51 @@ describe("install.sh — one installer run at a time", () => {
     expect(fs.existsSync(s.lockDir)).toBe(false);
   });
 
-  it("ends a run interrupted before the handoff with a failure status, not the finished step's success", async () => {
-    // The build is succeeding when the signal arrives. POSIX defers the trap
-    // until that step has exited; the run must then end as interrupted, before
-    // any installer is handed off to.
-    const s = buildScenario({ slowBuildMs: 1500 });
-    const child = spawn(resolveBin("sh"), [INSTALL_SH], {
-      env: installerEnv(s),
-      cwd: s.home,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    for (let i = 0; i < 100 && !readLog(s).some((l) => l.includes("-r build")); i++) {
-      await new Promise<void>((resolve) => setTimeout(resolve, 50));
-    }
-    expect(readLog(s).some((l) => l.includes("-r build"))).toBe(true);
-    const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
-    child.kill("SIGTERM");
-    await exited;
-    expect(child.exitCode).toBe(143);
-    expect(fs.existsSync(s.markerPath)).toBe(false);
-    expect(fs.existsSync(s.lockDir)).toBe(false);
-  });
+  it.each([
+    ["SIGINT", 130],
+    ["SIGHUP", 129],
+    ["SIGQUIT", 131],
+    ["SIGTERM", 143],
+  ])(
+    "stops a build in progress and the worker it left behind on %s, then releases the lock and reports %i",
+    async (name, status) => {
+      // The build is succeeding, a worker of its own already at work beside it,
+      // when the signal reaches the script's process — the supervisor's, now. It
+      // stops the whole group at once, and the run ends as interrupted, before
+      // any installer is handed off to. The lock is released only once the
+      // worker has gone with the rest; a process outside the group is not this
+      // run's to stop.
+      const bystander = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+        stdio: "ignore",
+      });
+      try {
+        const s = buildScenario({ slowBuildMs: 10_000, workerAt: "build" });
+        const child = spawn(resolveBin("sh"), [INSTALL_SH], {
+          env: installerEnv(s),
+          cwd: s.home,
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        const childPidFile = path.join(s.home, "child.pid");
+        await until(() => fs.existsSync(childPidFile) && readLog(s).some((l) => l.includes("-r build")));
+        const worker = Number(fs.readFileSync(childPidFile, "utf8"));
+        expect(isRunning(worker)).toBe(true);
+        const done = onExit(child);
+        const at = Date.now();
+        process.kill(child.pid!, name);
+        await done;
+        // Stopped as it stood, not once the ten-second build had run out.
+        expect(Date.now() - at).toBeLessThan(8000);
+        expect(child.exitCode).toBe(status);
+        expect(fs.existsSync(s.markerPath)).toBe(false);
+        expect(isRunning(worker)).toBe(false);
+        expect(fs.existsSync(s.lockDir)).toBe(false);
+        expect(isRunning(bystander.pid!)).toBe(true);
+      } finally {
+        bystander.kill("SIGKILL");
+      }
+    },
+    15_000,
+  );
 
   it("never removes a lock another run has taken in the meantime", () => {
     // Only reachable if the user deletes a live lock by hand — but cleanup
@@ -1260,7 +1387,7 @@ describe("install.sh — one installer run at a time", () => {
   it("releases the lock when the run fails", () => {
     const s = buildScenario({ failDeploy: true });
     const r = runInstallSh(s);
-    expect(r.status).not.toBe(0);
+    expect(r.status).toBe(1);
     expect(fs.existsSync(s.lockDir)).toBe(false);
   });
 
@@ -1386,20 +1513,56 @@ describe.skipIf(!SCRIPT)("install.sh — interactive handoff through a terminal"
     expect(fs.existsSync(s.lockDir)).toBe(false);
     expect(isRunning(build)).toBe(false);
   });
+
+  it("stops on Ctrl-C at the terminal during the build — the build, its worker and all — and reports 130", async () => {
+    // The same, one step earlier: the terminal signals its foreground process
+    // group, the script's process alone, since the build and its worker run in
+    // a session of their own.
+    const s = buildScenario({ slowBuildMs: 10_000, workerAt: "build" });
+    const run = throughTerminal(s);
+    const childPidFile = path.join(s.home, "child.pid");
+    await until(() => fs.existsSync(childPidFile));
+    const worker = Number(fs.readFileSync(childPidFile, "utf8"));
+    expect(isRunning(worker)).toBe(true);
+    run.child.stdin!.write("\x03");
+    await run.done;
+    expect(run.child.exitCode, run.output()).toBe(130);
+    expect(fs.existsSync(s.lockDir)).toBe(false);
+    expect(isRunning(worker)).toBe(false);
+    expect(fs.existsSync(s.markerPath)).toBe(false);
+  });
 });
 
 describe("install.sh — the supervisor reaches node intact", () => {
+  /** What a quoted heredoc of install.sh holds, between its fences. */
+  const held = (name: string): string[] => {
+    const lines = fs.readFileSync(INSTALL_SH, "utf8").split("\n");
+    const from = lines.indexOf(`${name}=$(cat <<'EOF'`) + 1;
+    return lines.slice(from, lines.indexOf("EOF", from));
+  };
+
   it("is a script the shell parses, holding a program that node parses", () => {
     // `sh -n` alone passed a supervisor whose closing quote had been doubled:
     // still a valid script, and a program node refuses to run.
     expect(spawnSync(resolveBin("sh"), ["-n", INSTALL_SH]).status).toBe(0);
-    const lines = fs.readFileSync(INSTALL_SH, "utf8").split("\n");
-    const program = lines.slice(
-      lines.indexOf("SUPERVISOR=$(cat <<'EOF'") + 1,
-      lines.indexOf("EOF"),
-    );
+    const program = held("SUPERVISOR");
     expect(program.at(-1)).toBe("});");
     expect(() => new Script(program.join("\n"))).not.toThrow();
+  });
+
+  it("holds a work the shell parses, and inside the supervisor an anchor that node parses", () => {
+    // Each is handed on as one string, and parsed where it lands rather than
+    // where it is written: a doubled quote there is a script `sh -n` still takes.
+    const work = held("BOOTSTRAP");
+    expect(work.at(-1)).toBe('echo "==> Running installer..."');
+    expect(spawnSync(resolveBin("sh"), ["-n", "-c", work.join("\n")]).status).toBe(0);
+    const source = held("SUPERVISOR")
+      .join("\n")
+      .match(/\["-e", `([\s\S]*?)`, program, process\.execPath/)?.[1];
+    expect(source).toBeDefined();
+    // As node cooks it inside the supervisor's own template literal.
+    const anchor: string = new Script("`" + source + "`").runInNewContext({});
+    expect(() => new Script(anchor)).not.toThrow();
   });
 });
 

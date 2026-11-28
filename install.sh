@@ -6,12 +6,7 @@
 # Downloads the source from GitHub main branch, builds it, and runs the installer.
 
 set -e
-
 ORCY_HOME="${HOME}/.orcy"
-SRC_DIR="${ORCY_HOME}/src/orcy"
-CACHE_DIR="${ORCY_HOME}/cache"
-REPO_URL="https://github.com/waterworkshq/orcy"
-ARCHIVE_URL="${REPO_URL}/archive/refs/heads/main.tar.gz"
 
 echo "==> orcy installer"
 
@@ -39,9 +34,9 @@ echo "    Node $NODE_VERSION found"
 # One installer run at a time per ORCY_HOME: two would race on the source tree,
 # the staged installer, its promotion and the tree the wizard rebuilds. The lock
 # is a directory, because creating it is atomic: whoever creates it runs, and
-# it holds that run's PID. It is kept until the installer has exited and
-# nothing of the install is running — on success, failure, Ctrl-C or a
-# termination request. A lock that is already
+# it holds that run's PID. It is kept until the run's work has ended and nothing
+# of the run is running — on success, failure, Ctrl-C or a termination request —
+# whichever step left something behind. A lock that is already
 # there stops this run before it touches anything. It is never taken over
 # automatically: a run cannot tell a dead owner's lock from a live one's, and
 # removing the wrong one would let two runs through. One left by a run that
@@ -66,9 +61,9 @@ if ! mkdir "$LOCK_DIR" 2>/dev/null; then
 fi
 echo $$ > "$LOCK_DIR/pid"
 trap release_lock EXIT
-# An interruption before the handoff ends this run with the signal's own exit
-# status, once the step running in the foreground has exited (POSIX defers the
-# trap until then), so it never looks like a successful install.
+# An interruption before the supervisor has taken the run over ends it with the
+# signal's own exit status, so it never looks like a successful install. From
+# then on the supervisor answers for that, and for the lock.
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
@@ -82,6 +77,25 @@ if [ ! -e "$INSTALLER_DIR" ] && [ -d "$BACKUP_DIR" ]; then
     exit 1
   fi
 fi
+
+# Everything that can leave a process behind — the download, the install, the
+# build, the staging and promotion, the installer — runs inside the run's own
+# process group: the steps below as one program, then the installer, both
+# started by an anchor under the supervisor at the end of this file. So the
+# lock outlives every process the run starts: it is released only once the
+# installer has exited and nothing of the run is running. A worker the build
+# leaves behind keeps it, then, even once the build itself has failed or moved
+# on — it is still at work in the tree the next run would replace.
+BOOTSTRAP=$(cat <<'EOF'
+set -e
+# Handed in: the Orcy home the lock was taken for.
+ORCY_HOME=$1
+SRC_DIR="${ORCY_HOME}/src/orcy"
+CACHE_DIR="${ORCY_HOME}/cache"
+INSTALLER_DIR="${ORCY_HOME}/installer"
+BACKUP_DIR="${INSTALLER_DIR}.old"
+REPO_URL="https://github.com/waterworkshq/orcy"
+ARCHIVE_URL="${REPO_URL}/archive/refs/heads/main.tar.gz"
 
 # Download source
 echo "==> Downloading source from GitHub..."
@@ -202,62 +216,100 @@ fi
 rm -rf "${BACKUP_DIR}" 2>/dev/null ||
   echo "    Note: the previous installer is kept at ${BACKUP_DIR} and can be deleted."
 
-# The supervisor below hands the install to an anchor: a process in a session of
-# its own — so its process group is the whole install — that starts the
-# installer and outlives it until the run is over. Every process the installer
-# starts joins that group at birth and stays in it even once its parent is
-# gone. While the anchor is unreaped, the group's number is its PID alone, so
-# the group is this run's to signal at any moment, the installer still running
-# or not. Nothing is looked up to be signalled: /proc — or, where there is
-# none, ps — is read to look, never to signal by.
+# Run installer. The steps end here: the anchor that ran them starts the
+# installer next, on the staged entry point and with the arguments the bootstrap
+# was given. Its status becomes the run's.
+echo "==> Running installer..."
+EOF
+)
+
+# The supervisor takes this process's place and runs the work above, then the
+# installer. It hands the run to an anchor: a process in a session of its own
+# — so its process group is the whole run — that starts the work and outlives
+# it until the run is over. Every process the run starts joins that group at
+# birth and stays in it even once its parent is gone. While the anchor is
+# unreaped, the group's number is its PID alone, so the group is this run's to
+# signal at any moment, the work still running or not. Nothing is looked up to
+# be signalled by: /proc — or, where there is none, ps — is read to look, never
+# to signal by.
 # - On SIGINT, SIGTERM, SIGHUP or SIGQUIT it freezes the group, then kills it —
-#   the installer and every process it started — and never reports success.
+#   the work, the installer and every process either started — and never
+#   reports success.
 # - Ctrl-Z and resume reach this process alone, so they are passed on to the
-#   install.
-# - It exits once the installer has exited and nothing of the install is
-#   running, and releases the lock then — only the lock this process created:
-#   the directory has to hold this process's PID, and it goes only once that
-#   marker is gone from it. If something of the install is still running after
-#   that, the lock is kept and it says so.
-# - It exits with the installer's status, or 128 + the signal number for a
-#   cancelled run.
-# - The installer keeps this process's stdin, stdout and stderr, and — owning
-#   no terminal — reads them without being stopped as a background job, so the
+#   work.
+# - It exits once the installer has exited and nothing of the run is running,
+#   and releases the lock then — only the lock this process created: the
+#   directory has to hold this process's PID, and it goes only once that marker
+#   is gone from it. If something of the run is still running after that, the
+#   lock is kept and it says so.
+# - It exits with the installer's status, or with that of the step that failed
+#   before it, or 128 + the signal number for a cancelled run.
+# - The work keeps this process's stdin, stdout and stderr, and — owning no
+#   terminal — reads them without being stopped as a background job, so the
 #   wizard's terminal access is as before.
 SUPERVISOR=$(cat <<'EOF'
 const { spawn, execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const { signals } = require("node:os").constants;
-const [entry, ...args] = process.argv.slice(1);
+// The work is a shell program; what follows it is handed on to the installer: the
+// Orcy home the lock was taken for, then the installer's own arguments.
+const [program, ...handed] = process.argv.slice(1);
 const lock = process.env.ORCY_INSTALLER_LOCK;
 const marker = lock + "/pid";
-// The anchor leads the install's session and process group, starts the
-// installer, reports its exit through a pipe, and stays until it is killed.
+// `curl … | bash` leaves a drained pipe as stdin, so the interactive wizard
+// would read end-of-input at its first question and exit. The terminal is
+// handed it instead, where there is one. The terminal belongs to this
+// process's session — the run's own session owns none — so it is opened here
+// and nowhere else, and reaches the installer alone: the steps keep the stdin
+// this process was given. Nothing to hand: fd 4 then holds that stdin itself.
+let terminal = 0;
+if (!process.stdin.isTTY) {
+  try { terminal = fs.openSync("/dev/tty", "r"); } catch {}
+}
+// The anchor leads the run's session and process group, starts the work and
+// then the installer, reports the run's end through a pipe, and stays until it
+// is killed.
 const anchor = spawn(process.execPath, ["-e", `
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 // A build tool may signal its whole group: the anchor has to outlive that.
 for (const name of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(name, () => {});
-const installer = spawn(process.execPath, process.argv.slice(1), { stdio: "inherit" });
+// The steps, on /bin/sh whatever PATH holds; then, once they have ended well,
+// the installer in their place — on the node this anchor's own process runs
+// on, reading fd 4.
+const [program, node, home, ...args] = process.argv.slice(1);
 const supervisor = process.ppid;
-installer.on("exit", (code, signal) => {
+let reported = false;
+const report = (code, signal) => {
+  if (reported) return;
+  reported = true;
   try { fs.writeSync(3, JSON.stringify([code, signal]) + "\\n"); } catch {}
-  // Killed outright, the supervisor can no longer end the anchor: once the
-  // install has ended and no supervisor is left, it leaves by itself.
+  // Killed outright, the supervisor can no longer end the anchor: once the work
+  // has ended and no supervisor is left, it leaves by itself.
   setInterval(() => { if (process.ppid !== supervisor) process.exit(0); }, 250);
+};
+const start = (command, argv, stdio, ended) => {
+  const child = spawn(command, argv, { stdio });
+  // Nothing was started: said, and reported as not run.
+  child.on("error", (error) => { console.error(error); report(127, null); });
+  child.on("exit", ended);
+};
+start("/bin/sh", ["-c", program, "sh", home], "inherit", (code, signal) => {
+  if (code !== 0) return report(code, signal);
+  start(node, [home + "/installer/dist/index.js", ...args], [4, "inherit", "inherit"], report);
 });
 setInterval(() => {}, 1 << 30);
-`, entry, ...args], { stdio: ["inherit", "inherit", "inherit", "pipe"], detached: true });
+`, program, process.execPath, ...handed], { stdio: ["inherit", "inherit", "inherit", "pipe", terminal], detached: true });
 const group = -anchor.pid;
 let active = true; // the anchor is not reaped yet, so the group is this run's to signal
 let cancelled = 0;
-let ended; // the installer's exit status, once the anchor has reported it
+let ended; // the work's exit status, once the anchor has reported it
 let stopping = false;
 let settling = false;
 let keepLock = false;
-let over = false; // the install is over, and the anchor — its last process — is being killed
+let over = false; // the work is over, and the anchor — its last process — is being killed
 process.on("exit", () => {
-  // Dying while the install is not over must not free the lock, and neither must a run that is not over.
+  // Dying while the work is not over must not free the lock, and neither must a run that is not over.
   if (keepLock || (active && !over)) return;
   try {
     if (fs.readFileSync(marker, "utf8").trim() !== String(process.pid)) return;
@@ -362,7 +414,7 @@ const settle = (deadline) => {
   };
   look();
 };
-// Stops the install. The group is frozen first: a stopped process cannot fork,
+// Stops the work. The group is frozen first: a stopped process cannot fork,
 // so once nothing of it moves any more, the kill that follows reaches all of
 // it — a worker forked through an earlier signal included.
 const stop = () => {
@@ -378,8 +430,8 @@ const stop = () => {
   };
   freeze();
 };
-// SIGQUIT is Ctrl-\ at the terminal: the install runs in a session of its own,
-// so it does not reach the install by itself, as it used to.
+// SIGQUIT is Ctrl-\ at the terminal: the work runs in a session of its own, so
+// it does not reach the work by itself, as it used to.
 for (const name of ["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"]) {
   process.on(name, () => {
     cancelled ||= signals[name];
@@ -387,7 +439,7 @@ for (const name of ["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"]) {
   });
 }
 anchor.on("error", (err) => {
-  // Nothing was started, so nothing of the install can be left: report and go.
+  // Nothing was started, so nothing of the run can be left: report and go.
   active = false;
   console.error(err);
   process.exit(1);
@@ -405,12 +457,12 @@ if (anchor.stdio[3]) {
     if (!report.includes("\n")) return;
     const [code, name] = JSON.parse(report);
     ended = code ?? 128 + signals[name];
-    settle(Date.now() + 5000); // the installer has exited: wait for the rest, and stop nothing
+    settle(Date.now() + 5000); // the work has ended: wait for the rest, and stop nothing
   });
 }
 const pause = () => {
   process.off("SIGTSTP", pause);
-  // Ctrl-Z, as a stop the install cannot decline: the group is orphaned — its
+  // Ctrl-Z, as a stop the work cannot decline: the group is orphaned — its
   // parent is in another session — and the kernel drops SIGTSTP to such a group.
   signal("SIGSTOP");
   process.kill(process.pid, "SIGTSTP");
@@ -423,17 +475,9 @@ process.on("SIGCONT", () => {
 EOF
 )
 
-# Run installer. A small supervisor takes this process's place, so that a
-# signal sent to it reaches the installer, the lock is released only once the
-# installer has exited and nothing of the install is running, and a cancelled
-# run never reports success. The EXIT trap stays armed for the one case the
-# supervisor never starts — a failed `exec` — and does not run when the exec
-# succeeds.
-echo "==> Running installer..."
-# `curl … | bash` leaves the installer a drained pipe as stdin, so the
-# interactive wizard would read end-of-input at its first question and exit.
-# When a terminal is available, hand the installer that instead.
-if [ ! -t 0 ] && ( : < /dev/tty ) 2>/dev/null; then
-  ORCY_INSTALLER_LOCK="$LOCK_DIR" exec node -e "$SUPERVISOR" "${INSTALLER_DIR}/dist/index.js" "$@" < /dev/tty
-fi
-ORCY_INSTALLER_LOCK="$LOCK_DIR" exec node -e "$SUPERVISOR" "${INSTALLER_DIR}/dist/index.js" "$@"
+# The supervisor takes this process's place, so the lock stays with the PID that
+# took it, and it is released only once the run is over. It is handed the work,
+# and what the work having ended well hands on to the installer. The EXIT trap
+# stays armed for the one case the supervisor never starts — a failed `exec` —
+# and does not run when the exec succeeds.
+ORCY_INSTALLER_LOCK="$LOCK_DIR" exec node -e "$SUPERVISOR" "$BOOTSTRAP" "$ORCY_HOME" "$@"
