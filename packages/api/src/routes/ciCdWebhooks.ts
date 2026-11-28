@@ -4,13 +4,22 @@ import * as ciCdService from "../services/ciCdService.js";
 import * as releaseTriggerService from "../services/releaseTriggerService.js";
 import * as releaseSettingsService from "../services/releaseSettingsService.js";
 import * as pipelineRepo from "../repositories/pipelineEvent.js";
-import { findHabitatIdByCiCdSignature } from "../services/habitatSecretCache.js";
+import {
+  resolveCiCdHabitatIdsByGithubSignature,
+  resolveCiCdHabitatIdsByGitlabToken,
+} from "../services/habitatSecretCache.js";
 import {
   dispatchGitHubWebhook,
   dispatchGitLabWebhook,
 } from "../services/webhooks/webhook-secret-verification.js";
 import { parseVersion, isPreRelease } from "@orcy/shared";
 import { authorizeTaskAccess } from "../middleware/realtimeAuth.js";
+
+function resolveSingleHabitat(habitatIds: string[]): { habitatId: string } | { refusal: string } {
+  if (habitatIds.length === 0) return { refusal: "no_matching_habitat" };
+  if (habitatIds.length > 1) return { refusal: "ambiguous_signature_habitat" };
+  return { habitatId: habitatIds[0] };
+}
 
 export async function ciCdWebhookRoutes(fastify: FastifyInstance): Promise<void> {
   // Heterogeneous module: routes declare policy individually; this applier
@@ -36,6 +45,12 @@ export async function ciCdWebhookRoutes(fastify: FastifyInstance): Promise<void>
         { body, event },
         {
         workflow_run: async (b) => {
+          const resolved = resolveSingleHabitat(
+            resolveCiCdHabitatIdsByGithubSignature(rawBody, signature),
+          );
+          if ("refusal" in resolved) return { status: resolved.refusal };
+          const habitatId = resolved.habitatId;
+
           const workflowEvent = b as Parameters<typeof ciCdService.handleGitHubWorkflowRunEvent>[0];
           const run = workflowEvent.workflow_run;
           // Release-workflow convention. Habitat is resolved first via the CI/CD
@@ -43,10 +58,7 @@ export async function ciCdWebhookRoutes(fastify: FastifyInstance): Promise<void>
           // per-habitat release settings drive the workflow-name + version-tag
           // convention. A matching run triggers release detection; a non-matching
           // run falls through to pipeline-status handling unchanged.
-          const habitatId = findHabitatIdByCiCdSignature(rawBody, signature ?? "");
-          const settings = habitatId
-            ? releaseSettingsService.resolveReleaseSettings(habitatId)
-            : null;
+          const settings = releaseSettingsService.resolveReleaseSettings(habitatId);
           const isReleaseWorkflow =
             settings !== null &&
             run.conclusion === "success" &&
@@ -54,7 +66,7 @@ export async function ciCdWebhookRoutes(fastify: FastifyInstance): Promise<void>
             run.name.includes(settings.releaseWorkflowName) &&
             (!settings.requireVersionTag ||
               /^v?\d+\.\d+\.\d+(-[a-zA-Z0-9]+(\.[a-zA-Z0-9]+)*)?$/.test(run.head_branch));
-          if (isReleaseWorkflow && habitatId) {
+          if (isReleaseWorkflow) {
             // Semver pre-release tags are skipped — not a real release event.
             try {
               if (isPreRelease(parseVersion(run.head_branch))) {
@@ -82,12 +94,20 @@ export async function ciCdWebhookRoutes(fastify: FastifyInstance): Promise<void>
               };
             }
           }
-          return ciCdService.handleGitHubWorkflowRunEvent(workflowEvent);
+          return ciCdService.handleGitHubWorkflowRunEvent(workflowEvent, {
+            authorizedHabitatId: habitatId,
+          });
         },
-        workflow_job: (b) =>
-          ciCdService.handleGitHubWorkflowJobEvent(
+        workflow_job: (b) => {
+          const resolved = resolveSingleHabitat(
+            resolveCiCdHabitatIdsByGithubSignature(rawBody, signature),
+          );
+          if ("refusal" in resolved) return { status: resolved.refusal };
+          return ciCdService.handleGitHubWorkflowJobEvent(
             b as Parameters<typeof ciCdService.handleGitHubWorkflowJobEvent>[0],
-          ),
+            { authorizedHabitatId: resolved.habitatId },
+          );
+        },
       },
       );
 
@@ -106,17 +126,27 @@ export async function ciCdWebhookRoutes(fastify: FastifyInstance): Promise<void>
       const body = request.body as Record<string, unknown>;
       const objectKind = body.object_kind as string | undefined;
 
+      const token = request.headers["x-gitlab-token"] as string | undefined;
+
       const result = dispatchGitLabWebhook(
         { body, objectKind },
         {
-          pipeline: (b) =>
-            ciCdService.handleGitLabPipelineEvent(
+          pipeline: (b) => {
+            const resolved = resolveSingleHabitat(resolveCiCdHabitatIdsByGitlabToken(token));
+            if ("refusal" in resolved) return { status: resolved.refusal };
+            return ciCdService.handleGitLabPipelineEvent(
               b as Parameters<typeof ciCdService.handleGitLabPipelineEvent>[0],
-            ),
-          build: (b) =>
-            ciCdService.handleGitLabJobEvent(
+              { authorizedHabitatId: resolved.habitatId },
+            );
+          },
+          build: (b) => {
+            const resolved = resolveSingleHabitat(resolveCiCdHabitatIdsByGitlabToken(token));
+            if ("refusal" in resolved) return { status: resolved.refusal };
+            return ciCdService.handleGitLabJobEvent(
               b as Parameters<typeof ciCdService.handleGitLabJobEvent>[0],
-            ),
+              { authorizedHabitatId: resolved.habitatId },
+            );
+          },
         },
       );
 

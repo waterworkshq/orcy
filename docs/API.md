@@ -5821,11 +5821,13 @@ Receive pipeline events from CI/CD systems.
 
 ### POST /webhooks/github-ci
 
-Receive GitHub Actions workflow events.
+Receive GitHub Actions workflow events (`workflow_run`, `workflow_job`).
 
-**No authentication required.**
+**Authentication:** HMAC signature (`x-hub-signature-256`) over the raw request body, verified against the target habitat's `ciCdSettings.githubSecret`. Configure a distinct secret per habitat: deliveries matching zero habitats (`no_matching_habitat`) or multiple habitats (`ambiguous_signature_habitat`) are refused without updating state, and task matching is scoped to the verified habitat. Unconfigured or invalid signatures return `401` when secrets are configured or remote posture is active.
 
-**Request:**
+`workflow_job` deliveries read `repository.full_name` from the top-level payload (falling back to `workflow_job.repository.full_name` only when top-level `repository` is omitted) and return `400` (`{ "status": "error", "statusCode": 400, "error": "..." }`) when required metadata is missing or invalid.
+
+**Request (`workflow_run` example):**
 
 ```json
 {
@@ -5848,15 +5850,18 @@ Receive GitHub Actions workflow events.
 
 ```json
 {
-  "received": true
+  "status": "processed",
+  "taskId": "task-uuid"
 }
 ```
 
+Possible `status` values: `processed`, `recorded` (release workflow), `ignored`, `no_matching_task`, `no_matching_habitat`, `ambiguous_signature_habitat`.
+
 ### POST /webhooks/gitlab-ci
 
-Receive GitLab CI pipeline events.
+Receive GitLab CI pipeline and job (`pipeline`, `build`) events.
 
-**No authentication required.**
+**Authentication:** `x-gitlab-token` matched (timing-safe) against the target habitat's `ciCdSettings.gitlabSecret`. Configure a distinct token per habitat: deliveries matching zero habitats (`no_matching_habitat`) or multiple habitats (`ambiguous_signature_habitat`) are refused without updating state, and task matching is scoped to the verified habitat. Invalid or missing tokens return `401` when tokens are configured or remote posture is active.
 
 **Request:**
 
@@ -5878,9 +5883,12 @@ Receive GitLab CI pipeline events.
 
 ```json
 {
-  "received": true
+  "status": "processed",
+  "taskId": "task-uuid"
 }
 ```
+
+Possible `status` values: `processed`, `ignored`, `no_matching_task`, `no_matching_habitat`, `ambiguous_signature_habitat`.
 
 ### GET /tasks/:id/pipeline-events
 

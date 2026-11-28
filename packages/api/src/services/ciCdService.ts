@@ -37,19 +37,15 @@ function getCiCdSettingsForHabitat(habitatId: string): CiCdSettings | null {
   return habitat?.ciCdSettings ?? null;
 }
 
-function findTaskAcrossHabitats(repo: string, branch: string): string | null {
-  const habitats = habitatRepo.listHabitats();
-  for (const habitat of habitats) {
-    const settings = getCiCdSettingsForHabitat(habitat.id);
-    if (!settings) continue;
-    const pattern = settings.taskPattern || "[?&;]taskId=([0-9a-f-]{36})";
-    const taskId = prRepo.findTaskIdByPattern(branch, pattern);
-    if (taskId) {
-      const task = taskRepo.getTaskById(taskId);
-      if (task) return taskId;
-    }
-  }
-  return null;
+function findTaskInHabitat(habitatId: string, branch: string): string | null {
+  const settings = getCiCdSettingsForHabitat(habitatId);
+  if (!settings) return null;
+  const pattern = settings.taskPattern || "[?&;]taskId=([0-9a-f-]{36})";
+  const taskId = prRepo.findTaskIdByPattern(branch, pattern);
+  if (!taskId) return null;
+  const task = taskRepo.getTaskById(taskId);
+  if (!task || getHabitatIdForTask(taskId) !== habitatId) return null;
+  return taskId;
 }
 
 interface GitHubWorkflowRunEvent {
@@ -67,17 +63,18 @@ interface GitHubWorkflowRunEvent {
 }
 
 interface GitHubWorkflowJobEvent {
-  action: string;
+  action?: string;
+  repository?: { full_name?: string };
   workflow_job: {
-    id: number;
-    name: string;
+    id?: number;
+    name?: string;
     status: string;
-    conclusion: string | null;
-    head_branch: string;
-    head_sha: string;
+    conclusion?: string | null;
+    head_branch: string | null;
+    head_sha?: string;
     run_id: number;
-    repository: { full_name: string };
-    html_url: string;
+    repository?: { full_name?: string };
+    html_url?: string;
   };
 }
 
@@ -133,6 +130,10 @@ function mapGitLabStatus(status: string): PipelineEventStatus {
   return map[status] ?? "queued";
 }
 
+export interface CiCdEventScopeOptions {
+  authorizedHabitatId: string;
+}
+
 interface PipelineEventArgs {
   provider: "github" | "gitlab";
   repo: string;
@@ -142,16 +143,29 @@ interface PipelineEventArgs {
   mappedStatus: PipelineEventStatus;
   actorId: string;
   artifactInfo?: { name: string; url: string };
+  authorizedHabitatId: string;
 }
 
 function handlePipelineEvent(args: PipelineEventArgs): { status: string; taskId?: string } {
-  const taskId = findTaskAcrossHabitats(args.repo, args.branch);
+  if (!args.authorizedHabitatId) return { status: "no_matching_habitat" };
+
+  const taskId = findTaskInHabitat(args.authorizedHabitatId, args.branch);
   if (!taskId) return { status: "no_matching_task" };
 
   const task = taskRepo.getTaskById(taskId);
   if (!task) return { status: "task_not_found" };
 
-  const existing = pipelineRepo.findByProviderAndRunId(args.provider, args.repo, args.runId);
+  if (getHabitatIdForTask(taskId) !== args.authorizedHabitatId) {
+    return { status: "no_matching_task" };
+  }
+
+  const existing = pipelineRepo.findByProviderAndRunIdForHabitat(
+    args.provider,
+    args.repo,
+    args.runId,
+    args.authorizedHabitatId,
+    taskId,
+  );
 
   let pipelineRecord: {
     id: string;
@@ -227,7 +241,10 @@ function handlePipelineEvent(args: PipelineEventArgs): { status: string; taskId?
 }
 
 /** Processes a GitHub `workflow_run` webhook by persisting the pipeline status for the matching task and emitting a `task.updated` SSE event to its habitat. */
-export function handleGitHubWorkflowRunEvent(body: GitHubWorkflowRunEvent) {
+export function handleGitHubWorkflowRunEvent(
+  body: GitHubWorkflowRunEvent,
+  options: CiCdEventScopeOptions,
+) {
   const run = body.workflow_run;
   return handlePipelineEvent({
     provider: "github",
@@ -241,25 +258,122 @@ export function handleGitHubWorkflowRunEvent(body: GitHubWorkflowRunEvent) {
       name: run.name,
       url: run.html_url,
     },
+    authorizedHabitatId: options.authorizedHabitatId,
   });
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function nonEmptyString(value: unknown): string | null {
+  return typeof value === "string" && value.trim().length > 0 ? value : null;
+}
+
+const VALID_GITHUB_WORKFLOW_JOB_STATUSES = new Set([
+  "queued",
+  "in_progress",
+  "completed",
+  "waiting",
+  "requested",
+  "pending",
+]);
+
+function workflowJobValidationError(error: string) {
+  return { status: "error", statusCode: 400, error };
+}
+
 /** Processes a GitHub `workflow_job` webhook by persisting the pipeline status for the matching task and emitting a `task.updated` SSE event to its habitat. */
-export function handleGitHubWorkflowJobEvent(body: GitHubWorkflowJobEvent) {
+export function handleGitHubWorkflowJobEvent(
+  body: GitHubWorkflowJobEvent,
+  options: CiCdEventScopeOptions,
+) {
+  if (!isPlainObject(body)) {
+    return workflowJobValidationError("Invalid workflow_job payload: expected JSON object");
+  }
   const job = body.workflow_job;
+  if (!isPlainObject(job)) {
+    return workflowJobValidationError("Invalid workflow_job payload: missing workflow_job");
+  }
+
+  // GitHub's documented workflow_job webhook places `repository` at the delivery
+  // top level; keep `job.repository` only as a fallback when top-level is absent.
+  let repoFullName: string | null = null;
+  if (body.repository !== undefined) {
+    if (!isPlainObject(body.repository)) {
+      return workflowJobValidationError("Invalid workflow_job payload: malformed repository");
+    }
+    repoFullName = nonEmptyString(body.repository.full_name);
+    if (!repoFullName) {
+      return workflowJobValidationError("Invalid workflow_job payload: missing repository.full_name");
+    }
+  } else if (isPlainObject(job.repository)) {
+    repoFullName = nonEmptyString(job.repository.full_name);
+  }
+
+  if (!repoFullName) {
+    return workflowJobValidationError("Invalid workflow_job payload: missing repository.full_name");
+  }
+
+  if (typeof job.run_id !== "number" || !Number.isInteger(job.run_id) || job.run_id <= 0) {
+    return workflowJobValidationError(
+      "Invalid workflow_job payload: invalid or missing workflow_job.run_id",
+    );
+  }
+
+  let headBranch: string | null = null;
+  if (job.head_branch !== null) {
+    headBranch = nonEmptyString(job.head_branch);
+    if (!headBranch) {
+      return workflowJobValidationError(
+        "Invalid workflow_job payload: missing workflow_job.head_branch",
+      );
+    }
+  }
+
+  const jobStatus = nonEmptyString(job.status);
+  if (!jobStatus || !VALID_GITHUB_WORKFLOW_JOB_STATUSES.has(jobStatus)) {
+    return workflowJobValidationError(
+      "Invalid workflow_job payload: invalid or missing workflow_job.status",
+    );
+  }
+
+  if (job.conclusion !== undefined && job.conclusion !== null && typeof job.conclusion !== "string") {
+    return workflowJobValidationError(
+      "Invalid workflow_job payload: invalid workflow_job.conclusion",
+    );
+  }
+  if (jobStatus === "completed" && !nonEmptyString(job.conclusion)) {
+    return workflowJobValidationError(
+      "Invalid workflow_job payload: missing workflow_job.conclusion for completed job",
+    );
+  }
+
+  if (job.head_sha !== undefined && job.head_sha !== null && typeof job.head_sha !== "string") {
+    return workflowJobValidationError("Invalid workflow_job payload: invalid workflow_job.head_sha");
+  }
+
+  if (headBranch === null) {
+    return { status: "no_matching_task" };
+  }
+
   return handlePipelineEvent({
     provider: "github",
-    repo: job.repository.full_name,
-    branch: job.head_branch,
+    repo: repoFullName,
+    branch: headBranch,
     runId: String(job.run_id),
-    commitSha: job.head_sha,
-    mappedStatus: mapGitHubStatus(job.status, job.conclusion),
+    commitSha: typeof job.head_sha === "string" ? job.head_sha : "",
+    mappedStatus: mapGitHubStatus(jobStatus, job.conclusion ?? null),
     actorId: "github-ci",
+    authorizedHabitatId: options.authorizedHabitatId,
   });
 }
 
 /** Processes a GitLab `pipeline` webhook by persisting the pipeline status for the matching task and emitting a `task.updated` SSE event to its habitat. */
-export function handleGitLabPipelineEvent(body: GitLabPipelineEvent) {
+export function handleGitLabPipelineEvent(
+  body: GitLabPipelineEvent,
+  options: CiCdEventScopeOptions,
+) {
   const attrs = body.object_attributes;
   return handlePipelineEvent({
     provider: "gitlab",
@@ -273,11 +387,12 @@ export function handleGitLabPipelineEvent(body: GitLabPipelineEvent) {
       name: "Pipeline",
       url: `${body.project.web_url}/-/pipelines/${attrs.id}`,
     },
+    authorizedHabitatId: options.authorizedHabitatId,
   });
 }
 
 /** Processes a GitLab `build` (job) webhook by persisting the pipeline status for the matching task and emitting a `task.updated` SSE event to its habitat. */
-export function handleGitLabJobEvent(body: GitLabJobEvent) {
+export function handleGitLabJobEvent(body: GitLabJobEvent, options: CiCdEventScopeOptions) {
   return handlePipelineEvent({
     provider: "gitlab",
     repo: body.project.path_with_namespace,
@@ -286,5 +401,6 @@ export function handleGitLabJobEvent(body: GitLabJobEvent) {
     commitSha: body.sha,
     mappedStatus: mapGitLabStatus(body.build_status),
     actorId: "gitlab-ci",
+    authorizedHabitatId: options.authorizedHabitatId,
   });
 }
