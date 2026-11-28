@@ -197,6 +197,18 @@ describe.each(Object.entries(ENTRIES))("Habitat reads through the %s", (_name, e
     expect(body).toMatchObject({ totalPlannedMinutes: 0, agentMetrics: [] });
   }, 30_000);
 
+  it("reports a missing habitat for metrics", async () => {
+    const response = await fetch(`${baseUrl}/api/habitats/${MISSING_HABITAT}/metrics`, {
+      headers: { "x-agent-api-key": apiKey },
+    });
+    expect(response.status).toBe(404);
+
+    const result = await cli(entry, ["habitat", "metrics", MISSING_HABITAT], apiKey);
+    expect(result.code).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("Resource not found. Check the IDs you provided.");
+  }, 30_000);
+
   it("surfaces the API's authentication, not-found and validation failures", async () => {
     const authentication = "Authentication failed. Check that ORCY_API_KEY is set correctly.";
     const anonymous = await cli(entry, ["habitat", "list"]);
