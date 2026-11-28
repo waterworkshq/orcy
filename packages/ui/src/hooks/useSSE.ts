@@ -29,7 +29,7 @@ import type { SSEEvent } from "../types/index.js";
  * callback, so a stale generation can never patch, invalidate, notify, or
  * navigate.
  */
-export function useSSE(habitatId: string) {
+export function useSSE(habitatId: string, onReconnect?: () => void) {
   const queryClient = useQueryClient();
   const isSessionActive = useSessionLiveness();
   const generationRef = useRef(0);
@@ -38,6 +38,8 @@ export function useSSE(habitatId: string) {
   const retryDelayRef = useRef(1000);
   const tokenAbortRef = useRef<AbortController | null>(null);
   const committedHabitatRef = useRef(habitatId);
+  const onReconnectRef = useRef(onReconnect);
+  const reconnectingRef = useRef(false);
 
   const abortGeneration = useCallback(() => {
     generationRef.current++;
@@ -107,6 +109,14 @@ export function useSSE(habitatId: string) {
     }
     esRef.current = es;
 
+    es.addEventListener("open", () => {
+      if (!isActive() || esRef.current !== es) return;
+      if (reconnectingRef.current) {
+        reconnectingRef.current = false;
+        onReconnectRef.current?.();
+      }
+    });
+
     es.addEventListener("message", (e) => {
       if (!isActive()) return;
       let event: SSEEvent;
@@ -135,6 +145,7 @@ export function useSSE(habitatId: string) {
       es.close();
       if (esRef.current === es) esRef.current = null;
       if (!isActive()) return;
+      reconnectingRef.current = true;
       reconnectTimeoutRef.current = setTimeout(() => {
         if (!isActive()) return;
         retryDelayRef.current = Math.min(retryDelayRef.current * 2, 30000);
@@ -145,7 +156,12 @@ export function useSSE(habitatId: string) {
 
   useLayoutEffect(() => {
     committedHabitatRef.current = habitatId;
+    reconnectingRef.current = false;
   }, [habitatId]);
+
+  useLayoutEffect(() => {
+    onReconnectRef.current = onReconnect;
+  }, [onReconnect]);
 
   useEffect(() => {
     void connect();

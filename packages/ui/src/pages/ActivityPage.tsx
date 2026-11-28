@@ -155,8 +155,6 @@ export function ActivityPage() {
   const openModal = useModalStore((s) => s.openModal);
   const [filter, setFilter] = useState<FilterType>("all");
 
-  useSSE(habitatId ?? "");
-
   const anomaliesQuery = useHabitatAnomalies(habitatId);
   const anomalies = anomaliesQuery.data?.anomalies ?? [];
 
@@ -167,6 +165,8 @@ export function ActivityPage() {
     habitatId,
     actionFilter ? { action: actionFilter } : undefined,
   );
+
+  useSSE(habitatId ?? "", () => { void eventsQuery.refetch(); });
 
   const pages = eventsQuery.data?.pages ?? [];
   const events = useMemo(() => {
