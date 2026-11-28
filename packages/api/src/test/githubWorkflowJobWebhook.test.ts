@@ -9,7 +9,11 @@ import * as columnRepo from "../repositories/column.js";
 import * as missionRepo from "../repositories/mission.js";
 import * as taskRepo from "../repositories/task.js";
 import * as pipelineRepo from "../repositories/pipelineEvent.js";
-import { rebuildCache } from "../services/habitatSecretCache.js";
+import {
+  rebuildCache,
+  resolveCiCdHabitatIdsByGithubSignature,
+  resolveCiCdHabitatIdsByGitlabToken,
+} from "../services/habitatSecretCache.js";
 import { ciCdWebhookRoutes } from "../routes/ciCdWebhooks.js";
 
 const WEBHOOK_SECRET = "test-cicd-webhook-secret";
@@ -433,5 +437,113 @@ describe("GitHub workflow_job webhook (served authenticated Fastify + SQL.js)", 
         description: "CI failed",
       }),
     ]);
+  });
+
+  it("enforces authenticated habitat scope and refuses tasks outside the signing habitat", async () => {
+    app = await buildApp();
+    const db = getDb();
+
+    const otherHabitat = habitatRepo.createHabitat({ name: "Other Habitat" });
+    db.update(habitats)
+      .set({
+        ciCdSettings: {
+          githubSecret: "other-habitat-secret",
+          gitlabSecret: null,
+          taskPattern: "mission/([0-9a-f-]{36})",
+        },
+      })
+      .where(eq(habitats.id, otherHabitat.id))
+      .run();
+    rebuildCache();
+
+    const otherColumn = columnRepo.createColumn({
+      habitatId: otherHabitat.id,
+      name: "Todo",
+      order: 0,
+      requiresClaim: false,
+    });
+    const otherMission = missionRepo.createMission({
+      habitatId: otherHabitat.id,
+      columnId: otherColumn.id,
+      title: "Other Mission",
+      createdBy: "user-1",
+    });
+    const otherTask = taskRepo.createTask({
+      missionId: otherMission.id,
+      title: "Other Task",
+      createdBy: "user-1",
+    });
+
+    const payload = {
+      action: "completed",
+      repository: { full_name: "waterworkshq/orcy" },
+      workflow_job: {
+        id: 8801,
+        run_id: 8800,
+        status: "completed",
+        conclusion: "success",
+        head_branch: `mission/${otherTask.id}`,
+        head_sha: "abc999",
+      },
+    };
+
+    const res = await postGitHubCi(app, payload);
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.payload)).toEqual({ status: "no_matching_task" });
+    expect(pipelineRepo.getByTaskId(otherTask.id)).toHaveLength(0);
+    expect(db.select().from(taskEvents).where(eq(taskEvents.taskId, otherTask.id)).all()).toHaveLength(0);
+  });
+
+  it("refuses ambiguous webhook signatures shared across multiple habitats", async () => {
+    app = await buildApp();
+    const db = getDb();
+
+    const duplicateHabitat = habitatRepo.createHabitat({ name: "Duplicate Secret Habitat" });
+    db.update(habitats)
+      .set({
+        ciCdSettings: {
+          githubSecret: WEBHOOK_SECRET,
+          gitlabSecret: "shared-gitlab-token",
+          taskPattern: "mission/([0-9a-f-]{36})",
+        },
+      })
+      .where(eq(habitats.id, duplicateHabitat.id))
+      .run();
+
+    db.update(habitats)
+      .set({
+        ciCdSettings: {
+          githubSecret: WEBHOOK_SECRET,
+          gitlabSecret: "shared-gitlab-token",
+          taskPattern: "mission/([0-9a-f-]{36})",
+        },
+      })
+      .where(eq(habitats.id, habitatId))
+      .run();
+
+    rebuildCache();
+
+    const payload = {
+      action: "completed",
+      repository: { full_name: "waterworkshq/orcy" },
+      workflow_job: {
+        id: 8802,
+        run_id: 8801,
+        status: "completed",
+        conclusion: "success",
+        head_branch: `mission/${taskId}`,
+        head_sha: "abc999",
+      },
+    };
+    const rawBody = JSON.stringify(payload);
+    const sig = signPayload(rawBody, WEBHOOK_SECRET);
+
+    expect(resolveCiCdHabitatIdsByGithubSignature(rawBody, sig)).toHaveLength(2);
+    expect(resolveCiCdHabitatIdsByGitlabToken("shared-gitlab-token")).toHaveLength(2);
+
+    const res = await postGitHubCi(app, payload);
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.payload)).toEqual({ status: "ambiguous_signature_habitat" });
+    expect(pipelineRepo.getByTaskId(taskId)).toHaveLength(0);
   });
 });

@@ -37,7 +37,18 @@ function getCiCdSettingsForHabitat(habitatId: string): CiCdSettings | null {
   return habitat?.ciCdSettings ?? null;
 }
 
-function findTaskAcrossHabitats(repo: string, branch: string): string | null {
+function findTaskInHabitat(habitatId: string, branch: string): string | null {
+  const settings = getCiCdSettingsForHabitat(habitatId);
+  if (!settings) return null;
+  const pattern = settings.taskPattern || "[?&;]taskId=([0-9a-f-]{36})";
+  const taskId = prRepo.findTaskIdByPattern(branch, pattern);
+  if (!taskId) return null;
+  const task = taskRepo.getTaskById(taskId);
+  if (!task || getHabitatIdForTask(taskId) !== habitatId) return null;
+  return taskId;
+}
+
+function findTaskAcrossHabitats(_repo: string, branch: string): string | null {
   const habitats = habitatRepo.listHabitats();
   for (const habitat of habitats) {
     const settings = getCiCdSettingsForHabitat(habitat.id);
@@ -134,6 +145,10 @@ function mapGitLabStatus(status: string): PipelineEventStatus {
   return map[status] ?? "queued";
 }
 
+export interface CiCdEventScopeOptions {
+  authorizedHabitatId?: string;
+}
+
 interface PipelineEventArgs {
   provider: "github" | "gitlab";
   repo: string;
@@ -143,16 +158,33 @@ interface PipelineEventArgs {
   mappedStatus: PipelineEventStatus;
   actorId: string;
   artifactInfo?: { name: string; url: string };
+  authorizedHabitatId?: string;
 }
 
 function handlePipelineEvent(args: PipelineEventArgs): { status: string; taskId?: string } {
-  const taskId = findTaskAcrossHabitats(args.repo, args.branch);
+  const taskId = args.authorizedHabitatId
+    ? findTaskInHabitat(args.authorizedHabitatId, args.branch)
+    : findTaskAcrossHabitats(args.repo, args.branch);
   if (!taskId) return { status: "no_matching_task" };
 
   const task = taskRepo.getTaskById(taskId);
   if (!task) return { status: "task_not_found" };
 
-  const existing = pipelineRepo.findByProviderAndRunId(args.provider, args.repo, args.runId);
+  if (args.authorizedHabitatId && getHabitatIdForTask(taskId) !== args.authorizedHabitatId) {
+    return { status: "no_matching_task" };
+  }
+
+  const existingCandidate = pipelineRepo.findByProviderAndRunId(
+    args.provider,
+    args.repo,
+    args.runId,
+  );
+  const existing =
+    existingCandidate &&
+    (!args.authorizedHabitatId ||
+      getHabitatIdForTask(existingCandidate.taskId) === args.authorizedHabitatId)
+      ? existingCandidate
+      : null;
 
   let pipelineRecord: {
     id: string;
@@ -228,7 +260,10 @@ function handlePipelineEvent(args: PipelineEventArgs): { status: string; taskId?
 }
 
 /** Processes a GitHub `workflow_run` webhook by persisting the pipeline status for the matching task and emitting a `task.updated` SSE event to its habitat. */
-export function handleGitHubWorkflowRunEvent(body: GitHubWorkflowRunEvent) {
+export function handleGitHubWorkflowRunEvent(
+  body: GitHubWorkflowRunEvent,
+  options?: CiCdEventScopeOptions,
+) {
   const run = body.workflow_run;
   return handlePipelineEvent({
     provider: "github",
@@ -242,6 +277,7 @@ export function handleGitHubWorkflowRunEvent(body: GitHubWorkflowRunEvent) {
       name: run.name,
       url: run.html_url,
     },
+    authorizedHabitatId: options?.authorizedHabitatId,
   });
 }
 
@@ -267,7 +303,10 @@ function workflowJobValidationError(error: string) {
 }
 
 /** Processes a GitHub `workflow_job` webhook by persisting the pipeline status for the matching task and emitting a `task.updated` SSE event to its habitat. */
-export function handleGitHubWorkflowJobEvent(body: GitHubWorkflowJobEvent) {
+export function handleGitHubWorkflowJobEvent(
+  body: GitHubWorkflowJobEvent,
+  options?: CiCdEventScopeOptions,
+) {
   if (!isPlainObject(body)) {
     return workflowJobValidationError("Invalid workflow_job payload: expected JSON object");
   }
@@ -338,11 +377,15 @@ export function handleGitHubWorkflowJobEvent(body: GitHubWorkflowJobEvent) {
     commitSha: typeof job.head_sha === "string" ? job.head_sha : "",
     mappedStatus: mapGitHubStatus(jobStatus, job.conclusion ?? null),
     actorId: "github-ci",
+    authorizedHabitatId: options?.authorizedHabitatId,
   });
 }
 
 /** Processes a GitLab `pipeline` webhook by persisting the pipeline status for the matching task and emitting a `task.updated` SSE event to its habitat. */
-export function handleGitLabPipelineEvent(body: GitLabPipelineEvent) {
+export function handleGitLabPipelineEvent(
+  body: GitLabPipelineEvent,
+  options?: CiCdEventScopeOptions,
+) {
   const attrs = body.object_attributes;
   return handlePipelineEvent({
     provider: "gitlab",
@@ -356,11 +399,12 @@ export function handleGitLabPipelineEvent(body: GitLabPipelineEvent) {
       name: "Pipeline",
       url: `${body.project.web_url}/-/pipelines/${attrs.id}`,
     },
+    authorizedHabitatId: options?.authorizedHabitatId,
   });
 }
 
 /** Processes a GitLab `build` (job) webhook by persisting the pipeline status for the matching task and emitting a `task.updated` SSE event to its habitat. */
-export function handleGitLabJobEvent(body: GitLabJobEvent) {
+export function handleGitLabJobEvent(body: GitLabJobEvent, options?: CiCdEventScopeOptions) {
   return handlePipelineEvent({
     provider: "gitlab",
     repo: body.project.path_with_namespace,
@@ -369,5 +413,6 @@ export function handleGitLabJobEvent(body: GitLabJobEvent) {
     commitSha: body.sha,
     mappedStatus: mapGitLabStatus(body.build_status),
     actorId: "gitlab-ci",
+    authorizedHabitatId: options?.authorizedHabitatId,
   });
 }

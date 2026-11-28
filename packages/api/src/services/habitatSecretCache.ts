@@ -120,3 +120,41 @@ export function resolveCodeReviewHabitatIdsByGitlabToken(token: string | undefin
   }
   return [...matches];
 }
+
+/**
+ * CI/CD-path exact resolver: collects ALL habitats whose
+ * `ciCdSettings.githubSecret` HMAC-verifies the presented raw body + signature.
+ * Zero or many matches are refusal states so duplicated secrets across habitats
+ * cannot silently resolve to an arbitrary habitat.
+ */
+export function resolveCiCdHabitatIdsByGithubSignature(
+  rawBody: string,
+  signature: string | undefined,
+): string[] {
+  if (!signature) return [];
+  const matches = new Set<string>();
+  for (const habitat of habitatRepo.listHabitats()) {
+    const secret = habitat.ciCdSettings?.githubSecret;
+    if (secret && verifyGitHubHmac(rawBody, signature, secret)) {
+      matches.add(habitat.id);
+    }
+  }
+  return [...matches];
+}
+
+/**
+ * CI/CD-path exact resolver (GitLab twin of
+ * {@link resolveCiCdHabitatIdsByGithubSignature}): collects ALL habitats whose
+ * `ciCdSettings.gitlabSecret` matches the presented token.
+ */
+export function resolveCiCdHabitatIdsByGitlabToken(token: string | undefined): string[] {
+  if (!token) return [];
+  const matches = new Set<string>();
+  for (const habitat of habitatRepo.listHabitats()) {
+    const secret = habitat.ciCdSettings?.gitlabSecret;
+    if (secret && verifyGitLabToken(token, secret)) {
+      matches.add(habitat.id);
+    }
+  }
+  return [...matches];
+}
