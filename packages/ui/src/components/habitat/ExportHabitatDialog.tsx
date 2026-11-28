@@ -114,6 +114,7 @@ export function ExportHabitatDialog({ habitatId, boardName, open, onClose }: Exp
           </label>
         </div>
         {includeTasks && !includeColumns && <p className="mt-3 text-sm text-muted-foreground">This partial export may omit columns required for import.</p>}
+        {includeComments && !includeTasks && <p className="mt-3 text-sm text-muted-foreground">Comments need their Tasks to be restored. You can still download them as a standalone extract.</p>}
         {!hasSelection && <p className="mt-3 text-sm text-muted-foreground">Select at least one section to export.</p>}
         <div className="mt-4 p-3 bg-muted rounded text-xs text-muted-foreground">
           <strong>Note:</strong> Agent API keys, webhook secrets, and audit logs are never exported.

@@ -86,6 +86,25 @@ async function download() {
 }
 
 describe("Habitat Settings export", () => {
+  it("warns when comments are selected without missions while preserving the extract", async () => {
+    openExport();
+    const warning = "Comments need their Tasks to be restored. You can still download them as a standalone extract.";
+    expect(screen.queryByText(warning)).toBeNull();
+    for (const checkbox of screen.getAllByRole("checkbox")) fireEvent.click(checkbox);
+    const comments = screen.getByRole("checkbox", { name: "Comments" });
+    fireEvent.click(comments);
+    expect(screen.getByText(warning)).toBeTruthy();
+    const missions = screen.getByRole("checkbox", { name: /Missions/ });
+    fireEvent.click(missions);
+    expect(screen.queryByText(warning)).toBeNull();
+    fireEvent.click(missions);
+    const snapshot = await download();
+    expect(snapshot.comments).toMatchObject([{ content: "Synthetic comment" }]);
+    expect(snapshot.missions).toEqual([]);
+    const query = new URLSearchParams(requests.find((url) => url.includes("/export"))!.split("?")[1]);
+    expect(query.get("include")).toBe("comments");
+  });
+
   it("warns when missions are selected without columns and preserves the selection", async () => {
     openExport();
     const missions = screen.getByRole("checkbox", { name: "Missions (with tasks and status)" });
