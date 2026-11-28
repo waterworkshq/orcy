@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useImperativeHandle, forwardRef, useCallback } from "react";
+import React, { useState, useEffect, useImperativeHandle, forwardRef, useCallback, useRef } from "react";
 import { Button } from "../../ui/Button.js";
 import { useHabitatSettingsSaver } from "../../../hooks/useHabitatSettingsSaver.js";
 
@@ -37,6 +37,14 @@ export const GeneralTab = forwardRef<GeneralTabHandle, GeneralTabProps>(function
   const [name, setName] = useState(boardName);
   const [description, setDescription] = useState(boardDescription);
   const { saving, error, saveSettings } = useHabitatSettingsSaver({ habitatId: habitatId, onUpdate });
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     onSavingChange?.(saving);
@@ -54,7 +62,7 @@ export const GeneralTab = forwardRef<GeneralTabHandle, GeneralTabProps>(function
       },
       "Habitat settings saved",
     );
-    if (saved) {
+    if (saved && mountedRef.current) {
       onClose();
     }
   }, [saveSettings, name, boardName, description, onClose]);

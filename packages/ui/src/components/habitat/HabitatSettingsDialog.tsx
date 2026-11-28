@@ -1,4 +1,4 @@
-import React, { useState, useRef, useCallback, useEffect } from "react";
+import React, { useState, useRef, useCallback, useEffect, useMemo } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "../ui/Dialog.js";
 import { Button } from "../ui/Button.js";
 import { ConfirmDialog } from "../ui/ConfirmDialog.js";
@@ -112,6 +112,15 @@ export function HabitatSettingsDialog({
   const [tabSaving, setTabSaving] = useState(false);
   const [hasFailedGeneralSave, setHasFailedGeneralSave] = useState(false);
 
+  // Fence close actions to the dialog open/habitat instance that initiated a save.
+  const instance = useMemo(() => ({ alive: open }), [open, habitat.id]);
+  useEffect(() => {
+    instance.alive = open;
+    return () => {
+      instance.alive = false;
+    };
+  }, [instance, open]);
+
   useEffect(() => {
     if (!open) {
       setHasFailedGeneralSave(false);
@@ -122,24 +131,41 @@ export function HabitatSettingsDialog({
     setHasFailedGeneralSave(false);
   }, [habitat.id]);
 
+  const handleFailedGeneralSaveChange = useCallback(
+    (hasFailed: boolean) => {
+      if (!instance.alive) return;
+      setHasFailedGeneralSave(hasFailed);
+    },
+    [instance],
+  );
+
   const handleGeneralUpdate = useCallback(
     (updated: PublicHabitat) => {
+      if (!instance.alive) {
+        onUpdate(updated, { keepOpen: true });
+        return;
+      }
       setHasFailedGeneralSave(false);
       onUpdate(updated);
     },
-    [onUpdate],
+    [onUpdate, instance],
   );
 
   const handleOtherTabUpdate = useCallback(
     (updated: PublicHabitat) => {
-      if (hasFailedGeneralSave) {
+      if (!instance.alive || hasFailedGeneralSave) {
         onUpdate(updated, { keepOpen: true });
       } else {
         onUpdate(updated);
       }
     },
-    [onUpdate, hasFailedGeneralSave],
+    [onUpdate, instance, hasFailedGeneralSave],
   );
+
+  const handleDialogClose = useCallback(() => {
+    if (!instance.alive) return;
+    onClose();
+  }, [onClose, instance]);
 
   const generalRef = useRef<GeneralTabHandle>(null);
   const notificationsRef = useRef<NotificationsTabHandle>(null);
@@ -202,7 +228,7 @@ export function HabitatSettingsDialog({
 
   return (
     <>
-      <Dialog open={open} onClose={onClose}>
+      <Dialog open={open} onClose={handleDialogClose}>
         <DialogHeader>
           <DialogTitle>Habitat Settings</DialogTitle>
         </DialogHeader>
@@ -230,9 +256,9 @@ export function HabitatSettingsDialog({
               boardName={habitat.name}
               boardDescription={habitat.description}
               onUpdate={handleGeneralUpdate}
-              onClose={onClose}
+              onClose={handleDialogClose}
               onSavingChange={handleTabSavingChange}
-              onFailedSaveChange={setHasFailedGeneralSave}
+              onFailedSaveChange={handleFailedGeneralSaveChange}
               onExportOpen={() => setExportOpen(true)}
               onImportOpen={() => setImportOpen(true)}
               onDeleteOpen={() => setDeleteOpen(true)}
@@ -344,7 +370,7 @@ export function HabitatSettingsDialog({
           </div>
         </DialogContent>
         <DialogFooter>
-          <Button variant="ghost" onClick={onClose} disabled={tabSaving}>
+          <Button variant="ghost" onClick={handleDialogClose} disabled={tabSaving}>
             Cancel
           </Button>
           {hasSaveButton && (

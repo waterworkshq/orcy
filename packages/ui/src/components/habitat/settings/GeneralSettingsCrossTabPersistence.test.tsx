@@ -1,11 +1,19 @@
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
 import { toast as sonnerToast } from "sonner";
 import { HabitatPage } from "../HabitatPage.js";
 import { SessionStateProvider, useAccountSession } from "../../../lib/sessionState.js";
 import type { PublicHabitat } from "../../../types/index.js";
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((yes) => {
+    resolve = yes;
+  });
+  return { promise, resolve };
+}
 
 // Keep HabitatPage, HabitatSettingsDialog, GeneralTab, WorktreeTab,
 // useHabitatSettingsSaver, api.habitats, transport, Dialog, Button, ToggleSwitch,
@@ -92,6 +100,9 @@ function NavigationControls() {
   const session = useAccountSession();
   return (
     <>
+      <button type="button" onClick={() => navigate("/habitats/h1")}>
+        Switch to H1
+      </button>
       <button type="button" onClick={() => navigate("/habitats/h2")}>
         Switch to H2
       </button>
@@ -449,5 +460,163 @@ describe("General Habitat settings cross-tab persistence via HabitatPage", () =>
     fireEvent.click(screen.getByTitle("Habitat settings"));
     expect(screen.getByDisplayValue("Habitat Two")).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps a new Habitat's open General draft when the prior Habitat saves late", async () => {
+    const firstPatch = deferred<Response>();
+    let firstHabitat = makeHabitat({ id: "h1", name: "Habitat One", description: "Desc One" });
+    let secondHabitat = makeHabitat({ id: "h2", name: "Habitat Two", description: "Desc Two" });
+    let h1Gets = 0;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === "/api/habitats/h1" && (!init?.method || init.method === "GET")) {
+        h1Gets += 1;
+        return new Response(
+          JSON.stringify({ habitat: firstHabitat, columns: [], missions: [] }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "/api/habitats/h2" && (!init?.method || init.method === "GET")) {
+        return new Response(
+          JSON.stringify({ habitat: secondHabitat, columns: [], missions: [] }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "/api/habitats/h1" && init?.method === "PATCH") {
+        const body = JSON.parse(String(init.body)) as Partial<PublicHabitat>;
+        firstHabitat = { ...firstHabitat, ...body };
+        return firstPatch.promise;
+      }
+      if (url === "/api/habitats/h2" && init?.method === "PATCH") {
+        const body = JSON.parse(String(init.body)) as Partial<PublicHabitat>;
+        secondHabitat = { ...secondHabitat, ...body };
+        return new Response(JSON.stringify({ habitat: secondHabitat }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      throw new Error(`Unexpected request ${init?.method ?? "GET"} ${url}`);
+    });
+
+    renderHabitatPage();
+    await screen.findByText("Habitat One");
+
+    fireEvent.click(screen.getByTitle("Habitat settings"));
+    fireEvent.change(screen.getByDisplayValue("Habitat One"), {
+      target: { value: "Saved H1 Late" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    const getsBeforeLateReply = h1Gets;
+
+    // Navigate to H2 while H1 PATCH is still in flight.
+    fireEvent.click(screen.getByRole("button", { name: "Switch to H2" }));
+    await screen.findByText("Habitat Two");
+
+    fireEvent.click(screen.getByTitle("Habitat settings"));
+    fireEvent.change(screen.getByDisplayValue("Habitat Two"), {
+      target: { value: "New second draft" },
+    });
+
+    // Release the prior H1 PATCH response.
+    await act(async () => {
+      firstPatch.resolve(
+        new Response(JSON.stringify({ habitat: firstHabitat }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+    });
+
+    expect(screen.queryByRole("dialog")).not.toBeNull();
+    expect(screen.getByDisplayValue("New second draft")).toBeTruthy();
+
+    // Normal current-dialog save on H2 still closes and persists.
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    await screen.findByText("New second draft");
+
+    // Navigating back to H1 refetches the invalidated H1 query instead of serving stale 5m cache.
+    fireEvent.click(screen.getByRole("button", { name: "Switch to H1" }));
+    await waitFor(() => {
+      expect(h1Gets).toBeGreaterThan(getsBeforeLateReply);
+    });
+    await screen.findByText("Saved H1 Late");
+  });
+
+  it("keeps a reopened same-Habitat General draft when an earlier closed dialog save resolves late", async () => {
+    const firstPatch = deferred<Response>();
+    let habitat = makeHabitat({ id: "h1", name: "Original Habitat", description: "Desc" });
+    let patchCount = 0;
+    let getCount = 0;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === "/api/habitats/h1" && (!init?.method || init.method === "GET")) {
+        getCount += 1;
+        return new Response(
+          JSON.stringify({ habitat, columns: [], missions: [] }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "/api/habitats/h1" && init?.method === "PATCH") {
+        patchCount += 1;
+        const body = JSON.parse(String(init.body)) as Partial<PublicHabitat>;
+        habitat = { ...habitat, ...body };
+        if (patchCount === 1) {
+          return firstPatch.promise;
+        }
+        return new Response(JSON.stringify({ habitat }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      throw new Error(`Unexpected request ${init?.method ?? "GET"} ${url}`);
+    });
+
+    renderHabitatPage();
+    await screen.findByText("Original Habitat");
+
+    fireEvent.click(screen.getByTitle("Habitat settings"));
+    fireEvent.change(screen.getByDisplayValue("Original Habitat"), {
+      target: { value: "Stale first edit" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    const getsBeforeClose = getCount;
+
+    // Close deliberately while first PATCH is in flight, then reopen and edit.
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    fireEvent.click(screen.getByTitle("Habitat settings"));
+    fireEvent.change(screen.getByDisplayValue("Original Habitat"), {
+      target: { value: "Fresh reopen draft" },
+    });
+
+    await act(async () => {
+      firstPatch.resolve(
+        new Response(JSON.stringify({ habitat }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+    });
+
+    expect(screen.queryByRole("dialog")).not.toBeNull();
+    expect(screen.getByDisplayValue("Fresh reopen draft")).toBeTruthy();
+    await waitFor(() => {
+      expect(getCount).toBeGreaterThan(getsBeforeClose);
+    });
+
+    // Saving the reopened dialog still closes and persists the new draft.
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    await screen.findByText("Fresh reopen draft");
   });
 });
