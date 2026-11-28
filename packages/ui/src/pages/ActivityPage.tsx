@@ -1,8 +1,10 @@
 import React, { useState, useMemo } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "react-router-dom";
 import { useModalStore } from "../store/modalStore.js";
 import { useSSE } from "../hooks/useSSE.js";
-import { useHabitatAnomalies, useHabitatEventsInfinite } from "../lib/useHabitatData.js";
+import { EVENTS_PAGE_SIZE, useHabitatAnomalies, useHabitatEventsInfinite } from "../lib/useHabitatData.js";
+import { queryKeys } from "../lib/queryKeys.js";
 import { Button } from "../components/ui/Button.js";
 import {
   CheckCircle,
@@ -154,6 +156,7 @@ export function ActivityPage() {
   const { habitatId } = useParams<{ habitatId: string }>();
   const openModal = useModalStore((s) => s.openModal);
   const [filter, setFilter] = useState<FilterType>("all");
+  const queryClient = useQueryClient();
 
   const anomaliesQuery = useHabitatAnomalies(habitatId);
   const anomalies = anomaliesQuery.data?.anomalies ?? [];
@@ -166,7 +169,12 @@ export function ActivityPage() {
     actionFilter ? { action: actionFilter } : undefined,
   );
 
-  useSSE(habitatId ?? "", () => { void eventsQuery.refetch(); });
+  useSSE(habitatId ?? "", () => {
+    const queryKey = queryKeys.habitats.eventsInfinite(habitatId ?? "", undefined, EVENTS_PAGE_SIZE).slice(0, 3);
+    // Cancel even an initial fetch, which a refetch would otherwise reuse.
+    void queryClient.cancelQueries({ queryKey });
+    void queryClient.invalidateQueries({ queryKey });
+  });
 
   const pages = eventsQuery.data?.pages ?? [];
   const events = useMemo(() => {

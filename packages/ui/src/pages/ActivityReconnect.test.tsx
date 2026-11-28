@@ -124,3 +124,56 @@ it("does not refresh a retired Habitat when its closed stream opens late", async
   act(() => old.emit("open"));
   expect(requests).toHaveLength(count);
 });
+
+it("refreshes a previously cached filter when it is selected after reconnect", async () => {
+  const events: Array<{ id: string; action: string }> = [];
+  vi.stubGlobal("EventSource", Stream);
+  vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+    const url = new URL(input, "http://localhost");
+    const filtered = events.filter((event) => !url.searchParams.has("action") || event.action === url.searchParams.get("action"));
+    return { ok: true, status: 200, json: async () => url.pathname.endsWith("/events") ? { events: filtered, total: filtered.length } : { anomalies: [] } };
+  }));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } } });
+  client.setQueryData(["habitats", "eventsInfinite", "h2", { action: "claimed" }, 50], { pages: [{ events: [], total: 0 }], pageParams: [0] });
+  render(<QueryClientProvider client={client}><MemoryRouter initialEntries={["/habitats/h1/activity"]}><Routes><Route path="/habitats/:habitatId/activity" element={<ActivityPage />} /></Routes></MemoryRouter></QueryClientProvider>);
+  await screen.findByText("No activity yet");
+  fireEvent.click(screen.getByTestId("filter-claims"));
+  await waitFor(() => expect(client.getQueryCache().findAll({ queryKey: ["habitats", "eventsInfinite", "h1"] })).toHaveLength(2));
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  fireEvent.click(screen.getByTestId("filter-all"));
+  act(() => { Stream.instances[0].emit("open"); Stream.instances[0].emit("error"); });
+  events.push({ id: "gap-filter", taskId: "t", taskTitle: "Gap", habitatId: "h1", actorType: "human", actorId: "h", action: "claimed", timestamp: new Date().toISOString(), metadata: {} } as any);
+  await waitFor(() => expect(Stream.instances).toHaveLength(2), { timeout: 2500 });
+  act(() => Stream.instances[1].emit("open"));
+  await screen.findByTestId("event-row-gap-filter");
+  fireEvent.click(screen.getByTestId("filter-claims"));
+  expect(await screen.findByTestId("event-row-gap-filter")).toBeTruthy();
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(client.getQueryData<any>(["habitats", "eventsInfinite", "h1", { action: "claimed" }, 50]).pages[0].events).toHaveLength(1);
+  expect(client.getQueryState(["habitats", "eventsInfinite", "h2", { action: "claimed" }, 50])?.isInvalidated).toBe(false);
+});
+
+it("starts a post-gap request when the initial events request is still in flight", async () => {
+  let releaseInitial!: () => void;
+  let eventRequests = 0;
+  const event = { id: "late-gap", taskId: "t", taskTitle: "Gap", habitatId: "h1", actorType: "human", actorId: "h", action: "claimed", timestamp: new Date().toISOString(), metadata: {} };
+  vi.stubGlobal("EventSource", Stream);
+  vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+    if (!input.includes("/events")) return { ok: true, status: 200, json: async () => ({ anomalies: [] }) };
+    eventRequests++;
+    if (eventRequests === 1) {
+      await new Promise<void>((resolve) => { releaseInitial = resolve; });
+      return { ok: true, status: 200, json: async () => ({ events: [], total: 0 }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ events: [event], total: 1 }) };
+  }));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } } });
+  render(<QueryClientProvider client={client}><MemoryRouter initialEntries={["/habitats/h1/activity"]}><Routes><Route path="/habitats/:habitatId/activity" element={<ActivityPage />} /></Routes></MemoryRouter></QueryClientProvider>);
+  await waitFor(() => expect(eventRequests).toBe(1));
+  act(() => { Stream.instances[0].emit("open"); Stream.instances[0].emit("error"); });
+  await waitFor(() => expect(Stream.instances).toHaveLength(2), { timeout: 2500 });
+  act(() => Stream.instances[1].emit("open"));
+  expect(await screen.findByTestId("event-row-late-gap")).toBeTruthy();
+  await act(async () => { releaseInitial(); });
+  expect(screen.getByTestId("event-row-late-gap")).toBeTruthy();
+});
