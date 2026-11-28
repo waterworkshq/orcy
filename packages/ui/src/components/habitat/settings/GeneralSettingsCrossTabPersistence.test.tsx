@@ -57,7 +57,6 @@ vi.mock("./RetryPolicyTab.js", () => ({ RetryPolicyTab: () => null }));
 vi.mock("./AnomalyDetectionTab.js", () => ({ AnomalyDetectionTab: () => null }));
 vi.mock("./AutoAssignTab.js", () => ({ AutoAssignTab: () => null }));
 vi.mock("./PrioritizationTab.js", () => ({ PrioritizationTab: () => null }));
-vi.mock("./AutomationTab.js", () => ({ AutomationTab: () => null }));
 vi.mock("./ScheduledTasksTab.js", () => ({ ScheduledTasksTab: () => null }));
 vi.mock("./ReviewRulesTab.js", () => ({ ReviewRulesTab: () => null }));
 vi.mock("./IntegrationsTab.js", () => ({ IntegrationsTab: () => null }));
@@ -154,6 +153,12 @@ describe("General Habitat settings cross-tab persistence via HabitatPage", () =>
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
+      if (url.endsWith("/automation-rules")) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
       if (url === "/api/habitats/h1" && (!init?.method || init.method === "GET")) {
         getCount += 1;
         return new Response(
@@ -273,6 +278,12 @@ describe("General Habitat settings cross-tab persistence via HabitatPage", () =>
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
+      if (url.endsWith("/automation-rules")) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
       if (url === "/api/habitats/h1" && (!init?.method || init.method === "GET")) {
         getCount += 1;
         return new Response(
@@ -323,6 +334,12 @@ describe("General Habitat settings cross-tab persistence via HabitatPage", () =>
 
       vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
         const url = String(input);
+        if (url.endsWith("/automation-rules")) {
+          return new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
         if (url === "/api/habitats/h1" && (!init?.method || init.method === "GET")) {
           return new Response(
             JSON.stringify({ habitat: serverHabitat, columns: [], missions: [] }),
@@ -395,6 +412,12 @@ describe("General Habitat settings cross-tab persistence via HabitatPage", () =>
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
+      if (url.endsWith("/automation-rules")) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
       if (url === "/api/habitats/h1" && (!init?.method || init.method === "GET")) {
         return new Response(
           JSON.stringify({ habitat: habitats.h1, columns: [], missions: [] }),
@@ -470,6 +493,12 @@ describe("General Habitat settings cross-tab persistence via HabitatPage", () =>
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
+      if (url.endsWith("/automation-rules")) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
       if (url === "/api/habitats/h1" && (!init?.method || init.method === "GET")) {
         h1Gets += 1;
         return new Response(
@@ -554,6 +583,12 @@ describe("General Habitat settings cross-tab persistence via HabitatPage", () =>
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
+      if (url.endsWith("/automation-rules")) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
       if (url === "/api/habitats/h1" && (!init?.method || init.method === "GET")) {
         getCount += 1;
         return new Response(
@@ -618,5 +653,108 @@ describe("General Habitat settings cross-tab persistence via HabitatPage", () =>
       expect(screen.queryByRole("dialog")).toBeNull();
     });
     await screen.findByText("Fresh reopen draft");
+  });
+
+  it("keeps the failed General draft protected while its retry is pending when Automation action execution succeeds first", async () => {
+    const retryPatch = deferred<Response>();
+    let serverHabitat = makeHabitat({ id: "h1", name: "Original Habitat", description: "Original desc" });
+    let generalAttempt = 0;
+    let getCount = 0;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/automation-rules")) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "/api/habitats/h1" && (!init?.method || init.method === "GET")) {
+        getCount += 1;
+        return new Response(
+          JSON.stringify({ habitat: serverHabitat, columns: [], missions: [] }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "/api/habitats/h1" && init?.method === "PATCH") {
+        const body = JSON.parse(String(init.body)) as Partial<PublicHabitat>;
+        if ("name" in body) {
+          generalAttempt += 1;
+          if (generalAttempt === 1) {
+            return new Response(JSON.stringify({ error: "Initial failure" }), {
+              status: 500,
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+          if (generalAttempt === 2) {
+            return retryPatch.promise;
+          }
+        }
+        serverHabitat = { ...serverHabitat, ...body };
+        return new Response(JSON.stringify({ habitat: serverHabitat }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      throw new Error(`Unexpected request ${init?.method ?? "GET"} ${url}`);
+    });
+
+    renderHabitatPage();
+    await screen.findByText("Original Habitat");
+
+    fireEvent.click(screen.getByTitle("Habitat settings"));
+    fireEvent.change(screen.getByDisplayValue("Original Habitat"), {
+      target: { value: "Pending Retry Name" },
+    });
+    fireEvent.change(screen.getByDisplayValue("Original desc"), {
+      target: { value: "Pending Retry Desc" },
+    });
+
+    // Fail the first General save.
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain("Initial failure");
+    });
+
+    // Start a retry and hold its PATCH while toggling Automation action execution.
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(generalAttempt).toBe(2);
+    });
+    const getsBeforeAutomation = getCount;
+
+    fireEvent.click(screen.getByRole("button", { name: "Automation" }));
+    fireEvent.click(screen.getByRole("switch", { name: "Toggle automation action execution" }));
+
+    await waitFor(() => {
+      expect(serverHabitat.automationSettings).toEqual({ executeActions: false });
+      expect(getCount).toBeGreaterThan(getsBeforeAutomation);
+    });
+
+    // Dialog must remain open while General retry is still pending.
+    expect(screen.getByRole("dialog")).toBeTruthy();
+
+    // Return to General and fail the held retry PATCH.
+    fireEvent.click(screen.getByRole("button", { name: "General" }));
+    await act(async () => {
+      retryPatch.resolve(
+        new Response(JSON.stringify({ error: "Retry failure" }), {
+          status: 500,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+    });
+
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(screen.getByDisplayValue("Pending Retry Name")).toBeTruthy();
+    expect(screen.getByDisplayValue("Pending Retry Desc")).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toContain("Retry failure");
+
+    // A subsequent retry that succeeds persists and closes normally.
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    await screen.findByText("Pending Retry Name");
   });
 });

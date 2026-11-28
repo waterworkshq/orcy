@@ -51,7 +51,9 @@ export const GeneralTab = forwardRef<GeneralTabHandle, GeneralTabProps>(function
   }, [saving, onSavingChange]);
 
   useEffect(() => {
-    onFailedSaveChange?.(error !== null);
+    if (error !== null) {
+      onFailedSaveChange?.(true);
+    }
   }, [error, onFailedSaveChange]);
 
   const handleSave = useCallback(async () => {
