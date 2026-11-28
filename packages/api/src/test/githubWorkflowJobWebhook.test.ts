@@ -546,4 +546,111 @@ describe("GitHub workflow_job webhook (served authenticated Fastify + SQL.js)", 
     expect(JSON.parse(res.payload)).toEqual({ status: "ambiguous_signature_habitat" });
     expect(pipelineRepo.getByTaskId(taskId)).toHaveLength(0);
   });
+
+  it("scopes pipeline lookup by Task->Mission->Habitat ancestry across mixed-habitat rows and repeated updates", async () => {
+    app = await buildApp();
+    const db = getDb();
+
+    const otherHabitat = habitatRepo.createHabitat({ name: "Other Scoped Habitat" });
+    db.update(habitats)
+      .set({
+        ciCdSettings: {
+          githubSecret: "other-scoped-secret",
+          gitlabSecret: null,
+          taskPattern: "mission/([0-9a-f-]{36})",
+        },
+      })
+      .where(eq(habitats.id, otherHabitat.id))
+      .run();
+    rebuildCache();
+
+    const otherColumn = columnRepo.createColumn({
+      habitatId: otherHabitat.id,
+      name: "Todo",
+      order: 0,
+      requiresClaim: false,
+    });
+    const otherMission = missionRepo.createMission({
+      habitatId: otherHabitat.id,
+      columnId: otherColumn.id,
+      title: "Other Scoped Mission",
+      createdBy: "user-1",
+    });
+    const otherTask = taskRepo.createTask({
+      missionId: otherMission.id,
+      title: "Other Scoped Task",
+      createdBy: "user-1",
+    });
+
+    // Seed a colliding (provider, repo, runId) row in the OTHER habitat first.
+    const otherRow = pipelineRepo.createPipelineEvent({
+      taskId: otherTask.id,
+      provider: "github",
+      repo: "waterworkshq/orcy",
+      runId: "9001",
+      status: "queued",
+      branch: `mission/${otherTask.id}`,
+      commitSha: "other-sha",
+    });
+
+    // Repository lookup scoped to our habitat must not return the other habitat's row.
+    expect(
+      pipelineRepo.findByProviderAndRunIdForHabitat(
+        "github",
+        "waterworkshq/orcy",
+        "9001",
+        habitatId,
+      ),
+    ).toBeNull();
+    expect(
+      pipelineRepo.findByProviderAndRunIdForHabitat(
+        "github",
+        "waterworkshq/orcy",
+        "9001",
+        otherHabitat.id,
+      )?.id,
+    ).toBe(otherRow.id);
+
+    // First delivery for our habitat creates its own scoped row.
+    const firstRes = await postGitHubCi(app, {
+      action: "in_progress",
+      repository: { full_name: "waterworkshq/orcy" },
+      workflow_job: {
+        id: 1,
+        run_id: 9001,
+        status: "in_progress",
+        conclusion: null,
+        head_branch: `mission/${taskId}`,
+        head_sha: "sha-1",
+      },
+    });
+    expect(firstRes.statusCode).toBe(200);
+    expect(pipelineRepo.getByTaskId(taskId)).toHaveLength(1);
+
+    // Repeated valid update for our habitat updates the same scoped row (no duplicate insert)
+    // and leaves the other habitat's row untouched.
+    const secondRes = await postGitHubCi(app, {
+      action: "completed",
+      repository: { full_name: "waterworkshq/orcy" },
+      workflow_job: {
+        id: 1,
+        run_id: 9001,
+        status: "completed",
+        conclusion: "success",
+        head_branch: `mission/${taskId}`,
+        head_sha: "sha-2",
+      },
+    });
+    expect(secondRes.statusCode).toBe(200);
+
+    const ourRows = pipelineRepo.getByTaskId(taskId);
+    expect(ourRows).toHaveLength(1);
+    expect(ourRows[0].status).toBe("success");
+    expect(ourRows[0].commitSha).toBe("sha-2");
+
+    const otherRows = pipelineRepo.getByTaskId(otherTask.id);
+    expect(otherRows).toHaveLength(1);
+    expect(otherRows[0].status).toBe("queued");
+    expect(otherRows[0].commitSha).toBe("other-sha");
+  });
 });

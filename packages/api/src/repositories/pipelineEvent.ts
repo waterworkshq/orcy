@@ -1,5 +1,5 @@
 import { getDb } from "../db/index.js";
-import { pipelineEvents } from "../db/schema/index.js";
+import { pipelineEvents, tasks, missions } from "../db/schema/index.js";
 import { eq, and, sql } from "drizzle-orm";
 import { v4 as uuid } from "uuid";
 import type { PipelineEvent } from "../models/index.js";
@@ -93,6 +93,37 @@ export function findByProviderAndRunId(
     )
     .all();
   return rows.length > 0 ? (rows[0] as PipelineEvent) : null;
+}
+
+/**
+ * Looks up a pipeline event by `(provider, repo, runId)` scoped to `habitatId`
+ * via authoritative `pipeline_events -> tasks -> missions` ancestry so rows
+ * from other habitats with matching provider/repo/runId are never returned or
+ * allowed to shadow this habitat's row.
+ */
+export function findByProviderAndRunIdForHabitat(
+  provider: "github" | "gitlab",
+  repo: string,
+  runId: string,
+  habitatId: string,
+): PipelineEvent | null {
+  const db = getDb();
+  const rows = db
+    .select({ pipelineEvent: pipelineEvents })
+    .from(pipelineEvents)
+    .innerJoin(tasks, eq(pipelineEvents.taskId, tasks.id))
+    .innerJoin(missions, eq(tasks.missionId, missions.id))
+    .where(
+      and(
+        eq(pipelineEvents.provider, provider),
+        eq(pipelineEvents.repo, repo),
+        eq(pipelineEvents.runId, runId),
+        eq(missions.habitatId, habitatId),
+      ),
+    )
+    .limit(1)
+    .all();
+  return rows.length > 0 ? (rows[0].pipelineEvent as PipelineEvent) : null;
 }
 
 export function updatePipelineEvent(

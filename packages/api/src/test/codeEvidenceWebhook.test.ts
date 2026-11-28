@@ -82,6 +82,7 @@ vi.mock("../repositories/pipelineEvent.js", () => ({
   createPipelineEvent: mockCreatePipelineEvent,
   updatePipelineEvent: mockUpdatePipelineEvent,
   findByProviderAndRunId: mockFindByProviderAndRunId,
+  findByProviderAndRunIdForHabitat: mockFindByProviderAndRunId,
 }));
 
 vi.mock("../sse/broadcaster.js", () => ({
@@ -488,8 +489,10 @@ describe("CI/CD Service - GitHub Workflow Run - Evidence Linking", () => {
     };
   }
 
+  const SCOPE = { authorizedHabitatId: HABITAT_ID };
+
   it("calls ensureEvidenceLinkForPipelineEvent on workflow_run completed with success", () => {
-    const result = handleGitHubWorkflowRunEvent(makeWorkflowRunBody("completed", "success"));
+    const result = handleGitHubWorkflowRunEvent(makeWorkflowRunBody("completed", "success"), SCOPE);
 
     expect(result.status).toBe("processed");
     expect(mockEnsurePipeline).toHaveBeenCalledOnce();
@@ -497,21 +500,21 @@ describe("CI/CD Service - GitHub Workflow Run - Evidence Linking", () => {
   });
 
   it("calls ensureEvidenceLinkForPipelineEvent on workflow_run completed with failure", () => {
-    const result = handleGitHubWorkflowRunEvent(makeWorkflowRunBody("completed", "failure"));
+    const result = handleGitHubWorkflowRunEvent(makeWorkflowRunBody("completed", "failure"), SCOPE);
 
     expect(result.status).toBe("processed");
     expect(mockEnsurePipeline).toHaveBeenCalledOnce();
   });
 
   it("calls ensureEvidenceLinkForPipelineEvent on workflow_run in_progress", () => {
-    const result = handleGitHubWorkflowRunEvent(makeWorkflowRunBody("in_progress", null));
+    const result = handleGitHubWorkflowRunEvent(makeWorkflowRunBody("in_progress", null), SCOPE);
 
     expect(result.status).toBe("processed");
     expect(mockEnsurePipeline).toHaveBeenCalledOnce();
   });
 
   it("calls ensureEvidenceLinkForPipelineEvent on workflow_run queued", () => {
-    const result = handleGitHubWorkflowRunEvent(makeWorkflowRunBody("queued", null));
+    const result = handleGitHubWorkflowRunEvent(makeWorkflowRunBody("queued", null), SCOPE);
 
     expect(result.status).toBe("processed");
     expect(mockEnsurePipeline).toHaveBeenCalledOnce();
@@ -520,7 +523,7 @@ describe("CI/CD Service - GitHub Workflow Run - Evidence Linking", () => {
   it("does not call ensureEvidenceLinkForPipelineEvent when no matching task", () => {
     mockFindTaskIdByPattern.mockReturnValue(null);
 
-    const result = handleGitHubWorkflowRunEvent(makeWorkflowRunBody("completed", "success"));
+    const result = handleGitHubWorkflowRunEvent(makeWorkflowRunBody("completed", "success"), SCOPE);
 
     expect(result.status).toBe("no_matching_task");
     expect(mockEnsurePipeline).not.toHaveBeenCalled();
@@ -529,9 +532,9 @@ describe("CI/CD Service - GitHub Workflow Run - Evidence Linking", () => {
   it("does not call ensureEvidenceLinkForPipelineEvent when no habitatId", () => {
     mockGetHabitatIdForTask.mockReturnValue(null);
 
-    const result = handleGitHubWorkflowRunEvent(makeWorkflowRunBody("completed", "success"));
+    const result = handleGitHubWorkflowRunEvent(makeWorkflowRunBody("completed", "success"), SCOPE);
 
-    expect(result.status).toBe("processed");
+    expect(result.status).toBe("no_matching_task");
     expect(mockEnsurePipeline).not.toHaveBeenCalled();
   });
 
@@ -540,7 +543,7 @@ describe("CI/CD Service - GitHub Workflow Run - Evidence Linking", () => {
       throw new Error("evidence service down");
     });
 
-    const result = handleGitHubWorkflowRunEvent(makeWorkflowRunBody("completed", "success"));
+    const result = handleGitHubWorkflowRunEvent(makeWorkflowRunBody("completed", "success"), SCOPE);
 
     expect(result.status).toBe("processed");
     expect(mockPublish).toHaveBeenCalled();
@@ -550,7 +553,7 @@ describe("CI/CD Service - GitHub Workflow Run - Evidence Linking", () => {
     const existingRecord = { ...PIPELINE_RECORD, status: "queued" };
     mockFindByProviderAndRunId.mockReturnValue(existingRecord);
 
-    const result = handleGitHubWorkflowRunEvent(makeWorkflowRunBody("completed", "success"));
+    const result = handleGitHubWorkflowRunEvent(makeWorkflowRunBody("completed", "success"), SCOPE);
 
     expect(result.status).toBe("processed");
     expect(mockUpdatePipelineEvent).toHaveBeenCalledWith(
@@ -564,6 +567,7 @@ describe("CI/CD Service - GitHub Workflow Run - Evidence Linking", () => {
 
 describe("CI/CD Service - GitHub Workflow Job - Evidence Linking", () => {
   let handleGitHubWorkflowJobEvent: typeof import("../services/ciCdService.js").handleGitHubWorkflowJobEvent;
+  const SCOPE = { authorizedHabitatId: HABITAT_ID };
 
   beforeEach(async () => {
     vi.clearAllMocks();
@@ -593,7 +597,7 @@ describe("CI/CD Service - GitHub Workflow Job - Evidence Linking", () => {
   }
 
   it("calls ensureEvidenceLinkForPipelineEvent on workflow_job completed", () => {
-    const result = handleGitHubWorkflowJobEvent(makeWorkflowJobBody("completed", "success"));
+    const result = handleGitHubWorkflowJobEvent(makeWorkflowJobBody("completed", "success"), SCOPE);
 
     expect(result.status).toBe("processed");
     expect(mockEnsurePipeline).toHaveBeenCalledOnce();
@@ -601,7 +605,7 @@ describe("CI/CD Service - GitHub Workflow Job - Evidence Linking", () => {
   });
 
   it("calls ensureEvidenceLinkForPipelineEvent on workflow_job in_progress", () => {
-    const result = handleGitHubWorkflowJobEvent(makeWorkflowJobBody("in_progress", null));
+    const result = handleGitHubWorkflowJobEvent(makeWorkflowJobBody("in_progress", null), SCOPE);
 
     expect(result.status).toBe("processed");
     expect(mockEnsurePipeline).toHaveBeenCalledOnce();
@@ -610,7 +614,7 @@ describe("CI/CD Service - GitHub Workflow Job - Evidence Linking", () => {
   it("does not call ensureEvidenceLinkForPipelineEvent when no matching task", () => {
     mockFindTaskIdByPattern.mockReturnValue(null);
 
-    const result = handleGitHubWorkflowJobEvent(makeWorkflowJobBody("completed", "success"));
+    const result = handleGitHubWorkflowJobEvent(makeWorkflowJobBody("completed", "success"), SCOPE);
 
     expect(result.status).toBe("no_matching_task");
     expect(mockEnsurePipeline).not.toHaveBeenCalled();
@@ -619,9 +623,9 @@ describe("CI/CD Service - GitHub Workflow Job - Evidence Linking", () => {
   it("does not call ensureEvidenceLinkForPipelineEvent when no habitatId", () => {
     mockGetHabitatIdForTask.mockReturnValue(null);
 
-    const result = handleGitHubWorkflowJobEvent(makeWorkflowJobBody("completed", "success"));
+    const result = handleGitHubWorkflowJobEvent(makeWorkflowJobBody("completed", "success"), SCOPE);
 
-    expect(result.status).toBe("processed");
+    expect(result.status).toBe("no_matching_task");
     expect(mockEnsurePipeline).not.toHaveBeenCalled();
   });
 
@@ -630,7 +634,7 @@ describe("CI/CD Service - GitHub Workflow Job - Evidence Linking", () => {
       throw new Error("evidence service down");
     });
 
-    const result = handleGitHubWorkflowJobEvent(makeWorkflowJobBody("completed", "success"));
+    const result = handleGitHubWorkflowJobEvent(makeWorkflowJobBody("completed", "success"), SCOPE);
 
     expect(result.status).toBe("processed");
     expect(mockPublish).toHaveBeenCalled();
@@ -639,6 +643,7 @@ describe("CI/CD Service - GitHub Workflow Job - Evidence Linking", () => {
 
 describe("CI/CD Service - GitLab Pipeline - Evidence Linking", () => {
   let handleGitLabPipelineEvent: typeof import("../services/ciCdService.js").handleGitLabPipelineEvent;
+  const SCOPE = { authorizedHabitatId: HABITAT_ID };
 
   const GITLAB_PIPELINE_RECORD = {
     id: "pipe-gl-1",
@@ -677,7 +682,7 @@ describe("CI/CD Service - GitLab Pipeline - Evidence Linking", () => {
   }
 
   it("calls ensureEvidenceLinkForPipelineEvent on pipeline success", () => {
-    const result = handleGitLabPipelineEvent(makeGitLabPipelineBody("success"));
+    const result = handleGitLabPipelineEvent(makeGitLabPipelineBody("success"), SCOPE);
 
     expect(result.status).toBe("processed");
     expect(mockEnsurePipeline).toHaveBeenCalledOnce();
@@ -685,21 +690,21 @@ describe("CI/CD Service - GitLab Pipeline - Evidence Linking", () => {
   });
 
   it("calls ensureEvidenceLinkForPipelineEvent on pipeline failure", () => {
-    const result = handleGitLabPipelineEvent(makeGitLabPipelineBody("failed"));
+    const result = handleGitLabPipelineEvent(makeGitLabPipelineBody("failed"), SCOPE);
 
     expect(result.status).toBe("processed");
     expect(mockEnsurePipeline).toHaveBeenCalledOnce();
   });
 
   it("calls ensureEvidenceLinkForPipelineEvent on pipeline running", () => {
-    const result = handleGitLabPipelineEvent(makeGitLabPipelineBody("running"));
+    const result = handleGitLabPipelineEvent(makeGitLabPipelineBody("running"), SCOPE);
 
     expect(result.status).toBe("processed");
     expect(mockEnsurePipeline).toHaveBeenCalledOnce();
   });
 
   it("calls ensureEvidenceLinkForPipelineEvent on pipeline pending", () => {
-    const result = handleGitLabPipelineEvent(makeGitLabPipelineBody("pending"));
+    const result = handleGitLabPipelineEvent(makeGitLabPipelineBody("pending"), SCOPE);
 
     expect(result.status).toBe("processed");
     expect(mockEnsurePipeline).toHaveBeenCalledOnce();
@@ -708,7 +713,7 @@ describe("CI/CD Service - GitLab Pipeline - Evidence Linking", () => {
   it("does not call ensureEvidenceLinkForPipelineEvent when no matching task", () => {
     mockFindTaskIdByPattern.mockReturnValue(null);
 
-    const result = handleGitLabPipelineEvent(makeGitLabPipelineBody("success"));
+    const result = handleGitLabPipelineEvent(makeGitLabPipelineBody("success"), SCOPE);
 
     expect(result.status).toBe("no_matching_task");
     expect(mockEnsurePipeline).not.toHaveBeenCalled();
@@ -717,9 +722,9 @@ describe("CI/CD Service - GitLab Pipeline - Evidence Linking", () => {
   it("does not call ensureEvidenceLinkForPipelineEvent when no habitatId", () => {
     mockGetHabitatIdForTask.mockReturnValue(null);
 
-    const result = handleGitLabPipelineEvent(makeGitLabPipelineBody("success"));
+    const result = handleGitLabPipelineEvent(makeGitLabPipelineBody("success"), SCOPE);
 
-    expect(result.status).toBe("processed");
+    expect(result.status).toBe("no_matching_task");
     expect(mockEnsurePipeline).not.toHaveBeenCalled();
   });
 
@@ -728,7 +733,7 @@ describe("CI/CD Service - GitLab Pipeline - Evidence Linking", () => {
       throw new Error("evidence service down");
     });
 
-    const result = handleGitLabPipelineEvent(makeGitLabPipelineBody("success"));
+    const result = handleGitLabPipelineEvent(makeGitLabPipelineBody("success"), SCOPE);
 
     expect(result.status).toBe("processed");
     expect(mockPublish).toHaveBeenCalled();
@@ -737,6 +742,7 @@ describe("CI/CD Service - GitLab Pipeline - Evidence Linking", () => {
 
 describe("CI/CD Service - GitLab Job/Build - Evidence Linking", () => {
   let handleGitLabJobEvent: typeof import("../services/ciCdService.js").handleGitLabJobEvent;
+  const SCOPE = { authorizedHabitatId: HABITAT_ID };
 
   const GITLAB_JOB_RECORD = {
     id: "pipe-job-1",
@@ -775,7 +781,7 @@ describe("CI/CD Service - GitLab Job/Build - Evidence Linking", () => {
   }
 
   it("calls ensureEvidenceLinkForPipelineEvent on job success", () => {
-    const result = handleGitLabJobEvent(makeGitLabJobBody("success"));
+    const result = handleGitLabJobEvent(makeGitLabJobBody("success"), SCOPE);
 
     expect(result.status).toBe("processed");
     expect(mockEnsurePipeline).toHaveBeenCalledOnce();
@@ -783,14 +789,14 @@ describe("CI/CD Service - GitLab Job/Build - Evidence Linking", () => {
   });
 
   it("calls ensureEvidenceLinkForPipelineEvent on job failure", () => {
-    const result = handleGitLabJobEvent(makeGitLabJobBody("failed"));
+    const result = handleGitLabJobEvent(makeGitLabJobBody("failed"), SCOPE);
 
     expect(result.status).toBe("processed");
     expect(mockEnsurePipeline).toHaveBeenCalledOnce();
   });
 
   it("calls ensureEvidenceLinkForPipelineEvent on job running", () => {
-    const result = handleGitLabJobEvent(makeGitLabJobBody("running"));
+    const result = handleGitLabJobEvent(makeGitLabJobBody("running"), SCOPE);
 
     expect(result.status).toBe("processed");
     expect(mockEnsurePipeline).toHaveBeenCalledOnce();
@@ -799,7 +805,7 @@ describe("CI/CD Service - GitLab Job/Build - Evidence Linking", () => {
   it("does not call ensureEvidenceLinkForPipelineEvent when no matching task", () => {
     mockFindTaskIdByPattern.mockReturnValue(null);
 
-    const result = handleGitLabJobEvent(makeGitLabJobBody("success"));
+    const result = handleGitLabJobEvent(makeGitLabJobBody("success"), SCOPE);
 
     expect(result.status).toBe("no_matching_task");
     expect(mockEnsurePipeline).not.toHaveBeenCalled();
@@ -808,9 +814,9 @@ describe("CI/CD Service - GitLab Job/Build - Evidence Linking", () => {
   it("does not call ensureEvidenceLinkForPipelineEvent when no habitatId", () => {
     mockGetHabitatIdForTask.mockReturnValue(null);
 
-    const result = handleGitLabJobEvent(makeGitLabJobBody("success"));
+    const result = handleGitLabJobEvent(makeGitLabJobBody("success"), SCOPE);
 
-    expect(result.status).toBe("processed");
+    expect(result.status).toBe("no_matching_task");
     expect(mockEnsurePipeline).not.toHaveBeenCalled();
   });
 
@@ -819,7 +825,7 @@ describe("CI/CD Service - GitLab Job/Build - Evidence Linking", () => {
       throw new Error("evidence service down");
     });
 
-    const result = handleGitLabJobEvent(makeGitLabJobBody("success"));
+    const result = handleGitLabJobEvent(makeGitLabJobBody("success"), SCOPE);
 
     expect(result.status).toBe("processed");
     expect(mockPublish).toHaveBeenCalled();

@@ -229,7 +229,7 @@ describe('GitHub workflow_run event handling', () => {
         repository: { full_name: 'org/repo' },
         html_url: 'https://github.com/org/repo/actions/runs/42',
       },
-    });
+    }, { authorizedHabitatId: 'hab-1' });
     expect(result.status).toBe('no_matching_task');
   });
 });
@@ -254,7 +254,7 @@ describe('GitLab pipeline event handling', () => {
         path_with_namespace: 'org/repo',
         web_url: 'https://gitlab.com/org/repo',
       },
-    });
+    }, { authorizedHabitatId: 'hab-1' });
     expect(result.status).toBe('no_matching_task');
   });
 });
@@ -274,7 +274,7 @@ describe('GitLab build/job event handling', () => {
         path_with_namespace: 'org/repo',
         web_url: 'https://gitlab.com/org/repo',
       },
-    });
+    }, { authorizedHabitatId: 'hab-1' });
     expect(result.status).toBe('no_matching_task');
   });
 });
