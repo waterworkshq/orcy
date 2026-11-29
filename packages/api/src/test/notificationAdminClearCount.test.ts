@@ -16,7 +16,7 @@
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import jwt from "jsonwebtoken";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { closeDb, getDb, initTestDb } from "../db/index.js";
 import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
 import { users, notificationEvents } from "../db/schema/index.js";
@@ -476,6 +476,29 @@ describe("summary retention controls", () => {
     expect(reads.every((read) => /limit \?/i.test(read.sql))).toBe(true);
     for (const event of unknown) expect(eventRepo.getNotificationEventById(event.id)!.historySummary).toEqual({ title: "unknown" });
     for (const event of expired) expect(eventRepo.getNotificationEventById(event.id)!.historySummary).toBeNull();
+  });
+
+  it("reports a rolled-back batch and continues to later pages and ordinary clearance", () => {
+    retentionRepo.createRetentionPolicy({ habitatId, historySummaryRetentionDays: 1, acknowledgedClearAfterDays: 1 });
+    const ordinary = seedDelivery().delivery;
+    deliveryRepo.acknowledgeDelivery(ordinary.id);
+    deliveryRepo.batchUpdateDeliveryStatus([ordinary.id], "acknowledged", { clearAfter: "2000-01-01T00:00:00.000Z" });
+    const events = Array.from({ length: 101 }, () => seedDelivery().event);
+    for (const event of events) {
+      getDb().update(notificationEvents).set({ createdAt: "2001-01-01T00:00:00.000Z", historySummary: { clearedAt: "2000-01-01T00:00:00.000Z" } }).where(eq(notificationEvents.id, event.id)).run();
+    }
+    const ordered = [...events].sort((a, b) => a.id.localeCompare(b.id));
+    const failed = ordered[50]!;
+    getDb().run(sql.raw(`CREATE TRIGGER fail_summary_expiry BEFORE UPDATE OF history_summary ON notification_events WHEN OLD.id = '${failed.id}' AND NEW.history_summary IS NULL BEGIN SELECT RAISE(ABORT, 'synthetic expiry failure'); END`));
+    const result = runScheduledClearance().find((r) => r.habitatId === habitatId)!;
+    expect(result.errors.join(" ")).toContain("summary-expiry");
+    expect(result.cleared).toBe(1);
+    expect(deliveryRepo.getNotificationDeliveryById(ordinary.id)!.status).toBe("cleared");
+    expect(eventRepo.getNotificationEventById(failed.id)!.historySummary).not.toBeNull();
+    for (const event of ordered.slice(0, 100)) {
+      expect(eventRepo.getNotificationEventById(event.id)!.historySummary).not.toBeNull();
+    }
+    expect(eventRepo.getNotificationEventById(ordered[100]!.id)!.historySummary).toBeNull();
   });
 
   it("preserves an intervening replacement during a paged sweep", () => {

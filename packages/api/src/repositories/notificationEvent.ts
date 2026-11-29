@@ -169,6 +169,8 @@ export function expireEventHistorySummary(eventId: string, observedSummary: stri
 export function expireHabitatHistorySummaries(habitatId: string, cutoff: number): void {
   const db = getDb();
   const pageSize = 100;
+  let failedCount = 0;
+  let firstFailure: string | undefined;
   let cursor: { createdAt: string; id: string } | undefined;
   while (true) {
     const candidates = db.select({
@@ -207,14 +209,22 @@ export function expireHabitatHistorySummaries(habitatId: string, cutoff: number)
     // Each page bounds both materialization and the write transaction. The
     // cursor is ordering only; clearance time remains the age authority.
     if (expired.length > 0) {
-      db.transaction(() => {
-        for (const candidate of expired) {
-          expireEventHistorySummary(candidate.id, candidate.summary);
-        }
-      });
+      try {
+        db.transaction(() => {
+          for (const candidate of expired) {
+            expireEventHistorySummary(candidate.id, candidate.summary);
+          }
+        });
+      } catch (err) {
+        failedCount++;
+        firstFailure ??= err instanceof Error ? err.message : String(err);
+      }
     }
     const last = candidates[candidates.length - 1]!;
     cursor = { createdAt: last.createdAt, id: last.id };
     if (candidates.length < pageSize) break;
+  }
+  if (failedCount > 0) {
+    throw new Error(`${failedCount} summary expiry batch(es) failed; first: ${firstFailure}`);
   }
 }
