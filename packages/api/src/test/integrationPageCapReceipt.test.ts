@@ -416,3 +416,27 @@ describe.each(PROVIDERS)("%s pull", (provider) => {
     },
   );
 });
+
+describe("Jira pagination without isLast", () => {
+  it.each([undefined, null])("preserves token-based pagination when isLast is %s", async (isLast) => {
+    const cursors: Array<string | null> = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+      const cursor = url.searchParams.get("nextPageToken");
+      cursors.push(cursor);
+      const page = cursor ? 2 : 1;
+      return new Response(JSON.stringify({
+        ...jiraPage(page, page === 1, page === 1 ? "token-1" : null),
+        isLast,
+      }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }));
+
+    const outcome = await syncAndReadBack("jira");
+
+    expect(cursors).toEqual([null, "token-1"]);
+    expect(outcome.receipt).toEqual(receipt("success", 2));
+    expect(outcome.committed).toBe(2);
+    expect(outcome.runs).toEqual([persistedRun("success", 2, null)]);
+    expect(outcome.connection).toMatchObject({ lastSyncStatus: "success", lastSyncError: null });
+  });
+});
