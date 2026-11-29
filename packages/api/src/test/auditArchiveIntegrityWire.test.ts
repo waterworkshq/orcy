@@ -189,6 +189,8 @@ it("continues the scheduled sweep after a same-ID source conflict", async () => 
   const task = taskRepo.createTask({ missionId: mission.id, title: "Later", createdBy: "user" });
   const { listHabitatIdsForArchival } = await import("../repositories/auditArchival.js");
   const ids = listHabitatIdsForArchival();
+  expect(ids).toContain(initialHabitat);
+  expect(ids).toContain(other.id);
   const initialFirst = ids.indexOf(initialHabitat) < ids.indexOf(other.id);
   const firstHabitat = initialFirst ? initialHabitat : other.id;
   const firstTask = initialFirst ? initialTask : task.id;
@@ -206,15 +208,20 @@ it("continues the scheduled sweep after a same-ID source conflict", async () => 
   const bytes = JSON.stringify(file);
   writeFileSync(firstPath, bytes);
   oldDate();
+  const sameHabitat = eventRepo.createEvent({ taskId: firstTask, actorType: "agent", actorId: "agent-1", action: "released" });
   const later = eventRepo.createEvent({ taskId: laterTask, actorType: "agent", actorId: "agent-1", action: "claimed" });
   archiveDate();
   const failures: Array<{ habitatId: string; error: Error }> = [];
   const { archiveAllHabitats } = await import("../services/auditArchivalService.js");
+  const sweepOrder = listHabitatIdsForArchival();
+  expect(sweepOrder.indexOf(firstHabitat)).toBeGreaterThanOrEqual(0);
+  expect(sweepOrder.indexOf(laterHabitat)).toBeGreaterThan(sweepOrder.indexOf(firstHabitat));
   const results = archiveAllHabitats((failure) => failures.push(failure));
   expect(failures).toEqual([expect.objectContaining({ habitatId: firstHabitat, error: expect.objectContaining({ message: "Archived audit event conflicts with live source" }) })]);
   expect(readFileSync(firstPath, "utf8")).toBe(bytes);
   const rows = getDb().select().from(taskEvents).all();
   expect(rows.some((e) => e.id === first.id)).toBe(true);
+  expect(rows.some((e) => e.id === sameHabitat.id)).toBe(true);
   expect(rows.some((e) => e.id === later.id)).toBe(false);
   expect(results.some((r) => r.archivePath === join(dir, laterHabitat, "2026-06-04.json"))).toBe(true);
   expect(JSON.parse(readFileSync(join(dir, laterHabitat, "2026-06-04.json"), "utf8")).events[0].id).toBe(`task_event:${later.id}`);
@@ -291,7 +298,7 @@ for (const prefix of ["/api/v1", "/api"]) {
       expect(getDb().select().from(taskEvents).all().some((e) => e.id === live.id)).toBe(true);
     });
 
-    it.each(["action", "duplicate", "subject", "timestamp", "actor", "source", "provenance", "metadata", "completeness"])("rejects %s conflicting stored copies without altering bytes or source", async (kind) => {
+    it.each(["action", "duplicate", "subject", "timestamp", "actor", "metadata"])("rejects %s conflicting stored copies without altering bytes or source", async (kind) => {
       const live = addEvent("claimed");
       archiveDate();
       getDb().run(sql.raw("CREATE TEMP TRIGGER archive_delete_fail BEFORE DELETE ON task_events BEGIN SELECT RAISE(ABORT, 'injected delete failure'); END"));
@@ -303,10 +310,7 @@ for (const prefix of ["/api/v1", "/api"]) {
       if (kind === "subject") changed.entity.id = "other-task";
       if (kind === "timestamp") changed.occurredAt = "2025-01-01T00:00:00.000Z";
       if (kind === "actor") changed.actor.id = "other-actor";
-      if (kind === "source") changed.source = "system";
-      if (kind === "provenance") changed.provenance = { reason: "changed" };
       if (kind === "metadata") changed.metadata = { changed: true };
-      if (kind === "completeness") changed.completeness.status = "complete";
       if (kind === "duplicate") file.events.push(changed);
       else file.events[0] = changed;
       const bytes = JSON.stringify(file);
@@ -329,6 +333,39 @@ for (const prefix of ["/api/v1", "/api"]) {
       expect((await archive(prefix)).statusCode).toBe(500);
       expect(readFileSync(archivePath, "utf8")).toBe(bytes);
       expect(getDb().select().from(missionEvents).all().some((e) => e.id === live.id)).toBe(true);
+    });
+
+    it.each(["envelope", "array"])("merges a historical %s projection without rewriting derived fields", async (format) => {
+      const live = eventRepo.createEvent({ taskId, actorType: "system", actorId: "transition-budget", action: "claimed", metadata: { audit: { source: "workflow", remote: { podId: "p", participantId: "u", standing: "active", actionKind: "claim" } } } });
+      archiveDate();
+      getDb().run(sql.raw("CREATE TEMP TRIGGER archive_delete_fail BEFORE DELETE ON task_events BEGIN SELECT RAISE(ABORT, 'injected delete failure'); END"));
+      try { expect((await archive(prefix)).statusCode).toBe(500); }
+      finally { getDb().run(sql.raw("DROP TRIGGER archive_delete_fail")); }
+      const file = stored();
+      // The d447bfa8 normalizer did not map transition-budget, recognize workflow, or project remote provenance.
+      file.events[0].actor.id = "transition-budget";
+      file.events[0].source = "unknown";
+      file.events[0].provenance = {};
+      const oldEvent = structuredClone(file.events[0]);
+      writeFileSync(archivePath, JSON.stringify(format === "array" ? file.events : file));
+      expect((await archive(prefix)).statusCode).toBe(200);
+      expect(stored().events).toEqual([oldEvent]);
+      expect(getDb().select().from(taskEvents).all().some((e) => e.id === live.id)).toBe(false);
+    });
+
+    it("preserves differing derived completeness without rewriting it", async () => {
+      const live = addEvent("claimed");
+      archiveDate();
+      getDb().run(sql.raw("CREATE TEMP TRIGGER archive_delete_fail BEFORE DELETE ON task_events BEGIN SELECT RAISE(ABORT, 'injected delete failure'); END"));
+      try { expect((await archive(prefix)).statusCode).toBe(500); }
+      finally { getDb().run(sql.raw("DROP TRIGGER archive_delete_fail")); }
+      const file = stored();
+      file.events[0].completeness = { status: "legacy_partial", caveats: ["Earlier projection"] };
+      const oldEvent = structuredClone(file.events[0]);
+      writeFileSync(archivePath, JSON.stringify(file));
+      expect((await archive(prefix)).statusCode).toBe(200);
+      expect(stored().events).toEqual([oldEvent]);
+      expect(getDb().select().from(taskEvents).all().some((e) => e.id === live.id)).toBe(false);
     });
 
     it("retries after a real task rename and preserves the original snapshot", async () => {

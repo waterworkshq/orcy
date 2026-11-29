@@ -4,6 +4,7 @@ import { daysAgoISO } from "./analyticsDate.js";
 import { dirname, join } from "path";
 import { isDeepStrictEqual } from "node:util";
 import { logger } from "../lib/logger.js";
+import { normalizeAuditActorAndSource } from "./auditProjectionNormalizer.js";
 import { queryAuditEvents, summarizeAuditCompleteness } from "./auditQueryService.js";
 import {
   deleteArchivedMissionEvent,
@@ -134,17 +135,17 @@ function buildArchiveFile(
   };
 }
 
-// Display fields are joined from current entities and can change between retries.
+// Compare source-backed fields; projection-derived values and display fields can evolve.
 function stableEventFields(event: AuditEvent) {
   return {
     subject: { type: event.entity.type, id: event.entity.id },
     occurredAt: event.occurredAt,
     action: event.action,
-    actor: { type: event.actor.type, id: event.actor.id },
-    source: event.source,
-    provenance: event.provenance,
+    actor: {
+      type: event.actor.type,
+      id: normalizeAuditActorAndSource({ actorType: event.actor.type, actorId: event.actor.id }).actor.id,
+    },
     metadata: event.metadata,
-    completeness: event.completeness,
   };
 }
 
