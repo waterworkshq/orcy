@@ -14,6 +14,7 @@
     "test": "vitest run --passWithNoTests",
     "typecheck": "tsc --noEmit",
     "typecheck:e2e": "tsc --noEmit -p tsconfig.e2e.json",
+    "test:e2e:habitat-controls": "playwright test -c playwright.habitat-controls.config.ts",
     "test:e2e:seeded": "playwright test -c playwright.seeded.config.ts",
     "test:e2e:seeded:safety": "vitest run --config vitest.safety.config.ts"
   },
