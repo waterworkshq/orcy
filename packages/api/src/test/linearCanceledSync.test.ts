@@ -66,6 +66,7 @@ describe("Linear intake sync", () => {
     }
     await sync([issue("linked", { name: "Won't fix", type: "canceled" })]);
     expect(missionRepo.getMissionById(mission.id)?.status).toBe(mission.status);
+    expect(missionRepo.getMissionById(mission.id)!.labels).not.toContain("external-closed");
     expect(linkRepo.getById(link.id)).toMatchObject({ externalStatus: "closed", syncStatus: "warning", syncWarning: expect.stringMatching(/cancel/i) });
   });
 
@@ -75,8 +76,33 @@ describe("Linear intake sync", () => {
       externalId: "linked", externalKey: "ORC-linked", externalUrl: "https://linear.app/test/linked", externalStatus: "open" });
     taskRepo.createTask({ missionId: mission.id, title: "Active", createdBy: "test" });
     await sync([issue("linked", { name: "Terminal", type })]);
-    expect(missionRepo.getMissionById(mission.id)).toMatchObject({ status: mission.status, labels: expect.arrayContaining(["external-closed"]) });
+    const updated = missionRepo.getMissionById(mission.id)!;
+    expect(updated.status).toBe(mission.status);
+    if (type === "completed") expect(updated.labels).toContain("external-closed");
+    else expect(updated.labels).not.toContain("external-closed");
     expect(linkRepo.getById(link.id)).toMatchObject({ externalStatus: "closed", syncStatus: "warning" });
+  });
+
+  it("does not leave a cancellation label when a linked issue reopens", async () => {
+    const mission = missionRepo.createMission({ habitatId, title: "Mission", createdBy: "test", labels: ["user-label"] });
+    const link = linkRepo.create({ connectionId, habitatId, missionId: mission.id, provider: "linear",
+      externalId: "linked", externalKey: "ORC-linked", externalUrl: "https://linear.app/test/linked", externalStatus: "open" });
+    await sync([issue("linked", { name: "Won't fix", type: "canceled" })]);
+    expect(linkRepo.getById(link.id)).toMatchObject({ externalStatus: "closed", syncStatus: "warning", syncWarning: expect.stringMatching(/cancel/i) });
+    await sync([issue("linked", { name: "In progress", type: "started" })]);
+    expect(missionRepo.getMissionById(mission.id)).toMatchObject({ status: mission.status, labels: expect.arrayContaining(["user-label"]) });
+    expect(missionRepo.getMissionById(mission.id)!.labels).not.toContain("external-closed");
+    expect(linkRepo.getById(link.id)).toMatchObject({ externalStatus: "open", syncStatus: "synced", syncWarning: null });
+  });
+
+  it("preserves a pre-existing external-closed label during cancellation", async () => {
+    const mission = missionRepo.createMission({ habitatId, title: "Mission", createdBy: "test", labels: ["external-closed"] });
+    linkRepo.create({ connectionId, habitatId, missionId: mission.id, provider: "linear",
+      externalId: "linked", externalKey: "ORC-linked", externalUrl: "https://linear.app/test/linked", externalStatus: "open" });
+    await sync([issue("linked", { name: "Canceled", type: "canceled" })]);
+    expect(missionRepo.getMissionById(mission.id)!.labels).toContain("external-closed");
+    await sync([issue("linked", { name: "Open", type: "started" })]);
+    expect(missionRepo.getMissionById(mission.id)!.labels).toContain("external-closed");
   });
 
   it("still completes a linked mission for a completed Linear issue", async () => {

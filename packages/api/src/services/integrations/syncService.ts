@@ -322,7 +322,7 @@ function handleExternalClose(
     ? "Linear issue canceled; Orcy mission status was preserved"
     : "External issue closed while Orcy mission has active tasks";
   const currentLabels = missionRepo.getMissionById(missionId)?.labels ?? [];
-  if (!currentLabels.includes("external-closed")) {
+  if (!canceledLinear && !currentLabels.includes("external-closed")) {
     missionRepo.updateMission(missionId, { labels: [...currentLabels, "external-closed"] });
     emitMissionAuditEvent({
       missionId,
