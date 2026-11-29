@@ -1,13 +1,16 @@
-import type { AuditCompletenessSummary, AuditEvent } from "@orcy/shared/types";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
+import { AUDIT_ENTITY_TYPES, AUDIT_SOURCES, type AuditCompletenessSummary, type AuditEvent } from "@orcy/shared/types";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, lstatSync } from "fs";
 import { daysAgoISO } from "./analyticsDate.js";
 import { dirname, join } from "path";
+import { isDeepStrictEqual } from "node:util";
 import { logger } from "../lib/logger.js";
+import { normalizeAuditActorAndSource } from "./auditProjectionNormalizer.js";
 import { queryAuditEvents, summarizeAuditCompleteness } from "./auditQueryService.js";
 import {
   deleteArchivedMissionEvent,
   deleteArchivedTaskEvent,
   getHabitatEventRetention,
+  getArchiveSourceActor,
   listHabitatIdsForArchival,
 } from "../repositories/auditArchival.js";
 
@@ -42,18 +45,69 @@ export interface ArchiveResult {
   archivePath: string;
 }
 
-function readExistingArchive(archivePath: string): AuditEvent[] {
-  if (!existsSync(archivePath)) return [];
-  try {
-    const parsed = JSON.parse(readFileSync(archivePath, "utf-8")) as unknown;
-    if (Array.isArray(parsed)) return parsed as AuditEvent[];
-    if (parsed && typeof parsed === "object" && Array.isArray((parsed as any).events)) {
-      return (parsed as { events: AuditEvent[] }).events;
-    }
-  } catch (err) {
-    logger.warn({ err, archivePath }, "Failed to read/parse existing archive file, starting fresh");
+class ArchiveFileError extends Error {
+  constructor(message: string, cause: unknown) {
+    super(message, { cause });
+    this.name = "ArchiveFileError";
   }
-  return [];
+}
+
+function readExistingArchive(archivePath: string, habitatId: string): AuditEvent[] {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(archivePath, "utf-8"));
+    const wrapper = parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? parsed as Record<string, unknown>
+      : null;
+    const metadata = wrapper?.metadata;
+    const validMetadata = metadata === undefined || (
+      metadata !== null && typeof metadata === "object" && !Array.isArray(metadata) &&
+      (!("habitatId" in metadata) || metadata.habitatId === habitatId)
+    );
+    const events = Array.isArray(parsed) ? parsed :
+      wrapper && (wrapper.schemaVersion === undefined || wrapper.schemaVersion === 2) &&
+      validMetadata && (wrapper.schemaVersion !== 2 || (
+        metadata !== null && typeof metadata === "object" && "habitatId" in metadata &&
+        metadata.habitatId === habitatId
+      )) ? wrapper.events : null;
+    const isRecord = (value: unknown): value is Record<string, unknown> =>
+      value !== null && typeof value === "object" && !Array.isArray(value);
+    const isEntity = (value: unknown): boolean => isRecord(value) &&
+      typeof value.type === "string" && (AUDIT_ENTITY_TYPES as readonly string[]).includes(value.type) &&
+      typeof value.id === "string" && value.id.length > 0 &&
+      (value.title === undefined || value.title === null || typeof value.title === "string");
+    if (!Array.isArray(events) || !events.every((event) =>
+      isRecord(event) && typeof event.id === "string" && event.id.length > 0 &&
+      event.habitatId === habitatId && typeof event.occurredAt === "string" &&
+      event.occurredAt.length > 0 && isEntity(event.entity) &&
+      typeof event.action === "string" && event.action.length > 0 &&
+      isRecord(event.actor) && typeof event.actor.type === "string" &&
+      ["human", "agent", "system", "remote_pod", "remote_orcy", "remote_human"].includes(event.actor.type) &&
+      (typeof event.actor.id === "string" || event.actor.id === null) &&
+      (event.actor.name === undefined || event.actor.name === null || typeof event.actor.name === "string") &&
+      typeof event.source === "string" && (AUDIT_SOURCES as readonly string[]).includes(event.source) &&
+      isRecord(event.provenance) && Array.isArray(event.linkedEntities) && event.linkedEntities.every(isEntity) &&
+      typeof event.summary === "string" && isRecord(event.metadata) && isRecord(event.completeness) &&
+      typeof event.completeness.status === "string" &&
+      ["complete", "legacy_partial", "source_unavailable"].includes(event.completeness.status) &&
+      Array.isArray(event.completeness.caveats) &&
+      event.completeness.caveats.every((caveat: unknown) => typeof caveat === "string")
+    )) {
+      throw new Error("Unsupported audit archive format");
+    }
+    return events as AuditEvent[];
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+      try {
+        lstatSync(archivePath); // A dangling symlink is an existing, unsafe archive path.
+      } catch (statErr) {
+        if ((statErr as NodeJS.ErrnoException).code === "ENOENT") return [];
+        logger.warn({ err: statErr, archivePath }, "Failed to read or recognize existing audit archive");
+        throw new ArchiveFileError("Failed to read or recognize existing audit archive", statErr);
+      }
+    }
+    logger.warn({ err, archivePath }, "Failed to read or recognize existing audit archive");
+    throw new ArchiveFileError("Failed to read or recognize existing audit archive", err);
+  }
 }
 
 function extractProjectedSourceId(
@@ -80,6 +134,58 @@ function buildArchiveFile(
     },
     events,
   };
+}
+
+// Compare source-backed fields; projection-derived values and display fields can evolve.
+function stableEventFields(event: AuditEvent) {
+  return {
+    subject: { type: event.entity.type, id: event.entity.id },
+    occurredAt: event.occurredAt,
+    action: event.action,
+    actor: {
+      type: event.actor.type,
+      id: normalizeAuditActorAndSource({ actorType: event.actor.type, actorId: event.actor.id }).actor.id,
+    },
+    metadata: event.metadata,
+  };
+}
+
+// Supported normalizer eras, from the first canonical writer through the current mapping.
+// Each candidate keeps source, provenance and actor mapping from one era together.
+function matchesArchivedAttribution(
+  archived: AuditEvent,
+  live: AuditEvent,
+  sourceActor: { type: AuditEvent["actor"]["type"]; id: string | null },
+): boolean {
+  const normalized = normalizeAuditActorAndSource({ actorType: sourceActor.type, actorId: sourceActor.id });
+  if (normalized.actor.type !== live.actor.type || normalized.actor.id !== live.actor.id) return false;
+  if (archived.actor.id === normalized.actor.id && archived.source === live.source &&
+      isDeepStrictEqual(archived.provenance, live.provenance)) return true;
+
+  const audit = live.metadata.audit;
+  const metadataSource = audit && typeof audit === "object" && !Array.isArray(audit) &&
+    "source" in audit && typeof audit.source === "string" ? audit.source : undefined;
+  const baseSources = ["rest_api", "mcp_tool", "webhook", "daemon", "system", "integration_sync", "scheduler", "migration", "unknown"];
+  const eras = [
+    { sources: baseSources, remote: false, transition: false },
+    { sources: baseSources, remote: true, transition: false },
+    { sources: [...baseSources, "workflow"], remote: true, transition: false },
+    { sources: [...baseSources, "workflow", "plugin"], remote: true, transition: false },
+    { sources: [...baseSources, "workflow", "plugin", "automation", "notification"], remote: true, transition: false },
+    { sources: [...baseSources, "workflow", "plugin", "automation", "notification", "learning_loop"], remote: true, transition: false },
+    { sources: [...baseSources, "workflow", "plugin", "automation", "notification", "learning_loop"], remote: true, transition: true },
+  ];
+  for (const era of eras) {
+    const oldTransition = sourceActor.type === "system" && sourceActor.id === "transition-budget" && !era.transition;
+    const actorId = oldTransition ? sourceActor.id : normalized.actor.id;
+    const fallback = oldTransition ? "unknown" : normalized.source;
+    const source = metadataSource && era.sources.includes(metadataSource) ? metadataSource : fallback;
+    const provenance = { ...live.provenance };
+    if (!era.remote) delete provenance.remote;
+    if (archived.actor.id === actorId && archived.source === source &&
+        isDeepStrictEqual(archived.provenance, provenance)) return true;
+  }
+  return false;
 }
 
 /** Returns the per-habitat event retention window in days, defaulting to 90 when unset. */
@@ -115,15 +221,39 @@ export function archiveOldEvents(habitatId: string): ArchiveResult {
   }
 
   const habitatDir = join(ARCHIVES_DIR, habitatId);
-  if (!existsSync(habitatDir)) mkdirSync(habitatDir, { recursive: true });
+  try {
+    if (!existsSync(habitatDir)) mkdirSync(habitatDir, { recursive: true });
+  } catch (err) {
+    throw new ArchiveFileError("Failed to create audit archive directory", err);
+  }
 
   const date = new Date().toISOString().split("T")[0];
   const archivePath = join(habitatDir, `${date}.json`);
-  const existing = readExistingArchive(archivePath);
-  const mergedEvents = [...existing, ...events];
+  const existing = readExistingArchive(archivePath, habitatId);
+  const liveById = new Map(events.map((event) => [event.id, event]));
+  for (const archived of existing) {
+    const live = liveById.get(archived.id);
+    if (!live) continue;
+    const taskId = extractProjectedSourceId(live.id, "task_event");
+    const missionId = extractProjectedSourceId(live.id, "mission_event");
+    const sourceActor = taskId ? getArchiveSourceActor("task_event", taskId) :
+      missionId ? getArchiveSourceActor("mission_event", missionId) : undefined;
+    if (!sourceActor) throw new Error(`Audit source row unavailable for ${live.id}`);
+    if (!isDeepStrictEqual(stableEventFields(archived), stableEventFields(live)) ||
+        !matchesArchivedAttribution(archived, live, sourceActor)) {
+      throw new ArchiveFileError("Archived audit event conflicts with live source", new Error(archived.id));
+    }
+  }
+  const existingIds = new Set(existing.map((event) => event.id));
+  const mergedEvents = [...existing, ...events.filter((event) => !existingIds.has(event.id))];
   const archiveFile = buildArchiveFile(habitatId, cutoff, mergedEvents);
 
-  writeFileSync(archivePath, JSON.stringify(archiveFile, null, 2));
+  const contents = JSON.stringify(archiveFile, null, 2);
+  try {
+    writeFileSync(archivePath, contents);
+  } catch (err) {
+    throw new ArchiveFileError("Failed to write audit archive", err);
+  }
 
   for (const event of events) {
     const taskEventId = extractProjectedSourceId(event.id, "task_event");
@@ -135,13 +265,21 @@ export function archiveOldEvents(habitatId: string): ArchiveResult {
   return { archivedCount: events.length, archivePath };
 }
 
-/** Runs archival across every habitat flagged for archival and returns the non-empty results. */
-export function archiveAllHabitats(): ArchiveResult[] {
+/** Runs archival across habitats, reporting isolated file failures while propagating other failures. */
+export function archiveAllHabitats(
+  onFileFailure: (failure: { habitatId: string; error: Error }) => void,
+): ArchiveResult[] {
   const results: ArchiveResult[] = [];
   const habitatIds = listHabitatIdsForArchival();
+  mkdirSync(ARCHIVES_DIR, { recursive: true });
   for (const habitatId of habitatIds) {
-    const result = archiveOldEvents(habitatId);
-    if (result.archivedCount > 0) results.push(result);
+    try {
+      const result = archiveOldEvents(habitatId);
+      if (result.archivedCount > 0) results.push(result);
+    } catch (error) {
+      if (!(error instanceof ArchiveFileError)) throw error;
+      onFileFailure({ habitatId, error });
+    }
   }
   return results;
 }

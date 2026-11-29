@@ -47,6 +47,8 @@ Remote posture requires `JWT_SECRET` (strong, not a known weak value) and `ORCY_
 | `MAX_UPLOAD_SIZE_MB` | `50` | Maximum upload size in megabytes |
 | `ARCHIVES_DIR` | `archives/` | Directory for audit log archives |
 
+Audit archival runs daily for retained task and mission events. If a Habitat's archive cannot be read, recognized, or written, or conflicts with the live source on retry, the scheduler logs the Habitat ID and failure, retains unprocessed source rows, and continues to other Habitats. A partial sweep is logged with its failure count; database and enumeration failures still abort the sweep and are logged as errors. The manual archive endpoint returns an error for that Habitat. Existing unrecognized archive bytes are not repaired or overwritten: inspect and preserve the file before resolving the storage problem. A write failure can leave a partially written file because archive writes are in place.
+
 ### Email (SMTP)
 
 | Variable | Default | Description |
