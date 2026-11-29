@@ -1,5 +1,7 @@
 import * as taskRepo from "../../repositories/task.js";
 import * as agentRepo from "../../repositories/agent.js";
+import * as missionRepo from "../../repositories/mission.js";
+import { deriveMissionStatus } from "../missionService.js";
 import { checkClaimability } from "../../repositories/taskQueries.js";
 import { claimTask } from "../../repositories/taskStateMachine.js";
 import type { Task, TaskStatus, TaskPriority } from "../../models/index.js";
@@ -105,7 +107,20 @@ export function batchOperateTasks(
         continue;
       }
 
-      const claimed = claimTask(task.id, assignPayload.assignedAgentId);
+      // Keep the claim and its stored Mission status atomic without transition effects.
+      const claimed = claimTask(task.id, assignPayload.assignedAgentId, (tx, claimedTask) => {
+        const mission = missionRepo.getMissionById(claimedTask.missionId);
+        if (!mission) throw new Error("Claimed task's mission not found");
+        // A claimed child makes the derived status in_progress. Only skip the
+        // scan when the derivation's exact Mission ID includes this child;
+        // legacy lookup aliases must still use the canonical derivation.
+        if (mission.status === "in_progress" && claimedTask.missionId === mission.id) return;
+        const status = deriveMissionStatus(mission.id);
+        if (status !== mission.status) {
+          const updated = missionRepo.updateMissionWithClient(tx, mission.id, { status });
+          if (!updated.success) throw new Error("Claimed task's mission could not be updated");
+        }
+      });
       if (!claimed.success) {
         results.push({ taskId: task.id, success: false, error: claimed.reason });
         failureCount++;

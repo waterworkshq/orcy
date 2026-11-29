@@ -154,7 +154,7 @@ describe("batchOperateTasks", () => {
 
     expect(result.successCount).toBe(1);
     expect(result.failureCount).toBe(0);
-    expect(claimTask).toHaveBeenCalledWith("task-1", "agent-1");
+    expect(claimTask).toHaveBeenCalledWith("task-1", "agent-1", expect.any(Function));
     expect(result.results[0].task?.status).toBe("claimed");
   });
 
