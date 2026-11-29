@@ -3,11 +3,12 @@
  * route, the REAL Jira and Linear adapters, and a disposable SQL.js database.
  *
  * Jira and Linear pulls stop at 100 pages. For each adapter this file pins the
- * four provider sequences the receipt has to tell apart:
+ * five provider sequences the receipt has to tell apart:
  *   - the cap with more issues behind it  → `partial` + the reason in `error`
  *   - exhaustion exactly at the cap       → `success`
  *   - a shorter pull                      → `success`
  *   - a provider error partway through    → `failed` + the provider's message
+ *   - a page that announces more issues without a cursor → `failed` + the provider's message
  *
  * Every sequence is served by a synthetic `fetch`: nothing leaves the process
  * and no credential is real. Each case reads the served receipt, then the
@@ -55,7 +56,7 @@ interface Outcome {
   committed: number;
 }
 
-function linearPage(page: number, more: boolean) {
+function linearPage(page: number, more: boolean, cursor: string | null = `cursor-${page}`) {
   return {
     data: {
       team: {
@@ -80,17 +81,17 @@ function linearPage(page: number, more: boolean) {
               updatedAt: "2026-01-02T00:00:00Z",
             },
           ],
-          pageInfo: { hasNextPage: more, endCursor: `cursor-${page}` },
+          pageInfo: { hasNextPage: more, endCursor: cursor },
         },
       },
     },
   };
 }
 
-function jiraPage(page: number, more: boolean) {
+function jiraPage(page: number, more: boolean, token: string | null = `token-${page}`) {
   return {
     isLast: !more,
-    nextPageToken: `token-${page}`,
+    nextPageToken: token ?? undefined,
     issues: [
       {
         id: String(10000 + page),
@@ -116,11 +117,13 @@ function jiraPage(page: number, more: boolean) {
 }
 
 /**
- * Serves a provider that holds `pages` pages of one issue each and answers
- * page `failAt` with a 503. The page served is the request's own ordinal, so a
- * skipped or repeated cursor shows up in `cursors` rather than passing silently.
+ * Serves a provider that holds `pages` pages of one issue each, answers page
+ * `failAt` with a 503 and makes page `dropCursorAt` announce more issues
+ * without a continuation cursor. The page served is the request's own ordinal,
+ * so a skipped or repeated cursor shows up in `cursors` rather than passing
+ * silently.
  */
-function servePull(provider: Provider, pages: number, failAt?: number): ServedPull {
+function servePull(provider: Provider, pages: number, failAt?: number, dropCursorAt?: number): ServedPull {
   const served: ServedPull = { pages: [], cursors: [] };
   vi.stubGlobal(
     "fetch",
@@ -136,7 +139,11 @@ function servePull(provider: Provider, pages: number, failAt?: number): ServedPu
       if (page === failAt) {
         return new Response(JSON.stringify({ message: "synthetic outage" }), { status: 503 });
       }
-      const body = provider === "linear" ? linearPage(page, page < pages) : jiraPage(page, page < pages);
+      const cursorless = page === dropCursorAt;
+      const body =
+        provider === "linear"
+          ? linearPage(page, cursorless || page < pages, cursorless ? null : undefined)
+          : jiraPage(page, cursorless || page < pages, cursorless ? null : undefined);
       return new Response(JSON.stringify(body), {
         status: 200,
         headers: { "Content-Type": "application/json" },
@@ -351,4 +358,34 @@ describe.each(PROVIDERS)("%s pull", (provider) => {
     });
     expect(served.pages).toEqual([1, 2]);
   });
+
+  // Page 2 shows the guard is not about the cap; page 100 is the cap boundary,
+  // where a cursorless page used to end the loop as a complete pull.
+  it.each([2, PAGE_CAP])(
+    "fails when page %i announces more issues without a cursor, committing nothing",
+    async (dropCursorAt) => {
+      const served = servePull(provider, PAGE_CAP + 30, undefined, dropCursorAt);
+
+      const outcome = await syncAndReadBack(provider);
+
+      expect(outcome.receipt).toEqual({
+        syncRunId: expect.any(String),
+        status: "failed",
+        createdCount: 0,
+        updatedCount: 0,
+        skippedCount: 0,
+        failedCount: 0,
+        error: expect.stringMatching(/next-page (cursor|token)/),
+      });
+      expect(outcome.committed).toBe(0);
+      expect(outcome.runs).toEqual([
+        expect.objectContaining({ status: "failed", createdCount: 0, error: outcome.receipt.error }),
+      ]);
+      expect(outcome.connection).toMatchObject({
+        lastSyncStatus: "failed",
+        lastSyncError: outcome.receipt.error,
+      });
+      expect(served.pages).toEqual(Array.from({ length: dropCursorAt }, (_, i) => i + 1));
+    },
+  );
 });

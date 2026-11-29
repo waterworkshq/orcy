@@ -5109,6 +5109,8 @@ An error that aborts the run outside individual issue processing can produce a `
 
 The page-limit note is stored with the sync run and in the connection's `lastSyncError`, so it outlives the receipt.
 
+A page that says more issues exist but carries no continuation cursor cannot be followed. Both adapters treat it as a provider error: the run fails with a message and commits nothing.
+
 **Errors:** `400` if connection is disabled, pull sync is disabled, or provider adapter is unavailable.
 
 ### GET /integrations/:connectionId/sync-runs

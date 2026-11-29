@@ -189,6 +189,11 @@ export const linearAdapter: IssueProviderAdapter = {
       }
 
       const pageInfo = data.data.team.issues.pageInfo;
+      // Without a cursor the loop cannot continue, and ending it here would
+      // report a complete pull while the provider still has issues.
+      if (pageInfo.hasNextPage && !pageInfo.endCursor) {
+        throw new Error("Linear API returned no next-page cursor for a page with more issues");
+      }
       cursor = pageInfo.hasNextPage ? pageInfo.endCursor : null;
     } while (cursor);
 

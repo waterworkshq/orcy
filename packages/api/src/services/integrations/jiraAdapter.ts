@@ -243,6 +243,11 @@ export const jiraAdapter: IssueProviderAdapter = {
         allIssues.push(normalizeJiraIssue(issue, connection));
       }
 
+      // Without a token the loop cannot continue, and ending it here would
+      // report a complete pull while the provider still has issues.
+      if (!data.isLast && !data.nextPageToken) {
+        throw new Error("Jira API returned no next-page token for a page with more issues");
+      }
       nextToken = data.isLast ? null : (data.nextPageToken ?? null);
     } while (nextToken);
 
