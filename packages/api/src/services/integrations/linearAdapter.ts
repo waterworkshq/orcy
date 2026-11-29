@@ -1,5 +1,5 @@
 import type { IntegrationConnection, ExternalIssue } from "@orcy/shared";
-import type { IssueProviderAdapter } from "./types.js";
+import type { CappedIssueList, IssueProviderAdapter } from "./types.js";
 import { getLinearClientId, refreshLinearToken } from "./linearOAuth.js";
 import * as connectionRepo from "../../repositories/integrationConnection.js";
 import { logger } from "../../lib/logger.js";
@@ -137,7 +137,9 @@ async function ensureFreshToken(connection: IntegrationConnection): Promise<stri
 export const linearAdapter: IssueProviderAdapter = {
   provider: "linear",
 
-  async listIssues(connection: IntegrationConnection): Promise<ExternalIssue[]> {
+  async listIssues(
+    connection: IntegrationConnection,
+  ): Promise<ExternalIssue[] | CappedIssueList> {
     const token = await ensureFreshToken(connection);
 
     const teamId = connection.teamId;
@@ -147,10 +149,12 @@ export const linearAdapter: IssueProviderAdapter = {
     const allIssues: ExternalIssue[] = [];
     let cursor: string | null = null;
     let pageCount = 0;
+    let capped = false;
 
     do {
       pageCount++;
       if (pageCount > MAX_PAGES) {
+        capped = true;
         logger.warn(
           { connectionId: connection.id, pageCount },
           "Linear pagination exceeded max pages, truncating",
@@ -188,7 +192,7 @@ export const linearAdapter: IssueProviderAdapter = {
       cursor = pageInfo.hasNextPage ? pageInfo.endCursor : null;
     } while (cursor);
 
-    return allIssues;
+    return capped ? { issues: allIssues, pageCap: MAX_PAGES } : allIssues;
   },
 
   async getIssue(

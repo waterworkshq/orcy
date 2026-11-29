@@ -56,8 +56,7 @@ describe("Integration Provider Plugin (ADR-0028)", () => {
       const dir = await writePlugin("github-prov", providerManifest("github-prov", "github"));
       const adapter = pluginManager.getProviderAdapter("github")!;
       const issues = await adapter.listIssues({} as any);
-      expect(issues).toHaveLength(1);
-      expect(issues[0].externalId).toBe("1");
+      expect(issues).toMatchObject([{ externalId: "1" }]);
       await cleanup(dir);
     });
   });

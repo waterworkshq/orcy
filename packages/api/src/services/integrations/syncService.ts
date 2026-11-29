@@ -19,7 +19,12 @@ import { badRequest, notFound } from "../../errors.js";
 
 const TERMINAL_TASK_STATUSES = ["done", "approved", "failed"];
 
-/** Runs a full pull sync for an integration connection, importing or updating linked missions and intake candidates while recording sync run status. */
+/**
+ * Runs a full pull sync for an integration connection, importing or updating linked
+ * missions and intake candidates while recording sync run status. A pull that stopped
+ * at the adapter's page cap keeps its fetched work and reports `partial`, with the
+ * reason in `error`, unless nothing was committed and issues failed (`failed`).
+ */
 export async function syncConnection(
   connectionId: string,
   trigger: IntegrationSyncTrigger,
@@ -43,7 +48,13 @@ export async function syncConnection(
   let overallError: string | undefined;
 
   try {
-    const issues = await adapter.listIssues(connection);
+    const listed = await adapter.listIssues(connection);
+    const issues = Array.isArray(listed) ? listed : listed.issues;
+    // A pull that stopped at the page cap leaves provider data unfetched, so the
+    // run is incomplete even when every fetched issue synced.
+    const incompleteNote = Array.isArray(listed)
+      ? undefined
+      : `Stopped at Orcy's ${listed.pageCap}-page sync limit with more issues still at the provider; counts cover only the fetched issues.`;
 
     // Resolve the import column once per sync run (habitat column doesn't change between issues)
     const importColumn = resolveImportColumn(connection.habitatId);
@@ -61,7 +72,13 @@ export async function syncConnection(
     }
 
     const status =
-      failedCount > 0 ? (createdCount + updatedCount > 0 ? "partial" : "failed") : "success";
+      failedCount > 0
+        ? createdCount + updatedCount > 0
+          ? "partial"
+          : "failed"
+        : incompleteNote
+          ? "partial"
+          : "success";
 
     syncRunRepo.finish(syncRun.id, {
       status: status as any,
@@ -69,14 +86,14 @@ export async function syncConnection(
       updatedCount,
       skippedCount,
       failedCount,
-      error: overallError,
+      error: incompleteNote,
     });
 
     const now = new Date().toISOString();
     connectionRepo.update(connectionId, {
       lastSyncAt: now,
       lastSyncStatus: status as any,
-      lastSyncError: status === "failed" ? (overallError ?? null) : null,
+      lastSyncError: incompleteNote ?? null,
     });
 
     return {
@@ -86,6 +103,7 @@ export async function syncConnection(
       updatedCount,
       skippedCount,
       failedCount,
+      ...(incompleteNote ? { error: incompleteNote } : {}),
     };
   } catch (err: any) {
     overallError = err.message ?? String(err);
