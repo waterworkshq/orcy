@@ -94,7 +94,7 @@ export function normalizeLinearIssue(issue: LinearIssueNode): ExternalIssue {
     externalKey: issue.identifier,
     title: issue.title,
     body: issue.description ?? "",
-    status: stateType === "completed" ? "closed" : "open",
+    status: stateType === "completed" || stateType === "canceled" ? "closed" : "open",
     labels,
     sourceKind: undefined,
     priority:
