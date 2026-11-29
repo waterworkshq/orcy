@@ -5070,7 +5070,7 @@ Trigger a manual sync. Pulls external issues from the connected provider and imp
 
 A `partial` run imported some issues while others failed; a `failed` run imported none. The connection's `lastSyncStatus` mirrors the run outcome.
 
-A failed provider request (an authorization or rate-limit rejection, for example) reports zero counts with the provider's message in `error`. Failures on individual issues instead report a nonzero `failedCount` with no provider-level `error`, so the counts carry the outcome and the UI supplies its own actionable fallback.
+A failed provider request (an authorization or rate-limit rejection, for example) reports zero counts with the provider's message in `error`. Failures on individual issues instead report a nonzero `failedCount` with no provider-level `error`; those runs surface as `partial` when some issues imported and `failed` when none did, so the counts carry the outcome and only a `failed` run gets the UI's actionable fallback.
 
 **Errors:** `400` if connection is disabled, pull sync is disabled, or provider adapter is unavailable.
 

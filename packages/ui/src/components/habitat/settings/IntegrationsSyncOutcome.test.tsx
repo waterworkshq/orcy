@@ -258,7 +258,7 @@ describe("Integrations sync outcome feedback", () => {
     },
   );
 
-  it("keeps the server error detail on a partial sync", async () => {
+  it("reports a served partial sync without attaching a description", async () => {
     const warning = vi.spyOn(sonnerToast, "warning");
     mountWithServedSync({
       syncRunId: "run-6",
@@ -267,15 +267,12 @@ describe("Integrations sync outcome feedback", () => {
       updatedCount: 0,
       skippedCount: 0,
       failedCount: 1,
-      error: "One issue failed: 422 invalid label",
     });
 
     await clickSyncNow();
 
     await waitFor(() => expect(warning).toHaveBeenCalledTimes(1));
-    expect(warning.mock.calls[0][1]).toMatchObject({
-      description: "One issue failed: 422 invalid label",
-    });
+    expect(warning.mock.calls[0][1]?.description).toBeUndefined();
   });
 
   it("keeps non-2xx feedback and does not refresh on a failed request", async () => {
