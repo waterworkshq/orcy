@@ -7279,6 +7279,14 @@ Disposition contracts: a state race on either disposition returns **409 CONFLICT
 
 `mission_blocked`, `sprint_ending`, `agent_silent`, `evidence_gap_open`
 
+`sprint_ending` only considers the habitat's **active** Sprint while it is in its final
+24 hours — the window `[end - 24h, end)` in instants, end exclusive. An overdue Sprint,
+one ending further out, or an unreadable end date is not a candidate. A date-only value
+or a datetime without an explicit offset is read as UTC; an explicit offset keeps its
+instant. The scan can attempt the rule again on later passes while the Sprint is still in
+the window, so cooldown and the hourly rate limit decide repeats — it is not guaranteed to
+run once per Sprint.
+
 ### Actions
 
 `notify`, `create_signal`, `create_task`, `change_priority`, `assign`, `release_assignment`, `request_review`, `call_webhook`, `mark_risk`

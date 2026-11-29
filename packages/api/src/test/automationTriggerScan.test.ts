@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { closeDb, getDb, initTestDb } from "../db/index.js";
 import * as boardRepo from "../repositories/habitat.js";
@@ -14,6 +14,7 @@ import * as codeEvidenceGapRepo from "../repositories/codeEvidenceGapRepository.
 import * as sprintService from "../services/sprintService.js";
 import { ingestEvent } from "../services/automationEventService.js";
 import { runAllScans } from "../services/automationScanService.js";
+import { storedDeadlineEpochMs } from "../lib/storedDeadline.js";
 import { agents } from "../db/schema/agent.js";
 import { missionDependencies } from "../db/schema/habitat.js";
 
@@ -337,20 +338,15 @@ describe("automationScanService", () => {
     expect(r!.rulesMatched).toBe(1);
   });
 
-  it("sprint_ending scan runs when sprint exists", async () => {
+  it("sprint_ending scan runs for an active Sprint in its final day", async () => {
     const habitat = setupHabitat();
-    // Sprint must be active
-    sprintRepo.create(habitat.id, {
+    const sprint = sprintRepo.create(habitat.id, {
       name: "Active Sprint",
-      startDate: "2025-01-01",
-      endDate: "2025-01-14",
+      startDate: new Date(Date.now() - 86400_000).toISOString(),
+      endDate: new Date(Date.now() + 12 * 3600_000).toISOString(),
       createdBy: "user-1",
     });
-    const sprint =
-      sprintRepo.getActiveForHabitat(habitat.id) ?? sprintRepo.getByHabitatId(habitat.id)[0];
-    if (sprint && sprint.status !== "active") {
-      sprintService.startSprint(sprint.id);
-    }
+    sprintService.startSprint(sprint.id);
     createEnabledRule(habitat.id, "sprint_ending");
     const reports = await runAllScans();
     const r = reports.find(
@@ -409,5 +405,208 @@ describe("automationScanService", () => {
     // matched attempt.
     expect(r!.rulesMatched).toBe(0);
     expect(r!.rulesSkipped).toBeGreaterThanOrEqual(1);
+  });
+});
+
+/**
+ * The `sprint_ending` window: an active Sprint is only a candidate in
+ * `[end - 24h, end)`. `Date` is frozen (timers are left real) so every
+ * boundary is exact, and the stored-date contract is pinned independently of
+ * the host timezone.
+ */
+describe("sprint_ending scan window", () => {
+  const NOW = new Date("2026-06-15T12:00:00.000Z");
+  const HOUR_MS = 60 * 60 * 1000;
+  const EVENT_ONLY = {
+    actions: [{ type: "notify", recipients: [] as unknown[], template: "Test" }],
+  };
+
+  beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(NOW);
+    await initTestDb();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    closeDb();
+  });
+
+  function seedSprint(habitatId: string, endDate: string, status: "planning" | "active") {
+    const sprint = sprintRepo.create(habitatId, {
+      name: "Windowed Sprint",
+      startDate: new Date(NOW.getTime() - 7 * 24 * HOUR_MS).toISOString(),
+      endDate,
+      createdBy: "user-1",
+    });
+    if (status === "active") sprintService.startSprint(sprint.id);
+    return sprintRepo.getById(sprint.id)!;
+  }
+
+  function sprintRuns(habitatId: string) {
+    const { runs } = runRepo.listRunsByHabitat(habitatId, { limit: 50 });
+    return runs.filter((run) => run.triggerEventId?.startsWith("scan:sprint_ending:"));
+  }
+
+  async function runWindow(offsetMs: number) {
+    const habitat = setupHabitat();
+    seedSprint(habitat.id, new Date(NOW.getTime() + offsetMs).toISOString(), "active");
+    createEnabledRule(habitat.id, "sprint_ending", EVENT_ONLY);
+    const reports = await runAllScans();
+    return {
+      habitatId: habitat.id,
+      runs: sprintRuns(habitat.id),
+      report: reports.find(
+        (r) => r.habitatId === habitat.id && r.scanType === "sprint_ending",
+      ),
+    };
+  }
+
+  it("runs a normal pass when the active Sprint ends inside the final day", async () => {
+    const habitat = setupHabitat();
+    const sprint = seedSprint(
+      habitat.id,
+      new Date(NOW.getTime() + 12 * HOUR_MS).toISOString(),
+      "active",
+    );
+    createEnabledRule(habitat.id, "sprint_ending", EVENT_ONLY);
+
+    const reports = await runAllScans();
+    const report = reports.find(
+      (r) => r.habitatId === habitat.id && r.scanType === "sprint_ending",
+    );
+
+    expect(report).toBeDefined();
+    expect(report!.rulesMatched).toBe(1);
+    expect(sprintRuns(habitat.id)).toHaveLength(1);
+    expect(sprintRuns(habitat.id)[0].triggerEventId).toBe(
+      `scan:sprint_ending:${sprint.id}:${habitat.id}`,
+    );
+  });
+
+  it("does not run just outside the lower bound", async () => {
+    const out = await runWindow(24 * HOUR_MS + 1);
+    expect(out.runs).toHaveLength(0);
+    expect(out.report).toBeUndefined();
+  });
+
+  it("runs exactly at the inclusive lower bound", async () => {
+    const out = await runWindow(24 * HOUR_MS);
+    expect(out.runs).toHaveLength(1);
+    expect(out.report!.rulesMatched).toBe(1);
+  });
+
+  it("runs inside the window one millisecond before the end", async () => {
+    const out = await runWindow(1);
+    expect(out.runs).toHaveLength(1);
+  });
+
+  it("does not run exactly at the end (upper bound exclusive)", async () => {
+    const out = await runWindow(0);
+    expect(out.runs).toHaveLength(0);
+  });
+
+  it("does not run an overdue Sprint", async () => {
+    const out = await runWindow(-HOUR_MS);
+    expect(out.runs).toHaveLength(0);
+  });
+
+  it("reads a date-only end as UTC", async () => {
+    // 23:00 UTC the day before a date-only end is inside the window only when
+    // the date is read as UTC; a host-offset reading would already be overdue.
+    vi.setSystemTime(new Date("2026-06-15T23:00:00.000Z"));
+    const habitat = setupHabitat();
+    seedSprint(habitat.id, "2026-06-16", "active");
+    createEnabledRule(habitat.id, "sprint_ending", EVENT_ONLY);
+
+    await runAllScans();
+
+    expect(sprintRuns(habitat.id)).toHaveLength(1);
+    expect(storedDeadlineEpochMs("2026-06-16")).toBe(Date.UTC(2026, 5, 16));
+  });
+
+  it("reads a datetime without an offset as UTC", async () => {
+    vi.setSystemTime(new Date("2026-06-16T00:30:00.000Z"));
+    const habitat = setupHabitat();
+    seedSprint(habitat.id, "2026-06-16T05:00:00", "active");
+    createEnabledRule(habitat.id, "sprint_ending", EVENT_ONLY);
+
+    await runAllScans();
+
+    expect(sprintRuns(habitat.id)).toHaveLength(1);
+    expect(storedDeadlineEpochMs("2026-06-16T05:00:00")).toBe(Date.UTC(2026, 5, 16, 5));
+  });
+
+  it("keeps the instant of an explicit offset", async () => {
+    const habitat = setupHabitat();
+    // 18:00+05:30 is 12:30Z — half an hour after NOW, inside the window.
+    seedSprint(habitat.id, "2026-06-15T18:00:00+05:30", "active");
+    createEnabledRule(habitat.id, "sprint_ending", EVENT_ONLY);
+
+    await runAllScans();
+
+    expect(sprintRuns(habitat.id)).toHaveLength(1);
+  });
+
+  it("keeps the instant of a compact offset", async () => {
+    const habitat = setupHabitat();
+    seedSprint(habitat.id, "2026-06-15T18:00:00+0530", "active");
+    createEnabledRule(habitat.id, "sprint_ending", EVENT_ONLY);
+
+    await runAllScans();
+
+    expect(sprintRuns(habitat.id)).toHaveLength(1);
+  });
+
+  it("ignores an active Sprint with an unreadable end", async () => {
+    const habitat = setupHabitat();
+    seedSprint(habitat.id, "not-a-date", "active");
+    createEnabledRule(habitat.id, "sprint_ending", EVENT_ONLY);
+
+    const reports = await runAllScans();
+
+    expect(sprintRuns(habitat.id)).toHaveLength(0);
+    expect(
+      reports.find((r) => r.habitatId === habitat.id && r.scanType === "sprint_ending"),
+    ).toBeUndefined();
+  });
+
+  it("preserves the planning control", async () => {
+    const habitat = setupHabitat();
+    seedSprint(
+      habitat.id,
+      new Date(NOW.getTime() + 12 * HOUR_MS).toISOString(),
+      "planning",
+    );
+    createEnabledRule(habitat.id, "sprint_ending", EVENT_ONLY);
+
+    await runAllScans();
+
+    expect(sprintRuns(habitat.id)).toHaveLength(0);
+  });
+
+  it("keeps cooldown semantics inside the window", async () => {
+    const habitat = setupHabitat();
+    seedSprint(
+      habitat.id,
+      new Date(NOW.getTime() + 12 * HOUR_MS).toISOString(),
+      "active",
+    );
+    createEnabledRule(habitat.id, "sprint_ending", {
+      ...EVENT_ONLY,
+      cooldownSeconds: 3600,
+    });
+
+    await runAllScans();
+    const second = await runAllScans();
+    const report = second.find(
+      (r) => r.habitatId === habitat.id && r.scanType === "sprint_ending",
+    );
+
+    expect(report!.rulesMatched).toBe(0);
+    expect(report!.rulesSkipped).toBeGreaterThanOrEqual(1);
+    // The cooldown pass records a skipped run; only the first pass executed.
+    const runs = sprintRuns(habitat.id);
+    expect(runs.filter((run) => run.status === "succeeded")).toHaveLength(1);
+    expect(runs.some((run) => run.status === "skipped")).toBe(true);
   });
 });

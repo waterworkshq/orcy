@@ -55,6 +55,7 @@ import {
 import { runSignalPatternClusteredScan } from "./triageScanService.js";
 import { runAgentQualityDegradedScan } from "./agentQualityScanService.js";
 import { runOrphanMissionUnmappedScan } from "./orphanScanService.js";
+import { storedDeadlineEpochMs } from "../lib/storedDeadline.js";
 
 /** Result summary of one automation scan pass over a habitat's automation rules. */
 export interface ScanReport {
@@ -505,16 +506,40 @@ async function runMissionBlockedScan(habitatId: string): Promise<ScanReport[]> {
   ];
 }
 
+/** A Sprint is only "ending" during the 24 hours before its end. */
+const SPRINT_ENDING_WINDOW_MS = 24 * 60 * 60 * 1000;
+
 /**
- * `sprint_ending` — one attempt per active Sprint per rule. Target is the
- * active Sprint; payload carries the existing Sprint + raw facts (the
- * trigger is the Sprint itself, mirroring the pre-T5 target).
+ * True when `nowMs` falls in `[end - 24h, end)` for the stored `endDate`.
+ * `storedDeadlineEpochMs` reads the value the way the overdue pass does:
+ * date-only and offsetless datetime text is UTC, an explicit offset keeps
+ * its instant, and unreadable text yields no window — an invalid end never
+ * makes a Sprint eligible.
+ */
+function isSprintEndingWindow(endDate: string, nowMs: number): boolean {
+  const endMs = storedDeadlineEpochMs(endDate);
+  if (endMs === null) return false;
+  return nowMs >= endMs - SPRINT_ENDING_WINDOW_MS && nowMs < endMs;
+}
+
+/**
+ * `sprint_ending` — one attempt per active Sprint per rule while that Sprint
+ * is inside its final 24 hours (`[end - 24h, end)` in instants). An overdue
+ * Sprint, one ending further out, and one whose end is unreadable are not
+ * candidates. The rule is attempted again on each scan pass that still finds
+ * the Sprint in the window; cooldown and the hourly rate limit inside the
+ * canonical lifecycle decide whether a repeat executes — this is not a
+ * once-per-Sprint guarantee.
+ *
+ * Target is the active Sprint; payload carries the existing Sprint + raw
+ * facts (the trigger is the Sprint itself, mirroring the pre-T5 target).
  */
 async function runSprintEndingScan(habitatId: string): Promise<ScanReport[]> {
   const scanType: AutomationScanType = "sprint_ending";
   const sprints = sprintRepo.getByHabitatId(habitatId);
   const active = sprints.find((s) => s.status === "active");
   if (!active) return [];
+  if (!isSprintEndingWindow(active.endDate, Date.now())) return [];
   const rules = ruleRepo.getEnabledRulesByHabitatAndTrigger(habitatId, scanType);
   if (rules.length === 0) return [emptyReport(scanType, habitatId)];
 
