@@ -99,6 +99,45 @@ for (const prefix of ["/api/v1", "/api"]) {
       expect(getDb().select().from(taskEvents).all().some((e) => e.taskId === taskId)).toBe(true);
     });
 
+    it("preserves an incomplete matching event and its live source", async () => {
+      const live = addEvent("claimed");
+      archiveDate();
+      mkdirSync(join(dir, habitatId), { recursive: true });
+      const bytes = JSON.stringify({ schemaVersion: 2, metadata: { habitatId }, events: [{ id: `task_event:${live.id}`, completeness: { status: "legacy_partial", caveats: [] } }] });
+      writeFileSync(archivePath, bytes);
+      expect((await archive(prefix)).statusCode).toBe(500);
+      expect(readFileSync(archivePath, "utf8")).toBe(bytes);
+      expect(getDb().select().from(taskEvents).all().some((e) => e.id === live.id)).toBe(true);
+    });
+
+    it("preserves historical raw task rows without deleting the live source", async () => {
+      const live = addEvent("claimed");
+      archiveDate();
+      mkdirSync(join(dir, habitatId), { recursive: true });
+      const bytes = JSON.stringify([{ id: live.id, taskId, actorType: "agent", actorId: "agent-1", action: "claimed", timestamp: "2026-01-01T12:00:00.000Z", habitatId }]);
+      writeFileSync(archivePath, bytes);
+      expect((await archive(prefix)).statusCode).toBe(500);
+      expect(readFileSync(archivePath, "utf8")).toBe(bytes);
+      expect(getDb().select().from(taskEvents).all().some((e) => e.id === live.id)).toBe(true);
+    });
+
+    it.each(["wrong-habitat", "bad-actor", "wrapper-habitat"])("rejects %s projected records", async (kind) => {
+      const live = addEvent("claimed");
+      archiveDate();
+      getDb().run(sql.raw("CREATE TEMP TRIGGER archive_delete_fail BEFORE DELETE ON task_events BEGIN SELECT RAISE(ABORT, 'injected delete failure'); END"));
+      try { expect((await archive(prefix)).statusCode).toBe(500); }
+      finally { getDb().run(sql.raw("DROP TRIGGER archive_delete_fail")); }
+      const file = stored();
+      if (kind === "wrong-habitat") file.events[0].habitatId = "another-habitat";
+      if (kind === "bad-actor") file.events[0].actor = { type: "agent" };
+      const contents = kind === "wrapper-habitat" ? { metadata: { habitatId: "another-habitat" }, events: file.events } : file;
+      const bytes = JSON.stringify(contents);
+      writeFileSync(archivePath, bytes);
+      expect((await archive(prefix)).statusCode).toBe(500);
+      expect(readFileSync(archivePath, "utf8")).toBe(bytes);
+      expect(getDb().select().from(taskEvents).all().some((e) => e.id === live.id)).toBe(true);
+    });
+
     it("retries an actual failed deletion without duplicating persisted history", async () => {
       const first = addEvent("claimed");
       archiveDate();
@@ -127,7 +166,19 @@ for (const prefix of ["/api/v1", "/api"]) {
       expect(stored().metadata).toMatchObject({ habitatId, eventCount: 2, completenessSummary: { totalEvents: 2 } });
     });
 
-    it("merges a legacy bare array and retains distinct history", async () => {
+    it("merges a previously accepted unversioned events wrapper", async () => {
+      const first = addEvent("claimed");
+      archiveDate();
+      expect((await archive(prefix)).statusCode).toBe(200);
+      writeFileSync(archivePath, JSON.stringify({ events: stored().events }));
+      oldDate();
+      const second = addEvent("released");
+      archiveDate();
+      expect((await archive(prefix)).statusCode).toBe(200);
+      expect(stored().events.map((e: { id: string }) => e.id)).toEqual([`task_event:${first.id}`, `task_event:${second.id}`]);
+    });
+
+    it("merges a projected-event bare array and retains distinct history", async () => {
       const first = addEvent("claimed");
       archiveDate();
       expect((await archive(prefix)).statusCode).toBe(200);

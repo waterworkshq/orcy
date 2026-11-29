@@ -1,4 +1,4 @@
-import type { AuditCompletenessSummary, AuditEvent } from "@orcy/shared/types";
+import { AUDIT_ENTITY_TYPES, AUDIT_SOURCES, type AuditCompletenessSummary, type AuditEvent } from "@orcy/shared/types";
 import { existsSync, mkdirSync, readFileSync, writeFileSync, lstatSync } from "fs";
 import { daysAgoISO } from "./analyticsDate.js";
 import { dirname, join } from "path";
@@ -45,18 +45,39 @@ export interface ArchiveResult {
 function readExistingArchive(archivePath: string, habitatId: string): AuditEvent[] {
   try {
     const parsed: unknown = JSON.parse(readFileSync(archivePath, "utf-8"));
-    const events = Array.isArray(parsed)
-      ? parsed
-      : parsed && typeof parsed === "object" && "schemaVersion" in parsed &&
-          parsed.schemaVersion === 2 && "metadata" in parsed &&
-          parsed.metadata && typeof parsed.metadata === "object" &&
-          "habitatId" in parsed.metadata && parsed.metadata.habitatId === habitatId &&
-          "events" in parsed
-        ? parsed.events
-        : null;
+    const wrapper = parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? parsed as Record<string, unknown>
+      : null;
+    const metadata = wrapper?.metadata;
+    const validMetadata = metadata === undefined || (
+      metadata !== null && typeof metadata === "object" && !Array.isArray(metadata) &&
+      (!("habitatId" in metadata) || metadata.habitatId === habitatId)
+    );
+    const events = Array.isArray(parsed) ? parsed :
+      wrapper && (wrapper.schemaVersion === undefined || wrapper.schemaVersion === 2) &&
+      validMetadata && (wrapper.schemaVersion !== 2 || (
+        metadata !== null && typeof metadata === "object" && "habitatId" in metadata &&
+        metadata.habitatId === habitatId
+      )) ? wrapper.events : null;
+    const isRecord = (value: unknown): value is Record<string, unknown> =>
+      value !== null && typeof value === "object" && !Array.isArray(value);
+    const isEntity = (value: unknown): boolean => isRecord(value) &&
+      typeof value.type === "string" && (AUDIT_ENTITY_TYPES as readonly string[]).includes(value.type) &&
+      typeof value.id === "string" && value.id.length > 0 &&
+      (value.title === undefined || value.title === null || typeof value.title === "string");
     if (!Array.isArray(events) || !events.every((event) =>
-      event && typeof event === "object" && typeof event.id === "string" &&
-      event.id.length > 0 && event.completeness &&
+      isRecord(event) && typeof event.id === "string" && event.id.length > 0 &&
+      event.habitatId === habitatId && typeof event.occurredAt === "string" &&
+      event.occurredAt.length > 0 && isEntity(event.entity) &&
+      typeof event.action === "string" && event.action.length > 0 &&
+      isRecord(event.actor) && typeof event.actor.type === "string" &&
+      ["human", "agent", "system", "remote_pod", "remote_orcy", "remote_human"].includes(event.actor.type) &&
+      (typeof event.actor.id === "string" || event.actor.id === null) &&
+      (event.actor.name === undefined || event.actor.name === null || typeof event.actor.name === "string") &&
+      typeof event.source === "string" && (AUDIT_SOURCES as readonly string[]).includes(event.source) &&
+      isRecord(event.provenance) && Array.isArray(event.linkedEntities) && event.linkedEntities.every(isEntity) &&
+      typeof event.summary === "string" && isRecord(event.metadata) && isRecord(event.completeness) &&
+      typeof event.completeness.status === "string" &&
       ["complete", "legacy_partial", "source_unavailable"].includes(event.completeness.status) &&
       Array.isArray(event.completeness.caveats) &&
       event.completeness.caveats.every((caveat: unknown) => typeof caveat === "string")
