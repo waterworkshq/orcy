@@ -439,6 +439,7 @@ describe("Mission evidence child rollup", () => {
       expect(multiResult.body.tasks).toHaveLength(201);
       expect(multiResult.body.rolledUpEvidence.flatMap((g: any) => g.items.map((i: any) => i.linkId))).toContain(last.id);
       console.log(`Mission GET SQL statements: 1 child=${oneCount}, 30 children=${manyCount}, 201 children=${multiCount}`);
+      console.log(`Mission GET response bytes: 1 child=${Buffer.byteLength(one.text)}, 30 children=${Buffer.byteLength(many.text)}, 201 children=${Buffer.byteLength(multiResult.text)}`);
       expect(manyCount - oneCount).toBeLessThanOrEqual(5);
       expect(multiCount - oneCount).toBeLessThanOrEqual(10);
     } finally {

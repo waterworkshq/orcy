@@ -916,6 +916,21 @@ describe("Completeness derivation", () => {
 });
 
 describe("getTaskCodeEvidence / getMissionCodeEvidence", () => {
+  it("distinguishes an omitted child projection from a denied one", () => {
+    const { mission, task } = seedHabitatWithRepo();
+    linkTaskCodeEvidence(task.id, { pullRequestUrl: "https://github.com/org/repo/pull/19" }, defaultActor);
+    const omitted = getMissionCodeEvidence(mission.id);
+    const denied = getMissionCodeEvidence(mission.id, { includeChildren: false });
+    const allowed = getMissionCodeEvidence(mission.id, { includeChildren: true });
+    expect(omitted.tasks).toEqual([]);
+    expect(omitted.rolledUpEvidence).toEqual([]);
+    expect(omitted.warnings).toEqual([]);
+    expect(denied.tasks).toEqual([]);
+    expect(denied.warnings).toContain("Child Task evidence is unavailable for this actor.");
+    expect(allowed.tasks.map((child) => child.taskId)).toEqual([task.id]);
+    expect(allowed.rolledUpEvidence.flatMap((group) => group.items)).toHaveLength(1);
+  });
+
   it("returns structured response for a task", () => {
     const { task } = seedHabitatWithRepo();
     linkTaskCodeEvidence(

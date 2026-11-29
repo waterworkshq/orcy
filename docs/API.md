@@ -6487,6 +6487,12 @@ rows. The top-level history and compatibility remain Mission-only. These
 additive Task fields are served by the API; clients must read them to detect
 child truncation and legacy evidence.
 
+Each `tasks[].taskId` is the exact persisted Task ID. Task URLs strip one
+leading `feat-`, so a stored ID that itself starts with `feat-` requires one
+additional `feat-` in the URL to address that row. Per-Task collection caps
+do not bound the aggregate Mission response size; it grows with the number of
+authorized child Tasks and their materialized evidence.
+
 **Query Parameters:**
 
 | Param | Type | Default | Description |

@@ -30,7 +30,7 @@ export function getTaskCodeEvidence(
   return getTargetCodeEvidence("task", taskId, options);
 }
 
-/** Preserves the exact Mission view and optionally projects authorized child Tasks. */
+/** Projects children only when the caller explicitly supplies authorization. */
 export function getMissionCodeEvidence(
   missionId: string,
   options?: { includeHistory?: boolean; habitatId?: string; includeChildren?: boolean },
@@ -79,9 +79,9 @@ export function getMissionCodeEvidence(
     directEvidence: direct.groups,
     rolledUpEvidence: [...grouped].map(([evidenceType, items]) => ({ evidenceType, items })),
     tasks,
-    warnings: options?.includeChildren
-      ? direct.warnings
-      : [...direct.warnings, "Child Task evidence is unavailable for this actor."],
+    warnings: options?.includeChildren === false
+      ? [...direct.warnings, "Child Task evidence is unavailable for this actor."]
+      : direct.warnings,
   };
 }
 
