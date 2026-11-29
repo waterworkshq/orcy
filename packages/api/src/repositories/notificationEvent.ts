@@ -176,6 +176,7 @@ export function expireHabitatHistorySummaries(habitatId: string, cutoff: number)
     sql`${notificationEvents.historySummary} IS NOT NULL`,
   )).all();
 
+  const expired: typeof candidates = [];
   for (const candidate of candidates) {
     let clearedAt: unknown;
     try {
@@ -192,7 +193,18 @@ export function expireHabitatHistorySummaries(habitatId: string, cutoff: number)
     const timestamp = Date.parse(clearedAt);
     if (!Number.isFinite(date) || new Date(date).toISOString().slice(0, 10) !== match[1]) continue;
     if (Number.isFinite(timestamp) && timestamp <= cutoff) {
-      expireEventHistorySummary(candidate.id, candidate.summary);
+      expired.push(candidate);
     }
+  }
+
+  // Bound writer lock duration and rollback scope while amortizing commits.
+  // The guarded update still compares each observed summary at write time.
+  const batchSize = 100;
+  for (let start = 0; start < expired.length; start += batchSize) {
+    db.transaction(() => {
+      for (const candidate of expired.slice(start, start + batchSize)) {
+        expireEventHistorySummary(candidate.id, candidate.summary);
+      }
+    });
   }
 }

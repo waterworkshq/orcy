@@ -418,6 +418,19 @@ describe("summary retention controls", () => {
     }
   });
 
+  it("expires multiple batches while retaining unrelated and unknown-age summaries", () => {
+    retentionRepo.createRetentionPolicy({ habitatId, historySummaryRetentionDays: 1 });
+    const expired = Array.from({ length: 101 }, () => seedDelivery().event);
+    const unknown = seedDelivery().event;
+    for (const event of expired) {
+      eventRepo.updateEventHistorySummary(event.id, { clearedAt: "2000-01-01T00:00:00.000Z" });
+    }
+    eventRepo.updateEventHistorySummary(unknown.id, { title: "unknown age" });
+    expect(runScheduledClearance().find((r) => r.habitatId === habitatId)?.errors).toEqual([]);
+    for (const event of expired) expect(eventRepo.getNotificationEventById(event.id)!.historySummary).toBeNull();
+    expect(eventRepo.getNotificationEventById(unknown.id)!.historySummary).toEqual({ title: "unknown age" });
+  });
+
   it("does not erase a newer summary when an old candidate is applied", () => {
     const { event } = seedDelivery();
     const old = { clearedAt: "2026-01-01T00:00:00.000Z", title: "old" };
