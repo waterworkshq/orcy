@@ -37,25 +37,50 @@ function MissionStream({ missionId, habitatId }: { missionId: string; habitatId:
   const isSessionActive = useSessionLiveness();
   const active = useRef(false);
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const refreshing = useRef(false);
+  const dirty = useRef(false);
+  const epoch = useRef(0);
   useLayoutEffect(() => {
     active.current = true;
     return () => {
       active.current = false;
+      epoch.current++;
       if (refreshTimer.current !== null) clearTimeout(refreshTimer.current);
       refreshTimer.current = null;
+      refreshing.current = false;
+      dirty.current = false;
     };
   }, []);
+  const scheduleRefresh = () => {
+    if (!active.current || !isSessionActive() || refreshing.current || refreshTimer.current !== null) return;
+    const queryKey = queryKeys.missions.details(missionId);
+    const generation = epoch.current;
+    refreshTimer.current = setTimeout(() => {
+      refreshTimer.current = null;
+      if (!active.current || !isSessionActive() || generation !== epoch.current) return;
+      // If another caller already started a read, join it and retain a
+      // trailing refresh: that read may have started before the event.
+      dirty.current = client.isFetching({ queryKey, exact: true }) > 0;
+      refreshing.current = true;
+      void client.refetchQueries({ queryKey, exact: true }, { cancelRefetch: false }).finally(() => {
+        if (!active.current || !isSessionActive() || generation !== epoch.current) return;
+        refreshing.current = false;
+        if (dirty.current) {
+          // A successful read clears invalidation even if an event arrived
+          // during it. Preserve staleness if this route retires before the
+          // trailing window can issue its request.
+          void client.invalidateQueries({ queryKey, exact: true, refetchType: "none" });
+          scheduleRefresh();
+        }
+      });
+    }, 50);
+  };
   const refresh = () => {
     if (!active.current || !isSessionActive()) return;
     const queryKey = queryKeys.missions.details(missionId);
     void client.invalidateQueries({ queryKey, exact: true, refetchType: "none" });
-    // A fixed window bounds requests during a continuous burst without
-    // postponing the refresh indefinitely. Later windows reconcile again.
-    if (refreshTimer.current !== null) return;
-    refreshTimer.current = setTimeout(() => {
-      refreshTimer.current = null;
-      if (active.current && isSessionActive()) void client.refetchQueries({ queryKey, exact: true });
-    }, 50);
+    dirty.current = true;
+    scheduleRefresh();
   };
   useSSE(habitatId, undefined, {
     // Reconcile changes between the details read and each stream opening.

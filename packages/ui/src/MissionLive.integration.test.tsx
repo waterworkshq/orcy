@@ -387,12 +387,28 @@ it("bounds a burst of Mission reads and refreshes again after a later event duri
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 100)); });
   expect(starts).toHaveLength(1);
   expect(starts[0].signal).toBeDefined();
+  for (let i = 0; i < 3; i++) {
+    title = `During held read ${i}`;
+    act(() => stream.message({ type: "task.updated", data: task }));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 70)); });
+    expect(starts).toHaveLength(1);
+    expect(starts[0].aborted).toBe(false);
+  }
   title = "Final authoritative";
   act(() => stream.message({ type: "task.updated", data: task }));
+  await act(async () => starts[0].release());
+  await screen.findAllByText("First burst");
   await waitFor(() => expect(starts).toHaveLength(2));
-  expect(starts[0].aborted).toBe(true);
+  title = "Last event during traffic";
+  act(() => stream.message({ type: "task.updated", data: task }));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 70)); });
+  expect(starts).toHaveLength(2);
+  expect(starts[1].aborted).toBe(false);
   await act(async () => starts[1].release());
   await screen.findAllByText("Final authoritative");
+  await waitFor(() => expect(starts).toHaveLength(3));
+  await act(async () => starts[2].release());
+  await screen.findAllByText("Last event during traffic");
   view.unmount();
 });
 
@@ -421,4 +437,83 @@ it("refreshes during a sustained event burst and catches its final change", asyn
     if (i === 3) expect(reads).toBeGreaterThan(before);
   }
   await screen.findAllByText("Burst revision 5");
+});
+
+it.each(["route", "account"])("does not start a trailing read after %s retirement during a held read", async (retirement) => {
+  let hold = false;
+  let heldStarts = 0;
+  let aborted = false;
+  vi.stubGlobal("EventSource", Stream);
+  vi.stubGlobal("fetch", vi.fn(async (input: string, options: RequestInit = {}) => {
+    const path = new URL(input, "http://localhost").pathname;
+    if (hold && path === "/api/missions/m1/details") {
+      heldStarts++;
+      await new Promise<void>((_resolve, reject) => {
+        options.signal?.addEventListener("abort", () => { aborted = true; reject(new DOMException("Aborted", "AbortError")); });
+      });
+    }
+    const body = path === "/api/auth/stream-token" ? { token: "stream" }
+      : path === "/api/missions/m1/details" ? { mission, tasks: [task], events: [], progress: { completed: 0, total: 1, percentage: 0, byStatus: {} }, dependencies: { dependsOn: [], blocks: [] } }
+      : path === "/api/agents" ? { agents: [] } : {};
+    return { ok: true, status: 200, headers: new Headers(), json: async () => body };
+  }));
+  localStorage.setItem("orcy_token", "synthetic");
+  history.replaceState({}, "", "/missions/m1");
+  render(<App />);
+  await screen.findAllByText("Before update");
+  await waitFor(() => expect(Stream.instances).toHaveLength(1));
+  hold = true;
+  act(() => Stream.instances[0].message({ type: "task.updated", data: task }));
+  await waitFor(() => expect(heldStarts).toBe(1));
+  act(() => Stream.instances[0].message({ type: "task.updated", data: task }));
+  if (retirement === "route") {
+    act(() => { history.pushState({}, "", "/"); window.dispatchEvent(new PopStateEvent("popstate")); });
+  } else {
+    fireEvent.click(screen.getByTestId("user-avatar-btn"));
+    fireEvent.click(screen.getByTestId("user-menu-logout"));
+  }
+  await waitFor(() => expect(aborted).toBe(true));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 150)); });
+  expect(heldStarts).toBe(1);
+});
+
+it("retains staleness when leaving before a dirty trailing read", async () => {
+  let title = "Before update";
+  let hold = false;
+  let release!: () => void;
+  let m1Reads = 0;
+  vi.stubGlobal("EventSource", Stream);
+  vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+    const path = new URL(input, "http://localhost").pathname;
+    const snapshot = title;
+    if (path === "/api/missions/m1/details") {
+      m1Reads++;
+      if (hold) { hold = false; await new Promise<void>((resolve) => { release = resolve; }); }
+    }
+    const id = path.includes("/m2/") ? "m2" : "m1";
+    const body = path === "/api/auth/stream-token" ? { token: "stream" }
+      : path.endsWith("/details") ? { mission: { ...mission, id }, tasks: [{ ...task, missionId: id, title: id === "m1" ? snapshot : "Other Mission task" }], events: [], progress: { completed: 0, total: 1, percentage: 0, byStatus: {} }, dependencies: { dependsOn: [], blocks: [] } }
+      : path === "/api/agents" ? { agents: [] } : {};
+    return { ok: true, status: 200, headers: new Headers(), json: async () => body };
+  }));
+  localStorage.setItem("orcy_token", "synthetic");
+  history.replaceState({}, "", "/missions/m1");
+  render(<App />);
+  await screen.findAllByText("Before update");
+  await waitFor(() => expect(Stream.instances).toHaveLength(1));
+  hold = true;
+  title = "Intermediate task";
+  act(() => Stream.instances[0].message({ type: "task.updated", data: task }));
+  await waitFor(() => expect(m1Reads).toBe(2));
+  title = "Latest task";
+  act(() => Stream.instances[0].message({ type: "task.updated", data: task }));
+  await act(async () => release());
+  await screen.findAllByText("Intermediate task");
+  act(() => { history.pushState({}, "", "/missions/m2"); window.dispatchEvent(new PopStateEvent("popstate")); });
+  await screen.findAllByText("Other Mission task");
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 100)); });
+  expect(m1Reads).toBe(2);
+  act(() => { history.pushState({}, "", "/missions/m1"); window.dispatchEvent(new PopStateEvent("popstate")); });
+  await screen.findAllByText("Latest task");
+  expect(m1Reads).toBe(3);
 });
