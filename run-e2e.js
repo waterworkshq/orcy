@@ -26,25 +26,40 @@ function run(command, opts = {}) {
 }
 
 function spawnProcess(command, args, opts = {}) {
-  const child = spawn(command, args, { stdio: 'inherit', shell: true, ...opts });
-  children.push(child);
-  child.on('exit', () => {
-    const idx = children.indexOf(child);
-    if (idx !== -1) children.splice(idx, 1);
+  // The supervisor remains the group leader even if the shell/pnpm exits first.
+  // It signals its own group, so a recycled PID can never target another run.
+  const supervisor = `
+    const { spawn } = require('child_process');
+    process.on('SIGTERM', () => {});
+    const child = spawn(process.argv[1], JSON.parse(process.argv[2]), { stdio: 'inherit', shell: true });
+    child.on('error', (err) => console.error('[run-e2e] Server launch failed:', err.message));
+    let stopping = false;
+    function stop() {
+      if (stopping) return;
+      stopping = true;
+      process.kill(-process.pid, 'SIGTERM');
+      setTimeout(() => process.kill(-process.pid, 'SIGKILL'), 500);
+    }
+    process.on('message', stop);
+    process.on('disconnect', stop);
+  `;
+  const child = spawn(process.execPath, ['-e', supervisor, command, JSON.stringify(args)], {
+    ...opts, detached: true, stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
   });
+  children.push(child);
+  child.on('error', (err) => log(`Server launch failed: ${err.message}`));
   return child;
 }
 
+let cleanupPromise;
 function killAll() {
-  for (const child of children) {
-    try { child.kill('SIGTERM'); } catch {}
-  }
-  try {
-    execSync('pkill -f "node packages/api/dist/index.js" 2>/dev/null || true', { stdio: 'ignore' });
-  } catch {}
-  try {
-    execSync('pkill -f "vite" 2>/dev/null || true', { stdio: 'ignore' });
-  } catch {}
+  if (cleanupPromise) return cleanupPromise;
+  cleanupPromise = Promise.all(children.map((child) => new Promise((resolve) => {
+    if (child.exitCode !== null || child.signalCode !== null || !child.connected) return resolve();
+    child.once('exit', resolve);
+    child.send('stop', (err) => { if (err) resolve(); });
+  })));
+  return cleanupPromise;
 }
 
 function waitForHealth(url, timeoutMs = HEALTH_TIMEOUT) {
@@ -96,6 +111,10 @@ async function main() {
     showHelp();
     process.exit(0);
   }
+  if (process.platform === 'win32') {
+    log('This runner requires POSIX process groups and cannot run on Windows.');
+    process.exit(1);
+  }
 
   const portIndex = args.indexOf('--api-port');
   if (portIndex !== -1 && args[portIndex + 1]) {
@@ -105,9 +124,11 @@ async function main() {
   const e2eDbDir = resolve(ROOT, '.e2e-db');
   process.env.DB_PATH = resolve(e2eDbDir, 'kanban.db');
 
-  process.on('SIGINT', () => {
+  let interrupted = false;
+  process.on('SIGINT', async () => {
+    interrupted = true;
     log('Received SIGINT, cleaning up...');
-    killAll();
+    await killAll();
     process.exit(130);
   });
 
@@ -153,8 +174,8 @@ async function main() {
     exitCode = 1;
   } finally {
     log('Cleaning up...');
-    killAll();
-    process.exit(exitCode);
+    await killAll();
+    process.exit(interrupted ? 130 : exitCode);
   }
 }
 
