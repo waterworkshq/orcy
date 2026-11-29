@@ -165,6 +165,10 @@ jobs:
         # Exclude the root package too: its test script recursively runs the whole suite.
         run: pnpm -r --filter '!@orcy/api' --filter '!orcy' test
 
+      - name: Test Habitat Signals keyboard controls
+        if: matrix.workspace
+        run: pnpm --filter @orcy/ui test:e2e:habitat-controls
+
       - name: Run the multi-process concurrency proof serially
         if: matrix.workspace
         # Fork-worker proofs are load-sensitive under file parallelism (the
