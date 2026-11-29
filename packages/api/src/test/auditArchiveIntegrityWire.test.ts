@@ -3,9 +3,9 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, lstatSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import jwt from "jsonwebtoken";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { closeDb, getDb, initTestDb } from "../db/index.js";
-import { taskEvents } from "../db/schema/index.js";
+import { taskEvents, missionEvents, tasks } from "../db/schema/index.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as columnRepo from "../repositories/column.js";
 import * as missionRepo from "../repositories/mission.js";
@@ -20,7 +20,9 @@ let app: HttpRuntimeHandle;
 let token: string;
 let habitatId: string;
 let taskId: string;
+let missionId: string;
 let archivePath: string;
+let tokenSequence = 0;
 
 beforeAll(async () => {
   vi.stubEnv("ARCHIVES_DIR", dir);
@@ -48,11 +50,13 @@ afterAll(async () => {
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date("2026-01-01T12:00:00Z"));
+  token = jwt.sign({ sub: "admin-1", username: "admin", role: "admin" }, secret, { issuer: "orcy", jwtid: String(++tokenSequence) });
   const habitat = habitatRepo.createHabitat({ name: "Archive fixture" });
   const column = columnRepo.createColumn({ habitatId: habitat.id, name: "Todo", order: 0, requiresClaim: false });
   const mission = missionRepo.createMission({ habitatId: habitat.id, columnId: column.id, title: "Mission", createdBy: "user" });
   const task = taskRepo.createTask({ missionId: mission.id, title: "Task", createdBy: "user" });
   habitatId = habitat.id;
+  missionId = mission.id;
   taskId = task.id;
   archivePath = join(dir, habitatId, "2026-06-04.json");
 });
@@ -176,6 +180,46 @@ it("reports isolated and global failures through the registered scheduler callba
   }
 });
 
+it("continues the scheduled sweep after a same-ID source conflict", async () => {
+  const initialHabitat = habitatId;
+  const initialTask = taskId;
+  const other = habitatRepo.createHabitat({ name: "Later conflict control" });
+  const column = columnRepo.createColumn({ habitatId: other.id, name: "Todo", order: 0, requiresClaim: false });
+  const mission = missionRepo.createMission({ habitatId: other.id, columnId: column.id, title: "Later", createdBy: "user" });
+  const task = taskRepo.createTask({ missionId: mission.id, title: "Later", createdBy: "user" });
+  const { listHabitatIdsForArchival } = await import("../repositories/auditArchival.js");
+  const ids = listHabitatIdsForArchival();
+  const initialFirst = ids.indexOf(initialHabitat) < ids.indexOf(other.id);
+  const firstHabitat = initialFirst ? initialHabitat : other.id;
+  const firstTask = initialFirst ? initialTask : task.id;
+  const laterHabitat = initialFirst ? other.id : initialHabitat;
+  const laterTask = initialFirst ? task.id : initialTask;
+  const first = eventRepo.createEvent({ taskId: firstTask, actorType: "agent", actorId: "agent-1", action: "claimed" });
+  archiveDate();
+  getDb().run(sql.raw("CREATE TEMP TRIGGER archive_delete_fail BEFORE DELETE ON task_events BEGIN SELECT RAISE(ABORT, 'injected delete failure'); END"));
+  try {
+    expect((await app.inject({ method: "POST", url: `/api/v1/habitats/${firstHabitat}/archive-events`, headers: { authorization: `Bearer ${token}` } })).statusCode).toBe(500);
+  } finally { getDb().run(sql.raw("DROP TRIGGER archive_delete_fail")); }
+  const firstPath = join(dir, firstHabitat, "2026-06-04.json");
+  const file = JSON.parse(readFileSync(firstPath, "utf8"));
+  file.events[0].action = "released";
+  const bytes = JSON.stringify(file);
+  writeFileSync(firstPath, bytes);
+  oldDate();
+  const later = eventRepo.createEvent({ taskId: laterTask, actorType: "agent", actorId: "agent-1", action: "claimed" });
+  archiveDate();
+  const failures: Array<{ habitatId: string; error: Error }> = [];
+  const { archiveAllHabitats } = await import("../services/auditArchivalService.js");
+  const results = archiveAllHabitats((failure) => failures.push(failure));
+  expect(failures).toEqual([expect.objectContaining({ habitatId: firstHabitat, error: expect.objectContaining({ message: "Archived audit event conflicts with live source" }) })]);
+  expect(readFileSync(firstPath, "utf8")).toBe(bytes);
+  const rows = getDb().select().from(taskEvents).all();
+  expect(rows.some((e) => e.id === first.id)).toBe(true);
+  expect(rows.some((e) => e.id === later.id)).toBe(false);
+  expect(results.some((r) => r.archivePath === join(dir, laterHabitat, "2026-06-04.json"))).toBe(true);
+  expect(JSON.parse(readFileSync(join(dir, laterHabitat, "2026-06-04.json"), "utf8")).events[0].id).toBe(`task_event:${later.id}`);
+});
+
 for (const prefix of ["/api/v1", "/api"]) {
   describe(prefix, () => {
     it("requires human admission before archival", async () => {
@@ -245,6 +289,63 @@ for (const prefix of ["/api/v1", "/api"]) {
       expect((await archive(prefix)).statusCode).toBe(500);
       expect(readFileSync(archivePath, "utf8")).toBe(bytes);
       expect(getDb().select().from(taskEvents).all().some((e) => e.id === live.id)).toBe(true);
+    });
+
+    it.each(["action", "duplicate", "subject", "timestamp", "actor", "source", "provenance", "metadata", "completeness"])("rejects %s conflicting stored copies without altering bytes or source", async (kind) => {
+      const live = addEvent("claimed");
+      archiveDate();
+      getDb().run(sql.raw("CREATE TEMP TRIGGER archive_delete_fail BEFORE DELETE ON task_events BEGIN SELECT RAISE(ABORT, 'injected delete failure'); END"));
+      try { expect((await archive(prefix)).statusCode).toBe(500); }
+      finally { getDb().run(sql.raw("DROP TRIGGER archive_delete_fail")); }
+      const file = stored();
+      const changed = structuredClone(file.events[0]);
+      if (kind === "action" || kind === "duplicate") changed.action = "released";
+      if (kind === "subject") changed.entity.id = "other-task";
+      if (kind === "timestamp") changed.occurredAt = "2025-01-01T00:00:00.000Z";
+      if (kind === "actor") changed.actor.id = "other-actor";
+      if (kind === "source") changed.source = "system";
+      if (kind === "provenance") changed.provenance = { reason: "changed" };
+      if (kind === "metadata") changed.metadata = { changed: true };
+      if (kind === "completeness") changed.completeness.status = "complete";
+      if (kind === "duplicate") file.events.push(changed);
+      else file.events[0] = changed;
+      const bytes = JSON.stringify(file);
+      writeFileSync(archivePath, bytes);
+      expect((await archive(prefix)).statusCode).toBe(500);
+      expect(readFileSync(archivePath, "utf8")).toBe(bytes);
+      expect(getDb().select().from(taskEvents).all().some((e) => e.id === live.id)).toBe(true);
+    });
+
+    it("preserves a conflicting mission event and its source", async () => {
+      const live = eventRepo.createMissionEvent({ missionId, actorType: "system", actorId: "status-engine", action: "status_changed" });
+      archiveDate();
+      getDb().run(sql.raw("CREATE TEMP TRIGGER archive_mission_delete_fail BEFORE DELETE ON mission_events BEGIN SELECT RAISE(ABORT, 'injected delete failure'); END"));
+      try { expect((await archive(prefix)).statusCode).toBe(500); }
+      finally { getDb().run(sql.raw("DROP TRIGGER archive_mission_delete_fail")); }
+      const file = stored();
+      file.events[0].action = "changed";
+      const bytes = JSON.stringify(file);
+      writeFileSync(archivePath, bytes);
+      expect((await archive(prefix)).statusCode).toBe(500);
+      expect(readFileSync(archivePath, "utf8")).toBe(bytes);
+      expect(getDb().select().from(missionEvents).all().some((e) => e.id === live.id)).toBe(true);
+    });
+
+    it("retries after a real task rename and preserves the original snapshot", async () => {
+      const live = eventRepo.createEvent({ taskId, actorType: "agent", actorId: "agent-1", action: "claimed", metadata: { alpha: 1, beta: 2 } });
+      archiveDate();
+      getDb().run(sql.raw("CREATE TEMP TRIGGER archive_delete_fail BEFORE DELETE ON task_events BEGIN SELECT RAISE(ABORT, 'injected delete failure'); END"));
+      try { expect((await archive(prefix)).statusCode).toBe(500); }
+      finally { getDb().run(sql.raw("DROP TRIGGER archive_delete_fail")); }
+      const file = stored();
+      expect(file.events[0].entity.title).toBe("Task");
+      file.events[0].metadata = { beta: 2, alpha: 1 };
+      writeFileSync(archivePath, JSON.stringify(file));
+      getDb().update(tasks).set({ title: "Renamed Task" }).where(eq(tasks.id, taskId)).run();
+      expect((await archive(prefix)).statusCode).toBe(200);
+      expect(stored().events).toHaveLength(1);
+      expect(stored().events[0].entity.title).toBe("Task");
+      expect(getDb().select().from(taskEvents).all().some((e) => e.id === live.id)).toBe(false);
     });
 
     it("retries an actual failed deletion without duplicating persisted history", async () => {

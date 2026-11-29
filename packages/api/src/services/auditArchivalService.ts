@@ -2,6 +2,7 @@ import { AUDIT_ENTITY_TYPES, AUDIT_SOURCES, type AuditCompletenessSummary, type 
 import { existsSync, mkdirSync, readFileSync, writeFileSync, lstatSync } from "fs";
 import { daysAgoISO } from "./analyticsDate.js";
 import { dirname, join } from "path";
+import { isDeepStrictEqual } from "node:util";
 import { logger } from "../lib/logger.js";
 import { queryAuditEvents, summarizeAuditCompleteness } from "./auditQueryService.js";
 import {
@@ -133,6 +134,20 @@ function buildArchiveFile(
   };
 }
 
+// Display fields are joined from current entities and can change between retries.
+function stableEventFields(event: AuditEvent) {
+  return {
+    subject: { type: event.entity.type, id: event.entity.id },
+    occurredAt: event.occurredAt,
+    action: event.action,
+    actor: { type: event.actor.type, id: event.actor.id },
+    source: event.source,
+    provenance: event.provenance,
+    metadata: event.metadata,
+    completeness: event.completeness,
+  };
+}
+
 /** Returns the per-habitat event retention window in days, defaulting to 90 when unset. */
 export function getRetentionSettings(habitatId: string): { eventRetentionDays: number } {
   const row = getHabitatEventRetention(habitatId);
@@ -175,6 +190,14 @@ export function archiveOldEvents(habitatId: string): ArchiveResult {
   const date = new Date().toISOString().split("T")[0];
   const archivePath = join(habitatDir, `${date}.json`);
   const existing = readExistingArchive(archivePath, habitatId);
+  const liveById = new Map(events.map((event) => [event.id, event]));
+  for (const archived of existing) {
+    const live = liveById.get(archived.id);
+    if (!live) continue;
+    if (!isDeepStrictEqual(stableEventFields(archived), stableEventFields(live))) {
+      throw new ArchiveFileError("Archived audit event conflicts with live source", new Error(archived.id));
+    }
+  }
   const existingIds = new Set(existing.map((event) => event.id));
   const mergedEvents = [...existing, ...events.filter((event) => !existingIds.has(event.id))];
   const archiveFile = buildArchiveFile(habitatId, cutoff, mergedEvents);
