@@ -6,7 +6,7 @@ import * as missionRepo from "../repositories/mission.js";
 import { tasks, workflows, taskCreationEnvelopes, missionOnlyTemplateReceipts } from "../db/schema/index.js";
 import { adminOnly } from "../middleware/rbac.js";
 import { requireMissionAccess } from "../middleware/team.js";
-import { authorizeMissionAccessById } from "../middleware/realtimeAuth.js";
+import { checkHabitatAccess } from "../middleware/realtimeAuth.js";
 import { z } from "zod";
 import { badRequest, notFound, forbidden, unprocessableEntity, conflict } from "../errors.js";
 import { getDb } from "../db/index.js";
@@ -301,9 +301,13 @@ export async function templateRoutes(fastify: FastifyInstance): Promise<void> {
         const receipt = db.select().from(missionOnlyTemplateReceipts)
           .where(eq(missionOnlyTemplateReceipts.identity, receiptIdentity)).get();
         if (!receipt) return null;
-        await authorizeMissionAccessById(request, receipt.missionId);
+        // Receipts store a persisted ID. A surviving route alias cannot replace
+        // a deleted result or make the consumed key available again.
+        const mission = missionRepo.getMissionByIdWithClient(db, receipt.missionId);
+        if (!mission) throw notFound("Mission not found");
+        await checkHabitatAccess(request, mission.habitatId);
         return {
-          mission: missionRepo.getMissionById(receipt.missionId),
+          mission,
           tasks: [],
           workflow: receipt.workflowId
             ? (db.select().from(workflows).where(eq(workflows.id, receipt.workflowId)).get() ?? null)

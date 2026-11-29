@@ -71,6 +71,38 @@ describe("keyed Mission-only template application", () => {
     expect(templateRepo.getTemplateById(templateId)?.usageCount).toBe(1);
   });
 
+  it("retains the consumed key without replaying a surviving legacy Mission alias", async () => {
+    const apply = () => app.inject({
+      method: "POST",
+      url: `/api/v1/missions/${missionId}/apply-template/${templateId}`,
+      headers: { authorization: `Bearer ${token}` },
+      payload: { attemptKey: "deleted-result" },
+    });
+    const created = await apply();
+    expect(created.statusCode).toBe(201);
+    const publishedId: string = created.json().mission.id;
+    const db = getDb();
+    db.delete(missions).where(eq(missions.id, publishedId)).run();
+    expect((await apply()).statusCode).toBe(404);
+
+    const parent = missionRepo.getMissionById(missionId)!;
+    const other = missionRepo.createMission({
+      habitatId: parent.habitatId,
+      columnId: parent.columnId,
+      title: "A different legacy Mission",
+      createdBy: "test",
+    });
+    db.update(missions).set({ id: `mission-${publishedId}` }).where(eq(missions.id, other.id)).run();
+
+    const replay = await apply();
+    expect(replay.statusCode).toBe(404);
+    expect(db.select().from(missions).all()).toHaveLength(2);
+    const receipts = db.select().from(missionOnlyTemplateReceipts).all();
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0]?.missionId).toBe(publishedId);
+    expect(templateRepo.getTemplateById(templateId)?.usageCount).toBe(1);
+  });
+
   it("still requires human authentication on replay", async () => {
     const url = `/api/v1/missions/${missionId}/apply-template/${templateId}`;
     const payload = { attemptKey: "auth" };
