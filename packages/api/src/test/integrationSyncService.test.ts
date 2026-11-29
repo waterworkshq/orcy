@@ -326,9 +326,10 @@ describe("syncService — pulls that stop at the page cap", () => {
       failedCount: 0,
       error: NOTE,
     });
+    // The note belongs to the run; the connection's `lastSyncError` stays errors-only.
     expect(connectionRepo.getById(connectionId)).toMatchObject({
       lastSyncStatus: "partial",
-      lastSyncError: NOTE,
+      lastSyncError: null,
     });
   });
 
@@ -358,7 +359,7 @@ describe("syncService — pulls that stop at the page cap", () => {
     expect(result).toMatchObject({ status: "failed", createdCount: 0, failedCount: 1, error: NOTE });
     expect(connectionRepo.getById(connectionId)).toMatchObject({
       lastSyncStatus: "failed",
-      lastSyncError: NOTE,
+      lastSyncError: null,
     });
   });
 

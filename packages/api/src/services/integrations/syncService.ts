@@ -93,7 +93,7 @@ export async function syncConnection(
     connectionRepo.update(connectionId, {
       lastSyncAt: now,
       lastSyncStatus: status as any,
-      lastSyncError: incompleteNote ?? null,
+      lastSyncError: status === "failed" ? (overallError ?? null) : null,
     });
 
     return {

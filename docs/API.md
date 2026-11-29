@@ -5107,7 +5107,7 @@ Jira and Linear pulls stop at 100 pages per sync and do not continue automatical
 
 An error that aborts the run outside individual issue processing can produce a `failed` receipt with an `error` message. A provider rejection or local setup failure before issue processing leaves all counts at zero. A later failure can return counts for work already counted.
 
-The page-limit note is stored with the sync run and in the connection's `lastSyncError`, so it outlives the receipt.
+The page-limit note is stored with the sync run, so it outlives the receipt. It is not written to the connection's `lastSyncError`, which stays reserved for errors.
 
 A page that says more issues exist but carries no continuation cursor cannot be followed. Both adapters treat it as a provider error: the run fails with a message and commits nothing.
 

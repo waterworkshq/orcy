@@ -296,9 +296,10 @@ describe.each(PROVIDERS)("%s pull", (provider) => {
     expect(outcome.receipt).toEqual(receipt("partial", PAGE_CAP, CAPPED_NOTE));
     expect(outcome.committed).toBe(PAGE_CAP);
     expect(outcome.runs).toEqual([persistedRun("partial", PAGE_CAP, CAPPED_NOTE)]);
+    // The note is the run's, not the connection's: `lastSyncError` stays errors-only.
     expect(outcome.connection).toMatchObject({
       lastSyncStatus: "partial",
-      lastSyncError: CAPPED_NOTE,
+      lastSyncError: null,
       lastSyncAt: expect.any(String),
     });
     // The cap itself is unchanged: 100 requests, no 101st.

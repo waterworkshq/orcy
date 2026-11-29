@@ -1209,7 +1209,7 @@ interface IssueProviderAdapter {
 
 The GitHub adapter (`githubAdapter.ts`) implements this with REST API calls, pagination handling, and pull request filtering.
 
-The Jira and Linear adapters cap one pull at 100 pages. When the cap is reached with more issues at the provider, `listIssues` returns `{ issues, pageCap }` instead of the bare array. `syncConnection` keeps the fetched issues, records the run as `partial` (`failed` if nothing was committed and issues failed), and stores a page-limit note on the run and on the connection's last-sync state. A pull that ends exactly at the cap is a complete pull. A page that announces more issues without a continuation cursor is treated as a provider error. There is no automatic continuation.
+The Jira and Linear adapters cap one pull at 100 pages. When the cap is reached with more issues at the provider, `listIssues` returns `{ issues, pageCap }` instead of the bare array. `syncConnection` keeps the fetched issues, records the run as `partial` (`failed` if nothing was committed and issues failed), and stores a page-limit note on the run. A pull that ends exactly at the cap is a complete pull. A page that announces more issues without a continuation cursor is treated as a provider error. There is no automatic continuation.
 
 ### Webhook Flow
 
