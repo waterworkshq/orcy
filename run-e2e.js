@@ -32,7 +32,8 @@ function spawnProcess(command, args, opts = {}) {
     const { spawn } = require('child_process');
     const configuredGrace = Number(process.env.ORCY_E2E_SHUTDOWN_GRACE_MS);
     // Match the production runner's bound for the API's sequential drains.
-    const grace = Number.isInteger(configuredGrace) && configuredGrace > 0 ? configuredGrace : 75000;
+    const grace = Number.isInteger(configuredGrace) && configuredGrace > 0 && configuredGrace <= 2147483647
+      ? configuredGrace : 75000;
     process.on('SIGTERM', () => {});
     const child = spawn(process.argv[1], JSON.parse(process.argv[2]), { stdio: 'inherit', shell: true });
     child.on('error', (err) => console.error('[run-e2e] Server launch failed:', err.message));

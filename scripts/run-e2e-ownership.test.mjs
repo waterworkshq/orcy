@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 // The copied runner only sees disposable commands and mocked HTTP; even its old
 // pkill implementation can invoke only the inert stub in this fixture.
-for (const scenario of ['build-failure', 'launch-failure', 'seed-failure', 'success', 'test-failure', 'interrupt', 'ui-failure', 'cleanup-interrupt', 'api-ready-interrupt', 'ui-ready-interrupt', 'build-interrupt', 'build-parent-success', 'build-parent-failure', 'graceful-drain', 'ipc-disconnect', 'ipc-send-failure']) {
+for (const scenario of ['build-failure', 'launch-failure', 'seed-failure', 'success', 'test-failure', 'interrupt', 'ui-failure', 'cleanup-interrupt', 'api-ready-interrupt', 'ui-ready-interrupt', 'build-interrupt', 'build-parent-success', 'build-parent-failure', 'graceful-drain', 'grace-overflow', 'ipc-disconnect', 'ipc-send-failure']) {
   test(`runner owns only its servers: ${scenario}`, { skip: process.platform !== 'linux', timeout: 15000 }, async () => {
     const root = await mkdtemp(join(tmpdir(), 'orcy-e2e-ownership-'));
     const bin = join(root, 'bin');
@@ -27,7 +27,7 @@ for (const scenario of ['build-failure', 'launch-failure', 'seed-failure', 'succ
     await writeFile(join(root, 'launcher.cjs'), `
       const { spawn } = require('child_process');
       const fs = require('fs');
-      const leaf = \`process.on('SIGTERM', () => { require('fs').writeFileSync(process.env.FIXTURE + '/' + process.argv[1] + '-term', String(Date.now())); if (['graceful-drain','ipc-disconnect','ipc-send-failure'].includes(process.env.SCENARIO)) setTimeout(() => { require('fs').writeFileSync(process.env.FIXTURE + '/' + process.argv[1] + '-drained', 'yes'); process.exit(0); }, 850); }); require('fs').writeFileSync(process.env.FIXTURE + '/' + process.argv[1] + '-ready', 'yes'); setInterval(() => {}, 1000); setTimeout(() => process.exit(), 10000)\`;
+      const leaf = \`process.on('SIGTERM', () => { require('fs').writeFileSync(process.env.FIXTURE + '/' + process.argv[1] + '-term', String(Date.now())); if (['graceful-drain','grace-overflow','ipc-disconnect','ipc-send-failure'].includes(process.env.SCENARIO)) setTimeout(() => { require('fs').writeFileSync(process.env.FIXTURE + '/' + process.argv[1] + '-drained', 'yes'); process.exit(0); }, 850); }); require('fs').writeFileSync(process.env.FIXTURE + '/' + process.argv[1] + '-ready', 'yes'); setInterval(() => {}, 1000); setTimeout(() => process.exit(), 10000)\`;
       const child = spawn(process.execPath, ['-e', leaf, process.argv[2]], { stdio: 'ignore' });
       fs.writeFileSync(process.env.FIXTURE + '/' + process.argv[2], String(child.pid));
       process.on('exit', () => fs.writeFileSync(process.env.FIXTURE + '/' + process.argv[2] + '-exited', 'yes'));
@@ -48,7 +48,7 @@ for (const scenario of ['build-failure', 'launch-failure', 'seed-failure', 'succ
       }; return req; };
     `);
     const env = { ...process.env, FIXTURE: root, SCENARIO: scenario, REAL_NODE: process.execPath,
-      PATH: `${bin}:${process.env.PATH}`, ORCY_E2E_SHUTDOWN_GRACE_MS: ['graceful-drain', 'ipc-disconnect', 'ipc-send-failure'].includes(scenario) ? '3000' : '1200', NODE_OPTIONS: `--require=${join(root, 'http.cjs')}` };
+      PATH: `${bin}:${process.env.PATH}`, ORCY_E2E_SHUTDOWN_GRACE_MS: scenario === 'grace-overflow' ? '2147483648' : ['graceful-drain', 'ipc-disconnect', 'ipc-send-failure'].includes(scenario) ? '3000' : '1200', NODE_OPTIONS: `--require=${join(root, 'http.cjs')}` };
     const unrelated = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', 'vite'], { stdio: 'ignore' });
     const runner = spawn(process.execPath, [join(root, 'run-e2e.js')], { cwd: root, env, detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
     if (scenario.endsWith('ready-interrupt')) runner.stdout.on('data', (chunk) => { if (chunk.toString().includes('Received SIGINT')) void writeFile(join(root, 'release-health'), 'yes'); });
@@ -70,7 +70,7 @@ for (const scenario of ['build-failure', 'launch-failure', 'seed-failure', 'succ
         runner.kill('SIGINT');
       }
       const result = await exit;
-      assert.equal(result.code, { 'build-failure': 1, 'launch-failure': 1, 'seed-failure': 1, success: 0, 'test-failure': 1, interrupt: 130, 'ui-failure': 1, 'cleanup-interrupt': 130, 'api-ready-interrupt': 130, 'ui-ready-interrupt': 130, 'build-interrupt': 130, 'build-parent-success': 130, 'build-parent-failure': 130, 'graceful-drain': 0, 'ipc-disconnect': 1, 'ipc-send-failure': 1 }[scenario]);
+      assert.equal(result.code, { 'build-failure': 1, 'launch-failure': 1, 'seed-failure': 1, success: 0, 'test-failure': 1, interrupt: 130, 'ui-failure': 1, 'cleanup-interrupt': 130, 'api-ready-interrupt': 130, 'ui-ready-interrupt': 130, 'build-interrupt': 130, 'build-parent-success': 130, 'build-parent-failure': 130, 'graceful-drain': 0, 'grace-overflow': 0, 'ipc-disconnect': 1, 'ipc-send-failure': 1 }[scenario]);
       if (scenario === 'ipc-disconnect') assert.equal(await readFile(join(root, 'disconnected'), 'utf8'), 'yes');
       if (scenario === 'ipc-send-failure') assert.equal(await readFile(join(root, 'send-error'), 'utf8'), 'ERR_IPC_CHANNEL_CLOSED');
       assert.equal(unrelated.exitCode, null);
@@ -84,7 +84,7 @@ for (const scenario of ['build-failure', 'launch-failure', 'seed-failure', 'succ
         assert.equal(await readFile(join(root, `${name}-exited`), 'utf8'), 'yes');
         const termTime = Number(await readFile(join(root, `${name}-term`), 'utf8'));
         assert.ok(termTime > 0);
-        if (['graceful-drain', 'ipc-disconnect', 'ipc-send-failure'].includes(scenario)) {
+        if (['graceful-drain', 'grace-overflow', 'ipc-disconnect', 'ipc-send-failure'].includes(scenario)) {
           assert.equal(await readFile(join(root, `${name}-drained`), 'utf8'), 'yes');
           assert.ok(Date.now() - termTime < 2300, 'completed drain should not wait for the full grace period');
         } else {
