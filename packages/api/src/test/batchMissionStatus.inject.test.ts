@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import jwt from "jsonwebtoken";
 import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
 import { closeDb, getDb, initTestDb } from "../db/index.js";
 import { getJwtSecret } from "../middleware/jwt-verification.js";
+import * as missionService from "../services/missionService.js";
 import * as pluginManager from "../plugins/pluginManager.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as columnRepo from "../repositories/column.js";
@@ -19,6 +20,7 @@ afterEach(async () => {
   await app?.close();
   app = undefined;
   closeDb();
+  vi.restoreAllMocks();
 });
 
 describe("batch assignment Mission status", () => {
@@ -53,6 +55,12 @@ describe("batch assignment Mission status", () => {
     };
     const first = seed("First");
     const second = seed("Second");
+    const sameMissionTask = taskRepo.createTask({
+      missionId: first.mission.id,
+      title: "Same Mission",
+      createdBy: "test",
+    });
+    const derivations = vi.spyOn(missionService, "deriveMissionStatus");
     const failed = seed("Failed");
     const control = seed("Normal claim");
     const noop = seed("Already claimed");
@@ -80,6 +88,7 @@ describe("batch assignment Mission status", () => {
           first.task.id,
           failed.task.id,
           second.task.id,
+          sameMissionTask.id,
           first.task.id,
           noop.task.id,
           rollback.task.id,
@@ -89,17 +98,20 @@ describe("batch assignment Mission status", () => {
     });
     expect(response.statusCode).toBe(200);
     expect(response.json()).toMatchObject({
-      successCount: 2,
+      successCount: 3,
       failureCount: 4,
       results: [
         { success: true },
         { success: false, error: "Agent domain does not match task requirement" },
+        { success: true },
         { success: true },
         { success: false, error: "already_claimed" },
         { success: false, error: "already_claimed" },
         { success: false, error: "claim_failed" },
       ],
     });
+    expect(derivations.mock.calls.filter(([id]) => id === first.mission.id)).toHaveLength(1);
+    expect(taskRepo.getTaskById(sameMissionTask.id)?.status).toBe("claimed");
     expect(taskRepo.getTaskById(first.task.id)?.status).toBe("claimed");
     expect(taskRepo.getTaskById(second.task.id)?.status).toBe("claimed");
     expect(eventRepo.getMissionEventsByMissionId(first.mission.id, 50).events).toEqual([]);
