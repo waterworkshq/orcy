@@ -8,6 +8,12 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // the webServer readiness URL, the API child's own PORT, and (through the
 // Vite config) the /api + /sse proxy targets.
 const apiPort = resolveApiPort();
+const uiPort = 5173;
+const uiOrigin = `http://localhost:${uiPort}`;
+
+if (apiPort === uiPort) {
+  throw new Error(`API port ${apiPort} is reserved for the UI preview. Choose another PORT.`);
+}
 
 export default defineConfig({
   testDir: "./e2e",
@@ -23,7 +29,7 @@ export default defineConfig({
   workers: 1,
   reporter: "list",
   use: {
-    baseURL: "http://localhost:5173",
+    baseURL: uiOrigin,
     trace: "on-first-retry",
   },
   projects: [
@@ -44,8 +50,8 @@ export default defineConfig({
       },
     },
     {
-      command: `node ${path.resolve(__dirname, "node_modules/vite/bin/vite.js")} preview --port 5173`,
-      url: "http://localhost:5173/app/",
+      command: `node ${path.resolve(__dirname, "node_modules/vite/bin/vite.js")} preview --port ${uiPort}`,
+      url: `${uiOrigin}/app/`,
       reuseExistingServer: true,
       timeout: 30_000,
     },

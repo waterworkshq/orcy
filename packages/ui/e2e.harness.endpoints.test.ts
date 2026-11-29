@@ -90,6 +90,11 @@ describe("API port resolution (single precedence chain)", () => {
 });
 
 describe("Playwright webServer follows the selected API port", () => {
+  it("rejects the fixed UI port before starting the standalone harness", async () => {
+    vi.stubEnv("PORT", "5173");
+    await expect(loadPlaywrightConfig()).rejects.toThrow(/5173.*reserved for the UI preview/);
+  });
+
   it("uses the default endpoint when PORT is unset", async () => {
     vi.stubEnv("PORT", "");
     const config = await loadPlaywrightConfig();

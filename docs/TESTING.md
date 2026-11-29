@@ -278,10 +278,10 @@ The runner resolves the port once, before anything starts, and exports it for
 the whole run — API startup, its `/health` readiness poll, the Playwright
 `webServer` configuration and the Vite dev/preview `/api` + `/sse` proxies all
 target the same endpoint. A healthy service on an unrelated port cannot satisfy
-readiness for the selected port. The selected port must differ from the UI dev
-server's fixed 5173 (that collision is rejected before the build). The
-standalone Playwright config resolves the same `PORT` variable; the seeded
-harness below keeps its own dedicated ports.
+readiness for the selected port. The runner and standalone Playwright config
+both reserve port 5173 for the UI and reject selecting it for the API before
+starting either server. The standalone config reads the same `PORT` variable.
+The seeded harness below keeps its own dedicated ports.
 
 This wrapper requires POSIX process groups and refuses to run on Windows. It
 cleans up the servers it starts and descendants that remain in their process
