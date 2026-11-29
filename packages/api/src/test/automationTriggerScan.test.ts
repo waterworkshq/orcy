@@ -671,16 +671,18 @@ describe("sprint_ending scan window", () => {
 
   it("keeps an hour-only offset that follows a time component", async () => {
     await withHostZone("Asia/Kolkata", async () => {
-      // The offset yields 2026-06-15T19:00Z, overdue at 20:00Z. Dropping it
-      // would read 00:00Z on the 16th and fire the rule.
-      vi.setSystemTime(new Date("2026-06-15T20:00:00.000Z"));
+      // +05 makes the end 2026-06-15T19:00Z, inside the window at 20:00Z the
+      // previous day. Dropping the offset reads 2026-06-16T00:00Z, whose
+      // window has not opened yet, and an unreadable value has no window, so
+      // both alternatives yield zero runs.
+      vi.setSystemTime(new Date("2026-06-14T20:00:00.000Z"));
       const habitat = setupHabitat();
       seedSprint(habitat.id, "Tue Jun 16 2026 00:00:00 +05", "active");
       createEnabledRule(habitat.id, "sprint_ending", EVENT_ONLY);
 
       await runAllScans();
 
-      expect(sprintRuns(habitat.id)).toHaveLength(0);
+      expect(sprintRuns(habitat.id)).toHaveLength(1);
     });
   });
 
