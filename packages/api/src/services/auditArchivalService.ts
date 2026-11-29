@@ -10,6 +10,7 @@ import {
   deleteArchivedMissionEvent,
   deleteArchivedTaskEvent,
   getHabitatEventRetention,
+  getArchiveSourceActor,
   listHabitatIdsForArchival,
 } from "../repositories/auditArchival.js";
 
@@ -149,6 +150,43 @@ function stableEventFields(event: AuditEvent) {
   };
 }
 
+// Supported normalizer eras, from the first canonical writer through the current mapping.
+// Each candidate keeps source, provenance and actor mapping from one era together.
+function matchesArchivedAttribution(
+  archived: AuditEvent,
+  live: AuditEvent,
+  sourceActor: { type: AuditEvent["actor"]["type"]; id: string | null },
+): boolean {
+  const normalized = normalizeAuditActorAndSource({ actorType: sourceActor.type, actorId: sourceActor.id });
+  if (normalized.actor.type !== live.actor.type || normalized.actor.id !== live.actor.id) return false;
+  if (archived.actor.id === normalized.actor.id && archived.source === live.source &&
+      isDeepStrictEqual(archived.provenance, live.provenance)) return true;
+
+  const audit = live.metadata.audit;
+  const metadataSource = audit && typeof audit === "object" && !Array.isArray(audit) &&
+    "source" in audit && typeof audit.source === "string" ? audit.source : undefined;
+  const baseSources = ["rest_api", "mcp_tool", "webhook", "daemon", "system", "integration_sync", "scheduler", "migration", "unknown"];
+  const eras = [
+    { sources: baseSources, remote: false, transition: false },
+    { sources: baseSources, remote: true, transition: false },
+    { sources: [...baseSources, "workflow"], remote: true, transition: false },
+    { sources: [...baseSources, "workflow", "plugin"], remote: true, transition: false },
+    { sources: [...baseSources, "workflow", "plugin", "automation", "notification"], remote: true, transition: false },
+    { sources: [...baseSources, "workflow", "plugin", "automation", "notification"], remote: true, transition: true },
+  ];
+  for (const era of eras) {
+    const oldTransition = sourceActor.type === "system" && sourceActor.id === "transition-budget" && !era.transition;
+    const actorId = oldTransition ? sourceActor.id : normalized.actor.id;
+    const fallback = oldTransition ? "unknown" : normalized.source;
+    const source = metadataSource && era.sources.includes(metadataSource) ? metadataSource : fallback;
+    const provenance = { ...live.provenance };
+    if (!era.remote) delete provenance.remote;
+    if (archived.actor.id === actorId && archived.source === source &&
+        isDeepStrictEqual(archived.provenance, provenance)) return true;
+  }
+  return false;
+}
+
 /** Returns the per-habitat event retention window in days, defaulting to 90 when unset. */
 export function getRetentionSettings(habitatId: string): { eventRetentionDays: number } {
   const row = getHabitatEventRetention(habitatId);
@@ -195,7 +233,13 @@ export function archiveOldEvents(habitatId: string): ArchiveResult {
   for (const archived of existing) {
     const live = liveById.get(archived.id);
     if (!live) continue;
-    if (!isDeepStrictEqual(stableEventFields(archived), stableEventFields(live))) {
+    const taskId = extractProjectedSourceId(live.id, "task_event");
+    const missionId = extractProjectedSourceId(live.id, "mission_event");
+    const sourceActor = taskId ? getArchiveSourceActor("task_event", taskId) :
+      missionId ? getArchiveSourceActor("mission_event", missionId) : undefined;
+    if (!sourceActor) throw new Error(`Audit source row unavailable for ${live.id}`);
+    if (!isDeepStrictEqual(stableEventFields(archived), stableEventFields(live)) ||
+        !matchesArchivedAttribution(archived, live, sourceActor)) {
       throw new ArchiveFileError("Archived audit event conflicts with live source", new Error(archived.id));
     }
   }

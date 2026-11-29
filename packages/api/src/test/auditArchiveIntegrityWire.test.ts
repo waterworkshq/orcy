@@ -204,7 +204,7 @@ it("continues the scheduled sweep after a same-ID source conflict", async () => 
   } finally { getDb().run(sql.raw("DROP TRIGGER archive_delete_fail")); }
   const firstPath = join(dir, firstHabitat, "2026-06-04.json");
   const file = JSON.parse(readFileSync(firstPath, "utf8"));
-  file.events[0].action = "released";
+  file.events[0].source = "webhook";
   const bytes = JSON.stringify(file);
   writeFileSync(firstPath, bytes);
   oldDate();
@@ -351,6 +351,66 @@ for (const prefix of ["/api/v1", "/api"]) {
       expect((await archive(prefix)).statusCode).toBe(200);
       expect(stored().events).toEqual([oldEvent]);
       expect(getDb().select().from(taskEvents).all().some((e) => e.id === live.id)).toBe(false);
+    });
+
+    it("accepts the pre-transition-mapping era after workflow and remote were recognized", async () => {
+      const live = eventRepo.createEvent({ taskId, actorType: "system", actorId: "transition-budget", action: "claimed", metadata: { audit: { source: "workflow", requestId: "req-1", remote: { podId: "p", participantId: "u", standing: "active", actionKind: "claim" } } } });
+      archiveDate();
+      getDb().run(sql.raw("CREATE TEMP TRIGGER archive_delete_fail BEFORE DELETE ON task_events BEGIN SELECT RAISE(ABORT, 'injected delete failure'); END"));
+      try { expect((await archive(prefix)).statusCode).toBe(500); }
+      finally { getDb().run(sql.raw("DROP TRIGGER archive_delete_fail")); }
+      const file = stored();
+      file.events[0].actor.id = "transition-budget";
+      const oldEvent = structuredClone(file.events[0]);
+      writeFileSync(archivePath, JSON.stringify(file));
+      expect((await archive(prefix)).statusCode).toBe(200);
+      expect(stored().events).toEqual([oldEvent]);
+      expect(getDb().select().from(taskEvents).all().some((e) => e.id === live.id)).toBe(false);
+    });
+
+    it.each(["misleading-source", "changed-provenance", "mixed-era"])("rejects %s attribution before deleting the live row", async (kind) => {
+      const live = eventRepo.createEvent({ taskId, actorType: "system", actorId: "transition-budget", action: "claimed", metadata: { audit: { source: "workflow", requestId: "req-1", remote: { podId: "p", participantId: "u", standing: "active", actionKind: "claim" } } } });
+      archiveDate();
+      getDb().run(sql.raw("CREATE TEMP TRIGGER archive_delete_fail BEFORE DELETE ON task_events BEGIN SELECT RAISE(ABORT, 'injected delete failure'); END"));
+      try { expect((await archive(prefix)).statusCode).toBe(500); }
+      finally { getDb().run(sql.raw("DROP TRIGGER archive_delete_fail")); }
+      const file = stored();
+      if (kind === "misleading-source") file.events[0].source = "webhook";
+      if (kind === "changed-provenance") file.events[0].provenance.requestId = "forged";
+      if (kind === "mixed-era") {
+        file.events[0].actor.id = "transition-budget";
+        file.events[0].source = "workflow";
+        delete file.events[0].provenance.remote;
+      }
+      const bytes = JSON.stringify(file);
+      writeFileSync(archivePath, bytes);
+      expect((await archive(prefix)).statusCode).toBe(500);
+      expect(readFileSync(archivePath, "utf8")).toBe(bytes);
+      expect(getDb().select().from(taskEvents).all().some((e) => e.id === live.id)).toBe(true);
+    });
+
+    it.each(["transition-budget", "system:transition-budget"])("uses the actual raw actor identity %s for historical attribution", async (rawActor) => {
+      const live = eventRepo.createEvent({ taskId, actorType: "system", actorId: rawActor, action: "claimed", metadata: { audit: { source: "workflow", remote: { podId: "p", participantId: "u", standing: "active", actionKind: "claim" } } } });
+      archiveDate();
+      getDb().run(sql.raw("CREATE TEMP TRIGGER archive_delete_fail BEFORE DELETE ON task_events BEGIN SELECT RAISE(ABORT, 'injected delete failure'); END"));
+      try { expect((await archive(prefix)).statusCode).toBe(500); }
+      finally { getDb().run(sql.raw("DROP TRIGGER archive_delete_fail")); }
+      const file = stored();
+      // Before workflow was recognized, a literal canonical-looking raw ID had no system mapping.
+      file.events[0].source = "unknown";
+      const bytes = JSON.stringify(file);
+      writeFileSync(archivePath, bytes);
+      const result = await archive(prefix);
+      if (rawActor === "transition-budget") {
+        // This actor was mapped only after workflow was recognized; the pair is impossible.
+        expect(result.statusCode).toBe(500);
+        expect(readFileSync(archivePath, "utf8")).toBe(bytes);
+        expect(getDb().select().from(taskEvents).all().some((e) => e.id === live.id)).toBe(true);
+      } else {
+        expect(result.statusCode).toBe(200);
+        expect(stored().events[0].source).toBe("unknown");
+        expect(getDb().select().from(taskEvents).all().some((e) => e.id === live.id)).toBe(false);
+      }
     });
 
     it("preserves differing derived completeness without rewriting it", async () => {

@@ -30,6 +30,13 @@ export function listHabitatIdsForArchival(): string[] {
     .map((row) => row.id);
 }
 
+/** Reads the retained source actor for a same-ID archive retry. */
+export function getArchiveSourceActor(kind: "task_event" | "mission_event", id: string) {
+  const db = getDb();
+  const table = kind === "task_event" ? taskEvents : missionEvents;
+  return db.select({ type: table.actorType, id: table.actorId }).from(table).where(eq(table.id, id)).get();
+}
+
 export function deleteArchivedTaskEvent(taskEventId: string): void {
   const db = getDb();
   db.delete(taskEvents).where(eq(taskEvents.id, taskEventId)).run();
