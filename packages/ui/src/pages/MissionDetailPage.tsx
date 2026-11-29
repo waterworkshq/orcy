@@ -1,7 +1,9 @@
-import React, { useState } from "react";
+import React, { useLayoutEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/index.js";
+import { ApiError } from "../api/transport.js";
+import { useSSE } from "../hooks/useSSE.js";
 import { queryKeys } from "../lib/queryKeys.js";
 import { Button } from "../components/ui/Button.js";
 import {
@@ -28,6 +30,50 @@ import { CommentInputBar } from "../components/habitat/CommentInputBar.js";
 import { MissionCommunicationBoard } from "../components/habitat/MissionCommunicationBoard.js";
 import { WorkflowDagView } from "../components/workflow/WorkflowDagView.js";
 import type { MissionEvent } from "../types/index.js";
+
+function MissionStream({ missionId, habitatId }: { missionId: string; habitatId: string }) {
+  const client = useQueryClient();
+  const active = useRef(false);
+  const opened = useRef(false);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
+  const refresh = () => {
+    if (active.current) {
+      void client.invalidateQueries({ queryKey: queryKeys.missions.details(missionId), exact: true });
+    }
+  };
+  useSSE(habitatId, undefined, {
+    onOpen: () => {
+      // Reconcile changes between the initial details read and stream opening.
+      if (!opened.current) {
+        opened.current = true;
+        refresh();
+      }
+    },
+    onEvent: (event) => {
+      if (!active.current) return;
+      if (
+        event.type !== "task.created" && event.type !== "task.updated" &&
+        event.type !== "task.moved" && event.type !== "task.deleted"
+      ) return;
+      const taskId = "id" in event.data ? event.data.id : event.data.taskId;
+      const current = client.getQueryData<{ tasks: { id: string }[] }>(
+        queryKeys.missions.details(missionId),
+      );
+      // Identity-only move/deletion and Tasks reassigned away from this Mission
+      // are recognized from the last authoritative representation.
+      if (
+        ("missionId" in event.data && event.data.missionId === missionId) ||
+        current?.tasks.some((task) => task.id === taskId)
+      ) refresh();
+    },
+  });
+  return null;
+}
 
 function FeatureActivity({ events }: { events: MissionEvent[] }) {
   if (events.length === 0) {
@@ -139,8 +185,10 @@ export function MissionDetailPage() {
     return <LoadingSkeleton />;
   }
 
-  if (error || !data) {
+  const accessLost = error instanceof ApiError && [401, 403, 404].includes(error.status);
+  if (!data || accessLost) {
     const isNotFound =
+      (error instanceof ApiError && error.status === 404) ||
       error?.message?.includes("404") ||
       error?.message?.includes("not found") ||
       error?.message?.includes("Not Found");
@@ -163,6 +211,11 @@ export function MissionDetailPage() {
 
   return (
     <div className="h-full flex flex-col bg-[var(--surface)]">
+      <MissionStream
+        key={`${id}:${feature.habitatId}`}
+        missionId={id!}
+        habitatId={feature.habitatId}
+      />
       <div className="flex flex-1 min-h-0">
         <PipelineContextSidebar mission={feature} tasks={tasks} />
 
