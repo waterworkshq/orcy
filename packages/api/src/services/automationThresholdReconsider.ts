@@ -104,6 +104,47 @@ function stillCurrent(key: string, entry: ParkedThreshold): boolean {
   return !parked.has(key) && !supersededByNewerEvent(entry);
 }
 
+/** A rule as read since the last attempt: the rule, null when there is none, or the error of a read that failed. */
+type RuleRead = AutomationRule | null | { readError: unknown };
+
+/** What a wait cost the pass: which rule and Task, and what went wrong. */
+interface WaitFailure {
+  ruleId: string;
+  taskId: string;
+  error: unknown;
+}
+
+/** What a pass carries between its waits. */
+interface PassState {
+  report: PassReport;
+  /** Rules read since the last attempt. Many Tasks wait on one rule, and an attempt yields to edits, so the cache is dropped after each. */
+  rules: Map<string, RuleRead>;
+  /** Waits that could not be read. They stay parked and are looked at again on the next pass. */
+  unreadable: WaitFailure[];
+  /** Attempts that threw before they began. They are tried again on the next pass. */
+  notStarted: WaitFailure[];
+}
+
+/**
+ * The rule as read since the last attempt. A read that failed is remembered
+ * until the next attempt: repeating it would fail the same way once per wait,
+ * for every Task waiting on the rule.
+ */
+function ruleAsRead(rules: Map<string, RuleRead>, ruleId: string): AutomationRule | null {
+  if (!rules.has(ruleId)) {
+    let read: RuleRead;
+    try {
+      read = ruleRepo.getAutomationRuleById(ruleId);
+    } catch (err) {
+      read = { readError: err };
+    }
+    rules.set(ruleId, read);
+  }
+  const read = rules.get(ruleId) ?? null;
+  if (read && "readError" in read) throw read.readError;
+  return read;
+}
+
 /**
  * The rule and due time of a wait this pass should attempt, or null when it is
  * not this pass's to attempt: a newer wait replaced it, it is not due yet, it
@@ -115,16 +156,12 @@ function dueTarget(
   key: string,
   entry: ParkedThreshold,
   nowMs: number,
-  rules: Map<string, AutomationRule | null>,
-  report: PassReport,
+  pass: PassState,
 ): { rule: AutomationRule; dueMs: number } | null {
   try {
     // A newer wait replaced this one while an earlier attempt ran.
     if (parked.get(key) !== entry) return null;
-    if (!rules.has(entry.ruleId)) {
-      rules.set(entry.ruleId, ruleRepo.getAutomationRuleById(entry.ruleId));
-    }
-    const rule = rules.get(entry.ruleId) ?? null;
+    const rule = ruleAsRead(pass.rules, entry.ruleId);
     const task =
       !rule?.enabled || rule.trigger.type !== "event" || rule.trigger.eventType !== "task.overdue"
         ? null
@@ -153,12 +190,9 @@ function dueTarget(
       return null;
     }
     return { rule, dueMs };
-  } catch (err) {
-    report.failed++;
-    logger.error(
-      { err, ruleId: entry.ruleId, taskId: entry.taskId },
-      "Could not read an overdue threshold wait; it is looked at again on the next pass",
-    );
+  } catch (error) {
+    pass.report.failed++;
+    pass.unreadable.push({ ruleId: entry.ruleId, taskId: entry.taskId, error });
     return null;
   }
 }
@@ -177,19 +211,42 @@ function attemptReserved(entry: ParkedThreshold, triggerEventId: string, runsBef
   }
 }
 
+/**
+ * One line per pass for waits that failed the same way, with what went wrong
+ * first and how many were hit: a broken repository fails every wait, and one
+ * line per wait would flood the log.
+ */
+function logFailures(failures: WaitFailure[], level: "error" | "warn", message: string): void {
+  const first = failures[0];
+  if (!first) return;
+  logger[level](
+    {
+      err: first.error,
+      waits: failures.length,
+      rules: new Set(failures.map((failure) => failure.ruleId)).size,
+      firstRuleId: first.ruleId,
+      firstTaskId: first.taskId,
+    },
+    message,
+  );
+}
+
 async function runPass(nowMs: number): Promise<PassReport> {
-  const report: PassReport = { attempted: 0, executed: 0, failed: 0 };
+  const pass: PassState = {
+    report: { attempted: 0, executed: 0, failed: 0 },
+    rules: new Map(),
+    unreadable: [],
+    notStarted: [],
+  };
   // Only the waits parked when the pass began. One parked or parked again
   // while the pass runs, a requeued wait included, is left for the next pass.
   const waits = [...parked];
-  // Rules read since the last attempt. Many Tasks wait on one rule, and an
-  // attempt yields to edits, so the cache is dropped after each.
-  const rules = new Map<string, AutomationRule | null>();
   const requeued: Array<[key: string, entry: ParkedThreshold]> = [];
   for (const [key, entry] of waits) {
-    const target = dueTarget(key, entry, nowMs, rules, report);
+    const target = dueTarget(key, entry, nowMs, pass);
     if (!target) continue;
 
+    const { report } = pass;
     parked.delete(key);
     report.attempted++;
     const triggerEventId = `scan:overdue_by:${entry.taskId}:${entry.habitatId}`;
@@ -230,31 +287,39 @@ async function runPass(nowMs: number): Promise<PassReport> {
       report.failed++;
       // Actions run only after the lifecycle reserves a run row for the
       // attempt, so one more run than before means this failure may have
-      // left effects behind. That wait is left alone; any other threw before
-      // the attempt began and is tried again on the next pass.
+      // left effects behind. That wait is left alone, and each is its own
+      // incident. Any other threw before the attempt began and is tried again
+      // on the next pass.
       if (runsBefore !== null && attemptReserved(entry, triggerEventId, runsBefore)) {
         logger.error(
           { err, ruleId: entry.ruleId, taskId: entry.taskId },
           "Overdue threshold attempt failed after it started; it is not retried",
         );
       } else {
-        logger.warn(
-          { err, ruleId: entry.ruleId, taskId: entry.taskId },
-          "Overdue threshold attempt failed before it started; it is retried on the next pass",
-        );
+        pass.notStarted.push({ ruleId: entry.ruleId, taskId: entry.taskId, error: err });
         requeued.push([key, entry]);
       }
     }
     // The attempt yielded, and the rule may have been disabled, edited or
     // deleted meanwhile. Later waits read it again.
-    rules.clear();
+    pass.rules.clear();
   }
   // A newer wait for the same rule and Task always wins. A requeued wait that
   // a newer occurrence superseded meanwhile is dropped by the next pass.
   for (const [key, entry] of requeued) {
     if (!parked.has(key)) parked.set(key, entry);
   }
-  return report;
+  logFailures(
+    pass.notStarted,
+    "warn",
+    "Overdue threshold attempts failed before they started; they are retried on the next pass",
+  );
+  logFailures(
+    pass.unreadable,
+    "error",
+    "Could not read parked overdue threshold waits; they are looked at again on the next pass",
+  );
+  return pass.report;
 }
 
 /** The pass in flight, if any: a second call joins it instead of claiming the same wait twice. */
