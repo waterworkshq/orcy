@@ -12,6 +12,10 @@ import { generateAllDigests as generateAllHabitatDigests } from "./habitatDigest
 import { generateAllDigests as generateAllNotificationDigests } from "./notificationDigestService.js";
 import { regenerateAllSkills } from "./habitatSkillService.js";
 import { runAllScans } from "./automationScanService.js";
+import {
+  OVERDUE_TERMINAL_STATUSES,
+  reconsiderDueOverdueThresholds,
+} from "./automationThresholdReconsider.js";
 import { runScheduledClearance } from "./notificationClearanceService.js";
 import {
   getStalePluginRunThresholdMinutes,
@@ -20,10 +24,21 @@ import {
 import { getDb } from "../db/index.js";
 import { tasks, missions } from "../db/schema/index.js";
 import { and, or, sql, notInArray, eq } from "drizzle-orm";
-import { nowExpr } from "../db/dialect-helpers.js";
+import type { Column } from "drizzle-orm";
 import { sseBroadcaster } from "../sse/broadcaster.js";
 
 const overdueNotifiedIds = new Set<string>();
+
+/** `julianday` of a stored deadline, NULL when it is not a timestamp. SQLite's date parser reads only `±HH:MM` offsets, so a compact `±HHMM` suffix, which the import routes persist verbatim, gets its colon back before parsing. */
+function deadlineJulianday(column: Column) {
+  return sql`julianday(
+    CASE
+      WHEN substr(${column}, -5, 1) IN ('+', '-') AND substr(${column}, -4) NOT GLOB '*[^0-9]*'
+      THEN substr(${column}, 1, length(${column}) - 2) || ':' || substr(${column}, -2)
+      ELSE ${column}
+    END
+  )`;
+}
 
 /** Publishes `task.overdue` SSE events for tasks newly detected as overdue, tracking already-notified IDs in the supplied set to avoid duplicate notifications. */
 export function checkOverdueTasks(
@@ -32,15 +47,21 @@ export function checkOverdueTasks(
 ): number {
   try {
     const db = getDb();
-    const nowSql = nowExpr();
+    // Deadline columns hold mixed timestamp texts (canonical ISO, explicit
+    // offsets, legacy SQLite), so they are compared as instants. A text
+    // comparison against SQLite's space-separated clock sorts every same-day
+    // ISO value after it, hiding the overdue Task until the date changes.
     const overdueRows = db
       .select({ id: tasks.id, habitatId: missions.habitatId })
       .from(tasks)
       .innerJoin(missions, eq(tasks.missionId, missions.id))
       .where(
         and(
-          notInArray(tasks.status, ["done", "approved", "failed"]),
-          or(sql`${missions.dueAt} < ${nowSql}`, sql`${missions.slaDeadlineAt} < ${nowSql}`),
+          notInArray(tasks.status, [...OVERDUE_TERMINAL_STATUSES]),
+          or(
+            sql`${deadlineJulianday(missions.dueAt)} < julianday('now')`,
+            sql`${deadlineJulianday(missions.slaDeadlineAt)} < julianday('now')`,
+          ),
         ),
       )
       .all();
@@ -96,6 +117,18 @@ export function startAllSchedulers(log: FastifyBaseLogger): { stop: () => void }
       checkOverdueTasks(overdueNotifiedIds, (err) => {
         log.error({ err }, "Error checking overdue tasks");
       });
+    }, 60_000),
+  );
+
+  intervals.push(
+    setInterval(() => {
+      reconsiderDueOverdueThresholds()
+        .then((report) => {
+          if (report.attempted > 0) log.info(report, "Overdue thresholds reconsidered");
+        })
+        .catch((err) => {
+          log.error({ err }, "Error reconsidering overdue thresholds");
+        });
     }, 60_000),
   );
 

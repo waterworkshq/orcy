@@ -37,6 +37,7 @@ import * as sprintRepo from "../repositories/sprint.js";
 import * as taskRepo from "../repositories/taskCrud.js";
 import { attemptRuleRun, type AutomationAttemptInput } from "./automationAttemptLifecycle.js";
 import { ACTIVE_TASK_STATUSES, tallyDisposition } from "./automationScanService.js";
+import { parkOverdueThreshold } from "./automationThresholdReconsider.js";
 import type { AutomationEventType, AutomationTargetType, CausalContext } from "@orcy/shared";
 
 /** Runtime allowlist of event types this service will dispatch. New types in the `AutomationEventType` union still won't fire rules without an allowlist entry. */
@@ -461,6 +462,21 @@ export async function ingestEvent(
 
       const disposition = await attemptRuleRun(input);
       tallyDisposition(rule, disposition, acc);
+      // The scan reports a Task overdue about a minute after its deadline, so a
+      // threshold can be unmet here. The rule gets one more attempt once it is due.
+      if (
+        trigger.triggerType === "task.overdue" &&
+        disposition.kind === "skipped" &&
+        disposition.reason === "condition_false"
+      ) {
+        parkOverdueThreshold({
+          rule,
+          habitatId,
+          taskId: trigger.targetId,
+          payload,
+          conditionResult: disposition.run.conditionResult,
+        });
+      }
     } catch (err) {
       // Anything thrown from attemptRuleRun that escaped its try/catch (e.g.,
       // terminal persistence failure) is surfaced as an error; no row exists
