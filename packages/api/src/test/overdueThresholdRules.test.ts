@@ -109,8 +109,8 @@ vi.mock("../repositories/taskCrud.js", async (importOriginal) => {
   };
 });
 
-/** Wraps the real rule repository so a test can make the next rule reads fail. */
-const ruleReads = vi.hoisted(() => ({ failNext: 0, failed: 0 }));
+/** Wraps the real rule repository so a test can make the next rule reads fail, and counts them. */
+const ruleReads = vi.hoisted(() => ({ failNext: 0, failed: 0, made: 0 }));
 vi.mock("../repositories/automationRule.js", async (importOriginal) => {
   const actual = await importOriginal<
     typeof import("../repositories/automationRule.js")
@@ -118,6 +118,7 @@ vi.mock("../repositories/automationRule.js", async (importOriginal) => {
   return {
     ...actual,
     getAutomationRuleById: (id: string) => {
+      ruleReads.made += 1;
       if (ruleReads.failNext > 0) {
         ruleReads.failNext -= 1;
         ruleReads.failed += 1;
@@ -1024,7 +1025,26 @@ describe("a read that fails before an attempt", () => {
     });
   });
 
-  it("of one rule is made once per pass and logged once, however many waits sit on it", async () => {
+  it("of the rule does not stop the pass, and the wait is looked at again", async () => {
+    await firstReadFailing(() => {
+      ruleReads.failNext = 1;
+    });
+  });
+
+  it("does not read a rule again between attempts, however many waits sit on it", async () => {
+    for (let i = 0; i < 3; i++) openTask({ dueAt: DEADLINE });
+    const threshold = overdueRule(OVERDUE_BY_60);
+    expect(scan(NOW)).toBe(3);
+    await settled([threshold, 3]);
+    ruleReads.made = 0;
+
+    // Not due yet: every wait reads the rule and none is attempted, so nothing
+    // drops what an earlier wait read.
+    expect(await reconsider(at(whenDue(60) - 1))).toEqual(NOTHING_DUE);
+    expect(ruleReads.made).toBe(1);
+  });
+
+  it("of one rule is tried once more per pass and logged once, however many waits sit on it", async () => {
     for (let i = 0; i < 3; i++) openTask({ dueAt: DEADLINE });
     const first = overdueRule(OVERDUE_BY_60);
     const second = overdueRule({ type: "overdue_by", minutes: 60 });
@@ -1035,16 +1055,17 @@ describe("a read that fails before an attempt", () => {
     const errors = vi.spyOn(logger, "error").mockImplementation(() => undefined);
     try {
       // Enough failures for every wait on the first rule, were each to read it
-      // for itself, and one for the second rule.
-      ruleReads.failNext = 3;
+      // for itself, and two for the second rule: one, then the try again.
+      ruleReads.failed = 0;
+      ruleReads.failNext = 4;
       expect(await reconsiderDueOverdueThresholds(Date.now())).toEqual({
         attempted: 0,
         executed: 0,
         failed: 6,
       });
-      // A broken repository fails every wait the same way: one read per rule,
-      // and one line for the pass.
-      expect(ruleReads.failed).toBe(2);
+      // A broken repository fails every wait the same way: a rule is read at
+      // most twice in a pass, and the pass logs one line.
+      expect(ruleReads.failed).toBe(4);
       expect(errors).toHaveBeenCalledTimes(1);
       expect(errors.mock.calls[0][0]).toMatchObject({ waits: 6, rules: 2 });
       expect(statusesOf(first)).toEqual(["skipped", "skipped", "skipped"]);

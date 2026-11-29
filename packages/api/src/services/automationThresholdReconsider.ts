@@ -104,8 +104,11 @@ function stillCurrent(key: string, entry: ParkedThreshold): boolean {
   return !parked.has(key) && !supersededByNewerEvent(entry);
 }
 
-/** A rule as read since the last attempt: the rule, null when there is none, or the error of a read that failed. */
-type RuleRead = AutomationRule | null | { readError: unknown };
+/**
+ * A rule as read since the last attempt: the rule, null when there is none,
+ * or the error of a read that failed, with whether a second read failed too.
+ */
+type RuleRead = AutomationRule | null | { readError: unknown; repeated: boolean };
 
 /** What a wait cost the pass: which rule and Task, and what went wrong. */
 interface WaitFailure {
@@ -126,23 +129,26 @@ interface PassState {
 }
 
 /**
- * The rule as read since the last attempt. A read that failed is remembered
- * until the next attempt: repeating it would fail the same way once per wait,
- * for every Task waiting on the rule.
+ * The rule as read since the last attempt. A read that failed is tried once
+ * more, for the next Task waiting on the rule, so one failed read does not
+ * fail them all. A failure that repeats is remembered until the next attempt:
+ * repeating it would fail the same way once per wait, for every Task waiting
+ * on the rule.
  */
 function ruleAsRead(rules: Map<string, RuleRead>, ruleId: string): AutomationRule | null {
-  if (!rules.has(ruleId)) {
-    let read: RuleRead;
-    try {
-      read = ruleRepo.getAutomationRuleById(ruleId);
-    } catch (err) {
-      read = { readError: err };
-    }
-    rules.set(ruleId, read);
+  const read = rules.get(ruleId);
+  if (read && "readError" in read && read.repeated) throw read.readError;
+  // A rule that was read, and a rule that is gone, serve every wait until the next attempt.
+  if (read === null || (read && !("readError" in read))) return read;
+  try {
+    const rule = ruleRepo.getAutomationRuleById(ruleId);
+    rules.set(ruleId, rule);
+    return rule;
+  } catch (readError) {
+    // A failed read was cached, so this was the try made again.
+    rules.set(ruleId, { readError, repeated: read !== undefined && read !== null });
+    throw readError;
   }
-  const read = rules.get(ruleId) ?? null;
-  if (read && "readError" in read) throw read.readError;
-  return read;
 }
 
 /**
