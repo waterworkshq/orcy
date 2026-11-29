@@ -14,6 +14,7 @@ import * as codeEvidenceLinkRepo from "../../repositories/codeEvidenceLinkReposi
 import * as taskRepo from "../../repositories/task.js";
 import { computeSummary, deriveCompleteness } from "./completeness.js";
 import { groupByEvidenceType, mapGapToItem, mapLinkToItem } from "./mappers.js";
+import { getMissionChildEvidence } from "./missionBatch.js";
 import {
   computeCompatibilityPairs,
   resolveMissionRow,
@@ -45,15 +46,20 @@ export function getMissionCodeEvidence(
     : [];
   // The list helper expands historical spellings. Re-resolve each Task's
   // stored Mission reference because an exact Mission can shadow an alias.
-  const children = [...new Map(candidates.map((task) => [task.id, task])).values()].filter(
-    (task) => resolveMissionRow(task.missionId)?.row.id === missionId,
-  );
+  const resolvedMissions = new Map<string, string | undefined>();
+  const children = [...new Map(candidates.map((task) => [task.id, task])).values()].filter((task) => {
+    if (!resolvedMissions.has(task.missionId)) {
+      resolvedMissions.set(task.missionId, resolveMissionRow(task.missionId)?.row.id);
+    }
+    return resolvedMissions.get(task.missionId) === missionId;
+  });
+  const childEvidence = getMissionChildEvidence(children.map((task) => task.id), options?.includeHistory ?? false);
   const grouped = new Map<
     CodeEvidenceResponse["groups"][number]["evidenceType"],
     CodeEvidenceResponse["groups"][number]["items"]
   >();
   const tasks = children.map((task) => {
-    const evidence = getTaskCodeEvidence(task.id, options);
+    const evidence = childEvidence.get(task.id)!;
     for (const group of evidence.groups) {
       const items = grouped.get(group.evidenceType) ?? [];
       items.push(...group.items);
