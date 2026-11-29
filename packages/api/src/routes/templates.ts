@@ -279,20 +279,19 @@ export async function templateRoutes(fastify: FastifyInstance): Promise<void> {
       }
 
       const db = getDb();
-      const requestFingerprint = computeTemplateApplicationFingerprint({
-        templateId: request.params.templateId,
-        missionId: request.params.missionId,
-        overrides: parsed.data,
-      });
 
       // No Task means no envelope from which to reconstruct a committed result.
       // Keep this receipt separate from the Task lifecycle and only use it for
-      // explicit keys; unkeyed applications retain their existing behavior.
+      // explicit keys. Equivalent URL spellings share the persisted context ID.
       const receiptIdentity = parsed.data.attemptKey
         ? stableHash(stableStringify({
-            missionId: request.params.missionId,
+            missionId: existingMission.id,
             templateId: request.params.templateId,
-            requestFingerprint,
+            requestFingerprint: computeTemplateApplicationFingerprint({
+              templateId: request.params.templateId,
+              missionId: existingMission.id,
+              overrides: parsed.data,
+            }),
             attemptKey: parsed.data.attemptKey,
           }))
         : null;
@@ -319,6 +318,12 @@ export async function templateRoutes(fastify: FastifyInstance): Promise<void> {
         reply.code(200).send(committedReceipt);
         return;
       }
+
+      const requestFingerprint = computeTemplateApplicationFingerprint({
+        templateId: request.params.templateId,
+        missionId: request.params.missionId,
+        overrides: parsed.data,
+      });
 
       // Server-constructed provenance — untrusted body fields cannot assert
       // privileged identities. The `auditSource` enum is the ORIGIN CHANNEL

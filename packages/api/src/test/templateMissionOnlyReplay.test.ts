@@ -41,6 +41,39 @@ describe("keyed Mission-only template application", () => {
     expect(getDb().select().from(workflows).all()).toHaveLength(1);
     expect(templateRepo.getTemplateById(templateId)?.usageCount).toBe(1);
   });
+  it("replays across equivalent Mission URL spellings and keeps a shadowing Mission distinct", async () => {
+    const db = getDb();
+    const canonicalId = `mission-${missionId}`;
+    db.update(missions).set({ id: canonicalId }).where(eq(missions.id, missionId)).run();
+    const apply = (contextId: string) => app.inject({
+      method: "POST",
+      url: `/api/v1/missions/${contextId}/apply-template/${templateId}`,
+      headers: { authorization: `Bearer ${token}` },
+      payload: { attemptKey: "context-alias" },
+    });
+
+    const first = await apply(missionId);
+    const replay = await apply(canonicalId);
+    expect(first.statusCode).toBe(201);
+    expect(replay.statusCode).toBe(200);
+    expect(replay.json()).toEqual(first.json());
+    expect(templateRepo.getTemplateById(templateId)?.usageCount).toBe(1);
+
+    const context = missionRepo.getMissionById(canonicalId)!;
+    const shadow = missionRepo.createMission({
+      habitatId: context.habitatId,
+      columnId: context.columnId,
+      title: "Distinct exact context",
+      createdBy: "test",
+    });
+    db.update(missions).set({ id: missionId }).where(eq(missions.id, shadow.id)).run();
+    const distinct = await apply(missionId);
+    expect(distinct.statusCode).toBe(201);
+    expect(distinct.json().mission.id).not.toBe(first.json().mission.id);
+    expect(db.select().from(missionOnlyTemplateReceipts).all()).toHaveLength(2);
+    expect(templateRepo.getTemplateById(templateId)?.usageCount).toBe(2);
+  });
+
   it("replays the committed result after the template gains a Task", async () => {
     const apply = () => app.inject({ method: "POST", url: `/api/v1/missions/${missionId}/apply-template/${templateId}`, headers: { authorization: `Bearer ${token}` }, payload: { attemptKey: "edited" } });
     const first = await apply();
