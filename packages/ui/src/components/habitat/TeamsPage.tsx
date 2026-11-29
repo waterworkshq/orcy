@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { api } from '../../api/index.js';
 import { Button } from '../ui/Button.js';
@@ -72,6 +72,10 @@ export function TeamsPage() {
   const [selectedTeam, setSelectedTeam] = useState<Team | null>(null);
 
   const [showCreateOrg, setShowCreateOrg] = useState(false);
+  const createOrgGeneration = useRef(0);
+  const cancelledCreateOrgGeneration = useRef<number | null>(null);
+  const pendingCreateOrg = useRef<number | null>(null);
+  const [creatingOrg, setCreatingOrg] = useState(false);
   const [showCreateTeam, setShowCreateTeam] = useState(false);
   const [showAddMember, setShowAddMember] = useState(false);
 
@@ -97,21 +101,41 @@ export function TeamsPage() {
   function handleSelectOrg(org: Organization) {
     setSelectedOrg(org);
     setSelectedTeam(null);
+    // Selecting an organization is a roster change: close the member form and
+    // drop its draft so an old user id/role can never reach the next team.
+    setShowAddMember(false);
+    setMemberUserId('');
+    setMemberRole('member');
   }
 
   async function handleCreateOrg(e: React.FormEvent) {
     e.preventDefault();
-    if (!orgName.trim()) return;
+    if (!orgName.trim() || pendingCreateOrg.current !== null) return;
+    const generation = ++createOrgGeneration.current;
+    pendingCreateOrg.current = generation;
+    setCreatingOrg(true);
     try {
       const org = await api.organizations.create({ name: orgName.trim(), slug: orgSlug || slugify(orgName) });
       await qc.invalidateQueries({ queryKey: queryKeys.organizations.list() });
-      setSelectedOrg(org);
-      setOrgName('');
-      setOrgSlug('');
-      setShowCreateOrg(false);
+      // Clear the submitted draft if its dialog is still current or was only cancelled.
+      // A reopened dialog owns its own draft and must not be changed by this response.
+      if (createOrgGeneration.current === generation ||
+          (cancelledCreateOrgGeneration.current === generation && createOrgGeneration.current === generation + 1)) {
+        setOrgName('');
+        setOrgSlug('');
+      }
+      if (generation === createOrgGeneration.current) {
+        handleSelectOrg(org);
+        setShowCreateOrg(false);
+      }
       notify.success(`Organization "${org.name}" created`);
     } catch (err) {
       notify.error((err as Error).message);
+    } finally {
+      if (pendingCreateOrg.current === generation) {
+        pendingCreateOrg.current = null;
+        setCreatingOrg(false);
+      }
     }
   }
 
@@ -195,7 +219,7 @@ export function TeamsPage() {
             <h1 className="text-3xl font-bold">Teams</h1>
             <p className="text-muted-foreground mt-1">Manage organizations, teams, and memberships</p>
           </div>
-          <Button onClick={() => setShowCreateOrg(true)}>
+          <Button onClick={() => { createOrgGeneration.current++; setShowCreateOrg(true); }}>
             <Plus className="h-4 w-4" />
             New Organization
           </Button>
@@ -473,8 +497,8 @@ export function TeamsPage() {
                   </div>
                 </div>
                 <div className="mt-4 flex justify-end gap-2">
-                  <Button type="button" variant="ghost" onClick={() => setShowCreateOrg(false)}>Cancel</Button>
-                  <Button type="submit">Create</Button>
+                  <Button type="button" variant="ghost" onClick={() => { cancelledCreateOrgGeneration.current = createOrgGeneration.current; createOrgGeneration.current++; pendingCreateOrg.current = null; setCreatingOrg(false); setShowCreateOrg(false); }}>Cancel</Button>
+                  <Button type="submit" disabled={creatingOrg}>Create</Button>
                 </div>
               </form>
             </div>
