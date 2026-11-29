@@ -514,15 +514,17 @@ async function runMissionBlockedScan(habitatId: string): Promise<ScanReport[]> {
  * pass's parser: date-only and offsetless datetime text is UTC, an explicit
  * offset keeps its instant). The Sprint write path only requires
  * `Date.parse`, so the non-ISO values it also accepts are read here with the
- * same rule: an explicit offset keeps its instant, and offsetless text is
- * read as UTC rather than the host's local zone. Anything else is null.
+ * same rule: an explicit numeric offset or a named zone `Date.parse` knows
+ * (GMT/UTC and the US zones) keeps its instant, and offsetless text is read
+ * as UTC rather than the host's local zone. Anything else is null.
  */
 function sprintEndEpochMs(value: string): number | null {
   const canonical = storedDeadlineEpochMs(value);
   if (canonical !== null) return canonical;
   const trimmed = value.trim();
   if (trimmed === "") return null;
-  const hasOffset = /(?:Z|[+-]\d{2}:?\d{2}|(?:GMT|UTC)(?:[+-]\d{2}:?\d{2})?)$/i.test(trimmed);
+  const hasOffset =
+    /(?:Z|[+-]\d{2}:?\d{2}|(?:GMT|UTC)(?:[+-]\d{2}:?\d{2})?|[ECMP][SD]T)$/i.test(trimmed);
   const parsed = Date.parse(hasOffset ? trimmed : `${trimmed} UTC`);
   return Number.isNaN(parsed) ? null : parsed;
 }

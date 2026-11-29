@@ -560,6 +560,28 @@ describe("sprint_ending scan window", () => {
     expect(sprintRuns(habitat.id)).toHaveLength(1);
   });
 
+  it("keeps the instant of a named US zone", async () => {
+    const habitat = setupHabitat();
+    // RFC 2822 with EST: 2026-06-16T05:00Z, inside the window.
+    seedSprint(habitat.id, "Tue, 16 Jun 2026 00:00:00 EST", "active");
+    createEnabledRule(habitat.id, "sprint_ending", EVENT_ONLY);
+
+    await runAllScans();
+
+    expect(sprintRuns(habitat.id)).toHaveLength(1);
+  });
+
+  it("keeps the instant of a named daylight zone", async () => {
+    const habitat = setupHabitat();
+    // RFC 2822 with PDT: 2026-06-16T07:00Z, inside the window.
+    seedSprint(habitat.id, "Tue, 16 Jun 2026 00:00:00 PDT", "active");
+    createEnabledRule(habitat.id, "sprint_ending", EVENT_ONLY);
+
+    await runAllScans();
+
+    expect(sprintRuns(habitat.id)).toHaveLength(1);
+  });
+
   it("keeps the instant of an explicit offset", async () => {
     const habitat = setupHabitat();
     // 18:00+05:30 is 12:30Z — half an hour after NOW, inside the window.
