@@ -553,15 +553,19 @@ export function exportHabitat(habitatId: string): HabitatExportData | null {
   const missionMap = new Map(missionList.map((f) => [f.id, f]));
   const dependsOn = new Map<string, string[]>();
   const blocks = new Map<string, string[]>();
-  for (const edge of missionRepo.getMissionDependencyEdges([...missionMap.keys()])) {
-    const dependent = missionMap.get(edge.missionId);
-    const prerequisite = missionMap.get(edge.dependsOnId);
-    // Only disclose edges whose two endpoints are in this export.
-    if (!dependent || !prerequisite) continue;
-    if (!dependsOn.has(edge.missionId)) dependsOn.set(edge.missionId, []);
-    if (!blocks.has(edge.dependsOnId)) blocks.set(edge.dependsOnId, []);
-    dependsOn.get(edge.missionId)!.push(prerequisite.title);
-    blocks.get(edge.dependsOnId)!.push(dependent.title);
+  const missionIds = [...missionMap.keys()];
+  // Keep each IN query below SQLite's bind-variable limit, even for large Habitats.
+  for (let i = 0; i < missionIds.length; i += 500) {
+    for (const edge of missionRepo.getMissionDependencyEdges(missionIds.slice(i, i + 500))) {
+      const dependent = missionMap.get(edge.missionId);
+      const prerequisite = missionMap.get(edge.dependsOnId);
+      // Only disclose edges whose two endpoints are in this export.
+      if (!dependent || !prerequisite) continue;
+      if (!dependsOn.has(edge.missionId)) dependsOn.set(edge.missionId, []);
+      if (!blocks.has(edge.dependsOnId)) blocks.set(edge.dependsOnId, []);
+      dependsOn.get(edge.missionId)!.push(prerequisite.title);
+      blocks.get(edge.dependsOnId)!.push(dependent.title);
+    }
   }
 
   const comments: HabitatExportData["habitat"]["comments"] = [];

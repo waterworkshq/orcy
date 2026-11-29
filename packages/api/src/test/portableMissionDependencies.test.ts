@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +10,7 @@ import { missions, users } from "../db/schema/index.js";
 import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
 import { getJwtSecret } from "../middleware/jwt-verification.js";
 import * as missionRepo from "../repositories/mission.js";
+import * as taskRepo from "../repositories/task.js";
 import { createHabitat } from "../services/habitatService.js";
 
 let app: HttpRuntimeHandle;
@@ -52,6 +53,27 @@ function seed(name: string) {
 }
 
 describe("portable Mission dependency graph", () => {
+  it("exports beyond SQLite's variable limit while preserving an edge across batches", async () => {
+    const { habitat, mission } = seed("Large source");
+    const dependent = mission("Large dependent");
+    const prerequisite = mission("Large prerequisite");
+    expect((await request("POST", `/missions/${dependent.id}/dependencies`, { dependsOnMissionId: prerequisite.id })).statusCode).toBe(200);
+    const rows = [dependent, ...Array.from({ length: 32765 }, (_, i) => ({ ...dependent, id: `synthetic-${i}`, title: `Synthetic ${i}` })), prerequisite];
+    const list = vi.spyOn(missionRepo, "getMissionsByHabitatId").mockReturnValue({ missions: rows, total: rows.length });
+    const tasks = vi.spyOn(taskRepo, "getTasksByMissionId").mockReturnValue([]);
+    try {
+      const response = await request("GET", `/habitats/${habitat.id}/export`);
+      expect(response.statusCode, response.body.slice(0, 1000)).toBe(200);
+      const exported = response.json().habitat.missions;
+      expect(exported).toHaveLength(32767);
+      expect(exported[0].dependsOn).toEqual(["Large prerequisite"]);
+      expect(exported[32766].blocks).toEqual(["Large dependent"]);
+    } finally {
+      list.mockRestore();
+      tasks.mockRestore();
+    }
+  }, 30_000);
+
   it("round trips a served edge with direction and blocking semantics", async () => {
     const { habitat, mission } = seed("Source");
     const dependent = mission("Dependent");
