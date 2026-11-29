@@ -6,6 +6,9 @@
     "allowImportingTsExtensions": true
   },
   "include": [
+    "e2e.harness.endpoints.ts",
+    "playwright.config.ts",
+    "vite.config.ts",
     "playwright.seeded.config.ts",
     "playwright.habitat-controls.config.ts",
     "playwright.seeded.teardown.ts",

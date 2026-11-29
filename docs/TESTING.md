@@ -267,6 +267,20 @@ E2E tests use Playwright with a Chromium browser. The test config (`packages/ui/
 node run-e2e.js
 ```
 
+The API port defaults to 3000. Select another port with `--api-port <port>`
+(an exported `PORT` has the same effect; the flag wins when both are set):
+
+```bash
+node run-e2e.js --api-port 4100
+```
+
+The runner resolves the port once, before anything starts, and exports it for
+the whole run — API startup, its `/health` readiness poll, the Playwright
+`webServer` configuration and the Vite dev/preview `/api` + `/sse` proxies all
+target the same endpoint. A healthy service on an unrelated port cannot satisfy
+readiness for the selected port. The standalone Playwright config resolves the
+same `PORT` variable; the seeded harness below keeps its own dedicated ports.
+
 This wrapper requires POSIX process groups and refuses to run on Windows. It
 cleans up the servers it starts and descendants that remain in their process
 groups; descendants that create a separate session are outside that boundary.

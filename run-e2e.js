@@ -8,8 +8,7 @@ const ROOT = __dirname;
 const API_DIR = resolve(ROOT, 'packages/api');
 const UI_DIR = resolve(ROOT, 'packages/ui');
 
-const API_PORT = process.env.PORT || '3000';
-const API_HEALTH_URL = `http://127.0.0.1:${API_PORT}/health`;
+const DEFAULT_API_PORT = 3000;
 const UI_URL = 'http://localhost:5173';
 
 const POLL_INTERVAL = 500;
@@ -116,6 +115,36 @@ function waitForHealth(url, timeoutMs = HEALTH_TIMEOUT) {
   });
 }
 
+function parseApiPort(value) {
+  if (value === undefined || value === null) return undefined;
+  const text = String(value).trim();
+  if (!/^\d+$/.test(text)) return undefined;
+  const port = Number(text);
+  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : undefined;
+}
+
+/**
+ * Resolve the API port once, before anything starts: an explicit `--api-port`
+ * wins, then an exported `PORT`, then the default. The result is exported back
+ * as `PORT` so the API child, the Playwright webServer configuration and the
+ * Vite API/SSE proxy all resolve the same endpoint through the shared
+ * precedence chain in `packages/ui/e2e.harness.endpoints.ts`.
+ */
+function resolveApiPort(args, env) {
+  const flagIndex = args.indexOf('--api-port');
+  if (flagIndex !== -1) {
+    const raw = args[flagIndex + 1];
+    const port = parseApiPort(raw);
+    if (port === undefined) {
+      throw new Error(
+        `Invalid --api-port value: ${raw === undefined ? '(missing)' : JSON.stringify(raw)}. Expected an integer between 1 and 65535.`,
+      );
+    }
+    return port;
+  }
+  return parseApiPort(env.PORT) ?? DEFAULT_API_PORT;
+}
+
 function showHelp() {
   console.log(`Usage: node run-e2e.js [options]
 
@@ -124,7 +153,11 @@ and clean up background processes.
 
 Options:
   --help              Show this help message
-  --api-port <port>   API server port (default: 3000)
+  --api-port <port>   API server port (default: 3000, or PORT when exported)
+
+The selected port is used consistently for the API server, its /health
+readiness check, the Playwright webServer configuration and the Vite
+dev/preview /api and /sse proxies.
 
 Pipeline:
   1. Build the API (pnpm build:api)
@@ -151,10 +184,17 @@ async function main() {
     process.exit(1);
   }
 
-  const portIndex = args.indexOf('--api-port');
-  if (portIndex !== -1 && args[portIndex + 1]) {
-    process.env.PORT = args[portIndex + 1];
+  let apiPort;
+  try {
+    apiPort = resolveApiPort(args, process.env);
+  } catch (err) {
+    log(err.message);
+    process.exit(1);
   }
+  // Export the selection once so every child (API, Vite) and the Playwright
+  // config, which reads the same `PORT` chain, target the intended endpoint.
+  process.env.PORT = String(apiPort);
+  const apiHealthUrl = `http://127.0.0.1:${apiPort}/health`;
 
   const e2eDbDir = resolve(ROOT, '.e2e-db');
   process.env.DB_PATH = resolve(e2eDbDir, 'kanban.db');
@@ -187,8 +227,8 @@ async function main() {
     log('Starting API server...');
     spawnProcess('node', ['packages/api/dist/index.js']);
 
-    log(`Waiting for API health check at ${API_HEALTH_URL}...`);
-    await waitForHealth(API_HEALTH_URL);
+    log(`Waiting for API health check at ${apiHealthUrl}...`);
+    await waitForHealth(apiHealthUrl);
     if (interrupted) return;
     log('API is healthy.');
 
