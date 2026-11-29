@@ -543,7 +543,7 @@ function withoutTrailingComments(value: string): string {
  */
 function hasExplicitOffset(text: string): boolean {
   if (/(?:Z|(?:GMT|UTC)(?:[+-]\d{2}:?\d{2})?|[ECMP][SD]T)$/i.test(text)) return true;
-  const numeric = /[+-]\d{2}:?\d{2}$/.exec(text);
+  const numeric = /[+-]\d{1,2}(?::?\d{2})?$/.exec(text);
   return numeric !== null && /\d{1,2}:\d{2}/.test(text.slice(0, numeric.index));
 }
 
