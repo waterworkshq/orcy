@@ -40,6 +40,7 @@ function MissionStream({ missionId, habitatId }: { missionId: string; habitatId:
   const refreshing = useRef(false);
   const dirty = useRef(false);
   const epoch = useRef(0);
+  const trackedReads = useRef(new Set<Promise<unknown>>());
   useLayoutEffect(() => {
     active.current = true;
     return () => {
@@ -79,6 +80,20 @@ function MissionStream({ missionId, habitatId }: { missionId: string; habitatId:
     if (!active.current || !isSessionActive()) return;
     const queryKey = queryKeys.missions.details(missionId);
     void client.invalidateQueries({ queryKey, exact: true, refetchType: "none" });
+    const query = client.getQueryCache().find({ queryKey, exact: true });
+    const read = query?.state.fetchStatus === "fetching" ? query.promise : undefined;
+    if (read && !trackedReads.current.has(read)) {
+      trackedReads.current.add(read);
+      // A surviving read may clear this event's invalidation after the
+      // route retires; cancellation can likewise restore its pre-read state.
+      // Join only the existing read and restore staleness in the same session.
+      void client.refetchQueries({ queryKey, exact: true }, { cancelRefetch: false }).finally(() => {
+        trackedReads.current.delete(read);
+        if (isSessionActive()) {
+          void client.invalidateQueries({ queryKey, exact: true, refetchType: "none" });
+        }
+      });
+    }
     dirty.current = true;
     scheduleRefresh();
   };

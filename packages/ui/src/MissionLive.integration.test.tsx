@@ -2,6 +2,12 @@ import React from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import App from "./App.js";
+import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
+import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
+import { MissionDetailPage } from "./pages/MissionDetailPage.js";
+import { useMissionDetails } from "./lib/useHabitatData.js";
+import { queryKeys } from "./lib/queryKeys.js";
+import { SessionStateProvider, useAccountSession } from "./lib/sessionState.js";
 
 class Stream {
   static instances: Stream[] = [];
@@ -516,4 +522,93 @@ it("retains staleness when leaving before a dirty trailing read", async () => {
   act(() => { history.pushState({}, "", "/missions/m1"); window.dispatchEvent(new PopStateEvent("popstate")); });
   await screen.findAllByText("Latest task");
   expect(m1Reads).toBe(3);
+});
+
+
+it.each([false, true])("preserves an event across navigation during an independently started read (persistent observer: %s)", async (persistent) => {
+  let title = "Before update";
+  let hold = false;
+  let release!: () => void;
+  let starts = 0;
+  let aborted = false;
+  vi.stubGlobal("EventSource", Stream);
+  vi.stubGlobal("fetch", vi.fn(async (input: string, options: RequestInit = {}) => {
+    const path = new URL(input, "http://localhost").pathname;
+    const snapshot = title;
+    if (path === "/api/missions/m1/details") {
+      starts++;
+      if (hold) {
+        hold = false;
+        await new Promise<void>((resolve, reject) => {
+          release = resolve;
+          options.signal?.addEventListener("abort", () => { aborted = true; reject(new DOMException("Aborted", "AbortError")); });
+        });
+      }
+    }
+    const body = path === "/api/missions/m1/details" ? { mission, tasks: [{ ...task, title: snapshot }], events: [], progress: { completed: 0, total: 1, percentage: 0, byStatus: {} }, dependencies: { dependsOn: [], blocks: [] } }
+      : path === "/api/agents" ? { agents: [] } : {};
+    return { ok: true, status: 200, headers: new Headers(), json: async () => body };
+  }));
+  function Observer() { useMissionDetails("m1"); return null; }
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } } });
+  render(<QueryClientProvider client={client}><MemoryRouter initialEntries={["/missions/m1"]}>
+    {persistent && <Observer />}
+    <Link to="/other">Leave</Link><Link to="/missions/m1">Return</Link>
+    <Routes><Route path="/missions/:id" element={<MissionDetailPage />} /><Route path="/other" element={<div>Other route</div>} /></Routes>
+  </MemoryRouter></QueryClientProvider>);
+  await screen.findAllByText("Before update");
+  await waitFor(() => expect(Stream.instances).toHaveLength(1));
+  hold = true;
+  act(() => { void client.refetchQueries({ queryKey: queryKeys.missions.details("m1"), exact: true }); });
+  await waitFor(() => expect(starts).toBe(2));
+  title = "Latest after navigation";
+  act(() => Stream.instances[0].message({ type: "task.updated", data: task }));
+  fireEvent.click(screen.getByText("Leave"));
+  await screen.findByText("Other route");
+  if (persistent) await act(async () => release());
+  else await waitFor(() => expect(aborted).toBe(true));
+  await waitFor(() => expect(client.isFetching({ queryKey: queryKeys.missions.details("m1") })).toBe(0));
+  await waitFor(() => expect(client.getQueryState(queryKeys.missions.details("m1"))?.isInvalidated).toBe(true));
+  fireEvent.click(screen.getByText("Return"));
+  await screen.findAllByText("Latest after navigation");
+});
+
+
+it("does not restore an old session invalidation after account replacement", async () => {
+  let hold = false;
+  let starts = 0;
+  let oldClient!: QueryClient;
+  vi.stubGlobal("EventSource", Stream);
+  vi.stubGlobal("fetch", vi.fn(async (input: string, options: RequestInit = {}) => {
+    const path = new URL(input, "http://localhost").pathname;
+    if (path === "/api/missions/m1/details") {
+      starts++;
+      if (hold) await new Promise<void>((_resolve, reject) => options.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError"))));
+    }
+    const body = path === "/api/auth/stream-token" ? { token: "stream" }
+      : path === "/api/missions/m1/details" ? { mission, tasks: [task], events: [], progress: { completed: 0, total: 1, percentage: 0, byStatus: {} }, dependencies: { dependsOn: [], blocks: [] } }
+      : path === "/api/agents" ? { agents: [] } : {};
+    return { ok: true, status: 200, headers: new Headers(), json: async () => body };
+  }));
+  function Controls() {
+    const client = useQueryClient();
+    const session = useAccountSession();
+    if (!oldClient) oldClient = client;
+    return <button onClick={session.logout}>Replace account</button>;
+  }
+  function Observer() { useMissionDetails("m1"); return null; }
+  localStorage.setItem("orcy_token", "synthetic");
+  render(<SessionStateProvider><MemoryRouter initialEntries={["/missions/m1"]}><Controls /><Observer /><Routes><Route path="/missions/:id" element={<MissionDetailPage />} /></Routes></MemoryRouter></SessionStateProvider>);
+  await screen.findAllByText("Before update");
+  await waitFor(() => expect(Stream.instances).toHaveLength(1));
+  hold = true;
+  act(() => { void oldClient.refetchQueries({ queryKey: queryKeys.missions.details("m1"), exact: true }); });
+  await waitFor(() => expect(starts).toBe(2));
+  const invalidate = vi.spyOn(oldClient, "invalidateQueries");
+  act(() => Stream.instances[0].message({ type: "task.updated", data: task }));
+  const count = invalidate.mock.calls.length;
+  hold = false;
+  fireEvent.click(screen.getByText("Replace account"));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 100)); });
+  expect(invalidate).toHaveBeenCalledTimes(count);
 });
