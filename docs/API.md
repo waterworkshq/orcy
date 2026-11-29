@@ -5051,7 +5051,7 @@ Disable (soft-delete) a connection. The connection record and associated externa
 
 ### POST /integrations/:connectionId/sync
 
-Trigger a manual sync. Pulls external issues from the connected provider and imports them as missions, then records a sync run. Returns the run id, the terminal outcome (`success`, `partial`, or `failed`), and the per-outcome counts. `error` is present only when the provider request itself failed.
+Trigger a manual sync. Pulls external issues from the connected provider and imports them as missions, then records a sync run. The receipt includes the run ID, the terminal outcome (`success`, `partial`, or `failed`), and per-outcome counts.
 
 **Auth:** `humanAuth` — verifies connection access via habitat membership
 
@@ -5068,9 +5068,9 @@ Trigger a manual sync. Pulls external issues from the connected provider and imp
 }
 ```
 
-A `partial` run imported some issues while others failed; a `failed` run imported none. The connection's `lastSyncStatus` mirrors the run outcome.
+The connection's `lastSyncStatus` mirrors the run outcome. Individual issue failures increment `failedCount`. If the run reaches the end of issue processing with failures, it reports `partial` when it counted any creates or updates and `failed` otherwise.
 
-A failed provider request (an authorization or rate-limit rejection, for example) reports zero counts with the provider's message in `error`. Failures on individual issues instead report a nonzero `failedCount` with no provider-level `error`; those runs surface as `partial` when some issues imported and `failed` when none did, so the counts carry the outcome and only a `failed` run gets the UI's actionable fallback.
+An error that aborts the run outside individual issue processing can produce a `failed` receipt with an `error` message. A provider rejection or local setup failure before issue processing leaves all counts at zero. A later failure can return counts for work already counted.
 
 **Errors:** `400` if connection is disabled, pull sync is disabled, or provider adapter is unavailable.
 
