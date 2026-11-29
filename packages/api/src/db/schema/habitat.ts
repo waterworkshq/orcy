@@ -342,6 +342,16 @@ export const missionTemplates = sqliteTable(
   ],
 );
 
+// Committed identity for explicitly keyed route applications without Tasks.
+export const missionOnlyTemplateReceipts = sqliteTable(
+  "mission_only_template_receipts",
+  {
+    identity: text("identity").primaryKey(),
+    missionId: text("mission_id").notNull(),
+    workflowId: text("workflow_id"),
+  },
+);
+
 export const savedFilters = sqliteTable("saved_filters", {
   id: text("id").primaryKey(),
   habitatId: text("habitat_id")

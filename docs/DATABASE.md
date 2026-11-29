@@ -2274,6 +2274,7 @@ Every table declared in the Drizzle schema files under `packages/api/src/db/sche
 | `mission_comment_mentions` | Mention records inside mission comments | ✗ |
 | `columns` | Kanban columns with WIP limits and auto-advance behavior | ✓ |
 | `mission_templates` | Reusable mission templates (patterns, task skeletons, workflow template) | ✓ |
+| `mission_only_template_receipts` | Committed identities for explicitly keyed, zero-Task route applications (migration 0092) | ✗ |
 | `saved_filters` | Per-user saved board filter configurations | ✓ |
 | `chat_integrations` | Chat provider integrations (webhook-style channels) | ✓ |
 | `chat_speaker_mappings` | Workspace-scoped provider-speaker → local-user attribution for chat review decisions (migration 0081) | ✓ |

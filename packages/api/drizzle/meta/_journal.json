@@ -477,6 +477,13 @@
       "when": 1789021200012,
       "tag": "0091_daemon_stop_intent",
       "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "6",
+      "when": 1789021200013,
+      "tag": "0092_mission_only_template_receipts",
+      "breakpoints": true
     }
   ]
 }

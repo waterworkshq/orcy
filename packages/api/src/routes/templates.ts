@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm";
 import type { AuditActorRef, AuditSource, CausalContext } from "@orcy/shared";
 import * as templateRepo from "../repositories/template.js";
 import * as missionRepo from "../repositories/mission.js";
-import { tasks, workflows, taskCreationEnvelopes } from "../db/schema/index.js";
+import { tasks, workflows, taskCreationEnvelopes, missionOnlyTemplateReceipts } from "../db/schema/index.js";
 import { adminOnly } from "../middleware/rbac.js";
 import { requireMissionAccess } from "../middleware/team.js";
 import { z } from "zod";
@@ -89,6 +89,18 @@ function computeTemplateApplicationFingerprint(input: {
     overrides: sortedOverrides,
   };
   return "route_template:" + stableHash(stableStringify(payload));
+}
+
+/** Drizzle may wrap a driver error in its query error's cause. */
+function isReceiptConflict(error: unknown): boolean {
+  let current = error;
+  while (current instanceof Error) {
+    if (/UNIQUE constraint failed: mission_only_template_receipts\.identity/.test(current.message)) {
+      return true;
+    }
+    current = current.cause;
+  }
+  return false;
 }
 
 /** Deterministic JSON serializer — sorted object keys, stable array order. */
@@ -311,6 +323,36 @@ export async function templateRoutes(fastify: FastifyInstance): Promise<void> {
         overrides: parsed.data,
       });
 
+      // No Task means no envelope from which to reconstruct a committed result.
+      // Keep this receipt separate from the Task lifecycle and only use it for
+      // explicit keys; unkeyed applications retain their existing behavior.
+      const receiptIdentity = aggregate.tasks.length === 0 && parsed.data.attemptKey
+        ? stableHash(stableStringify({
+            missionId: request.params.missionId,
+            templateId: request.params.templateId,
+            requestFingerprint,
+            attemptKey: parsed.data.attemptKey,
+          }))
+        : null;
+      const readMissionOnlyReceipt = () => {
+        if (!receiptIdentity) return null;
+        const receipt = db.select().from(missionOnlyTemplateReceipts)
+          .where(eq(missionOnlyTemplateReceipts.identity, receiptIdentity)).get();
+        if (!receipt) return null;
+        return {
+          mission: missionRepo.getMissionById(receipt.missionId),
+          tasks: [],
+          workflow: receipt.workflowId
+            ? (db.select().from(workflows).where(eq(workflows.id, receipt.workflowId)).get() ?? null)
+            : null,
+        };
+      };
+      const committedReceipt = readMissionOnlyReceipt();
+      if (committedReceipt) {
+        reply.code(200).send(committedReceipt);
+        return;
+      }
+
       const attemptIds: string[] = [];
       const replayAttemptIds: string[] = [];
       // When the client supplies an attemptKey, append it to the derived key
@@ -397,10 +439,33 @@ export async function templateRoutes(fastify: FastifyInstance): Promise<void> {
       }
 
       // 3. PUBLISH (atomic, inside the publisher's caller-owned tx)
-      const outcome = publishTemplateAggregateWithClient(db, {
-        attemptIds,
-        prepared: aggregate,
-      });
+      let outcome: ReturnType<typeof publishTemplateAggregateWithClient>;
+      try {
+        outcome = publishTemplateAggregateWithClient(db, {
+          attemptIds,
+          prepared: aggregate,
+          ...(receiptIdentity ? {
+            participants: (tx, ctx) => {
+              tx.insert(missionOnlyTemplateReceipts).values({
+                identity: receiptIdentity,
+                missionId: ctx.mission.id,
+                workflowId: aggregate.workflow?.workflowId ?? null,
+              }).run();
+            },
+          } : {}),
+        });
+      } catch (error) {
+        // A competing publication may have committed the same identity after
+        // our pre-check. Its unique receipt aborts this whole transaction.
+        if (receiptIdentity && isReceiptConflict(error)) {
+          const winner = readMissionOnlyReceipt();
+          if (winner) {
+            reply.code(200).send(winner);
+            return;
+          }
+        }
+        throw error;
+      }
 
       // 4. MAP the closed outcome to HTTP. Mirrors the legacy
       //    `{mission, tasks, workflow}` return shape (tasks flatten to Task
