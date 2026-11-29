@@ -287,7 +287,7 @@ export async function wizard(opts: WizardOptions = {}): Promise<void> {
   if (interactive) {
     const { confirm } = await import("@clack/prompts");
     const confirmed = await confirm({ message: "Proceed with installation?", initialValue: true });
-    if (!confirmed) {
+    if (confirmed !== true) {
       console.log("Aborted.");
       return;
     }

@@ -57,7 +57,7 @@ export async function runUninstallCommand(opts: { yes?: boolean; purge?: boolean
   if (!opts.yes) {
     const { confirm } = await import("@clack/prompts");
     const confirmed = await confirm({ message: "Remove all orcy components?" });
-    if (!confirmed) {
+    if (confirmed !== true) {
       console.log("Aborted");
       return;
     }
