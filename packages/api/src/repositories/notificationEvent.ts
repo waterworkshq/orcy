@@ -171,17 +171,42 @@ export function expireHabitatHistorySummaries(habitatId: string, cutoff: number)
   const pageSize = 100;
   let failedCount = 0;
   let firstFailure: string | undefined;
-  let cursor: { createdAt: string; id: string } | undefined;
+  // Keep rowids as decimal text: SQLite rowids can exceed JS's safe integers.
+  let cursor: { createdAt: string; rowid: string } | undefined;
+  // A VACUUM can rewrite rowids. Detect schema-cookie changes before using a
+  // cursor and restart from the beginning; prior guarded writes remain safe.
+  const readSchemaVersion = () => db.get<{ schema_version: number }>(sql`PRAGMA schema_version`)!.schema_version;
+  let schemaVersion = readSchemaVersion();
+  const selection = {
+    id: notificationEvents.id,
+    createdAt: notificationEvents.createdAt,
+    rowid: sql<string>`CAST(rowid AS TEXT)`,
+    summary: sql<string>`${notificationEvents.historySummary}`,
+  };
   while (true) {
-    const candidates = db.select({
-      id: notificationEvents.id,
-      createdAt: notificationEvents.createdAt,
-      summary: sql<string>`${notificationEvents.historySummary}`,
-    }).from(notificationEvents).where(and(
-      eq(notificationEvents.habitatId, habitatId),
-      sql`${notificationEvents.historySummary} IS NOT NULL`,
-      cursor && sql`(${notificationEvents.createdAt}, ${notificationEvents.id}) > (${cursor.createdAt}, ${cursor.id})`,
-    )).orderBy(notificationEvents.createdAt, notificationEvents.id).limit(pageSize).all();
+    // A tuple range still rescans a large createdAt tie with the existing
+    // index. Seek within that tie first, then fill from later timestamps.
+    const candidates = cursor
+      ? db.select(selection).from(notificationEvents).where(and(
+          eq(notificationEvents.habitatId, habitatId),
+          eq(notificationEvents.createdAt, cursor.createdAt),
+          sql`${notificationEvents.historySummary} IS NOT NULL`,
+          sql`rowid > CAST(${cursor.rowid} AS INTEGER)`,
+        )).orderBy(sql`rowid`).limit(pageSize).all()
+      : [];
+    if (candidates.length < pageSize) {
+      candidates.push(...db.select(selection).from(notificationEvents).where(and(
+        eq(notificationEvents.habitatId, habitatId),
+        sql`${notificationEvents.historySummary} IS NOT NULL`,
+        cursor && sql`${notificationEvents.createdAt} > ${cursor.createdAt}`,
+      )).orderBy(notificationEvents.createdAt, sql`rowid`).limit(pageSize - candidates.length).all());
+    }
+    const currentVersion = readSchemaVersion();
+    if (currentVersion !== schemaVersion) {
+      cursor = undefined;
+      schemaVersion = currentVersion;
+      continue;
+    }
     if (candidates.length === 0) break;
 
     const expired: typeof candidates = [];
@@ -221,7 +246,7 @@ export function expireHabitatHistorySummaries(habitatId: string, cutoff: number)
       }
     }
     const last = candidates[candidates.length - 1]!;
-    cursor = { createdAt: last.createdAt, id: last.id };
+    cursor = { createdAt: last.createdAt, rowid: last.rowid };
     if (candidates.length < pageSize) break;
   }
   if (failedCount > 0) {

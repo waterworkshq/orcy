@@ -449,12 +449,18 @@ describe("summary retention controls", () => {
   it("reads bounded keyset pages past an unknown-age page and tied creation times", () => {
     retentionRepo.createRetentionPolicy({ habitatId, historySummaryRetentionDays: 1 });
     const unknown = Array.from({ length: 100 }, () => seedDelivery().event);
-    const expired = Array.from({ length: 101 }, () => seedDelivery().event);
+    const expired = Array.from({ length: 151 }, () => seedDelivery().event);
+    const later = Array.from({ length: 25 }, () => seedDelivery().event);
     for (const event of unknown) {
       getDb().update(notificationEvents).set({ createdAt: "2000-01-01T00:00:00.000Z", historySummary: { title: "unknown" } }).where(eq(notificationEvents.id, event.id)).run();
     }
-    for (const event of expired) {
-      getDb().update(notificationEvents).set({ createdAt: "2001-01-01T00:00:00.000Z", historySummary: { clearedAt: "2000-01-01T00:00:00.000Z" } }).where(eq(notificationEvents.id, event.id)).run();
+    for (const event of [...expired, ...later]) {
+      getDb().update(notificationEvents).set({ createdAt: later.includes(event) ? "2001-01-01T00:00:00.000Z" : "2000-01-01T00:00:00.000Z", historySummary: { clearedAt: "2000-01-01T00:00:00.000Z" } }).where(eq(notificationEvents.id, event.id)).run();
+    }
+    // Consecutive rowids beyond 2^53 must not be rounded by the cursor.
+    for (const [index, event] of [...unknown, ...expired, ...later].entries()) {
+      const rowid = (9007199254740992n + BigInt(index)).toString();
+      getDb().run(sql`UPDATE notification_events SET rowid = CAST(${rowid} AS INTEGER) WHERE id = ${event.id}`);
     }
     const client = (getDb() as unknown as { session: { client: { prepare: (query: string) => { step: () => boolean } } } }).session.client;
     const prepare = client.prepare.bind(client);
@@ -472,10 +478,34 @@ describe("summary retention controls", () => {
     try {
       expect(runScheduledClearance().find((r) => r.habitatId === habitatId)?.errors).toEqual([]);
     } finally { spy.mockRestore(); }
-    expect(reads.filter((read) => read.rows > 0).map((read) => read.rows)).toEqual([100, 100, 1]);
+    expect(reads.filter((read) => read.rows > 0).map((read) => read.rows)).toEqual([100, 100, 51, 25]);
     expect(reads.every((read) => /limit \?/i.test(read.sql))).toBe(true);
     for (const event of unknown) expect(eventRepo.getNotificationEventById(event.id)!.historySummary).toEqual({ title: "unknown" });
-    for (const event of expired) expect(eventRepo.getNotificationEventById(event.id)!.historySummary).toBeNull();
+    for (const event of [...expired, ...later]) expect(eventRepo.getNotificationEventById(event.id)!.historySummary).toBeNull();
+  });
+
+  it("restarts the cursor if a table rewrite changes rowids between pages", () => {
+    retentionRepo.createRetentionPolicy({ habitatId, historySummaryRetentionDays: 1 });
+    const events = Array.from({ length: 101 }, () => seedDelivery().event);
+    for (const event of events) {
+      getDb().update(notificationEvents).set({ createdAt: "2001-01-01T00:00:00.000Z", historySummary: { clearedAt: "2000-01-01T00:00:00.000Z" } }).where(eq(notificationEvents.id, event.id)).run();
+    }
+    const client = (getDb() as unknown as { session: { client: { prepare: (query: string) => unknown } } }).session.client;
+    const prepare = client.prepare.bind(client);
+    let rewrote = false;
+    const spy = vi.spyOn(client, "prepare").mockImplementation((query) => {
+      if (!rewrote && /rowid > CAST/i.test(query)) {
+        rewrote = true;
+        getDb().run(sql`UPDATE notification_events SET rowid = -1 WHERE id = ${events[100]!.id}`);
+        getDb().run(sql.raw("PRAGMA schema_version = 123456"));
+      }
+      return prepare(query);
+    });
+    try {
+      expect(runScheduledClearance().find((r) => r.habitatId === habitatId)?.errors).toEqual([]);
+    } finally { spy.mockRestore(); }
+    expect(rewrote).toBe(true);
+    for (const event of events) expect(eventRepo.getNotificationEventById(event.id)!.historySummary).toBeNull();
   });
 
   it("reports a rolled-back batch and continues to later pages and ordinary clearance", () => {
@@ -487,7 +517,7 @@ describe("summary retention controls", () => {
     for (const event of events) {
       getDb().update(notificationEvents).set({ createdAt: "2001-01-01T00:00:00.000Z", historySummary: { clearedAt: "2000-01-01T00:00:00.000Z" } }).where(eq(notificationEvents.id, event.id)).run();
     }
-    const ordered = [...events].sort((a, b) => a.id.localeCompare(b.id));
+    const ordered = events; // Synthetic rows have increasing rowids in insertion order.
     const failed = ordered[50]!;
     getDb().run(sql.raw(`CREATE TRIGGER fail_summary_expiry BEFORE UPDATE OF history_summary ON notification_events WHEN OLD.id = '${failed.id}' AND NEW.history_summary IS NULL BEGIN SELECT RAISE(ABORT, 'synthetic expiry failure'); END`));
     const result = runScheduledClearance().find((r) => r.habitatId === habitatId)!;
