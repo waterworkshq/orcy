@@ -232,6 +232,50 @@ describe("Integrations sync outcome feedback", () => {
     });
   });
 
+  it.each(["", "   "])(
+    "gives actionable failure feedback when the served failed sync carries an empty error (%j)",
+    async (emptyError) => {
+      const error = vi.spyOn(sonnerToast, "error");
+      mountWithServedSync({
+        syncRunId: "run-5",
+        status: "failed",
+        createdCount: 0,
+        updatedCount: 0,
+        skippedCount: 0,
+        failedCount: 1,
+        error: emptyError,
+      });
+
+      await clickSyncNow();
+
+      await waitFor(() => expect(error).toHaveBeenCalledTimes(1));
+      expect(error.mock.calls[0][0]).toBe("Sync failed: 0 created, 0 updated, 0 skipped, 1 failed");
+      expect(error.mock.calls[0][1]).toMatchObject({
+        description: "Check the connection settings and try again.",
+      });
+    },
+  );
+
+  it("keeps the server error detail on a partial sync", async () => {
+    const warning = vi.spyOn(sonnerToast, "warning");
+    mountWithServedSync({
+      syncRunId: "run-6",
+      status: "partial",
+      createdCount: 1,
+      updatedCount: 0,
+      skippedCount: 0,
+      failedCount: 1,
+      error: "One issue failed: 422 invalid label",
+    });
+
+    await clickSyncNow();
+
+    await waitFor(() => expect(warning).toHaveBeenCalledTimes(1));
+    expect(warning.mock.calls[0][1]).toMatchObject({
+      description: "One issue failed: 422 invalid label",
+    });
+  });
+
   it("keeps non-2xx feedback and does not refresh on a failed request", async () => {
     const success = vi.spyOn(sonnerToast, "success");
     const error = vi.spyOn(sonnerToast, "error");

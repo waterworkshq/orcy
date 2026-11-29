@@ -24,18 +24,19 @@ type SyncFeedback = {
 /** Maps the served manual-sync receipt to immediate feedback, keeping the server's own error text when present. */
 function describeSyncOutcome(result: IntegrationSyncResult): SyncFeedback {
   const counts = `${result.createdCount} created, ${result.updatedCount} updated, ${result.skippedCount} skipped, ${result.failedCount} failed`;
+  const serverError = result.error?.trim();
   if (result.status === 'failed') {
     return {
       level: 'error',
       message: `Sync failed: ${counts}`,
-      description: result.error ?? 'Check the connection settings and try again.',
+      description: serverError || 'Check the connection settings and try again.',
     };
   }
   if (result.status === 'partial') {
     return {
       level: 'warning',
       message: `Sync partially completed: ${counts}`,
-      ...(result.error ? { description: result.error } : {}),
+      ...(serverError ? { description: serverError } : {}),
     };
   }
   return { level: 'success', message: `Synced: ${counts}` };
