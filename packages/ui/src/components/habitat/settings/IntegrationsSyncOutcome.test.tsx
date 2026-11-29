@@ -186,24 +186,25 @@ describe("Integrations sync outcome feedback", () => {
     await waitFor(() => expect(listCalls).toHaveLength(2));
   });
 
-  it("reports a served failed sync as an error with the server's error detail and refreshes the list", async () => {
+  it("reports a failed provider request as an error with all-zero counts, the server's detail, and a refresh", async () => {
     const success = vi.spyOn(sonnerToast, "success");
     const warning = vi.spyOn(sonnerToast, "warning");
     const error = vi.spyOn(sonnerToast, "error");
+    // Served shape when listIssues rejects before any issue is counted.
     const { listCalls } = mountWithServedSync({
       syncRunId: "run-3",
       status: "failed",
       createdCount: 0,
       updatedCount: 0,
       skippedCount: 0,
-      failedCount: 2,
+      failedCount: 0,
       error: "GitHub request failed: 403 rate limit exceeded",
     });
 
     await clickSyncNow();
 
     await waitFor(() => expect(error).toHaveBeenCalledTimes(1));
-    expect(error.mock.calls[0][0]).toBe("Sync failed: 0 created, 0 updated, 0 skipped, 2 failed");
+    expect(error.mock.calls[0][0]).toBe("Sync failed: 0 created, 0 updated, 0 skipped, 0 failed");
     expect(error.mock.calls[0][1]).toMatchObject({
       description: "GitHub request failed: 403 rate limit exceeded",
     });
@@ -212,8 +213,9 @@ describe("Integrations sync outcome feedback", () => {
     await waitFor(() => expect(listCalls).toHaveLength(2));
   });
 
-  it("gives actionable failure feedback when the served failed sync carries no error text", async () => {
+  it("reports per-issue failures with nonzero counts and no provider detail as an actionable error", async () => {
     const error = vi.spyOn(sonnerToast, "error");
+    // Served shape when individual issues fail: failedCount is nonzero and no provider-level error exists.
     mountWithServedSync({
       syncRunId: "run-4",
       status: "failed",
@@ -233,7 +235,7 @@ describe("Integrations sync outcome feedback", () => {
   });
 
   it.each(["", "   "])(
-    "gives actionable failure feedback when the served failed sync carries an empty error (%j)",
+    "falls back to actionable failure feedback when a now-empty error text arrives (%j)",
     async (emptyError) => {
       const error = vi.spyOn(sonnerToast, "error");
       mountWithServedSync({
