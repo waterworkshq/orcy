@@ -30,6 +30,9 @@ function spawnProcess(command, args, opts = {}) {
   // It signals its own group, so a recycled PID can never target another run.
   const supervisor = `
     const { spawn } = require('child_process');
+    const configuredGrace = Number(process.env.ORCY_E2E_SHUTDOWN_GRACE_MS);
+    // Match the production runner's bound for the API's sequential drains.
+    const grace = Number.isInteger(configuredGrace) && configuredGrace > 0 ? configuredGrace : 75000;
     process.on('SIGTERM', () => {});
     const child = spawn(process.argv[1], JSON.parse(process.argv[2]), { stdio: 'inherit', shell: true });
     child.on('error', (err) => console.error('[run-e2e] Server launch failed:', err.message));
@@ -38,7 +41,30 @@ function spawnProcess(command, args, opts = {}) {
       if (stopping) return;
       stopping = true;
       process.kill(-process.pid, 'SIGTERM');
-      setTimeout(() => process.kill(-process.pid, 'SIGKILL'), 500);
+      const deadline = setTimeout(() => process.kill(-process.pid, 'SIGKILL'), grace);
+      function pollGroup() {
+        // A separate process group keeps the observer out of the owned group.
+        const ps = spawn('ps', ['-A', '-o', 'pid=', '-o', 'pgid=', '-o', 'stat='], {
+          detached: true, stdio: ['ignore', 'pipe', 'ignore'],
+        });
+        let output = '';
+        let failed = false;
+        ps.stdout.on('data', (chunk) => { output += chunk; });
+        ps.on('error', () => { failed = true; });
+        ps.on('close', (code) => {
+          if (!failed && code === 0) {
+            let sawSupervisor = false;
+            const live = output.split('\\n').some((line) => {
+              const [pid, pgid, state] = line.trim().split(/\\s+/);
+              if (Number(pid) === process.pid && Number(pgid) === process.pid) sawSupervisor = true;
+              return Number(pgid) === process.pid && Number(pid) !== process.pid && state && !state.startsWith('Z');
+            });
+            if (sawSupervisor && !live) { clearTimeout(deadline); return process.exit(0); }
+          }
+          setTimeout(pollGroup, 100);
+        });
+      }
+      pollGroup();
     }
     process.on('message', stop);
     process.on('disconnect', stop);
@@ -55,9 +81,15 @@ let cleanupPromise;
 function killAll() {
   if (cleanupPromise) return cleanupPromise;
   cleanupPromise = Promise.all(children.map((child) => new Promise((resolve) => {
-    if (child.exitCode !== null || child.signalCode !== null || !child.connected) return resolve();
+    if (!child.pid || child.exitCode !== null || child.signalCode !== null) return resolve();
     child.once('exit', resolve);
-    child.send('stop', (err) => { if (err) resolve(); });
+    if (child.connected) {
+      try {
+        child.send('stop', (err) => { if (err && child.connected) child.disconnect(); });
+      } catch {
+        if (child.connected) child.disconnect();
+      }
+    }
   })));
   return cleanupPromise;
 }
