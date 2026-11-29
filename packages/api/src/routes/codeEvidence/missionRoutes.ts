@@ -11,7 +11,8 @@ import type {
 import * as codeEvidenceService from "../../services/codeEvidenceService.js";
 import * as missionEventRepo from "../../repositories/events/event-feature.js";
 import * as missionRepo from "../../repositories/mission.js";
-import { badRequest, notFound } from "../../errors.js";
+import { badRequest, notFound, isAppError } from "../../errors.js";
+import { checkHabitatAccess } from "../../middleware/realtimeAuth.js";
 import { sseBroadcaster } from "../../sse/broadcaster.js";
 import {
   correctLinkSchema,
@@ -49,11 +50,22 @@ export async function missionCodeEvidenceRoutes(fastify: FastifyInstance): Promi
       const mission = missionRepo.getMissionById(request.params.missionId);
       if (!mission) throw notFound("Mission not found");
 
+      let includeChildren = true;
+      try {
+        await checkHabitatAccess(request, mission.habitatId);
+      } catch (error) {
+        if (!isAppError(error) || error.statusCode !== 403 || error.code !== "BOARD_ACCESS_DENIED") {
+          throw error;
+        }
+        includeChildren = false;
+      }
+
       // Canonical identity is the fetched Mission row (exact-first resolver);
       // the compatibility projection keys off the persisted row id.
       return codeEvidenceService.getMissionCodeEvidence(mission.id, {
         includeHistory: request.query.includeHistory,
         habitatId: mission.habitatId,
+        includeChildren,
       });
     },
   );
