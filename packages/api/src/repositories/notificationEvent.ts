@@ -149,3 +149,50 @@ export function updateEventHistorySummary(
     throw repositoryUpdateError("notificationEvent", err as Error, eventId);
   }
 }
+
+/** Expire only the exact summary observed by the sweep. A concurrent clearance
+ * may replace it after the read, including with a different summary at the
+ * same timestamp; comparing the complete stored JSON protects both cases. */
+export function expireEventHistorySummary(eventId: string, observedSummary: string): void {
+  const db = getDb();
+  try {
+    db.update(notificationEvents)
+      .set({ historySummary: null })
+      .where(and(eq(notificationEvents.id, eventId), sql`${notificationEvents.historySummary} = ${observedSummary}`))
+      .run();
+  } catch (err) {
+    throw repositoryUpdateError("notificationEvent", err as Error, eventId);
+  }
+}
+
+/** Inspect cached summaries without changing event, delivery, or attempt history. */
+export function expireHabitatHistorySummaries(habitatId: string, cutoff: number): void {
+  const db = getDb();
+  const candidates = db.select({
+    id: notificationEvents.id,
+    summary: sql<string>`${notificationEvents.historySummary}`,
+  }).from(notificationEvents).where(and(
+    eq(notificationEvents.habitatId, habitatId),
+    sql`${notificationEvents.historySummary} IS NOT NULL`,
+  )).all();
+
+  for (const candidate of candidates) {
+    let clearedAt: unknown;
+    try {
+      clearedAt = JSON.parse(candidate.summary)?.clearedAt;
+    } catch {
+      continue;
+    }
+    // Accept ISO timestamps with an explicit timezone; an invalid calendar
+    // date or an ambiguous legacy value has unknown age.
+    if (typeof clearedAt !== "string") continue;
+    const match = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.exec(clearedAt);
+    if (!match) continue;
+    const date = Date.parse(`${match[1]}T00:00:00.000Z`);
+    const timestamp = Date.parse(clearedAt);
+    if (!Number.isFinite(date) || new Date(date).toISOString().slice(0, 10) !== match[1]) continue;
+    if (Number.isFinite(timestamp) && timestamp <= cutoff) {
+      expireEventHistorySummary(candidate.id, candidate.summary);
+    }
+  }
+}

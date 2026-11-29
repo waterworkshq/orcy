@@ -58,6 +58,16 @@ function clearHabitat(habitatId: string): ClearanceResult {
     }
 
     const now = new Date();
+    if (policy.historySummaryRetentionDays && policy.historySummaryRetentionDays > 0) {
+      try {
+        eventRepo.expireHabitatHistorySummaries(
+          habitatId,
+          now.getTime() - policy.historySummaryRetentionDays * 86400000,
+        );
+      } catch (err) {
+        errors.push(`summary-expiry: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
     
 
     if (policy.acknowledgedClearAfterDays > 0) {

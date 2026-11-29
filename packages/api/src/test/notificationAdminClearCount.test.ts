@@ -367,3 +367,93 @@ describe("clearance receipt persistence", () => {
     expect(stored.historySummary!.clearedAt).toBeDefined();
   });
 });
+
+describe("history summary retention", () => {
+  it("expires a summary recorded by served admin clearance at the configured cutoff", async () => {
+    const { event, delivery } = seedDelivery();
+    const attempt = attemptRepo.createDeliveryAttempt({ deliveryId: delivery.id, channel: "in_app", status: "sent" });
+    const policy = await app.inject({ method: "PUT", url: `/api/habitats/${habitatId}/notifications/admin/retention`, headers: adminHeaders(), payload: { historySummaryRetentionDays: 1 } });
+    expect(policy.statusCode).toBe(200);
+    expect(policy.json().historySummaryRetentionDays).toBe(1);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+      const response = await clear("/api", [delivery.id]);
+      expect(response.json().cleared).toBe(1);
+      const recorded = eventRepo.getNotificationEventById(event.id)!;
+      expect(recorded.historySummary).toMatchObject({ clearedAt: "2026-01-01T00:00:00.000Z" });
+      const deliveryAfter = deliveryRepo.getNotificationDeliveryById(delivery.id);
+      vi.setSystemTime(new Date("2026-01-01T23:59:59.999Z"));
+      expect(runScheduledClearance().find((r) => r.habitatId === habitatId)?.errors).toEqual([]);
+      expect(eventRepo.getNotificationEventById(event.id)!.historySummary).toEqual(recorded.historySummary);
+      vi.setSystemTime(new Date("2026-01-02T00:00:00.000Z"));
+      expect(runScheduledClearance().find((r) => r.habitatId === habitatId)?.errors).toEqual([]);
+      expect(eventRepo.getNotificationEventById(event.id)).toEqual({ ...recorded, historySummary: null });
+      expect(deliveryRepo.getNotificationDeliveryById(delivery.id)).toEqual(deliveryAfter);
+      expect(attemptRepo.getDeliveryAttemptById(attempt.id)).toEqual(attempt);
+    } finally { vi.useRealTimers(); }
+  });
+});
+
+
+describe("summary retention controls", () => {
+  it("retains unknown-age summaries and null or zero retention", () => {
+    const { event } = seedDelivery();
+    retentionRepo.createRetentionPolicy({ habitatId, historySummaryRetentionDays: 1 });
+    for (const summary of [{ title: "unknown" }, { clearedAt: "invalid" }, { clearedAt: "2026-02-30T00:00:00.000Z" }]) {
+      eventRepo.updateEventHistorySummary(event.id, summary);
+      runScheduledClearance();
+      expect(eventRepo.getNotificationEventById(event.id)!.historySummary).toEqual(summary);
+    }
+    const offsetSummary = { clearedAt: "2000-01-01T05:30:00+05:30" };
+    eventRepo.updateEventHistorySummary(event.id, offsetSummary);
+    runScheduledClearance();
+    expect(eventRepo.getNotificationEventById(event.id)!.historySummary).toBeNull();
+    for (const days of [null, 0]) {
+      retentionRepo.upsertRetentionPolicy(habitatId, { historySummaryRetentionDays: days });
+      const summary = { clearedAt: "2000-01-01T00:00:00.000Z" };
+      eventRepo.updateEventHistorySummary(event.id, summary);
+      runScheduledClearance();
+      expect(eventRepo.getNotificationEventById(event.id)!.historySummary).toEqual(summary);
+    }
+  });
+
+  it("does not erase a newer summary when an old candidate is applied", () => {
+    const { event } = seedDelivery();
+    const old = { clearedAt: "2026-01-01T00:00:00.000Z", title: "old" };
+    const newer = { clearedAt: "2026-01-02T00:00:00.000Z", title: "new" };
+    eventRepo.updateEventHistorySummary(event.id, old);
+    const observed = JSON.stringify(eventRepo.getNotificationEventById(event.id)!.historySummary);
+    eventRepo.updateEventHistorySummary(event.id, newer);
+    eventRepo.expireEventHistorySummary(event.id, observed);
+    expect(eventRepo.getNotificationEventById(event.id)!.historySummary).toEqual(newer);
+    const sameTime = { ...newer, title: "replacement at same timestamp" };
+    eventRepo.updateEventHistorySummary(event.id, sameTime);
+    eventRepo.expireEventHistorySummary(event.id, JSON.stringify(newer));
+    expect(eventRepo.getNotificationEventById(event.id)!.historySummary).toEqual(sameTime);
+    // Positive control proves the guarded write can actually expire a match.
+    eventRepo.expireEventHistorySummary(event.id, JSON.stringify(sameTime));
+    expect(eventRepo.getNotificationEventById(event.id)!.historySummary).toBeNull();
+  });
+
+  it("resets age when a second delivery records a newer clearance", async () => {
+    const { event, delivery } = seedDelivery();
+    const second = deliveryRepo.createNotificationDelivery({ habitatId, eventId: event.id, recipientType: "human", recipientId: "second", channels: ["in_app"] });
+    retentionRepo.createRetentionPolicy({ habitatId, historySummaryRetentionDays: 1 });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+      expect((await clear("/api", [delivery.id])).json().cleared).toBe(1);
+      vi.setSystemTime(new Date("2026-01-01T12:00:00.000Z"));
+      expect((await clear("/api", [second.id])).json().cleared).toBe(1);
+      const newer = eventRepo.getNotificationEventById(event.id)!.historySummary;
+      expect(newer).toMatchObject({ clearedAt: "2026-01-01T12:00:00.000Z" });
+      vi.setSystemTime(new Date("2026-01-02T00:00:00.000Z"));
+      runScheduledClearance();
+      expect(eventRepo.getNotificationEventById(event.id)!.historySummary).toEqual(newer);
+      vi.setSystemTime(new Date("2026-01-02T12:00:00.000Z"));
+      runScheduledClearance();
+      expect(eventRepo.getNotificationEventById(event.id)!.historySummary).toBeNull();
+    } finally { vi.useRealTimers(); }
+  });
+});
