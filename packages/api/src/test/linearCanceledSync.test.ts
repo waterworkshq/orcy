@@ -2,15 +2,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // The plugin entry point lives outside the API TypeScript rootDir.
 // @ts-ignore TS6059: exercise the registered plugin adapter in this integration test
 import plugin from "../../../../plugins/integration-linear/index.js";
-import { closeDb, initTestDb } from "../db/index.js";
+import { closeDb, getDb, initTestDb } from "../db/index.js";
+import { eq } from "drizzle-orm";
+import { tasks } from "../db/schema/index.js";
 import * as habitatRepo from "../repositories/habitat.js";
+import * as columnRepo from "../repositories/column.js";
 import * as connectionRepo from "../repositories/integrationConnection.js";
 import * as candidateRepo from "../repositories/externalIntakeCandidate.js";
+import * as missionRepo from "../repositories/mission.js";
+import * as linkRepo from "../repositories/externalIssueLink.js";
+import * as taskRepo from "../repositories/task.js";
 import { syncConnection } from "../services/integrations/syncService.js";
 import type { LinearIssueNode } from "../services/integrations/linearAdapter.js";
 import type { IssueProviderAdapter } from "../services/integrations/types.js";
 
 let connectionId: string;
+let habitatId: string;
 const adapter = plugin.providers!.linear as unknown as IssueProviderAdapter;
 
 function issue(id: string, state: { name: string; type: string }): LinearIssueNode {
@@ -38,6 +45,8 @@ async function sync(nodes: LinearIssueNode[]) {
 beforeEach(async () => {
   await initTestDb();
   const habitat = habitatRepo.createHabitat({ name: "Linear test" });
+  habitatId = habitat.id;
+  columnRepo.createColumn({ habitatId, name: "Todo", order: 0, requiresClaim: false });
   connectionId = connectionRepo.create({
     habitatId: habitat.id, provider: "linear", name: "Linear", authMethod: "api_key",
     accessToken: "synthetic", teamId: "team", createdBy: "test",
@@ -47,6 +56,36 @@ beforeEach(async () => {
 afterEach(() => { vi.unstubAllGlobals(); closeDb(); });
 
 describe("Linear intake sync", () => {
+  it.each(["none", "terminal"])("preserves a linked mission with %s tasks when canceled", async (taskState) => {
+    const mission = missionRepo.createMission({ habitatId, title: "Mission", createdBy: "test" });
+    const link = linkRepo.create({ connectionId, habitatId, missionId: mission.id, provider: "linear",
+      externalId: "linked", externalKey: "ORC-linked", externalUrl: "https://linear.app/test/linked", externalStatus: "open" });
+    if (taskState === "terminal") {
+      const task = taskRepo.createTask({ missionId: mission.id, title: "Done", createdBy: "test" });
+      getDb().update(tasks).set({ status: "done" }).where(eq(tasks.id, task.id)).run();
+    }
+    await sync([issue("linked", { name: "Won't fix", type: "canceled" })]);
+    expect(missionRepo.getMissionById(mission.id)?.status).toBe(mission.status);
+    expect(linkRepo.getById(link.id)).toMatchObject({ externalStatus: "closed", syncStatus: "warning", syncWarning: expect.stringMatching(/cancel/i) });
+  });
+
+  it.each(["completed", "canceled"])("retains the active-task guard for %s", async (type) => {
+    const mission = missionRepo.createMission({ habitatId, title: "Mission", createdBy: "test" });
+    const link = linkRepo.create({ connectionId, habitatId, missionId: mission.id, provider: "linear",
+      externalId: "linked", externalKey: "ORC-linked", externalUrl: "https://linear.app/test/linked", externalStatus: "open" });
+    taskRepo.createTask({ missionId: mission.id, title: "Active", createdBy: "test" });
+    await sync([issue("linked", { name: "Terminal", type })]);
+    expect(missionRepo.getMissionById(mission.id)).toMatchObject({ status: mission.status, labels: expect.arrayContaining(["external-closed"]) });
+    expect(linkRepo.getById(link.id)).toMatchObject({ externalStatus: "closed", syncStatus: "warning" });
+  });
+
+  it("still completes a linked mission for a completed Linear issue", async () => {
+    const mission = missionRepo.createMission({ habitatId, title: "Mission", createdBy: "test" });
+    linkRepo.create({ connectionId, habitatId, missionId: mission.id, provider: "linear",
+      externalId: "linked", externalKey: "ORC-linked", externalUrl: "https://linear.app/test/linked", externalStatus: "open" });
+    await sync([issue("linked", { name: "Shipped", type: "completed" })]);
+    expect(missionRepo.getMissionById(mission.id)?.status).toBe("done");
+  });
   it("skips newly canceled and completed issues while importing active issues", async () => {
     const result = await sync([
       issue("canceled", { name: "Won't do", type: "canceled" }),

@@ -288,8 +288,11 @@ function handleExternalClose(
   const tasks = taskRepo.getTasksByMissionId(missionId);
 
   const allTerminal = tasks.every((t) => TERMINAL_TASK_STATUSES.includes(t.status));
+  const state = issue.rawProviderPayload?.state;
+  const canceledLinear = issue.provider === "linear" && typeof state === "object" &&
+    state !== null && "type" in state && state.type === "canceled";
 
-  if (allTerminal) {
+  if (allTerminal && !canceledLinear) {
     missionRepo.updateMission(missionId, { status: "done" });
 
     emitMissionAuditEvent({
@@ -315,6 +318,9 @@ function handleExternalClose(
     return { action: "closed", missionId, linkId };
   }
 
+  const warning = canceledLinear
+    ? "Linear issue canceled; Orcy mission status was preserved"
+    : "External issue closed while Orcy mission has active tasks";
   const currentLabels = missionRepo.getMissionById(missionId)?.labels ?? [];
   if (!currentLabels.includes("external-closed")) {
     missionRepo.updateMission(missionId, { labels: [...currentLabels, "external-closed"] });
@@ -327,7 +333,7 @@ function handleExternalClose(
         externalIssueLinkId: linkId,
         externalStatus: "closed",
         changedFields: ["labels"],
-        warning: "External issue closed while Orcy mission has active tasks",
+        warning,
       }),
     });
   }
@@ -336,7 +342,7 @@ function handleExternalClose(
     externalStatus: "closed",
     externalUpdatedAt: issue.updatedAt,
     syncStatus: "warning",
-    syncWarning: "External issue closed while Orcy mission has active tasks",
+    syncWarning: warning,
     lastSyncedAt: new Date().toISOString(),
   });
 
