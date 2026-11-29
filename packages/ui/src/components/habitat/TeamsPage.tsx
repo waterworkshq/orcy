@@ -73,6 +73,7 @@ export function TeamsPage() {
 
   const [showCreateOrg, setShowCreateOrg] = useState(false);
   const createOrgGeneration = useRef(0);
+  const cancelledCreateOrgGeneration = useRef<number | null>(null);
   const [showCreateTeam, setShowCreateTeam] = useState(false);
   const [showAddMember, setShowAddMember] = useState(false);
 
@@ -107,13 +108,18 @@ export function TeamsPage() {
     try {
       const org = await api.organizations.create({ name: orgName.trim(), slug: orgSlug || slugify(orgName) });
       await qc.invalidateQueries({ queryKey: queryKeys.organizations.list() });
+      // Clear the submitted draft if its dialog is still current or was only cancelled.
+      // A reopened dialog owns its own draft and must not be changed by this response.
+      if (createOrgGeneration.current === generation ||
+          (cancelledCreateOrgGeneration.current === generation && createOrgGeneration.current === generation + 1)) {
+        setOrgName('');
+        setOrgSlug('');
+      }
       if (generation === createOrgGeneration.current) {
         handleSelectOrg(org);
         setShowAddMember(false);
         setMemberUserId('');
         setMemberRole('member');
-        setOrgName('');
-        setOrgSlug('');
         setShowCreateOrg(false);
       }
       notify.success(`Organization "${org.name}" created`);
@@ -480,7 +486,7 @@ export function TeamsPage() {
                   </div>
                 </div>
                 <div className="mt-4 flex justify-end gap-2">
-                  <Button type="button" variant="ghost" onClick={() => { createOrgGeneration.current++; setShowCreateOrg(false); }}>Cancel</Button>
+                  <Button type="button" variant="ghost" onClick={() => { cancelledCreateOrgGeneration.current = createOrgGeneration.current; createOrgGeneration.current++; setShowCreateOrg(false); }}>Cancel</Button>
                   <Button type="submit">Create</Button>
                 </div>
               </form>

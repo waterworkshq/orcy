@@ -854,7 +854,7 @@ describe('TeamsPage organization creation selection', () => {
     await waitFor(() => expect(memberPosts).toEqual(['/api/teams/new-team/members']));
   });
 
-  it('keeps a newer selection and member form when a cancelled create finishes late', async () => {
+  it.each([false, true])('preserves newer context when a cancelled create finishes late (reopened: %s)', async (reopened) => {
     const pending = deferred<Response>();
     const orgs = [
       { id: 'old-org', name: 'Old Org', slug: 'old-org' },
@@ -886,11 +886,18 @@ describe('TeamsPage organization creation selection', () => {
     fireEvent.click(await screen.findByText('Other Team'));
     fireEvent.click(screen.getByRole('button', { name: 'Add Member' }));
     fireEvent.change(screen.getByPlaceholderText('User UUID'), { target: { value: 'current-draft' } });
+    if (reopened) {
+      fireEvent.click(screen.getByRole('button', { name: 'New Organization' }));
+      fireEvent.change(screen.getByPlaceholderText('Acme Corp'), { target: { value: 'Another Org' } });
+    }
     done = true;
     await act(async () => pending.resolve(json({ organization: created })));
     expect(await screen.findByText('New Org')).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Other Team' })).toBeInTheDocument();
     expect(screen.getByPlaceholderText('User UUID')).toHaveValue('current-draft');
+    if (!reopened) fireEvent.click(screen.getByRole('button', { name: 'New Organization' }));
+    expect(screen.getByPlaceholderText('Acme Corp')).toHaveValue(reopened ? 'Another Org' : '');
+    expect(screen.getByPlaceholderText('acme-corp')).toHaveValue(reopened ? 'another-org' : '');
   });
 
 });
