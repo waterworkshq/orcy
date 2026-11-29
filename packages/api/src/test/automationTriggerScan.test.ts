@@ -560,6 +560,62 @@ describe("sprint_ending scan window", () => {
     expect(sprintRuns(habitat.id)).toHaveLength(1);
   });
 
+  it("keeps the offset before a Date.toString zone comment", async () => {
+    // End is 2026-06-15T18:30Z, overdue at 22:00Z. A comment-blind read would
+    // drop the offset, treat the value as 00:00Z, and fire the rule.
+    vi.setSystemTime(new Date("2026-06-15T22:00:00.000Z"));
+    const habitat = setupHabitat();
+    seedSprint(habitat.id, "Tue Jun 16 2026 00:00:00 GMT+0530 (India Standard Time)", "active");
+    createEnabledRule(habitat.id, "sprint_ending", EVENT_ONLY);
+
+    await runAllScans();
+
+    expect(sprintRuns(habitat.id)).toHaveLength(0);
+  });
+
+  it("keeps a named zone before a trailing zone comment", async () => {
+    // End is 2026-06-16T05:00Z, inside the window at 02:00Z. A comment-blind
+    // read would treat it as 00:00Z, already overdue.
+    vi.setSystemTime(new Date("2026-06-16T02:00:00.000Z"));
+    const habitat = setupHabitat();
+    seedSprint(habitat.id, "Tue, 16 Jun 2026 00:00:00 EST (Eastern Standard Time)", "active");
+    createEnabledRule(habitat.id, "sprint_ending", EVENT_ONLY);
+
+    await runAllScans();
+
+    expect(sprintRuns(habitat.id)).toHaveLength(1);
+  });
+
+  it("keeps the offset before a nested trailing comment", async () => {
+    // Balanced comment removal keeps the offset readable even when the zone
+    // comment itself contains parentheses.
+    vi.setSystemTime(new Date("2026-06-15T22:00:00.000Z"));
+    const habitat = setupHabitat();
+    seedSprint(
+      habitat.id,
+      "Tue Jun 16 2026 00:00:00 GMT+0530 (India Standard Time (IST))",
+      "active",
+    );
+    createEnabledRule(habitat.id, "sprint_ending", EVENT_ONLY);
+
+    await runAllScans();
+
+    expect(sprintRuns(habitat.id)).toHaveLength(0);
+  });
+
+  it("reads an offsetless value with a zone comment as UTC", async () => {
+    // A comment names a zone but is not an explicit offset: 00:00Z, inside at
+    // 23:00Z the previous day.
+    vi.setSystemTime(new Date("2026-06-15T23:00:00.000Z"));
+    const habitat = setupHabitat();
+    seedSprint(habitat.id, "Tue Jun 16 2026 00:00:00 (India Standard Time)", "active");
+    createEnabledRule(habitat.id, "sprint_ending", EVENT_ONLY);
+
+    await runAllScans();
+
+    expect(sprintRuns(habitat.id)).toHaveLength(1);
+  });
+
   it("keeps the instant of a named US zone", async () => {
     const habitat = setupHabitat();
     // RFC 2822 with EST: 2026-06-16T05:00Z, inside the window.

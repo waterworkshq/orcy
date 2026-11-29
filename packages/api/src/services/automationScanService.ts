@@ -507,6 +507,35 @@ async function runMissionBlockedScan(habitatId: string): Promise<ScanReport[]> {
 }
 
 /**
+ * Drop trailing parenthetical time-zone comments such as `(India Standard
+ * Time)`, which `Date.toString` and RFC-adjacent forms append after the
+ * offset. The comment is a name, not an offset: removing it keeps the
+ * preceding offset/zone in terminal position so it is still read, and leaves
+ * an offsetless value offsetless.
+ */
+function withoutTrailingComments(value: string): string {
+  let text = value.trim();
+  while (text.endsWith(")")) {
+    let depth = 0;
+    let start = -1;
+    for (let i = text.length - 1; i >= 0; i -= 1) {
+      const char = text[i];
+      if (char === ")") depth += 1;
+      else if (char === "(") {
+        depth -= 1;
+        if (depth === 0) {
+          start = i;
+          break;
+        }
+      }
+    }
+    if (start === -1) break;
+    text = text.slice(0, start).trim();
+  }
+  return text;
+}
+
+/**
  * Epoch milliseconds of a Sprint's stored `endDate`, or null when it cannot
  * be read as an instant.
  *
@@ -514,18 +543,19 @@ async function runMissionBlockedScan(habitatId: string): Promise<ScanReport[]> {
  * pass's parser: date-only and offsetless datetime text is UTC, an explicit
  * offset keeps its instant). The Sprint write path only requires
  * `Date.parse`, so the non-ISO values it also accepts are read here with the
- * same rule: an explicit numeric offset or a named zone `Date.parse` knows
- * (GMT/UTC and the US zones) keeps its instant, and offsetless text is read
- * as UTC rather than the host's local zone. Anything else is null.
+ * same rule after trailing zone comments are removed: an explicit numeric
+ * offset or a named zone `Date.parse` knows (GMT/UTC and the US zones) keeps
+ * its instant, and offsetless text is read as UTC rather than the host's
+ * local zone. Anything else is null.
  */
 function sprintEndEpochMs(value: string): number | null {
   const canonical = storedDeadlineEpochMs(value);
   if (canonical !== null) return canonical;
-  const trimmed = value.trim();
-  if (trimmed === "") return null;
+  const text = withoutTrailingComments(value);
+  if (text === "") return null;
   const hasOffset =
-    /(?:Z|[+-]\d{2}:?\d{2}|(?:GMT|UTC)(?:[+-]\d{2}:?\d{2})?|[ECMP][SD]T)$/i.test(trimmed);
-  const parsed = Date.parse(hasOffset ? trimmed : `${trimmed} UTC`);
+    /(?:Z|[+-]\d{2}:?\d{2}|(?:GMT|UTC)(?:[+-]\d{2}:?\d{2})?|[ECMP][SD]T)$/i.test(text);
+  const parsed = Date.parse(hasOffset ? text : `${text} UTC`);
   return Number.isNaN(parsed) ? null : parsed;
 }
 
