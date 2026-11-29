@@ -101,6 +101,11 @@ export function TeamsPage() {
   function handleSelectOrg(org: Organization) {
     setSelectedOrg(org);
     setSelectedTeam(null);
+    // Selecting an organization is a roster change: close the member form and
+    // drop its draft so an old user id/role can never reach the next team.
+    setShowAddMember(false);
+    setMemberUserId('');
+    setMemberRole('member');
   }
 
   async function handleCreateOrg(e: React.FormEvent) {
@@ -121,9 +126,6 @@ export function TeamsPage() {
       }
       if (generation === createOrgGeneration.current) {
         handleSelectOrg(org);
-        setShowAddMember(false);
-        setMemberUserId('');
-        setMemberRole('member');
         setShowCreateOrg(false);
       }
       notify.success(`Organization "${org.name}" created`);

@@ -854,6 +854,53 @@ describe('TeamsPage organization creation selection', () => {
     await waitFor(() => expect(memberPosts).toEqual(['/api/teams/new-team/members']));
   });
 
+  it('closes the member form and clears its draft on explicit organization switch', async () => {
+    const orgA = { id: 'org-a', name: 'Org A', slug: 'org-a' };
+    const orgB = { id: 'org-b', name: 'Org B', slug: 'org-b' };
+    const teamA = { id: 'team-a', organizationId: orgA.id, name: 'Team A', slug: 'team-a' };
+    const teamB = { id: 'team-b', organizationId: orgB.id, name: 'Team B', slug: 'team-b' };
+    const memberPosts: string[] = [];
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/organizations') return Promise.resolve(json({ organizations: [orgA, orgB] }));
+      if (url === '/api/organizations/org-a/teams') return Promise.resolve(json({ teams: [teamA] }));
+      if (url === '/api/organizations/org-b/teams') return Promise.resolve(json({ teams: [teamB] }));
+      if (url.startsWith('/api/teams/') && url.endsWith('/members')) {
+        if (init?.method === 'POST') {
+          memberPosts.push(url);
+          return Promise.resolve(json({ member: {} }));
+        }
+        return Promise.resolve(json({ members: [] }));
+      }
+      if (url === '/api/agents') return Promise.resolve(json({ agents: [] }));
+      if (url === '/api/habitats') return Promise.resolve(json({ habitats: [] }));
+      if (url === '/api/users/me/teams') return Promise.resolve(json({ teams: [] }));
+      return Promise.resolve(json({ error: `Unexpected URL ${url}` }, 404));
+    }));
+
+    mountTeamsRoute();
+    fireEvent.click(await screen.findByText('Org A'));
+    fireEvent.click(await screen.findByText('Team A'));
+    await screen.findByText('No members yet.');
+    fireEvent.click(screen.getByRole('button', { name: 'Add Member' }));
+    fireEvent.change(screen.getByPlaceholderText('User UUID'), { target: { value: 'stale-user' } });
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'admin' } });
+
+    fireEvent.click(screen.getByText('Org B'));
+    fireEvent.click(await screen.findByText('Team B'));
+    await screen.findByText('No members yet.');
+    expect(screen.queryByPlaceholderText('User UUID')).toBeNull();
+    expect(screen.queryByRole('combobox')).toBeNull();
+    expect(memberPosts).toEqual([]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add Member' }));
+    expect(screen.getByPlaceholderText('User UUID')).toHaveValue('');
+    expect(screen.getByRole('combobox')).toHaveValue('member');
+    fireEvent.change(screen.getByPlaceholderText('User UUID'), { target: { value: 'new-user' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    await waitFor(() => expect(memberPosts).toEqual(['/api/teams/team-b/members']));
+  });
+
   it.each([false, true])('preserves newer context when a cancelled create finishes late (reopened: %s)', async (reopened) => {
     const pending = deferred<Response>();
     const orgs = [
