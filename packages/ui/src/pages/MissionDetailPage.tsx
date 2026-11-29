@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/index.js";
 import { ApiError } from "../api/transport.js";
 import { useSSE } from "../hooks/useSSE.js";
+import { useSessionLiveness } from "../lib/sessionState.js";
 import { queryKeys } from "../lib/queryKeys.js";
 import { Button } from "../components/ui/Button.js";
 import {
@@ -33,17 +34,28 @@ import type { MissionEvent } from "../types/index.js";
 
 function MissionStream({ missionId, habitatId }: { missionId: string; habitatId: string }) {
   const client = useQueryClient();
+  const isSessionActive = useSessionLiveness();
   const active = useRef(false);
+  const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useLayoutEffect(() => {
     active.current = true;
     return () => {
       active.current = false;
+      if (refreshTimer.current !== null) clearTimeout(refreshTimer.current);
+      refreshTimer.current = null;
     };
   }, []);
   const refresh = () => {
-    if (active.current) {
-      void client.invalidateQueries({ queryKey: queryKeys.missions.details(missionId), exact: true });
-    }
+    if (!active.current || !isSessionActive()) return;
+    const queryKey = queryKeys.missions.details(missionId);
+    void client.invalidateQueries({ queryKey, exact: true, refetchType: "none" });
+    // A fixed window bounds requests during a continuous burst without
+    // postponing the refresh indefinitely. Later windows reconcile again.
+    if (refreshTimer.current !== null) return;
+    refreshTimer.current = setTimeout(() => {
+      refreshTimer.current = null;
+      if (active.current && isSessionActive()) void client.refetchQueries({ queryKey, exact: true });
+    }, 50);
   };
   useSSE(habitatId, undefined, {
     // Reconcile changes between the details read and each stream opening.
@@ -52,7 +64,8 @@ function MissionStream({ missionId, habitatId }: { missionId: string; habitatId:
       if (!active.current) return;
       if (
         event.type !== "task.created" && event.type !== "task.updated" &&
-        event.type !== "task.moved" && event.type !== "task.deleted"
+        event.type !== "task.moved" && event.type !== "task.deleted" &&
+        event.type !== "task.priority_changed" && event.type !== "task.retry_scheduled"
       ) return;
       const taskId = "id" in event.data ? event.data.id : event.data.taskId;
       const current = client.getQueryData<{ tasks: { id: string }[] }>(
@@ -162,7 +175,7 @@ export function MissionDetailPage() {
 
   const { data, isLoading, error } = useQuery({
     queryKey: queryKeys.missions.details(id ?? ""),
-    queryFn: () => api.missions.details(id!),
+    queryFn: ({ signal }) => api.missions.details(id!, signal),
     enabled: !!id,
     staleTime: 30 * 1000,
   });
