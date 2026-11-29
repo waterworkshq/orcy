@@ -1,0 +1,614 @@
+import React from "react";
+import { afterEach, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import App from "./App.js";
+import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
+import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
+import { MissionDetailPage } from "./pages/MissionDetailPage.js";
+import { useMissionDetails } from "./lib/useHabitatData.js";
+import { queryKeys } from "./lib/queryKeys.js";
+import { SessionStateProvider, useAccountSession } from "./lib/sessionState.js";
+
+class Stream {
+  static instances: Stream[] = [];
+  handlers: Record<string, (event: any) => void> = {};
+  close = vi.fn();
+  constructor(public url: string) { Stream.instances.push(this); }
+  addEventListener(type: string, handler: (event: any) => void) { this.handlers[type] = handler; }
+  emit(type: string) { this.handlers[type]?.({}); }
+  message(event: object) { this.handlers.message?.({ data: JSON.stringify(event) }); }
+}
+
+const progress = { total: 1, pending: 1, claimed: 0, inProgress: 0, submitted: 0, approved: 0, done: 0, failed: 0, rejected: 0, percentage: 0 };
+const mission = { id: "m1", habitatId: "h1", title: "Mission One", description: "", acceptanceCriteria: "", priority: "medium", status: "in_progress", labels: [], dependsOn: [], blocks: [], progress, createdAt: "2024-01-01T00:00:00Z", updatedAt: "2024-01-01T00:00:00Z" };
+const task = { id: "t1", missionId: "m1", title: "Before update", status: "pending", priority: "medium", labels: [], artifacts: [], requiredCapabilities: [] };
+
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); localStorage.clear(); Stream.instances = []; });
+
+it("refreshes a Mission task after a delivered task update", async () => {
+  let title = task.title;
+  vi.stubGlobal("EventSource", Stream);
+  vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+    const path = new URL(input, "http://localhost").pathname;
+    const body = path === "/api/auth/stream-token" ? { token: "stream" }
+      : path === "/api/missions/m1/details" ? { mission, tasks: [{ ...task, title }], events: [], progress: { completed: 0, total: 1, percentage: 0, byStatus: { pending: 1 } }, dependencies: { dependsOn: [], blocks: [] } }
+      : path === "/api/agents" ? { agents: [] } : {};
+    return { ok: true, status: 200, headers: new Headers(), json: async () => body };
+  }));
+  localStorage.setItem("orcy_token", "synthetic");
+  history.replaceState({}, "", "/missions/m1");
+  render(<App />);
+  await screen.findAllByText("Before update");
+  await waitFor(() => expect(Stream.instances).toHaveLength(1));
+  title = "After update";
+  const detailsCalls = () => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes("/missions/m1/details")).length;
+  const before = detailsCalls();
+  act(() => Stream.instances[0].message({ type: "task.updated", data: { ...task, id: "other", missionId: "m2" } }));
+  act(() => Stream.instances[0].message({ type: "mission.moved", data: { missionId: "m2", fromColumnId: "a", toColumnId: "b" } }));
+  act(() => Stream.instances[0].message({ type: "habitat.updated", data: { id: "h2" } }));
+  expect(detailsCalls()).toBe(before);
+  act(() => Stream.instances[0].message({ type: "task.updated", data: { ...task, title } }));
+  expect(await screen.findAllByText("After update")).toBeTruthy();
+});
+
+
+it("ignores a failed stream before its replacement connects", async () => {
+  let title = task.title;
+  vi.stubGlobal("EventSource", Stream);
+  vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+    const path = new URL(input, "http://localhost").pathname;
+    const body = path === "/api/auth/stream-token" ? { token: "stream" }
+      : path === "/api/missions/m1/details" ? { mission, tasks: [{ ...task, title }], events: [], progress: { completed: 0, total: 1, percentage: 0, byStatus: {} }, dependencies: { dependsOn: [], blocks: [] } }
+      : path === "/api/agents" ? { agents: [] } : {};
+    return { ok: true, status: 200, headers: new Headers(), json: async () => body };
+  }));
+  localStorage.setItem("orcy_token", "synthetic");
+  history.replaceState({}, "", "/missions/m1");
+  render(<App />);
+  await screen.findAllByText("Before update");
+  await waitFor(() => expect(Stream.instances).toHaveLength(1));
+  const old = Stream.instances[0];
+  act(() => old.emit("error"));
+  title = "Retired update";
+  const count = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes("/missions/m1/details")).length;
+  act(() => old.message({ type: "task.updated", data: { ...task, title } }));
+  await act(async () => { await Promise.resolve(); });
+  expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes("/missions/m1/details"))).toHaveLength(count);
+  expect(screen.queryAllByText("Retired update")).toHaveLength(0);
+});
+
+
+it("replaces the Habitat stream after navigating through a Mission card", async () => {
+  let title = task.title;
+  vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }));
+  const column = { id: "c1", habitatId: "h1", name: "Todo", order: 0, isTerminal: false };
+  const boardMission = { ...mission, columnId: "c1" };
+  vi.stubGlobal("EventSource", Stream);
+  vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+    const path = new URL(input, "http://localhost").pathname;
+    const body = path === "/api/auth/stream-token" ? { token: "stream" }
+      : path === "/api/habitats/h1" ? { habitat: { id: "h1", name: "Habitat One", columns: [column] }, columns: [column], missions: [boardMission] }
+      : path === "/api/missions/m1/details" ? { mission: boardMission, tasks: [{ ...task, title }], events: [], progress: { completed: 0, total: 1, percentage: 0, byStatus: {} }, dependencies: { dependsOn: [], blocks: [] } }
+      : path === "/api/agents" ? { agents: [] } : path.endsWith("/tasks") ? { tasks: [] } : { missions: [], total: 0, savedFilters: [] };
+    return { ok: true, status: 200, headers: new Headers(), json: async () => body };
+  }));
+  localStorage.setItem("orcy_token", "synthetic");
+  history.replaceState({}, "", "/habitats/h1");
+  render(<App />);
+  const card = await screen.findByTestId("feature-card-m1");
+  await waitFor(() => expect(Stream.instances).toHaveLength(1));
+  const old = Stream.instances[0];
+  fireEvent.click(card);
+  await screen.findAllByText("Before update");
+  await waitFor(() => expect(Stream.instances).toHaveLength(2));
+  expect(old.close).toHaveBeenCalled();
+  title = "Card navigation update";
+  act(() => Stream.instances[1].message({ type: "task.updated", data: { ...task, title } }));
+  expect(await screen.findAllByText("Card navigation update")).not.toHaveLength(0);
+});
+
+it("retires the stream on Mission switches within and across Habitats", async () => {
+  const calls: string[] = [];
+  vi.stubGlobal("EventSource", Stream);
+  vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+    const path = new URL(input, "http://localhost").pathname;
+    calls.push(path);
+    const match = path.match(/^\/api\/missions\/(m[123])\/details$/);
+    const id = match?.[1];
+    const body = path === "/api/auth/stream-token" ? { token: "stream" }
+      : id ? { mission: { ...mission, id, habitatId: id === "m3" ? "h2" : "h1", title: `Mission ${id}` }, tasks: [{ ...task, id: `t-${id}`, missionId: id, title: `Task ${id}` }], events: [], progress: { completed: 0, total: 1, percentage: 0, byStatus: {} }, dependencies: { dependsOn: [], blocks: [] } }
+      : path === "/api/agents" ? { agents: [] } : {};
+    return { ok: true, status: 200, headers: new Headers(), json: async () => body };
+  }));
+  localStorage.setItem("orcy_token", "synthetic");
+  history.replaceState({}, "", "/missions/m1");
+  const view = render(<App />);
+  await screen.findAllByText("Task m1");
+  await waitFor(() => expect(Stream.instances).toHaveLength(1));
+  const first = Stream.instances[0];
+  const m1Reads = calls.filter((path) => path === "/api/missions/m1/details").length;
+  act(() => first.message({ type: "task.updated", data: { ...task, id: "t-m1", missionId: "m1" } }));
+  act(() => { history.pushState({}, "", "/missions/m2"); window.dispatchEvent(new PopStateEvent("popstate")); });
+  await screen.findAllByText("Task m2");
+  await waitFor(() => expect(Stream.instances).toHaveLength(2));
+  expect(first.close).toHaveBeenCalled();
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 100)); });
+  expect(calls.filter((path) => path === "/api/missions/m1/details")).toHaveLength(m1Reads);
+  const second = Stream.instances[1];
+  let count = calls.filter((path) => path.endsWith("/details")).length;
+  act(() => first.message({ type: "task.updated", data: { ...task, missionId: "m2" } }));
+  expect(calls.filter((path) => path.endsWith("/details"))).toHaveLength(count);
+  act(() => { history.pushState({}, "", "/missions/m3"); window.dispatchEvent(new PopStateEvent("popstate")); });
+  await screen.findAllByText("Task m3");
+  await waitFor(() => expect(Stream.instances).toHaveLength(3));
+  expect(second.close).toHaveBeenCalled();
+  expect(Stream.instances[2].url).toContain("/habitats/h2/");
+  count = calls.filter((path) => path.endsWith("/details")).length;
+  act(() => second.message({ type: "task.deleted", data: { taskId: "t-m3" } }));
+  expect(calls.filter((path) => path.endsWith("/details"))).toHaveLength(count);
+  const last = Stream.instances[2];
+  view.unmount();
+  expect(last.close).toHaveBeenCalled();
+  act(() => last.message({ type: "task.deleted", data: { taskId: "t-m3" } }));
+  expect(calls.filter((path) => path.endsWith("/details"))).toHaveLength(count);
+});
+
+it("does not install a delayed token for a retired Mission", async () => {
+  let release!: (value: any) => void;
+  let tokenCalls = 0;
+  vi.stubGlobal("EventSource", Stream);
+  vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+    const path = new URL(input, "http://localhost").pathname;
+    if (path === "/api/auth/stream-token" && ++tokenCalls === 1) return new Promise((resolve) => { release = resolve; });
+    const id = path.includes("/m2/") ? "m2" : "m1";
+    const body = path === "/api/auth/stream-token" ? { token: "stream" }
+      : path.endsWith("/details") ? { mission: { ...mission, id, habitatId: id === "m1" ? "h1" : "h2" }, tasks: [{ ...task, title: `Task ${id}`, missionId: id }], events: [], progress: { completed: 0, total: 1, percentage: 0, byStatus: {} }, dependencies: { dependsOn: [], blocks: [] } }
+      : path === "/api/agents" ? { agents: [] } : {};
+    return { ok: true, status: 200, headers: new Headers(), json: async () => body };
+  }));
+  localStorage.setItem("orcy_token", "synthetic");
+  history.replaceState({}, "", "/missions/m1");
+  render(<App />);
+  await screen.findAllByText("Task m1");
+  await waitFor(() => expect(tokenCalls).toBe(1));
+  act(() => { history.pushState({}, "", "/missions/m2"); window.dispatchEvent(new PopStateEvent("popstate")); });
+  await screen.findAllByText("Task m2");
+  await waitFor(() => expect(Stream.instances).toHaveLength(1));
+  await act(async () => release({ ok: true, json: async () => ({ token: "late" }) }));
+  expect(Stream.instances).toHaveLength(1);
+  expect(Stream.instances[0].url).toContain("/habitats/h2/");
+});
+
+it("reconciles the initial connection gap and handles Task identity-only events", async () => {
+  let tasks = [{ ...task }];
+  vi.stubGlobal("EventSource", Stream);
+  vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+    const path = new URL(input, "http://localhost").pathname;
+    const body = path === "/api/auth/stream-token" ? { token: "stream" }
+      : path === "/api/missions/m1/details" ? { mission, tasks: [...tasks], events: [], progress: { completed: 0, total: tasks.length, percentage: 0, byStatus: {} }, dependencies: { dependsOn: [], blocks: [] } }
+      : path === "/api/agents" ? { agents: [] } : {};
+    return { ok: true, status: 200, headers: new Headers(), json: async () => body };
+  }));
+  localStorage.setItem("orcy_token", "synthetic");
+  history.replaceState({}, "", "/missions/m1");
+  render(<App />);
+  await screen.findAllByText("Before update");
+  await waitFor(() => expect(Stream.instances).toHaveLength(1));
+  tasks = [{ ...task, title: "During connection" }];
+  act(() => Stream.instances[0].emit("open"));
+  await screen.findAllByText("During connection");
+  tasks = [{ ...task, title: "Moved task" }];
+  act(() => Stream.instances[0].message({ type: "task.moved", data: { taskId: "t1", fromColumn: "a", toColumn: "b" } }));
+  await screen.findAllByText("Moved task");
+  tasks = [];
+  act(() => Stream.instances[0].message({ type: "task.deleted", data: { taskId: "t1" } }));
+  await waitFor(() => expect(screen.queryAllByText("Moved task")).toHaveLength(0));
+  tasks = [{ ...task, id: "t2", title: "Created task" }];
+  act(() => Stream.instances[0].message({ type: "task.created", data: tasks[0] }));
+  await screen.findAllByText("Created task");
+});
+
+it("ignores an old stream after the account is replaced", async () => {
+  vi.stubGlobal("EventSource", Stream);
+  vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+    const path = new URL(input, "http://localhost").pathname;
+    const body = path === "/api/auth/stream-token" ? { token: "stream" }
+      : path === "/api/missions/m1/details" ? { mission, tasks: [task], events: [], progress: { completed: 0, total: 1, percentage: 0, byStatus: {} }, dependencies: { dependsOn: [], blocks: [] } }
+      : path === "/api/agents" ? { agents: [] } : {};
+    return { ok: true, status: 200, headers: new Headers(), json: async () => body };
+  }));
+  localStorage.setItem("orcy_token", "synthetic");
+  history.replaceState({}, "", "/missions/m1");
+  render(<App />);
+  await screen.findAllByText("Before update");
+  await waitFor(() => expect(Stream.instances).toHaveLength(1));
+  const old = Stream.instances[0];
+  const beforeLogout = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes("/missions/m1/details")).length;
+  act(() => old.message({ type: "task.updated", data: task }));
+  fireEvent.click(screen.getByTestId("user-avatar-btn"));
+  fireEvent.click(screen.getByTestId("user-menu-logout"));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 100)); });
+  expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes("/missions/m1/details"))).toHaveLength(beforeLogout);
+  await waitFor(() => expect(old.close).toHaveBeenCalled());
+  const count = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes("/missions/m1/details")).length;
+  act(() => old.message({ type: "task.updated", data: task }));
+  expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes("/missions/m1/details"))).toHaveLength(count);
+});
+
+it("keeps the Mission stream through a transient details failure and heals on a later event", async () => {
+  let fail = false;
+  let title = task.title;
+  let failures = 0;
+  vi.stubGlobal("EventSource", Stream);
+  vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+    const path = new URL(input, "http://localhost").pathname;
+    if (path === "/api/missions/m1/details" && fail) {
+      failures++;
+      return { ok: false, status: 503, headers: new Headers(), json: async () => ({ error: "Unavailable" }) };
+    }
+    const body = path === "/api/auth/stream-token" ? { token: "stream" }
+      : path === "/api/missions/m1/details" ? { mission, tasks: [{ ...task, title }], events: [], progress: { completed: 0, total: 1, percentage: 0, byStatus: {} }, dependencies: { dependsOn: [], blocks: [] } }
+      : path === "/api/agents" ? { agents: [] } : {};
+    return { ok: true, status: 200, headers: new Headers(), json: async () => body };
+  }));
+  localStorage.setItem("orcy_token", "synthetic");
+  history.replaceState({}, "", "/missions/m1");
+  render(<App />);
+  await screen.findAllByText("Before update");
+  await waitFor(() => expect(Stream.instances).toHaveLength(1));
+  const stream = Stream.instances[0];
+  fail = true;
+  act(() => stream.message({ type: "task.updated", data: task }));
+  await waitFor(() => expect(failures).toBe(2), { timeout: 4000 });
+  await waitFor(() => expect(screen.getAllByText("Before update").length).toBeGreaterThan(0));
+  expect(stream.close).not.toHaveBeenCalled();
+  fail = false;
+  title = "Recovered task";
+  act(() => stream.message({ type: "task.updated", data: { ...task, title } }));
+  expect(await screen.findAllByText("Recovered task")).not.toHaveLength(0);
+});
+
+it.each([401, 403, 404])("retires previously displayed Mission data after a %i response", async (status) => {
+  let denied = false;
+  vi.stubGlobal("EventSource", Stream);
+  vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+    const path = new URL(input, "http://localhost").pathname;
+    if (path === "/api/missions/m1/details" && denied) {
+      return { ok: false, status, headers: new Headers(), json: async () => ({ error: "Denied" }) };
+    }
+    const body = path === "/api/auth/stream-token" ? { token: "stream" }
+      : path === "/api/missions/m1/details" ? { mission, tasks: [task], events: [], progress: { completed: 0, total: 1, percentage: 0, byStatus: {} }, dependencies: { dependsOn: [], blocks: [] } }
+      : path === "/api/agents" ? { agents: [] } : {};
+    return { ok: true, status: 200, headers: new Headers(), json: async () => body };
+  }));
+  localStorage.setItem("orcy_token", "synthetic");
+  history.replaceState({}, "", "/missions/m1");
+  render(<App />);
+  await screen.findAllByText("Before update");
+  await waitFor(() => expect(Stream.instances).toHaveLength(1));
+  const stream = Stream.instances[0];
+  denied = true;
+  act(() => stream.message({ type: "task.updated", data: task }));
+  await screen.findByText(status === 404 ? "Mission not found" : "Failed to load mission", {}, { timeout: 4000 });
+  expect(screen.queryAllByText("Before update")).toHaveLength(0);
+  await waitFor(() => expect(stream.close).toHaveBeenCalled());
+});
+
+it("reconciles Mission changes made while its stream is disconnected", async () => {
+  let title = task.title;
+  vi.stubGlobal("EventSource", Stream);
+  vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+    const path = new URL(input, "http://localhost").pathname;
+    const body = path === "/api/auth/stream-token" ? { token: "stream" }
+      : path === "/api/missions/m1/details" ? { mission, tasks: [{ ...task, title }], events: [], progress: { completed: 0, total: 1, percentage: 0, byStatus: {} }, dependencies: { dependsOn: [], blocks: [] } }
+      : path === "/api/agents" ? { agents: [] } : {};
+    return { ok: true, status: 200, headers: new Headers(), json: async () => body };
+  }));
+  localStorage.setItem("orcy_token", "synthetic");
+  history.replaceState({}, "", "/missions/m1");
+  render(<App />);
+  await screen.findAllByText("Before update");
+  await waitFor(() => expect(Stream.instances).toHaveLength(1));
+  const first = Stream.instances[0];
+  act(() => first.emit("open"));
+  await waitFor(() => expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes("/missions/m1/details")).length).toBe(2));
+  act(() => first.emit("error"));
+  title = "Changed during disconnect";
+  await waitFor(() => expect(Stream.instances).toHaveLength(2), { timeout: 2500 });
+  act(() => Stream.instances[1].emit("open"));
+  expect(await screen.findAllByText("Changed during disconnect")).not.toHaveLength(0);
+});
+
+it("reloads authoritative Task data for priority and scheduled retry events only when the Task belongs to this Mission", async () => {
+  let current = { ...task, nextRetryAt: null as string | null };
+  const reads: typeof current[] = [];
+  vi.stubGlobal("EventSource", Stream);
+  vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+    const path = new URL(input, "http://localhost").pathname;
+    if (path === "/api/missions/m1/details") reads.push({ ...current });
+    const body = path === "/api/auth/stream-token" ? { token: "stream" }
+      : path === "/api/missions/m1/details" ? { mission, tasks: [{ ...current }], events: [], progress: { completed: 0, total: 1, percentage: 0, byStatus: {} }, dependencies: { dependsOn: [], blocks: [] } }
+      : path === "/api/agents" ? { agents: [] } : {};
+    return { ok: true, status: 200, headers: new Headers(), json: async () => body };
+  }));
+  localStorage.setItem("orcy_token", "synthetic");
+  history.replaceState({}, "", "/missions/m1");
+  render(<App />);
+  await screen.findAllByText("Before update");
+  await waitFor(() => expect(Stream.instances).toHaveLength(1));
+  const stream = Stream.instances[0];
+  const initial = reads.length;
+  act(() => {
+    stream.message({ type: "task.priority_changed", data: { taskId: "other", oldPriority: "low", newPriority: "high", ruleName: "rule", score: 1 } });
+    stream.message({ type: "task.retry_scheduled", data: { taskId: "other", retryCount: 1, nextRetryAt: "2030-01-01T00:00:00Z" } });
+    stream.message({ type: "task.watcher_notify", data: { taskId: "t1" } });
+    stream.message({ type: "mission.moved", data: { missionId: "other", fromColumnId: "a", toColumnId: "b" } });
+    stream.message({ type: "habitat.updated", data: { id: "h2" } });
+  });
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 100)); });
+  expect(reads).toHaveLength(initial);
+  current = { ...current, priority: "high", title: "Priority changed" };
+  act(() => stream.message({ type: "task.priority_changed", data: { taskId: "t1", oldPriority: "medium", newPriority: "high", ruleName: "rule", score: 1 } }));
+  await screen.findAllByText("Priority changed");
+  expect(reads.at(-1)?.priority).toBe("high");
+  expect(screen.getAllByText("high").length).toBeGreaterThan(0);
+  current = { ...current, title: "Retry scheduled", nextRetryAt: "2030-01-01T00:00:00Z" };
+  act(() => stream.message({ type: "task.retry_scheduled", data: { taskId: "t1", retryCount: 1, nextRetryAt: current.nextRetryAt } }));
+  await screen.findAllByText("Retry scheduled");
+  expect(reads.at(-1)?.nextRetryAt).toBe("2030-01-01T00:00:00Z");
+});
+
+it("bounds a burst of Mission reads and refreshes again after a later event during a held read", async () => {
+  let title = task.title;
+  let hold = false;
+  const starts: Array<{ signal?: AbortSignal; release: () => void; aborted: boolean }> = [];
+  vi.stubGlobal("EventSource", Stream);
+  vi.stubGlobal("fetch", vi.fn(async (input: string, options: RequestInit = {}) => {
+    const path = new URL(input, "http://localhost").pathname;
+    const snapshot = title;
+    if (path === "/api/missions/m1/details" && hold) {
+      await new Promise<void>((resolve, reject) => {
+        const entry = { signal: options.signal ?? undefined, release: resolve, aborted: false };
+        starts.push(entry);
+        options.signal?.addEventListener("abort", () => { entry.aborted = true; reject(new DOMException("Aborted", "AbortError")); });
+      });
+    }
+    const body = path === "/api/auth/stream-token" ? { token: "stream" }
+      : path === "/api/missions/m1/details" ? { mission, tasks: [{ ...task, title: snapshot }], events: [], progress: { completed: 0, total: 1, percentage: 0, byStatus: {} }, dependencies: { dependsOn: [], blocks: [] } }
+      : path === "/api/agents" ? { agents: [] } : {};
+    return { ok: true, status: 200, headers: new Headers(), json: async () => body };
+  }));
+  localStorage.setItem("orcy_token", "synthetic");
+  history.replaceState({}, "", "/missions/m1");
+  const view = render(<App />);
+  await screen.findAllByText("Before update");
+  await waitFor(() => expect(Stream.instances).toHaveLength(1));
+  const stream = Stream.instances[0];
+  hold = true;
+  title = "First burst";
+  act(() => {
+    for (let i = 0; i < 3; i++) stream.message({ type: "task.updated", data: task });
+  });
+  await waitFor(() => expect(starts.length).toBeGreaterThan(0));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 100)); });
+  expect(starts).toHaveLength(1);
+  expect(starts[0].signal).toBeDefined();
+  for (let i = 0; i < 3; i++) {
+    title = `During held read ${i}`;
+    act(() => stream.message({ type: "task.updated", data: task }));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 70)); });
+    expect(starts).toHaveLength(1);
+    expect(starts[0].aborted).toBe(false);
+  }
+  title = "Final authoritative";
+  act(() => stream.message({ type: "task.updated", data: task }));
+  await act(async () => starts[0].release());
+  await screen.findAllByText("First burst");
+  await waitFor(() => expect(starts).toHaveLength(2));
+  title = "Last event during traffic";
+  act(() => stream.message({ type: "task.updated", data: task }));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 70)); });
+  expect(starts).toHaveLength(2);
+  expect(starts[1].aborted).toBe(false);
+  await act(async () => starts[1].release());
+  await screen.findAllByText("Final authoritative");
+  await waitFor(() => expect(starts).toHaveLength(3));
+  await act(async () => starts[2].release());
+  await screen.findAllByText("Last event during traffic");
+  view.unmount();
+});
+
+it("refreshes during a sustained event burst and catches its final change", async () => {
+  let title = task.title;
+  let reads = 0;
+  vi.stubGlobal("EventSource", Stream);
+  vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+    const path = new URL(input, "http://localhost").pathname;
+    if (path === "/api/missions/m1/details") reads++;
+    const body = path === "/api/auth/stream-token" ? { token: "stream" }
+      : path === "/api/missions/m1/details" ? { mission, tasks: [{ ...task, title }], events: [], progress: { completed: 0, total: 1, percentage: 0, byStatus: {} }, dependencies: { dependsOn: [], blocks: [] } }
+      : path === "/api/agents" ? { agents: [] } : {};
+    return { ok: true, status: 200, headers: new Headers(), json: async () => body };
+  }));
+  localStorage.setItem("orcy_token", "synthetic");
+  history.replaceState({}, "", "/missions/m1");
+  render(<App />);
+  await screen.findAllByText("Before update");
+  await waitFor(() => expect(Stream.instances).toHaveLength(1));
+  const before = reads;
+  for (let i = 0; i < 6; i++) {
+    title = `Burst revision ${i}`;
+    act(() => Stream.instances[0].message({ type: "task.updated", data: task }));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 25)); });
+    if (i === 3) expect(reads).toBeGreaterThan(before);
+  }
+  await screen.findAllByText("Burst revision 5");
+});
+
+it.each(["route", "account"])("does not start a trailing read after %s retirement during a held read", async (retirement) => {
+  let hold = false;
+  let heldStarts = 0;
+  let aborted = false;
+  vi.stubGlobal("EventSource", Stream);
+  vi.stubGlobal("fetch", vi.fn(async (input: string, options: RequestInit = {}) => {
+    const path = new URL(input, "http://localhost").pathname;
+    if (hold && path === "/api/missions/m1/details") {
+      heldStarts++;
+      await new Promise<void>((_resolve, reject) => {
+        options.signal?.addEventListener("abort", () => { aborted = true; reject(new DOMException("Aborted", "AbortError")); });
+      });
+    }
+    const body = path === "/api/auth/stream-token" ? { token: "stream" }
+      : path === "/api/missions/m1/details" ? { mission, tasks: [task], events: [], progress: { completed: 0, total: 1, percentage: 0, byStatus: {} }, dependencies: { dependsOn: [], blocks: [] } }
+      : path === "/api/agents" ? { agents: [] } : {};
+    return { ok: true, status: 200, headers: new Headers(), json: async () => body };
+  }));
+  localStorage.setItem("orcy_token", "synthetic");
+  history.replaceState({}, "", "/missions/m1");
+  render(<App />);
+  await screen.findAllByText("Before update");
+  await waitFor(() => expect(Stream.instances).toHaveLength(1));
+  hold = true;
+  act(() => Stream.instances[0].message({ type: "task.updated", data: task }));
+  await waitFor(() => expect(heldStarts).toBe(1));
+  act(() => Stream.instances[0].message({ type: "task.updated", data: task }));
+  if (retirement === "route") {
+    act(() => { history.pushState({}, "", "/"); window.dispatchEvent(new PopStateEvent("popstate")); });
+  } else {
+    fireEvent.click(screen.getByTestId("user-avatar-btn"));
+    fireEvent.click(screen.getByTestId("user-menu-logout"));
+  }
+  await waitFor(() => expect(aborted).toBe(true));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 150)); });
+  expect(heldStarts).toBe(1);
+});
+
+it("retains staleness when leaving before a dirty trailing read", async () => {
+  let title = "Before update";
+  let hold = false;
+  let release!: () => void;
+  let m1Reads = 0;
+  vi.stubGlobal("EventSource", Stream);
+  vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+    const path = new URL(input, "http://localhost").pathname;
+    const snapshot = title;
+    if (path === "/api/missions/m1/details") {
+      m1Reads++;
+      if (hold) { hold = false; await new Promise<void>((resolve) => { release = resolve; }); }
+    }
+    const id = path.includes("/m2/") ? "m2" : "m1";
+    const body = path === "/api/auth/stream-token" ? { token: "stream" }
+      : path.endsWith("/details") ? { mission: { ...mission, id }, tasks: [{ ...task, missionId: id, title: id === "m1" ? snapshot : "Other Mission task" }], events: [], progress: { completed: 0, total: 1, percentage: 0, byStatus: {} }, dependencies: { dependsOn: [], blocks: [] } }
+      : path === "/api/agents" ? { agents: [] } : {};
+    return { ok: true, status: 200, headers: new Headers(), json: async () => body };
+  }));
+  localStorage.setItem("orcy_token", "synthetic");
+  history.replaceState({}, "", "/missions/m1");
+  render(<App />);
+  await screen.findAllByText("Before update");
+  await waitFor(() => expect(Stream.instances).toHaveLength(1));
+  hold = true;
+  title = "Intermediate task";
+  act(() => Stream.instances[0].message({ type: "task.updated", data: task }));
+  await waitFor(() => expect(m1Reads).toBe(2));
+  title = "Latest task";
+  act(() => Stream.instances[0].message({ type: "task.updated", data: task }));
+  await act(async () => release());
+  await screen.findAllByText("Intermediate task");
+  act(() => { history.pushState({}, "", "/missions/m2"); window.dispatchEvent(new PopStateEvent("popstate")); });
+  await screen.findAllByText("Other Mission task");
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 100)); });
+  expect(m1Reads).toBe(2);
+  act(() => { history.pushState({}, "", "/missions/m1"); window.dispatchEvent(new PopStateEvent("popstate")); });
+  await screen.findAllByText("Latest task");
+  expect(m1Reads).toBe(3);
+});
+
+
+it.each([false, true])("preserves an event across navigation during an independently started read (persistent observer: %s)", async (persistent) => {
+  let title = "Before update";
+  let hold = false;
+  let release!: () => void;
+  let starts = 0;
+  let aborted = false;
+  vi.stubGlobal("EventSource", Stream);
+  vi.stubGlobal("fetch", vi.fn(async (input: string, options: RequestInit = {}) => {
+    const path = new URL(input, "http://localhost").pathname;
+    const snapshot = title;
+    if (path === "/api/missions/m1/details") {
+      starts++;
+      if (hold) {
+        hold = false;
+        await new Promise<void>((resolve, reject) => {
+          release = resolve;
+          options.signal?.addEventListener("abort", () => { aborted = true; reject(new DOMException("Aborted", "AbortError")); });
+        });
+      }
+    }
+    const body = path === "/api/missions/m1/details" ? { mission, tasks: [{ ...task, title: snapshot }], events: [], progress: { completed: 0, total: 1, percentage: 0, byStatus: {} }, dependencies: { dependsOn: [], blocks: [] } }
+      : path === "/api/agents" ? { agents: [] } : {};
+    return { ok: true, status: 200, headers: new Headers(), json: async () => body };
+  }));
+  function Observer() { useMissionDetails("m1"); return null; }
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } } });
+  render(<QueryClientProvider client={client}><MemoryRouter initialEntries={["/missions/m1"]}>
+    {persistent && <Observer />}
+    <Link to="/other">Leave</Link><Link to="/missions/m1">Return</Link>
+    <Routes><Route path="/missions/:id" element={<MissionDetailPage />} /><Route path="/other" element={<div>Other route</div>} /></Routes>
+  </MemoryRouter></QueryClientProvider>);
+  await screen.findAllByText("Before update");
+  await waitFor(() => expect(Stream.instances).toHaveLength(1));
+  hold = true;
+  act(() => { void client.refetchQueries({ queryKey: queryKeys.missions.details("m1"), exact: true }); });
+  await waitFor(() => expect(starts).toBe(2));
+  title = "Latest after navigation";
+  act(() => Stream.instances[0].message({ type: "task.updated", data: task }));
+  fireEvent.click(screen.getByText("Leave"));
+  await screen.findByText("Other route");
+  if (persistent) await act(async () => release());
+  else await waitFor(() => expect(aborted).toBe(true));
+  await waitFor(() => expect(client.isFetching({ queryKey: queryKeys.missions.details("m1") })).toBe(0));
+  await waitFor(() => expect(client.getQueryState(queryKeys.missions.details("m1"))?.isInvalidated).toBe(true));
+  fireEvent.click(screen.getByText("Return"));
+  await screen.findAllByText("Latest after navigation");
+});
+
+
+it("does not restore an old session invalidation after account replacement", async () => {
+  let hold = false;
+  let starts = 0;
+  let oldClient!: QueryClient;
+  vi.stubGlobal("EventSource", Stream);
+  vi.stubGlobal("fetch", vi.fn(async (input: string, options: RequestInit = {}) => {
+    const path = new URL(input, "http://localhost").pathname;
+    if (path === "/api/missions/m1/details") {
+      starts++;
+      if (hold) await new Promise<void>((_resolve, reject) => options.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError"))));
+    }
+    const body = path === "/api/auth/stream-token" ? { token: "stream" }
+      : path === "/api/missions/m1/details" ? { mission, tasks: [task], events: [], progress: { completed: 0, total: 1, percentage: 0, byStatus: {} }, dependencies: { dependsOn: [], blocks: [] } }
+      : path === "/api/agents" ? { agents: [] } : {};
+    return { ok: true, status: 200, headers: new Headers(), json: async () => body };
+  }));
+  function Controls() {
+    const client = useQueryClient();
+    const session = useAccountSession();
+    if (!oldClient) oldClient = client;
+    return <button onClick={session.logout}>Replace account</button>;
+  }
+  function Observer() { useMissionDetails("m1"); return null; }
+  localStorage.setItem("orcy_token", "synthetic");
+  render(<SessionStateProvider><MemoryRouter initialEntries={["/missions/m1"]}><Controls /><Observer /><Routes><Route path="/missions/:id" element={<MissionDetailPage />} /></Routes></MemoryRouter></SessionStateProvider>);
+  await screen.findAllByText("Before update");
+  await waitFor(() => expect(Stream.instances).toHaveLength(1));
+  hold = true;
+  act(() => { void oldClient.refetchQueries({ queryKey: queryKeys.missions.details("m1"), exact: true }); });
+  await waitFor(() => expect(starts).toBe(2));
+  const invalidate = vi.spyOn(oldClient, "invalidateQueries");
+  act(() => Stream.instances[0].message({ type: "task.updated", data: task }));
+  const count = invalidate.mock.calls.length;
+  hold = false;
+  fireEvent.click(screen.getByText("Replace account"));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 100)); });
+  expect(invalidate).toHaveBeenCalledTimes(count);
+});

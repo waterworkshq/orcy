@@ -29,7 +29,11 @@ import type { SSEEvent } from "../types/index.js";
  * callback, so a stale generation can never patch, invalidate, notify, or
  * navigate.
  */
-export function useSSE(habitatId: string, onReconnect?: () => void) {
+export function useSSE(
+  habitatId: string,
+  onReconnect?: () => void,
+  observer?: { onEvent: (event: SSEEvent) => void; onOpen: () => void },
+) {
   const queryClient = useQueryClient();
   const isSessionActive = useSessionLiveness();
   const generationRef = useRef(0);
@@ -39,6 +43,7 @@ export function useSSE(habitatId: string, onReconnect?: () => void) {
   const tokenAbortRef = useRef<AbortController | null>(null);
   const committedHabitatRef = useRef(habitatId);
   const onReconnectRef = useRef(onReconnect);
+  const observerRef = useRef(observer);
   const reconnectingRef = useRef(false);
 
   const abortGeneration = useCallback(() => {
@@ -111,6 +116,7 @@ export function useSSE(habitatId: string, onReconnect?: () => void) {
 
     es.addEventListener("open", () => {
       if (!isActive() || esRef.current !== es) return;
+      observerRef.current?.onOpen();
       if (reconnectingRef.current) {
         reconnectingRef.current = false;
         onReconnectRef.current?.();
@@ -118,7 +124,7 @@ export function useSSE(habitatId: string, onReconnect?: () => void) {
     });
 
     es.addEventListener("message", (e) => {
-      if (!isActive()) return;
+      if (!isActive() || esRef.current !== es) return;
       let event: SSEEvent;
       try {
         event = JSON.parse(e.data) as SSEEvent;
@@ -139,12 +145,13 @@ export function useSSE(habitatId: string, onReconnect?: () => void) {
           if (typeof window !== "undefined") window.location.hash = "#/";
         },
       });
+      if (isActive()) observerRef.current?.onEvent(event);
     });
 
     es.addEventListener("error", () => {
+      if (!isActive() || esRef.current !== es) return;
       es.close();
-      if (esRef.current === es) esRef.current = null;
-      if (!isActive()) return;
+      esRef.current = null;
       reconnectingRef.current = true;
       reconnectTimeoutRef.current = setTimeout(() => {
         if (!isActive()) return;
@@ -162,6 +169,10 @@ export function useSSE(habitatId: string, onReconnect?: () => void) {
   useLayoutEffect(() => {
     onReconnectRef.current = onReconnect;
   }, [onReconnect]);
+
+  useLayoutEffect(() => {
+    observerRef.current = observer;
+  }, [observer]);
 
   useEffect(() => {
     void connect();

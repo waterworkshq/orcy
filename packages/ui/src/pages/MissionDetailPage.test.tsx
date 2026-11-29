@@ -273,7 +273,7 @@ describe("MissionDetailPage", () => {
     renderWithProviders("/missions/feat-123");
 
     await waitFor(() => {
-      expect(mockFeatureDetails).toHaveBeenCalledWith("feat-123");
+      expect(mockFeatureDetails).toHaveBeenCalledWith("feat-123", expect.any(AbortSignal));
     });
   });
 

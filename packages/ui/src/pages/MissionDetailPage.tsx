@@ -1,7 +1,10 @@
-import React, { useState } from "react";
+import React, { useLayoutEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/index.js";
+import { ApiError } from "../api/transport.js";
+import { useSSE } from "../hooks/useSSE.js";
+import { useSessionLiveness } from "../lib/sessionState.js";
 import { queryKeys } from "../lib/queryKeys.js";
 import { Button } from "../components/ui/Button.js";
 import {
@@ -28,6 +31,96 @@ import { CommentInputBar } from "../components/habitat/CommentInputBar.js";
 import { MissionCommunicationBoard } from "../components/habitat/MissionCommunicationBoard.js";
 import { WorkflowDagView } from "../components/workflow/WorkflowDagView.js";
 import type { MissionEvent } from "../types/index.js";
+
+function MissionStream({ missionId, habitatId }: { missionId: string; habitatId: string }) {
+  const client = useQueryClient();
+  const isSessionActive = useSessionLiveness();
+  const active = useRef(false);
+  const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const refreshing = useRef(false);
+  const dirty = useRef(false);
+  const epoch = useRef(0);
+  const trackedReads = useRef(new Set<Promise<unknown>>());
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+      epoch.current++;
+      if (refreshTimer.current !== null) clearTimeout(refreshTimer.current);
+      refreshTimer.current = null;
+      refreshing.current = false;
+      dirty.current = false;
+    };
+  }, []);
+  const scheduleRefresh = () => {
+    if (!active.current || !isSessionActive() || refreshing.current || refreshTimer.current !== null) return;
+    const queryKey = queryKeys.missions.details(missionId);
+    const generation = epoch.current;
+    refreshTimer.current = setTimeout(() => {
+      refreshTimer.current = null;
+      if (!active.current || !isSessionActive() || generation !== epoch.current) return;
+      // If another caller already started a read, join it and retain a
+      // trailing refresh: that read may have started before the event.
+      dirty.current = client.isFetching({ queryKey, exact: true }) > 0;
+      refreshing.current = true;
+      void client.refetchQueries({ queryKey, exact: true }, { cancelRefetch: false }).finally(() => {
+        if (!active.current || !isSessionActive() || generation !== epoch.current) return;
+        refreshing.current = false;
+        if (dirty.current) {
+          // A successful read clears invalidation even if an event arrived
+          // during it. Preserve staleness if this route retires before the
+          // trailing window can issue its request.
+          void client.invalidateQueries({ queryKey, exact: true, refetchType: "none" });
+          scheduleRefresh();
+        }
+      });
+    }, 50);
+  };
+  const refresh = () => {
+    if (!active.current || !isSessionActive()) return;
+    const queryKey = queryKeys.missions.details(missionId);
+    void client.invalidateQueries({ queryKey, exact: true, refetchType: "none" });
+    const query = client.getQueryCache().find({ queryKey, exact: true });
+    const read = query?.state.fetchStatus === "fetching" ? query.promise : undefined;
+    if (read && !trackedReads.current.has(read)) {
+      trackedReads.current.add(read);
+      // A surviving read may clear this event's invalidation after the
+      // route retires; cancellation can likewise restore its pre-read state.
+      // Join only the existing read and restore staleness in the same session.
+      void client.refetchQueries({ queryKey, exact: true }, { cancelRefetch: false }).finally(() => {
+        trackedReads.current.delete(read);
+        if (isSessionActive()) {
+          void client.invalidateQueries({ queryKey, exact: true, refetchType: "none" });
+        }
+      });
+    }
+    dirty.current = true;
+    scheduleRefresh();
+  };
+  useSSE(habitatId, undefined, {
+    // Reconcile changes between the details read and each stream opening.
+    onOpen: refresh,
+    onEvent: (event) => {
+      if (!active.current) return;
+      if (
+        event.type !== "task.created" && event.type !== "task.updated" &&
+        event.type !== "task.moved" && event.type !== "task.deleted" &&
+        event.type !== "task.priority_changed" && event.type !== "task.retry_scheduled"
+      ) return;
+      const taskId = "id" in event.data ? event.data.id : event.data.taskId;
+      const current = client.getQueryData<{ tasks: { id: string }[] }>(
+        queryKeys.missions.details(missionId),
+      );
+      // Identity-only move/deletion and Tasks reassigned away from this Mission
+      // are recognized from the last authoritative representation.
+      if (
+        ("missionId" in event.data && event.data.missionId === missionId) ||
+        current?.tasks.some((task) => task.id === taskId)
+      ) refresh();
+    },
+  });
+  return null;
+}
 
 function FeatureActivity({ events }: { events: MissionEvent[] }) {
   if (events.length === 0) {
@@ -122,7 +215,7 @@ export function MissionDetailPage() {
 
   const { data, isLoading, error } = useQuery({
     queryKey: queryKeys.missions.details(id ?? ""),
-    queryFn: () => api.missions.details(id!),
+    queryFn: ({ signal }) => api.missions.details(id!, signal),
     enabled: !!id,
     staleTime: 30 * 1000,
   });
@@ -139,8 +232,10 @@ export function MissionDetailPage() {
     return <LoadingSkeleton />;
   }
 
-  if (error || !data) {
+  const accessLost = error instanceof ApiError && [401, 403, 404].includes(error.status);
+  if (!data || accessLost) {
     const isNotFound =
+      (error instanceof ApiError && error.status === 404) ||
       error?.message?.includes("404") ||
       error?.message?.includes("not found") ||
       error?.message?.includes("Not Found");
@@ -163,6 +258,11 @@ export function MissionDetailPage() {
 
   return (
     <div className="h-full flex flex-col bg-[var(--surface)]">
+      <MissionStream
+        key={`${id}:${feature.habitatId}`}
+        missionId={id!}
+        habitatId={feature.habitatId}
+      />
       <div className="flex flex-1 min-h-0">
         <PipelineContextSidebar mission={feature} tasks={tasks} />
 
