@@ -5051,19 +5051,24 @@ Disable (soft-delete) a connection. The connection record and associated externa
 
 ### POST /integrations/:connectionId/sync
 
-Trigger a manual sync. Pulls external issues from the connected provider and imports them as missions. Returns counts of created, updated, skipped, and failed operations.
+Trigger a manual sync. Pulls external issues from the connected provider and imports them as missions, then records a sync run. Returns the run id, the terminal outcome (`success`, `partial`, or `failed`), and the per-outcome counts. `error` is present only when the run failed outright.
 
 **Auth:** `humanAuth` — verifies connection access via habitat membership
 
 **Response:**
 ```json
 {
-  "created": 3,
-  "updated": 1,
-  "skipped": 0,
-  "failed": 0
+  "syncRunId": "5f0c…",
+  "status": "failed",
+  "createdCount": 0,
+  "updatedCount": 0,
+  "skippedCount": 0,
+  "failedCount": 2,
+  "error": "GitHub request failed: 403 rate limit exceeded"
 }
 ```
+
+A `partial` run imported some issues while others failed; a `failed` run imported none. The connection's `lastSyncStatus` mirrors the run outcome.
 
 **Errors:** `400` if connection is disabled, pull sync is disabled, or provider adapter is unavailable.
 

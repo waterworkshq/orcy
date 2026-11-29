@@ -9,9 +9,36 @@ import { api } from '../../../api/index.js';
 import { notify } from '../../../lib/toast.js';
 import { Button } from '../../ui/Button.js';
 import { Loader2, ExternalLink } from 'lucide-react';
+import type { IntegrationSyncResult } from '../../../types/index.js';
 
 interface IntegrationsTabProps {
   habitatId: string;
+}
+
+type SyncFeedback = {
+  level: 'success' | 'warning' | 'error';
+  message: string;
+  description?: string;
+};
+
+/** Maps the served manual-sync receipt to immediate feedback, keeping the server's own error text when present. */
+function describeSyncOutcome(result: IntegrationSyncResult): SyncFeedback {
+  const counts = `${result.createdCount} created, ${result.updatedCount} updated, ${result.skippedCount} skipped, ${result.failedCount} failed`;
+  if (result.status === 'failed') {
+    return {
+      level: 'error',
+      message: `Sync failed: ${counts}`,
+      description: result.error ?? 'Check the connection settings and try again.',
+    };
+  }
+  if (result.status === 'partial') {
+    return {
+      level: 'warning',
+      message: `Sync partially completed: ${counts}`,
+      ...(result.error ? { description: result.error } : {}),
+    };
+  }
+  return { level: 'success', message: `Synced: ${counts}` };
 }
 
 export function IntegrationsTab({ habitatId }: IntegrationsTabProps) {
@@ -56,7 +83,11 @@ export function IntegrationsTab({ habitatId }: IntegrationsTabProps) {
     try {
       const result = await api.integrations.sync(connectionId);
       if (!isSessionActive()) return;
-      notify.success(`Synced: ${result.created} created, ${result.updated} updated, ${result.skipped} skipped`);
+      const feedback = describeSyncOutcome(result);
+      const options = feedback.description ? { description: feedback.description } : undefined;
+      if (feedback.level === 'warning') notify.warning(feedback.message, options);
+      else if (feedback.level === 'error') notify.error(feedback.message, options);
+      else notify.success(feedback.message, options);
       invalidate();
     } catch (err) {
       if (!isSessionActive()) return;

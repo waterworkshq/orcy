@@ -557,11 +557,11 @@ it.each(integrationNotificationCases)("keeps integration notifications account-b
   }
   await act(async () => { completion.resolve(fail
     ? new Response(JSON.stringify({ error: `Alice private ${action} integration refusal` }), { status: 409 })
-    : json({ created: 17, updated: 23, skipped: 2, failed: 0, integration: { id: "new" } })); });
+    : json({ syncRunId: "run-1", status: "success", createdCount: 17, updatedCount: 23, skippedCount: 2, failedCount: 0, integration: { id: "new" } })); });
   expect(success).toHaveBeenCalledTimes(!retire && !fail ? 1 : 0);
   expect(error).toHaveBeenCalledTimes(!retire && fail ? 1 : 0);
   if (!retire && fail) expect(error.mock.calls[0][0]).toBe(`Alice private ${action} integration refusal`);
-  if (!retire && !fail && action === "sync") expect(success.mock.calls[0][0]).toBe("Synced: 17 created, 23 updated, 2 skipped");
+  if (!retire && !fail && action === "sync") expect(success.mock.calls[0][0]).toBe("Synced: 17 created, 23 updated, 2 skipped, 0 failed");
   sonnerToast.dismiss();
 });
 

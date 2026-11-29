@@ -1,6 +1,11 @@
-import type { IntegrationProvider, ExternalIssue, IntegrationConnection } from "@orcy/shared";
+import type {
+  IntegrationProvider,
+  ExternalIssue,
+  IntegrationConnection,
+  IntegrationSyncResult,
+} from "@orcy/shared";
 
-export type { IntegrationConnection };
+export type { IntegrationConnection, IntegrationSyncResult };
 
 /**
  * Adapter interface for fetching individual issues and issue lists from a specific
@@ -16,17 +21,6 @@ export interface IssueProviderAdapter {
 export interface ExternalIssueWebhookEvent {
   action: "opened" | "reopened" | "edited" | "labeled" | "unlabeled" | "closed";
   issue: ExternalIssue;
-}
-
-/** Aggregate counts and status returned by an integration sync run. */
-export interface IntegrationSyncResult {
-  syncRunId: string;
-  status: "success" | "partial" | "failed";
-  createdCount: number;
-  updatedCount: number;
-  skippedCount: number;
-  failedCount: number;
-  error?: string;
 }
 
 /** Per-issue outcome produced when an {@link ExternalIssue} is synchronized. */

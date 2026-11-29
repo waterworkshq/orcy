@@ -197,6 +197,7 @@ export type {
   ExternalIntakeCandidate,
   ExternalIssueLink,
   IntegrationSyncRun,
+  IntegrationSyncResult,
 } from "./integration.js";
 
 export type {
