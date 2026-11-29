@@ -11,6 +11,7 @@ const mockUpdate = vi.fn();
 const mockDisable = vi.fn();
 const mockSync = vi.fn();
 const mockNotifySuccess = vi.fn();
+const mockNotifyWarning = vi.fn();
 const mockNotifyError = vi.fn();
 
 vi.mock('../../../api/index.js', () => ({
@@ -40,7 +41,10 @@ vi.mock('../../../api/index.js', () => ({
 vi.mock('../../../lib/toast.js', () => ({
   notify: {
     success: (...args: unknown[]) => mockNotifySuccess(...args),
+    warning: (...args: unknown[]) => mockNotifyWarning(...args),
     error: (...args: unknown[]) => mockNotifyError(...args),
+    info: vi.fn(),
+    promise: vi.fn(),
   },
 }));
 

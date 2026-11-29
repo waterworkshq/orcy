@@ -5082,19 +5082,28 @@ Disable (soft-delete) a connection. The connection record and associated externa
 
 ### POST /integrations/:connectionId/sync
 
-Trigger a manual sync. Pulls external issues from the connected provider and imports them as missions. Returns counts of created, updated, skipped, and failed operations.
+Trigger a manual sync. Pull external issues from the connected provider and record a sync run. Already linked issues update their Missions. Only GitHub connections with `autoImport` enabled can create Missions from eligible unlinked issues. Other connections record eligible unlinked issues as intake candidates. The receipt includes the run ID, the terminal outcome (`success`, `partial`, or `failed`), and per-outcome counts.
 
 **Auth:** `humanAuth` — verifies connection access via habitat membership
 
 **Response:**
 ```json
 {
-  "created": 3,
-  "updated": 1,
-  "skipped": 0,
-  "failed": 0
+  "syncRunId": "5f0c…",
+  "status": "failed",
+  "createdCount": 0,
+  "updatedCount": 0,
+  "skippedCount": 0,
+  "failedCount": 0,
+  "error": "GitHub request failed: 403 rate limit exceeded"
 }
 ```
+
+The connection's `lastSyncStatus` mirrors the run outcome. `createdCount` includes both new Missions and new intake candidates. `updatedCount` includes updates and closures. `skippedCount` includes skips and issue-level warnings. A warning alone can leave the run status as `success`.
+
+Individual issue failures increment `failedCount`. If the run reaches the end of issue processing with failures, it reports `partial` when it counted any creates or updates and `failed` otherwise.
+
+An error that aborts the run outside individual issue processing can produce a `failed` receipt with an `error` message. A provider rejection or local setup failure before issue processing leaves all counts at zero. A later failure can return counts for work already counted.
 
 **Errors:** `400` if connection is disabled, pull sync is disabled, or provider adapter is unavailable.
 

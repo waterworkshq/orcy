@@ -4,6 +4,7 @@ import type {
   ExternalIssueLink,
   ExternalIntakeCandidate,
   IntegrationSyncRun,
+  IntegrationSyncResult,
   Mission,
 } from "../../types/index.js";
 
@@ -57,12 +58,9 @@ export const integrationsApi = {
   disable: (connectionId: string) =>
     request<void>(`/integrations/${connectionId}`, { method: "DELETE" }),
   sync: (connectionId: string) =>
-    request<{ created: number; updated: number; skipped: number; failed: number }>(
-      `/integrations/${connectionId}/sync`,
-      {
-        method: "POST",
-      },
-    ),
+    request<IntegrationSyncResult>(`/integrations/${connectionId}/sync`, {
+      method: "POST",
+    }),
   listSyncRuns: (connectionId: string) =>
     request<{ syncRuns: IntegrationSyncRun[] }>(`/integrations/${connectionId}/sync-runs`),
   listMissionLinks: (missionId: string) =>

@@ -135,6 +135,17 @@ export interface ExternalIssueLink {
   updatedAt: string;
 }
 
+/** Aggregate counts and terminal status returned by an {@link IntegrationSyncRun}. */
+export interface IntegrationSyncResult {
+  syncRunId: string;
+  status: "success" | "partial" | "failed";
+  createdCount: number;
+  updatedCount: number;
+  skippedCount: number;
+  failedCount: number;
+  error?: string;
+}
+
 /** Record of a single sync execution against an {@link IntegrationConnection}. */
 export interface IntegrationSyncRun {
   id: string;
