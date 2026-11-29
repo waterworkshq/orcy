@@ -2,10 +2,10 @@
  * Page-capped provider pulls — REAL assembled HTTP on the production sync
  * route, the REAL Jira and Linear adapters, and a disposable SQL.js database.
  *
- * Jira and Linear pulls stop at 100 pages. For each adapter this file pins the
- * five provider sequences the receipt has to tell apart:
+ * Jira and Linear pulls stop at 100 pages. For each adapter this file pins
+ * what the receipt says for each provider sequence, and what a repeat does:
  *   - the cap with more issues behind it  → `partial` + the reason in `error`
- *   - a repeated capped sync             → the same pages again, no resume
+ *   - the same capped sync repeated       → the same pages again, no resume
  *   - exhaustion exactly at the cap       → `success`
  *   - a shorter pull                      → `success`
  *   - a provider error partway through    → `failed` + the provider's message
