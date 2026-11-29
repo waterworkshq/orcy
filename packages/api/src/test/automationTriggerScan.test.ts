@@ -639,6 +639,32 @@ describe("sprint_ending scan window", () => {
     });
   });
 
+  it("reads a dashed date with a trailing year as UTC", async () => {
+    await withHostZone("Asia/Kolkata", async () => {
+      // The trailing `-2026` is a year, not a UTC offset: 00:00Z is inside at
+      // 23:00Z the previous day, while a local reading would be overdue.
+      vi.setSystemTime(new Date("2026-06-15T23:00:00.000Z"));
+      const habitat = setupHabitat();
+      seedSprint(habitat.id, "06-16-2026", "active");
+      createEnabledRule(habitat.id, "sprint_ending", EVENT_ONLY);
+
+      await runAllScans();
+
+      expect(sprintRuns(habitat.id)).toHaveLength(1);
+    });
+  });
+
+  it("keeps a numeric offset that follows a time component", async () => {
+    const habitat = setupHabitat();
+    // 2026-06-16T05:30Z, inside the window.
+    seedSprint(habitat.id, "Tue Jun 16 2026 00:00:00 -0530", "active");
+    createEnabledRule(habitat.id, "sprint_ending", EVENT_ONLY);
+
+    await runAllScans();
+
+    expect(sprintRuns(habitat.id)).toHaveLength(1);
+  });
+
   it("keeps the instant of a named US zone", async () => {
     const habitat = setupHabitat();
     // RFC 2822 with EST: 2026-06-16T05:00Z, inside the window.

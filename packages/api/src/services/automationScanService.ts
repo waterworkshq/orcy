@@ -536,6 +536,18 @@ function withoutTrailingComments(value: string): string {
 }
 
 /**
+ * True when the text ends in an explicit offset or a named zone. A numeric
+ * offset only counts after a time component: a dashed date such as
+ * `06-16-2026` also ends in a sign and four digits, and reading that year as
+ * an offset would hand the value to `Date.parse` as host-local time.
+ */
+function hasExplicitOffset(text: string): boolean {
+  if (/(?:Z|(?:GMT|UTC)(?:[+-]\d{2}:?\d{2})?|[ECMP][SD]T)$/i.test(text)) return true;
+  const numeric = /[+-]\d{2}:?\d{2}$/.exec(text);
+  return numeric !== null && /\d{1,2}:\d{2}/.test(text.slice(0, numeric.index));
+}
+
+/**
  * Epoch milliseconds of a Sprint's stored `endDate`, or null when it cannot
  * be read as an instant.
  *
@@ -553,9 +565,7 @@ function sprintEndEpochMs(value: string): number | null {
   if (canonical !== null) return canonical;
   const text = withoutTrailingComments(value);
   if (text === "") return null;
-  const hasOffset =
-    /(?:Z|[+-]\d{2}:?\d{2}|(?:GMT|UTC)(?:[+-]\d{2}:?\d{2})?|[ECMP][SD]T)$/i.test(text);
-  const parsed = Date.parse(hasOffset ? text : `${text} UTC`);
+  const parsed = Date.parse(hasExplicitOffset(text) ? text : `${text} UTC`);
   return Number.isNaN(parsed) ? null : parsed;
 }
 
