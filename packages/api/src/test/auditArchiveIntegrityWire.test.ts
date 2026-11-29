@@ -353,8 +353,8 @@ for (const prefix of ["/api/v1", "/api"]) {
       expect(getDb().select().from(taskEvents).all().some((e) => e.id === live.id)).toBe(false);
     });
 
-    it("accepts the pre-transition-mapping era after workflow and remote were recognized", async () => {
-      const live = eventRepo.createEvent({ taskId, actorType: "system", actorId: "transition-budget", action: "claimed", metadata: { audit: { source: "workflow", requestId: "req-1", remote: { podId: "p", participantId: "u", standing: "active", actionKind: "claim" } } } });
+    it.each(["workflow", "learning_loop"])("accepts pre-transition-mapping %s attribution", async (source) => {
+      const live = eventRepo.createEvent({ taskId, actorType: "system", actorId: "transition-budget", action: "claimed", metadata: { audit: { source, requestId: "req-1", remote: { podId: "p", participantId: "u", standing: "active", actionKind: "claim" } } } });
       archiveDate();
       getDb().run(sql.raw("CREATE TEMP TRIGGER archive_delete_fail BEFORE DELETE ON task_events BEGIN SELECT RAISE(ABORT, 'injected delete failure'); END"));
       try { expect((await archive(prefix)).statusCode).toBe(500); }
@@ -368,13 +368,15 @@ for (const prefix of ["/api/v1", "/api"]) {
       expect(getDb().select().from(taskEvents).all().some((e) => e.id === live.id)).toBe(false);
     });
 
-    it.each(["misleading-source", "changed-provenance", "mixed-era"])("rejects %s attribution before deleting the live row", async (kind) => {
-      const live = eventRepo.createEvent({ taskId, actorType: "system", actorId: "transition-budget", action: "claimed", metadata: { audit: { source: "workflow", requestId: "req-1", remote: { podId: "p", participantId: "u", standing: "active", actionKind: "claim" } } } });
+    it.each(["misleading-source", "changed-provenance", "mixed-era", "mixed-learning-era"])("rejects %s attribution before deleting the live row", async (kind) => {
+      const source = kind === "mixed-learning-era" ? "learning_loop" : "workflow";
+      const live = eventRepo.createEvent({ taskId, actorType: "system", actorId: "transition-budget", action: "claimed", metadata: { audit: { source, requestId: "req-1", remote: { podId: "p", participantId: "u", standing: "active", actionKind: "claim" } } } });
       archiveDate();
       getDb().run(sql.raw("CREATE TEMP TRIGGER archive_delete_fail BEFORE DELETE ON task_events BEGIN SELECT RAISE(ABORT, 'injected delete failure'); END"));
       try { expect((await archive(prefix)).statusCode).toBe(500); }
       finally { getDb().run(sql.raw("DROP TRIGGER archive_delete_fail")); }
       const file = stored();
+      if (kind === "mixed-learning-era") file.events[0].source = "unknown";
       if (kind === "misleading-source") file.events[0].source = "webhook";
       if (kind === "changed-provenance") file.events[0].provenance.requestId = "forged";
       if (kind === "mixed-era") {

@@ -172,7 +172,8 @@ function matchesArchivedAttribution(
     { sources: [...baseSources, "workflow"], remote: true, transition: false },
     { sources: [...baseSources, "workflow", "plugin"], remote: true, transition: false },
     { sources: [...baseSources, "workflow", "plugin", "automation", "notification"], remote: true, transition: false },
-    { sources: [...baseSources, "workflow", "plugin", "automation", "notification"], remote: true, transition: true },
+    { sources: [...baseSources, "workflow", "plugin", "automation", "notification", "learning_loop"], remote: true, transition: false },
+    { sources: [...baseSources, "workflow", "plugin", "automation", "notification", "learning_loop"], remote: true, transition: true },
   ];
   for (const era of eras) {
     const oldTransition = sourceActor.type === "system" && sourceActor.id === "transition-budget" && !era.transition;
