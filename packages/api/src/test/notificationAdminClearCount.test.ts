@@ -484,6 +484,21 @@ describe("summary retention controls", () => {
     for (const event of [...expired, ...later]) expect(eventRepo.getNotificationEventById(event.id)!.historySummary).toBeNull();
   });
 
+  it("orders mixed-width rowids numerically across page boundaries", () => {
+    retentionRepo.createRetentionPolicy({ habitatId, historySummaryRetentionDays: 1 });
+    const events = Array.from({ length: 201 }, () => seedDelivery().event);
+    for (const event of events) {
+      getDb().update(notificationEvents).set({ createdAt: "2001-01-01T00:00:00.000Z", historySummary: { clearedAt: "2000-01-01T00:00:00.000Z" } }).where(eq(notificationEvents.id, event.id)).run();
+    }
+    // Move existing rowids clear before assigning an intentionally mixed-width range.
+    getDb().run(sql`UPDATE notification_events SET rowid = rowid + 1000000 WHERE habitat_id = ${habitatId}`);
+    for (const [index, event] of events.entries()) {
+      getDb().run(sql`UPDATE notification_events SET rowid = ${index + 2} WHERE id = ${event.id}`);
+    }
+    expect(runScheduledClearance().find((r) => r.habitatId === habitatId)?.errors).toEqual([]);
+    for (const event of events) expect(eventRepo.getNotificationEventById(event.id)!.historySummary).toBeNull();
+  });
+
   it("restarts the cursor if a table rewrite changes rowids between pages", () => {
     retentionRepo.createRetentionPolicy({ habitatId, historySummaryRetentionDays: 1 });
     const events = Array.from({ length: 101 }, () => seedDelivery().event);
