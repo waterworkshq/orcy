@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, lstatSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, lstatSync, writeFileSync, existsSync, renameSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import jwt from "jsonwebtoken";
@@ -66,6 +66,115 @@ function archive(prefix: string) {
 function stored() { return JSON.parse(readFileSync(archivePath, "utf8")); }
 function oldDate() { vi.setSystemTime(new Date("2026-01-01T12:00:00Z")); }
 function archiveDate() { vi.setSystemTime(new Date("2026-06-04T12:00:00Z")); }
+
+it.each(["malformed", "output"])("isolates %s failure and archives the later habitat", async (fault) => {
+  const initial = addEvent("claimed");
+  const initialHabitat = habitatId;
+  const later = habitatRepo.createHabitat({ name: "Later habitat" });
+  const column = columnRepo.createColumn({ habitatId: later.id, name: "Todo", order: 0, requiresClaim: false });
+  const mission = missionRepo.createMission({ habitatId: later.id, columnId: column.id, title: "Later", createdBy: "user" });
+  const task = taskRepo.createTask({ missionId: mission.id, title: "Later", createdBy: "user" });
+  const second = eventRepo.createEvent({ taskId: task.id, actorType: "agent", actorId: "agent-1", action: "claimed" });
+  const { listHabitatIdsForArchival } = await import("../repositories/auditArchival.js");
+  const ids = listHabitatIdsForArchival();
+  const initialFirst = ids.indexOf(initialHabitat) < ids.indexOf(later.id);
+  const firstHabitat = initialFirst ? initialHabitat : later.id;
+  const laterHabitat = initialFirst ? later.id : initialHabitat;
+  const first = initialFirst ? initial : second;
+  const laterEvent = initialFirst ? second : initial;
+  const firstPath = join(dir, firstHabitat, "2026-06-04.json");
+  archiveDate();
+  const bytes = fault === "malformed" ? '{"events":[' : "directory collision";
+  const faultPath = fault === "malformed" ? firstPath : join(dir, firstHabitat);
+  if (fault === "malformed") mkdirSync(join(dir, firstHabitat), { recursive: true });
+  writeFileSync(faultPath, bytes);
+  const manual = await app.inject({ method: "POST", url: `/api/v1/habitats/${firstHabitat}/archive-events`, headers: { authorization: `Bearer ${token}` } });
+  expect(manual.statusCode).toBe(500);
+  expect(readFileSync(faultPath, "utf8")).toBe(bytes);
+  expect(getDb().select().from(taskEvents).all().some((e) => e.id === first.id)).toBe(true);
+  const { archiveAllHabitats } = await import("../services/auditArchivalService.js");
+  const failures: Array<{ habitatId: string; error: Error }> = [];
+  const results = archiveAllHabitats((failure) => failures.push(failure));
+  expect(failures).toHaveLength(1);
+  expect(failures[0]).toMatchObject({ habitatId: firstHabitat, error: expect.any(Error) });
+  expect(readFileSync(faultPath, "utf8")).toBe(bytes);
+  const rows = getDb().select().from(taskEvents).all();
+  expect(rows.some((e) => e.id === first.id)).toBe(true);
+  expect(rows.some((e) => e.id === laterEvent.id)).toBe(false);
+  expect(results.some((r) => r.archivePath === join(dir, laterHabitat, "2026-06-04.json"))).toBe(true);
+  expect(JSON.parse(readFileSync(join(dir, laterHabitat, "2026-06-04.json"), "utf8")).events[0].id).toBe(`task_event:${laterEvent.id}`);
+  rmSync(faultPath);
+});
+
+it("does not swallow a source deletion failure in the sweep", async () => {
+  const first = addEvent("claimed");
+  archiveDate();
+  getDb().run(sql.raw("CREATE TEMP TRIGGER archive_delete_fail BEFORE DELETE ON task_events BEGIN SELECT RAISE(ABORT, 'injected delete failure'); END"));
+  try {
+    const { archiveAllHabitats } = await import("../services/auditArchivalService.js");
+    const failures = vi.fn();
+    expect(() => archiveAllHabitats(failures)).toThrow();
+    expect(failures).not.toHaveBeenCalled();
+    expect(getDb().select().from(taskEvents).all().some((e) => e.id === first.id)).toBe(true);
+  } finally { getDb().run(sql.raw("DROP TRIGGER archive_delete_fail")); }
+});
+
+it("propagates global enumeration failure", async () => {
+  const { archiveAllHabitats } = await import("../services/auditArchivalService.js");
+  closeDb();
+  try { expect(() => archiveAllHabitats(vi.fn())).toThrow("Database not initialized"); }
+  finally { await initTestDb(); }
+});
+
+it("propagates a shared archive-root setup failure", async () => {
+  addEvent("claimed");
+  archiveDate();
+  const backup = `${dir}-backup`;
+  renameSync(dir, backup);
+  try {
+    writeFileSync(dir, "shared root collision");
+    const { archiveAllHabitats } = await import("../services/auditArchivalService.js");
+    const failures = vi.fn();
+    expect(() => archiveAllHabitats(failures)).toThrow();
+    expect(failures).not.toHaveBeenCalled();
+  } finally {
+    rmSync(dir, { force: true });
+    renameSync(backup, dir);
+  }
+});
+
+it("reports isolated and global failures through the registered scheduler callback", async () => {
+  addEvent("claimed");
+  archiveDate();
+  mkdirSync(join(dir, habitatId), { recursive: true });
+  writeFileSync(archivePath, '{"events":[');
+  const timerSpy = vi.spyOn(globalThis, "setInterval");
+  const log = { error: vi.fn(), info: vi.fn() };
+  const { startAllSchedulers } = await import("../services/scheduler.js");
+  const running = startAllSchedulers(log as never);
+  try {
+    const candidates = timerSpy.mock.calls.filter(([fn, delay]) =>
+      delay === 24 * 60 * 60_000 && String(fn).includes("archiveAllHabitats"));
+    expect(candidates).toHaveLength(1);
+    const callback = candidates[0][0] as () => void;
+    callback();
+    expect(log.error).toHaveBeenCalledWith(
+      { habitatId, err: expect.objectContaining({ message: "Failed to read or recognize existing audit archive" }) },
+      "Audit archival failed for habitat",
+    );
+    expect(log.info).toHaveBeenCalledWith(
+      { results: expect.any(Array), failedHabitats: 1 },
+      "Audit archival completed with failures",
+    );
+    closeDb();
+    callback();
+    expect(log.error).toHaveBeenCalledWith({ err: expect.any(Error) }, "Error archiving old events");
+  } finally {
+    running.stop();
+    timerSpy.mockRestore();
+    await initTestDb();
+  }
+});
 
 for (const prefix of ["/api/v1", "/api"]) {
   describe(prefix, () => {
@@ -164,6 +273,39 @@ for (const prefix of ["/api/v1", "/api"]) {
       expect((await archive(prefix)).json().archivedCount).toBe(1);
       expect(stored().events.map((e: { id: string }) => e.id)).toEqual([`task_event:${first.id}`, `task_event:${second.id}`]);
       expect(stored().metadata).toMatchObject({ habitatId, eventCount: 2, completenessSummary: { totalEvents: 2 } });
+    });
+
+    it("retains pre-existing duplicate rows and counts stored rows", async () => {
+      addEvent("claimed");
+      archiveDate();
+      expect((await archive(prefix)).statusCode).toBe(200);
+      const original = stored();
+      original.events.push(original.events[0]);
+      writeFileSync(archivePath, JSON.stringify(original));
+      oldDate();
+      addEvent("released");
+      archiveDate();
+      expect((await archive(prefix)).statusCode).toBe(200);
+      const result = stored();
+      expect(result.events).toHaveLength(3);
+      expect(new Set(result.events.map((event: { id: string }) => event.id)).size).toBe(2);
+      expect(result.metadata).toMatchObject({ eventCount: 3, completenessSummary: { totalEvents: 3 } });
+    });
+
+    it("continues to write through an existing valid symlink", async () => {
+      addEvent("claimed");
+      archiveDate();
+      expect((await archive(prefix)).statusCode).toBe(200);
+      const target = join(dir, `${habitatId}-target.json`);
+      writeFileSync(target, readFileSync(archivePath));
+      rmSync(archivePath);
+      symlinkSync(target, archivePath);
+      oldDate();
+      addEvent("released");
+      archiveDate();
+      expect((await archive(prefix)).statusCode).toBe(200);
+      expect(lstatSync(archivePath).isSymbolicLink()).toBe(true);
+      expect(JSON.parse(readFileSync(target, "utf8")).events).toHaveLength(2);
     });
 
     it("merges a previously accepted unversioned events wrapper", async () => {

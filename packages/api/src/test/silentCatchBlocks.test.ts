@@ -111,7 +111,7 @@ import * as agentRepo from "../repositories/agent.js";
 import * as taskRepo from "../repositories/task.js";
 import { getHabitatById } from "../repositories/habitat.js";
 import { execFileSync } from "child_process";
-import { existsSync, readFileSync, writeFileSync } from "fs";
+import { existsSync, lstatSync, readFileSync, writeFileSync } from "fs";
 import {
   createWorktree,
   removeWorktree,
@@ -175,11 +175,13 @@ describe("Silent catch block remediation", () => {
   });
 
   describe("services/auditArchivalService.ts - archive read/parse", () => {
-    it("logs warning when archive file read/parse fails", async () => {
+    it.each(["read", "stat"])("logs and wraps archive %s failures", async (failure) => {
       vi.mocked(existsSync).mockReturnValue(true);
+      const underlying = Object.assign(new Error(`${failure} failed`), { code: failure === "stat" ? "EACCES" : "EIO" });
       vi.mocked(readFileSync).mockImplementation(() => {
-        throw new Error("read failed");
+        throw failure === "stat" ? Object.assign(new Error("missing"), { code: "ENOENT" }) : underlying;
       });
+      vi.mocked(lstatSync).mockImplementation(() => { throw underlying; });
       vi.mocked(writeFileSync).mockImplementation(() => {});
 
       const mockGet = vi.fn().mockReturnValue({ eventRetentionDays: 90 });
@@ -218,11 +220,16 @@ describe("Silent catch block remediation", () => {
       vi.mocked(getDb).mockReturnValue(mockDb as unknown as ReturnType<typeof getDb>);
 
       const { archiveOldEvents } = await import("../services/auditArchivalService.js");
-      expect(() => archiveOldEvents("habitat-1")).toThrow("Failed to read or recognize existing audit archive");
+      try {
+        archiveOldEvents("habitat-1");
+        expect.fail("expected archive failure");
+      } catch (err) {
+        expect(err).toMatchObject({ message: "Failed to read or recognize existing audit archive", cause: underlying });
+      }
       expect(writeFileSync).not.toHaveBeenCalled();
 
       expect(logger.warn).toHaveBeenCalledWith(
-        { err: expect.any(Error), archivePath: expect.any(String) },
+        { err: underlying, archivePath: expect.any(String) },
         "Failed to read or recognize existing audit archive",
       );
     });

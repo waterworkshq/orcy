@@ -42,6 +42,13 @@ export interface ArchiveResult {
   archivePath: string;
 }
 
+class ArchiveFileError extends Error {
+  constructor(message: string, cause: unknown) {
+    super(message, { cause });
+    this.name = "ArchiveFileError";
+  }
+}
+
 function readExistingArchive(archivePath: string, habitatId: string): AuditEvent[] {
   try {
     const parsed: unknown = JSON.parse(readFileSync(archivePath, "utf-8"));
@@ -91,11 +98,12 @@ function readExistingArchive(archivePath: string, habitatId: string): AuditEvent
         lstatSync(archivePath); // A dangling symlink is an existing, unsafe archive path.
       } catch (statErr) {
         if ((statErr as NodeJS.ErrnoException).code === "ENOENT") return [];
-        throw statErr;
+        logger.warn({ err: statErr, archivePath }, "Failed to read or recognize existing audit archive");
+        throw new ArchiveFileError("Failed to read or recognize existing audit archive", statErr);
       }
     }
     logger.warn({ err, archivePath }, "Failed to read or recognize existing audit archive");
-    throw new Error("Failed to read or recognize existing audit archive", { cause: err });
+    throw new ArchiveFileError("Failed to read or recognize existing audit archive", err);
   }
 }
 
@@ -158,7 +166,11 @@ export function archiveOldEvents(habitatId: string): ArchiveResult {
   }
 
   const habitatDir = join(ARCHIVES_DIR, habitatId);
-  if (!existsSync(habitatDir)) mkdirSync(habitatDir, { recursive: true });
+  try {
+    if (!existsSync(habitatDir)) mkdirSync(habitatDir, { recursive: true });
+  } catch (err) {
+    throw new ArchiveFileError("Failed to create audit archive directory", err);
+  }
 
   const date = new Date().toISOString().split("T")[0];
   const archivePath = join(habitatDir, `${date}.json`);
@@ -167,7 +179,12 @@ export function archiveOldEvents(habitatId: string): ArchiveResult {
   const mergedEvents = [...existing, ...events.filter((event) => !existingIds.has(event.id))];
   const archiveFile = buildArchiveFile(habitatId, cutoff, mergedEvents);
 
-  writeFileSync(archivePath, JSON.stringify(archiveFile, null, 2));
+  const contents = JSON.stringify(archiveFile, null, 2);
+  try {
+    writeFileSync(archivePath, contents);
+  } catch (err) {
+    throw new ArchiveFileError("Failed to write audit archive", err);
+  }
 
   for (const event of events) {
     const taskEventId = extractProjectedSourceId(event.id, "task_event");
@@ -179,13 +196,21 @@ export function archiveOldEvents(habitatId: string): ArchiveResult {
   return { archivedCount: events.length, archivePath };
 }
 
-/** Runs archival across every habitat flagged for archival and returns the non-empty results. */
-export function archiveAllHabitats(): ArchiveResult[] {
+/** Runs archival across habitats, reporting isolated file failures while propagating other failures. */
+export function archiveAllHabitats(
+  onFileFailure: (failure: { habitatId: string; error: Error }) => void,
+): ArchiveResult[] {
   const results: ArchiveResult[] = [];
   const habitatIds = listHabitatIdsForArchival();
+  mkdirSync(ARCHIVES_DIR, { recursive: true });
   for (const habitatId of habitatIds) {
-    const result = archiveOldEvents(habitatId);
-    if (result.archivedCount > 0) results.push(result);
+    try {
+      const result = archiveOldEvents(habitatId);
+      if (result.archivedCount > 0) results.push(result);
+    } catch (error) {
+      if (!(error instanceof ArchiveFileError)) throw error;
+      onFileFailure({ habitatId, error });
+    }
   }
   return results;
 }

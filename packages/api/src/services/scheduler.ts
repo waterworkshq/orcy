@@ -159,8 +159,14 @@ export function startAllSchedulers(log: FastifyBaseLogger): { stop: () => void }
     setInterval(
       () => {
         try {
-          const results = archiveAllHabitats();
-          if (results.length > 0) {
+          let failedHabitats = 0;
+          const results = archiveAllHabitats(({ habitatId, error }) => {
+            failedHabitats++;
+            log.error({ habitatId, err: error }, "Audit archival failed for habitat");
+          });
+          if (failedHabitats > 0) {
+            log.info({ results, failedHabitats }, "Audit archival completed with failures");
+          } else if (results.length > 0) {
             log.info({ results }, "Audit archival completed");
           }
         } catch (err) {
