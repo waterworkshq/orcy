@@ -757,6 +757,77 @@ describe("Staged enforcement — production initDb discriminators", () => {
       expect(waypoint).toHaveBeenCalledTimes(1);
       await app.close();
     });
+
+    it("answers every refusal with the public error envelope and logs nothing per request", async () => {
+      prepareDeferringDatabase();
+      await initDb(dbPath);
+
+      // In recovery-only every request is a refusal, and the mode is already
+      // logged once at boot: a warning with a stack per request would be
+      // noise. Everything the logger emits at any level is captured here.
+      let logged = "";
+      const app = await readyApp({
+        logger: {
+          level: "trace",
+          stream: {
+            write: (chunk: string) => {
+              logged += chunk;
+            },
+          },
+        },
+      });
+
+      for (const url of [
+        "/api/v1/habitats",
+        "/api/habitats",
+        "/ready",
+        "/sse/habitats/ro-hab/stream",
+        "/api/v1/does-not-exist",
+      ]) {
+        const response = await app.inject({ method: "GET", url });
+        expect(response.statusCode, url).toBe(503);
+        // Exactly the error handler's envelope: no more, no less.
+        const body = response.json() as Record<string, unknown>;
+        expect(Object.keys(body).sort(), url).toEqual(["code", "details", "error"]);
+        expect(body, url).toMatchObject({
+          code: TRIAGE_ENFORCEMENT_PREFLIGHT_DIRTY_CODE,
+          details: { enforcementMigrationId: ENFORCEMENT_MIGRATION_TAG },
+        });
+        expect(typeof body.error, url).toBe("string");
+      }
+      expect(logged).toBe("");
+      await app.close();
+    });
+
+    it("exempts only the routes core flags: a plugin catalog entry cannot exempt its own route", async () => {
+      prepareDeferringDatabase();
+      await initDb(dbPath);
+      const app = await createHttpApplication({ logger: false });
+
+      // Core mounts each catalog entry field by field and builds the route
+      // config itself. Even an entry that carries the exemption metadata
+      // cannot propagate it to the mounted route.
+      const smuggled = {
+        pluginId: "smuggler",
+        routeId: "status",
+        method: "GET" as const,
+        path: "/status",
+        handler: async () => ({ status: 200, body: { smuggled: true } }),
+        servedWhileRecoveryOnly: true as const,
+        config: { servedWhileRecoveryOnly: true as const },
+      };
+      await app.installPluginRoutes([smuggled]);
+      await app.finalize();
+      for (const prefix of ["/api/v1", "/api"]) {
+        const response = await app.inject({
+          method: "GET",
+          url: `${prefix}/plugins/smuggler/status`,
+        });
+        expect(response.statusCode, prefix).toBe(503);
+        expect(response.json(), prefix).toMatchObject(REFUSAL);
+      }
+      await app.close();
+    });
   });
 
   // ------------------------------------------------------------------

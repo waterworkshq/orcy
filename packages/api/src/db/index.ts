@@ -66,6 +66,11 @@ export function getDb(): DrizzleDb {
   throw new Error("Database not initialized. Call initDb() first.");
 }
 
+/** Whether a database is serving this process: `initDb()` or `initTestDb()` ran and `closeDb()` has not. */
+export function isDatabaseInitialized(): boolean {
+  return _drizzleDb !== null;
+}
+
 /**
  * F3 — SHA-256 of `0053_plugin_quarantine_kind_safe_reset.sql` AS IT SHIPPED
  * before the F3 immutability banner was prepended.

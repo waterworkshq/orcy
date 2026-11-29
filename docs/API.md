@@ -284,7 +284,7 @@ A `200` does not prove that every migration has applied: a withheld documented e
 
 When a deferred enforcement migration leaves the database schema behind the running version, the API boots but serves only the two routes above. Every other route — both API prefixes, realtime, the Remote Participant API, plugin routes, the root redirect, the static UI, unmatched paths, and CORS preflights — answers the same `503` before any credential is examined and before anything touches the schema. Workers, schedulers, and plugins are not running.
 
-The refusal carries the stable deferral code and no report data: the anomaly report is in `migration_preflight_attestations` and the server log, readable by whoever can reach either. Clients that retry `503` (the shared API client does) keep receiving it until the database is repaired and the API restarted — see [TROUBLESHOOTING.md](TROUBLESHOOTING.md), *Enforcement migration deferred*.
+The refusal carries the stable deferral code and no report data: the anomaly report is in `migration_preflight_attestations` and the server log, readable by whoever can reach either. Refusals are not logged per request; the server log records the mode once at boot. Clients that retry `503` (the shared API client does) keep receiving it until the database is repaired and the API restarted — see [TROUBLESHOOTING.md](TROUBLESHOOTING.md), *Enforcement migration deferred*.
 
 ---
 
