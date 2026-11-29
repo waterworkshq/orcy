@@ -105,7 +105,8 @@ export function TeamsPage() {
     try {
       const org = await api.organizations.create({ name: orgName.trim(), slug: orgSlug || slugify(orgName) });
       await qc.invalidateQueries({ queryKey: queryKeys.organizations.list() });
-      setSelectedOrg(org);
+      handleSelectOrg(org);
+      setShowAddMember(false);
       setOrgName('');
       setOrgSlug('');
       setShowCreateOrg(false);

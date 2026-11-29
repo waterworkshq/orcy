@@ -741,3 +741,112 @@ describe('TeamsPage mounted route query feedback', () => {
     expect(screen.getByText('Bob Org')).toBeInTheDocument();
   });
 });
+
+describe('TeamsPage organization creation selection', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    onlineManager.setOnline(true);
+  });
+  afterEach(() => {
+    cleanup();
+    onlineManager.setOnline(true);
+    localStorage.clear();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('preserves the selected team after a failed create and clears it on explicit organization switch', async () => {
+    const orgs = [
+      { id: 'old-org', name: 'Old Org', slug: 'old-org' },
+      { id: 'other-org', name: 'Other Org', slug: 'other-org' },
+    ];
+    const team = { id: 'old-team', organizationId: 'old-org', name: 'Old Team', slug: 'old-team' };
+    const memberPosts: string[] = [];
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/organizations' && init?.method === 'POST') return Promise.resolve(json({ error: 'Create failed' }, 400));
+      if (url === '/api/organizations') return Promise.resolve(json({ organizations: orgs }));
+      if (url === '/api/organizations/old-org/teams') return Promise.resolve(json({ teams: [team] }));
+      if (url === '/api/organizations/other-org/teams') return Promise.resolve(json({ teams: [] }));
+      if (url === '/api/teams/old-team/members') {
+        if (init?.method === 'POST') {
+          memberPosts.push(url);
+          return Promise.resolve(json({ member: {} }));
+        }
+        return Promise.resolve(json({ members: [] }));
+      }
+      if (url === '/api/agents') return Promise.resolve(json({ agents: [] }));
+      if (url === '/api/habitats') return Promise.resolve(json({ habitats: [] }));
+      if (url === '/api/users/me/teams') return Promise.resolve(json({ teams: [] }));
+      return Promise.resolve(json({ error: `Unexpected URL ${url}` }, 404));
+    }));
+
+    mountTeamsRoute();
+    fireEvent.click(await screen.findByText('Old Org'));
+    fireEvent.click(await screen.findByText('Old Team'));
+    await screen.findByText('No members yet.');
+    fireEvent.click(screen.getByRole('button', { name: 'New Organization' }));
+    fireEvent.change(screen.getByPlaceholderText('Acme Corp'), { target: { value: 'Failed Org' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    expect(await screen.findByText('Create failed')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.getByRole('heading', { name: 'Old Team' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Add Member' }));
+    fireEvent.change(screen.getByPlaceholderText('User UUID'), { target: { value: 'existing-user' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    await waitFor(() => expect(memberPosts).toEqual(['/api/teams/old-team/members']));
+    fireEvent.click(screen.getByText('Other Org'));
+    expect(await screen.findByText('Select a team to manage members')).toBeInTheDocument();
+    expect(await screen.findByText('No teams yet.')).toBeInTheDocument();
+  });
+
+  it('clears the previous team and member form on successful create, then uses the new team', async () => {
+    const oldOrg = { id: 'old-org', name: 'Old Org', slug: 'old-org' };
+    const newOrg = { id: 'new-org', name: 'New Org', slug: 'new-org' };
+    const oldTeam = { id: 'old-team', organizationId: oldOrg.id, name: 'Old Team', slug: 'old-team' };
+    const newTeam = { id: 'new-team', organizationId: newOrg.id, name: 'New Team', slug: 'new-team' };
+    let created = false;
+    const memberPosts: string[] = [];
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/organizations' && init?.method === 'POST') {
+        created = true;
+        return Promise.resolve(json({ organization: newOrg }));
+      }
+      if (url === '/api/organizations') return Promise.resolve(json({ organizations: created ? [oldOrg, newOrg] : [oldOrg] }));
+      if (url === '/api/organizations/old-org/teams') return Promise.resolve(json({ teams: [oldTeam] }));
+      if (url === '/api/organizations/new-org/teams') return Promise.resolve(json({ teams: [newTeam] }));
+      if (url.startsWith('/api/teams/') && url.endsWith('/members')) {
+        if (init?.method === 'POST') {
+          memberPosts.push(url);
+          return Promise.resolve(json({ member: {} }));
+        }
+        return Promise.resolve(json({ members: [] }));
+      }
+      if (url === '/api/agents') return Promise.resolve(json({ agents: [] }));
+      if (url === '/api/habitats') return Promise.resolve(json({ habitats: [] }));
+      if (url === '/api/users/me/teams') return Promise.resolve(json({ teams: [] }));
+      return Promise.resolve(json({ error: `Unexpected URL ${url}` }, 404));
+    }));
+
+    mountTeamsRoute();
+    fireEvent.click(await screen.findByText('Old Org'));
+    fireEvent.click(await screen.findByText('Old Team'));
+    await screen.findByText('No members yet.');
+    fireEvent.click(screen.getByRole('button', { name: 'Add Member' }));
+    fireEvent.change(screen.getByPlaceholderText('User UUID'), { target: { value: 'old-draft' } });
+    fireEvent.click(screen.getByRole('button', { name: 'New Organization' }));
+    fireEvent.change(screen.getByPlaceholderText('Acme Corp'), { target: { value: 'New Org' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+
+    expect(await screen.findByText('Select a team to manage members')).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText('User UUID')).toBeNull();
+    expect(screen.queryByText('Old Team')).toBeNull();
+    expect(memberPosts).toEqual([]);
+    fireEvent.click(await screen.findByText('New Team'));
+    fireEvent.click(screen.getByRole('button', { name: 'Add Member' }));
+    fireEvent.change(screen.getByPlaceholderText('User UUID'), { target: { value: 'new-user' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    await waitFor(() => expect(memberPosts).toEqual(['/api/teams/new-team/members']));
+  });
+});
