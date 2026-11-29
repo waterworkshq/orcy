@@ -275,6 +275,35 @@ describe("Integrations sync outcome feedback", () => {
     expect(warning.mock.calls[0][1]?.description).toBeUndefined();
   });
 
+  it("shows a pull that stopped at the provider page cap as a warning carrying the server's reason", async () => {
+    const success = vi.spyOn(sonnerToast, "success");
+    const warning = vi.spyOn(sonnerToast, "warning");
+    const error = vi.spyOn(sonnerToast, "error");
+    // Served shape when the adapter stops at its page cap: nothing failed, so the
+    // note is the only thing telling the operator the run is incomplete.
+    const note =
+      "Stopped at Orcy's 100-page sync limit with more issues still at the provider; counts cover only the fetched issues.";
+    mountWithServedSync({
+      syncRunId: "run-7",
+      status: "partial",
+      createdCount: 100,
+      updatedCount: 0,
+      skippedCount: 0,
+      failedCount: 0,
+      error: note,
+    });
+
+    await clickSyncNow();
+
+    await waitFor(() => expect(warning).toHaveBeenCalledTimes(1));
+    expect(warning.mock.calls[0][0]).toBe(
+      "Sync partially completed: 100 created, 0 updated, 0 skipped, 0 failed",
+    );
+    expect(warning.mock.calls[0][1]).toMatchObject({ description: note });
+    expect(success).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+  });
+
   it("keeps non-2xx feedback and does not refresh on a failed request", async () => {
     const success = vi.spyOn(sonnerToast, "success");
     const error = vi.spyOn(sonnerToast, "error");
