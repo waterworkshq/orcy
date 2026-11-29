@@ -19,7 +19,7 @@ import jwt from "jsonwebtoken";
 import { eq } from "drizzle-orm";
 import { closeDb, getDb, initTestDb } from "../db/index.js";
 import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
-import { users } from "../db/schema/index.js";
+import { users, notificationEvents } from "../db/schema/index.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as eventRepo from "../repositories/notificationEvent.js";
 import * as deliveryRepo from "../repositories/notificationDelivery.js";
@@ -418,6 +418,21 @@ describe("summary retention controls", () => {
     }
   });
 
+  it("preserves a sub-millisecond timestamp just after the cutoff", () => {
+    retentionRepo.createRetentionPolicy({ habitatId, historySummaryRetentionDays: 1 });
+    const { event } = seedDelivery();
+    eventRepo.updateEventHistorySummary(event.id, { clearedAt: "2026-01-01T00:00:00.0001Z" });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date("2026-01-02T00:00:00.000Z"));
+      runScheduledClearance();
+      expect(eventRepo.getNotificationEventById(event.id)!.historySummary).not.toBeNull();
+      vi.setSystemTime(new Date("2026-01-02T00:00:00.001Z"));
+      runScheduledClearance();
+      expect(eventRepo.getNotificationEventById(event.id)!.historySummary).toBeNull();
+    } finally { vi.useRealTimers(); }
+  });
+
   it("expires multiple batches while retaining unrelated and unknown-age summaries", () => {
     retentionRepo.createRetentionPolicy({ habitatId, historySummaryRetentionDays: 1 });
     const expired = Array.from({ length: 101 }, () => seedDelivery().event);
@@ -429,6 +444,64 @@ describe("summary retention controls", () => {
     expect(runScheduledClearance().find((r) => r.habitatId === habitatId)?.errors).toEqual([]);
     for (const event of expired) expect(eventRepo.getNotificationEventById(event.id)!.historySummary).toBeNull();
     expect(eventRepo.getNotificationEventById(unknown.id)!.historySummary).toEqual({ title: "unknown age" });
+  });
+
+  it("reads bounded keyset pages past an unknown-age page and tied creation times", () => {
+    retentionRepo.createRetentionPolicy({ habitatId, historySummaryRetentionDays: 1 });
+    const unknown = Array.from({ length: 100 }, () => seedDelivery().event);
+    const expired = Array.from({ length: 101 }, () => seedDelivery().event);
+    for (const event of unknown) {
+      getDb().update(notificationEvents).set({ createdAt: "2000-01-01T00:00:00.000Z", historySummary: { title: "unknown" } }).where(eq(notificationEvents.id, event.id)).run();
+    }
+    for (const event of expired) {
+      getDb().update(notificationEvents).set({ createdAt: "2001-01-01T00:00:00.000Z", historySummary: { clearedAt: "2000-01-01T00:00:00.000Z" } }).where(eq(notificationEvents.id, event.id)).run();
+    }
+    const client = (getDb() as unknown as { session: { client: { prepare: (query: string) => { step: () => boolean } } } }).session.client;
+    const prepare = client.prepare.bind(client);
+    const reads: { sql: string; rows: number }[] = [];
+    const spy = vi.spyOn(client, "prepare").mockImplementation((query) => {
+      const statement = prepare(query);
+      if (/select .*history_summary.*from "notification_events"/i.test(query) && /order by/i.test(query)) {
+        const read = { sql: query, rows: 0 };
+        reads.push(read);
+        const step = statement.step.bind(statement);
+        statement.step = () => { const found = step(); if (found) read.rows++; return found; };
+      }
+      return statement;
+    });
+    try {
+      expect(runScheduledClearance().find((r) => r.habitatId === habitatId)?.errors).toEqual([]);
+    } finally { spy.mockRestore(); }
+    expect(reads.filter((read) => read.rows > 0).map((read) => read.rows)).toEqual([100, 100, 1]);
+    expect(reads.every((read) => /limit \?/i.test(read.sql))).toBe(true);
+    for (const event of unknown) expect(eventRepo.getNotificationEventById(event.id)!.historySummary).toEqual({ title: "unknown" });
+    for (const event of expired) expect(eventRepo.getNotificationEventById(event.id)!.historySummary).toBeNull();
+  });
+
+  it("preserves an intervening replacement during a paged sweep", () => {
+    retentionRepo.createRetentionPolicy({ habitatId, historySummaryRetentionDays: 1 });
+    const stale = seedDelivery().event;
+    const control = seedDelivery().event;
+    const old = { clearedAt: "2000-01-01T00:00:00.000Z" };
+    const newer = { clearedAt: "2999-01-01T00:00:00.000Z", title: "new" };
+    eventRepo.updateEventHistorySummary(stale.id, old);
+    eventRepo.updateEventHistorySummary(control.id, old);
+    const client = (getDb() as unknown as { session: { client: { prepare: (query: string) => unknown } } }).session.client;
+    const prepare = client.prepare.bind(client);
+    let replaced = false;
+    const spy = vi.spyOn(client, "prepare").mockImplementation((query) => {
+      if (!replaced && /^begin/i.test(query)) {
+        replaced = true;
+        eventRepo.updateEventHistorySummary(stale.id, newer);
+      }
+      return prepare(query);
+    });
+    try {
+      expect(runScheduledClearance().find((r) => r.habitatId === habitatId)?.errors).toEqual([]);
+    } finally { spy.mockRestore(); }
+    expect(replaced).toBe(true);
+    expect(eventRepo.getNotificationEventById(stale.id)!.historySummary).toEqual(newer);
+    expect(eventRepo.getNotificationEventById(control.id)!.historySummary).toBeNull();
   });
 
   it("does not erase a newer summary when an old candidate is applied", () => {

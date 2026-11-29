@@ -168,43 +168,53 @@ export function expireEventHistorySummary(eventId: string, observedSummary: stri
 /** Inspect cached summaries without changing event, delivery, or attempt history. */
 export function expireHabitatHistorySummaries(habitatId: string, cutoff: number): void {
   const db = getDb();
-  const candidates = db.select({
-    id: notificationEvents.id,
-    summary: sql<string>`${notificationEvents.historySummary}`,
-  }).from(notificationEvents).where(and(
-    eq(notificationEvents.habitatId, habitatId),
-    sql`${notificationEvents.historySummary} IS NOT NULL`,
-  )).all();
+  const pageSize = 100;
+  let cursor: { createdAt: string; id: string } | undefined;
+  while (true) {
+    const candidates = db.select({
+      id: notificationEvents.id,
+      createdAt: notificationEvents.createdAt,
+      summary: sql<string>`${notificationEvents.historySummary}`,
+    }).from(notificationEvents).where(and(
+      eq(notificationEvents.habitatId, habitatId),
+      sql`${notificationEvents.historySummary} IS NOT NULL`,
+      cursor && sql`(${notificationEvents.createdAt}, ${notificationEvents.id}) > (${cursor.createdAt}, ${cursor.id})`,
+    )).orderBy(notificationEvents.createdAt, notificationEvents.id).limit(pageSize).all();
+    if (candidates.length === 0) break;
 
-  const expired: typeof candidates = [];
-  for (const candidate of candidates) {
-    let clearedAt: unknown;
-    try {
-      clearedAt = JSON.parse(candidate.summary)?.clearedAt;
-    } catch {
-      continue;
-    }
-    // Accept ISO timestamps with an explicit timezone; an invalid calendar
-    // date or an ambiguous legacy value has unknown age.
-    if (typeof clearedAt !== "string") continue;
-    const match = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.exec(clearedAt);
-    if (!match) continue;
-    const date = Date.parse(`${match[1]}T00:00:00.000Z`);
-    const timestamp = Date.parse(clearedAt);
-    if (!Number.isFinite(date) || new Date(date).toISOString().slice(0, 10) !== match[1]) continue;
-    if (Number.isFinite(timestamp) && timestamp <= cutoff) {
-      expired.push(candidate);
-    }
-  }
-
-  // Bound writer lock duration and rollback scope while amortizing commits.
-  // The guarded update still compares each observed summary at write time.
-  const batchSize = 100;
-  for (let start = 0; start < expired.length; start += batchSize) {
-    db.transaction(() => {
-      for (const candidate of expired.slice(start, start + batchSize)) {
-        expireEventHistorySummary(candidate.id, candidate.summary);
+    const expired: typeof candidates = [];
+    for (const candidate of candidates) {
+      let clearedAt: unknown;
+      try {
+        clearedAt = JSON.parse(candidate.summary)?.clearedAt;
+      } catch {
+        continue;
       }
-    });
+      // Accept ISO timestamps with an explicit timezone; an invalid calendar
+      // date or an ambiguous legacy value has unknown age.
+      if (typeof clearedAt !== "string") continue;
+      const match = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}:\d{2}(?:\.(\d+))?(?:Z|[+-]\d{2}:\d{2})$/.exec(clearedAt);
+      if (!match) continue;
+      const date = Date.parse(`${match[1]}T00:00:00.000Z`);
+      const timestamp = Date.parse(clearedAt);
+      if (!Number.isFinite(date) || new Date(date).toISOString().slice(0, 10) !== match[1]) continue;
+      const subMillisecond = /[1-9]/.test((match[2] ?? "").slice(3));
+      if (Number.isFinite(timestamp) && (timestamp < cutoff || (timestamp === cutoff && !subMillisecond))) {
+        expired.push(candidate);
+      }
+    }
+
+    // Each page bounds both materialization and the write transaction. The
+    // cursor is ordering only; clearance time remains the age authority.
+    if (expired.length > 0) {
+      db.transaction(() => {
+        for (const candidate of expired) {
+          expireEventHistorySummary(candidate.id, candidate.summary);
+        }
+      });
+    }
+    const last = candidates[candidates.length - 1]!;
+    cursor = { createdAt: last.createdAt, id: last.id };
+    if (candidates.length < pageSize) break;
   }
 }
