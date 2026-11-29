@@ -506,18 +506,37 @@ async function runMissionBlockedScan(habitatId: string): Promise<ScanReport[]> {
   ];
 }
 
+/**
+ * Epoch milliseconds of a Sprint's stored `endDate`, or null when it cannot
+ * be read as an instant.
+ *
+ * The canonical stored shapes go through `storedDeadlineEpochMs` (the overdue
+ * pass's parser: date-only and offsetless datetime text is UTC, an explicit
+ * offset keeps its instant). The Sprint write path only requires
+ * `Date.parse`, so the non-ISO values it also accepts are read here with the
+ * same rule: an explicit offset keeps its instant, and offsetless text is
+ * read as UTC rather than the host's local zone. Anything else is null.
+ */
+function sprintEndEpochMs(value: string): number | null {
+  const canonical = storedDeadlineEpochMs(value);
+  if (canonical !== null) return canonical;
+  const trimmed = value.trim();
+  if (trimmed === "") return null;
+  const hasOffset = /(?:Z|[+-]\d{2}:?\d{2}|(?:GMT|UTC)(?:[+-]\d{2}:?\d{2})?)$/i.test(trimmed);
+  const parsed = Date.parse(hasOffset ? trimmed : `${trimmed} UTC`);
+  return Number.isNaN(parsed) ? null : parsed;
+}
+
 /** A Sprint is only "ending" during the 24 hours before its end. */
 const SPRINT_ENDING_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 /**
  * True when `nowMs` falls in `[end - 24h, end)` for the stored `endDate`.
- * `storedDeadlineEpochMs` reads the value the way the overdue pass does:
- * date-only and offsetless datetime text is UTC, an explicit offset keeps
- * its instant, and unreadable text yields no window — an invalid end never
- * makes a Sprint eligible.
+ * Unreadable text yields no window — an invalid end never makes a Sprint
+ * eligible.
  */
 function isSprintEndingWindow(endDate: string, nowMs: number): boolean {
-  const endMs = storedDeadlineEpochMs(endDate);
+  const endMs = sprintEndEpochMs(endDate);
   if (endMs === null) return false;
   return nowMs >= endMs - SPRINT_ENDING_WINDOW_MS && nowMs < endMs;
 }

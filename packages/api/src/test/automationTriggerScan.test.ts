@@ -536,6 +536,30 @@ describe("sprint_ending scan window", () => {
     expect(storedDeadlineEpochMs("2026-06-16T05:00:00")).toBe(Date.UTC(2026, 5, 16, 5));
   });
 
+  it("reads a non-ISO offsetless date as UTC", async () => {
+    // 23:00 UTC the day before is inside only when the written date is read
+    // as UTC; a host-zone reading would put midnight local earlier in the day.
+    vi.setSystemTime(new Date("2026-06-15T23:00:00.000Z"));
+    const habitat = setupHabitat();
+    seedSprint(habitat.id, "June 16, 2026", "active");
+    createEnabledRule(habitat.id, "sprint_ending", EVENT_ONLY);
+
+    await runAllScans();
+
+    expect(sprintRuns(habitat.id)).toHaveLength(1);
+  });
+
+  it("keeps the instant of a non-ISO value with an explicit offset", async () => {
+    const habitat = setupHabitat();
+    // RFC 2822 text with GMT: 2026-06-16T00:00Z, inside the window.
+    seedSprint(habitat.id, "Tue, 16 Jun 2026 00:00:00 GMT", "active");
+    createEnabledRule(habitat.id, "sprint_ending", EVENT_ONLY);
+
+    await runAllScans();
+
+    expect(sprintRuns(habitat.id)).toHaveLength(1);
+  });
+
   it("keeps the instant of an explicit offset", async () => {
     const habitat = setupHabitat();
     // 18:00+05:30 is 12:30Z — half an hour after NOW, inside the window.
