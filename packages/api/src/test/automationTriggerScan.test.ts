@@ -447,6 +447,20 @@ describe("sprint_ending scan window", () => {
     return runs.filter((run) => run.triggerEventId?.startsWith("scan:sprint_ending:"));
   }
 
+  /**
+   * Runs `fn` with the host zone pinned so an offsetless reading differs from
+   * UTC even on a UTC worker; otherwise the contract tests below cannot tell
+   * the two apart.
+   */
+  async function withHostZone<T>(timeZone: string, fn: () => Promise<T>): Promise<T> {
+    vi.stubEnv("TZ", timeZone);
+    try {
+      return await fn();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }
+
   async function runWindow(offsetMs: number) {
     const habitat = setupHabitat();
     seedSprint(habitat.id, new Date(NOW.getTime() + offsetMs).toISOString(), "active");
@@ -525,28 +539,34 @@ describe("sprint_ending scan window", () => {
   });
 
   it("reads a datetime without an offset as UTC", async () => {
-    vi.setSystemTime(new Date("2026-06-16T00:30:00.000Z"));
-    const habitat = setupHabitat();
-    seedSprint(habitat.id, "2026-06-16T05:00:00", "active");
-    createEnabledRule(habitat.id, "sprint_ending", EVENT_ONLY);
+    await withHostZone("Asia/Kolkata", async () => {
+      // Kolkata reads this offsetless datetime as 2026-06-15T23:30Z, which is
+      // already overdue at 00:30Z; only the UTC reading stays in the window.
+      vi.setSystemTime(new Date("2026-06-16T00:30:00.000Z"));
+      const habitat = setupHabitat();
+      seedSprint(habitat.id, "2026-06-16T05:00:00", "active");
+      createEnabledRule(habitat.id, "sprint_ending", EVENT_ONLY);
 
-    await runAllScans();
+      await runAllScans();
 
-    expect(sprintRuns(habitat.id)).toHaveLength(1);
-    expect(storedDeadlineEpochMs("2026-06-16T05:00:00")).toBe(Date.UTC(2026, 5, 16, 5));
+      expect(sprintRuns(habitat.id)).toHaveLength(1);
+      expect(storedDeadlineEpochMs("2026-06-16T05:00:00")).toBe(Date.UTC(2026, 5, 16, 5));
+    });
   });
 
   it("reads a non-ISO offsetless date as UTC", async () => {
-    // 23:00 UTC the day before is inside only when the written date is read
-    // as UTC; a host-zone reading would put midnight local earlier in the day.
-    vi.setSystemTime(new Date("2026-06-15T23:00:00.000Z"));
-    const habitat = setupHabitat();
-    seedSprint(habitat.id, "June 16, 2026", "active");
-    createEnabledRule(habitat.id, "sprint_ending", EVENT_ONLY);
+    await withHostZone("Asia/Kolkata", async () => {
+      // Kolkata midnight is 2026-06-15T18:30Z, so only the UTC reading keeps
+      // this end inside the window at 23:00Z; a local reading is overdue.
+      vi.setSystemTime(new Date("2026-06-15T23:00:00.000Z"));
+      const habitat = setupHabitat();
+      seedSprint(habitat.id, "June 16, 2026", "active");
+      createEnabledRule(habitat.id, "sprint_ending", EVENT_ONLY);
 
-    await runAllScans();
+      await runAllScans();
 
-    expect(sprintRuns(habitat.id)).toHaveLength(1);
+      expect(sprintRuns(habitat.id)).toHaveLength(1);
+    });
   });
 
   it("keeps the instant of a non-ISO value with an explicit offset", async () => {
@@ -604,16 +624,19 @@ describe("sprint_ending scan window", () => {
   });
 
   it("reads an offsetless value with a zone comment as UTC", async () => {
-    // A comment names a zone but is not an explicit offset: 00:00Z, inside at
-    // 23:00Z the previous day.
-    vi.setSystemTime(new Date("2026-06-15T23:00:00.000Z"));
-    const habitat = setupHabitat();
-    seedSprint(habitat.id, "Tue Jun 16 2026 00:00:00 (India Standard Time)", "active");
-    createEnabledRule(habitat.id, "sprint_ending", EVENT_ONLY);
+    await withHostZone("Asia/Kolkata", async () => {
+      // A comment names a zone but is not an explicit offset: the value is
+      // 00:00Z, inside at 23:00Z the previous day, while a local reading
+      // would already be overdue.
+      vi.setSystemTime(new Date("2026-06-15T23:00:00.000Z"));
+      const habitat = setupHabitat();
+      seedSprint(habitat.id, "Tue Jun 16 2026 00:00:00 (India Standard Time)", "active");
+      createEnabledRule(habitat.id, "sprint_ending", EVENT_ONLY);
 
-    await runAllScans();
+      await runAllScans();
 
-    expect(sprintRuns(habitat.id)).toHaveLength(1);
+      expect(sprintRuns(habitat.id)).toHaveLength(1);
+    });
   });
 
   it("keeps the instant of a named US zone", async () => {
