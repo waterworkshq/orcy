@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { wikiApi } from "../../api/domains/wiki.js";
 import { queryKeys } from "../../lib/queryKeys.js";
+import { WikiReadFailure } from "./WikiReadFailure.js";
 import type { WikiPage, WikiPageStatus, WikiSearchHit } from "../../types/index.js";
 
 interface WikiBrowserProps {
@@ -36,21 +37,27 @@ export function WikiBrowser({ habitatId, onCreatePage }: WikiBrowserProps) {
 
   const isSearching = debouncedQuery.length >= 2;
 
-  const { data: pages, isLoading } = useQuery({
+  const listQuery = useQuery({
     queryKey: queryKeys.wiki.pages(habitatId),
     queryFn: () => wikiApi.listPages(habitatId),
     staleTime: 30 * 1000,
     enabled: !isSearching,
   });
 
-  const { data: searchResults, isLoading: searchLoading } = useQuery({
+  const searchQuery = useQuery({
     queryKey: queryKeys.wiki.search(habitatId, debouncedQuery),
     queryFn: () => wikiApi.search(habitatId, debouncedQuery),
     staleTime: 15 * 1000,
     enabled: isSearching,
   });
 
-  const allPages = pages ?? [];
+  // Identity-scoped failure receipts: the list branch reads only the list query
+  // and the search branch only the active search key, so a disabled query's
+  // stale error can never stand in for the surface that is on screen.
+  const listFailed = listQuery.isError;
+  const searchFailed = searchQuery.isError;
+
+  const allPages = listQuery.data ?? [];
 
   const tags = useMemo(() => {
     const set = new Set<string>();
@@ -132,29 +139,45 @@ export function WikiBrowser({ habitatId, onCreatePage }: WikiBrowserProps) {
 
       {isSearching ? (
         <SearchResults
-          habitatId={habitatId}
-          results={searchResults ?? []}
-          loading={searchLoading}
+          results={searchQuery.data ?? []}
+          loading={searchQuery.isLoading}
+          failed={searchFailed}
+          hasCached={searchQuery.data !== undefined}
+          onRetry={() => void searchQuery.refetch()}
           onOpen={openPage}
         />
-      ) : isLoading ? (
+      ) : listQuery.isLoading ? (
         <div className="flex items-center justify-center py-12">
           <Loader2 className="h-5 w-5 animate-spin text-[var(--on-surface-variant)]" />
         </div>
-      ) : tree.length === 0 ? (
-        <div className="flex flex-col items-center justify-center py-12 text-[var(--on-surface-variant)] gap-2">
-          <FileText className="h-6 w-6 opacity-30" />
-          <span className="text-xs">
-            {allPages.length === 0
-              ? "No wiki pages yet. Pages are authored by agents during missions."
-              : "No pages match the current filters."}
-          </span>
-        </div>
+      ) : listFailed && listQuery.data === undefined ? (
+        <WikiReadFailure label="the page list" onRetry={() => void listQuery.refetch()} />
       ) : (
-        <div className="space-y-0.5">
-          {tree.map((node) => (
-            <PageTreeNode key={node.page.id} node={node} depth={0} onOpen={openPage} />
-          ))}
+        <div className="space-y-2">
+          {listFailed && (
+            <WikiReadFailure
+              label="the page list"
+              refreshing
+              variant="banner"
+              onRetry={() => void listQuery.refetch()}
+            />
+          )}
+          {tree.length === 0 ? (
+            <div className="flex flex-col items-center justify-center py-12 text-[var(--on-surface-variant)] gap-2">
+              <FileText className="h-6 w-6 opacity-30" />
+              <span className="text-xs">
+                {allPages.length === 0
+                  ? "No wiki pages yet. Pages are authored by agents during missions."
+                  : "No pages match the current filters."}
+              </span>
+            </div>
+          ) : (
+            <div className="space-y-0.5">
+              {tree.map((node) => (
+                <PageTreeNode key={node.page.id} node={node} depth={0} onOpen={openPage} />
+              ))}
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -256,14 +279,19 @@ function PageTreeNode({
 }
 
 function SearchResults({
-  habitatId: _habitatId,
   results,
   loading,
+  failed,
+  hasCached,
+  onRetry,
   onOpen,
 }: {
-  habitatId: string;
   results: WikiSearchHit[];
   loading: boolean;
+  failed: boolean;
+  /** A previous successful read exists — including a successful empty one. */
+  hasCached: boolean;
+  onRetry: () => void;
   onOpen: (pageId: string) => void;
 }) {
   if (loading) {
@@ -273,16 +301,26 @@ function SearchResults({
       </div>
     );
   }
+  if (failed && !hasCached) {
+    return <WikiReadFailure label="search results" onRetry={onRetry} />;
+  }
+  const refreshFailure = failed && (
+    <WikiReadFailure label="search results" refreshing variant="banner" onRetry={onRetry} />
+  );
   if (results.length === 0) {
     return (
-      <div className="flex flex-col items-center justify-center py-12 text-[var(--on-surface-variant)] gap-2">
-        <AlertTriangle className="h-6 w-6 opacity-30" />
-        <span className="text-xs">No pages matched the search.</span>
+      <div className="space-y-2">
+        {refreshFailure}
+        <div className="flex flex-col items-center justify-center py-12 text-[var(--on-surface-variant)] gap-2">
+          <AlertTriangle className="h-6 w-6 opacity-30" />
+          <span className="text-xs">No pages matched the search.</span>
+        </div>
       </div>
     );
   }
   return (
     <div className="space-y-1">
+      {refreshFailure}
       <p className="text-[10px] text-[var(--on-surface-variant)] uppercase tracking-wider">
         {results.length} result{results.length !== 1 ? "s" : ""}
       </p>

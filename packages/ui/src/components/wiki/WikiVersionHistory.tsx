@@ -4,6 +4,7 @@ import { ChevronDown, ChevronRight, Loader2, RotateCcw, Eye, AlertTriangle } fro
 import { wikiApi } from "../../api/domains/wiki.js";
 import { queryKeys } from "../../lib/queryKeys.js";
 import { MarkdownContent } from "../ui/MarkdownContent.js";
+import { WikiReadFailure } from "./WikiReadFailure.js";
 import type { WikiPageVersion } from "../../types/index.js";
 
 interface WikiVersionHistoryProps {
@@ -15,7 +16,12 @@ export function WikiVersionHistory({ habitatId, pageId }: WikiVersionHistoryProp
   const queryClient = useQueryClient();
   const [expandedVersion, setExpandedVersion] = useState<number | null>(null);
 
-  const { data: versions, isLoading } = useQuery({
+  const {
+    data: versions,
+    isLoading,
+    isError,
+    refetch,
+  } = useQuery({
     queryKey: queryKeys.wiki.versions(habitatId, pageId),
     queryFn: () => wikiApi.listVersions(habitatId, pageId),
     staleTime: 30 * 1000,
@@ -39,10 +45,25 @@ export function WikiVersionHistory({ habitatId, pageId }: WikiVersionHistoryProp
   }
 
   const list = versions ?? [];
+  const hasCachedVersions = versions !== undefined;
+  const refreshFailure = isError && hasCachedVersions && (
+    <WikiReadFailure
+      label="version history"
+      refreshing
+      variant="banner"
+      onRetry={() => void refetch()}
+    />
+  );
+  if (isError && !hasCachedVersions) {
+    return <WikiReadFailure label="version history" onRetry={() => void refetch()} />;
+  }
   if (list.length === 0) {
     return (
-      <div className="text-xs text-[var(--on-surface-variant)] py-3 text-center">
-        No version history.
+      <div className="space-y-2">
+        {refreshFailure}
+        <div className="text-xs text-[var(--on-surface-variant)] py-3 text-center">
+          No version history.
+        </div>
       </div>
     );
   }
@@ -50,35 +71,38 @@ export function WikiVersionHistory({ habitatId, pageId }: WikiVersionHistoryProp
   const sorted = [...list].toSorted((a, b) => b.versionNumber - a.versionNumber);
 
   return (
-    <div className="rounded-lg border border-[var(--outline-variant)] bg-[var(--surface-container-low)] divide-y divide-[var(--outline-variant)]">
-      <div className="px-3 py-2 flex items-center justify-between">
-        <span className="text-[10px] font-semibold text-[var(--on-surface-variant)] uppercase tracking-wider">
-          Version history ({sorted.length})
-        </span>
-        {restoreMutation.isError && (
-          <span className="text-[10px] text-[var(--error)] inline-flex items-center gap-1">
-            <AlertTriangle className="h-3 w-3" /> Restore failed
+    <div className="space-y-2">
+      {refreshFailure}
+      <div className="rounded-lg border border-[var(--outline-variant)] bg-[var(--surface-container-low)] divide-y divide-[var(--outline-variant)]">
+        <div className="px-3 py-2 flex items-center justify-between">
+          <span className="text-[10px] font-semibold text-[var(--on-surface-variant)] uppercase tracking-wider">
+            Version history ({sorted.length})
           </span>
-        )}
+          {restoreMutation.isError && (
+            <span className="text-[10px] text-[var(--error)] inline-flex items-center gap-1">
+              <AlertTriangle className="h-3 w-3" /> Restore failed
+            </span>
+          )}
+        </div>
+        {sorted.map((version) => (
+          <VersionRow
+            key={version.id}
+            version={version}
+            habitatId={habitatId}
+            pageId={pageId}
+            expanded={expandedVersion === version.versionNumber}
+            onToggle={() =>
+              setExpandedVersion((cur) =>
+                cur === version.versionNumber ? null : version.versionNumber,
+              )
+            }
+            isRestoring={
+              restoreMutation.isPending && restoreMutation.variables === version.versionNumber
+            }
+            onRestore={() => restoreMutation.mutate(version.versionNumber)}
+          />
+        ))}
       </div>
-      {sorted.map((version) => (
-        <VersionRow
-          key={version.id}
-          version={version}
-          habitatId={habitatId}
-          pageId={pageId}
-          expanded={expandedVersion === version.versionNumber}
-          onToggle={() =>
-            setExpandedVersion((cur) =>
-              cur === version.versionNumber ? null : version.versionNumber,
-            )
-          }
-          isRestoring={
-            restoreMutation.isPending && restoreMutation.variables === version.versionNumber
-          }
-          onRestore={() => restoreMutation.mutate(version.versionNumber)}
-        />
-      ))}
     </div>
   );
 }

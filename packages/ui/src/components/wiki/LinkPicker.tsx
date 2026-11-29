@@ -4,6 +4,7 @@ import { Link2, Link2Off, Plus, Loader2, X } from "lucide-react";
 import { wikiApi } from "../../api/domains/wiki.js";
 import { queryKeys } from "../../lib/queryKeys.js";
 import { notify } from "../../lib/toast.js";
+import { WikiReadFailure } from "./WikiReadFailure.js";
 import { WIKI_LINK_TARGET_TYPES } from "@orcy/shared";
 import type { WikiLinkTargetType, WikiPageLinkWithDangling } from "../../types/index.js";
 
@@ -19,7 +20,12 @@ export function LinkPicker({ habitatId, pageId }: LinkPickerProps) {
   const [targetId, setTargetId] = useState("");
   const [note, setNote] = useState("");
 
-  const { data: links, isLoading } = useQuery({
+  const {
+    data: links,
+    isLoading,
+    isError,
+    refetch,
+  } = useQuery({
     queryKey: [...queryKeys.wiki.page(habitatId, pageId), "links"],
     queryFn: () => wikiApi.listLinks(habitatId, pageId),
     staleTime: 30 * 1000,
@@ -46,6 +52,11 @@ export function LinkPicker({ habitatId, pageId }: LinkPickerProps) {
     },
     onError: (err) => notify.error((err as Error).message),
   });
+
+  // Cached citations stay on screen; the receipt explains what failed to refresh.
+  const refreshFailure = isError && links !== undefined && (
+    <WikiReadFailure label="citations" refreshing variant="banner" onRetry={() => void refetch()} />
+  );
 
   return (
     <div className="space-y-2">
@@ -126,10 +137,16 @@ export function LinkPicker({ habitatId, pageId }: LinkPickerProps) {
         <div className="flex justify-center py-2">
           <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--on-surface-variant)]" />
         </div>
+      ) : isError && links === undefined ? (
+        <WikiReadFailure label="citations" variant="banner" onRetry={() => void refetch()} />
       ) : (links ?? []).length === 0 && !adding ? (
-        <p className="text-[10px] text-[var(--on-surface-variant)] italic">No citations yet.</p>
+        <div className="space-y-2">
+          {refreshFailure}
+          <p className="text-[10px] text-[var(--on-surface-variant)] italic">No citations yet.</p>
+        </div>
       ) : (
         <div className="space-y-1">
+          {refreshFailure}
           {(links ?? []).map((link) => (
             <LinkRow
               key={link.id}
