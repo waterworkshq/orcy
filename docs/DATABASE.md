@@ -1179,7 +1179,7 @@ Integration connections to external providers (GitHub, Jira, Linear). Each conne
 | `webhook_external_id` | TEXT | DEFAULT NULL | Provider-side webhook ID for lifecycle management |
 | `last_sync_at` | TEXT | DEFAULT NULL | Last successful sync timestamp |
 | `last_sync_status` | TEXT | NOT NULL DEFAULT 'never' | Last sync result: 'never', 'running', 'success', 'partial', 'failed' |
-| `last_sync_error` | TEXT | DEFAULT NULL | Last sync error message |
+| `last_sync_error` | TEXT | DEFAULT NULL | Last sync error message; for a pull that stopped at the page cap, the note saying so |
 | `created_by` | TEXT | NOT NULL | Creator identifier |
 | `created_at` | TEXT | NOT NULL DEFAULT (datetime('now')) | Creation timestamp |
 | `updated_at` | TEXT | NOT NULL DEFAULT (datetime('now')) | Last update timestamp |
@@ -1264,7 +1264,7 @@ Record of each sync attempt. Used for user-facing status, debugging, and future 
 | `updated_count` | INTEGER | NOT NULL DEFAULT 0 | Missions updated |
 | `skipped_count` | INTEGER | NOT NULL DEFAULT 0 | Issues skipped (already synced, etc.) |
 | `failed_count` | INTEGER | NOT NULL DEFAULT 0 | Issues that failed to sync |
-| `error` | TEXT | DEFAULT NULL | Error summary if status is 'failed' |
+| `error` | TEXT | DEFAULT NULL | Error summary if status is 'failed'; for a pull that stopped at the page cap, the note saying so |
 
 **Indexes:** `idx_integration_sync_runs_connection(connection_id)`, `idx_integration_sync_runs_habitat(habitat_id)`, `idx_integration_sync_runs_started(started_at)`
 

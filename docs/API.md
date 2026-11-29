@@ -5103,13 +5103,17 @@ The connection's `lastSyncStatus` mirrors the run outcome. `createdCount` includ
 
 Individual issue failures increment `failedCount`. If the run reaches the end of issue processing with failures, it reports `partial` when it counted any creates or updates and `failed` otherwise.
 
+Jira and Linear pulls stop at 100 pages per sync and do not continue automatically. When the provider still has more issues at that point, the run keeps everything it fetched and reports `partial` even when no issue failed, with a note in `error` saying the pull stopped at the page limit. The counts describe only the fetched issues. A pull that ends exactly at the limit with nothing behind it is a complete `success`. If a capped run also fails issues and commits nothing, it reports `failed` and keeps the note.
+
 An error that aborts the run outside individual issue processing can produce a `failed` receipt with an `error` message. A provider rejection or local setup failure before issue processing leaves all counts at zero. A later failure can return counts for work already counted.
+
+The page-limit note is stored with the sync run and in the connection's `lastSyncError`, so it outlives the receipt.
 
 **Errors:** `400` if connection is disabled, pull sync is disabled, or provider adapter is unavailable.
 
 ### GET /integrations/:connectionId/sync-runs
 
-List recent sync runs for a connection, newest first.
+List recent sync runs for a connection, newest first. A run's `error` is the failure message of a `failed` run, or the page-limit note of a run whose pull stopped at the page cap.
 
 **Auth:** `humanAuth` — verifies connection access via habitat membership
 
