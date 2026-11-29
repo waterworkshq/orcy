@@ -26,25 +26,75 @@ function run(command, opts = {}) {
 }
 
 function spawnProcess(command, args, opts = {}) {
-  const child = spawn(command, args, { stdio: 'inherit', shell: true, ...opts });
-  children.push(child);
-  child.on('exit', () => {
-    const idx = children.indexOf(child);
-    if (idx !== -1) children.splice(idx, 1);
+  // The supervisor remains the group leader even if the shell/pnpm exits first.
+  // It signals its own group, so a recycled PID can never target another run.
+  const supervisor = `
+    const { spawn } = require('child_process');
+    const configuredGrace = Number(process.env.ORCY_E2E_SHUTDOWN_GRACE_MS);
+    // Match the production runner's bound for the API's sequential drains.
+    const grace = Number.isInteger(configuredGrace) && configuredGrace > 0 && configuredGrace <= 2147483647
+      ? configuredGrace : 75000;
+    process.on('SIGTERM', () => {});
+    const child = spawn(process.argv[1], JSON.parse(process.argv[2]), { stdio: 'inherit', shell: true });
+    child.on('error', (err) => console.error('[run-e2e] Server launch failed:', err.message));
+    let stopping = false;
+    function stop() {
+      if (stopping) return;
+      stopping = true;
+      process.kill(-process.pid, 'SIGTERM');
+      const deadline = setTimeout(() => process.kill(-process.pid, 'SIGKILL'), grace);
+      let pollDelay = 100;
+      function pollGroup() {
+        // The observer stays in this group, so the deadline also stops a hung probe.
+        const ps = spawn('ps', ['-A', '-o', 'pid=', '-o', 'pgid=', '-o', 'stat='], {
+          stdio: ['ignore', 'pipe', 'ignore'],
+        });
+        let output = '';
+        let failed = false;
+        ps.stdout.on('data', (chunk) => { output += chunk; });
+        ps.on('error', () => { failed = true; });
+        ps.on('close', (code) => {
+          if (!failed && code === 0) {
+            let sawSupervisor = false;
+            const live = output.split('\\n').some((line) => {
+              const [pid, pgid, state] = line.trim().split(/\\s+/);
+              if (Number(pid) === process.pid && Number(pgid) === process.pid) sawSupervisor = true;
+              return Number(pgid) === process.pid && Number(pid) !== process.pid && Number(pid) !== ps.pid && state && !state.startsWith('Z');
+            });
+            if (sawSupervisor && !live) { clearTimeout(deadline); return process.exit(0); }
+          }
+          setTimeout(pollGroup, pollDelay);
+          pollDelay = Math.min(pollDelay * 2, 1000);
+        });
+      }
+      pollGroup();
+    }
+    process.on('message', stop);
+    process.on('disconnect', stop);
+  `;
+  const child = spawn(process.execPath, ['-e', supervisor, command, JSON.stringify(args)], {
+    ...opts, detached: true, stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
   });
+  children.push(child);
+  child.on('error', (err) => log(`Server launch failed: ${err.message}`));
   return child;
 }
 
+let cleanupPromise;
 function killAll() {
-  for (const child of children) {
-    try { child.kill('SIGTERM'); } catch {}
-  }
-  try {
-    execSync('pkill -f "node packages/api/dist/index.js" 2>/dev/null || true', { stdio: 'ignore' });
-  } catch {}
-  try {
-    execSync('pkill -f "vite" 2>/dev/null || true', { stdio: 'ignore' });
-  } catch {}
+  if (cleanupPromise) return cleanupPromise;
+  cleanupPromise = Promise.all(children.map((child) => new Promise((resolve) => {
+    if (!child.pid || child.exitCode !== null || child.signalCode !== null) return resolve();
+    child.once('exit', resolve);
+    if (child.connected) {
+      try {
+        child.send('stop', (err) => { if (err && child.connected) child.disconnect(); });
+      } catch {
+        if (child.connected) child.disconnect();
+      }
+    }
+  })));
+  return cleanupPromise;
 }
 
 function waitForHealth(url, timeoutMs = HEALTH_TIMEOUT) {
@@ -96,6 +146,10 @@ async function main() {
     showHelp();
     process.exit(0);
   }
+  if (process.platform === 'win32') {
+    log('This runner requires POSIX process groups and cannot run on Windows.');
+    process.exit(1);
+  }
 
   const portIndex = args.indexOf('--api-port');
   if (portIndex !== -1 && args[portIndex + 1]) {
@@ -105,9 +159,15 @@ async function main() {
   const e2eDbDir = resolve(ROOT, '.e2e-db');
   process.env.DB_PATH = resolve(e2eDbDir, 'kanban.db');
 
-  process.on('SIGINT', () => {
+  let interrupted = false;
+  process.on('SIGINT', async () => {
+    if (interrupted) {
+      log('Cleanup already in progress; waiting for owned processes to exit.');
+      return;
+    }
+    interrupted = true;
     log('Received SIGINT, cleaning up...');
-    killAll();
+    await killAll();
     process.exit(130);
   });
 
@@ -116,25 +176,33 @@ async function main() {
   try {
     log('Building API...');
     run('pnpm build:api');
+    await new Promise(setImmediate);
+    if (interrupted) return;
 
     log('Installing Playwright browsers...');
     run('node packages/ui/install-browser.js');
+    await new Promise(setImmediate);
+    if (interrupted) return;
 
     log('Starting API server...');
     spawnProcess('node', ['packages/api/dist/index.js']);
 
     log(`Waiting for API health check at ${API_HEALTH_URL}...`);
     await waitForHealth(API_HEALTH_URL);
+    if (interrupted) return;
     log('API is healthy.');
 
     log('Seeding database...');
     run('pnpm db:seed');
+    await new Promise(setImmediate);
+    if (interrupted) return;
 
     log('Starting Vite dev server...');
     spawnProcess('pnpm', ['--filter', 'ui', 'dev'], { cwd: ROOT });
 
     log(`Waiting for UI at ${UI_URL}...`);
     await waitForHealth(UI_URL);
+    if (interrupted) return;
     log('UI is ready.');
 
     log('Running Playwright tests...');
@@ -144,17 +212,22 @@ async function main() {
         cwd: UI_DIR,
       });
     } catch (err) {
+      if (err.signal === 'SIGINT') interrupted = true;
       exitCode = err.status || 1;
     }
+    await new Promise(setImmediate);
 
     log(`Playwright finished with exit code ${exitCode}`);
   } catch (err) {
+    if (err.signal === 'SIGINT') interrupted = true;
     log(`Fatal error: ${err.message}`);
     exitCode = 1;
   } finally {
     log('Cleaning up...');
-    killAll();
-    process.exit(exitCode);
+    // Synchronous commands can leave a delivered SIGINT queued on the loop.
+    await new Promise(setImmediate);
+    await killAll();
+    process.exit(interrupted ? 130 : exitCode);
   }
 }
 

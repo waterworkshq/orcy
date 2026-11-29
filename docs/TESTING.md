@@ -267,6 +267,11 @@ E2E tests use Playwright with a Chromium browser. The test config (`packages/ui/
 node run-e2e.js
 ```
 
+This wrapper requires POSIX process groups and refuses to run on Windows. It
+cleans up the servers it starts and descendants that remain in their process
+groups; descendants that create a separate session are outside that boundary.
+The standalone Playwright and seeded harnesses have their own server lifecycle.
+
 ### Seeded Learning Loop flow (isolated harness)
 
 The complete Learning Loop browser flow (policy enable → dry run → ensure run → accept/reject review → reload durability) runs under a dedicated config that owns every resource it touches — separate ports (API 3147 / UI preview 5147, `reuseExistingServer: false`), a per-invocation `mkdtemp` run root under the OS temp dir for its database (removed by the global teardown; no shell `rm`), and the global feature opt-in set only in the harness's API env.
