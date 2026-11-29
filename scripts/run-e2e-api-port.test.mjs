@@ -18,8 +18,9 @@ import { join, resolve } from 'node:path';
  * - The API is healthy ONLY when the requested port matches the port the stub
  *   API child actually reported, so "some healthy service" cannot satisfy
  *   readiness for a port the runner never started.
- * - In the unrelated-default-port scenario, port 3000 answers 200 as a
- *   healthy-but-unrelated service; the runner must never accept it.
+ * - In the unrelated-default-port scenario, the selected API port is ALWAYS
+ *   unhealthy (independent of the stub child's timing) and port 3000 answers
+ *   200 as a healthy-but-unrelated service; the runner must never accept it.
  * - After the first rejected poll the clock jumps past the health timeout so
  *   the negative scenario fails fast instead of waiting 30s.
  */
@@ -39,7 +40,10 @@ const HTTP_PRELOAD = `
       let healthy = false;
       if (port === 5173) {
         healthy = true; // UI readiness is not the port discriminator here
-      } else if (port === EXPECTED) {
+      } else if (port === EXPECTED && SCENARIO !== 'unrelated-default-port') {
+        // Deterministic in both directions: only the scenario that marks 3000
+        // healthy forces the selected port to stay down, regardless of when
+        // the stub API child writes its marker.
         try { healthy = Number(fs.readFileSync(FIXTURE + '/api-child-port', 'utf8').trim()) === port; }
         catch { healthy = false; }
       }
@@ -190,15 +194,19 @@ test('a healthy unrelated default-port service cannot satisfy non-default readin
 });
 
 test('invalid --api-port values fail before any build or server start', { skip: process.platform !== 'linux', timeout: 20000 }, async () => {
-  for (const [args, message] of [
+  for (const [args, message, extraEnv] of [
     [['--api-port', 'abc'], /Invalid --api-port value: "abc"/],
     [['--api-port', '0'], /Invalid --api-port value: "0"/],
     [['--api-port', '65536'], /Invalid --api-port value: "65536"/],
     [['--api-port'], /Invalid --api-port value: \(missing\)/],
+    // The UI dev server owns 5173; selecting it for the API collides and would
+    // let the UI readiness poll be answered by the API.
+    [['--api-port', '5173'], /Invalid API port 5173: it is reserved for the UI dev server/],
+    [[], /Invalid API port 5173: it is reserved for the UI dev server/, { PORT: '5173' }],
   ]) {
     const fixture = await makeFixture();
     const scenario = { name: 'invalid-port', expected: 3000 };
-    const { runner, exit, output } = runRunner(fixture.root, fixtureEnv(fixture, scenario), args);
+    const { runner, exit, output } = runRunner(fixture.root, fixtureEnv(fixture, scenario, extraEnv), args);
     try {
       const result = await exit;
       assert.equal(result.code, 1, output());
@@ -216,6 +224,7 @@ test('help documents the port option and its single precedence chain', () => {
   assert.equal(result.status, 0);
   assert.match(result.stdout, /--api-port <port>/);
   assert.match(result.stdout, /default: 3000, or PORT when exported/);
+  assert.match(result.stdout, /must differ from the UI dev server port, 5173/);
   assert.match(result.stdout, /Playwright webServer configuration and the Vite/);
   assert.doesNotMatch(result.stdout, /Building API/);
 });

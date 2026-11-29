@@ -9,7 +9,8 @@ const API_DIR = resolve(ROOT, 'packages/api');
 const UI_DIR = resolve(ROOT, 'packages/ui');
 
 const DEFAULT_API_PORT = 3000;
-const UI_URL = 'http://localhost:5173';
+const UI_PORT = 5173;
+const UI_URL = `http://localhost:${UI_PORT}`;
 
 const POLL_INTERVAL = 500;
 const HEALTH_TIMEOUT = 30_000;
@@ -129,20 +130,32 @@ function parseApiPort(value) {
  * as `PORT` so the API child, the Playwright webServer configuration and the
  * Vite API/SSE proxy all resolve the same endpoint through the shared
  * precedence chain in `packages/ui/e2e.harness.endpoints.ts`.
+ *
+ * The UI dev server has a fixed port, so selecting it for the API cannot work:
+ * the two servers would collide and the UI readiness poll would be answered by
+ * the API. Reject that collision before the build rather than letting it fail
+ * later in a confusing way.
  */
 function resolveApiPort(args, env) {
   const flagIndex = args.indexOf('--api-port');
+  let port;
   if (flagIndex !== -1) {
     const raw = args[flagIndex + 1];
-    const port = parseApiPort(raw);
+    port = parseApiPort(raw);
     if (port === undefined) {
       throw new Error(
         `Invalid --api-port value: ${raw === undefined ? '(missing)' : JSON.stringify(raw)}. Expected an integer between 1 and 65535.`,
       );
     }
-    return port;
+  } else {
+    port = parseApiPort(env.PORT) ?? DEFAULT_API_PORT;
   }
-  return parseApiPort(env.PORT) ?? DEFAULT_API_PORT;
+  if (port === UI_PORT) {
+    throw new Error(
+      `Invalid API port ${port}: it is reserved for the UI dev server (${UI_URL}). Choose another port.`,
+    );
+  }
+  return port;
 }
 
 function showHelp() {
@@ -153,7 +166,8 @@ and clean up background processes.
 
 Options:
   --help              Show this help message
-  --api-port <port>   API server port (default: 3000, or PORT when exported)
+  --api-port <port>   API server port (default: 3000, or PORT when exported;
+                      must differ from the UI dev server port, 5173)
 
 The selected port is used consistently for the API server, its /health
 readiness check, the Playwright webServer configuration and the Vite
