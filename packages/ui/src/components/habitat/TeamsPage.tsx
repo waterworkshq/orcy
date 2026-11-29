@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { api } from '../../api/index.js';
 import { Button } from '../ui/Button.js';
@@ -72,6 +72,7 @@ export function TeamsPage() {
   const [selectedTeam, setSelectedTeam] = useState<Team | null>(null);
 
   const [showCreateOrg, setShowCreateOrg] = useState(false);
+  const createOrgGeneration = useRef(0);
   const [showCreateTeam, setShowCreateTeam] = useState(false);
   const [showAddMember, setShowAddMember] = useState(false);
 
@@ -102,14 +103,19 @@ export function TeamsPage() {
   async function handleCreateOrg(e: React.FormEvent) {
     e.preventDefault();
     if (!orgName.trim()) return;
+    const generation = ++createOrgGeneration.current;
     try {
       const org = await api.organizations.create({ name: orgName.trim(), slug: orgSlug || slugify(orgName) });
       await qc.invalidateQueries({ queryKey: queryKeys.organizations.list() });
-      handleSelectOrg(org);
-      setShowAddMember(false);
-      setOrgName('');
-      setOrgSlug('');
-      setShowCreateOrg(false);
+      if (generation === createOrgGeneration.current) {
+        handleSelectOrg(org);
+        setShowAddMember(false);
+        setMemberUserId('');
+        setMemberRole('member');
+        setOrgName('');
+        setOrgSlug('');
+        setShowCreateOrg(false);
+      }
       notify.success(`Organization "${org.name}" created`);
     } catch (err) {
       notify.error((err as Error).message);
@@ -196,7 +202,7 @@ export function TeamsPage() {
             <h1 className="text-3xl font-bold">Teams</h1>
             <p className="text-muted-foreground mt-1">Manage organizations, teams, and memberships</p>
           </div>
-          <Button onClick={() => setShowCreateOrg(true)}>
+          <Button onClick={() => { createOrgGeneration.current++; setShowCreateOrg(true); }}>
             <Plus className="h-4 w-4" />
             New Organization
           </Button>
@@ -474,7 +480,7 @@ export function TeamsPage() {
                   </div>
                 </div>
                 <div className="mt-4 flex justify-end gap-2">
-                  <Button type="button" variant="ghost" onClick={() => setShowCreateOrg(false)}>Cancel</Button>
+                  <Button type="button" variant="ghost" onClick={() => { createOrgGeneration.current++; setShowCreateOrg(false); }}>Cancel</Button>
                   <Button type="submit">Create</Button>
                 </div>
               </form>
