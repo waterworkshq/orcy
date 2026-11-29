@@ -282,7 +282,7 @@ describe("Integrations sync outcome feedback", () => {
     // Served shape when the adapter stops at its page cap: nothing failed, so the
     // note is the only thing telling the operator the run is incomplete.
     const note =
-      "Stopped at Orcy's 100-page sync limit with more issues still at the provider; counts cover only the fetched issues.";
+      "Stopped at Orcy's 100-page sync limit with more issues still at the provider; counts cover only the fetched issues. Syncing again starts from the first page.";
     mountWithServedSync({
       syncRunId: "run-7",
       status: "partial",

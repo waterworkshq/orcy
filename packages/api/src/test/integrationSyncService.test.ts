@@ -265,7 +265,7 @@ describe("syncService", () => {
 
 describe("syncService — pulls that stop at the page cap", () => {
   const NOTE =
-    "Stopped at Orcy's 100-page sync limit with more issues still at the provider; counts cover only the fetched issues.";
+    "Stopped at Orcy's 100-page sync limit with more issues still at the provider; counts cover only the fetched issues. Syncing again starts from the first page.";
 
   /** A paged adapter that stopped at its cap: the same result shape the Jira and Linear adapters return. */
   function makeCappedAdapter(issues: ExternalIssue[]): IssueProviderAdapter {

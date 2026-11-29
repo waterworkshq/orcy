@@ -54,7 +54,7 @@ export async function syncConnection(
     // run is incomplete even when every fetched issue synced.
     const incompleteNote = Array.isArray(listed)
       ? undefined
-      : `Stopped at Orcy's ${listed.pageCap}-page sync limit with more issues still at the provider; counts cover only the fetched issues.`;
+      : `Stopped at Orcy's ${listed.pageCap}-page sync limit with more issues still at the provider; counts cover only the fetched issues. Syncing again starts from the first page.`;
 
     // Resolve the import column once per sync run (habitat column doesn't change between issues)
     const importColumn = resolveImportColumn(connection.habitatId);

@@ -5,6 +5,7 @@
  * Jira and Linear pulls stop at 100 pages. For each adapter this file pins the
  * five provider sequences the receipt has to tell apart:
  *   - the cap with more issues behind it  → `partial` + the reason in `error`
+ *   - a repeated capped sync             → the same pages again, no resume
  *   - exhaustion exactly at the cap       → `success`
  *   - a shorter pull                      → `success`
  *   - a provider error partway through    → `failed` + the provider's message
@@ -36,7 +37,7 @@ const JWT_SECRET = "page-cap-receipt-test-secret";
 const PAGE_CAP = 100;
 const JIRA_HOST = "mysite.atlassian.net";
 const CAPPED_NOTE =
-  "Stopped at Orcy's 100-page sync limit with more issues still at the provider; counts cover only the fetched issues.";
+  "Stopped at Orcy's 100-page sync limit with more issues still at the provider; counts cover only the fetched issues. Syncing again starts from the first page.";
 const PROVIDERS = ["linear", "jira"] as const;
 type Provider = (typeof PROVIDERS)[number];
 
@@ -119,9 +120,9 @@ function jiraPage(page: number, more: boolean, token: string | null = `token-${p
 /**
  * Serves a provider that holds `pages` pages of one issue each, answers page
  * `failAt` with a 503 and makes page `dropCursorAt` announce more issues
- * without a continuation cursor. The page served is the request's own ordinal,
- * so a skipped or repeated cursor shows up in `cursors` rather than passing
- * silently.
+ * without a continuation cursor. As with a real provider, the cursor presented
+ * names the page served, so a skipped or repeated cursor shows up in `cursors`
+ * and a pull that starts over is served page 1 again.
  */
 function servePull(provider: Provider, pages: number, failAt?: number, dropCursorAt?: number): ServedPull {
   const served: ServedPull = { pages: [], cursors: [] };
@@ -134,7 +135,7 @@ function servePull(provider: Provider, pages: number, failAt?: number, dropCurso
           ? (JSON.parse(String(init?.body)).variables.after as string | null)
           : url.searchParams.get("nextPageToken");
       served.cursors.push(cursor);
-      const page = served.cursors.length;
+      const page = cursor === null ? 1 : Number(cursor.split("-")[1]) + 1;
       served.pages.push(page);
       if (page === failAt) {
         return new Response(JSON.stringify({ message: "synthetic outage" }), { status: 503 });
@@ -186,15 +187,19 @@ afterAll(async () => {
   }
 });
 
+let session = 0;
+
 beforeEach(async () => {
   await initTestDb();
   getDb()
     .insert(users)
     .values({ id: "cap-human", username: "cap-human", passwordHash: "x", displayName: "c", role: "admin" })
     .run();
+  // The rate limiter counts requests per Authorization header. A fresh token per
+  // test keeps each scenario in its own bucket instead of one shared per-minute budget.
   headers = {
     authorization: `Bearer ${jwt.sign(
-      { sub: "cap-human", username: "cap-human", role: "admin" },
+      { sub: "cap-human", username: "cap-human", role: "admin", jti: `page-cap-${++session}` },
       JWT_SECRET,
       { issuer: "orcy" },
     )}`,
@@ -305,6 +310,27 @@ describe.each(PROVIDERS)("%s pull", (provider) => {
     // The cap itself is unchanged: 100 requests, no 101st.
     expect(served.pages).toHaveLength(PAGE_CAP);
     expect(served.cursors).toEqual(cursorsUpTo(PAGE_CAP));
+  });
+
+  it("starts again from the first page when a capped sync is repeated", async () => {
+    // Nothing remembers where a capped pull stopped, so a repeat fetches the same
+    // pages. The note says so; this pins that it stays true.
+    const served = servePull(provider, PAGE_CAP + 30);
+    await syncAndReadBack(provider);
+
+    const second = await syncAndReadBack(provider);
+
+    expect(second.receipt).toEqual({
+      syncRunId: expect.any(String),
+      status: "partial",
+      createdCount: 0,
+      updatedCount: PAGE_CAP,
+      skippedCount: 0,
+      failedCount: 0,
+      error: CAPPED_NOTE,
+    });
+    expect(served.pages).toHaveLength(2 * PAGE_CAP);
+    expect(served.cursors).toEqual([...cursorsUpTo(PAGE_CAP), ...cursorsUpTo(PAGE_CAP)]);
   });
 
   it("reports a pull that ends exactly at the cap as complete", async () => {
