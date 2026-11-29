@@ -900,4 +900,71 @@ describe('TeamsPage organization creation selection', () => {
     expect(screen.getByPlaceholderText('acme-corp')).toHaveValue(reopened ? 'another-org' : '');
   });
 
+  it('accepts only one submission while the create dialog is pending', async () => {
+    const pending = deferred<Response>();
+    const org = { id: 'new-org', name: 'New Org', slug: 'new-org' };
+    let posts = 0;
+    let created = false;
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/organizations' && init?.method === 'POST') { posts++; return pending.promise; }
+      if (url === '/api/organizations') return Promise.resolve(json({ organizations: created ? [org] : [] }));
+      if (url === '/api/organizations/new-org/teams') return Promise.resolve(json({ teams: [] }));
+      if (url === '/api/agents') return Promise.resolve(json({ agents: [] }));
+      if (url === '/api/habitats') return Promise.resolve(json({ habitats: [] }));
+      if (url === '/api/users/me/teams') return Promise.resolve(json({ teams: [] }));
+      return Promise.resolve(json({ error: `Unexpected URL ${url}` }, 404));
+    }));
+    mountTeamsRoute();
+    await screen.findByText('No organizations yet.');
+    fireEvent.click(screen.getByRole('button', { name: 'New Organization' }));
+    fireEvent.change(screen.getByPlaceholderText('Acme Corp'), { target: { value: 'New Org' } });
+    const form = screen.getByPlaceholderText('Acme Corp').closest('form')!;
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+    expect(posts).toBe(1);
+    expect(screen.getByRole('button', { name: 'Create' })).toBeDisabled();
+    created = true;
+    await act(async () => pending.resolve(json({ organization: org })));
+    expect(await screen.findByText('New Org')).toBeInTheDocument();
+    expect(await screen.findByText('No teams yet.')).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText('Acme Corp')).toBeNull();
+  });
+
+  it('keeps a reopened dialog pending when an older cancelled request finishes', async () => {
+    const first = deferred<Response>();
+    const second = deferred<Response>();
+    const firstOrg = { id: 'first', name: 'First Org', slug: 'first-org' };
+    let posts = 0;
+    let created = false;
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/organizations' && init?.method === 'POST') return ++posts === 1 ? first.promise : second.promise;
+      if (url === '/api/organizations') return Promise.resolve(json({ organizations: created ? [firstOrg] : [] }));
+      if (url === '/api/agents') return Promise.resolve(json({ agents: [] }));
+      if (url === '/api/habitats') return Promise.resolve(json({ habitats: [] }));
+      if (url === '/api/users/me/teams') return Promise.resolve(json({ teams: [] }));
+      return Promise.resolve(json({ error: `Unexpected URL ${url}` }, 404));
+    }));
+    mountTeamsRoute();
+    await screen.findByText('No organizations yet.');
+    fireEvent.click(screen.getByRole('button', { name: 'New Organization' }));
+    fireEvent.change(screen.getByPlaceholderText('Acme Corp'), { target: { value: 'First Org' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(screen.getByRole('button', { name: 'New Organization' }));
+    fireEvent.change(screen.getByPlaceholderText('Acme Corp'), { target: { value: 'Second Org' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    expect(posts).toBe(2);
+    created = true;
+    await act(async () => first.resolve(json({ organization: firstOrg })));
+    expect(await screen.findByText('First Org')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('Acme Corp')).toHaveValue('Second Org');
+    expect(screen.getByRole('button', { name: 'Create' })).toBeDisabled();
+    await act(async () => second.resolve(json({ error: 'Second create failed' }, 400)));
+    expect(await screen.findByText('Second create failed')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Create' })).toBeEnabled();
+    expect(screen.getByPlaceholderText('Acme Corp')).toHaveValue('Second Org');
+  });
+
 });

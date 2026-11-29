@@ -74,6 +74,8 @@ export function TeamsPage() {
   const [showCreateOrg, setShowCreateOrg] = useState(false);
   const createOrgGeneration = useRef(0);
   const cancelledCreateOrgGeneration = useRef<number | null>(null);
+  const pendingCreateOrg = useRef<number | null>(null);
+  const [creatingOrg, setCreatingOrg] = useState(false);
   const [showCreateTeam, setShowCreateTeam] = useState(false);
   const [showAddMember, setShowAddMember] = useState(false);
 
@@ -103,8 +105,10 @@ export function TeamsPage() {
 
   async function handleCreateOrg(e: React.FormEvent) {
     e.preventDefault();
-    if (!orgName.trim()) return;
+    if (!orgName.trim() || pendingCreateOrg.current !== null) return;
     const generation = ++createOrgGeneration.current;
+    pendingCreateOrg.current = generation;
+    setCreatingOrg(true);
     try {
       const org = await api.organizations.create({ name: orgName.trim(), slug: orgSlug || slugify(orgName) });
       await qc.invalidateQueries({ queryKey: queryKeys.organizations.list() });
@@ -125,6 +129,11 @@ export function TeamsPage() {
       notify.success(`Organization "${org.name}" created`);
     } catch (err) {
       notify.error((err as Error).message);
+    } finally {
+      if (pendingCreateOrg.current === generation) {
+        pendingCreateOrg.current = null;
+        setCreatingOrg(false);
+      }
     }
   }
 
@@ -486,8 +495,8 @@ export function TeamsPage() {
                   </div>
                 </div>
                 <div className="mt-4 flex justify-end gap-2">
-                  <Button type="button" variant="ghost" onClick={() => { cancelledCreateOrgGeneration.current = createOrgGeneration.current; createOrgGeneration.current++; setShowCreateOrg(false); }}>Cancel</Button>
-                  <Button type="submit">Create</Button>
+                  <Button type="button" variant="ghost" onClick={() => { cancelledCreateOrgGeneration.current = createOrgGeneration.current; createOrgGeneration.current++; pendingCreateOrg.current = null; setCreatingOrg(false); setShowCreateOrg(false); }}>Cancel</Button>
+                  <Button type="submit" disabled={creatingOrg}>Create</Button>
                 </div>
               </form>
             </div>
