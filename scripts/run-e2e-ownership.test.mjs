@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 // The copied runner only sees disposable commands and mocked HTTP; even its old
 // pkill implementation can invoke only the inert stub in this fixture.
-for (const scenario of ['build-failure', 'launch-failure', 'seed-failure', 'success', 'test-failure', 'interrupt', 'ui-failure', 'cleanup-interrupt', 'api-ready-interrupt', 'ui-ready-interrupt', 'build-interrupt', 'build-parent-success', 'build-parent-failure', 'graceful-drain', 'grace-overflow', 'ipc-disconnect', 'ipc-send-failure']) {
+for (const scenario of ['build-failure', 'launch-failure', 'seed-failure', 'success', 'test-failure', 'interrupt', 'ui-failure', 'cleanup-interrupt', 'api-ready-interrupt', 'ui-ready-interrupt', 'build-interrupt', 'build-parent-success', 'build-parent-failure', 'graceful-drain', 'grace-overflow', 'ipc-disconnect', 'ipc-send-failure', 'observer-hang', 'observer-error', 'interrupt-twice']) {
   test(`runner owns only its servers: ${scenario}`, { skip: process.platform !== 'linux', timeout: 15000 }, async () => {
     const root = await mkdtemp(join(tmpdir(), 'orcy-e2e-ownership-'));
     const bin = join(root, 'bin');
@@ -16,6 +16,8 @@ for (const scenario of ['build-failure', 'launch-failure', 'seed-failure', 'succ
     await mkdir(join(root, 'packages/ui'), { recursive: true });
     await copyFile(resolve('run-e2e.js'), join(root, 'run-e2e.js'));
     const executable = async (name, body) => writeFile(join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    if (scenario === 'observer-error') await executable('ps', 'echo probe >> "$FIXTURE/observer-errors"; exit 1');
+    if (scenario === 'observer-hang') await executable('ps', 'echo $$ >> "$FIXTURE/observer-pids"; exec "$REAL_NODE" -e "setTimeout(() => {}, 2200)"');
     await executable('pkill', 'echo invoked >> "$FIXTURE/pkill"');
     await executable('pnpm', `case "$*" in
       build:api) case "$SCENARIO" in build-parent-*) touch "$FIXTURE/build-started"; while [ ! -f "$FIXTURE/release-build" ]; do sleep 0.05; done; [ "$SCENARIO" = build-parent-success ]; exit $? ;; esac; if [ "$SCENARIO" = build-interrupt ]; then touch "$FIXTURE/build-started"; exec sleep 10; fi; [ "$SCENARIO" != build-failure ] ;;
@@ -41,16 +43,18 @@ for (const scenario of ['build-failure', 'launch-failure', 'seed-failure', 'succ
         setTimeout(function respond() { const ui = url.includes('5173');
         if ((ui ? 'ui-ready-interrupt' : 'api-ready-interrupt') === process.env.SCENARIO) { fs.writeFileSync(process.env.FIXTURE + '/health-held', 'yes'); if (!fs.existsSync(process.env.FIXTURE + '/release-health')) return setTimeout(respond, 10); }
         if (ui && process.env.SCENARIO === 'ui-failure') { if (!fs.existsSync(process.env.FIXTURE + '/ui-failed')) return setTimeout(respond, 20); const now = Date.now; Date.now = () => now() + 31000; return req.emit('error', new Error('unavailable')); }
-        if (ui && process.env.SCENARIO === 'interrupt') return req.emit('error', new Error('wait'));
+        if (ui && ['interrupt', 'interrupt-twice'].includes(process.env.SCENARIO)) return req.emit('error', new Error('wait'));
         if (!fs.existsSync(process.env.FIXTURE + '/' + (ui ? 'ui' : 'api') + '-ready') && process.env.SCENARIO !== 'launch-failure') return setTimeout(respond, 20);
         if (!ui && process.env.SCENARIO === 'ipc-disconnect' && supervisors[0]?.connected) { supervisors[0].disconnect(); fs.writeFileSync(process.env.FIXTURE + '/disconnected', 'yes'); }
         cb({statusCode: 200, resume() {}}); }, 100);
       }; return req; };
     `);
     const env = { ...process.env, FIXTURE: root, SCENARIO: scenario, REAL_NODE: process.execPath,
-      PATH: `${bin}:${process.env.PATH}`, ORCY_E2E_SHUTDOWN_GRACE_MS: scenario === 'grace-overflow' ? '2147483648' : ['graceful-drain', 'ipc-disconnect', 'ipc-send-failure'].includes(scenario) ? '3000' : '1200', NODE_OPTIONS: `--require=${join(root, 'http.cjs')}` };
+      PATH: `${bin}:${process.env.PATH}`, ORCY_E2E_SHUTDOWN_GRACE_MS: scenario === 'observer-hang' ? '350' : scenario === 'grace-overflow' ? '2147483648' : ['graceful-drain', 'ipc-disconnect', 'ipc-send-failure'].includes(scenario) ? '3000' : '1200', NODE_OPTIONS: `--require=${join(root, 'http.cjs')}` };
     const unrelated = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', 'vite'], { stdio: 'ignore' });
     const runner = spawn(process.execPath, [join(root, 'run-e2e.js')], { cwd: root, env, detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    let output = '';
+    runner.stdout.on('data', (chunk) => { output += chunk.toString(); if (scenario === 'interrupt-twice' && output.includes('Received SIGINT') && !output.includes('second-signal-sent')) { output += 'second-signal-sent'; runner.kill('SIGINT'); } });
     if (scenario.endsWith('ready-interrupt')) runner.stdout.on('data', (chunk) => { if (chunk.toString().includes('Received SIGINT')) void writeFile(join(root, 'release-health'), 'yes'); });
     if (scenario === 'cleanup-interrupt') runner.stdout.on('data', (chunk) => { if (chunk.toString().includes('Cleaning up...')) runner.kill('SIGINT'); });
     const exit = new Promise((done, reject) => { runner.once('error', reject); runner.once('exit', (code, signal) => done({ code, signal })); });
@@ -63,14 +67,33 @@ for (const scenario of ['build-failure', 'launch-failure', 'seed-failure', 'succ
         if (scenario === 'build-interrupt') process.kill(-runner.pid, 'SIGINT'); else runner.kill('SIGINT');
         if (scenario.startsWith('build-parent-')) await writeFile(join(root, 'release-build'), 'yes');
       }
-      if (scenario === 'interrupt') {
+      if (scenario === 'interrupt' || scenario === 'interrupt-twice') {
         for (let i = 0; i < 100; i++) {
           try { await readFile(join(root, 'ui-ready')); await readFile(join(root, 'ui-exited')); break; } catch { await delay(50); }
         }
         runner.kill('SIGINT');
       }
       const result = await exit;
-      assert.equal(result.code, { 'build-failure': 1, 'launch-failure': 1, 'seed-failure': 1, success: 0, 'test-failure': 1, interrupt: 130, 'ui-failure': 1, 'cleanup-interrupt': 130, 'api-ready-interrupt': 130, 'ui-ready-interrupt': 130, 'build-interrupt': 130, 'build-parent-success': 130, 'build-parent-failure': 130, 'graceful-drain': 0, 'grace-overflow': 0, 'ipc-disconnect': 1, 'ipc-send-failure': 1 }[scenario]);
+      assert.equal(result.code, { 'build-failure': 1, 'launch-failure': 1, 'seed-failure': 1, success: 0, 'test-failure': 1, interrupt: 130, 'ui-failure': 1, 'cleanup-interrupt': 130, 'api-ready-interrupt': 130, 'ui-ready-interrupt': 130, 'build-interrupt': 130, 'build-parent-success': 130, 'build-parent-failure': 130, 'graceful-drain': 0, 'grace-overflow': 0, 'ipc-disconnect': 1, 'ipc-send-failure': 1, 'observer-hang': 0, 'observer-error': 0, 'interrupt-twice': 130 }[scenario]);
+      if (scenario === 'interrupt-twice') assert.match(output, /Cleanup already in progress/);
+      if (scenario === 'observer-error') {
+        const count = (await readFile(join(root, 'observer-errors'), 'utf8')).trim().split(/\n/).length;
+        assert.ok(count >= 2 && count <= 10, `unexpected probe count: ${count}`);
+      }
+      if (scenario === 'observer-hang') {
+        const pids = (await readFile(join(root, 'observer-pids'), 'utf8')).trim().split(/\s+/).map(Number);
+        assert.equal(pids.length, 2);
+        for (const pid of pids) {
+          let alive = true;
+          for (let i = 0; i < 10; i++) {
+            try { const stat = await readFile(`/proc/${pid}/stat`, 'utf8'); alive = stat.split(') ')[1][0] !== 'Z'; }
+            catch (err) { if (err.code === 'ENOENT') alive = false; else throw err; }
+            if (!alive) break;
+            await delay(50);
+          }
+          assert.equal(alive, false, `observer ${pid} survived runner cleanup`);
+        }
+      }
       if (scenario === 'ipc-disconnect') assert.equal(await readFile(join(root, 'disconnected'), 'utf8'), 'yes');
       if (scenario === 'ipc-send-failure') assert.equal(await readFile(join(root, 'send-error'), 'utf8'), 'ERR_IPC_CHANNEL_CLOSED');
       assert.equal(unrelated.exitCode, null);
@@ -88,7 +111,7 @@ for (const scenario of ['build-failure', 'launch-failure', 'seed-failure', 'succ
           assert.equal(await readFile(join(root, `${name}-drained`), 'utf8'), 'yes');
           assert.ok(Date.now() - termTime < 2300, 'completed drain should not wait for the full grace period');
         } else {
-          assert.ok(Date.now() - termTime >= 1000, 'TERM-resistant descendant should reach the escalation bound');
+          assert.ok(Date.now() - termTime >= (scenario === 'observer-hang' ? 250 : 1000), 'TERM-resistant descendant should reach the escalation bound');
         }
         const pid = Number(await readFile(join(root, name), 'utf8'));
         // Linux can retain an already-dead orphan as a zombie until PID 1 reaps it.

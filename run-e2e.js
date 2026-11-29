@@ -43,10 +43,11 @@ function spawnProcess(command, args, opts = {}) {
       stopping = true;
       process.kill(-process.pid, 'SIGTERM');
       const deadline = setTimeout(() => process.kill(-process.pid, 'SIGKILL'), grace);
+      let pollDelay = 100;
       function pollGroup() {
-        // A separate process group keeps the observer out of the owned group.
+        // The observer stays in this group, so the deadline also stops a hung probe.
         const ps = spawn('ps', ['-A', '-o', 'pid=', '-o', 'pgid=', '-o', 'stat='], {
-          detached: true, stdio: ['ignore', 'pipe', 'ignore'],
+          stdio: ['ignore', 'pipe', 'ignore'],
         });
         let output = '';
         let failed = false;
@@ -58,11 +59,12 @@ function spawnProcess(command, args, opts = {}) {
             const live = output.split('\\n').some((line) => {
               const [pid, pgid, state] = line.trim().split(/\\s+/);
               if (Number(pid) === process.pid && Number(pgid) === process.pid) sawSupervisor = true;
-              return Number(pgid) === process.pid && Number(pid) !== process.pid && state && !state.startsWith('Z');
+              return Number(pgid) === process.pid && Number(pid) !== process.pid && Number(pid) !== ps.pid && state && !state.startsWith('Z');
             });
             if (sawSupervisor && !live) { clearTimeout(deadline); return process.exit(0); }
           }
-          setTimeout(pollGroup, 100);
+          setTimeout(pollGroup, pollDelay);
+          pollDelay = Math.min(pollDelay * 2, 1000);
         });
       }
       pollGroup();
@@ -159,6 +161,10 @@ async function main() {
 
   let interrupted = false;
   process.on('SIGINT', async () => {
+    if (interrupted) {
+      log('Cleanup already in progress; waiting for owned processes to exit.');
+      return;
+    }
     interrupted = true;
     log('Received SIGINT, cleaning up...');
     await killAll();
