@@ -37,6 +37,7 @@ test("Signals disclosure and Post work independently with the keyboard", async (
     },
   });
   if (Array.isArray(result)) throw new Error("Expected a single browser bundle");
+  if (!("output" in result)) throw new Error("Expected a browser bundle, not a watcher");
   const chunk = result.output.find((item) => item.type === "chunk");
   if (!chunk) throw new Error("Browser bundle was not generated");
 

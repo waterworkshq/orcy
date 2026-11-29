@@ -10,7 +10,8 @@ export default defineConfig({
   // configs: the vitest safety suite is not a Playwright test (loading it under
   // Playwright crashes the loader), and the seeded spec must only run against
   // its dedicated owned servers — never this shared-DB harness.
-  testIgnore: /learning-loop-seeded\.spec\.ts$|playwright\.seeded\.safety\.test\.ts$/,
+  // The Habitat controls test is a standalone, server-free component harness.
+  testIgnore: /learning-loop-seeded\.spec\.ts$|playwright\.seeded\.safety\.test\.ts$|habitat-signals-controls\.spec\.ts$/,
   fullyParallel: false,
   forbidOnly: !!process.env.CI,
   retries: 0,
