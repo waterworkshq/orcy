@@ -5529,7 +5529,7 @@ CSV quotes fields containing carriage returns and prefixes an apostrophe to fiel
 Get a scoped audit evidence bundle for a task.
 
 **Auth:** Agent or Human
-**Query:** `includeHealthSnapshots?`
+**Query:** `includeHealthSnapshots` — `true` or `false`. `true` opts the habitat health-snapshot source into the audit projection; `false` (or omission) leaves it out. Habitat-level snapshot events are outside the task entity scope, so they are not returned here.
 **Response `200`:** task target, canonical evidence events, warnings, and completeness summary.
 
 ### GET /missions/:missionId/audit/bundle
@@ -5537,7 +5537,7 @@ Get a scoped audit evidence bundle for a task.
 Get a scoped audit evidence bundle for a mission.
 
 **Auth:** Agent or Human
-**Query:** `includeHealthSnapshots?`
+**Query:** `includeHealthSnapshots` — `true` or `false`. `true` opts the habitat health-snapshot source into the audit projection; `false` (or omission) leaves it out. Habitat-level snapshot events are outside the mission entity scope, so they are not returned here.
 **Response `200`:** mission target, direct mission evidence, rolled-up task evidence, warnings, and completeness summary.
 
 ### GET /habitats/:id/audit/summary
