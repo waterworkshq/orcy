@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { TASK_DISPATCH_HANDLER } from "../../tools/index.js";
 import { createMockClient } from "../__fixtures__/mock-client.js";
+import { ApiClientError } from "@orcy/shared";
 
 describe("task dispatch delete-subtask", () => {
   it("deletes a subtask", async () => {
@@ -628,4 +629,119 @@ describe("task dispatch review decisions (approve/reject)", () => {
     // reviewer-row-bound, not claim-epoch-bound.
     expect(client.approveTask).toHaveBeenCalledWith("task-1");
   });
+
+  const assignedTask = (status: "submitted" | "approved") => ({
+    id: "task-1",
+    status,
+    assignedAgentId: "agent-1",
+  });
+
+  it.each(["approve", "update"] as const)(
+    "%s returns the committed partial receipt with a null name when the post-decision lookup fails",
+    async (action) => {
+      const client = createMockClient();
+      const committed = assignedTask("submitted");
+      client.approveTask.mockResolvedValue({ task: committed });
+      client.getAgentById.mockRejectedValue(new ApiClientError(503, "lookup unavailable"));
+
+      const raw =
+        action === "approve"
+          ? await TASK_DISPATCH_HANDLER(client, { action, taskId: "task-1" })
+          : await TASK_DISPATCH_HANDLER(client, {
+              action,
+              taskId: "task-1",
+              status: "approved",
+            });
+
+      expect(raw.isError).toBeFalsy();
+      expect(JSON.parse(raw.content[0].text)).toEqual({
+        success: true,
+        task: { ...committed, assignedAgentName: null },
+      });
+      expect(client.approveTask).toHaveBeenCalledTimes(1);
+      expect(client.getAgentById).toHaveBeenCalledWith("agent-1");
+    },
+  );
+
+  it.each(["approve", "update"] as const)(
+    "%s returns the committed final receipt with a null name when the post-decision lookup fails",
+    async (action) => {
+      const client = createMockClient();
+      const committed = assignedTask("approved");
+      client.approveTask.mockResolvedValue({ task: committed });
+      client.getAgentById.mockRejectedValue(new ApiClientError(503, "lookup unavailable"));
+
+      const raw =
+        action === "approve"
+          ? await TASK_DISPATCH_HANDLER(client, { action, taskId: "task-1" })
+          : await TASK_DISPATCH_HANDLER(client, {
+              action,
+              taskId: "task-1",
+              status: "approved",
+            });
+
+      expect(raw.isError).toBeFalsy();
+      expect(JSON.parse(raw.content[0].text)).toEqual({
+        success: true,
+        task: { ...committed, assignedAgentName: null },
+      });
+      expect(client.approveTask).toHaveBeenCalledTimes(1);
+      expect(client.getAgentById).toHaveBeenCalledWith("agent-1");
+    },
+  );
+
+  it.each(["approve", "update"] as const)(
+    "%s preserves the healthy display name and null for a missing name",
+    async (action) => {
+      const client = createMockClient();
+      const committed = assignedTask("approved");
+      client.approveTask.mockResolvedValue({ task: committed });
+      client.getAgentById.mockResolvedValueOnce({
+        agent: { id: "agent-1", name: "Reviewer Agent" },
+      });
+
+      const call = () =>
+        action === "approve"
+          ? TASK_DISPATCH_HANDLER(client, { action, taskId: "task-1" })
+          : TASK_DISPATCH_HANDLER(client, { action, taskId: "task-1", status: "approved" });
+
+      const healthy = await call();
+      expect(healthy.isError).toBeFalsy();
+      expect(JSON.parse(healthy.content[0].text)).toEqual({
+        success: true,
+        task: { ...committed, assignedAgentName: "Reviewer Agent" },
+      });
+
+      client.getAgentById.mockResolvedValueOnce(null);
+      const absent = await call();
+      expect(absent.isError).toBeFalsy();
+      expect(JSON.parse(absent.content[0].text)).toEqual({
+        success: true,
+        task: { ...committed, assignedAgentName: null },
+      });
+      expect(client.approveTask).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each(["approve", "update"] as const)(
+    "%s keeps a genuine decision refusal as an error and performs no lookup",
+    async (action) => {
+      const client = createMockClient();
+      client.approveTask.mockRejectedValue(new ApiClientError(403, "Not a reviewer"));
+
+      const raw =
+        action === "approve"
+          ? await TASK_DISPATCH_HANDLER(client, { action, taskId: "task-1" })
+          : await TASK_DISPATCH_HANDLER(client, {
+              action,
+              taskId: "task-1",
+              status: "approved",
+            });
+
+      expect(raw.isError).toBe(true);
+      expect(raw.content[0].text).toContain("API 403");
+      expect(client.approveTask).toHaveBeenCalledTimes(1);
+      expect(client.getAgentById).not.toHaveBeenCalled();
+    },
+  );
 });

@@ -1,7 +1,7 @@
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import type { KanbanApiClient } from "../api.js";
 import type { Task } from "@orcy/shared";
-import { enrichTaskWithAgentName } from "./enrichment.js";
+import { enrichTaskWithAgentName, enrichTaskWithOptionalAgentName } from "./enrichment.js";
 import { ARTIFACT_SCHEMA_FRAGMENT } from "./constants.js";
 
 /**
@@ -198,7 +198,9 @@ export async function habitatCompleteTask(
  */
 export async function habitatApproveTask(client: KanbanApiClient, args: { taskId: string }) {
   const result = await client.approveTask(args.taskId);
-  const enrichedTask = await enrichTaskWithAgentName(client, result.task);
+  // The decision has committed: the display-name lookup is optional and must
+  // not hide the acknowledged receipt (partial or final).
+  const enrichedTask = await enrichTaskWithOptionalAgentName(client, result.task);
   return { success: true, task: enrichedTask };
 }
 
