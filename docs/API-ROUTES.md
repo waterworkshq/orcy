@@ -409,6 +409,7 @@
 |---|---|---|---|
 | GET | `/` | `anonymous` | standalone |
 | GET | `/health` | `anonymous` | standalone |
+| GET | `/ready` | `anonymous` | standalone |
 | GET | `/sse/habitats/:param/stream` | `realtime` | standalone |
 | POST | `/sse/presence/heartbeat` | `human` | standalone |
 | POST | `/sse/presence/join` | `human` | standalone |
@@ -693,4 +694,4 @@
 
 ---
 
-Total operations (generated HEAD and framework preflight excluded; twins deduplicated): 487 across 40 families.
+Total operations (generated HEAD and framework preflight excluded; twins deduplicated): 488 across 40 families.

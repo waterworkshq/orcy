@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closeDb, initDb } from "../db/index.js";
+import { closeDb, getDeferredEnforcement, initDb } from "../db/index.js";
 import * as daemonRepo from "../repositories/daemonInstance.js";
 import { recoverDaemonStop } from "../services/daemonVerifiedRecovery.js";
 import {
@@ -292,6 +292,12 @@ describe("documented enum CHECK constraints", () => {
     seed.close();
 
     await initDb(dbPath);
+
+    // A withheld enum CHECK is NOT a recovery-only deferral — that is reserved
+    // for a deferred Finding Triage enforcement, which leaves the whole schema
+    // behind the serving code. Here only the CHECK is withheld, so normal
+    // service continues: the reads and heartbeats below must keep working.
+    expect(getDeferredEnforcement()).toBeNull();
 
     const raw = openRaw(dbPath);
     expect((raw.pragma("table_info(daemon_instances)") as Array<{ name: string }>).some((column) => column.name === "stop_intent")).toBe(false);

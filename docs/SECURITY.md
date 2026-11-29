@@ -174,7 +174,8 @@ The deliberately anonymous routes are:
 
 | Route | Reason |
 |-------|--------|
-| `GET /health` | Health check |
+| `GET /health` | Liveness check |
+| `GET /ready` | Readiness check |
 | `GET /` | Root redirect to the UI SPA (`/app/`) |
 | `GET /api/auth/setup-status` | First-run setup discovery |
 | `POST /api/auth/register` | First admin bootstrap; forbidden after a user exists |
@@ -182,6 +183,8 @@ The deliberately anonymous routes are:
 | Static UI assets (`/app/*`, UI-installed mode only) | The SPA is served unauthenticated by an inherited anonymous scope; every data route stays authenticated |
 
 Inbound webhook routes (the `webhooks/github*`, `webhooks/gitlab*` families and the `chat/slack`/`chat/discord` ingress under `/api/v1` and `/api`) are not anonymous — they declare `verified_ingress` with a core verifier ID that checks the provider credential (HMAC signature, token, or signing secret) before the domain handler runs.
+
+While the API is recovery-only (ADR-0053: a deferred enforcement migration has left the schema behind the running version), every route except `GET /health` and `GET /ready` — including the anonymous ones above — answers one unauthenticated `503` from the first root hook, before CORS, credentials, or the schema are touched. The refusal carries only the stable deferral code and a runbook pointer; it serves no report data, which stays in the database and the log.
 
 ### Auth Middleware by Route Group
 

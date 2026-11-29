@@ -62,6 +62,7 @@ function identity(route) {
     return { path: normalize(path), surface: "shared" };
   if (
     (surface === "health" && path === "/health") ||
+    (surface === "ready" && path === "/ready") ||
     (surface === "root-redirect" && path === "/") ||
     (surface === "sse" && path.startsWith("/sse/"))
   )
@@ -132,7 +133,8 @@ export function buildRouteIndex(routes) {
   const family = (p) => {
     if (p.startsWith("/api/shared/")) return "remote-participant";
     const parts = p.split("/").filter(Boolean);
-    if (p === "/" || p === "/health" || p === "*" || parts[0] === "sse") return "platform";
+    if (p === "/" || p === "/health" || p === "/ready" || p === "*" || parts[0] === "sse")
+      return "platform";
     return parts[0] === "shared" ? `shared/${parts[1] ?? ""}` : parts[0];
   };
   const groups = new Map();

@@ -2043,13 +2043,18 @@ The route inventory is derived at `finalize` from the same registration stream t
 
 `X-API-Version: 1` is stamped at `onSend` on every response, and the deprecated `/api` group additionally stamps `Deprecation: true` (also at `onSend`, so both actually reach the wire — the historical `onResponse` stamping never did; see the [v0.41.0 release notes](releases/v0.41.0.md)).
 
+### Recovery-only boot (ADR-0053)
+
+A deferred Finding Triage enforcement (`0068`) leaves every later migration pending, so the schema is behind the code that serves it. `runStagedProductionMigrations` reports the deferral and `initDb` records it against the connection, withholding its seeds. The executable then boots recovery-only: `GET /health` stays liveness, `GET /ready` answers `503`, and the recovery-only gate — the first root hook, ahead of CORS and every policy guard — refuses every other route with one `503` carrying the stable deferral code and no report data. No worker, scheduler, boot reconciliation, plugin discovery, or detector hook starts, and the assembly is finalized with an empty plugin catalog. This is application readiness, distinct from the framework readiness above: every route still carries a policy, so the boot finalizes normally. A withheld documented enum CHECK (`0090`) is not a deferral and keeps normal service. Repair is the offline runbook in TROUBLESHOOTING.md.
+
 ### Key Files
 
 | File | Role |
 |------|------|
-| `api/src/httpApp.ts` | Staged assembly: Fastify construction, every HTTP surface, lifecycle state machine, inventory derivation |
+| `api/src/httpApp.ts` | Staged assembly: Fastify construction, every HTTP surface, lifecycle state machine, inventory derivation, liveness/readiness, recovery-only gate |
 | `api/src/authPolicy.ts` | Closed policy catalog, guard registry, verified-ingress verifiers, root installer + scope inheritance, closed readiness |
-| `api/src/index.ts` | Operational boot; narrow runtime handle only |
+| `api/src/index.ts` | Operational boot; narrow runtime handle only; starts nothing schema-dependent while recovery-only |
+| `api/src/db/stagedMigrations.ts` | Staged production migration runner; reports a deferred enforcement |
 | `api/src/plugins/pluginHttpRoutes.ts` | Single core installer for declared plugin routes (ADR-0050) |
 | `api/src/test/httpRouteAuthorityBoundary.test.ts` | Structural escape guard (import/instance/registration boundary) |
 | `api/src/test/routeSurfaceCharacterization.test.ts` | Behavior-derived baseline: fixture parity, prefix parity, verified ingress, header probes |

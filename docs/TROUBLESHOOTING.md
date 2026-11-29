@@ -73,7 +73,7 @@ pnpm install
 **Fix:**
 
 - All API endpoints are under `/api/` prefix (e.g., `/api/habitats`, not `/habitats`)
-- Health check is at `/health` (no prefix)
+- Health checks are at `/health` (liveness) and `/ready` (readiness), no prefix
 - SSE is under `/sse/` prefix
 
 ### Request returns 429 (Rate Limited)
@@ -580,7 +580,20 @@ Finding triage records are created when a finding **enters triage** (either via 
 
 ### Enforcement migration deferred (TRIAGE_ENFORCEMENT_PREFLIGHT_DIRTY)
 
-The Finding Triage enforcement migration (`0068`) is applied by the staged production migration runner only after the additive watermark (`0064`–`0067`) commits and a versioned preflight attests the database is clean of BLOCKING anomalies. When the log shows `TRIAGE_ENFORCEMENT_PREFLIGHT_DIRTY`, the server booted on the additive schema (all features work; service-level guards remain the first line) and enforcement will retry on the next restart.
+The Finding Triage enforcement migration (`0068`) is applied by the staged production migration runner only after the additive watermark (`0064`–`0067`) commits and a versioned preflight attests the database is clean of BLOCKING anomalies. When blocking anomalies exist, enforcement is withheld, every later migration stays pending with it, and the log shows `TRIAGE_ENFORCEMENT_PREFLIGHT_DIRTY`. The database schema is now behind the running version, so the API boots **recovery-only**: it refuses normal operation instead of failing with missing-column errors, and leaves your rows exactly as they are. Enforcement is retried on every restart.
+
+**What recovery-only looks like**
+
+| Signal | Value |
+|---|---|
+| `GET /health` | `200` — the process is alive (liveness only) |
+| `GET /ready` | `503` with `code: "TRIAGE_ENFORCEMENT_PREFLIGHT_DIRTY"` |
+| Every other route — both `/api/v1` and `/api`, `/sse`, `/api/shared`, the UI, unmatched paths | `503` with the same `code`, before credentials are checked |
+| API log | `Finding Triage enforcement deferred: blocking preflight anomalies present`, then `Orcy API is in recovery-only mode` |
+| Workers, schedulers, plugins | not running |
+| `__drizzle_migrations` | stops at `0067_release_projection_epochs` |
+
+There is deliberately no online route into recovery-mode diagnostics: the report is read from the database, below.
 
 **1. Read the machine-readable anomaly report:**
 
@@ -594,13 +607,22 @@ Blocking anomaly classes (the only ones that defer enforcement):
 
 Advisory diagnostics (malformed evidence JSON, terminal rows without Resolution Records, unusable Mission links, unprovable provenance, invalid recurrence edges) are REPORTED but never block enforcement.
 
-**2. Back up the database** (required before any manual remediation):
+**2. Back up the database with SQLite** (required before any manual remediation):
 
 ```bash
-cp "$DB_PATH" "$DB_PATH.bak-$(date +%Y%m%d%H%M%S)"
+sqlite3 "$DB_PATH" ".backup '$DB_PATH.bak-$(date +%Y%m%d%H%M%S)'"
 ```
 
-**3. Remediate.** Survivor choice is human-only — the system never picks. Typical remediation for `active_identity_duplicate` is to terminalize the duplicate with a full Resolution Record (keeping the row you consider canonical active):
+Use `.backup`, not `cp`: the database is in WAL mode, and a plain copy can miss committed pages that are still in `DB_PATH-wal`. The backup is safe to take while the API runs — a recovery-only API writes nothing after boot.
+
+**3. Stop the API** before writing to the database, so nothing holds it open while you repair it:
+
+```bash
+systemctl --user stop orcy-api   # installer-managed service
+orcy serve stop                  # or an `orcy serve` process
+```
+
+**4. Remediate.** Survivor choice is human-only — the system never picks. Typical remediation for `active_identity_duplicate` is to terminalize the duplicate with a full Resolution Record (keeping the row you consider canonical active):
 
 ```sql
 INSERT INTO triage_resolutions (id, habitat_id, cluster_key, skill_category, source, source_id, root_cause, resolution, resolved_at)
@@ -610,7 +632,7 @@ UPDATE finding_triage SET status = 'wontfix' WHERE id = '<duplicate_finding_id>'
 
 For `finding_resolution_duplicate`, delete or archive the redundant Resolution row(s), keeping exactly one per Finding.
 
-**4. Retry.** Restart the API. The staged runner re-runs the preflight on every boot while enforcement is pending; a clean result writes a fresh attestation and applies enforcement in the same boot. A repeated `TRIAGE_ENFORCEMENT_PREFLIGHT_DIRTY` means blocking anomalies remain — re-read the report.
+**5. Retry.** Start the API again (`systemctl --user start orcy-api`, or `orcy serve start`). The staged runner re-runs the preflight on every boot while enforcement is pending; a clean result writes a fresh attestation and applies enforcement and every later migration in the same boot. `GET /ready` returns `200` and the workers start again. A repeated `TRIAGE_ENFORCEMENT_PREFLIGHT_DIRTY` means blocking anomalies remain — re-read the report.
 
 **Never** apply `0068` by hand or via raw `migrate()`: its internal `CHECK (anomaly_count = 0)` guard aborts without a current clean attestation by design.
 

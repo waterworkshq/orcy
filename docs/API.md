@@ -61,7 +61,7 @@ Complete reference for the Orcy REST API.
 
 Every route declares its authentication policy, and that declaration installs the enforcement guard at boot (ADR-0049) — a route without a policy cannot reach readiness. The closed policy catalog is `anonymous`, `human`, `agent`, `local_actor`, `registration`, `daemon`, `realtime`, `remote_participant`, `manual_invite`, and `verified_ingress` (provider-signed ingress behind closed core verifiers). These are distinct credential models, not variants of human/agent auth.
 
-Routes that accept requests without a local principal declare the explicit `anonymous` policy — for example `GET /health`, `GET /` (redirects to the UI SPA), `GET /api/auth/setup-status`, `POST /api/auth/register` while no users exist, and `POST /api/auth/login`. That list is representative, not exhaustive: when the static UI is installed, its `/app/*` routes serve unauthenticated through an inherited anonymous scope. Inbound webhook routes declare `verified_ingress` policies whose core-owned verifiers check provider signatures or tokens before the handler runs. Every other policy authenticates one specific credential — except `registration`, which requires its token only when one is configured, so local-dev posture accepts registration with no credential at all — and each guard rejects requests that arrive without the credential it requires: the `human`, `agent`, `local_actor`, `daemon`, `realtime`, and `remote_participant` guards answer **401 Unauthorized**; `registration` answers a wrong or missing registration token with **403 Forbidden** when one is configured; and `manual_invite` answers a missing or malformed invite token with **400 Bad Request**.
+Routes that accept requests without a local principal declare the explicit `anonymous` policy — for example `GET /health`, `GET /ready`, `GET /` (redirects to the UI SPA), `GET /api/auth/setup-status`, `POST /api/auth/register` while no users exist, and `POST /api/auth/login`. That list is representative, not exhaustive: when the static UI is installed, its `/app/*` routes serve unauthenticated through an inherited anonymous scope. Inbound webhook routes declare `verified_ingress` policies whose core-owned verifiers check provider signatures or tokens before the handler runs. Every other policy authenticates one specific credential — except `registration`, which requires its token only when one is configured, so local-dev posture accepts registration with no credential at all — and each guard rejects requests that arrive without the credential it requires: the `human`, `agent`, `local_actor`, `daemon`, `realtime`, and `remote_participant` guards answer **401 Unauthorized**; `registration` answers a wrong or missing registration token with **403 Forbidden** when one is configured; and `manual_invite` answers a missing or malformed invite token with **400 Bad Request**.
 
 | Policy | Credential |
 |--------|------------|
@@ -244,7 +244,7 @@ Retry-After: 45
 
 ### GET /health
 
-Health check endpoint (no `/api` prefix).
+Liveness (no `/api` prefix): `200` for as long as the process serves, whatever state the database schema is in. It says nothing about whether the API can serve normal operation — `GET /ready` does.
 
 **Response `200`:**
 
@@ -254,6 +254,35 @@ Health check endpoint (no `/api` prefix).
   "timestamp": "2026-04-04T12:00:00.000Z"
 }
 ```
+
+### GET /ready
+
+Application readiness (no `/api` prefix), distinct from the policy readiness the assembly enforces at boot. `200` when the database schema is current; `503` while the API is recovery-only (below). Route traffic health checks should use this route, not `/health`: a recovery-only instance is alive but must not receive requests.
+
+**Response `200`:**
+
+```json
+{
+  "status": "ok",
+  "timestamp": "2026-04-04T12:00:00.000Z"
+}
+```
+
+**Response `503` — recovery-only:**
+
+```json
+{
+  "error": "Orcy API is in recovery-only mode: the Finding Triage enforcement migration is deferred, so the database schema cannot serve normal operation. Back up the database, remediate the anomalies recorded in migration_preflight_attestations, and restart the API. See docs/TROUBLESHOOTING.md, \"Enforcement migration deferred\".",
+  "code": "TRIAGE_ENFORCEMENT_PREFLIGHT_DIRTY",
+  "details": { "enforcementMigrationId": "0068_finding_triage_lifecycle_enforcement" }
+}
+```
+
+### Recovery-only mode (ADR-0053)
+
+When a deferred enforcement migration leaves the database schema behind the running version, the API boots but serves only the two routes above. Every other route — both API prefixes, realtime, the Remote Participant API, plugin routes, the root redirect, the static UI, unmatched paths, and CORS preflights — answers the same `503` before any credential is examined and before anything touches the schema. Workers, schedulers, and plugins are not running.
+
+The refusal carries the stable deferral code and no report data: the anomaly report is in `migration_preflight_attestations` and the server log, readable by whoever can reach either. Clients that retry `503` (the shared API client does) keep receiving it until the database is repaired and the API restarted — see [TROUBLESHOOTING.md](TROUBLESHOOTING.md), *Enforcement migration deferred*.
 
 ---
 
