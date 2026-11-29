@@ -98,6 +98,7 @@ vi.mock("fs", () => ({
   existsSync: vi.fn().mockReturnValue(false),
   rmSync: vi.fn(),
   mkdirSync: vi.fn(),
+  lstatSync: vi.fn(),
   readFileSync: vi.fn(),
   writeFileSync: vi.fn(),
 }));
@@ -217,11 +218,12 @@ describe("Silent catch block remediation", () => {
       vi.mocked(getDb).mockReturnValue(mockDb as unknown as ReturnType<typeof getDb>);
 
       const { archiveOldEvents } = await import("../services/auditArchivalService.js");
-      archiveOldEvents("habitat-1");
+      expect(() => archiveOldEvents("habitat-1")).toThrow("Failed to read or recognize existing audit archive");
+      expect(writeFileSync).not.toHaveBeenCalled();
 
       expect(logger.warn).toHaveBeenCalledWith(
         { err: expect.any(Error), archivePath: expect.any(String) },
-        "Failed to read/parse existing archive file, starting fresh",
+        "Failed to read or recognize existing audit archive",
       );
     });
   });

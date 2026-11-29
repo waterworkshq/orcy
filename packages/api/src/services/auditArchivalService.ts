@@ -1,5 +1,5 @@
 import type { AuditCompletenessSummary, AuditEvent } from "@orcy/shared/types";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, lstatSync } from "fs";
 import { daysAgoISO } from "./analyticsDate.js";
 import { dirname, join } from "path";
 import { logger } from "../lib/logger.js";
@@ -42,18 +42,40 @@ export interface ArchiveResult {
   archivePath: string;
 }
 
-function readExistingArchive(archivePath: string): AuditEvent[] {
-  if (!existsSync(archivePath)) return [];
+function readExistingArchive(archivePath: string, habitatId: string): AuditEvent[] {
   try {
-    const parsed = JSON.parse(readFileSync(archivePath, "utf-8")) as unknown;
-    if (Array.isArray(parsed)) return parsed as AuditEvent[];
-    if (parsed && typeof parsed === "object" && Array.isArray((parsed as any).events)) {
-      return (parsed as { events: AuditEvent[] }).events;
+    const parsed: unknown = JSON.parse(readFileSync(archivePath, "utf-8"));
+    const events = Array.isArray(parsed)
+      ? parsed
+      : parsed && typeof parsed === "object" && "schemaVersion" in parsed &&
+          parsed.schemaVersion === 2 && "metadata" in parsed &&
+          parsed.metadata && typeof parsed.metadata === "object" &&
+          "habitatId" in parsed.metadata && parsed.metadata.habitatId === habitatId &&
+          "events" in parsed
+        ? parsed.events
+        : null;
+    if (!Array.isArray(events) || !events.every((event) =>
+      event && typeof event === "object" && typeof event.id === "string" &&
+      event.id.length > 0 && event.completeness &&
+      ["complete", "legacy_partial", "source_unavailable"].includes(event.completeness.status) &&
+      Array.isArray(event.completeness.caveats) &&
+      event.completeness.caveats.every((caveat: unknown) => typeof caveat === "string")
+    )) {
+      throw new Error("Unsupported audit archive format");
     }
+    return events as AuditEvent[];
   } catch (err) {
-    logger.warn({ err, archivePath }, "Failed to read/parse existing archive file, starting fresh");
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+      try {
+        lstatSync(archivePath); // A dangling symlink is an existing, unsafe archive path.
+      } catch (statErr) {
+        if ((statErr as NodeJS.ErrnoException).code === "ENOENT") return [];
+        throw statErr;
+      }
+    }
+    logger.warn({ err, archivePath }, "Failed to read or recognize existing audit archive");
+    throw new Error("Failed to read or recognize existing audit archive", { cause: err });
   }
-  return [];
 }
 
 function extractProjectedSourceId(
@@ -119,8 +141,9 @@ export function archiveOldEvents(habitatId: string): ArchiveResult {
 
   const date = new Date().toISOString().split("T")[0];
   const archivePath = join(habitatDir, `${date}.json`);
-  const existing = readExistingArchive(archivePath);
-  const mergedEvents = [...existing, ...events];
+  const existing = readExistingArchive(archivePath, habitatId);
+  const existingIds = new Set(existing.map((event) => event.id));
+  const mergedEvents = [...existing, ...events.filter((event) => !existingIds.has(event.id))];
   const archiveFile = buildArchiveFile(habitatId, cutoff, mergedEvents);
 
   writeFileSync(archivePath, JSON.stringify(archiveFile, null, 2));
