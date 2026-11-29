@@ -137,10 +137,16 @@ function parseApiPort(value) {
  * later in a confusing way.
  */
 function resolveApiPort(args, env) {
-  const flagIndex = args.indexOf('--api-port');
+  // Accept both the documented `--api-port <port>` spelling and the common
+  // `--api-port=<port>` form; silently ignoring the latter would let every
+  // surface target a port the caller did not request.
+  const flagIndex = args.findIndex(
+    (arg) => arg === '--api-port' || arg.startsWith('--api-port='),
+  );
   let port;
   if (flagIndex !== -1) {
-    const raw = args[flagIndex + 1];
+    const flag = args[flagIndex];
+    const raw = flag === '--api-port' ? args[flagIndex + 1] : flag.slice('--api-port='.length);
     port = parseApiPort(raw);
     if (port === undefined) {
       throw new Error(

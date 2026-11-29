@@ -134,6 +134,7 @@ const HEALTHY_SCENARIOS = [
   { name: 'port-env', args: [], env: { PORT: '4124' }, expected: 4124 },
   { name: 'default-port', args: [], env: {}, expected: 3000 },
   { name: 'argv-wins-over-env', args: ['--api-port', '4126'], env: { PORT: '4127' }, expected: 4126 },
+  { name: 'equals-spelling', args: ['--api-port=4128'], env: { PORT: '4129' }, expected: 4128 },
 ];
 
 for (const scenario of HEALTHY_SCENARIOS) {
@@ -203,6 +204,9 @@ test('invalid --api-port values fail before any build or server start', { skip: 
     // let the UI readiness poll be answered by the API.
     [['--api-port', '5173'], /Invalid API port 5173: it is reserved for the UI dev server/],
     [[], /Invalid API port 5173: it is reserved for the UI dev server/, { PORT: '5173' }],
+    // The `=` spelling must be parsed, not silently ignored.
+    [['--api-port=abc'], /Invalid --api-port value: "abc"/],
+    [['--api-port='], /Invalid --api-port value: ""/],
   ]) {
     const fixture = await makeFixture();
     const scenario = { name: 'invalid-port', expected: 3000 };
