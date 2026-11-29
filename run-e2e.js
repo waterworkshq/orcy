@@ -137,25 +137,33 @@ async function main() {
   try {
     log('Building API...');
     run('pnpm build:api');
+    await new Promise(setImmediate);
+    if (interrupted) return;
 
     log('Installing Playwright browsers...');
     run('node packages/ui/install-browser.js');
+    await new Promise(setImmediate);
+    if (interrupted) return;
 
     log('Starting API server...');
     spawnProcess('node', ['packages/api/dist/index.js']);
 
     log(`Waiting for API health check at ${API_HEALTH_URL}...`);
     await waitForHealth(API_HEALTH_URL);
+    if (interrupted) return;
     log('API is healthy.');
 
     log('Seeding database...');
     run('pnpm db:seed');
+    await new Promise(setImmediate);
+    if (interrupted) return;
 
     log('Starting Vite dev server...');
     spawnProcess('pnpm', ['--filter', 'ui', 'dev'], { cwd: ROOT });
 
     log(`Waiting for UI at ${UI_URL}...`);
     await waitForHealth(UI_URL);
+    if (interrupted) return;
     log('UI is ready.');
 
     log('Running Playwright tests...');
@@ -165,15 +173,20 @@ async function main() {
         cwd: UI_DIR,
       });
     } catch (err) {
+      if (err.signal === 'SIGINT') interrupted = true;
       exitCode = err.status || 1;
     }
+    await new Promise(setImmediate);
 
     log(`Playwright finished with exit code ${exitCode}`);
   } catch (err) {
+    if (err.signal === 'SIGINT') interrupted = true;
     log(`Fatal error: ${err.message}`);
     exitCode = 1;
   } finally {
     log('Cleaning up...');
+    // Synchronous commands can leave a delivered SIGINT queued on the loop.
+    await new Promise(setImmediate);
     await killAll();
     process.exit(interrupted ? 130 : exitCode);
   }

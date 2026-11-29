@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 // The copied runner only sees disposable commands and mocked HTTP; even its old
 // pkill implementation can invoke only the inert stub in this fixture.
-for (const scenario of ['build-failure', 'launch-failure', 'seed-failure', 'success', 'test-failure', 'interrupt', 'ui-failure', 'cleanup-interrupt']) {
+for (const scenario of ['build-failure', 'launch-failure', 'seed-failure', 'success', 'test-failure', 'interrupt', 'ui-failure', 'cleanup-interrupt', 'api-ready-interrupt', 'ui-ready-interrupt', 'build-interrupt', 'build-parent-success', 'build-parent-failure']) {
   test(`runner owns only its servers: ${scenario}`, { skip: process.platform !== 'linux', timeout: 15000 }, async () => {
     const root = await mkdtemp(join(tmpdir(), 'orcy-e2e-ownership-'));
     const bin = join(root, 'bin');
@@ -18,12 +18,12 @@ for (const scenario of ['build-failure', 'launch-failure', 'seed-failure', 'succ
     const executable = async (name, body) => writeFile(join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
     await executable('pkill', 'echo invoked >> "$FIXTURE/pkill"');
     await executable('pnpm', `case "$*" in
-      build:api) [ "$SCENARIO" != build-failure ] ;;
-      db:seed) [ "$SCENARIO" != seed-failure ] && [ "$SCENARIO" != launch-failure ] ;;
+      build:api) case "$SCENARIO" in build-parent-*) touch "$FIXTURE/build-started"; while [ ! -f "$FIXTURE/release-build" ]; do sleep 0.05; done; [ "$SCENARIO" = build-parent-success ]; exit $? ;; esac; if [ "$SCENARIO" = build-interrupt ]; then touch "$FIXTURE/build-started"; exec sleep 10; fi; [ "$SCENARIO" != build-failure ] ;;
+      db:seed) touch "$FIXTURE/seed-started"; [ "$SCENARIO" != seed-failure ] && [ "$SCENARIO" != launch-failure ] ;;
       *) if [ "$SCENARIO" = ui-failure ]; then touch "$FIXTURE/ui-failed"; exit 127; fi; exec "$REAL_NODE" "$FIXTURE/launcher.cjs" ui ;;
     esac`);
-    await executable('node', `case "$*" in *install-browser.js*) exit 0 ;; *) [ "$SCENARIO" != launch-failure ] || exit 127; exec "$REAL_NODE" "$FIXTURE/launcher.cjs" api ;; esac`);
-    await executable('npx', '[ "$SCENARIO" != test-failure ]');
+    await executable('node', `case "$*" in *install-browser.js*) touch "$FIXTURE/browser-started"; exit 0 ;; *) [ "$SCENARIO" != launch-failure ] || exit 127; exec "$REAL_NODE" "$FIXTURE/launcher.cjs" api ;; esac`);
+    await executable('npx', 'touch "$FIXTURE/playwright-started"; [ "$SCENARIO" != test-failure ]');
     await writeFile(join(root, 'launcher.cjs'), `
       const { spawn } = require('child_process');
       const fs = require('fs');
@@ -37,6 +37,7 @@ for (const scenario of ['build-failure', 'launch-failure', 'seed-failure', 'succ
       const http = require('http'); const fs = require('fs'); const { EventEmitter } = require('events');
       http.get = (url, cb) => { const req = new EventEmitter(); req.end = () => {
         setTimeout(function respond() { const ui = url.includes('5173');
+        if ((ui ? 'ui-ready-interrupt' : 'api-ready-interrupt') === process.env.SCENARIO) { fs.writeFileSync(process.env.FIXTURE + '/health-held', 'yes'); if (!fs.existsSync(process.env.FIXTURE + '/release-health')) return setTimeout(respond, 10); }
         if (ui && process.env.SCENARIO === 'ui-failure') { if (!fs.existsSync(process.env.FIXTURE + '/ui-failed')) return setTimeout(respond, 20); const now = Date.now; Date.now = () => now() + 31000; return req.emit('error', new Error('unavailable')); }
         if (ui && process.env.SCENARIO === 'interrupt') return req.emit('error', new Error('wait'));
         if (!fs.existsSync(process.env.FIXTURE + '/' + (ui ? 'ui' : 'api') + '-ready') && process.env.SCENARIO !== 'launch-failure') return setTimeout(respond, 20);
@@ -46,10 +47,19 @@ for (const scenario of ['build-failure', 'launch-failure', 'seed-failure', 'succ
     const env = { ...process.env, FIXTURE: root, SCENARIO: scenario, REAL_NODE: process.execPath,
       PATH: `${bin}:${process.env.PATH}`, NODE_OPTIONS: `--require=${join(root, 'http.cjs')}` };
     const unrelated = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', 'vite'], { stdio: 'ignore' });
-    const runner = spawn(process.execPath, [join(root, 'run-e2e.js')], { cwd: root, env, stdio: ['ignore', 'pipe', 'ignore'] });
+    const runner = spawn(process.execPath, [join(root, 'run-e2e.js')], { cwd: root, env, detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    if (scenario.endsWith('ready-interrupt')) runner.stdout.on('data', (chunk) => { if (chunk.toString().includes('Received SIGINT')) void writeFile(join(root, 'release-health'), 'yes'); });
     if (scenario === 'cleanup-interrupt') runner.stdout.on('data', (chunk) => { if (chunk.toString().includes('Cleaning up...')) runner.kill('SIGINT'); });
     const exit = new Promise((done, reject) => { runner.once('error', reject); runner.once('exit', (code, signal) => done({ code, signal })); });
     try {
+      if (scenario.endsWith('ready-interrupt') || scenario === 'build-interrupt' || scenario.startsWith('build-parent-')) {
+        const marker = scenario.startsWith('build-') ? 'build-started' : 'health-held';
+        let found = false;
+        for (let i = 0; i < 100; i++) { try { await readFile(join(root, marker)); found = true; break; } catch { await delay(50); } }
+        assert.equal(found, true, `missing ${marker}`);
+        if (scenario === 'build-interrupt') process.kill(-runner.pid, 'SIGINT'); else runner.kill('SIGINT');
+        if (scenario.startsWith('build-parent-')) await writeFile(join(root, 'release-build'), 'yes');
+      }
       if (scenario === 'interrupt') {
         for (let i = 0; i < 100; i++) {
           try { await readFile(join(root, 'ui-ready')); await readFile(join(root, 'ui-exited')); break; } catch { await delay(50); }
@@ -57,11 +67,15 @@ for (const scenario of ['build-failure', 'launch-failure', 'seed-failure', 'succ
         runner.kill('SIGINT');
       }
       const result = await exit;
-      assert.equal(result.code, { 'build-failure': 1, 'launch-failure': 1, 'seed-failure': 1, success: 0, 'test-failure': 1, interrupt: 130, 'ui-failure': 1, 'cleanup-interrupt': 130 }[scenario]);
+      assert.equal(result.code, { 'build-failure': 1, 'launch-failure': 1, 'seed-failure': 1, success: 0, 'test-failure': 1, interrupt: 130, 'ui-failure': 1, 'cleanup-interrupt': 130, 'api-ready-interrupt': 130, 'ui-ready-interrupt': 130, 'build-interrupt': 130, 'build-parent-success': 130, 'build-parent-failure': 130 }[scenario]);
       assert.equal(unrelated.exitCode, null);
       process.kill(unrelated.pid, 0);
       await assert.rejects(readFile(join(root, 'pkill')), { code: 'ENOENT' });
-      for (const name of ['build-failure', 'launch-failure'].includes(scenario) ? [] : ['seed-failure', 'ui-failure'].includes(scenario) ? ['api'] : ['api', 'ui']) {
+      if (scenario.startsWith('build-parent-')) await assert.rejects(readFile(join(root, 'browser-started')), { code: 'ENOENT' });
+      if (scenario === 'api-ready-interrupt') await assert.rejects(readFile(join(root, 'seed-started')), { code: 'ENOENT' });
+      if (scenario.endsWith('ready-interrupt')) await assert.rejects(readFile(join(root, 'playwright-started')), { code: 'ENOENT' });
+      if (scenario === 'api-ready-interrupt') await assert.rejects(readFile(join(root, 'ui')), { code: 'ENOENT' });
+      for (const name of ['build-failure', 'launch-failure', 'build-interrupt', 'build-parent-success', 'build-parent-failure'].includes(scenario) ? [] : ['seed-failure', 'ui-failure', 'api-ready-interrupt'].includes(scenario) ? ['api'] : ['api', 'ui']) {
         assert.equal(await readFile(join(root, `${name}-exited`), 'utf8'), 'yes');
         assert.equal(await readFile(join(root, `${name}-term`), 'utf8'), 'yes');
         const pid = Number(await readFile(join(root, name), 'utf8'));
