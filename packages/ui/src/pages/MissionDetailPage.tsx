@@ -34,7 +34,6 @@ import type { MissionEvent } from "../types/index.js";
 function MissionStream({ missionId, habitatId }: { missionId: string; habitatId: string }) {
   const client = useQueryClient();
   const active = useRef(false);
-  const opened = useRef(false);
   useLayoutEffect(() => {
     active.current = true;
     return () => {
@@ -47,13 +46,8 @@ function MissionStream({ missionId, habitatId }: { missionId: string; habitatId:
     }
   };
   useSSE(habitatId, undefined, {
-    onOpen: () => {
-      // Reconcile changes between the initial details read and stream opening.
-      if (!opened.current) {
-        opened.current = true;
-        refresh();
-      }
-    },
+    // Reconcile changes between the details read and each stream opening.
+    onOpen: refresh,
     onEvent: (event) => {
       if (!active.current) return;
       if (

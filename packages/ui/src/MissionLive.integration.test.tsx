@@ -279,3 +279,28 @@ it.each([403, 404])("retires previously displayed Mission data after a %i respon
   expect(screen.queryAllByText("Before update")).toHaveLength(0);
   await waitFor(() => expect(stream.close).toHaveBeenCalled());
 });
+
+it("reconciles Mission changes made while its stream is disconnected", async () => {
+  let title = task.title;
+  vi.stubGlobal("EventSource", Stream);
+  vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+    const path = new URL(input, "http://localhost").pathname;
+    const body = path === "/api/auth/stream-token" ? { token: "stream" }
+      : path === "/api/missions/m1/details" ? { mission, tasks: [{ ...task, title }], events: [], progress: { completed: 0, total: 1, percentage: 0, byStatus: {} }, dependencies: { dependsOn: [], blocks: [] } }
+      : path === "/api/agents" ? { agents: [] } : {};
+    return { ok: true, status: 200, headers: new Headers(), json: async () => body };
+  }));
+  localStorage.setItem("orcy_token", "synthetic");
+  history.replaceState({}, "", "/missions/m1");
+  render(<App />);
+  await screen.findAllByText("Before update");
+  await waitFor(() => expect(Stream.instances).toHaveLength(1));
+  const first = Stream.instances[0];
+  act(() => first.emit("open"));
+  await waitFor(() => expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes("/missions/m1/details")).length).toBe(2));
+  act(() => first.emit("error"));
+  title = "Changed during disconnect";
+  await waitFor(() => expect(Stream.instances).toHaveLength(2), { timeout: 2500 });
+  act(() => Stream.instances[1].emit("open"));
+  expect(await screen.findAllByText("Changed during disconnect")).not.toHaveLength(0);
+});
