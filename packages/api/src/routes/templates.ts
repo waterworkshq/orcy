@@ -6,6 +6,7 @@ import * as missionRepo from "../repositories/mission.js";
 import { tasks, workflows, taskCreationEnvelopes, missionOnlyTemplateReceipts } from "../db/schema/index.js";
 import { adminOnly } from "../middleware/rbac.js";
 import { requireMissionAccess } from "../middleware/team.js";
+import { authorizeMissionAccessById } from "../middleware/realtimeAuth.js";
 import { z } from "zod";
 import { badRequest, notFound, forbidden, unprocessableEntity, conflict } from "../errors.js";
 import { getDb } from "../db/index.js";
@@ -277,6 +278,44 @@ export async function templateRoutes(fastify: FastifyInstance): Promise<void> {
         throw forbidden("Authentication required", "INSUFFICIENT_PERMISSIONS");
       }
 
+      const db = getDb();
+      const requestFingerprint = computeTemplateApplicationFingerprint({
+        templateId: request.params.templateId,
+        missionId: request.params.missionId,
+        overrides: parsed.data,
+      });
+
+      // No Task means no envelope from which to reconstruct a committed result.
+      // Keep this receipt separate from the Task lifecycle and only use it for
+      // explicit keys; unkeyed applications retain their existing behavior.
+      const receiptIdentity = parsed.data.attemptKey
+        ? stableHash(stableStringify({
+            missionId: request.params.missionId,
+            templateId: request.params.templateId,
+            requestFingerprint,
+            attemptKey: parsed.data.attemptKey,
+          }))
+        : null;
+      const readMissionOnlyReceipt = async () => {
+        if (!receiptIdentity) return null;
+        const receipt = db.select().from(missionOnlyTemplateReceipts)
+          .where(eq(missionOnlyTemplateReceipts.identity, receiptIdentity)).get();
+        if (!receipt) return null;
+        await authorizeMissionAccessById(request, receipt.missionId);
+        return {
+          mission: missionRepo.getMissionById(receipt.missionId),
+          tasks: [],
+          workflow: receipt.workflowId
+            ? (db.select().from(workflows).where(eq(workflows.id, receipt.workflowId)).get() ?? null)
+            : null,
+        };
+      };
+      const committedReceipt = await readMissionOnlyReceipt();
+      if (committedReceipt) {
+        reply.code(200).send(committedReceipt);
+        return;
+      }
+
       // Server-constructed provenance — untrusted body fields cannot assert
       // privileged identities. The `auditSource` enum is the ORIGIN CHANNEL
       // (REST API = `"rest_api"`); the human-vs-API surface lives in the
@@ -316,43 +355,6 @@ export async function templateRoutes(fastify: FastifyInstance): Promise<void> {
       //    in the triage adapter (`triageMissionPublication.ts:780`) and
       //    the scheduled-occurrence path (which derives its attempt identity
       //    from the occurrence + schedule).
-      const db = getDb();
-      const requestFingerprint = computeTemplateApplicationFingerprint({
-        templateId: request.params.templateId,
-        missionId: request.params.missionId,
-        overrides: parsed.data,
-      });
-
-      // No Task means no envelope from which to reconstruct a committed result.
-      // Keep this receipt separate from the Task lifecycle and only use it for
-      // explicit keys; unkeyed applications retain their existing behavior.
-      const receiptIdentity = aggregate.tasks.length === 0 && parsed.data.attemptKey
-        ? stableHash(stableStringify({
-            missionId: request.params.missionId,
-            templateId: request.params.templateId,
-            requestFingerprint,
-            attemptKey: parsed.data.attemptKey,
-          }))
-        : null;
-      const readMissionOnlyReceipt = () => {
-        if (!receiptIdentity) return null;
-        const receipt = db.select().from(missionOnlyTemplateReceipts)
-          .where(eq(missionOnlyTemplateReceipts.identity, receiptIdentity)).get();
-        if (!receipt) return null;
-        return {
-          mission: missionRepo.getMissionById(receipt.missionId),
-          tasks: [],
-          workflow: receipt.workflowId
-            ? (db.select().from(workflows).where(eq(workflows.id, receipt.workflowId)).get() ?? null)
-            : null,
-        };
-      };
-      const committedReceipt = readMissionOnlyReceipt();
-      if (committedReceipt) {
-        reply.code(200).send(committedReceipt);
-        return;
-      }
-
       const attemptIds: string[] = [];
       const replayAttemptIds: string[] = [];
       // When the client supplies an attemptKey, append it to the derived key
@@ -444,7 +446,7 @@ export async function templateRoutes(fastify: FastifyInstance): Promise<void> {
         outcome = publishTemplateAggregateWithClient(db, {
           attemptIds,
           prepared: aggregate,
-          ...(receiptIdentity ? {
+          ...(receiptIdentity && aggregate.tasks.length === 0 ? {
             participants: (tx, ctx) => {
               tx.insert(missionOnlyTemplateReceipts).values({
                 identity: receiptIdentity,
@@ -458,7 +460,7 @@ export async function templateRoutes(fastify: FastifyInstance): Promise<void> {
         // A competing publication may have committed the same identity after
         // our pre-check. Its unique receipt aborts this whole transaction.
         if (receiptIdentity && isReceiptConflict(error)) {
-          const winner = readMissionOnlyReceipt();
+          const winner = await readMissionOnlyReceipt();
           if (winner) {
             reply.code(200).send(winner);
             return;

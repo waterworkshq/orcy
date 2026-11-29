@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import jwt from "jsonwebtoken";
+import { eq } from "drizzle-orm";
 import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
 import { closeDb, getDb, initTestDb } from "../db/index.js";
 import { missions, workflows, missionOnlyTemplateReceipts, tasks } from "../db/schema/index.js";
@@ -40,6 +41,36 @@ describe("keyed Mission-only template application", () => {
     expect(getDb().select().from(workflows).all()).toHaveLength(1);
     expect(templateRepo.getTemplateById(templateId)?.usageCount).toBe(1);
   });
+  it("replays the committed result after the template gains a Task", async () => {
+    const apply = () => app.inject({ method: "POST", url: `/api/v1/missions/${missionId}/apply-template/${templateId}`, headers: { authorization: `Bearer ${token}` }, payload: { attemptKey: "edited" } });
+    const first = await apply();
+    expect(first.statusCode).toBe(201);
+    templateRepo.updateTemplate(templateId, { tasksTemplate: [{ title: "New Task", order: 0 }] });
+    const replay = await apply();
+    expect(replay.statusCode).toBe(200);
+    expect(replay.json()).toEqual(first.json());
+    expect(getDb().select().from(missions).all()).toHaveLength(2);
+    expect(templateRepo.getTemplateById(templateId)?.usageCount).toBe(1);
+  });
+
+  it("checks access to the result Mission before replay", async () => {
+    const apply = () => app.inject({ method: "POST", url: `/api/v1/missions/${missionId}/apply-template/${templateId}`, headers: { authorization: `Bearer ${token}` }, payload: { attemptKey: "access" } });
+    const first = await apply();
+    expect(first.statusCode).toBe(201);
+    // Synthetic scope change: retain access to the source, but place the result
+    // in a team-bound Habitat whose members do not include this caller.
+    const other = habitatRepo.createHabitat({ name: "Other" });
+    const db = getDb();
+    db.run(`INSERT INTO organizations (id, name, slug) VALUES ('org-access', 'Org', 'org-access')`);
+    db.run(`INSERT INTO teams (id, organization_id, name, slug) VALUES ('team-access', 'org-access', 'Team', 'team-access')`);
+    db.run(`UPDATE habitats SET team_id = 'team-access' WHERE id = '${other.id}'`);
+    db.update(missions).set({ habitatId: other.id }).where(eq(missions.id, first.json().mission.id)).run();
+    const replay = await apply();
+    expect(replay.statusCode).toBe(403);
+    expect(replay.body).not.toContain(first.json().mission.id);
+    expect(templateRepo.getTemplateById(templateId)?.usageCount).toBe(1);
+  });
+
   it("still requires human authentication on replay", async () => {
     const url = `/api/v1/missions/${missionId}/apply-template/${templateId}`;
     const payload = { attemptKey: "auth" };
