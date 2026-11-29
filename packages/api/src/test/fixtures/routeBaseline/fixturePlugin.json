@@ -6,6 +6,11 @@
   "hookInstallations": [
     {
       "surface": "root",
+      "hookKind": "onRequest",
+      "name": "recovery-only-gate"
+    },
+    {
+      "surface": "root",
       "hookKind": "onSend",
       "name": "api-version"
     },
@@ -6011,6 +6016,18 @@
     },
     {
       "method": "GET",
+      "path": "/ready",
+      "surface": "ready",
+      "guards": [
+        "anonymousPolicyGuard"
+      ],
+      "authKind": "anonymous",
+      "rawBodyEligible": false,
+      "source": "core",
+      "generatedTwin": false
+    },
+    {
+      "method": "GET",
       "path": "/sse/habitats/:habitatId/stream",
       "surface": "sse",
       "guards": [
@@ -10843,6 +10860,18 @@
       "method": "HEAD",
       "path": "/health",
       "surface": "health",
+      "guards": [
+        "anonymousPolicyGuard"
+      ],
+      "authKind": "anonymous",
+      "rawBodyEligible": false,
+      "source": "framework",
+      "generatedTwin": true
+    },
+    {
+      "method": "HEAD",
+      "path": "/ready",
+      "surface": "ready",
       "guards": [
         "anonymousPolicyGuard"
       ],

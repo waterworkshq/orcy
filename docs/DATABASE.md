@@ -3138,8 +3138,10 @@ staged runner.
    (`services/findingTriagePreflight.ts`, version `003`) and writes a
    database-local attestation. Only blocking uniqueness collisions stop
    enforcement; advisory diagnostics never block. Dirty data persists
-   `TRIAGE_ENFORCEMENT_PREFLIGHT_DIRTY`, keeps the server bootable on the
-   additive schema, and retries on restart after remediation.
+   `TRIAGE_ENFORCEMENT_PREFLIGHT_DIRTY`; every later entry then stays
+   pending, the runner reports the deferral, and the API boots recovery-only
+   (ADR-0053: liveness served, readiness `503`, normal operation refused, no
+   workers or plugins) until remediation and restart.
 3. **Finding Triage enforcement** — applies `0068` and the entries before
    `0090` in one transaction. The `0068` SQL re-verifies its attestation and
    anomaly counts through a temporary-table zero-anomaly CHECK, including

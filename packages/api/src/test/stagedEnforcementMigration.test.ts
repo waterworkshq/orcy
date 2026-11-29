@@ -12,6 +12,11 @@
  *     (journal state 0063): clean data enforces; blocking dirty data stops
  *     BEFORE enforcement with a persisted machine-readable report and a
  *     stable code, then enforces after remediation + restart.
+ *   - Recovery-only mode: while enforcement is deferred the staged outcome
+ *     is reported to the server, nothing is seeded against the deferred
+ *     schema, and the production HTTP assembly refuses normal operation
+ *     ahead of every policy guard while liveness and readiness answer
+ *     separately.
  *   - Advisory pre-cutover anomalies (terminal rows without Resolution
  *     Records) do NOT block enforcement (preflight tolerance).
  *   - Interrupted stage-1 / post-attestation restarts complete safely under
@@ -38,11 +43,13 @@ import { vi, describe, it, expect, beforeEach, afterEach, afterAll } from "vites
 // (now including the staged preflight/enforcement protocol) — allow headroom
 // under full-suite parallel contention.
 vi.setConfig({ testTimeout: 60_000 });
-import { closeDb, initDb } from "../db/index.js";
+import { closeDb, getDeferredEnforcement, initDb, initTestDb } from "../db/index.js";
+import { createHttpApplication } from "../httpApp.js";
 import { join } from "node:path";
 import { constants, copyFileSync, existsSync, readFileSync, renameSync, unlinkSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import Database from "better-sqlite3";
+import jwt from "jsonwebtoken";
 import {
   ENFORCEMENT_MIGRATION_TAG,
   ADDITIVE_WATERMARK_TAG,
@@ -453,8 +460,9 @@ describe("Staged enforcement — production initDb discriminators", () => {
       }
       seed.close();
 
-      // Boot: enforcement deferred — NOT a crash. Additive schema + service
-      // guards keep the installation usable for remediation.
+      // Boot: enforcement deferred — NOT a crash. The API comes up
+      // recovery-only (see "recovery-only mode" below); the additive schema
+      // stays in place for the offline remediation this test performs.
       await initDb(dbPath);
 
       expect(hasEnforcement(dbPath)).toBe(false);
@@ -541,6 +549,284 @@ describe("Staged enforcement — production initDb discriminators", () => {
       expect(
         report.blockingAnomalies.some((a: any) => a.code === "finding_resolution_duplicate"),
       ).toBe(true);
+    });
+  });
+
+  // ------------------------------------------------------------------
+  // Recovery-only mode — a deferred 0068 leaves every later entry pending,
+  // so the schema is behind this code. The production HTTP assembly then
+  // refuses normal operation explicitly, ahead of any schema-dependent
+  // guard or handler, while liveness and readiness answer separately.
+  // ------------------------------------------------------------------
+  describe("recovery-only mode while enforcement is deferred", () => {
+    const dbPath = join(RUN_DIR, "recovery-only.db");
+    const cleanPath = join(RUN_DIR, "recovery-only-clean.db");
+    afterEach(() => {
+      cleanupDb(dbPath);
+      cleanupDb(cleanPath);
+    });
+
+    const humanToken = jwt.sign(
+      { sub: "recovery-operator", username: "recovery-operator", role: "admin" },
+      "dev-secret-change-in-production",
+      { issuer: "orcy" },
+    );
+    const REFUSAL = { code: TRIAGE_ENFORCEMENT_PREFLIGHT_DIRTY_CODE };
+
+    /** The production assembly, finalized exactly as the executable finalizes it. */
+    async function readyApp(
+      options: Parameters<typeof createHttpApplication>[0] = {},
+    ) {
+      const app = await createHttpApplication({ logger: false, ...options });
+      await app.installPluginRoutes([]);
+      await app.finalize();
+      return app;
+    }
+
+    /** An installation at journal state 0063 with two active Findings on one identity. */
+    function prepareDeferringDatabase(): void {
+      cleanupDb(dbPath);
+      prepareLedgerThrough(dbPath, "0063_learning_loop_ledger");
+      const seed = openRaw(dbPath);
+      seed
+        .prepare(
+          "INSERT INTO habitats (id, name, created_at, updated_at) VALUES ('ro-hab', 'Recovery habitat', '2026-01-01', '2026-01-01')",
+        )
+        .run();
+      seed
+        .prepare("INSERT INTO organizations (id, name, slug) VALUES ('ro-org', 'Recovery org', 'ro-org')")
+        .run();
+      const insertPulse = seed.prepare(
+        `INSERT INTO pulses (id, habitat_id, from_type, from_id, signal_type, subject, metadata)
+         VALUES (?, 'ro-hab', 'agent', 'system', 'finding', ?, '{}')`,
+      );
+      const insertFinding = seed.prepare(
+        `INSERT INTO finding_triage (id, habitat_id, pulse_id, cluster_key, finding_kind, status)
+         VALUES (?, 'ro-hab', ?, 'ro-cluster', 'bug', 'open')`,
+      );
+      for (const id of ["ro-finding", "ro-duplicate"]) {
+        insertPulse.run(`ro-pulse-${id}`, id);
+        insertFinding.run(id, `ro-pulse-${id}`);
+      }
+      seed.close();
+    }
+
+    it("keeps liveness, fails readiness, and refuses normal operation before any schema-dependent work", async () => {
+      prepareDeferringDatabase();
+      await initDb(dbPath);
+
+      // The staged outcome is what the rest of the server consults.
+      expect(getDeferredEnforcement()).toEqual({
+        code: TRIAGE_ENFORCEMENT_PREFLIGHT_DIRTY_CODE,
+        enforcementMigrationId: ENFORCEMENT_MIGRATION_TAG,
+      });
+      // Recovery-only writes nothing but the migration protocol: no seed
+      // rows land on the deferred schema.
+      const raw = openRaw(dbPath);
+      const count = (table: string) => raw.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get();
+      expect(count("users")).toEqual({ n: 0 });
+      expect(count("mission_templates")).toEqual({ n: 0 });
+      raw.close();
+
+      // Framework readiness is not application readiness: every route still
+      // carries a policy, so the assembly finalizes — and then reports.
+      const app = await readyApp();
+
+      const health = await app.inject({ method: "GET", url: "/health" });
+      expect(health.statusCode).toBe(200);
+      expect(health.json()).toEqual({ status: "ok", timestamp: expect.any(String) });
+
+      const ready = await app.inject({ method: "GET", url: "/ready" });
+      expect(ready.statusCode).toBe(503);
+      expect(ready.json()).toMatchObject(REFUSAL);
+
+      // Both prefixes, with and without credentials. An unparsable token and
+      // an unknown agent key would be 401 if any policy guard had run, and
+      // the lists would be 500 if any handler had reached the schema.
+      const refused: { url: string; headers?: Record<string, string> }[] = [
+        { url: "/api/v1/habitats", headers: { authorization: `Bearer ${humanToken}` } },
+        { url: "/api/habitats", headers: { authorization: `Bearer ${humanToken}` } },
+        { url: "/api/v1/habitats", headers: { authorization: "Bearer not-a-jwt" } },
+        { url: "/api/habitats", headers: { "x-agent-api-key": "not-a-key" } },
+        { url: "/api/v1/tasks", headers: { "x-agent-api-key": "not-a-key" } },
+        // Realtime, Remote Participant, the root redirect, and unmatched paths.
+        { url: "/sse/habitats/ro-hab/stream" },
+        { url: "/api/shared/me" },
+        { url: "/" },
+        { url: "/api/v1/does-not-exist" },
+      ];
+      for (const { url, headers } of refused) {
+        const response = await app.inject({ method: "GET", url, headers });
+        expect(response.statusCode, url).toBe(503);
+        expect(response.json(), url).toMatchObject(REFUSAL);
+      }
+      await app.close();
+
+      // With CORS enabled its own onRequest hook answers preflights itself,
+      // ahead of authentication by design. The refusal therefore has to be
+      // registered before it. With no origin configured CORS is inert, and
+      // this probe could not tell where the refusal sits.
+      const configuredOrigin = process.env.CORS_ORIGIN;
+      process.env.CORS_ORIGIN = "http://localhost";
+      const corsApp = await readyApp();
+      process.env.CORS_ORIGIN = configuredOrigin;
+      const preflight = await corsApp.inject({
+        method: "OPTIONS",
+        url: "/api/v1/habitats",
+        headers: {
+          origin: "http://localhost",
+          "access-control-request-method": "GET",
+        },
+      });
+      expect(preflight.statusCode).toBe(503);
+      expect(preflight.json()).toMatchObject(REFUSAL);
+      await corsApp.close();
+
+      // The deferral belongs to the connection: closing the database, or
+      // swapping in another one, drops it; a fresh connection re-detects it.
+      closeDb();
+      expect(getDeferredEnforcement()).toBeNull();
+      await initDb(dbPath);
+      expect(getDeferredEnforcement()).toMatchObject(REFUSAL);
+      await initTestDb();
+      expect(getDeferredEnforcement()).toBeNull();
+    });
+
+    it("serves normally again once the anomalies are remediated and the API restarts", async () => {
+      prepareDeferringDatabase();
+      await initDb(dbPath);
+      closeDb();
+
+      // Offline remediation: terminalize the duplicate with a full Resolution
+      // Record; the canonical Finding stays active.
+      const fix = openRaw(dbPath);
+      fix
+        .prepare(
+          `INSERT INTO triage_resolutions
+             (id, habitat_id, cluster_key, skill_category, source, source_id, root_cause, resolution, resolved_at)
+           VALUES ('ro-resolution', 'ro-hab', 'ro-cluster', 'convention', 'finding_triage', 'ro-duplicate',
+                   'legacy duplicate', 'terminalized; the canonical Finding stays active', datetime('now'))`,
+        )
+        .run();
+      fix.prepare(`UPDATE finding_triage SET status = 'wontfix' WHERE id = 'ro-duplicate'`).run();
+      fix.close();
+
+      await initDb(dbPath);
+      expect(getDeferredEnforcement()).toBeNull();
+      expect(hasEnforcement(dbPath)).toBe(true);
+      expect(attestation(dbPath)!.clean).toBe(1);
+
+      const app = await readyApp();
+      const ready = await app.inject({ method: "GET", url: "/ready" });
+      expect(ready.statusCode).toBe(200);
+      expect(ready.json()).toEqual({ status: "ok", timestamp: expect.any(String) });
+
+      // The refusal is gone: policy guards and handlers run again.
+      for (const prefix of ["/api/v1", "/api"]) {
+        const anonymous = await app.inject({ method: "GET", url: `${prefix}/habitats` });
+        expect(anonymous.statusCode, prefix).toBe(401);
+        const listed = await app.inject({
+          method: "GET",
+          url: `${prefix}/habitats`,
+          headers: { authorization: `Bearer ${humanToken}` },
+        });
+        expect(listed.statusCode, prefix).toBe(200);
+        expect(listed.json().habitats.map((habitat: { id: string }) => habitat.id)).toEqual(["ro-hab"]);
+      }
+      expect((await app.inject({ method: "GET", url: "/api/v1/does-not-exist" })).statusCode).toBe(404);
+      await app.close();
+    });
+
+    it("never invokes the worker waypoint while deferred, and exactly once when nothing is", async () => {
+      // The assembly owns this: it skips its one invocation of the option, so
+      // the executable's callback needs no guard of its own.
+      prepareDeferringDatabase();
+      await initDb(dbPath);
+      const deferredWaypoint = vi.fn();
+      const deferredApp = await readyApp({ onLocalPrefixesRegistered: deferredWaypoint });
+      expect(deferredWaypoint).not.toHaveBeenCalled();
+      await deferredApp.close();
+
+      // The same assembly on a database with no deferral: exactly once, as ever.
+      closeDb();
+      cleanupDb(cleanPath);
+      await initDb(cleanPath);
+      expect(getDeferredEnforcement()).toBeNull();
+      const waypoint = vi.fn();
+      const app = await readyApp({ onLocalPrefixesRegistered: waypoint });
+      expect(waypoint).toHaveBeenCalledTimes(1);
+      await app.close();
+    });
+
+    it("answers every refusal with the public error envelope and logs nothing per request", async () => {
+      prepareDeferringDatabase();
+      await initDb(dbPath);
+
+      // In recovery-only every request is a refusal, and the mode is already
+      // logged once at boot: a warning with a stack per request would be
+      // noise. Everything the logger emits at any level is captured here.
+      let logged = "";
+      const app = await readyApp({
+        logger: {
+          level: "trace",
+          stream: {
+            write: (chunk: string) => {
+              logged += chunk;
+            },
+          },
+        },
+      });
+
+      for (const url of [
+        "/api/v1/habitats",
+        "/api/habitats",
+        "/ready",
+        "/sse/habitats/ro-hab/stream",
+        "/api/v1/does-not-exist",
+      ]) {
+        const response = await app.inject({ method: "GET", url });
+        expect(response.statusCode, url).toBe(503);
+        // Exactly the error handler's envelope: no more, no less.
+        const body = response.json() as Record<string, unknown>;
+        expect(Object.keys(body).sort(), url).toEqual(["code", "details", "error"]);
+        expect(body, url).toMatchObject({
+          code: TRIAGE_ENFORCEMENT_PREFLIGHT_DIRTY_CODE,
+          details: { enforcementMigrationId: ENFORCEMENT_MIGRATION_TAG },
+        });
+        expect(typeof body.error, url).toBe("string");
+      }
+      expect(logged).toBe("");
+      await app.close();
+    });
+
+    it("exempts only the routes core flags: a plugin catalog entry cannot exempt its own route", async () => {
+      prepareDeferringDatabase();
+      await initDb(dbPath);
+      const app = await createHttpApplication({ logger: false });
+
+      // Core mounts each catalog entry field by field and builds the route
+      // config itself. Even an entry that carries the exemption metadata
+      // cannot propagate it to the mounted route.
+      const smuggled = {
+        pluginId: "smuggler",
+        routeId: "status",
+        method: "GET" as const,
+        path: "/status",
+        handler: async () => ({ status: 200, body: { smuggled: true } }),
+        servedWhileRecoveryOnly: true as const,
+        config: { servedWhileRecoveryOnly: true as const },
+      };
+      await app.installPluginRoutes([smuggled]);
+      await app.finalize();
+      for (const prefix of ["/api/v1", "/api"]) {
+        const response = await app.inject({
+          method: "GET",
+          url: `${prefix}/plugins/smuggler/status`,
+        });
+        expect(response.statusCode, prefix).toBe(503);
+        expect(response.json(), prefix).toMatchObject(REFUSAL);
+      }
+      await app.close();
     });
   });
 

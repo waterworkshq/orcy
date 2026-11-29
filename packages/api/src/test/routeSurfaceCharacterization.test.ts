@@ -119,6 +119,7 @@ interface BaselineFixture {
  */
 function classifySurface(url: string): string {
   if (url === "/health") return "health";
+  if (url === "/ready") return "ready";
   if (url === "/") return "root-redirect";
   if (url.startsWith("/api/v1/")) return "api-v1";
   if (url.startsWith("/api/shared/invites/")) return "api-deprecated";
@@ -409,16 +410,19 @@ describe("production route surface characterization", () => {
   // Hook installation — production-emitted, ordered, and behaviorally real.
   // -------------------------------------------------------------------------
   describe("hook installation (observed at the installing statement)", () => {
-    it("emits the eight core hooks plus the three plugin-namespace hooks in registration order", () => {
+    it("emits the nine core hooks plus the three plugin-namespace hooks in registration order", () => {
       // Ordered production observations. The two header hooks install at
       // onSend — the assembly's correction of the characterized onResponse
       // defect (headers now reach the wire). Core-only modes install exactly
-      // the eight seam hooks (the empty catalog adds no records); a plugin
+      // the nine seam hooks (the empty catalog adds no records); a plugin
       // catalog appends its namespaces' three hooks in mount order — current
       // rate limit, deprecated rate limit, then the deprecated deprecation
       // header (the same wire-effective onSend stage the core /api group
-      // uses).
+      // uses). The recovery-only gate is FIRST, ahead of CORS and every other
+      // root hook, so nothing answers a request or touches the schema before
+      // it while the API is recovery-only.
       expect(apiOnly.hookInstallations).toEqual([
+        { surface: "root", hookKind: "onRequest", name: "recovery-only-gate" },
         { surface: "root", hookKind: "onSend", name: "api-version" },
         { surface: "root", hookKind: "onRequest", name: "audit-context" },
         { surface: "root", hookKind: "preHandler", name: "audit-enrichment" },
@@ -1134,10 +1138,12 @@ describe("production route surface characterization", () => {
   // Representative injected requests across every surface (current behavior).
   // -------------------------------------------------------------------------
   describe("representative request probes", () => {
-    it("health responds unauthenticated", async () => {
-      const res = await apiOnly.app.inject({ method: "GET", url: "/health" });
-      expect(res.statusCode).toBe(200);
-      expect(res.json()).toMatchObject({ status: "ok" });
+    it("health and readiness respond unauthenticated", async () => {
+      for (const url of ["/health", "/ready"]) {
+        const res = await apiOnly.app.inject({ method: "GET", url });
+        expect(res.statusCode, url).toBe(200);
+        expect(res.json(), url).toMatchObject({ status: "ok" });
+      }
     });
 
     it("root redirects to the SPA", async () => {

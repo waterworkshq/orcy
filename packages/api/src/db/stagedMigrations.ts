@@ -13,6 +13,8 @@
  * Ledger rows retain Drizzle semantics (sha256(raw SQL), journal `when`), all
  * write reservations use BEGIN IMMEDIATE, current-schema startup is a no-op,
  * and later entries remain pending whenever an enforcement stage is deferred.
+ * A deferred Finding Triage enforcement leaves the schema behind the serving
+ * code, so the runner reports it and the API boots recovery-only.
  */
 
 import { existsSync, readFileSync } from "fs";
@@ -49,6 +51,21 @@ export const ADDITIVE_WATERMARK_TAG = "0067_release_projection_epochs";
 /** Stable operator-facing error code when blocking anomalies stop enforcement. */
 export const TRIAGE_ENFORCEMENT_PREFLIGHT_DIRTY_CODE = "TRIAGE_ENFORCEMENT_PREFLIGHT_DIRTY";
 export const ENUM_CHECK_ENFORCEMENT_DIRTY_CODE = "ENUM_CHECK_ENFORCEMENT_DIRTY";
+
+/**
+ * A deferred Finding Triage enforcement. The additive watermark is committed
+ * and attested dirty, and EVERY later journal entry stays pending — so the
+ * schema is behind the code that serves it, and the API boots recovery-only
+ * until the anomalies are remediated and it is restarted.
+ *
+ * A dirty enum-CHECK column (0090) is not a deferral: only that CHECK is
+ * withheld and normal service continues.
+ */
+export interface DeferredEnforcement {
+  /** Stable operator-facing code; the attestation report carries the same value. */
+  code: typeof TRIAGE_ENFORCEMENT_PREFLIGHT_DIRTY_CODE;
+  enforcementMigrationId: string;
+}
 
 const ENUM_CHECK_SCHEMA_VERSION = "0089";
 const ENUM_CHECK_PREFLIGHT_VERSION = "001";
@@ -358,11 +375,15 @@ function applyGuardedColumnEntry(sqlite: SqliteDatabase, entry: MigrationEntry):
 /**
  * Run the staged production migration protocol on the raw better-sqlite3
  * connection. See the module docblock for the stage boundaries.
+ *
+ * @returns the deferral when blocking preflight anomalies withheld Finding
+ *          Triage enforcement, else `null` — including when a dirty enum-CHECK
+ *          column (0090) left its own entry and later ones pending.
  */
 export function runStagedProductionMigrations(
   sqlite: SqliteDatabase,
   migrationFolder: string,
-): void {
+): DeferredEnforcement | null {
   const entries = readMigrationEntries(migrationFolder);
   const watermarkIdx = entries.findIndex((e) => e.tag === ADDITIVE_WATERMARK_TAG);
   const enforcementIdx = entries.findIndex((e) => e.tag === ENFORCEMENT_MIGRATION_TAG);
@@ -371,14 +392,14 @@ export function runStagedProductionMigrations(
   ensureLedgerTable(sqlite);
 
   const pending = pendingEntries(sqlite, entries);
-  if (pending.length === 0) return;
+  if (pending.length === 0) return null;
 
   if (enforcementIdx === -1) {
     if (enumCheckIdx !== -1) {
       throw new Error("Enum CHECK enforcement requires the Finding Triage staged migration");
     }
     applyStage(sqlite, pending);
-    return;
+    return null;
   }
   if (watermarkIdx === -1 || watermarkIdx > enforcementIdx) {
     throw new Error(
@@ -431,15 +452,19 @@ export function runStagedProductionMigrations(
         },
         "Finding Triage enforcement deferred: blocking preflight anomalies present. " +
           "Remediate the reported anomalies (see migration_preflight_attestations.anomaly_report) " +
-          "and restart to retry enforcement. The API continues on the additive schema.",
+          "and restart to retry enforcement. Until then the API serves recovery-only: " +
+          "liveness answers, readiness fails, and normal operation is refused.",
       );
-      return;
+      return {
+        code: TRIAGE_ENFORCEMENT_PREFLIGHT_DIRTY_CODE,
+        enforcementMigrationId: ENFORCEMENT_MIGRATION_TAG,
+      };
     }
   }
 
   if (enumCheckIdx === -1) {
     applyStage(sqlite, pendingEntries(sqlite, entries));
-    return;
+    return null;
   }
 
   const beforeEnumChecks = pendingEntries(sqlite, entries).filter(
@@ -449,8 +474,10 @@ export function runStagedProductionMigrations(
 
   const enumEntry = entries[enumCheckIdx];
   if (pendingEntries(sqlite, [enumEntry]).length > 0 && !applyGuardedColumnEntry(sqlite, enumEntry)) {
-    return;
+    // A withheld enum CHECK is not a recovery-only deferral.
+    return null;
   }
 
   applyStage(sqlite, pendingEntries(sqlite, entries));
+  return null;
 }

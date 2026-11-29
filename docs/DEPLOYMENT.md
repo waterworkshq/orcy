@@ -111,8 +111,12 @@ server {
         proxy_set_header X-Forwarded-Proto $scheme;
     }
 
-    # Health check proxy
+    # Health check proxy (liveness /health, readiness /ready)
     location /health {
+        proxy_pass http://127.0.0.1:3000;
+    }
+
+    location /ready {
         proxy_pass http://127.0.0.1:3000;
     }
 
@@ -146,6 +150,7 @@ orcy.example.com {
 
     reverse_proxy /api/* localhost:3000
     reverse_proxy /health localhost:3000
+    reverse_proxy /ready localhost:3000
 
     reverse_proxy /sse/* localhost:3000 {
         flush_interval -1
@@ -221,9 +226,13 @@ The script requires Node.js 24+ (`node:sqlite`), opens the source database read-
 ### Health Endpoints
 
 ```bash
-# Kanban API
+# Kanban API — liveness
 curl http://localhost:3000/health
+# Readiness: 503 while the API is recovery-only (deferred enforcement migration)
+curl http://localhost:3000/ready
 ```
+
+Load-balancer and reverse-proxy health checks should target `/ready`: a recovery-only instance answers `/health` with `200` but refuses every other route.
 
 ### Logging
 

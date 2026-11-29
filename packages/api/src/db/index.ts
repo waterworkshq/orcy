@@ -10,7 +10,7 @@ import { v4 as uuidv4 } from "uuid";
 import { seedGlobalTemplates } from "../repositories/template.js";
 import { sql } from "drizzle-orm";
 import { logger } from "../lib/logger.js";
-import { runStagedProductionMigrations } from "./stagedMigrations.js";
+import { runStagedProductionMigrations, type DeferredEnforcement } from "./stagedMigrations.js";
 import { createSqlJsTestSchema, TEST_SCHEMA_PATH_ENV } from "./sqlJsTestSchema.js";
 
 type DrizzleDb = BetterSQLite3Database<typeof schema>;
@@ -39,9 +39,36 @@ export function getDefaultDbPath(): string {
 let _drizzleDb: DrizzleDb | null = null;
 let _sqlite: import("better-sqlite3").Database | null = null;
 
+/**
+ * The connection the staged runner left on a deferred enforcement schema, and
+ * the deferral it recorded. Keyed to the connection itself, so closing the
+ * database or swapping in another one drops the deferral with it.
+ */
+let _deferred: {
+  sqlite: import("better-sqlite3").Database;
+  enforcement: DeferredEnforcement;
+} | null = null;
+
+/**
+ * The enforcement deferral of the database currently serving requests, or
+ * `null` when Finding Triage enforcement is not deferred — including when
+ * only a documented enum CHECK is withheld (`0090`), which leaves normal
+ * service running. A non-null deferral means recovery-only:
+ * the schema is behind this code, so the API serves liveness, readiness, and
+ * an explicit refusal of normal operation — nothing else.
+ */
+export function getDeferredEnforcement(): DeferredEnforcement | null {
+  return _sqlite !== null && _deferred?.sqlite === _sqlite ? _deferred.enforcement : null;
+}
+
 export function getDb(): DrizzleDb {
   if (_drizzleDb) return _drizzleDb;
   throw new Error("Database not initialized. Call initDb() first.");
+}
+
+/** Whether a database is serving this process: `initDb()` or `initTestDb()` ran and `closeDb()` has not. */
+export function isDatabaseInitialized(): boolean {
+  return _drizzleDb !== null;
 }
 
 /**
@@ -313,14 +340,23 @@ export async function initDb(dbPath?: string) {
     // byte-identical to Drizzle's migrate().
     bridgeLegacyMigrationsLedger(migrationFolder);
     reconcilePrereleaseMigrationMarker(migrationFolder);
-    runStagedProductionMigrations(_sqlite, migrationFolder);
+    const enforcement = runStagedProductionMigrations(_sqlite, migrationFolder);
+    // Keyed to this connection: a null outcome clears any earlier deferral.
+    _deferred = enforcement && { sqlite: _sqlite, enforcement };
     restorePreservedQuarantineRows();
   } else if (existsSync(productionMigrationFolder)) {
     bridgeLegacyMigrationsLedger(productionMigrationFolder);
     reconcilePrereleaseMigrationMarker(productionMigrationFolder);
-    runStagedProductionMigrations(_sqlite, productionMigrationFolder);
+    const enforcement = runStagedProductionMigrations(_sqlite, productionMigrationFolder);
+    // Keyed to this connection: a null outcome clears any earlier deferral.
+    _deferred = enforcement && { sqlite: _sqlite, enforcement };
     restorePreservedQuarantineRows();
   }
+
+  // Recovery-only: the deferred schema is behind this code, so even the seeds
+  // are withheld. Nothing touches operator rows but the staged protocol until
+  // enforcement completes.
+  if (getDeferredEnforcement()) return _drizzleDb;
 
   if (process.env.NODE_ENV !== "production") {
     await seedDefaultUser();

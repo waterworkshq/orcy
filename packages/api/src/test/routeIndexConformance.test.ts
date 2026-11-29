@@ -37,7 +37,7 @@ function checkHeadings(markdown: string): string[] {
     }
     const candidates = path.startsWith("/api/")
       ? [path]
-      : path === "/health" || path === "/" || path.startsWith("/sse/")
+      : path === "/health" || path === "/ready" || path === "/" || path.startsWith("/sse/")
         ? [path]
         : [`/api/v1${path}`, `/api${path}`];
     if (!candidates.some((candidate) => served.has(`${match[1]} ${candidate}`)))

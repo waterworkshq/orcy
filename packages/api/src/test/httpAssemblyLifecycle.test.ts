@@ -11,18 +11,20 @@
  * bounded surface (listen/inject before readiness, inventory before
  * readiness) rejects out-of-order use the same way.
  *
- * No database is initialized: the probes here exercise lifecycle guards,
- * anonymous 401s, /health, and header staging only — DB-backed behavior is
- * pinned by the characterization and policy suites.
+ * No database is initialized except by the one probe that supplies the
+ * operational waypoint, which requires one: the rest exercise lifecycle
+ * guards, anonymous 401s, /health, and header staging only — DB-backed
+ * behavior is pinned by the characterization and policy suites.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import {
   createHttpApplication,
   HttpAssemblyLifecycleError,
   type HttpRuntimeHandle,
 } from "../httpApp.js";
+import { closeDb, initTestDb, isDatabaseInitialized } from "../db/index.js";
 
 /** Deterministic API-only mode: no UI directory exists. */
 let noUiDir: string;
@@ -148,16 +150,55 @@ describe("HTTP assembly lifecycle", () => {
     // the waypoint between the groups and realtime, so operational effects
     // fire exactly once per boot.
     let waypointCalls = 0;
-    const app = await createHttpApplication({
-      logger: false,
-      onLocalPrefixesRegistered: () => {
-        waypointCalls += 1;
-      },
-    });
-    await app.installPluginRoutes([]);
-    await app.finalize();
-    expect(waypointCalls).toBe(1);
-    await app.close();
+    await initTestDb();
+    try {
+      const app = await createHttpApplication({
+        logger: false,
+        onLocalPrefixesRegistered: () => {
+          waypointCalls += 1;
+        },
+      });
+      await app.installPluginRoutes([]);
+      await app.finalize();
+      expect(waypointCalls).toBe(1);
+      await app.close();
+    } finally {
+      closeDb();
+    }
+  });
+
+  it("assembles without a database when no waypoint is supplied, and refuses a waypoint until one exists", async () => {
+    // DB-free assembly stays legal: nothing schema-dependent starts through
+    // the assembly unless a caller supplies the waypoint.
+    expect(isDatabaseInitialized()).toBe(false);
+    const bare = await readyApp();
+    expect((await bare.inject({ method: "GET", url: "/health" })).statusCode).toBe(200);
+    await bare.close();
+    expect(isDatabaseInitialized()).toBe(false);
+
+    // The waypoint is the one thing that does, so with no database handle it
+    // is a boot error rather than a silent start against an unknown schema.
+    await expect(
+      createHttpApplication({
+        logger: false,
+        onLocalPrefixesRegistered: () => {},
+      }),
+    ).rejects.toThrow(/requires an initialized database/);
+  });
+
+  it("exempts routes from the recovery-only gate by declaration, never by path", async () => {
+    // No other route shares the liveness/readiness patterns today, so URL
+    // matching and declaration matching behave the same; the mechanism is
+    // pinned structurally. The exemption is a route-config flag that core
+    // sets on exactly two registrations, and the gate reads that flag alone.
+    const source = await readFile(path.join(import.meta.dirname, "..", "httpApp.ts"), "utf8");
+    const gate = source.slice(
+      source.indexOf("function recoveryOnlyGate("),
+      source.indexOf("/** Constructs the typed production Fastify instance"),
+    );
+    expect(gate).toContain("servedWhileRecoveryOnly");
+    expect(gate).not.toMatch(/["'`]\/(health|ready)["'`]/);
+    expect(source.match(/servedWhileRecoveryOnly: true/g)).toHaveLength(2);
   });
 
   it("stamps X-API-Version at onSend on every response; Deprecation only on /api", async () => {

@@ -32,10 +32,16 @@ import {
 } from "node:fs";
 import { createHash } from "node:crypto";
 import net from "node:net";
+import http from "node:http";
 import { tmpdir } from "node:os";
 import Database from "better-sqlite3";
+import jwt from "jsonwebtoken";
 import { writeSqliteFixture } from "./helpers/writeSqliteFixture.js";
-import { ENFORCEMENT_MIGRATION_TAG } from "../db/stagedMigrations.js";
+import {
+  ADDITIVE_WATERMARK_TAG,
+  ENFORCEMENT_MIGRATION_TAG,
+  TRIAGE_ENFORCEMENT_PREFLIGHT_DIRTY_CODE,
+} from "../db/stagedMigrations.js";
 import {
   ADDITIVE_SCHEMA_VERSION,
   PREFLIGHT_VERSION,
@@ -221,13 +227,14 @@ function prepareLegacyLedgerDatabase(db: Database.Database): void {
  * assert exit code 0, reporting the observed {code, signal, timedOut} receipt
  * plus captured stdout/stderr on failure. Cleanup on every path awaits both
  * the observed exit and close (bounded, explicit failure on timeout). The
- * caller owns temp-file cleanup.
+ * caller owns temp-file cleanup. Resolves with the captured stdout/stderr so
+ * callers can assert on what the process logged.
  */
 async function launchAndWaitForHealth(
   entrypoint: string,
   env: NodeJS.ProcessEnv,
   probes?: (baseUrl: string) => Promise<void>,
-): Promise<void> {
+): Promise<{ stdout: string; stderr: string }> {
   const port = parseInt(env.PORT!, 10);
   const child = spawn(process.execPath, [entrypoint], {
     env,
@@ -380,6 +387,7 @@ async function launchAndWaitForHealth(
     }
   }
   if (hasError) throw primaryError;
+  return { stdout, stderr };
 }
 
 /**
@@ -685,6 +693,438 @@ describe("F1 — ESM-safe compiled API startup", () => {
 
         db2.close();
       } finally {
+        rmSync(tempRoot, { recursive: true, force: true });
+      }
+    }, 180_000);
+  });
+
+  // -------------------------------------------------------------------------
+  // Recovery-only boot — a deferred enforcement migration (0068) leaves every
+  // later entry pending, so the schema is behind the compiled code. Matched
+  // native fixtures from the SAME pre-watermark ledger differ only by the
+  // blocking rows, so every difference observed below is the deferral's. A
+  // due webhook delivery (baseline tables only) rides in both fixtures: the
+  // retry worker cannot claim it on the deferred schema, and must deliver it
+  // on the first boot that is no longer recovery-only.
+  // -------------------------------------------------------------------------
+  describe("recovery-only boot (deferred enforcement migration)", () => {
+    const HABITAT_ID = "recovery-habitat";
+    const ORG_ID = "recovery-org";
+    const CLUSTER_KEY = "recovery-cluster";
+    const FINDING_ID = "recovery-finding";
+    const DUP_FINDING_ID = "recovery-duplicate-finding";
+    const DELIVERY_ID = "recovery-delivery-0001";
+    const PAYLOAD = JSON.stringify({
+      id: DELIVERY_ID,
+      event: "webhook.delivery",
+      data: { recovery: true },
+    });
+    /** One line per worker tick or boot pass that ran against a schema it cannot serve. */
+    const SCHEMA_ERROR = /tick failed|no such table|no such column/gi;
+    const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+    const token = jwt.sign({ sub: "recovery-operator", username: "recovery", role: "admin" }, STRONG_JWT, {
+      issuer: "orcy",
+    });
+
+    /**
+     * An installation last booted by the one-shot era at journal state 0063,
+     * before the additive watermark. `dirty` adds a second active Finding on
+     * the same identity — the blocking anomaly that defers enforcement.
+     */
+    function preparePreWatermarkDatabase(hookUrl: string, dirty: boolean) {
+      return (db: Database.Database): void => {
+        const journal = JSON.parse(
+          readFileSync(join(DRIZZLE_DIR, "meta", "_journal.json"), "utf-8"),
+        ) as { entries: { tag: string; when: number }[] };
+        const through = journal.entries.findIndex(
+          (entry) => entry.tag === "0063_learning_loop_ledger",
+        );
+        expect(through).toBeGreaterThan(0);
+        db.pragma("foreign_keys = ON");
+        db.exec(`
+          CREATE TABLE __drizzle_migrations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            hash TEXT NOT NULL,
+            created_at NUMERIC
+          )
+        `);
+        const record = db.prepare(
+          "INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)",
+        );
+        for (const entry of journal.entries.slice(0, through + 1)) {
+          const sql = readFileSync(join(DRIZZLE_DIR, `${entry.tag}.sql`), "utf-8");
+          for (const statement of sql
+            .split("--> statement-breakpoint")
+            .map((text) => text.trim())
+            .filter(Boolean)) {
+            db.exec(statement);
+          }
+          record.run(createHash("sha256").update(sql).digest("hex"), entry.when);
+        }
+
+        // Operator rows: every boot below must leave these exactly as seeded,
+        // apart from the repair's own Resolution Record and its status change.
+        db.exec(`INSERT INTO habitats (id, name) VALUES ('${HABITAT_ID}', 'Recovery habitat')`);
+        db.exec(
+          `INSERT INTO organizations (id, name, slug) VALUES ('${ORG_ID}', 'Recovery org', 'recovery-org')`,
+        );
+        const insertFinding = db.prepare(
+          `INSERT INTO finding_triage (id, habitat_id, pulse_id, cluster_key, finding_kind, status)
+           VALUES (?, ?, ?, ?, 'bug', 'open')`,
+        );
+        for (const id of dirty ? [FINDING_ID, DUP_FINDING_ID] : [FINDING_ID]) {
+          db.prepare(
+            `INSERT INTO pulses (id, habitat_id, from_type, from_id, signal_type, subject, metadata)
+             VALUES (?, ?, 'agent', 'system', 'finding', ?, '{}')`,
+          ).run(`pulse-${id}`, HABITAT_ID, id);
+          insertFinding.run(id, HABITAT_ID, `pulse-${id}`, CLUSTER_KEY);
+        }
+
+        // The worker probe: attempts=1 + NULL next_retry_at is due immediately
+        // once a retry worker can claim it.
+        db.prepare(
+          `INSERT INTO webhook_subscriptions
+             (id, habitat_id, name, url, secret, events, headers, format, enabled)
+           VALUES ('recovery-subscription', NULL, 'Recovery receiver', ?, NULL, '[]', '{}', 'standard', 1)`,
+        ).run(hookUrl);
+        db.prepare(
+          `INSERT INTO webhook_deliveries
+             (id, subscription_id, event_type, payload, status, attempts, next_retry_at)
+           VALUES (?, 'recovery-subscription', 'webhook.delivery', ?, 'pending', 1, NULL)`,
+        ).run(DELIVERY_ID, PAYLOAD);
+      };
+    }
+
+    /** A local controlled receiver — no external endpoints are contacted. */
+    async function startReceiver(): Promise<{
+      port: number;
+      received: string[];
+      close: () => Promise<void>;
+    }> {
+      const received: string[] = [];
+      const server = http.createServer((req, res) => {
+        req.on("data", () => {});
+        req.on("end", () => {
+          const header = req.headers["x-kanban-delivery"];
+          received.push(Array.isArray(header) ? header[0] : String(header));
+          res.writeHead(200, { "Content-Type": "text/plain" });
+          res.end("ok");
+        });
+      });
+      const port = await getFreePort();
+      await new Promise<void>((resolveListen) => server.listen(port, "127.0.0.1", resolveListen));
+      return {
+        port,
+        received,
+        close: () =>
+          new Promise<void>((resolveClose) => {
+            server.closeAllConnections();
+            server.close(() => resolveClose());
+          }),
+      };
+    }
+
+    function bootEnv(
+      root: string,
+      dbPath: string,
+      port: number,
+      extra: NodeJS.ProcessEnv = {},
+    ): NodeJS.ProcessEnv {
+      return {
+        ...process.env,
+        NODE_ENV: "production",
+        DB_PATH: dbPath,
+        PORT: String(port),
+        HOST: "127.0.0.1",
+        JWT_SECRET: STRONG_JWT,
+        ORCY_REGISTRATION_TOKEN: "recovery-only-test-token",
+        ORCY_SSRF_ALLOWLIST: "127.0.0.1",
+        ORCY_TEST_TICK_MS: "200",
+        HOME: root,
+        LOG_LEVEL: "error",
+        // CORS enabled: its onRequest hook then answers preflights itself, so
+        // the refusal has to be registered ahead of it to win.
+        CORS_ORIGIN: "http://localhost",
+        ...extra,
+      };
+    }
+
+    /** Ledger position, attestation, and the seeded rows — read after a boot has exited. */
+    function observe(dbPath: string, drizzleDir: string) {
+      const journal = JSON.parse(
+        readFileSync(join(drizzleDir, "meta", "_journal.json"), "utf-8"),
+      ) as { entries: { tag: string; when: number }[] };
+      const hashOf = (tag: string) =>
+        createHash("sha256").update(readFileSync(join(drizzleDir, `${tag}.sql`), "utf-8")).digest("hex");
+      const watermarkWhen = journal.entries.find((entry) => entry.tag === ADDITIVE_WATERMARK_TAG)!.when;
+      const db = new Database(dbPath, { readonly: true });
+      try {
+        const ledger = db
+          .prepare("SELECT hash FROM __drizzle_migrations ORDER BY created_at")
+          .all() as { hash: string }[];
+        const attestation = db
+          .prepare(
+            "SELECT clean, anomaly_report FROM migration_preflight_attestations WHERE enforcement_migration_id = ?",
+          )
+          .get(ENFORCEMENT_MIGRATION_TAG) as { clean: number; anomaly_report: string } | undefined;
+        return {
+          ledger: ledger.length,
+          ledgerThroughWatermark: journal.entries.filter((entry) => entry.when <= watermarkWhen).length,
+          ledgerComplete: ledger.length === journal.entries.length,
+          enforcementApplied: ledger.some((row) => row.hash === hashOf(ENFORCEMENT_MIGRATION_TAG)),
+          attestation:
+            attestation === undefined
+              ? undefined
+              : { clean: attestation.clean, code: JSON.parse(attestation.anomaly_report).code ?? null },
+          habitat: db.prepare("SELECT id, name FROM habitats WHERE id = ?").get(HABITAT_ID),
+          organization: db.prepare("SELECT id, slug FROM organizations WHERE id = ?").get(ORG_ID),
+          findings: db
+            .prepare("SELECT id, status FROM finding_triage ORDER BY id")
+            .all() as { id: string; status: string }[],
+          delivery: db
+            .prepare("SELECT status, attempts FROM webhook_deliveries WHERE id = ?")
+            .get(DELIVERY_ID),
+        };
+      } finally {
+        db.close();
+      }
+    }
+
+    /** Readiness on a boot that is not recovery-only. */
+    async function expectReady(base: string): Promise<void> {
+      const ready = await fetch(`${base}/ready`);
+      expect(ready.status).toBe(200);
+      expect(await ready.json()).toEqual({ status: "ok", timestamp: expect.any(String) });
+    }
+
+    /**
+     * Preserved normal-operation behavior, deliberately free of anything this
+     * change introduces: both prefixes serve, the policy guards run again,
+     * and the retry worker claims and delivers the due row.
+     */
+    async function expectNormalOperation(base: string, received: string[]): Promise<void> {
+      for (const prefix of ["/api/v1", "/api"]) {
+        const list = await fetch(`${base}${prefix}/habitats`, {
+          headers: { authorization: `Bearer ${token}` },
+        });
+        expect(list.status, `${prefix}/habitats`).toBe(200);
+        const body = (await list.json()) as { habitats: { id: string }[] };
+        expect(body.habitats.map((habitat) => habitat.id), `${prefix}/habitats`).toContain(HABITAT_ID);
+      }
+      // Unauthenticated requests reach the policy guard again.
+      expect((await fetch(`${base}/api/v1/habitats`)).status).toBe(401);
+
+      // Normal worker activity: the retry worker claims and delivers the due row.
+      const deadline = Date.now() + 9_000;
+      while (Date.now() < deadline && received.length === 0) await sleep(250);
+      expect(received).toEqual([DELIVERY_ID]);
+    }
+
+    it("boots recovery-only on the deferred schema, then serves normally after an offline repair and restart", async () => {
+      const tempRoot = join(tmpdir(), `orcy-recovery-${process.pid}-${Date.now()}`);
+      mkdirSync(tempRoot, { recursive: true });
+      const receiver = await startReceiver();
+
+      try {
+        // A plugin that records its own import: recovery-only installs an
+        // empty catalog, so discovery must never reach it there — and must
+        // again on the healthy boot.
+        const pluginDir = join(tempRoot, "plugins");
+        const pluginMarker = join(tempRoot, "plugin-loaded.marker");
+        mkdirSync(pluginDir, { recursive: true });
+        writeFileSync(
+          join(pluginDir, "recovery-fixture.mjs"),
+          `import { writeFileSync } from "node:fs";
+// Load witness: runs only when plugin discovery imports this module.
+writeFileSync(process.env.ORCY_TEST_PLUGIN_MARKER, "loaded");
+export default {
+  manifest: {
+    id: "recovery-fixture",
+    version: "0.0.1",
+    description: "compiled recovery-only load-witness fixture plugin",
+    contributions: [
+      { kind: "customHttpRoute", scope: "system", routeId: "status", method: "GET", path: "/status", requires: [] },
+    ],
+  },
+  httpHandlers: {
+    status: async () => ({ status: 200, body: { fixture: true } }),
+  },
+};
+`,
+        );
+        const pluginEnv = { PLUGINS_DIR: pluginDir, ORCY_TEST_PLUGIN_MARKER: pluginMarker };
+
+        const installed = createInstalledApiLayout({ root: tempRoot });
+        const dbPath = join(tempRoot, "recovery.db");
+        writeSqliteFixture(
+          dbPath,
+          preparePreWatermarkDatabase(`http://127.0.0.1:${receiver.port}/hook`, true),
+        );
+
+        // --- Boot 1: enforcement deferred → recovery-only ------------------
+        const refused = await launchAndWaitForHealth(
+          installed.entrypoint,
+          bootEnv(tempRoot, dbPath, await getFreePort(), pluginEnv),
+          async (base) => {
+            // Liveness is unchanged and says nothing about readiness.
+            const health = await fetch(`${base}/health`);
+            expect(health.status).toBe(200);
+            expect(await health.json()).toEqual({ status: "ok", timestamp: expect.any(String) });
+
+            const ready = await fetch(`${base}/ready`);
+            expect(ready.status).toBe(503);
+            expect(await ready.json()).toMatchObject({
+              code: TRIAGE_ENFORCEMENT_PREFLIGHT_DIRTY_CODE,
+            });
+
+            // Both prefixes, with and without credentials: the refusal runs
+            // ahead of every policy guard.
+            for (const prefix of ["/api/v1", "/api"]) {
+              const credentialSets: Record<string, string>[] = [
+                { authorization: `Bearer ${token}` },
+                {},
+              ];
+              for (const headers of credentialSets) {
+                const response = await fetch(`${base}${prefix}/habitats`, { headers });
+                expect(response.status, `${prefix}/habitats`).toBe(503);
+                expect(await response.json(), `${prefix}/habitats`).toMatchObject({
+                  code: TRIAGE_ENFORCEMENT_PREFLIGHT_DIRTY_CODE,
+                });
+              }
+            }
+            // Realtime, Remote Participant, the root redirect, and a CORS
+            // preflight are refused the same way.
+            for (const [url, init] of [
+              ["/sse/habitats/any/stream", {}],
+              ["/api/shared/me", {}],
+              ["/", { redirect: "manual" }],
+              [
+                "/api/v1/habitats",
+                {
+                  method: "OPTIONS",
+                  headers: {
+                    origin: "http://localhost",
+                    "access-control-request-method": "GET",
+                  },
+                },
+              ],
+            ] as const) {
+              const response = await fetch(`${base}${url}`, init);
+              expect(response.status, `${init.method ?? "GET"} ${url}`).toBe(503);
+            }
+
+            // Workers stay stopped: hold the process through several fast ticks.
+            await sleep(3_000);
+            expect(receiver.received).toEqual([]);
+          },
+        );
+        expect((refused.stdout + refused.stderr).match(SCHEMA_ERROR) ?? []).toEqual([]);
+        // No plugin was discovered or loaded.
+        expect(existsSync(pluginMarker)).toBe(false);
+
+        const deferred = observe(dbPath, installed.drizzleDir);
+        // The ledger stopped at the additive watermark; enforcement and every
+        // later entry are pending, and the deferral is durably attested.
+        expect(deferred.ledger).toBe(deferred.ledgerThroughWatermark);
+        expect(deferred.enforcementApplied).toBe(false);
+        expect(deferred.attestation).toEqual({
+          clean: 0,
+          code: TRIAGE_ENFORCEMENT_PREFLIGHT_DIRTY_CODE,
+        });
+        // Operator rows are exactly as seeded, and the worker probe was never touched.
+        expect(deferred).toMatchObject({
+          habitat: { id: HABITAT_ID, name: "Recovery habitat" },
+          organization: { id: ORG_ID, slug: "recovery-org" },
+          findings: [
+            { id: DUP_FINDING_ID, status: "open" },
+            { id: FINDING_ID, status: "open" },
+          ],
+          delivery: { status: "pending", attempts: 1 },
+        });
+
+        // --- Offline repair, API stopped (the runbook): terminalize the
+        // duplicate with a full Resolution Record; the survivor stays active.
+        const repair = new Database(dbPath);
+        repair
+          .prepare(
+            `INSERT INTO triage_resolutions
+               (id, habitat_id, cluster_key, skill_category, source, source_id, root_cause, resolution, resolved_at)
+             VALUES ('recovery-resolution', ?, ?, 'convention', 'finding_triage', ?,
+                     'legacy duplicate', 'terminalized; the canonical Finding stays active', datetime('now'))`,
+          )
+          .run(HABITAT_ID, CLUSTER_KEY, DUP_FINDING_ID);
+        repair.prepare(`UPDATE finding_triage SET status = 'wontfix' WHERE id = ?`).run(DUP_FINDING_ID);
+        repair.close();
+
+        // --- Boot 2: the retry advances the watermark and serves normally --
+        const restarted = await launchAndWaitForHealth(
+          installed.entrypoint,
+          bootEnv(tempRoot, dbPath, await getFreePort(), pluginEnv),
+          async (base) => {
+            await expectReady(base);
+            await expectNormalOperation(base, receiver.received);
+            // Discovery runs again on the healthy boot: the fixture plugin is
+            // mounted, and its fixed local-actor policy is what answers.
+            const pluginRoute = await fetch(`${base}/api/v1/plugins/recovery-fixture/status`);
+            expect(pluginRoute.status).toBe(401);
+          },
+        );
+        expect((restarted.stdout + restarted.stderr).match(SCHEMA_ERROR) ?? []).toEqual([]);
+        expect(existsSync(pluginMarker)).toBe(true);
+
+        const repaired = observe(dbPath, installed.drizzleDir);
+        expect(repaired.ledgerComplete).toBe(true);
+        expect(repaired.enforcementApplied).toBe(true);
+        expect(repaired.attestation).toEqual({ clean: 1, code: null });
+        expect(repaired).toMatchObject({
+          habitat: { id: HABITAT_ID, name: "Recovery habitat" },
+          organization: { id: ORG_ID, slug: "recovery-org" },
+          findings: [
+            { id: DUP_FINDING_ID, status: "wontfix" },
+            { id: FINDING_ID, status: "open" },
+          ],
+          delivery: { status: "success", attempts: 2 },
+        });
+      } finally {
+        await receiver.close();
+        rmSync(tempRoot, { recursive: true, force: true });
+      }
+    }, 240_000);
+
+    // A preservation control: everything here already held before recovery-only
+    // existed, so this fixture must stay green across the change.
+    it("boots normally on the matched clean fixture from the same ledger", async () => {
+      const tempRoot = join(tmpdir(), `orcy-recovery-clean-${process.pid}-${Date.now()}`);
+      mkdirSync(tempRoot, { recursive: true });
+      const receiver = await startReceiver();
+
+      try {
+        const installed = createInstalledApiLayout({ root: tempRoot });
+        const dbPath = join(tempRoot, "clean.db");
+        writeSqliteFixture(
+          dbPath,
+          preparePreWatermarkDatabase(`http://127.0.0.1:${receiver.port}/hook`, false),
+        );
+
+        const booted = await launchAndWaitForHealth(
+          installed.entrypoint,
+          bootEnv(tempRoot, dbPath, await getFreePort()),
+          async (base) => expectNormalOperation(base, receiver.received),
+        );
+        expect((booted.stdout + booted.stderr).match(SCHEMA_ERROR) ?? []).toEqual([]);
+
+        const clean = observe(dbPath, installed.drizzleDir);
+        expect(clean.ledgerComplete).toBe(true);
+        expect(clean.enforcementApplied).toBe(true);
+        expect(clean.attestation).toEqual({ clean: 1, code: null });
+        expect(clean).toMatchObject({
+          habitat: { id: HABITAT_ID, name: "Recovery habitat" },
+          organization: { id: ORG_ID, slug: "recovery-org" },
+          findings: [{ id: FINDING_ID, status: "open" }],
+          delivery: { status: "success", attempts: 2 },
+        });
+      } finally {
+        await receiver.close();
         rmSync(tempRoot, { recursive: true, force: true });
       }
     }, 180_000);

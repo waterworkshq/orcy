@@ -4,7 +4,9 @@
  * `createHttpApplication` is the ONE owner of the production HTTP surface:
  * Fastify construction, validator/serializer compilers, root CORS/Helmet/
  * error/audit hooks, the request collection cap, the policy installer,
- * raw-body eligibility, health,
+ * raw-body eligibility, liveness (`/health`), readiness (`/ready`), the
+ * recovery-only gate that refuses everything else while a deferred
+ * enforcement migration leaves the schema behind this code,
  * root redirect, optional static UI, both local API prefix groups
  * (`/api/v1` and deprecated `/api`) with their inline archive routes,
  * realtime (`/sse`), the Remote Participant API (`/api/shared`), and staged
@@ -28,12 +30,16 @@
  * registration. Operational startup (DB, caches, schedulers, workers,
  * plugin discovery, daemon wiring, signals, shutdown coordination) stays
  * outside this module; the historical worker waypoint is invoked here
- * exactly once so its ordering is assembly-owned.
+ * exactly once — and not at all while recovery-only — so both its ordering
+ * and its recovery-only silence are assembly-owned.
  */
 import Fastify from "fastify";
 import type {
   FastifyBaseLogger,
   FastifyLoggerOptions,
+  FastifyReply,
+  FastifyRequest,
+  HookHandlerDoneFunction,
   InjectOptions,
   LightMyRequestResponse,
   RouteOptions,
@@ -129,6 +135,8 @@ import {
 } from "./routes/codeEvidence.js";
 
 import { registerErrorHandler } from "./errors/plugin.js";
+import { getDeferredEnforcement, isDatabaseInitialized } from "./db/index.js";
+import type { DeferredEnforcement } from "./db/stagedMigrations.js";
 import { perAgentRateLimit } from "./middleware/rateLimit.js";
 import { requestCollectionCap } from "./middleware/requestCollectionCap.js";
 import {
@@ -138,6 +146,16 @@ import {
 } from "./services/auditProvenanceContext.js";
 
 const API_VERSION = 1;
+
+declare module "fastify" {
+  interface FastifyContextConfig {
+    /**
+     * The liveness and readiness routes — the only ones served while the API
+     * is recovery-only. Every other route, matched or not, is refused.
+     */
+    servedWhileRecoveryOnly?: true;
+  }
+}
 
 /**
  * One record per hook installation performed by the assembly, emitted at the
@@ -316,6 +334,12 @@ export interface CreateHttpApplicationOptions {
    * workers here (after the /api groups, before /sse — exactly the dd75a98
    * ordering) while keeping their ownership out of this module. Tests use it
    * to pin the ordering; ordinary HTTP registration never depends on it.
+   *
+   * Requires an initialized database (`initDb()` before this call); the
+   * assembly throws otherwise. NOT invoked while that database has a
+   * deferred enforcement migration (recovery-only): the assembly skips it
+   * here, at the one invocation, so no caller has to remember to decline.
+   * Everything the waypoint starts reads the schema.
    */
   onLocalPrefixesRegistered?: () => void | Promise<void>;
 
@@ -349,7 +373,9 @@ export interface HttpRuntimeHandle {
   /**
    * Runs Fastify readiness — every route on the instance must carry an
    * effective authentication policy or boot fails here, before listen —
-   * and derives the production route inventory. Exactly once.
+   * and derives the production route inventory. Exactly once. This is
+   * framework readiness only; application readiness is `GET /ready`, which
+   * fails while the API is recovery-only.
    */
   finalize(): Promise<void>;
 
@@ -376,6 +402,54 @@ export interface HttpRuntimeHandle {
 // ---------------------------------------------------------------------------
 // Assembly
 // ---------------------------------------------------------------------------
+
+/**
+ * The refusal every surface answers with while the API is recovery-only: the
+ * status code, the stable deferral code, and a pointer to the runbook. It
+ * is served without credentials, so it carries no report data — the anomaly
+ * report stays in the database and the log, readable by whoever can reach
+ * either.
+ *
+ * Sent directly rather than thrown: in recovery-only this is EVERY response,
+ * and the mode is already logged once at boot, so routing it through the
+ * error handler would add a warning with a stack per request and nothing
+ * else. The body is the error handler's envelope and must stay identical to
+ * it: `{ error, code, details }`.
+ */
+function sendRecoveryOnlyRefusal(reply: FastifyReply, deferral: DeferredEnforcement): void {
+  reply.status(503).send({
+    error:
+      "Orcy API is in recovery-only mode: the Finding Triage enforcement migration is deferred, " +
+      "so the database schema cannot serve normal operation. Back up the database, remediate the " +
+      "anomalies recorded in migration_preflight_attestations, and restart the API. See " +
+      'docs/TROUBLESHOOTING.md, "Enforcement migration deferred".',
+    code: deferral.code,
+    details: { enforcementMigrationId: deferral.enforcementMigrationId },
+  });
+}
+
+/**
+ * Recovery-only refusal, distinct from the auth-policy readiness that
+ * `finalize` enforces. A deferred enforcement migration leaves the schema
+ * behind this code, so normal operation is refused from the FIRST root hook —
+ * ahead of CORS and of any hook, guard, or handler that could answer early or
+ * touch the schema. Only a route that declares `servedWhileRecoveryOnly`
+ * passes: the exemption belongs to the route registration itself, not to its
+ * path, and a request that matches no route carries no such declaration.
+ */
+function recoveryOnlyGate(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  done: HookHandlerDoneFunction,
+): void {
+  const deferral = getDeferredEnforcement();
+  if (deferral === null || request.routeOptions.config?.servedWhileRecoveryOnly === true) {
+    done();
+    return;
+  }
+  // A reply sent from a callback hook ends the chain: `done` is not called.
+  sendRecoveryOnlyRefusal(reply, deferral);
+}
 
 /** Constructs the typed production Fastify instance (no routes registered yet). */
 function constructFastify(logger: FastifyLoggerOptions | boolean) {
@@ -493,6 +567,15 @@ export async function createHttpApplication(
   };
 
   const registerCore = async (): Promise<void> => {
+    // First, before CORS or any other root hook: while the API is
+    // recovery-only, nothing may answer a request or touch the schema ahead
+    // of the refusal.
+    installHook(
+      onHookInstalled,
+      { surface: "root", hookKind: "onRequest", name: "recovery-only-gate" },
+      () => fastify.addHook("onRequest", recoveryOnlyGate),
+    );
+
     const corsOrigin = process.env.CORS_ORIGIN ?? false;
     const corsWindowStart = captured.length;
     await fastify.register(cors, { origin: corsOrigin });
@@ -572,10 +655,26 @@ export async function createHttpApplication(
       () => fastify.addHook("preValidation", requestCollectionCap),
     );
 
+    // Liveness: 200 for as long as the process serves, whatever the schema.
     fastify.get(
       "/health",
-      { config: { authPolicy: "anonymous" } },
+      { config: { authPolicy: "anonymous", servedWhileRecoveryOnly: true } },
       async () => ({ status: "ok", timestamp: new Date().toISOString() }),
+    );
+
+    // Application readiness: fails while a deferred enforcement migration
+    // keeps the API recovery-only.
+    fastify.get(
+      "/ready",
+      { config: { authPolicy: "anonymous", servedWhileRecoveryOnly: true } },
+      async (_request, reply) => {
+        const deferral = getDeferredEnforcement();
+        if (deferral) {
+          sendRecoveryOnlyRefusal(reply, deferral);
+          return;
+        }
+        return { status: "ok", timestamp: new Date().toISOString() };
+      },
     );
 
     await fastify.register(
@@ -635,8 +734,22 @@ export async function createHttpApplication(
     // must run after both local API prefix groups and before realtime,
     // Remote Participant, root redirect, and optional static registration.
     // Invoked exactly ONCE — never once per prefix group. The executable
-    // supplies the callback; HTTP registration never depends on it.
-    await options.onLocalPrefixesRegistered?.();
+    // supplies the callback; HTTP registration never depends on it. It
+    // requires an initialized database and is skipped while recovery-only
+    // (see the option): nothing that reads the schema may start against a
+    // deferred one, and with no database a deferral cannot be seen at all.
+    if (options.onLocalPrefixesRegistered !== undefined) {
+      if (!isDatabaseInitialized()) {
+        throw new Error(
+          "createHttpApplication: onLocalPrefixesRegistered starts schema-dependent work and requires " +
+            "an initialized database — call initDb() before createHttpApplication(), so a deferred " +
+            "enforcement migration can keep the waypoint silent.",
+        );
+      }
+      if (getDeferredEnforcement() === null) {
+        await options.onLocalPrefixesRegistered();
+      }
+    }
 
     await fastify.register(
       async (f) => {
