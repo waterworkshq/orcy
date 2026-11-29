@@ -55,9 +55,9 @@ let creationDispatchHandle: { stop: () => void } | undefined;
 // Boot keeps operational startup outside it: DB, caches, schedulers, workers,
 // plugin discovery, daemon wiring, listen orchestration.
 
-// The database initializes before anything consults the schema, so the
-// worker waypoint inside the assembly — and every operational step after it —
-// is already known to be safe by the time it would start.
+// The database initializes before anything consults the schema: the assembly
+// consults it to decide whether the worker waypoint may run, and so does
+// every operational step after it.
 await initDb();
 if (!process.env.DB_PATH && process.env.NODE_ENV !== "production") {
   const defaultPath = (await import("./db/index.js")).getDefaultDbPath();
@@ -82,9 +82,7 @@ const app = await createHttpApplication({
   // attempts. The workers are no-ops when there are no post-cutover attempts
   // to process.
   onLocalPrefixesRegistered: () => {
-    // Recovery-only: every worker below reads the schema, so the waypoint
-    // stays silent until the migrations have run to completion.
-    if (recovery) return;
+    // The assembly does not invoke this waypoint while recovery-only.
     registerCreationDispatchAdapters();
     occurrenceRecoveryHandle = startOccurrenceLeaseRecoveryWorker(60_000);
     creationDispatchHandle = startCreationDispatchWorker(5_000);

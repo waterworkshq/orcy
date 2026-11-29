@@ -560,7 +560,11 @@ describe("Staged enforcement — production initDb discriminators", () => {
   // ------------------------------------------------------------------
   describe("recovery-only mode while enforcement is deferred", () => {
     const dbPath = join(RUN_DIR, "recovery-only.db");
-    afterEach(() => cleanupDb(dbPath));
+    const cleanPath = join(RUN_DIR, "recovery-only-clean.db");
+    afterEach(() => {
+      cleanupDb(dbPath);
+      cleanupDb(cleanPath);
+    });
 
     const humanToken = jwt.sign(
       { sub: "recovery-operator", username: "recovery-operator", role: "admin" },
@@ -570,8 +574,10 @@ describe("Staged enforcement — production initDb discriminators", () => {
     const REFUSAL = { code: TRIAGE_ENFORCEMENT_PREFLIGHT_DIRTY_CODE };
 
     /** The production assembly, finalized exactly as the executable finalizes it. */
-    async function readyApp() {
-      const app = await createHttpApplication({ logger: false });
+    async function readyApp(
+      options: Parameters<typeof createHttpApplication>[0] = {},
+    ) {
+      const app = await createHttpApplication({ logger: false, ...options });
       await app.installPluginRoutes([]);
       await app.finalize();
       return app;
@@ -728,6 +734,27 @@ describe("Staged enforcement — production initDb discriminators", () => {
         expect(listed.json().habitats.map((habitat: { id: string }) => habitat.id)).toEqual(["ro-hab"]);
       }
       expect((await app.inject({ method: "GET", url: "/api/v1/does-not-exist" })).statusCode).toBe(404);
+      await app.close();
+    });
+
+    it("never invokes the worker waypoint while deferred, and exactly once when nothing is", async () => {
+      // The assembly owns this: it skips its one invocation of the option, so
+      // the executable's callback needs no guard of its own.
+      prepareDeferringDatabase();
+      await initDb(dbPath);
+      const deferredWaypoint = vi.fn();
+      const deferredApp = await readyApp({ onLocalPrefixesRegistered: deferredWaypoint });
+      expect(deferredWaypoint).not.toHaveBeenCalled();
+      await deferredApp.close();
+
+      // The same assembly on a database with no deferral: exactly once, as ever.
+      closeDb();
+      cleanupDb(cleanPath);
+      await initDb(cleanPath);
+      expect(getDeferredEnforcement()).toBeNull();
+      const waypoint = vi.fn();
+      const app = await readyApp({ onLocalPrefixesRegistered: waypoint });
+      expect(waypoint).toHaveBeenCalledTimes(1);
       await app.close();
     });
   });

@@ -30,7 +30,8 @@
  * registration. Operational startup (DB, caches, schedulers, workers,
  * plugin discovery, daemon wiring, signals, shutdown coordination) stays
  * outside this module; the historical worker waypoint is invoked here
- * exactly once so its ordering is assembly-owned.
+ * exactly once — and not at all while recovery-only — so both its ordering
+ * and its recovery-only silence are assembly-owned.
  */
 import Fastify from "fastify";
 import type {
@@ -324,8 +325,11 @@ export interface CreateHttpApplicationOptions {
    * workers here (after the /api groups, before /sse — exactly the dd75a98
    * ordering) while keeping their ownership out of this module. Tests use it
    * to pin the ordering; ordinary HTTP registration never depends on it.
-   * A recovery-only boot (deferred enforcement migration) leaves the
-   * waypoint silent: nothing that reads the schema is started.
+   *
+   * NOT invoked while the database serving this process has a deferred
+   * enforcement migration (recovery-only): the assembly skips it here, at
+   * the one invocation, so no caller has to remember to decline. Everything
+   * the waypoint starts reads the schema.
    */
   onLocalPrefixesRegistered?: () => void | Promise<void>;
 
@@ -712,8 +716,12 @@ export async function createHttpApplication(
     // must run after both local API prefix groups and before realtime,
     // Remote Participant, root redirect, and optional static registration.
     // Invoked exactly ONCE — never once per prefix group. The executable
-    // supplies the callback; HTTP registration never depends on it.
-    await options.onLocalPrefixesRegistered?.();
+    // supplies the callback; HTTP registration never depends on it. Skipped
+    // while recovery-only (see the option): nothing that reads the schema
+    // may start against a deferred one.
+    if (getDeferredEnforcement() === null) {
+      await options.onLocalPrefixesRegistered?.();
+    }
 
     await fastify.register(
       async (f) => {

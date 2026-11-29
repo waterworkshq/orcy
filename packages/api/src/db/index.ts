@@ -51,7 +51,9 @@ let _deferred: {
 
 /**
  * The enforcement deferral of the database currently serving requests, or
- * `null` when its schema is current. A non-null deferral means recovery-only:
+ * `null` when Finding Triage enforcement is not deferred — including when
+ * only a documented enum CHECK is withheld (`0090`), which leaves normal
+ * service running. A non-null deferral means recovery-only:
  * the schema is behind this code, so the API serves liveness, readiness, and
  * an explicit refusal of normal operation — nothing else.
  */

@@ -705,7 +705,7 @@ describe("F1 — ESM-safe compiled API startup", () => {
   // blocking rows, so every difference observed below is the deferral's. A
   // due webhook delivery (baseline tables only) rides in both fixtures: the
   // retry worker cannot claim it on the deferred schema, and must deliver it
-  // on the first boot that finds the schema current again.
+  // on the first boot that is no longer recovery-only.
   // -------------------------------------------------------------------------
   describe("recovery-only boot (deferred enforcement migration)", () => {
     const HABITAT_ID = "recovery-habitat";
@@ -890,7 +890,7 @@ describe("F1 — ESM-safe compiled API startup", () => {
       }
     }
 
-    /** Readiness on a boot whose schema is current. */
+    /** Readiness on a boot that is not recovery-only. */
     async function expectReady(base: string): Promise<void> {
       const ready = await fetch(`${base}/ready`);
       expect(ready.status).toBe(200);

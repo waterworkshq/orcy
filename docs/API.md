@@ -257,7 +257,9 @@ Liveness (no `/api` prefix): `200` for as long as the process serves, whatever s
 
 ### GET /ready
 
-Application readiness (no `/api` prefix), distinct from the policy readiness the assembly enforces at boot. `200` when the database schema is current; `503` while the API is recovery-only (below). Route traffic health checks should use this route, not `/health`: a recovery-only instance is alive but must not receive requests.
+Application readiness (no `/api` prefix), distinct from the policy readiness the assembly enforces at boot. `200` when Finding Triage enforcement is not deferred; `503` while the API is recovery-only (below). Route traffic health checks should use this route, not `/health`: a recovery-only instance is alive but must not receive requests.
+
+A `200` does not prove that every migration has applied: a withheld documented enum CHECK leaves its own entry and later ones pending while normal service continues.
 
 **Response `200`:**
 
