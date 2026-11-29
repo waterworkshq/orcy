@@ -15,10 +15,11 @@
  *  - Target identity, entity scope (Task vs Mission, direct vs rolled-up),
  *    and route admission (401 anonymous, 403 team-nonmember human, 200
  *    agent/member, 404 unknown entity) are unchanged.
- *  - The fix is narrow: lexical values outside the documented false/true
- *    pair keep their legacy `Boolean(value)` reading (`1` opts in, the empty
- *    string does not). The option is one token, so repeated parameters are
- *    refused as an ambiguous boolean instead of being read as true.
+ *  - The fix is narrow: only the single literal token `false` changes reading.
+ *    Every other input keeps its legacy `Boolean(value)` coercion — `1`/`yes`
+ *    opt in, the empty string does not, and repeated parameters (including a
+ *    pair of `false` values, which the array coercion reads as truthy) stay an
+ *    opt-in.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import jwt from "jsonwebtoken";
@@ -306,14 +307,20 @@ describe("health snapshot lexical compatibility outside the documented pair", ()
     expect(empty.collectorCalls).toBe(0);
   });
 
-  it.each(PREFIXES)("%s refuses a repeated parameter as an ambiguous boolean", async (prefix) => {
-    const duplicated = await app.inject({
-      method: "GET",
-      url: `${prefix}${bundlePath("task", "?includeHealthSnapshots=true&includeHealthSnapshots=false")}`,
-      headers: agentHeaders,
-    });
-    expect(duplicated.statusCode).toBe(400);
-    expect(duplicated.json().code).toBe("VALIDATION_ERROR");
+  it.each(PREFIXES)("%s keeps legacy truthiness for repeated parameters", async (prefix) => {
+    const mixed = await probe(
+      prefix,
+      bundlePath("task", "?includeHealthSnapshots=true&includeHealthSnapshots=false"),
+    );
+    expect(mixed.status).toBe(200);
+    expect(mixed.collectorCalls).toBe(1);
+
+    const bothFalse = await probe(
+      prefix,
+      bundlePath("task", "?includeHealthSnapshots=false&includeHealthSnapshots=false"),
+    );
+    expect(bothFalse.status).toBe(200);
+    expect(bothFalse.collectorCalls).toBe(1);
   });
 });
 
