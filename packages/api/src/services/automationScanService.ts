@@ -55,6 +55,7 @@ import {
 import { runSignalPatternClusteredScan } from "./triageScanService.js";
 import { runAgentQualityDegradedScan } from "./agentQualityScanService.js";
 import { runOrphanMissionUnmappedScan } from "./orphanScanService.js";
+import { storedDeadlineEpochMs } from "../lib/storedDeadline.js";
 
 /** Result summary of one automation scan pass over a habitat's automation rules. */
 export interface ScanReport {
@@ -506,15 +507,100 @@ async function runMissionBlockedScan(habitatId: string): Promise<ScanReport[]> {
 }
 
 /**
- * `sprint_ending` — one attempt per active Sprint per rule. Target is the
- * active Sprint; payload carries the existing Sprint + raw facts (the
- * trigger is the Sprint itself, mirroring the pre-T5 target).
+ * Drop trailing parenthetical time-zone comments such as `(India Standard
+ * Time)`, which `Date.toString` and RFC-adjacent forms append after the
+ * offset. The comment is a name, not an offset: removing it keeps the
+ * preceding offset/zone in terminal position so it is still read, and leaves
+ * an offsetless value offsetless.
+ */
+function withoutTrailingComments(value: string): string {
+  let text = value.trim();
+  while (text.endsWith(")")) {
+    let depth = 0;
+    let start = -1;
+    for (let i = text.length - 1; i >= 0; i -= 1) {
+      const char = text[i];
+      if (char === ")") depth += 1;
+      else if (char === "(") {
+        depth -= 1;
+        if (depth === 0) {
+          start = i;
+          break;
+        }
+      }
+    }
+    if (start === -1) break;
+    text = text.slice(0, start).trim();
+  }
+  return text;
+}
+
+/**
+ * True when the text ends in an explicit offset or a named zone. A numeric
+ * offset only counts after a time component: a dashed date such as
+ * `06-16-2026` also ends in a sign and four digits, and reading that year as
+ * an offset would hand the value to `Date.parse` as host-local time.
+ */
+function hasExplicitOffset(text: string): boolean {
+  if (/(?:Z|(?:GMT|UTC)(?:[+-]\d{2}:?\d{2})?|[ECMP][SD]T)$/i.test(text)) return true;
+  const numeric = /[+-]\d{1,2}(?::?\d{2})?$/.exec(text);
+  return numeric !== null && /\d{1,2}:\d{2}/.test(text.slice(0, numeric.index));
+}
+
+/**
+ * Epoch milliseconds of a Sprint's stored `endDate`, or null when it cannot
+ * be read as an instant.
+ *
+ * The canonical stored shapes go through `storedDeadlineEpochMs` (the overdue
+ * pass's parser: date-only and offsetless datetime text is UTC, an explicit
+ * offset keeps its instant). The Sprint write path only requires
+ * `Date.parse`, so the non-ISO values it also accepts are read here with the
+ * same rule after trailing zone comments are removed: an explicit numeric
+ * offset or a named zone `Date.parse` knows (GMT/UTC and the US zones) keeps
+ * its instant, and offsetless text is read as UTC rather than the host's
+ * local zone. Anything else is null.
+ */
+function sprintEndEpochMs(value: string): number | null {
+  const canonical = storedDeadlineEpochMs(value);
+  if (canonical !== null) return canonical;
+  const text = withoutTrailingComments(value);
+  if (text === "") return null;
+  const parsed = Date.parse(hasExplicitOffset(text) ? text : `${text} UTC`);
+  return Number.isNaN(parsed) ? null : parsed;
+}
+
+/** A Sprint is only "ending" during the 24 hours before its end. */
+const SPRINT_ENDING_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * True when `nowMs` falls in `[end - 24h, end)` for the stored `endDate`.
+ * Unreadable text yields no window — an invalid end never makes a Sprint
+ * eligible.
+ */
+function isSprintEndingWindow(endDate: string, nowMs: number): boolean {
+  const endMs = sprintEndEpochMs(endDate);
+  if (endMs === null) return false;
+  return nowMs >= endMs - SPRINT_ENDING_WINDOW_MS && nowMs < endMs;
+}
+
+/**
+ * `sprint_ending` — one attempt per active Sprint per rule while that Sprint
+ * is inside its final 24 hours (`[end - 24h, end)` in instants). An overdue
+ * Sprint, one ending further out, and one whose end is unreadable are not
+ * candidates. The rule is attempted again on each scan pass that still finds
+ * the Sprint in the window; cooldown and the hourly rate limit inside the
+ * canonical lifecycle decide whether a repeat executes — this is not a
+ * once-per-Sprint guarantee.
+ *
+ * Target is the active Sprint; payload carries the existing Sprint + raw
+ * facts (the trigger is the Sprint itself, mirroring the pre-T5 target).
  */
 async function runSprintEndingScan(habitatId: string): Promise<ScanReport[]> {
   const scanType: AutomationScanType = "sprint_ending";
   const sprints = sprintRepo.getByHabitatId(habitatId);
   const active = sprints.find((s) => s.status === "active");
   if (!active) return [];
+  if (!isSprintEndingWindow(active.endDate, Date.now())) return [];
   const rules = ruleRepo.getEnabledRulesByHabitatAndTrigger(habitatId, scanType);
   if (rules.length === 0) return [emptyReport(scanType, habitatId)];
 
