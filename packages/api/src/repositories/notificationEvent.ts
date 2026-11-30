@@ -149,3 +149,107 @@ export function updateEventHistorySummary(
     throw repositoryUpdateError("notificationEvent", err as Error, eventId);
   }
 }
+
+/** Expire only the exact summary observed by the sweep. A concurrent clearance
+ * may replace it after the read, including with a different summary at the
+ * same timestamp; comparing the complete stored JSON protects both cases. */
+export function expireEventHistorySummary(eventId: string, observedSummary: string): void {
+  const db = getDb();
+  try {
+    db.update(notificationEvents)
+      .set({ historySummary: null })
+      .where(and(eq(notificationEvents.id, eventId), sql`${notificationEvents.historySummary} = ${observedSummary}`))
+      .run();
+  } catch (err) {
+    throw repositoryUpdateError("notificationEvent", err as Error, eventId);
+  }
+}
+
+/** Inspect cached summaries without changing event, delivery, or attempt history. */
+export function expireHabitatHistorySummaries(habitatId: string, cutoff: number): void {
+  const db = getDb();
+  const pageSize = 100;
+  let failedCount = 0;
+  let firstFailure: string | undefined;
+  // Keep rowids as decimal text: SQLite rowids can exceed JS's safe integers.
+  let cursor: { createdAt: string; rowid: string } | undefined;
+  // A VACUUM can rewrite rowids. Detect schema-cookie changes before using a
+  // cursor and restart from the beginning; prior guarded writes remain safe.
+  const readSchemaVersion = () => db.get<{ schema_version: number }>(sql`PRAGMA schema_version`)!.schema_version;
+  let schemaVersion = readSchemaVersion();
+  const selection = {
+    id: notificationEvents.id,
+    createdAt: notificationEvents.createdAt,
+    rowid: sql<string>`CAST(rowid AS TEXT)`,
+    summary: sql<string>`${notificationEvents.historySummary}`,
+  };
+  while (true) {
+    // A tuple range still rescans a large createdAt tie with the existing
+    // index. Seek within that tie first, then fill from later timestamps.
+    const candidates = cursor
+      ? db.select(selection).from(notificationEvents).where(and(
+          eq(notificationEvents.habitatId, habitatId),
+          eq(notificationEvents.createdAt, cursor.createdAt),
+          sql`${notificationEvents.historySummary} IS NOT NULL`,
+          sql`rowid > CAST(${cursor.rowid} AS INTEGER)`,
+        )).orderBy(sql`rowid`).limit(pageSize).all()
+      : [];
+    if (candidates.length < pageSize) {
+      candidates.push(...db.select(selection).from(notificationEvents).where(and(
+        eq(notificationEvents.habitatId, habitatId),
+        sql`${notificationEvents.historySummary} IS NOT NULL`,
+        cursor && sql`${notificationEvents.createdAt} > ${cursor.createdAt}`,
+      )).orderBy(notificationEvents.createdAt, sql`rowid`).limit(pageSize - candidates.length).all());
+    }
+    const currentVersion = readSchemaVersion();
+    if (currentVersion !== schemaVersion) {
+      cursor = undefined;
+      schemaVersion = currentVersion;
+      continue;
+    }
+    if (candidates.length === 0) break;
+
+    const expired: typeof candidates = [];
+    for (const candidate of candidates) {
+      let clearedAt: unknown;
+      try {
+        clearedAt = JSON.parse(candidate.summary)?.clearedAt;
+      } catch {
+        continue;
+      }
+      // Accept ISO timestamps with an explicit timezone; an invalid calendar
+      // date or an ambiguous legacy value has unknown age.
+      if (typeof clearedAt !== "string") continue;
+      const match = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}:\d{2}(?:\.(\d+))?(?:Z|[+-]\d{2}:\d{2})$/.exec(clearedAt);
+      if (!match) continue;
+      const date = Date.parse(`${match[1]}T00:00:00.000Z`);
+      const timestamp = Date.parse(clearedAt);
+      if (!Number.isFinite(date) || new Date(date).toISOString().slice(0, 10) !== match[1]) continue;
+      const subMillisecond = /[1-9]/.test((match[2] ?? "").slice(3));
+      if (Number.isFinite(timestamp) && (timestamp < cutoff || (timestamp === cutoff && !subMillisecond))) {
+        expired.push(candidate);
+      }
+    }
+
+    // Each page bounds both materialization and the write transaction. The
+    // cursor is ordering only; clearance time remains the age authority.
+    if (expired.length > 0) {
+      try {
+        db.transaction(() => {
+          for (const candidate of expired) {
+            expireEventHistorySummary(candidate.id, candidate.summary);
+          }
+        });
+      } catch (err) {
+        failedCount++;
+        firstFailure ??= err instanceof Error ? err.message : String(err);
+      }
+    }
+    const last = candidates[candidates.length - 1]!;
+    cursor = { createdAt: last.createdAt, rowid: last.rowid };
+    if (candidates.length < pageSize) break;
+  }
+  if (failedCount > 0) {
+    throw new Error(`${failedCount} summary expiry batch(es) failed; first: ${firstFailure}`);
+  }
+}

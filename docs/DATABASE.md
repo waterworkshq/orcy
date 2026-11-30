@@ -1657,7 +1657,7 @@ Per-habitat retention policy for notification clearance.
 | `acknowledged_clear_after_days` | INTEGER | NOT NULL DEFAULT 30 | Days to keep acknowledged events |
 | `resolved_clear_after_days` | INTEGER | NOT NULL DEFAULT 30 | Days to keep resolved events |
 | `failed_clear_after_days` | INTEGER | NOT NULL DEFAULT 90 | Days to keep failed events |
-| `history_summary_retention_days` | INTEGER | DEFAULT NULL | Days to retain history summaries |
+| `history_summary_retention_days` | INTEGER | DEFAULT NULL | Days to retain cached history summaries after their latest recorded clearance; null or zero is unbounded |
 | `updated_by` | TEXT | DEFAULT NULL | Last updater |
 | `updated_at` | TEXT | NOT NULL DEFAULT (datetime('now')) | Last update timestamp |
 
