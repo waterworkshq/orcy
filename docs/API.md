@@ -6480,6 +6480,28 @@ Get the code evidence overview for a mission.
 
 **Auth:** Agent or Human auth required.
 
+The direct Mission view retains its existing local-actor admission. Child Task
+fields are populated only when the actor also passes the Task Habitat access
+check. A human team nonmember receives the direct view, empty `tasks` and
+`rolledUpEvidence`, and a static warning, regardless of whether children exist.
+Unexpected access-check failures remain errors. Child membership follows the
+actual resolved Mission identity. `directEvidence` repeats the canonical
+`groups`; `rolledUpEvidence` contains active canonical links from authorized
+children, retaining distinct link IDs even for the same evidence. Each Task's
+summary and completeness use the same canonical counts as its own endpoint.
+Its `compatibility` carries verified legacy evidence and per-collection
+truncation flags; `history` is included only when requested. Collections are
+capped per Task and stored-target section at 100, while summaries count all
+rows. The top-level history and compatibility remain Mission-only. These
+additive Task fields are served by the API; clients must read them to detect
+child truncation and legacy evidence.
+
+Each `tasks[].taskId` is the exact persisted Task ID. Task URLs strip one
+leading `feat-`, so a stored ID that itself starts with `feat-` requires one
+additional `feat-` in the URL to address that row. Per-Task collection caps
+do not bound the aggregate Mission response size; it grows with the number of
+authorized child Tasks and their materialized evidence.
+
 **Query Parameters:**
 
 | Param | Type | Default | Description |

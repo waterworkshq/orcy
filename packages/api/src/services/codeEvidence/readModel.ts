@@ -5,14 +5,20 @@ import type {
   CodeEvidenceTargetType,
   CodeEvidenceTruncationKey,
   CodeEvidenceLegacySection,
+  MissionCodeEvidenceResponse,
 } from "@orcy/shared";
 
 import * as codeEvidenceCompletenessRepo from "../../repositories/codeEvidenceCompletenessRepository.js";
 import * as codeEvidenceGapRepo from "../../repositories/codeEvidenceGapRepository.js";
 import * as codeEvidenceLinkRepo from "../../repositories/codeEvidenceLinkRepository.js";
+import * as taskRepo from "../../repositories/task.js";
 import { computeSummary, deriveCompleteness } from "./completeness.js";
 import { groupByEvidenceType, mapGapToItem, mapLinkToItem } from "./mappers.js";
-import { computeCompatibilityPairs } from "./targetCompatibility.js";
+import { getMissionChildEvidence } from "./missionBatch.js";
+import {
+  computeCompatibilityPairs,
+  resolveMissionRow,
+} from "./targetCompatibility.js";
 
 const COMPAT_SECTION_LIMIT = 100;
 
@@ -24,12 +30,59 @@ export function getTaskCodeEvidence(
   return getTargetCodeEvidence("task", taskId, options);
 }
 
-/** Assembles the full code evidence response for a mission by delegating to the shared target read model. */
+/** Projects children only when the caller explicitly supplies authorization. */
 export function getMissionCodeEvidence(
   missionId: string,
-  options?: { includeHistory?: boolean; habitatId?: string },
-): CodeEvidenceResponse {
-  return getTargetCodeEvidence("mission", missionId, options);
+  options?: { includeHistory?: boolean; habitatId?: string; includeChildren?: boolean },
+): MissionCodeEvidenceResponse {
+  const direct = getTargetCodeEvidence("mission", missionId, options);
+  const candidates = options?.includeChildren
+    ? [
+        ...taskRepo.getTasksByMissionId(missionId),
+        ...(missionId.startsWith("mission-")
+          ? taskRepo.getTasksByMissionId(missionId.slice("mission-".length))
+          : []),
+      ]
+    : [];
+  // The list helper expands historical spellings. Re-resolve each Task's
+  // stored Mission reference because an exact Mission can shadow an alias.
+  const resolvedMissions = new Map<string, string | undefined>();
+  const children = [...new Map(candidates.map((task) => [task.id, task])).values()].filter((task) => {
+    if (!resolvedMissions.has(task.missionId)) {
+      resolvedMissions.set(task.missionId, resolveMissionRow(task.missionId)?.row.id);
+    }
+    return resolvedMissions.get(task.missionId) === missionId;
+  });
+  const childEvidence = getMissionChildEvidence(children.map((task) => task.id), options?.includeHistory ?? false);
+  const grouped = new Map<
+    CodeEvidenceResponse["groups"][number]["evidenceType"],
+    CodeEvidenceResponse["groups"][number]["items"]
+  >();
+  const tasks = children.map((task) => {
+    const evidence = childEvidence.get(task.id)!;
+    for (const group of evidence.groups) {
+      const items = grouped.get(group.evidenceType) ?? [];
+      items.push(...group.items);
+      grouped.set(group.evidenceType, items);
+    }
+    return {
+      taskId: task.id,
+      title: task.title,
+      completeness: evidence.completeness,
+      summary: evidence.summary,
+      history: evidence.history,
+      compatibility: evidence.compatibility,
+    };
+  });
+  return {
+    ...direct,
+    directEvidence: direct.groups,
+    rolledUpEvidence: [...grouped].map(([evidenceType, items]) => ({ evidenceType, items })),
+    tasks,
+    warnings: options?.includeChildren === false
+      ? [...direct.warnings, "Child Task evidence is unavailable for this actor."]
+      : direct.warnings,
+  };
 }
 
 function overrideRowToInfo(

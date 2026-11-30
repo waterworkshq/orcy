@@ -32,7 +32,7 @@
  * application; MCP checks drive the spawned server over stdio with a real
  * agent key.
  */
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import net from "node:net";
 import { spawn, type ChildProcess } from "node:child_process";
 import { join } from "node:path";
@@ -46,6 +46,7 @@ import * as missionRepo from "../repositories/mission.js";
 import * as taskRepo from "../repositories/taskCrud.js";
 import * as linkRepo from "../repositories/codeEvidenceLinkRepository.js";
 import * as gapRepo from "../repositories/codeEvidenceGapRepository.js";
+import * as completenessRepo from "../repositories/codeEvidenceCompletenessRepository.js";
 import * as agentRepo from "../repositories/agent.js";
 import * as organizationRepo from "../repositories/organization.js";
 import * as teamRepo from "../repositories/team.js";
@@ -392,6 +393,178 @@ afterAll(async () => {
   await childExit;
   await app.close();
   closeDb();
+});
+
+describe("Mission evidence child rollup", () => {
+  it("does not execute a separate read sequence for each child in a batch", async () => {
+    const small = makeTask(teamAHabitatId, "rollup-query-small");
+    const large = makeTask(teamAHabitatId, "rollup-query-large");
+    for (let i = 0; i < 29; i++) {
+      taskRepo.createTask({ missionId: large.missionId, title: `batch-${i}`, createdBy: "tew-seed" });
+    }
+    const multi = makeTask(teamAHabitatId, "rollup-query-multi");
+    let lastTaskId = multi.taskId;
+    for (let i = 0; i < 200; i++) {
+      lastTaskId = taskRepo.createTask({ missionId: multi.missionId, title: `multi-${i}`, createdBy: "tew-seed" }).id;
+    }
+    const last = seedLink("task", lastTaskId);
+    seedLink("task", large.taskId);
+    const client = (getDb() as any).session.client;
+    const originalPrepare = client.prepare.bind(client);
+    let statements = 0;
+    const prepare = vi.spyOn(client, "prepare").mockImplementation((...args: any[]) => {
+      const statement = originalPrepare(...args);
+      const step = statement.step.bind(statement);
+      const run = statement.run.bind(statement);
+      let executed = false;
+      const count = () => { if (!executed) { statements++; executed = true; } };
+      statement.step = (...stepArgs: any[]) => { count(); return step(...stepArgs); };
+      statement.run = (...runArgs: any[]) => { count(); return run(...runArgs); };
+      return statement;
+    });
+    try {
+      const one = await wire("/api/v1", "GET", `/missions/${small.missionId}/code-evidence?includeHistory=true`, { token: memberViewerJwt });
+      const oneCount = statements;
+      statements = 0;
+      const many = await wire("/api/v1", "GET", `/missions/${large.missionId}/code-evidence?includeHistory=true`, { token: memberViewerJwt });
+      const manyCount = statements;
+      statements = 0;
+      const multiResult = await wire("/api/v1", "GET", `/missions/${multi.missionId}/code-evidence?includeHistory=true`, { token: memberViewerJwt });
+      const multiCount = statements;
+      expect(one.status).toBe(200);
+      expect(many.status).toBe(200);
+      expect(many.body.tasks).toHaveLength(30);
+      expect(many.body.rolledUpEvidence.flatMap((g: any) => g.items)).toHaveLength(1);
+      expect(multiResult.status).toBe(200);
+      expect(multiResult.body.tasks).toHaveLength(201);
+      expect(multiResult.body.rolledUpEvidence.flatMap((g: any) => g.items.map((i: any) => i.linkId))).toContain(last.id);
+      console.log(`Mission GET SQL statements: 1 child=${oneCount}, 30 children=${manyCount}, 201 children=${multiCount}`);
+      console.log(`Mission GET response bytes: 1 child=${Buffer.byteLength(one.text)}, 30 children=${Buffer.byteLength(many.text)}, 201 children=${Buffer.byteLength(multiResult.text)}`);
+      expect(manyCount - oneCount).toBeLessThanOrEqual(5);
+      expect(multiCount - oneCount).toBeLessThanOrEqual(10);
+    } finally {
+      prepare.mockRestore();
+    }
+  });
+  it("projects the persisted Task when its id shadows a Task URL alias", async () => {
+    const child = makeTask(teamAHabitatId, "rollup-prefixed");
+    const shadow = makeTask(teamBHabitatId, "rollup-unprefixed");
+    getDb().run(sql`PRAGMA foreign_keys = OFF`);
+    try {
+      getDb().run(sql`UPDATE tasks SET id = 'feat-rollup-id' WHERE id = ${child.taskId}`);
+      getDb().run(sql`UPDATE tasks SET id = 'rollup-id' WHERE id = ${shadow.taskId}`);
+    } finally {
+      enableAndAssertFk();
+    }
+    const childLink = seedLink("task", "feat-rollup-id");
+    const shadowLink = seedLink("task", "rollup-id");
+    for (const prefix of PREFIXES) {
+      const mission = await wire(prefix, "GET", `/missions/${child.missionId}/code-evidence`, { token: memberViewerJwt });
+      const actual = await wire(prefix, "GET", "/tasks/feat-feat-rollup-id/code-evidence", { token: memberViewerJwt });
+      const shadowed = await wire(prefix, "GET", "/tasks/feat-rollup-id/code-evidence", { token: memberViewerJwt });
+      expect(actual.status).toBe(200);
+      expect(shadowed.status).toBe(403);
+      expect(mission.body.tasks.map((t: any) => t.taskId)).toEqual(["feat-rollup-id"]);
+      const ids = mission.body.rolledUpEvidence.flatMap((g: any) => g.items.map((i: any) => i.linkId));
+      expect(ids).toEqual([childLink.id]);
+      expect(ids).not.toContain(shadowLink.id);
+      expect(actual.body.groups.flatMap((g: any) => g.items.map((i: any) => i.linkId))).toEqual(ids);
+    }
+  });
+
+  it("serves distinct in-scope links only to authorized actors on both prefixes", async () => {
+    const { taskId, missionId } = makeTask(teamAHabitatId, "rollup-one");
+    const second = taskRepo.createTask({ missionId, title: "rollup-two", createdBy: "tew-seed" });
+    const other = makeTask(teamAHabitatId, "rollup-other");
+    const direct = seedLink("mission", missionId);
+    const first = seedLink("task", taskId);
+    const shared = linkRepo.create({ targetType: "task", targetId: second.id, evidenceType: "branch", evidenceId: first.evidenceId, linkSource: "agent_reported", linkedByType: "agent", linkedById: agentId })!;
+    const outside = seedLink("task", other.taskId);
+    const historical = seedLink("task", taskId);
+    linkRepo.correctLink("task", taskId, historical.id, "incorrect", "agent", agentId, "test");
+    const legacy = seedLink("task", `feat-${taskId}`);
+    const gap = seedGap("task", taskId);
+    gapRepo.resolveGap("task", taskId, gap.id, "agent", agentId, "resolved");
+    seedGap("task", `feat-${taskId}`);
+    completenessRepo.upsertNotApplicable({ targetType: "task", targetId: taskId, markedByType: "agent", markedById: agentId, reasonCode: "test" });
+    completenessRepo.upsertNotApplicable({ targetType: "task", targetId: `feat-${taskId}`, markedByType: "agent", markedById: agentId, reasonCode: "legacy" });
+    for (const prefix of PREFIXES) {
+      for (const query of ["", "?includeHistory=false", "?includeHistory=true"]) {
+        const res = await wire(prefix, "GET", `/missions/${missionId}/code-evidence${query}`, { token: memberViewerJwt });
+        expect(res.status).toBe(200);
+        expect(res.body.directEvidence).toEqual(res.body.groups);
+        expect(res.body.groups.flatMap((g: any) => g.items.map((i: any) => i.linkId))).toContain(direct.id);
+        const ids = res.body.rolledUpEvidence.flatMap((g: any) => g.items.map((i: any) => i.linkId));
+        expect(ids).toEqual(expect.arrayContaining([first.id, shared.id]));
+        expect(ids).not.toContain(outside.id);
+        expect(ids).not.toContain(historical.id);
+        expect(res.body.tasks.find((t: any) => t.taskId === taskId).summary.historyCount).toBe(1);
+        const child = res.body.tasks.find((t: any) => t.taskId === taskId);
+        expect(child.compatibility.legacy.groups.flatMap((g: any) => g.items.map((i: any) => i.linkId))).toContain(legacy.id);
+        expect(child.history?.links.map((i: any) => i.linkId)).toEqual(query.endsWith("=true") ? [historical.id] : undefined);
+        const task = await wire(prefix, "GET", `/tasks/${taskId}/code-evidence${query}`, { token: memberViewerJwt });
+        expect(task.status).toBe(200);
+        expect(task.body.groups.flatMap((g: any) => g.items.map((i: any) => i.linkId))).not.toContain(shared.id);
+        expect(child.summary).toEqual(task.body.summary);
+        expect(child.completeness).toEqual(task.body.completeness);
+        expect(child.history).toEqual(task.body.history);
+        expect(child.compatibility).toEqual(task.body.compatibility);
+      }
+      const denied = await wire(prefix, "GET", `/missions/${missionId}/code-evidence`, { token: nonmemberAdminJwt });
+      expect(denied.status).toBe(200);
+      expect(denied.body.tasks).toEqual([]);
+      expect(denied.body.rolledUpEvidence).toEqual([]);
+      expect((await wire(prefix, "GET", `/tasks/${taskId}/code-evidence`, { token: nonmemberAdminJwt })).status).toBe(403);
+      expect((await wire(prefix, "GET", `/missions/${missionId}/code-evidence`)).status).toBe(401);
+    }
+  });
+
+  it("fences shadowed Mission aliases and reports each capped child collection", async () => {
+    const parent = makeTask(teamAHabitatId, "rollup-parent");
+    const shadow = makeTask(teamAHabitatId, "rollup-shadow");
+    // Change empty Mission identifiers before reassigning their Tasks, preserving FKs.
+    getDb().run(sql`PRAGMA foreign_keys = OFF`);
+    try {
+      getDb().update(missions).set({ id: "mission-rollup-shadow" }).where(eq(missions.id, parent.missionId)).run();
+      getDb().update(missions).set({ id: "rollup-shadow" }).where(eq(missions.id, shadow.missionId)).run();
+      getDb().run(sql`UPDATE tasks SET mission_id = 'mission-rollup-shadow' WHERE id = ${parent.taskId}`);
+      getDb().run(sql`UPDATE tasks SET mission_id = 'rollup-shadow' WHERE id = ${shadow.taskId}`);
+    } finally { enableAndAssertFk(); }
+    const outsider = seedLink("task", shadow.taskId);
+    for (let i = 0; i < 101; i++) seedLink("task", parent.taskId);
+    for (let i = 0; i < 101; i++) {
+      const link = seedLink("task", parent.taskId);
+      linkRepo.correctLink("task", parent.taskId, link.id, "incorrect", "agent", agentId, "test");
+    }
+    for (let i = 0; i < 101; i++) {
+      seedGap("task", parent.taskId);
+      const resolved = seedGap("task", parent.taskId);
+      gapRepo.resolveGap("task", parent.taskId, resolved.id, "agent", agentId, "test");
+    }
+    const empty = makeTask(teamAHabitatId, "rollup-empty");
+    getDb().run(sql`DELETE FROM tasks WHERE id = ${empty.taskId}`);
+    for (const prefix of PREFIXES) {
+      const res = await wire(prefix, "GET", "/missions/mission-rollup-shadow/code-evidence?includeHistory=true", { token: memberViewerJwt });
+      expect(res.status).toBe(200);
+      expect(res.body.tasks.map((t: any) => t.taskId)).toEqual([parent.taskId]);
+      expect(res.body.rolledUpEvidence.flatMap((g: any) => g.items)).toHaveLength(100);
+      expect(res.body.rolledUpEvidence.flatMap((g: any) => g.items.map((i: any) => i.linkId))).not.toContain(outsider.id);
+      expect(res.body.tasks[0].summary.activeLinks).toBe(101);
+      expect(res.body.tasks[0].compatibility.truncation.canonicalActiveLinks).toBe(true);
+      expect(res.body.tasks[0].summary.historyCount).toBe(101);
+      expect(res.body.tasks[0].history.links).toHaveLength(100);
+      expect(res.body.tasks[0].compatibility.truncation.canonicalHistoryLinks).toBe(true);
+      expect(res.body.tasks[0].compatibility.truncation.canonicalActiveGaps).toBe(true);
+      expect(res.body.tasks[0].compatibility.truncation.canonicalResolvedGaps).toBe(true);
+      const task = await wire(prefix, "GET", `/tasks/${parent.taskId}/code-evidence?includeHistory=true`, { token: memberViewerJwt });
+      expect(res.body.tasks[0].summary).toEqual(task.body.summary);
+      expect(res.body.tasks[0].history).toEqual(task.body.history);
+      expect(res.body.tasks[0].compatibility).toEqual(task.body.compatibility);
+      const denied = await wire(prefix, "GET", "/missions/mission-rollup-shadow/code-evidence", { token: nonmemberAdminJwt });
+      const deniedEmpty = await wire(prefix, "GET", `/missions/${empty.missionId}/code-evidence`, { token: nonmemberAdminJwt });
+      expect([denied.body.tasks, denied.body.rolledUpEvidence, denied.body.warnings]).toEqual([deniedEmpty.body.tasks, deniedEmpty.body.rolledUpEvidence, deniedEmpty.body.warnings]);
+    }
+  });
 });
 
 describe("actor matrix — Task correction/resolve admission on both prefixes", () => {

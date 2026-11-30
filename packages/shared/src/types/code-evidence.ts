@@ -361,6 +361,8 @@ export interface MissionCodeEvidenceResponse extends CodeEvidenceResponse {
     title: string;
     completeness: CodeEvidenceCompletenessInfo;
     summary: CodeEvidenceSummary;
+    history?: CodeEvidenceHistory;
+    compatibility?: CodeEvidenceCompatibility;
   }>;
 }
 
