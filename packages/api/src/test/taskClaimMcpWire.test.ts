@@ -21,13 +21,15 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
 import { initTestDb, closeDb, getDb } from "../db/index.js";
-import { tasks, taskEvents } from "../db/schema/index.js";
+import { tasks, taskEvents, taskReviewRequirements, taskReviewDecisions } from "../db/schema/index.js";
 import { eq } from "drizzle-orm";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as columnRepo from "../repositories/column.js";
 import * as missionRepo from "../repositories/mission.js";
 import * as taskRepo from "../repositories/taskCrud.js";
 import * as agentRepo from "../repositories/agent.js";
+import * as reviewRuleRepo from "../repositories/reviewRule.js";
+import * as taskReviewerRepo from "../repositories/taskReviewer.js";
 import * as pluginManager from "../plugins/pluginManager.js";
 
 const MCP_ENTRY = join(import.meta.dirname, "..", "..", "..", "mcp", "src", "index.ts");
@@ -41,7 +43,12 @@ let claimant: { id: string; apiKey: string };
 let claimantMcp: McpServer;
 /** A second agent's MCP server (domain `backend`). It reaches the API through
  * the lookup-fault proxy. */
+let rival: { id: string; apiKey: string };
 let rivalMcp: McpServer;
+/** A third agent, the second assigned reviewer in the two-reviewer approval
+ * suites; it also reaches the API through the lookup-fault proxy. */
+let reviewer2: { id: string; apiKey: string };
+let reviewer2Mcp: McpServer;
 let proxy: Awaited<ReturnType<typeof startLookupFaultProxy>>;
 
 // ---- Minimal MCP client over stdio (newline-delimited JSON-RPC) ------------
@@ -129,6 +136,7 @@ async function startLookupFaultProxy(): Promise<{
   lookups: number;
   starts: number;
   updates: number;
+  approvals: number;
   close: () => Promise<void>;
 }> {
   const { hostname, port } = new URL(baseUrl);
@@ -139,6 +147,7 @@ async function startLookupFaultProxy(): Promise<{
     lookups: number;
     starts: number;
     updates: number;
+    approvals: number;
     close: () => Promise<void>;
   } = {
     url: "",
@@ -147,10 +156,12 @@ async function startLookupFaultProxy(): Promise<{
     lookups: 0,
     starts: 0,
     updates: 0,
+    approvals: 0,
     close: async () => {},
   };
   const server = http.createServer((req, res) => {
     if (req.method === "POST" && /^\/api\/tasks\/[^/]+\/start$/.test(req.url ?? "")) proxy.starts++;
+    if (req.method === "POST" && /^\/api\/tasks\/[^/]+\/approve$/.test(req.url ?? "")) proxy.approvals++;
     if (req.method === "PATCH" && /^\/api\/tasks\/[^/?]+$/.test(req.url ?? "")) proxy.updates++;
     if (req.method === "GET" && /^\/api\/agents\/[^/]+$/.test(req.url ?? "")) proxy.lookups++;
     if (proxy.armed && req.method === "GET" && /^\/api\/agents\/[^/]+$/.test(req.url ?? "")) {
@@ -259,6 +270,50 @@ function claimedEventCount(taskId: string): number {
     .filter((event) => event.action === "claimed").length;
 }
 
+function requirementRow(taskId: string) {
+  return getDb()
+    .select()
+    .from(taskReviewRequirements)
+    .where(eq(taskReviewRequirements.taskId, taskId))
+    .get()!;
+}
+
+function reviewDecisionCount(taskId: string): number {
+  return getDb()
+    .select({ id: taskReviewDecisions.id })
+    .from(taskReviewDecisions)
+    .where(eq(taskReviewDecisions.taskId, taskId))
+    .all().length;
+}
+
+/**
+ * Claims, starts and submits a Task under a two-reviewer requirement, then
+ * assigns the two agent reviewers. Everything except the reviewer rows is the
+ * ordinary served claim/start/submit path (no synthetic decision state).
+ */
+async function submitTwoReviewerTask(title: string): Promise<string> {
+  reviewRuleRepo.create(habitatId, {
+    name: `two-reviewer-${title}`,
+    requiredReviews: 2,
+    assignmentStrategy: "least_loaded",
+  });
+  const taskId = seedTask(title);
+  const claimed = toolJson(await claimantMcp.callTool({ action: "claim", taskId }));
+  const token = claimed.task.executionToken as string;
+  const started = await claimantMcp.callTool({ action: "start", taskId, executionToken: token });
+  expect(started.isError).toBeFalsy();
+  const submitted = await claimantMcp.callTool({
+    action: "submit",
+    taskId,
+    result: "two-reviewer work result",
+    executionToken: token,
+  });
+  expect(submitted.isError).toBeFalsy();
+  taskReviewerRepo.create(taskId, "agent", rival.id);
+  taskReviewerRepo.create(taskId, "agent", reviewer2.id);
+  return taskId;
+}
+
 function toolJson(result: any): any {
   return JSON.parse((result.content as Array<{ type: string; text: string }>)[0]!.text);
 }
@@ -275,13 +330,17 @@ beforeAll(async () => {
   claimant = seedAgent("claim-mcp-agent");
   claimantMcp = await connectMcp(baseUrl, claimant);
   proxy = await startLookupFaultProxy();
-  rivalMcp = await connectMcp(proxy.url, seedAgent("claim-mcp-rival", "backend"));
+  rival = seedAgent("claim-mcp-rival", "backend");
+  rivalMcp = await connectMcp(proxy.url, rival);
+  reviewer2 = seedAgent("claim-mcp-reviewer-two", "backend");
+  reviewer2Mcp = await connectMcp(proxy.url, reviewer2);
 }, 120_000);
 
 // Tolerates a `beforeAll` that failed partway: only initialized resources are torn down.
 afterAll(async () => {
   claimantMcp?.child.kill("SIGTERM");
   rivalMcp?.child.kill("SIGTERM");
+  reviewer2Mcp?.child.kill("SIGTERM");
   await proxy?.close();
   await app?.close();
   closeDb();
@@ -703,5 +762,181 @@ describe("local MCP Task metadata update — served MCP wire", () => {
     expect(proxy.updates - updatesBeforeMissing).toBe(1);
     expect(proxy.lookups - lookupsBeforeMissing).toBe(0);
     expect(taskMetadataRow(taskId)).toEqual(before);
+  }, 60_000);
+});
+
+describe("local MCP Task approval receipts — served MCP wire", () => {
+  function approvalCall(
+    server: McpServer,
+    action: "approve" | "update",
+    taskId: string,
+  ): Promise<any> {
+    return server.callTool(
+      action === "approve" ? { action, taskId } : { action, taskId, status: "approved" },
+    );
+  }
+
+  it.each(["approve", "update"] as const)(
+    "%s returns the committed PARTIAL approval with a null name when only the post-decision lookup fails",
+    async (action) => {
+      const taskId = await submitTwoReviewerTask(`approval-partial-${action}`);
+      const requirementBefore = requirementRow(taskId);
+      expect(requirementBefore).toMatchObject({ state: "required", effectiveCount: 2 });
+      const before = { ...taskRow(taskId) };
+      const approvalsBefore = proxy.approvals;
+      const lookupsBefore = proxy.lookups;
+      const decisionsBefore = reviewDecisionCount(taskId);
+
+      proxy.lookupStatus = 503;
+      proxy.armed = true;
+      try {
+        const result = await approvalCall(rivalMcp, action, taskId);
+        expect(result.isError).toBeFalsy();
+        expect(toolJson(result)).toMatchObject({
+          success: true,
+          task: {
+            id: taskId,
+            status: "submitted",
+            assignedAgentId: before.assignedAgentId,
+            assignedAgentName: null,
+          },
+        });
+      } finally {
+        proxy.armed = false;
+        proxy.lookupStatus = 503;
+      }
+
+      // One observed approval mutation; only the optional read was faulted.
+      expect(proxy.approvals - approvalsBefore).toBe(1);
+      expect(proxy.lookups - lookupsBefore).toBeGreaterThan(0);
+      expect(reviewDecisionCount(taskId) - decisionsBefore).toBe(1);
+      // Partial quorum: the decision is durable, proof is NOT stamped, and the
+      // task stays submitted for the remaining reviewer.
+      expect(requirementRow(taskId)).toMatchObject({
+        reviewGeneration: requirementBefore.reviewGeneration,
+        approvedGeneration: null,
+      });
+      expect(taskRow(taskId)).toMatchObject({
+        status: "submitted",
+        assignedAgentId: before.assignedAgentId,
+      });
+    },
+    60_000,
+  );
+
+  it.each(["approve", "update"] as const)(
+    "%s returns the committed FINAL approval with a null name when only the post-decision lookup fails",
+    async (action) => {
+      const taskId = await submitTwoReviewerTask(`approval-final-${action}`);
+      // First reviewer: a real partial decision through the served API.
+      const partial = await rivalMcp.callTool({ action: "approve", taskId });
+      expect(partial.isError).toBeFalsy();
+      expect(toolJson(partial)).toMatchObject({
+        success: true,
+        task: { id: taskId, status: "submitted", assignedAgentName: "claim-mcp-agent" },
+      });
+
+      const requirementBefore = requirementRow(taskId);
+      const decisionsBefore = reviewDecisionCount(taskId);
+      const approvalsBefore = proxy.approvals;
+      const lookupsBefore = proxy.lookups;
+
+      proxy.lookupStatus = 503;
+      proxy.armed = true;
+      try {
+        const result = await approvalCall(reviewer2Mcp, action, taskId);
+        expect(result.isError).toBeFalsy();
+        expect(toolJson(result)).toMatchObject({
+          success: true,
+          task: {
+            id: taskId,
+            status: "approved",
+            assignedAgentId: claimant.id,
+            assignedAgentName: null,
+          },
+        });
+      } finally {
+        proxy.armed = false;
+        proxy.lookupStatus = 503;
+      }
+
+      expect(proxy.approvals - approvalsBefore).toBe(1);
+      expect(proxy.lookups - lookupsBefore).toBeGreaterThan(0);
+      expect(reviewDecisionCount(taskId) - decisionsBefore).toBe(1);
+      // Final quorum: the generation proof is stamped and the epoch retired.
+      const after = requirementRow(taskId);
+      expect(after.reviewGeneration).toBe(requirementBefore.reviewGeneration);
+      expect(after.approvedGeneration).toBe(after.reviewGeneration);
+      expect(taskRow(taskId)).toMatchObject({
+        status: "approved",
+        assignedAgentId: claimant.id,
+        executionToken: null,
+      });
+    },
+    60_000,
+  );
+
+  it("preserves the healthy display name on partial approval and null on a 404 name lookup at final approval", async () => {
+    const taskId = await submitTwoReviewerTask("approval-healthy-and-absent");
+
+    // Healthy lookup: the partial receipt carries the assignee's real name.
+    const partial = await rivalMcp.callTool({ action: "approve", taskId });
+    expect(partial.isError).toBeFalsy();
+    expect(toolJson(partial)).toMatchObject({
+      success: true,
+      task: { id: taskId, status: "submitted", assignedAgentName: "claim-mcp-agent" },
+    });
+
+    // 404 on the display-only read: the agent is simply absent — a null name,
+    // not a tool error (the update alias is the second entry point).
+    const lookupsBefore = proxy.lookups;
+    proxy.lookupStatus = 404;
+    proxy.armed = true;
+    try {
+      const final = await reviewer2Mcp.callTool({ action: "update", taskId, status: "approved" });
+      expect(final.isError).toBeFalsy();
+      expect(toolJson(final)).toMatchObject({
+        success: true,
+        task: { id: taskId, status: "approved", assignedAgentName: null },
+      });
+    } finally {
+      proxy.armed = false;
+      proxy.lookupStatus = 503;
+    }
+    expect(proxy.lookups - lookupsBefore).toBeGreaterThan(0);
+    expect(taskRow(taskId).status).toBe("approved");
+    expect(reviewDecisionCount(taskId)).toBe(2);
+  }, 60_000);
+
+  it("a genuine decision refusal stays an error, performs no lookup and adds no decision", async () => {
+    const taskId = await submitTwoReviewerTask("approval-refused");
+    // reviewer-1 records a real partial decision with a healthy lookup.
+    const partial = await rivalMcp.callTool({ action: "approve", taskId });
+    expect(partial.isError).toBeFalsy();
+    expect(reviewDecisionCount(taskId)).toBe(1);
+
+    // Re-approving after consuming the row is refused by authorization: the
+    // reviewer projection is no longer pending.
+    const decisionsBefore = reviewDecisionCount(taskId);
+    const approvalsBefore = proxy.approvals;
+    const lookupsBefore = proxy.lookups;
+    proxy.lookupStatus = 503;
+    proxy.armed = true;
+    try {
+      const refused = await rivalMcp.callTool({ action: "approve", taskId });
+      expect(refused.isError).toBe(true);
+      expect(refused.content[0].text).toContain("403");
+    } finally {
+      proxy.armed = false;
+      proxy.lookupStatus = 503;
+    }
+
+    // The POST was attempted once and refused; no lookup ran and no decision
+    // was written. The acknowledged partial receipt remains the state.
+    expect(proxy.approvals - approvalsBefore).toBe(1);
+    expect(proxy.lookups - lookupsBefore).toBe(0);
+    expect(reviewDecisionCount(taskId)).toBe(decisionsBefore);
+    expect(taskRow(taskId).status).toBe("submitted");
+    expect(requirementRow(taskId).approvedGeneration).toBeNull();
   }, 60_000);
 });

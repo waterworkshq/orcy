@@ -157,7 +157,9 @@ export async function habitatUpdateTask(
       // Canonical review decision (POST /approve) — never a status-direct
       // PATCH (the update schema is strict and carries no `status`).
       const result = await client.approveTask(args.taskId);
-      const enrichedTask = await enrichTaskWithAgentName(client, result.task);
+      // The decision has committed: the display-name lookup is optional and
+      // must not hide the acknowledged receipt (partial or final).
+      const enrichedTask = await enrichTaskWithOptionalAgentName(client, result.task);
       return { success: true, task: enrichedTask };
     },
     done: async () => {
