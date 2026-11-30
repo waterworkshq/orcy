@@ -1,8 +1,19 @@
 import { defineConfig, devices } from "@playwright/test";
 import path from "path";
 import { fileURLToPath } from "url";
+import { apiOrigin, resolveApiPort } from "./e2e.harness.endpoints.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+// Same precedence chain run-e2e.js exports into: $PORT, else 3000. Used for
+// the webServer readiness URL, the API child's own PORT, and (through the
+// Vite config) the /api + /sse proxy targets.
+const apiPort = resolveApiPort();
+const uiPort = 5173;
+const uiOrigin = `http://localhost:${uiPort}`;
+
+if (apiPort === uiPort) {
+  throw new Error(`API port ${apiPort} is reserved for the UI preview. Choose another PORT.`);
+}
 
 export default defineConfig({
   testDir: "./e2e",
@@ -18,7 +29,7 @@ export default defineConfig({
   workers: 1,
   reporter: "list",
   use: {
-    baseURL: "http://localhost:5173",
+    baseURL: uiOrigin,
     trace: "on-first-retry",
   },
   projects: [
@@ -30,16 +41,17 @@ export default defineConfig({
   webServer: [
     {
       command: `node ${path.resolve(__dirname, "../api/dist/index.js")}`,
-      url: "http://127.0.0.1:3000/health",
+      url: `${apiOrigin(apiPort)}/health`,
       reuseExistingServer: true,
       timeout: 30_000,
       env: {
         DB_PATH: path.resolve(__dirname, "../../.e2e-db/orcy.db"),
+        PORT: String(apiPort),
       },
     },
     {
-      command: `node ${path.resolve(__dirname, "node_modules/vite/bin/vite.js")} preview --port 5173`,
-      url: "http://localhost:5173/app/",
+      command: `node ${path.resolve(__dirname, "node_modules/vite/bin/vite.js")} preview --port ${uiPort}`,
+      url: `${uiOrigin}/app/`,
       reuseExistingServer: true,
       timeout: 30_000,
     },

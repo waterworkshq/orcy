@@ -1,6 +1,11 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import path from "path";
+import { apiOrigin, resolveApiPort } from "./e2e.harness.endpoints.ts";
+
+// One target for both dev and preview: $PORT, else 3000 — the same chain the
+// API child and run-e2e.js readiness use, so browser traffic cannot drift.
+const API_TARGET = apiOrigin(resolveApiPort());
 
 export default defineConfig(({ mode }) => ({
   plugins: [
@@ -29,11 +34,11 @@ export default defineConfig(({ mode }) => ({
     port: 5173,
     proxy: {
       "/api": {
-        target: "http://127.0.0.1:3000",
+        target: API_TARGET,
         changeOrigin: true,
       },
       "/sse": {
-        target: "http://127.0.0.1:3000",
+        target: API_TARGET,
         changeOrigin: true,
       },
     },
@@ -42,11 +47,11 @@ export default defineConfig(({ mode }) => ({
     port: 5173,
     proxy: {
       "/api": {
-        target: "http://127.0.0.1:3000",
+        target: API_TARGET,
         changeOrigin: true,
       },
       "/sse": {
-        target: "http://127.0.0.1:3000",
+        target: API_TARGET,
         changeOrigin: true,
       },
     },

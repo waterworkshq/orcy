@@ -777,6 +777,10 @@ node run-e2e.js
 cd packages/ui && npx playwright test
 ```
 
+The E2E runner and the standalone Playwright config both honor `PORT`
+(default 3000). If port 3000 is taken, run the harness on another port:
+`node run-e2e.js --api-port 4100`.
+
 ## Effect Receipts
 
 **Symptom: an effect receipt is stuck `pending` with `attempts = 0` and no `nextRetryAt` / failure context appears.**

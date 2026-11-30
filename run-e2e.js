@@ -8,9 +8,9 @@ const ROOT = __dirname;
 const API_DIR = resolve(ROOT, 'packages/api');
 const UI_DIR = resolve(ROOT, 'packages/ui');
 
-const API_PORT = process.env.PORT || '3000';
-const API_HEALTH_URL = `http://127.0.0.1:${API_PORT}/health`;
-const UI_URL = 'http://localhost:5173';
+const DEFAULT_API_PORT = 3000;
+const UI_PORT = 5173;
+const UI_URL = `http://localhost:${UI_PORT}`;
 
 const POLL_INTERVAL = 500;
 const HEALTH_TIMEOUT = 30_000;
@@ -116,6 +116,54 @@ function waitForHealth(url, timeoutMs = HEALTH_TIMEOUT) {
   });
 }
 
+function parseApiPort(value) {
+  if (value === undefined || value === null) return undefined;
+  const text = String(value).trim();
+  if (!/^\d+$/.test(text)) return undefined;
+  const port = Number(text);
+  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : undefined;
+}
+
+/**
+ * Resolve the API port once, before anything starts: an explicit `--api-port`
+ * wins, then an exported `PORT`, then the default. The result is exported back
+ * as `PORT` so the API child, the Playwright webServer configuration and the
+ * Vite API/SSE proxy all resolve the same endpoint through the shared
+ * precedence chain in `packages/ui/e2e.harness.endpoints.ts`.
+ *
+ * The UI dev server has a fixed port, so selecting it for the API cannot work:
+ * the two servers would collide and the UI readiness poll would be answered by
+ * the API. Reject that collision before the build rather than letting it fail
+ * later in a confusing way.
+ */
+function resolveApiPort(args, env) {
+  // Accept both the documented `--api-port <port>` spelling and the common
+  // `--api-port=<port>` form; silently ignoring the latter would let every
+  // surface target a port the caller did not request.
+  const flagIndex = args.findIndex(
+    (arg) => arg === '--api-port' || arg.startsWith('--api-port='),
+  );
+  let port;
+  if (flagIndex !== -1) {
+    const flag = args[flagIndex];
+    const raw = flag === '--api-port' ? args[flagIndex + 1] : flag.slice('--api-port='.length);
+    port = parseApiPort(raw);
+    if (port === undefined) {
+      throw new Error(
+        `Invalid --api-port value: ${raw === undefined ? '(missing)' : JSON.stringify(raw)}. Expected an integer between 1 and 65535.`,
+      );
+    }
+  } else {
+    port = parseApiPort(env.PORT) ?? DEFAULT_API_PORT;
+  }
+  if (port === UI_PORT) {
+    throw new Error(
+      `Invalid API port ${port}: it is reserved for the UI dev server (${UI_URL}). Choose another port.`,
+    );
+  }
+  return port;
+}
+
 function showHelp() {
   console.log(`Usage: node run-e2e.js [options]
 
@@ -124,7 +172,12 @@ and clean up background processes.
 
 Options:
   --help              Show this help message
-  --api-port <port>   API server port (default: 3000)
+  --api-port <port>   API server port (default: 3000, or PORT when exported;
+                      must differ from the UI dev server port, 5173)
+
+The selected port is used consistently for the API server, its /health
+readiness check, the Playwright webServer configuration and the Vite
+dev/preview /api and /sse proxies.
 
 Pipeline:
   1. Build the API (pnpm build:api)
@@ -151,10 +204,17 @@ async function main() {
     process.exit(1);
   }
 
-  const portIndex = args.indexOf('--api-port');
-  if (portIndex !== -1 && args[portIndex + 1]) {
-    process.env.PORT = args[portIndex + 1];
+  let apiPort;
+  try {
+    apiPort = resolveApiPort(args, process.env);
+  } catch (err) {
+    log(err.message);
+    process.exit(1);
   }
+  // Export the selection once so every child (API, Vite) and the Playwright
+  // config, which reads the same `PORT` chain, target the intended endpoint.
+  process.env.PORT = String(apiPort);
+  const apiHealthUrl = `http://127.0.0.1:${apiPort}/health`;
 
   const e2eDbDir = resolve(ROOT, '.e2e-db');
   process.env.DB_PATH = resolve(e2eDbDir, 'kanban.db');
@@ -187,8 +247,8 @@ async function main() {
     log('Starting API server...');
     spawnProcess('node', ['packages/api/dist/index.js']);
 
-    log(`Waiting for API health check at ${API_HEALTH_URL}...`);
-    await waitForHealth(API_HEALTH_URL);
+    log(`Waiting for API health check at ${apiHealthUrl}...`);
+    await waitForHealth(apiHealthUrl);
     if (interrupted) return;
     log('API is healthy.');
 
