@@ -1239,8 +1239,7 @@ describe("v0.28-T1: register → getter round-trip (registry kinds)", () => {
     expect(typeof adapter!.listIssues).toBe("function");
     expect(typeof adapter!.getIssue).toBe("function");
     const issues = await adapter!.listIssues({} as never);
-    expect(issues).toHaveLength(1);
-    expect(issues[0].provider).toBe("github");
+    expect(issues).toMatchObject([{ provider: "github" }]);
     expect(pluginManager.getProviderAdapter("jira")).toBeNull();
     await cleanup(dir);
   });

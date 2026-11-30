@@ -1264,7 +1264,7 @@ Record of each sync attempt. Used for user-facing status, debugging, and future 
 | `updated_count` | INTEGER | NOT NULL DEFAULT 0 | Missions updated |
 | `skipped_count` | INTEGER | NOT NULL DEFAULT 0 | Issues skipped (already synced, etc.) |
 | `failed_count` | INTEGER | NOT NULL DEFAULT 0 | Issues that failed to sync |
-| `error` | TEXT | DEFAULT NULL | Error summary if status is 'failed' |
+| `error` | TEXT | DEFAULT NULL | Error summary if status is 'failed'; for a pull that stopped at the page cap, the note saying so |
 
 **Indexes:** `idx_integration_sync_runs_connection(connection_id)`, `idx_integration_sync_runs_habitat(habitat_id)`, `idx_integration_sync_runs_started(started_at)`
 

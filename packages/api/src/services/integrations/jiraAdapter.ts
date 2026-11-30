@@ -1,5 +1,5 @@
 import type { IntegrationConnection, ExternalIssue } from "@orcy/shared";
-import type { IssueProviderAdapter } from "./types.js";
+import type { CappedIssueList, IssueProviderAdapter } from "./types.js";
 import { refreshJiraToken, getJiraCredentials } from "./jiraOAuth.js";
 import * as connectionRepo from "../../repositories/integrationConnection.js";
 import { logger } from "../../lib/logger.js";
@@ -185,7 +185,9 @@ async function ensureFreshToken(connection: IntegrationConnection): Promise<stri
 export const jiraAdapter: IssueProviderAdapter = {
   provider: "jira",
 
-  async listIssues(connection: IntegrationConnection): Promise<ExternalIssue[]> {
+  async listIssues(
+    connection: IntegrationConnection,
+  ): Promise<ExternalIssue[] | CappedIssueList> {
     let token: string | undefined;
     if (connection.authMethod !== "api_key") {
       token = await ensureFreshToken(connection);
@@ -201,10 +203,12 @@ export const jiraAdapter: IssueProviderAdapter = {
     const allIssues: ExternalIssue[] = [];
     let nextToken: string | null = null;
     let pageCount = 0;
+    let capped = false;
 
     do {
       pageCount++;
       if (pageCount > MAX_PAGES) {
+        capped = true;
         logger.warn(
           { connectionId: connection.id, pageCount },
           "Jira pagination exceeded max pages, truncating",
@@ -239,10 +243,15 @@ export const jiraAdapter: IssueProviderAdapter = {
         allIssues.push(normalizeJiraIssue(issue, connection));
       }
 
+      // Without a token the loop cannot continue, and ending it here would
+      // report a complete pull while the provider still has issues.
+      if (data.isLast === false && !data.nextPageToken) {
+        throw new Error("Jira API returned no next-page token for a page with more issues");
+      }
       nextToken = data.isLast ? null : (data.nextPageToken ?? null);
     } while (nextToken);
 
-    return allIssues;
+    return capped ? { issues: allIssues, pageCap: MAX_PAGES } : allIssues;
   },
 
   async getIssue(

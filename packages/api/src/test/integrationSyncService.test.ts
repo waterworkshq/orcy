@@ -8,6 +8,7 @@ import * as missionRepo from "../repositories/mission.js";
 import * as missionEventRepo from "../repositories/events/event-feature.js";
 import * as taskRepo from "../repositories/task.js";
 import * as candidateRepo from "../repositories/externalIntakeCandidate.js";
+import * as syncRunRepo from "../repositories/integrationSyncRun.js";
 import { syncConnection, syncExternalIssue } from "../services/integrations/syncService.js";
 import type { IssueProviderAdapter } from "../services/integrations/types.js";
 import type { ExternalIssue } from "@orcy/shared";
@@ -259,6 +260,135 @@ describe("syncService", () => {
     const connection = connectionRepo.getById(connectionId)!;
     const result = syncExternalIssue(connection, makeIssue({ status: "closed" }));
     expect(result.action).toBe("skipped");
+  });
+});
+
+describe("syncService — pulls that stop at the page cap", () => {
+  const NOTE =
+    "Stopped at Orcy's 100-page sync limit with more issues still at the provider; counts cover only the fetched issues. Syncing again starts from the first page.";
+
+  /** A paged adapter that stopped at its cap: the same result shape the Jira and Linear adapters return. */
+  function makeCappedAdapter(issues: ExternalIssue[]): IssueProviderAdapter {
+    return {
+      provider: "github",
+      listIssues: async () => ({ issues, pageCap: 100 }),
+      getIssue: async () => null,
+    };
+  }
+
+  /** Links the issue to a Mission through a second connection, so admitting it here is refused. */
+  function ownIssueElsewhere(externalId: string) {
+    const other = connectionRepo.create({
+      habitatId,
+      provider: "github",
+      name: "Other Repo",
+      authMethod: "pat",
+      accessToken: "ghp_other",
+      repositoryOwner: "acme",
+      repositoryName: "repo2",
+      autoImport: true,
+      createdBy: "user1",
+    });
+    const mission = missionRepo.createMission({
+      habitatId,
+      columnId,
+      title: "Owned elsewhere",
+      createdBy: "user1",
+    });
+    linkRepo.create({
+      connectionId: other.id,
+      habitatId,
+      missionId: mission.id,
+      provider: "github",
+      externalId,
+      externalKey: `acme/repo2#${externalId}`,
+      externalUrl: `https://github.com/acme/repo2/issues/${externalId}`,
+      externalStatus: "open",
+    });
+  }
+
+  it("reports a capped pull as partial with the reason, even when no fetched issue fails", async () => {
+    const result = await syncConnection(connectionId, "manual", makeCappedAdapter([makeIssue()]));
+
+    expect(result).toEqual({
+      syncRunId: expect.any(String),
+      status: "partial",
+      createdCount: 1,
+      updatedCount: 0,
+      skippedCount: 0,
+      failedCount: 0,
+      error: NOTE,
+    });
+    expect(missionRepo.getMissionsByHabitatId(habitatId).missions).toHaveLength(1);
+    expect(syncRunRepo.getById(result.syncRunId)).toMatchObject({
+      status: "partial",
+      createdCount: 1,
+      failedCount: 0,
+      error: NOTE,
+    });
+    // The note belongs to the run; the connection's `lastSyncError` stays errors-only.
+    expect(connectionRepo.getById(connectionId)).toMatchObject({
+      lastSyncStatus: "partial",
+      lastSyncError: null,
+    });
+  });
+
+  it("counts failed issues on a capped pull and stays partial while it commits something", async () => {
+    ownIssueElsewhere("taken");
+    const adapter = makeCappedAdapter([
+      makeIssue({ externalId: "taken", externalKey: "acme/repo#7" }),
+      makeIssue({ externalId: "fresh", externalKey: "acme/repo#8" }),
+    ]);
+
+    const result = await syncConnection(connectionId, "manual", adapter);
+
+    expect(result).toMatchObject({
+      status: "partial",
+      createdCount: 1,
+      failedCount: 1,
+      error: NOTE,
+    });
+  });
+
+  it("reports failed, ahead of partial, when a capped pull commits nothing", async () => {
+    ownIssueElsewhere("taken");
+    const adapter = makeCappedAdapter([makeIssue({ externalId: "taken", externalKey: "acme/repo#7" })]);
+
+    const result = await syncConnection(connectionId, "manual", adapter);
+
+    expect(result).toMatchObject({ status: "failed", createdCount: 0, failedCount: 1, error: NOTE });
+    expect(connectionRepo.getById(connectionId)).toMatchObject({
+      lastSyncStatus: "failed",
+      lastSyncError: null,
+    });
+  });
+
+  it("reports a rejected pull as failed with the provider's message and nothing counted", async () => {
+    const adapter = makeFakeAdapter([]);
+    adapter.listIssues = async () => {
+      throw new Error("GitHub API error: 403 rate limit exceeded");
+    };
+
+    const result = await syncConnection(connectionId, "manual", adapter);
+
+    expect(result).toEqual({
+      syncRunId: expect.any(String),
+      status: "failed",
+      createdCount: 0,
+      updatedCount: 0,
+      skippedCount: 0,
+      failedCount: 0,
+      error: "GitHub API error: 403 rate limit exceeded",
+    });
+    expect(syncRunRepo.getById(result.syncRunId)).toMatchObject({
+      status: "failed",
+      createdCount: 0,
+      error: "GitHub API error: 403 rate limit exceeded",
+    });
+    expect(connectionRepo.getById(connectionId)).toMatchObject({
+      lastSyncStatus: "failed",
+      lastSyncError: "GitHub API error: 403 rate limit exceeded",
+    });
   });
 });
 
