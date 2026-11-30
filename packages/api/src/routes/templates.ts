@@ -3,9 +3,10 @@ import { eq } from "drizzle-orm";
 import type { AuditActorRef, AuditSource, CausalContext } from "@orcy/shared";
 import * as templateRepo from "../repositories/template.js";
 import * as missionRepo from "../repositories/mission.js";
-import { tasks, workflows, taskCreationEnvelopes } from "../db/schema/index.js";
+import { tasks, workflows, taskCreationEnvelopes, missionOnlyTemplateReceipts } from "../db/schema/index.js";
 import { adminOnly } from "../middleware/rbac.js";
 import { requireMissionAccess } from "../middleware/team.js";
+import { checkHabitatAccess } from "../middleware/realtimeAuth.js";
 import { z } from "zod";
 import { badRequest, notFound, forbidden, unprocessableEntity, conflict } from "../errors.js";
 import { getDb } from "../db/index.js";
@@ -89,6 +90,18 @@ function computeTemplateApplicationFingerprint(input: {
     overrides: sortedOverrides,
   };
   return "route_template:" + stableHash(stableStringify(payload));
+}
+
+/** Drizzle may wrap a driver error in its query error's cause. */
+function isReceiptConflict(error: unknown): boolean {
+  let current = error;
+  while (current instanceof Error) {
+    if (/UNIQUE constraint failed: mission_only_template_receipts\.identity/.test(current.message)) {
+      return true;
+    }
+    current = current.cause;
+  }
+  return false;
 }
 
 /** Deterministic JSON serializer — sorted object keys, stable array order. */
@@ -265,6 +278,53 @@ export async function templateRoutes(fastify: FastifyInstance): Promise<void> {
         throw forbidden("Authentication required", "INSUFFICIENT_PERMISSIONS");
       }
 
+      const db = getDb();
+
+      // No Task means no envelope from which to reconstruct a committed result.
+      // Keep this receipt separate from the Task lifecycle and only use it for
+      // explicit keys. Equivalent URL spellings share the persisted context ID.
+      const receiptIdentity = parsed.data.attemptKey
+        ? stableHash(stableStringify({
+            missionId: existingMission.id,
+            templateId: request.params.templateId,
+            requestFingerprint: computeTemplateApplicationFingerprint({
+              templateId: request.params.templateId,
+              missionId: existingMission.id,
+              overrides: parsed.data,
+            }),
+            attemptKey: parsed.data.attemptKey,
+          }))
+        : null;
+      const readMissionOnlyReceipt = async () => {
+        if (!receiptIdentity) return null;
+        const receipt = db.select().from(missionOnlyTemplateReceipts)
+          .where(eq(missionOnlyTemplateReceipts.identity, receiptIdentity)).get();
+        if (!receipt) return null;
+        // Receipts store a persisted ID. A surviving route alias cannot replace
+        // a deleted result or make the consumed key available again.
+        const mission = missionRepo.getMissionByIdWithClient(db, receipt.missionId);
+        if (!mission) throw notFound("Mission not found");
+        await checkHabitatAccess(request, mission.habitatId);
+        return {
+          mission,
+          tasks: [],
+          workflow: receipt.workflowId
+            ? (db.select().from(workflows).where(eq(workflows.id, receipt.workflowId)).get() ?? null)
+            : null,
+        };
+      };
+      const committedReceipt = await readMissionOnlyReceipt();
+      if (committedReceipt) {
+        reply.code(200).send(committedReceipt);
+        return;
+      }
+
+      const requestFingerprint = computeTemplateApplicationFingerprint({
+        templateId: request.params.templateId,
+        missionId: request.params.missionId,
+        overrides: parsed.data,
+      });
+
       // Server-constructed provenance — untrusted body fields cannot assert
       // privileged identities. The `auditSource` enum is the ORIGIN CHANNEL
       // (REST API = `"rest_api"`); the human-vs-API surface lives in the
@@ -304,13 +364,6 @@ export async function templateRoutes(fastify: FastifyInstance): Promise<void> {
       //    in the triage adapter (`triageMissionPublication.ts:780`) and
       //    the scheduled-occurrence path (which derives its attempt identity
       //    from the occurrence + schedule).
-      const db = getDb();
-      const requestFingerprint = computeTemplateApplicationFingerprint({
-        templateId: request.params.templateId,
-        missionId: request.params.missionId,
-        overrides: parsed.data,
-      });
-
       const attemptIds: string[] = [];
       const replayAttemptIds: string[] = [];
       // When the client supplies an attemptKey, append it to the derived key
@@ -397,10 +450,33 @@ export async function templateRoutes(fastify: FastifyInstance): Promise<void> {
       }
 
       // 3. PUBLISH (atomic, inside the publisher's caller-owned tx)
-      const outcome = publishTemplateAggregateWithClient(db, {
-        attemptIds,
-        prepared: aggregate,
-      });
+      let outcome: ReturnType<typeof publishTemplateAggregateWithClient>;
+      try {
+        outcome = publishTemplateAggregateWithClient(db, {
+          attemptIds,
+          prepared: aggregate,
+          ...(receiptIdentity && aggregate.tasks.length === 0 ? {
+            participants: (tx, ctx) => {
+              tx.insert(missionOnlyTemplateReceipts).values({
+                identity: receiptIdentity,
+                missionId: ctx.mission.id,
+                workflowId: aggregate.workflow?.workflowId ?? null,
+              }).run();
+            },
+          } : {}),
+        });
+      } catch (error) {
+        // A competing publication may have committed the same identity after
+        // our pre-check. Its unique receipt aborts this whole transaction.
+        if (receiptIdentity && isReceiptConflict(error)) {
+          const winner = await readMissionOnlyReceipt();
+          if (winner) {
+            reply.code(200).send(winner);
+            return;
+          }
+        }
+        throw error;
+      }
 
       // 4. MAP the closed outcome to HTTP. Mirrors the legacy
       //    `{mission, tasks, workflow}` return shape (tasks flatten to Task
