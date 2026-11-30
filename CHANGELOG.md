@@ -2,6 +2,228 @@
 
 > Older releases: see [git tags](https://github.com/waterworkshq/orcy/tags) and [GitHub Releases](https://github.com/waterworkshq/orcy/releases).
 
+## 0.50.1 — 2026-11-30
+
+### Bug Fixes
+
+#### abort canceled confirmations ([`3c3330e`](https://github.com/waterworkshq/orcy/commit/3c3330e5ef5cca4bdcc5276e4f1965d4362c9787))
+
+#### keep mission tasks fresh on detail pages ([`55eef8a`](https://github.com/waterworkshq/orcy/commit/55eef8a5bee00df76c84789f3f43da6f8d7a8e6b))
+
+#### refresh mission details after reconnect ([`1dc4f93`](https://github.com/waterworkshq/orcy/commit/1dc4f93b977532a97530ad2bd89870c8a20df41d))
+
+#### reconcile mission task event bursts ([`22222c6`](https://github.com/waterworkshq/orcy/commit/22222c69244116ca651d1957e72b1459c494d0ae))
+
+#### let mission refreshes finish during bursts ([`cf8faf1`](https://github.com/waterworkshq/orcy/commit/cf8faf1c83aeb4fd09ad6f7f13cbed7e30f619fc))
+
+#### retain mission invalidation across navigation ([`19a119d`](https://github.com/waterworkshq/orcy/commit/19a119d6b0de19f317b5b559908d0121559cb1f8))
+
+#### derive mission status for batch assignments ([`be87e1f`](https://github.com/waterworkshq/orcy/commit/be87e1f171b398df4e0b241c34ea76f0b9a6404a))
+
+#### avoid redundant mission derivation on batch claims ([`bc0fc6c`](https://github.com/waterworkshq/orcy/commit/bc0fc6c71523fcfef546c6c66f3608f9b7f8caf0))
+
+#### boot recovery-only when a deferred migration blocks the schema ([`ce74cc4`](https://github.com/waterworkshq/orcy/commit/ce74cc499559d9001fc34003ce6afc2961bd50fa))
+
+- When blocking preflight anomalies withhold Finding Triage enforcement, every later migration stays pending and the schema is behind the running version. The staged runner now reports that deferral and the API boots recovery-only: liveness is served, a new readiness route fails, and every other route answers one explicit 503 from the first root hook, ahead of CORS, every policy guard and the schema. No worker, scheduler, boot reconciliation, plugin discovery or seed runs until a restart finds the schema current, so operator rows are left exactly as they are.
+
+#### keep the worker waypoint silent in the assembly while recovery-only ([`c22a1b0`](https://github.com/waterworkshq/orcy/commit/c22a1b0b5a73697a34f4b4d009e079935bb62b32))
+
+- The assembly documented that its worker waypoint stays silent while a deferred enforcement migration keeps the API recovery-only, but left that to each caller's callback. It now skips its own invocation when the database has a deferral, so no caller can start schema-dependent work through it, and the executable's callback no longer guards itself.
+
+- Readiness is also documented as "enforcement not deferred" rather than "schema current": a withheld documented enum CHECK leaves later entries pending and readiness still answers 200.
+
+#### harden the recovery-only gate and its worker waypoint ([`609a0c9`](https://github.com/waterworkshq/orcy/commit/609a0c907bb7443d61dd3973e252d279a7234f80))
+
+- The recovery-only gate exempted routes by path, logged a warning with a stack for every refused request, and let a caller supply the worker waypoint before any database was initialized. It now exempts only the routes core flags for that purpose, sends the refusal without per-request logging, and refuses a waypoint until a database handle exists, while still assembling without one when no waypoint is given.
+
+#### scope E2E cleanup to owned process groups ([`f2f7da6`](https://github.com/waterworkshq/orcy/commit/f2f7da6238391344141bfb8607abe3c81341586e))
+
+#### stop E2E startup after interruption ([`fb803cd`](https://github.com/waterworkshq/orcy/commit/fb803cd7ad1a8c1d5c6b60a683d490586f83f449))
+
+#### await owned E2E server drains ([`d692079`](https://github.com/waterworkshq/orcy/commit/d692079ffdb3b0abf409dff7c3d98a8a850620bc))
+
+#### reject oversized E2E shutdown timers ([`e798a7c`](https://github.com/waterworkshq/orcy/commit/e798a7c7054494f0c1e84df8aee7d80592fce4c4))
+
+#### contain E2E cleanup observers ([`c2c42c3`](https://github.com/waterworkshq/orcy/commit/c2c42c337c8bf2fd890b4a5843cf40117ad7e19b))
+
+#### clear team selection after organization creation ([`7b30bc7`](https://github.com/waterworkshq/orcy/commit/7b30bc7ec2dd6c51ca6a3496f2da54a5c8246717))
+
+#### preserve newer selection after delayed organization creation ([`2041275`](https://github.com/waterworkshq/orcy/commit/20412752adbf7d8f65c6a24f35d35243a614e7b8))
+
+#### clear completed organization draft safely ([`2d865be`](https://github.com/waterworkshq/orcy/commit/2d865be2627401c567366bf0b6065b1f7c9a8d62))
+
+#### prevent duplicate organization submissions ([`5ad1a4e`](https://github.com/waterworkshq/orcy/commit/5ad1a4e4a1ac9b64d584ef33cd4d297783a69229))
+
+#### close member form on organization switch ([`2b81489`](https://github.com/waterworkshq/orcy/commit/2b814891c21bd084bfa3089318c84bab451c0990))
+
+- Move the Add Member close and draft reset into the shared organization-selection handler so an explicit switch drops the previous roster's user id and role before any team is selected. The successful-create path now reuses that behavior instead of duplicating it, and failed creates still leave the current context untouched.
+
+#### treat canceled Linear issues as closed ([`0c4162f`](https://github.com/waterworkshq/orcy/commit/0c4162f6fad99f31580bf312b307c740bd864d44))
+
+#### preserve missions when Linear issues are canceled ([`5fb8467`](https://github.com/waterworkshq/orcy/commit/5fb84674515193dd823f019867f8fdbd95df1a1b))
+
+#### avoid sticky labels for canceled Linear issues ([`2cf090c`](https://github.com/waterworkshq/orcy/commit/2cf090ccd8483ad1b32dcfad06191ce0787ebef6))
+
+#### surface failed Wiki reads instead of empty results ([`98cc9a0`](https://github.com/waterworkshq/orcy/commit/98cc9a0401fa0828ca4e1e2668168b68a932b604))
+
+- The Wiki page list, search, version history, and citation panels now report a failed read with retry instead of rendering a successful empty result, keep cached data visible when a refresh fails — including a cached empty result — and never let a disabled query's stale error speak for the surface on screen.
+
+#### report served integration sync outcomes ([`39a3caf`](https://github.com/waterworkshq/orcy/commit/39a3caf375d7a03ddac6418a291be5af15e75d7e))
+
+- Sync Now reads the served manual-sync receipt (status plus count-suffixed fields) instead of the obsolete created/updated/skipped keys, so success, partial and failed runs each surface real counts with distinct feedback and the server's own error text when present. The result type now lives in @orcy/shared so the client and API cannot drift apart again.
+
+#### fall back when a sync error message is empty ([`59da510`](https://github.com/waterworkshq/orcy/commit/59da5105deea7c3159c12aafdc8c9a3289aa52db))
+
+- A whitespace-only or empty error string in the served sync receipt is treated as absent, so a failed sync still explains itself with the actionable fallback instead of dropping the description. Partial runs only attach the server detail when there is real text.
+
+#### preserve mission dependencies in habitat exports ([`a98e2f1`](https://github.com/waterworkshq/orcy/commit/a98e2f1f751ebf8ba58aa985f0175bc15efef2f5))
+
+#### bound mission dependency export queries ([`17f397d`](https://github.com/waterworkshq/orcy/commit/17f397d0a071731bf0f1f397e8fce4ab551b99ed))
+
+#### honor explicit false for audit bundle health snapshots ([`d240535`](https://github.com/waterworkshq/orcy/commit/d240535455a65c13e1624b8c281b2d73b73bce55))
+
+- The Task and Mission audit bundle routes parsed includeHealthSnapshots with z.coerce.boolean(), so ?includeHealthSnapshots=false became true and activated the habitat health snapshot collector while omission did not.
+
+- Parse the option deliberately instead: absence means not requested, the literal string false disables, true opts in, and other lexical readings keep their previous Boolean(value) meaning. The option is read as one token, so a repeated parameter is refused as an ambiguous boolean rather than read as true.
+
+- The collector catalog, entity scope, filters, and route access are unchanged, and the API reference now states the supported true/false arguments.
+
+#### keep legacy query coercion for repeated bundle option ([`3207f2c`](https://github.com/waterworkshq/orcy/commit/3207f2c3ccb75fb44a54cc949c18fa34f1c261c2))
+
+- Restore z.coerce.boolean() and apply the single literal exception through preprocess: only the single token "false" disables the health snapshot source. Repeated parameters, "1"/"yes", and the empty string keep their existing Boolean(value) reading, so the fix changes no undocumented admission or reading.
+
+- Replace the duplicate-400 control with registered-route 200 and collector opt-in controls, including a pair of false values that the legacy array coercion also reads as truthy.
+
+#### only scan sprint-ending automations in the final day ([`898ec51`](https://github.com/waterworkshq/orcy/commit/898ec51ee0795ba3b0bf0f96050b13c43c5b2028))
+
+- Require an active Sprint's end to fall in [end - 24h, end) before the sprint_ending scan dispatches, reusing the overdue pass's storedDeadlineEpochMs so date-only and offsetless values read as UTC while explicit offsets keep their instant. Cover the boundary, overdue, invalid, non-active and cooldown cases and document the window without claiming a once-per-Sprint run.
+
+#### read non-ISO sprint ends for the ending window ([`7634c61`](https://github.com/waterworkshq/orcy/commit/7634c6106ee2a3a4fde2c9494e7068db79b0f8cf))
+
+- Fall back to Date.parse for the end-date values the Sprint write path accepts beyond the canonical stored shapes, keeping an explicit offset's instant and reading offsetless text as UTC. Cover worded and RFC 2822 values so an accepted but non-ISO end no longer silently disables sprint-ending scans.
+
+#### keep named-zone sprint ends in the ending window ([`9a8c2ad`](https://github.com/waterworkshq/orcy/commit/9a8c2adbce0b79b1613e41e882bdb35bb0cfd21b))
+
+- Treat the US zone abbreviations Date.parse supports (EST/EDT, CST/CDT, MST/MDT, PST/PDT) as explicit zones instead of appending UTC, so RFC-style sprint end values keep their instant and stay eligible in the final day. Cover EST and PDT in the scan fixture.
+
+#### keep offsets before trailing zone comments ([`a5e6c31`](https://github.com/waterworkshq/orcy/commit/a5e6c3148bb05904760bd05d5c11bdcfe2b4451d))
+
+- Strip trailing parenthetical zone comments (balanced, including nested ones) before deciding whether a stored sprint end carries an explicit offset, so Date.toString-shaped and RFC-with-comment values keep their instant instead of being read as offsetless UTC. Comment-only names stay offsetless and therefore UTC, and unreadable text stays ineligible.
+
+#### only treat a numeric offset after a time as an offset ([`c06c0bd`](https://github.com/waterworkshq/orcy/commit/c06c0bd83db15825cdd87cda9e73361c54bbfeba))
+
+- A dashed date such as 06-16-2026 ends in a sign and four digits, so the offset check mistook the year for a UTC offset and handed the value to Date.parse as host-local time. Require a time component before a numeric offset and keep an offset that follows one working, with a host-zone-pinned fixture for the dashed date.
+
+#### recognize short numeric sprint-end offsets ([`3067d3f`](https://github.com/waterworkshq/orcy/commit/3067d3fbfb3457e2f3b2378ab679a2ff3260c354))
+
+- Accept hour-only and single-digit numeric offsets that Date.parse honors, while keeping the time-component guard that stops a trailing year in a dashed or hyphenated date from being read as an offset. The numeric-offset fixture now runs at a clock where a dropped offset leaves the window.
+
+#### use the selected API port throughout local E2E runs ([`c44d84b`](https://github.com/waterworkshq/orcy/commit/c44d84bc6a5ce5c5dbb90d6face8cb892c69f5a7))
+
+- Resolve the API port once before anything starts (--api-port, then PORT, then 3000) and export it for the whole run, so API startup, its /health readiness poll, the Playwright webServer configuration and the Vite dev/preview /api and /sse proxies all target the same endpoint instead of independently assuming 3000. A healthy service on an unrelated port can no longer satisfy readiness for the requested port, and the separate seeded harness keeps its own ports.
+
+#### keep E2E API port distinct from the UI port ([`08bb18c`](https://github.com/waterworkshq/orcy/commit/08bb18c413b9d6f3a2ddc4432f1e7a418f8e133f))
+
+- Reject 5173 for both --api-port and PORT before the build: the UI dev server owns that fixed port, so the collision would leave Vite unable to bind and let the UI readiness poll be answered by the API. Also make the unrelated-default- port regression deterministic by keeping the selected port unhealthy for that scenario instead of depending on stub-child scheduling.
+
+#### parse the --api-port=<port> spelling ([`4207748`](https://github.com/waterworkshq/orcy/commit/4207748a003fae2c5aefe1f70fdaa7ba89b6b493))
+
+- Treat `--api-port=<port>` like `--api-port <port>` instead of silently falling back to PORT or 3000, and reject an invalid `=` value with the same clear error. A silently ignored selection would let the API, readiness poll and Vite proxy target a port the caller did not request.
+
+#### reject the reserved API port in standalone Playwright ([`75e29db`](https://github.com/waterworkshq/orcy/commit/75e29db955c9caff692152e387637434207162a7))
+
+#### preserve task approval receipts when name lookup fails ([`443f060`](https://github.com/waterworkshq/orcy/commit/443f060995d615e54ffb61998192d885d8832634))
+
+- Return the committed Task from both MCP approval entry points for partial and final approval when only the optional assignee display-name lookup fails. A healthy or absent name still resolves to a name or null, while genuine refusals, lost mutations, rejection, metadata edits and rework keep their existing behavior.
+
+#### expire cached notification history summaries ([`b938084`](https://github.com/waterworkshq/orcy/commit/b9380842d301c430d3e7ee43e7142d61bbf18057))
+
+#### batch notification summary expiry writes ([`e83e260`](https://github.com/waterworkshq/orcy/commit/e83e2609b72d78b33e4432f4e2045a20a367d102))
+
+#### bound notification summary sweep reads ([`67e85c1`](https://github.com/waterworkshq/orcy/commit/67e85c1d86a67965f18410522fda803da8a368aa))
+
+#### continue summary sweeps after batch failures ([`04526d7`](https://github.com/waterworkshq/orcy/commit/04526d7ae88ca958b9305ccb91af06d070afc1e2))
+
+#### seek notification summary cursor within timestamp ties ([`b77ea46`](https://github.com/waterworkshq/orcy/commit/b77ea46105a6b1d4154efa8aaa72fd551eb7a1bb))
+
+#### replay keyed mission-only template applications ([`687d642`](https://github.com/waterworkshq/orcy/commit/687d64250e3fe2a8d8acdecb4b53f468fc3b0b9b))
+
+#### honor committed template receipts after edits ([`aec187c`](https://github.com/waterworkshq/orcy/commit/aec187cf7351447c2aa92bbd29e0ae21b90dbcc5))
+
+#### replay template receipts using the stored Mission identity ([`dd0bd14`](https://github.com/waterworkshq/orcy/commit/dd0bd140558aad1e6cd02ffe6d07d88008cbf0db))
+
+#### deduplicate Mission-only template replay across aliases ([`1bbdd48`](https://github.com/waterworkshq/orcy/commit/1bbdd48619137cc5acbdd08d1466113be8eda2f7))
+
+#### report provider pulls that stop at the page cap as partial ([`86fc63b`](https://github.com/waterworkshq/orcy/commit/86fc63b91c5fd31e5502629fa1fa035fc9d5c59a))
+
+- The Jira and Linear adapters stop after 100 pages and returned the fetched issues as the same array a complete pull returns, so a capped sync reported success with provider data still behind the cap. An adapter that hits its cap now returns a capped list instead of the bare array, and the sync service keeps the fetched work, reports `partial`, and stores a page-limit note on the receipt, the sync run and the connection's last-sync state. A pull that ends exactly at the cap is unchanged, a capped run that commits nothing while issues fail still reports `failed`, and the cap itself is untouched.
+
+#### fail a provider page that announces more issues without a cursor ([`2c026b5`](https://github.com/waterworkshq/orcy/commit/2c026b53a64832ec5f9645d83e7f897faf4f0a9b))
+
+- A Jira or Linear page that said more issues existed but carried no continuation cursor ended the pagination loop as if the provider had run out of issues, so the sync reported success for incomplete data. Both adapters now treat that page as a provider error: the run fails with a message and commits nothing, like any other unusable response.
+
+#### keep the page-limit note off the connection's last error ([`1837b79`](https://github.com/waterworkshq/orcy/commit/1837b79d9ec1fad692543dded9e8f97473e2f39d))
+
+- The connection panel shows `lastSyncError` as an error, so storing the page-limit note there made a capped `partial` sync look like a failure. The note stays on the receipt and the sync run, and `lastSyncError` keeps carrying only errors, as before. The panel readback test that pinned the old placement goes with it.
+
+#### say in the page-limit note that syncing again starts from the first page ([`6a585e5`](https://github.com/waterworkshq/orcy/commit/6a585e5d15b991f48551d2e516ade74776d50ce1))
+
+- Every sync begins at the first page, so repeating a capped sync fetches the same pages instead of resuming where the last one stopped. The served note now says so, the API contract, the architecture page and the capability register state it, and a served-route test pins that a repeated capped sync is offered page 1 again for both adapters.
+
+- The route test now keys each synthetic page on the cursor presented, as a real provider does, and gives each scenario its own session token, so the API rate limiter's per-token budget is not shared across the file.
+
+#### preserve Jira pulls without isLast ([`e85dce6`](https://github.com/waterworkshq/orcy/commit/e85dce642413ba5295de4237ca3d992e0392cdb0))
+
+### Documentation
+
+#### record the v0.50.0 release ([`2feb0fd`](https://github.com/waterworkshq/orcy/commit/2feb0fd03bfd74031fe8fb897815ba8a2061b33c))
+
+#### keep partial sync feedback claims off the fallback ([`7b6aded`](https://github.com/waterworkshq/orcy/commit/7b6aded096af49246eab9d4bc5c6ac45b57de34e))
+
+- The API doc no longer implies an actionable fallback for partial runs, which only carry counts, and the mounted partial test uses the served receipt without a provider error instead of a shape the service cannot return.
+
+#### show zero counts for a failed provider request ([`62632a1`](https://github.com/waterworkshq/orcy/commit/62632a137bbafa887c74d588f3a9084839ae6c10))
+
+- The sync response example paired a provider rejection with a nonzero failed count, which the service cannot produce: listIssues rejects before the per-issue loop, so the run reports zero counts with the provider message. The error-field sentence now names the provider-request case explicitly.
+
+#### clarify manual integration sync failure receipts ([`1968f2c`](https://github.com/waterworkshq/orcy/commit/1968f2cd3de06278d6a9654d6585cec8ce1491b1))
+
+#### describe integration intake and sync counts ([`7e0ef92`](https://github.com/waterworkshq/orcy/commit/7e0ef92ad4db80da800ece97c3a29585b126809c))
+
+#### describe page-capped provider pulls ([`80e634f`](https://github.com/waterworkshq/orcy/commit/80e634f59d2779ee800291bdeb2b17d8e1691e3d))
+
+- The API contract now states that Jira and Linear pulls stop at 100 pages and how a capped run is reported and stored, the architecture page shows the real adapter interface and names the capped result, the capability register records the limit as a known limitation, and the storage contract says which rows carry the page-limit note.
+
+#### qualify the outcomes of capped and exactly-at-cap pulls ([`1716957`](https://github.com/waterworkshq/orcy/commit/171695724df4c7ea8d7887976bf24861ccaa7926))
+
+- The API contract called a pull that ends exactly at the page limit a `success`, though the run still follows the usual issue-failure rules, and the capability register said every capped pull reports `partial`, though one that commits nothing while issues fail reports `failed`. Both now match the served receipt.
+
+#### add v0.50.1 operator notes ([`9460ab3`](https://github.com/waterworkshq/orcy/commit/9460ab3df9abbe5bf332944aa5651eb0b56b8bbc))
+
+### Tests
+
+#### mirror served integration sync failure shapes ([`102d9c1`](https://github.com/waterworkshq/orcy/commit/102d9c164210ebdef099ad3b7343efa858e12be6))
+
+- The mounted sync tests now use the served provider-failure shape (all-zero counts with the provider error) and keep a separate per-issue-failure fixture with a nonzero failed count and no provider-level detail; API.md documents the distinction so zero counts read correctly.
+
+#### pin the host zone in offsetless sprint-end checks ([`3335c81`](https://github.com/waterworkshq/orcy/commit/3335c8171f544dca686006918882a8435f77374f))
+
+- Run the offsetless datetime, non-ISO date and comment-only cases under an Asia/Kolkata host so a local-time reading differs from UTC even on a UTC worker; a mutated local-reading parser fails them. Comments now name the pinned zone.
+
+#### discriminate the hour-only offset case ([`91aa3bc`](https://github.com/waterworkshq/orcy/commit/91aa3bc5138a7a95ad1ab958b49af27a24754d39))
+
+- Move the fixture to a clock where the honored +05 instant is inside the window while the offset-dropped UTC reading has not reached its lower bound, so the case fails when the short-offset pattern regresses.
+
+#### protect numeric summary cursor ordering ([`6a8d11c`](https://github.com/waterworkshq/orcy/commit/6a8d11cd493e8245d16afc87474c0c2e05917fd7))
+
+#### cover the page-capped sync receipt and its readback ([`93a5838`](https://github.com/waterworkshq/orcy/commit/93a58383478366997a55b5217729180a24f27df5))
+
+- The mounted sync test now pins the served shape of a pull that stopped at the page cap: a partial receipt with no failures and the server's note as the warning's description. A panel test reads the persisted last-sync state back, so the Partial label and its reason stay visible after the toast is gone. No UI source changes; both pin the existing rendering.
+
+#### correct the sequence list in the page-cap test header ([`facd138`](https://github.com/waterworkshq/orcy/commit/facd13805ad4afe89b981db86f00d195d7d0bb1e))
+
+- The header said five provider sequences and listed six cases. The second case is the capped pull repeated, not another sequence, so the header now says what the file pins for each sequence and what a repeat does.
+
 ## 0.50.0 — 2026-11-29
 
 ### Bug Fixes
@@ -735,101 +957,3 @@
 #### read a regex after a control head in the array guard ([`c6db98f`](https://github.com/waterworkshq/orcy/commit/c6db98faa8c251dd61c71b38b333db59379fa37a))
 
 - The source scan behind the unbounded-array guard treated every slash after a closing parenthesis as division, so a regex literal that follows the head of an if, while, for, or with statement was read as code. It now opens a regex there and still reads division after a call or a plain group; both cases are pinned.
-
-## 0.48.1 — 2026-11-20
-
-### Bug Fixes
-
-#### adapt board selectors to zustand v5 hook API ([`e000be2`](https://github.com/waterworkshq/orcy/commit/e000be20802f885a5e6d3c1523a093390786625f))
-
-- zustand v5 removed the store hook's equalityFn argument; wrap the Column wipAlert and TaskCard presence-filter selectors in useShallow from zustand/react/shallow (same shallow-result memoization) and move the component test mocks to the new subpath, keeping the shallow-usage assertion discriminating.
-
-#### keep session navigation atomic on router v7 ([`1053d3f`](https://github.com/waterworkshq/orcy/commit/1053d3f5c1ef1309553ee55100f2ee08d8c480e5))
-
-- React Router v7 wraps declarative navigation in startTransition by default. Opt out so account cache replacement and route changes commit together, and mirror the production setting in session regression journeys.
-
-#### declare the @testing-library/dom peer required by jest-dom v7 ([`cf0c3b1`](https://github.com/waterworkshq/orcy/commit/cf0c3b147c71b56237de1f15fc6916dd2f9891b4))
-
-- jest-dom v7.0.0 makes @testing-library/dom (>=10 <11) a required peer dependency; declare it as an explicit ui devDependency instead of relying on pnpm's implicit peer auto-install, which resolves an unconstrained version.
-
-#### override @ungap/structured-clone to 1.3.1 ([`051d1a4`](https://github.com/waterworkshq/orcy/commit/051d1a4df1bb136b3fc333288846b4dc76a46a99))
-
-- The transitive pin sat at 1.3.0, which carries a recorded CWE-502 deprecation and runs in production markdown sanitization via mdast-util-to-hast and hast-util-sanitize; the override forces the patched 1.3.1 resolution.
-
-#### raise the declared @dnd-kit/core floor to 6.3.1 ([`a4b906e`](https://github.com/waterworkshq/orcy/commit/a4b906eb74e11737da6363b8522712d80263b1b9))
-
-- sortable 10 requires core >=6.3.0 as its peer; the declared ^6.1.0 floor sat below it even though the lockfile already resolved 6.3.1. Align the specifier with the resolution.
-
-#### catch in-place wire input edits during the build window ([`d96f0af`](https://github.com/waterworkshq/orcy/commit/d96f0af03e0d02e5da41591a744ba9ef6995d2fd))
-
-- The baseline and post-build input snapshots compared set membership only, so an input edited in place while the initial build ran produced no set delta and no watcher event ever surfaced it — the first watch rerun then executed against stale dist. Fingerprint every walked input with a sha256 content hash (the compiled-api artifact pattern) and arm the first rerun when a production input's fingerprint differs between the two snapshots.
-
-#### treat an unreadable wire input as changed across both snapshots ([`c0583e9`](https://github.com/waterworkshq/orcy/commit/c0583e9a9cf4eba8df57f1c746c6e21bf6441d45))
-
-- An input that failed to read in BOTH setup snapshots fingerprinted as the empty sentinel on each side, and equal sentinels compared as unchanged — an input whose content was never verified could pass the build-window check silently. Name the sentinel and arm the first rerun when it appears on either side of the comparison, not only when the fingerprints differ.
-
-### Documentation
-
-#### describe journal-based SQL.js test fixtures ([`8d65f8f`](https://github.com/waterworkshq/orcy/commit/8d65f8fb5dcafff61684c5f0446e676b6e5ea2dc))
-
-- Document the shared migration journal, production-only enforcement exclusions, and SQL.js FTS5 fallback.
-
-#### add v0.48.1 operator notes ([`d962ebc`](https://github.com/waterworkshq/orcy/commit/d962ebcf88badbab7d147ccd7b75daf9b7bde24a))
-
-- Record the UI dependency updates, CI and test maintenance, and roadmap reconciliation.
-
-### Tests
-
-#### run the wire coordinator watch tests against a temp workspace ([`7f9f77a`](https://github.com/waterworkshq/orcy/commit/7f9f77a8727b75f138333f87fdcaa12b2b9c30ed))
-
-- Inject a mkdtemp workspace root (packages/<pkg>/src layout) as the coordinator's resolved root so the snapshot walk, the anchored productionInputs pattern and the set-delta logic exercise the real code paths against a fixture tree instead of the real packages/ checkout, whose LIVE coordinator reacts to probe writes during watch sessions, and make the mid-setup probe cleanup force-tolerant of a probe that never landed instead of masking the run with ENOENT.
-
-#### simulate unreadable wire inputs without chmod ([`2486c12`](https://github.com/waterworkshq/orcy/commit/2486c12ed15e1584d26d6caba22fbc2a4588084b))
-
-- Inject a read failure for the fixture input so the regression test exercises both snapshots regardless of platform or runner permissions.
-
-#### clone staged migration fixtures ([`5c9bfa6`](https://github.com/waterworkshq/orcy/commit/5c9bfa64d1d839ad3df5b5cacbd4de1ec75401b9))
-
-- Replay each historical migration prefix once per run and clone the closed database for each case. Keep pending migrations and failure recovery isolated to each case.
-
-#### remove the review governance expiry wait ([`a534691`](https://github.com/waterworkshq/orcy/commit/a534691042a266a1e03a0915b81818765919888a))
-
-- Advance the test worker clock only within the held request’s mutation reservation. Keep the real HTTP request and the unchanged grant, rule, and audit assertions.
-
-#### reduce database fixture and module loading overhead ([`9d59d8f`](https://github.com/waterworkshq/orcy/commit/9d59d8fff25450ba1cb7cc165ddd3588c05d930d))
-
-- Reuse the migrated SQL.js schema across Vitest workers, prebundle the Drizzle entry points, and write historical migration fixtures once before exercising the file-backed upgrades.
-
-#### guard SQL.js exclusions for marked migrations ([`912b319`](https://github.com/waterworkshq/orcy/commit/912b319e5f6f28abc131b5f85d6a36dfff6eb2ed))
-
-- Scan the migration files for guarded-column sections so an unregistered migration is caught before the shared SQL.js fixture replays it.
-
-#### reduce SQLite fixture writes and fixed waits ([`ecd02f1`](https://github.com/waterworkshq/orcy/commit/ecd02f1ff9ef448e4c26c8842604dff599060a65))
-
-- Build synthetic starting databases in memory and serialize each fixture once before exercising file-backed behavior. Synchronize the merge-approval workers on readiness and shorten test-only retry cadences and the wedged-child watchdog.
-
-#### allow for worker startup in inbox fencing tests ([`371896b`](https://github.com/waterworkshq/orcy/commit/371896bd1027cde9e8b08621eb4ad956c3fd2c22))
-
-#### make scheduled occurrence retry contention deterministic ([`d337552`](https://github.com/waterworkshq/orcy/commit/d337552109f97acdc50e2544aa9556d45db4a3d8))
-
-- Hold both workers before their real SQLite coordination lookup until they report the same retry slot. Preserve the one-winner, typed-loser, and retry-history checks without changing production code.
-
-#### force the retry coordination insert race ([`1d23f93`](https://github.com/waterworkshq/orcy/commit/1d23f93be5981dfd306503a23493b6060a0e6e88))
-
-- Release the contenders only after both real SQLite lookups return no row, so the loser exercises the UNIQUE conflict rather than finding a committed row in the precheck.
-
-#### build SQL.js fixtures from the migration journal ([`fc862ff`](https://github.com/waterworkshq/orcy/commit/fc862ffe41e1eecdba65f4af891a2f049b236f69))
-
-- Replay only journaled migrations in entry order for both SQL.js fixture paths. Preserve production-only enforcement exclusions, FTS5 fallback and per-file seeding and reset behavior.
-
-#### fail on unexpected SQL.js migration errors ([`00f9d02`](https://github.com/waterworkshq/orcy/commit/00f9d029e12eebe7953b650952c60715bbad55ae))
-
-- Keep the FTS5 fallback, but surface other migration errors during fixture setup. Cover a journal entry that references a table before it exists.
-
-### ci
-
-#### split the API suite across two parallel runners ([`e6c6073`](https://github.com/waterworkshq/orcy/commit/e6c6073377436e645468a6919b468236f72ec98a))
-
-- Run the default API test command on two Node 24 shards and build the API and its workspace dependencies in each checkout. Run root scripts, the remaining packages, and the serial concurrency proof on a separate runner.
-
-#### use four Vitest workers per API shard ([`753ae9a`](https://github.com/waterworkshq/orcy/commit/753ae9a67f50714235dd89c5c84cb2bdae45c9f0))
