@@ -151,7 +151,11 @@ describe("SprintPlanningPanel mounted SprintCard controls", () => {
     expect(screen.queryByRole("button", { name: "Cancel sprint Done Sprint" })).toBeNull();
 
     const errorCalls = errorSpy.mock.calls.map((args) => args.join(" "));
-    expect(errorCalls.some((msg) => /cannot be a descendant of <button>|cannot contain a nested <button>/i.test(msg))).toBe(false);
+    // React logs the raw format string ("%s cannot be a descendant of <%s>"), so match the wording, not the tag.
+    const nestingWarnings = errorCalls.filter((msg) =>
+      /cannot be a descendant of|cannot contain a nested/i.test(msg),
+    );
+    expect(nestingWarnings).toEqual([]);
   });
 
   it("exposes expansion state and supports independent focus and expansion toggling", async () => {

@@ -77,14 +77,7 @@ test("Sprint card expansion and lifecycle actions work independently with keyboa
     completedMissionIds: [],
   };
 
-  const nestedWarnings: string[] = [];
   const pageErrors: string[] = [];
-  page.on("console", (msg) => {
-    const text = msg.text();
-    if (/cannot be a descendant of <button>|cannot contain a nested <button>/i.test(text)) {
-      nestedWarnings.push(text);
-    }
-  });
   page.on("pageerror", (err) => {
     pageErrors.push(err.message);
   });
@@ -175,6 +168,8 @@ test("Sprint card expansion and lifecycle actions work independently with keyboa
   await expect(activeExpand).toBeVisible();
   await expect(planExpand).toBeVisible();
   await expect(doneExpand).toBeVisible();
+  // React's nested-button warning is dev-only and absent from this production bundle, so nesting is
+  // asserted structurally: on the collapsed cards here, and again once a card's details are mounted.
   await expect(page.locator("button button")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Cancel sprint Done Sprint" })).toHaveCount(0);
 
@@ -201,6 +196,7 @@ test("Sprint card expansion and lifecycle actions work independently with keyboa
   await page.keyboard.press("Space");
   await expect(planExpand).toHaveAttribute("aria-expanded", "true");
   await expect(page.getByText("Committed Missions")).toBeVisible();
+  await expect(page.locator("button button")).toHaveCount(0);
   await page.keyboard.press("Enter");
   await expect(planExpand).toHaveAttribute("aria-expanded", "false");
   await expect(page.getByText("Committed Missions")).toHaveCount(0);
@@ -236,6 +232,11 @@ test("Sprint card expansion and lifecycle actions work independently with keyboa
   await expect(completeBtn).toBeDisabled();
   await expect(activeCancelBtn).toBeDisabled();
 
+  // `release` is installed only once the intercepted Start request reaches the route handler, which
+  // can land after the assertions above; releasing earlier is a silent no-op that strands the request.
+  await expect
+    .poll(() => Boolean(startGate.release), { message: "the Start request should reach the route handler" })
+    .toBe(true);
   startGate.release?.();
   await expect(startBtn).toBeEnabled();
   await expect(planCancelBtn).toBeEnabled();
@@ -254,6 +255,5 @@ test("Sprint card expansion and lifecycle actions work independently with keyboa
   await expect(cancelConfirmBtn).toHaveCount(0);
   await expect(activeExpand).toHaveAttribute("aria-expanded", "false");
 
-  expect(nestedWarnings).toEqual([]);
   expect(pageErrors).toEqual([]);
 });
