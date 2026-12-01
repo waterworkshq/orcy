@@ -26,9 +26,13 @@ import {
 import { api } from "../../../api/index.js";
 import { notify } from "../../../lib/toast.js";
 import { queryKeys } from "../../../lib/queryKeys.js";
+import { useSessionLiveness } from "../../../lib/sessionState.js";
 import type {
   LearningLoopPolicyRow,
   ExtractionRunHistoryEntry,
+  ExtractionRunDisposition,
+  ExtractionWorkStatus,
+  ExtractionAttemptStatus,
 } from "../../../types/index.js";
 
 interface LearningLoopTabProps {
@@ -36,6 +40,7 @@ interface LearningLoopTabProps {
 }
 
 export function LearningLoopTab({ habitatId }: LearningLoopTabProps) {
+  const isSessionActive = useSessionLiveness();
   const queryClient = useQueryClient();
   const [confirmAction, setConfirmAction] = useState<{
     type: "ensure" | "freshRerun" | "dryRun";
@@ -87,12 +92,19 @@ export function LearningLoopTab({ habitatId }: LearningLoopTabProps) {
 
   const ensureMutation = useMutation({
     mutationFn: (policyId: string) => api.extraction.ensureRun(habitatId, policyId),
-    onSuccess: () => {
+    onSuccess: (result) => {
+      if (!isSessionActive()) return;
       invalidateExtraction();
-      notify.success("Ensure run completed");
+      const feedback = describeEnsureOutcome(result);
+      const options = feedback.description ? { description: feedback.description } : undefined;
+      if (feedback.level === "success") notify.success(feedback.message, options);
+      else if (feedback.level === "warning") notify.warning(feedback.message, options);
+      else if (feedback.level === "error") notify.error(feedback.message, options);
+      else notify.info(feedback.message, options);
     },
-    onError: (err: Error) => {
-      notify.error(err.message);
+    onError: (err: unknown) => {
+      if (!isSessionActive()) return;
+      notify.error(err instanceof Error && err.message ? err.message : "Failed to run Ensure");
     },
   });
 
@@ -468,6 +480,246 @@ function RunHistoryList({
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+type EnsureFeedback = {
+  level: "success" | "info" | "warning" | "error";
+  message: string;
+  description?: string;
+};
+
+function formatPositiveCandidateDetails(candidates: {
+  emitted?: unknown;
+  validated?: unknown;
+  rejected?: unknown;
+}): string | null {
+  const details: string[] = [];
+  if (
+    typeof candidates.rejected === "number" &&
+    Number.isFinite(candidates.rejected) &&
+    candidates.rejected > 0
+  ) {
+    details.push(`${candidates.rejected} rejected`);
+  }
+  if (
+    typeof candidates.emitted === "number" &&
+    Number.isFinite(candidates.emitted) &&
+    candidates.emitted > 0
+  ) {
+    details.push(`${candidates.emitted} emitted`);
+  }
+  if (
+    typeof candidates.validated === "number" &&
+    Number.isFinite(candidates.validated) &&
+    candidates.validated > 0
+  ) {
+    details.push(`${candidates.validated} validated`);
+  }
+  return details.length > 0 ? details.join(", ") : null;
+}
+
+function formatExecutedCounts(
+  persisted: number,
+  deduplicated: number,
+  rejected: unknown,
+): string {
+  const base = `${persisted} persisted, ${deduplicated} deduplicated`;
+  if (typeof rejected === "number" && Number.isFinite(rejected) && rejected > 0) {
+    return `${base}, ${rejected} rejected`;
+  }
+  return base;
+}
+
+function resolveDeduplicatedStatus(
+  workStatus: ExtractionWorkStatus | undefined,
+  attemptStatus: ExtractionAttemptStatus | undefined,
+): ExtractionWorkStatus | undefined {
+  if (workStatus === "failed" || attemptStatus === "failed") return "failed";
+  if (workStatus === "partial" || attemptStatus === "partial") return "partial";
+  if (workStatus === "skipped" || attemptStatus === "skipped") return "skipped";
+  if (workStatus === "running" || attemptStatus === "running") return "running";
+  if (workStatus === "pending") return "pending";
+  if (
+    workStatus === "succeeded" &&
+    (attemptStatus === undefined || attemptStatus === "succeeded")
+  ) {
+    return "succeeded";
+  }
+  return workStatus ?? attemptStatus;
+}
+
+/**
+ * Map a resolved Ensure disposition to user-facing feedback without
+ * inventing completion or inferring which enable switch caused a skip.
+ */
+function describeEnsureOutcome(result: ExtractionRunDisposition | unknown): EnsureFeedback {
+  if (!result || typeof result !== "object" || !("kind" in result)) {
+    return {
+      level: "warning",
+      message: "Ensure outcome could not be confirmed; check run history.",
+    };
+  }
+
+  const disposition = result as ExtractionRunDisposition;
+
+  switch (disposition.kind) {
+    case "executed": {
+      const c = disposition.candidates;
+      const hasCounts =
+        c != null &&
+        typeof c.persisted === "number" &&
+        typeof c.deduplicated === "number";
+
+      if (disposition.outcome === "succeeded") {
+        if (!hasCounts) {
+          return { level: "success", message: "Ensure run completed" };
+        }
+        if (c.persisted === 0 && c.deduplicated === 0) {
+          const detail = formatPositiveCandidateDetails(c);
+          return {
+            level: "success",
+            message: detail
+              ? `Ensure run completed — 0 findings (${detail})`
+              : "Ensure run completed — 0 findings",
+          };
+        }
+        return {
+          level: "success",
+          message: `Ensure run completed (${formatExecutedCounts(c.persisted, c.deduplicated, c.rejected)})`,
+        };
+      }
+
+      if (disposition.outcome === "partial") {
+        const partialSources = Array.isArray(disposition.sources)
+          ? disposition.sources.filter(
+              (s) =>
+                s !== null &&
+                typeof s === "object" &&
+                (s.completeness === "partial" || s.watermarkAdvanced === false),
+            )
+          : [];
+        const description =
+          partialSources.length > 0
+            ? `${partialSources.length} source(s) incomplete; some findings or watermarks were not updated.`
+            : "Some sources or extractors did not complete cleanly.";
+        return {
+          level: "warning",
+          message: hasCounts
+            ? `Ensure run partially executed (${formatExecutedCounts(c.persisted, c.deduplicated, c.rejected)})`
+            : "Ensure run partially executed",
+          description,
+        };
+      }
+
+      return {
+        level: "warning",
+        message: "Ensure finished with an unrecognized execution outcome.",
+      };
+    }
+
+    case "skipped": {
+      switch (disposition.reason) {
+        case "disabled":
+          return {
+            level: "info",
+            message: "Ensure skipped — extraction is disabled; no new work ran.",
+          };
+        case "no_enabled_policy":
+          return {
+            level: "info",
+            message: "Ensure skipped — no enabled policy; no new work ran.",
+          };
+        case "window_invalid":
+          return {
+            level: "warning",
+            message: "Ensure skipped — policy configuration is invalid; no new work ran.",
+          };
+        default:
+          return {
+            level: "warning",
+            message: "Ensure skipped — no new extraction work ran.",
+          };
+      }
+    }
+
+    case "deduplicated": {
+      const hasAttempt = disposition.attempt !== null && disposition.attempt !== undefined;
+      const existingStatus = resolveDeduplicatedStatus(
+        disposition.workItem?.status,
+        disposition.attempt?.status,
+      );
+      const attemptError =
+        typeof disposition.attempt?.error === "string"
+          ? disposition.attempt.error.trim()
+          : "";
+
+      switch (existingStatus) {
+        case "failed":
+          return {
+            level: "error",
+            message: "Ensure deduplicated — existing extraction work failed; no new run started.",
+            ...(attemptError ? { description: attemptError } : {}),
+          };
+        case "partial":
+          return {
+            level: "warning",
+            message: "Ensure deduplicated — existing extraction work was partial; no new run started.",
+            ...(attemptError ? { description: attemptError } : {}),
+          };
+        case "pending":
+          return {
+            level: "info",
+            message: hasAttempt
+              ? "Ensure deduplicated — matching extraction work is already pending; no new run started."
+              : "Ensure deduplicated — matching extraction work is already pending (no attempt yet); no new run started.",
+          };
+        case "running":
+          return {
+            level: "info",
+            message: "Ensure deduplicated — matching extraction work is already running; no new run started.",
+          };
+        case "skipped":
+          return {
+            level: "info",
+            message: "Ensure deduplicated — matching extraction work was skipped; no new run started.",
+          };
+        case "succeeded":
+          return {
+            level: "info",
+            message: "Ensure deduplicated — existing extraction work already succeeded; no new run started.",
+          };
+        default:
+          return {
+            level: "info",
+            message: hasAttempt
+              ? "Ensure deduplicated — matching extraction work already exists; no new run started."
+              : "Ensure deduplicated — matching extraction work already exists (no attempt recorded); no new run started.",
+          };
+      }
+    }
+
+    case "failed": {
+      const errorText =
+        typeof disposition.error === "string" ? disposition.error.trim() : "";
+      const stageText =
+        typeof disposition.stage === "string" ? disposition.stage.trim() : "";
+      let message = "Ensure run failed";
+      if (errorText && stageText) {
+        message = `Ensure run failed (${stageText}): ${errorText}`;
+      } else if (errorText) {
+        message = `Ensure run failed: ${errorText}`;
+      } else if (stageText) {
+        message = `Ensure run failed at ${stageText}`;
+      }
+      return { level: "error", message };
+    }
+
+    default:
+      return {
+        level: "warning",
+        message: "Ensure outcome was not recognized; check run history.",
+      };
+  }
+}
 
 function formatDuration(seconds: number): string {
   if (seconds >= 86400) return `${Math.round(seconds / 86400)}d`;

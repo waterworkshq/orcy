@@ -18,6 +18,7 @@ import type {
   ExtractionFindingDetailView,
   ExtractionFindingSummary,
   ExtractionRunHistoryEntry,
+  ExtractionRunDisposition,
 } from "../../types/index.js";
 
 // ---------------------------------------------------------------------------
@@ -209,14 +210,15 @@ export const extractionApi = {
   // ──────────────────────────────────────────────────────────────
   // Manual execution controls
   //
-  // These routes target the expected REST paths for ensure / fresh_rerun /
-  // dry_run / run history. The service layer (extractionRunLifecycle.ts) is
-  // delivered; REST route wiring is pending backend follow-up.
+  // Mounted under `/habitats/:habitatId/extraction/*` in
+  // `packages/api/src/routes/extraction.ts`. `ensureRun` unwraps
+  // `{ result: ExtractionRunDisposition }` to the disposition;
+  // `freshRerun` and `dryRun` still unwrap `{ result: unknown }`.
   // ──────────────────────────────────────────────────────────────
 
-  /** Manual ensure — replay extraction for dedup/convergence. */
+  /** Manual ensure — replay extraction for dedup/convergence and return its disposition. */
   ensureRun: (habitatId: string, policyId: string) =>
-    request<{ result: unknown }>(
+    request<{ result: ExtractionRunDisposition }>(
       `/habitats/${habitatId}/extraction/policies/${policyId}/ensure`,
       { method: "POST" },
     ).then((r) => r.result),
