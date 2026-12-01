@@ -19,6 +19,7 @@ import { ColumnSettingsDialog } from "./ColumnSettingsDialog.js";
 import { HabitatSettingsDialog } from "./HabitatSettingsDialog.js";
 import { CreateColumnDialog } from "./CreateColumnDialog.js";
 import { Button } from "../ui/Button.js";
+import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../ui/Dialog.js";
 import { HelpDrawer } from "../ui/HelpDrawer.js";
 import { HelpContent } from "../ui/HelpContent.js";
 import { BulkActionBar } from "./BulkActionBar.js";
@@ -78,8 +79,16 @@ export function HabitatPage() {
     clearMissionSelection,
     clearSelectionOnHabitatChange,
   } = useHabitatStore();
-  const [createTaskDialog, setCreateTaskDialog] = useState<{ habitatId: string } | null>(null);
-  const showCreateTask = !!habitatId && createTaskDialog?.habitatId === habitatId;
+  const [createTaskDialog, setCreateTaskDialog] = useState<{ habitatId: string; open: boolean } | null>(null);
+  const activeCreateTaskDialog = createTaskDialog?.habitatId === habitatId ? createTaskDialog : null;
+  const showCreateTask = activeCreateTaskDialog?.open ?? false;
+  const openCreateTask = useCallback(() => {
+    if (!habitatId) return;
+    setCreateTaskDialog((current) => current?.habitatId === habitatId && current.open
+      ? current
+      : { habitatId, open: true });
+  }, [habitatId]);
+  const closeCreateTask = () => setCreateTaskDialog((current) => current === activeCreateTaskDialog ? null : current);
   const [showCreateFeature, setShowCreateFeature] = useState(false);
   const [showAgentPanel, setShowAgentPanel] = useState(false);
   const [showStats, setShowStats] = useState(false);
@@ -145,10 +154,8 @@ export function HabitatPage() {
     }
 
     function closeTopmostDialog() {
-      if (showCreateTask) {
-        setCreateTaskDialog(null);
-        return;
-      }
+      // CreateTaskForm owns Escape so it can guard an unresolved publication.
+      if (showCreateTask) return;
       if (showCreateFeature) {
         setShowCreateFeature(false);
         return;
@@ -192,7 +199,7 @@ export function HabitatPage() {
         case "n":
         case "N":
           e.preventDefault();
-          if (habitatId) setCreateTaskDialog((current) => current?.habitatId === habitatId ? current : { habitatId });
+          openCreateTask();
           break;
         case "?":
           e.preventDefault();
@@ -217,7 +224,7 @@ export function HabitatPage() {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [
     showCreateTask,
-    habitatId,
+    openCreateTask,
     showCreateFeature,
     showAgentPanel,
     showStats,
@@ -485,7 +492,7 @@ export function HabitatPage() {
 
       {isMobile && (
         <MobileNav
-          onAddTask={() => { if (habitatId) setCreateTaskDialog((current) => current?.habitatId === habitatId ? current : { habitatId }); }}
+          onAddTask={openCreateTask}
           onStats={() => setShowStats(true)}
           onAgents={() => setShowAgentPanel(true)}
           onBoardSettings={() => setShowBoardSettings(true)}
@@ -500,12 +507,25 @@ export function HabitatPage() {
       {showSprintPlanning && habitatId && (
         <SprintPlanningPanel habitatId={habitatId} onClose={() => setShowSprintPlanning(false)} />
       )}
-      {showCreateTask && (
-        <Suspense fallback={null}>
+      {activeCreateTaskDialog && (
+        <Suspense fallback={
+          <Dialog open={showCreateTask} onClose={closeCreateTask}>
+            <DialogHeader>
+              <DialogTitle>Create Task</DialogTitle>
+              <DialogDescription>Loading the task form…</DialogDescription>
+            </DialogHeader>
+            <DialogFooter className="mt-4">
+              <Button variant="ghost" onClick={closeCreateTask}>Cancel</Button>
+            </DialogFooter>
+          </Dialog>
+        }>
           <CreateTaskForm
-            key={createTaskDialog!.habitatId}
-            open={showCreateTask}
-            onClose={() => setCreateTaskDialog((current) => current === createTaskDialog ? null : current)}
+            key={activeCreateTaskDialog.habitatId}
+            open={activeCreateTaskDialog.open}
+            onClose={closeCreateTask}
+            onCloseForNow={() => setCreateTaskDialog((current) =>
+              current === activeCreateTaskDialog ? { ...current, open: false } : current
+            )}
             habitatId={habitatId}
             missions={boardData?.missions ?? []}
           />

@@ -1,25 +1,9 @@
 /**
  * Task-Creation Publication API client (T11 Phase 2 — UI side).
  *
- * Consumes the dormant publication routes registered in
- * `packages/api/src/routes/taskPublication.ts` +
- * `packages/api/src/routes/taskClonePublication.ts`:
- *
- *   POST /missions/:missionId/task-publications       (gated)
- *   POST /tasks/:sourceTaskId/clone-publications      (gated inside the plugin)
- *   GET  /tasks/:sourceTaskId/clone-preparation       (always-on read-only prep)
- *   GET  /task-creation-attempts/:attemptId            (always-on recovery surface)
- *
- * The cutover flag (`ORCY_CREATION_PUBLICATION_ENABLED`) is process-restart-
- * scoped — the UI cannot query it. The flag-detection strategy at the UI
- * boundary is HTTP-404 detection:
- *   - The mutation routes are REGISTERED ONLY when the flag is on (the outer
- *     gate in `packages/api/src/index.ts:246-247`); an off flag means the
- *     route does not exist and the request 404s.
- *   - On a 404 the UI falls back to the legacy endpoints
- *     (`POST /missions/:id/tasks`, `POST /tasks/:id/clone`). The legacy
- *     methods stay byte-unchanged in `packages/ui/src/api/domains/{missions,
- *     tasks}.ts`.
+ * CreateTaskForm publishes through `POST /missions/:missionId/task-publications`
+ * and uses `GET /task-creation-attempts/:attemptId` for recovery.
+ * The clone workflow also uses its own publication and preparation endpoints.
  *
  * The non-404 outcomes (200/201/202/422/409/503) carry a closed-union body
  * dispatched on `outcome`. The view-model types live in
@@ -214,11 +198,7 @@ export const taskPublicationsApi = {
    * Returns the RAW response body. The caller inspects the shape (or uses
    * {@link parsePublishTaskResponse} / {@link parseTaskPublicationsApiError}
    * to narrow into the typed {@link TaskPublicationOutcomeView}).
-   *
-   * The cutover flag is HTTP-404 detected: an off flag means the route is
-   * NOT registered (the outer gate in
-   * `packages/api/src/index.ts:246-247`) and the request 404s. Callers fall
-   * back to the legacy `POST /missions/:id/tasks` on 404.
+
    */
   publishTask: (missionId: string, input: PublishTaskInput): Promise<unknown> =>
     request<unknown>(

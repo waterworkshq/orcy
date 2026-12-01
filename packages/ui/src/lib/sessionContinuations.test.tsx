@@ -226,7 +226,7 @@ async function submitPublication(clone: boolean) {
   await waitFor(() => expect((submit as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(submit);
 }
-it.each([[false, true], [true, true], [false, false], [true, false]])("keeps publication fallback in its originating account (clone=%s, retire=%s)", async (clone, retire) => {
+it.each([[false, true], [true, true], [false, false], [true, false]])("scopes follow-up writes after a publication 404 (clone=%s, retire=%s)", async (clone, retire) => {
   const publication = deferred<Response>();
   const writes: string[] = [];
   const fetchMock = publicationFetch(publication.promise, writes);
@@ -239,7 +239,7 @@ it.each([[false, true], [true, true], [false, false], [true, false]])("keeps pub
     await screen.findByText("Bob workspace");
   }
   await act(async () => { publication.resolve(new Response(JSON.stringify({ error: "Not found" }), { status: 404 })); });
-  expect(writes).toEqual(retire ? [] : [`/api/${clone ? "tasks/source/clone" : "missions/m/tasks"}:Bearer alice-token`]);
+  expect(writes).toEqual(clone && !retire ? ["/api/tasks/source/clone:Bearer alice-token"] : []);
 });
 
 const pendingAttempt: TaskCreationAttemptView = {
@@ -284,8 +284,7 @@ it.each([true, false])("keeps template usage after task creation in its originat
   const creation = deferred<Response>();
   const usage: string[] = [];
   const fetchMock = vi.fn(async (path: string, init?: RequestInit) => {
-    if (path.endsWith("/task-publications")) return new Response(JSON.stringify({ error: "Not found" }), { status: 404 });
-    if (path === "/api/missions/m/tasks" && init?.method === "POST") return creation.promise;
+    if (path === "/api/missions/m/task-publications" && init?.method === "POST") return creation.promise;
     if (path.endsWith("/usage")) { usage.push(new Headers(init?.headers).get("Authorization") ?? ""); return json({ success: true }); }
     if (path.endsWith("/templates")) return json({ templates: [{ id: "template", name: "Alice template", habitatId: "h", titlePattern: "Alice task", descriptionPattern: "", priority: "medium", labels: [], requiredDomain: null, requiredCapabilities: [] }] });
     if (path === "/api/agents") return json({ agents: [] });
@@ -296,13 +295,13 @@ it.each([true, false])("keeps template usage after task creation in its originat
   const template = await screen.findByRole("option", { name: "Alice template (board)" });
   fireEvent.change(template.parentElement!, { target: { value: "template" } });
   fireEvent.click(screen.getByRole("button", { name: "Create Task" }));
-  await waitFor(() => expect(fetchMock.mock.calls.some(([path, init]) => path === "/api/missions/m/tasks" && init?.method === "POST")).toBe(true));
+  await waitFor(() => expect(fetchMock.mock.calls.some(([path, init]) => path === "/api/missions/m/task-publications" && init?.method === "POST")).toBe(true));
   if (retire) {
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     fireEvent.click(screen.getByRole("button", { name: "Sign in as Bob" }));
     await screen.findByText("Bob workspace");
   }
-  await act(async () => { creation.resolve(json({ task: { id: "created", missionId: "m", title: "Alice task" } })); });
+  await act(async () => { creation.resolve(json({ outcome: "created", attemptId: "alice-attempt", taskId: "created" })); });
   expect(usage).toEqual(retire ? [] : ["Bearer alice-token"]);
 });
 
@@ -441,7 +440,7 @@ it.each([[true, false], [true, true], [false, false], [false, true]] as const)(
 
 const publicationNotificationCases = [false, true].flatMap((clone) => ["legacy", "submit", "poll", "retry"].flatMap((phase) =>
   [true, false].flatMap((retire) => (phase === "legacy" || phase === "retry" ? [true, false] : [true]).map((fail) => ({ clone, phase, retire, fail })))))
-  .filter(({ clone, phase, fail }) => clone || phase !== "legacy" || !fail);
+  .filter(({ clone, phase }) => clone || phase !== "legacy");
 it.each(publicationNotificationCases)("keeps publication notifications account-bound ($phase clone=$clone retire=$retire fail=$fail)", async ({ clone, phase, retire, fail }) => {
   const publication = deferred<Response>();
   const completion = deferred<Response>();
@@ -451,7 +450,7 @@ it.each(publicationNotificationCases)("keeps publication notifications account-b
   const baseFetch = publicationFetch(publication.promise, writes);
   const fetchMock = vi.fn(async (path: string, init?: RequestInit) => {
     if (path.endsWith("/assignment-attempts") || path.includes("/task-creation-attempts/") ||
-      ((path === "/api/missions/m/tasks" || path === "/api/tasks/source/clone") && init?.method === "POST")) return completion.promise;
+      (path === "/api/tasks/source/clone" && init?.method === "POST")) return completion.promise;
     if (path === "/api/agents") return json({ agents: [{ id: "alice-agent", name: "Alice Agent" }] });
     return baseFetch(path, init);
   });
@@ -483,7 +482,7 @@ it.each(publicationNotificationCases)("keeps publication notifications account-b
   expect(error).toHaveBeenCalledTimes(!retire && fail ? 1 : 0);
   if (!retire && fail) expect(error.mock.calls[0][0]).toBe(`Alice private ${phase} refusal`);
   if (!retire && !fail && phase === "retry") expect(success.mock.calls[0][0]).toBe('Task "Alice draft" assigned');
-  if (!retire && !fail && phase === "legacy") expect(success.mock.calls[0][0]).toBe(clone ? "Task cloned" : 'Task "Alice draft" created');
+  if (!retire && !fail && phase === "legacy") expect(success.mock.calls[0][0]).toBe("Task cloned");
   sonnerToast.dismiss();
 });
 

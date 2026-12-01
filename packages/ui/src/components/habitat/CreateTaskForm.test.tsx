@@ -3,9 +3,7 @@ import { render, screen, fireEvent, cleanup, waitFor } from "@testing-library/re
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React from "react";
 import { CreateTaskForm } from "./CreateTaskForm.js";
-import { ApiError } from "../../api/transport.js";
 
-const mockCreateTask = vi.fn();
 const mockListTemplates = vi.fn();
 const mockRecordUsage = vi.fn();
 const mockPublishTask = vi.fn();
@@ -17,9 +15,6 @@ const mockNotifyError = vi.fn();
 
 vi.mock("../../api/index.js", () => ({
   api: {
-    missions: {
-      createTask: (...args: unknown[]) => mockCreateTask(...args),
-    },
     templates: {
       list: (...args: unknown[]) => mockListTemplates(...args),
       recordUsage: (...args: unknown[]) => mockRecordUsage(...args),
@@ -30,13 +25,6 @@ vi.mock("../../api/index.js", () => ({
   },
 }));
 
-/**
- * The publication-route mock: T11 Phase 2 — `CreateTaskForm` calls the new
- * publication route FIRST and falls back to the legacy `api.missions.createTask`
- * on HTTP 404 (the cutover flag is off). The default behavior in these tests
- * is to simulate a 404 so the legacy fallback is exercised; the
- * "publication-route success" branch is covered by `setPublicationPathSuccess`.
- */
 vi.mock("../../api/domains/taskPublications.js", () => ({
   taskPublicationsApi: {
     publishTask: (...args: unknown[]) => mockPublishTask(...args),
@@ -89,7 +77,6 @@ describe("CreateTaskForm", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    mockCreateTask.mockResolvedValue({ task: { id: "task-1", title: "Test" } });
     mockListTemplates.mockResolvedValue({ templates: [] });
     mockRecordUsage.mockResolvedValue(undefined);
     mockListAgents.mockResolvedValue([{ id: "agent-1", name: "Agent One" }]);
@@ -98,11 +85,7 @@ describe("CreateTaskForm", () => {
       taskId: "task-1",
       assigneeId: "agent-1",
     });
-    // Default: the new publication route returns 404 (the cutover flag is
-    // off, the route is not registered) → the form falls back to the
-    // legacy `api.missions.createTask` path. Tests that exercise the new
-    // path explicitly override this mock.
-    mockPublishTask.mockRejectedValue(new ApiError("Not found", 404, { error: "Not found" }));
+    mockPublishTask.mockResolvedValue({ outcome: "created", attemptId: "attempt-1", taskId: "task-1" });
   });
 
   afterEach(() => {
@@ -242,7 +225,7 @@ describe("CreateTaskForm", () => {
       fireEvent.click(submitButton);
 
       await waitFor(() => {
-        expect(mockCreateTask).toHaveBeenCalledWith(
+        expect(mockPublishTask).toHaveBeenCalledWith(
           "feat-1",
           expect.objectContaining({
             requiredCapabilities: ["typescript", "react"],
@@ -261,7 +244,7 @@ describe("CreateTaskForm", () => {
       fireEvent.click(submitButton);
 
       await waitFor(() => {
-        expect(mockCreateTask).toHaveBeenCalledWith(
+        expect(mockPublishTask).toHaveBeenCalledWith(
           "feat-1",
           expect.objectContaining({
             requiredCapabilities: undefined,
@@ -277,7 +260,7 @@ describe("CreateTaskForm", () => {
       fireEvent.click(submitButton);
 
       await waitFor(() => {
-        expect(mockCreateTask).not.toHaveBeenCalled();
+        expect(mockPublishTask).not.toHaveBeenCalled();
       });
     });
   });
