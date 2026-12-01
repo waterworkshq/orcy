@@ -126,6 +126,157 @@ it.each([true, false])("keeps Habitat deletion navigation in its originating acc
   expect(screen.getByText(retire ? "Bob workspace" : "Home workspace")).toBeTruthy();
 });
 
+const globalPreferences = "/api/users/me/notification-preferences";
+const habitatPreferences = "/api/habitats/h/notification-preferences";
+const accountEmail = "/api/users/me/email";
+const loadedEmail = "alice@example.test";
+const draftEmail = "updated@example.test";
+
+function openNotifications() {
+  renderWorkspace("/settings");
+  fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
+  return screen.getByPlaceholderText("your@email.com") as HTMLInputElement;
+}
+
+function saveNotifications() {
+  fireEvent.click(screen.getByRole("button", { name: "Save Notifications" }));
+}
+
+function unavailable(message = "Unavailable") {
+  return new Response(JSON.stringify({ error: message }), { status: 503 });
+}
+
+function notificationTransport(
+  respond: (path: string, method: string) => Response | Promise<Response>,
+) {
+  const writes: { path: string; body: unknown }[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
+    if (![globalPreferences, habitatPreferences, accountEmail].includes(path)) return unavailable();
+    const method = init?.method ?? "GET";
+    if (method === "PUT") writes.push({ path, body: JSON.parse(String(init?.body)) });
+    return respond(path, method);
+  }));
+  return writes;
+}
+
+it.each(["pending", "failed"])("saves a deliberately changed global preference with an untouched email and a %s Habitat read", async (read) => {
+  const board = deferred<Response>();
+  const writes = notificationTransport((path, method) => {
+    if (path === habitatPreferences) return read === "pending" ? board.promise : unavailable();
+    if (method === "PUT") return json({ preferences: { taskAssigned: false } });
+    return json({ email: loadedEmail, preferences: { taskAssigned: true } });
+  });
+  const email = openNotifications();
+  await screen.findByDisplayValue(loadedEmail);
+  expect(email.value).toBe(loadedEmail);
+  fireEvent.click(screen.getByRole("checkbox", { name: /Task Assigned/ }));
+  saveNotifications();
+  await waitFor(() => expect(writes).toEqual([
+    { path: globalPreferences, body: { taskAssigned: false } },
+  ]));
+});
+
+it.each(["pending", "failed"])("skips an untouched unread email during a %s account read", async (read) => {
+  const global = deferred<Response>();
+  const success = vi.spyOn(sonnerToast, "success");
+  const writes = notificationTransport((path) => path === globalPreferences
+    ? (read === "pending" ? global.promise : new Response(null, { status: 429 }))
+    : json({ preferences: { taskAssigned: true } }));
+  const email = openNotifications();
+  const tab = within(email.parentElement!.parentElement!);
+  if (read === "failed") await waitFor(() => expect(tab.queryByText("Loading...")).toBeNull());
+  else expect(tab.getByText("Loading...")).toBeTruthy();
+  saveNotifications();
+  await screen.findByRole("button", { name: "Save Notifications" });
+  expect(writes).toEqual([]);
+  expect(success).not.toHaveBeenCalled();
+});
+
+it("keeps an email draft through retry and applies a deliberate change and clear", async () => {
+  let globalReads = 0;
+  let savedEmail: string | null = loadedEmail;
+  const writes = notificationTransport((path, method) => {
+    if (path === accountEmail) {
+      savedEmail = (writes.at(-1)!.body as { email: string | null }).email;
+      return json({ success: true, email: savedEmail });
+    }
+    if (path === globalPreferences && method === "GET" && ++globalReads <= 2) return unavailable();
+    return json({ email: savedEmail, preferences: { taskAssigned: true } });
+  });
+  const email = openNotifications();
+  fireEvent.change(email, { target: { value: draftEmail } });
+  fireEvent.click(await screen.findByRole("button", { name: "Retry account settings" }, { timeout: 3000 }));
+  await screen.findByRole("checkbox", { name: /Task Assigned/ });
+  expect(email.value).toBe(draftEmail);
+  saveNotifications();
+  await waitFor(() => expect(writes).toEqual([{ path: accountEmail, body: { email: draftEmail } }]));
+  await waitFor(() => expect(email.disabled).toBe(false));
+  fireEvent.change(email, { target: { value: "" } });
+  saveNotifications();
+  await waitFor(() => expect(writes).toEqual([
+    { path: accountEmail, body: { email: draftEmail } },
+    { path: accountEmail, body: { email: null } },
+  ]));
+});
+
+it("saves an email entered before the account read and ignores the older response", async () => {
+  const oldRead = deferred<Response>();
+  let reads = 0;
+  const success = vi.spyOn(sonnerToast, "success");
+  const writes = notificationTransport((path) => {
+    if (path === accountEmail) return json({ success: true, email: draftEmail });
+    if (path === globalPreferences) {
+      reads++;
+      if (reads === 1) return oldRead.promise;
+      return json({ email: draftEmail, preferences: { taskAssigned: true } });
+    }
+    return json({ preferences: { taskAssigned: true } });
+  });
+  const email = openNotifications();
+  expect(reads).toBe(1);
+  fireEvent.change(email, { target: { value: draftEmail } });
+  saveNotifications();
+  await waitFor(() => expect(success.mock.calls[0]?.[0]).toBe("Email address saved"));
+  await screen.findByRole("checkbox", { name: /Task Assigned/ });
+  await act(async () => { oldRead.resolve(json({ email: loadedEmail, preferences: { taskAssigned: false } })); });
+  expect(email.value).toBe(draftEmail);
+  expect(reads).toBe(2);
+  expect(writes).toEqual([{ path: accountEmail, body: { email: draftEmail } }]);
+});
+
+it.each([accountEmail, globalPreferences])("retries only the failed write to %s and keeps the draft", async (failedPath) => {
+  let failed = false;
+  const success = vi.spyOn(sonnerToast, "success");
+  const error = vi.spyOn(sonnerToast, "error");
+  const writes = notificationTransport((path, method) => {
+    if (method === "PUT" && path === failedPath && !failed) {
+      failed = true;
+      return unavailable("Write rejected");
+    }
+    if (path === accountEmail) return json({ success: true, email: draftEmail });
+    return json({ email: loadedEmail, preferences: { taskAssigned: method === "GET" } });
+  });
+  const email = openNotifications();
+  await screen.findByDisplayValue(loadedEmail);
+  const preference = screen.getByRole<HTMLInputElement>("checkbox", { name: /Task Assigned/ });
+  fireEvent.change(email, { target: { value: draftEmail } });
+  fireEvent.click(preference);
+  saveNotifications();
+  const emailWrite = { path: accountEmail, body: { email: draftEmail } };
+  const preferenceWrite = { path: globalPreferences, body: { taskAssigned: false } };
+  const partial = failedPath === accountEmail
+    ? "Notification preferences saved. Could not save email address. Write rejected"
+    : "Email address saved. Could not save notification preferences. Write rejected";
+  await waitFor(() => expect(error.mock.calls[0]?.[0]).toBe(partial));
+  expect(success).not.toHaveBeenCalled();
+  expect(writes).toEqual([emailWrite, preferenceWrite]);
+  expect(email.value).toBe(draftEmail);
+  expect(preference.checked).toBe(false);
+  saveNotifications();
+  await waitFor(() => expect(success).toHaveBeenCalledTimes(1));
+  expect(writes).toEqual([emailWrite, preferenceWrite, failedPath === accountEmail ? emailWrite : preferenceWrite]);
+});
+
 it.each([true, false])("keeps sequential preference writes in their originating account (retire=%s)", async (retire) => {
   const email = deferred<Response>();
   const prefsWrites: string[] = [];
@@ -139,14 +290,15 @@ it.each([true, false])("keeps sequential preference writes in their originating 
   });
   vi.stubGlobal("fetch", fetchMock);
   renderWorkspace("/preferences");
-  await screen.findByDisplayValue("alice@example.test");
+  fireEvent.change(await screen.findByDisplayValue("alice@example.test"), { target: { value: draftEmail } });
+  fireEvent.click(screen.getByRole("checkbox", { name: /Task Assigned/ }));
   fireEvent.click(screen.getByRole("button", { name: "Save preferences" }));
   await waitFor(() => expect(fetchMock.mock.calls.some(([path]) => path === "/api/users/me/email")).toBe(true));
   if (retire) {
     fireEvent.click(screen.getByRole("button", { name: "Sign in as Bob" }));
     await screen.findByText("Bob workspace");
   }
-  await act(async () => { email.resolve(json({ success: true, email: "alice@example.test" })); });
+  await act(async () => { email.resolve(json({ success: true, email: draftEmail })); });
   expect(prefsWrites).toEqual(retire ? [] : ["Bearer alice-token"]);
 });
 
@@ -413,7 +565,7 @@ it.each([[true, false], [true, true], [false, false], [false, true]] as const)(
   const error = vi.spyOn(sonnerToast, "error");
   const writes: string[] = [];
   vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
-    if (path === "/api/users/me/email" && init?.method === "PUT") return json({ email: "alice@example.test", success: true });
+    if (path === "/api/users/me/email" && init?.method === "PUT") return json({ email: draftEmail, success: true });
     if (init?.method === "PUT") {
       writes.push(new Headers(init.headers).get("Authorization") ?? "");
       return preference.promise;
@@ -421,7 +573,8 @@ it.each([[true, false], [true, true], [false, false], [false, true]] as const)(
     return json({ email: "alice@example.test", preferences: { taskAssigned: true } });
   }));
   renderWorkspace("/preferences");
-  await screen.findByDisplayValue("alice@example.test");
+  fireEvent.change(await screen.findByDisplayValue("alice@example.test"), { target: { value: draftEmail } });
+  fireEvent.click(screen.getByRole("checkbox", { name: /Task Assigned/ }));
   fireEvent.click(screen.getByRole("button", { name: "Save preferences" }));
   await waitFor(() => expect(writes).toEqual(["Bearer alice-token"]));
   if (retire) {
@@ -434,7 +587,7 @@ it.each([[true, false], [true, true], [false, false], [false, true]] as const)(
   expect(writes).toEqual(["Bearer alice-token"]);
   expect(success).toHaveBeenCalledTimes(!retire && !fail ? 1 : 0);
   expect(error).toHaveBeenCalledTimes(!retire && fail ? 1 : 0);
-  if (!retire && fail) expect(error.mock.calls[0][0]).toBe("Alice private preference refusal");
+  if (!retire && fail) expect(error.mock.calls[0][0]).toBe("Email address saved. Could not save notification preferences. Alice private preference refusal");
   if (!retire && !fail) expect(success.mock.calls[0][0]).toBe("Notification settings saved");
   sonnerToast.dismiss();
 });

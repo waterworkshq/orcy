@@ -141,7 +141,8 @@ export const queryKeys = {
   },
   notificationPrefs: {
     all: ["notificationPrefs"] as const,
-    habitat: (habitatId: string) => [...queryKeys.notificationPrefs.all, habitatId] as const,
+    global: ["notificationPrefs", "global"] as const,
+    habitat: (habitatId: string) => [...queryKeys.notificationPrefs.all, "habitat", habitatId] as const,
   },
   sprints: {
     all: ["sprints"] as const,

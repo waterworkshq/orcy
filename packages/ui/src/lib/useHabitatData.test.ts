@@ -89,20 +89,19 @@ describe("useNotificationPrefs", () => {
     const { result } = renderHook(() => useNotificationPrefs("board-1"), {
       wrapper: createWrapper(),
     });
-    await waitFor(() => expect(result.current.isSuccess).toBe(true));
-    expect(api.notifications.getGlobalPrefs).toHaveBeenCalled();
-    expect(api.notifications.getHabitatPrefs).toHaveBeenCalledWith("board-1");
-    expect(result.current.data).toEqual({
-      global: { preferences: { email: true }, email: "a@b.c" },
-      board: { preferences: { slack: true } },
-    });
+    await waitFor(() => expect(result.current.global.isSuccess && result.current.board.isSuccess).toBe(true));
+    expect(api.notifications.getGlobalPrefs).toHaveBeenCalledWith(expect.any(AbortSignal));
+    expect(api.notifications.getHabitatPrefs).toHaveBeenCalledWith("board-1", expect.any(AbortSignal));
+    expect(result.current.global.data).toEqual({ preferences: { email: true }, email: "a@b.c" });
+    expect(result.current.board.data).toEqual({ preferences: { slack: true } });
   });
 
   it("is disabled when habitatId is undefined", () => {
     const { result } = renderHook(() => useNotificationPrefs(undefined), {
       wrapper: createWrapper(),
     });
-    expect(result.current.fetchStatus).toBe("idle");
+    expect(result.current.global.fetchStatus).toBe("idle");
+    expect(result.current.board.fetchStatus).toBe("idle");
     expect(api.notifications.getGlobalPrefs).not.toHaveBeenCalled();
     expect(api.notifications.getHabitatPrefs).not.toHaveBeenCalled();
   });

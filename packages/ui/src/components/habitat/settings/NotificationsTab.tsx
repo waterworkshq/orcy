@@ -1,5 +1,6 @@
-import React, { useState, useEffect, useCallback, useImperativeHandle, forwardRef } from 'react';
+import React, { useState, useEffect, useRef, useId, useImperativeHandle, forwardRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import { Button } from '../../ui/Button.js';
 import { ToggleSwitch } from '../../ui/ToggleSwitch.js';
 import { api } from '../../../api/index.js';
 import { notify } from '../../../lib/toast.js';
@@ -34,78 +35,127 @@ export const NotificationsTab = forwardRef<NotificationsTabHandle, Notifications
   onSavingChange,
 }, ref) {
   const isSessionActive = useSessionLiveness();
-  const { data: prefsData, isLoading: prefsLoading } = useNotificationPrefs(habitatId);
+  const { global, board } = useNotificationPrefs(habitatId);
   const qc = useQueryClient();
+  const emailId = useId();
 
-  const [email, setEmail] = useState('');
-  const [globalPrefs, setGlobalPrefs] = useState<NotificationPreferences | null>(null);
-  const [boardPrefs, setBoardPrefs] = useState<NotificationPreferences | null>(null);
+  const [emailDraft, setEmailDraft] = useState<string>();
+  const [confirmedEmail, setConfirmedEmail] = useState<string>();
+  const [globalDraft, setGlobalDraft] = useState<Partial<NotificationPreferences>>();
+  const [boardDraft, setBoardDraft] = useState<Partial<NotificationPreferences>>();
   const [useBoardPrefs, setUseBoardPrefs] = useState(false);
   const [prefsSaving, setPrefsSaving] = useState(false);
+  const saveInFlight = useRef(false);
 
-  const activePrefs = useBoardPrefs ? boardPrefs : globalPrefs;
+  const savedEmail = global.data ? global.data.email ?? '' : confirmedEmail;
+  const activeQuery = useBoardPrefs ? board : global;
+  const activeDraft = useBoardPrefs ? boardDraft : globalDraft;
+  const setActiveDraft = useBoardPrefs ? setBoardDraft : setGlobalDraft;
+  const activePrefs = activeQuery.data?.preferences;
 
   useEffect(() => {
     onSavingChange?.(prefsSaving);
   }, [prefsSaving, onSavingChange]);
 
-  useEffect(() => {
-    if (prefsData) {
-      setEmail(prefsData.global.email ?? '');
-      setGlobalPrefs(prefsData.global.preferences);
-      setBoardPrefs(prefsData.board.preferences);
-    }
-  }, [prefsData]);
-
   function handlePrefToggle(key: keyof NotificationPreferences) {
-    if (!activePrefs) return;
-    const newPrefs = { ...activePrefs, [key]: !activePrefs[key] };
-    if (useBoardPrefs) {
-      setBoardPrefs(newPrefs);
-    } else {
-      setGlobalPrefs(newPrefs);
+    if (!activePrefs || saveInFlight.current) return;
+    setActiveDraft({
+      ...activeDraft,
+      [key]: !(activeDraft?.[key] ?? activePrefs[key]),
+    });
+  }
+
+  async function handleSave() {
+    if (saveInFlight.current || !isSessionActive() || (emailDraft === undefined && !activeDraft)) return;
+    saveInFlight.current = true;
+    setPrefsSaving(true);
+    const saved: string[] = [];
+    const failures: string[] = [];
+    const globalKey = queryKeys.notificationPrefs.global;
+
+    try {
+      if (emailDraft !== undefined) {
+        try {
+          const result = await api.notifications.updateEmail(emailDraft || null);
+          if (!isSessionActive()) return;
+          await qc.cancelQueries({ queryKey: globalKey });
+          if (!isSessionActive()) return;
+          const email = result.email ?? null;
+          const cached = qc.setQueryData<typeof global.data>(globalKey, (current) =>
+            current && { ...current, email }
+          );
+          setConfirmedEmail(email ?? '');
+          setEmailDraft(undefined);
+          saved.push('Email address');
+          if (!cached) void qc.invalidateQueries({ queryKey: globalKey });
+        } catch (err) {
+          failures.push(`Could not save email address. ${(err as Error).message}`);
+        }
+      }
+
+      if (!isSessionActive()) return;
+      if (activeDraft) {
+        try {
+          const result = useBoardPrefs
+            ? await api.notifications.updateHabitatPrefs(habitatId, activeDraft)
+            : await api.notifications.updateGlobalPrefs(activeDraft);
+          if (!isSessionActive()) return;
+          const key = useBoardPrefs ? queryKeys.notificationPrefs.habitat(habitatId) : globalKey;
+          await qc.cancelQueries({ queryKey: key });
+          if (!isSessionActive()) return;
+          if (useBoardPrefs) {
+            qc.setQueryData(key, result);
+          } else {
+            qc.setQueryData<typeof global.data>(key, (current) =>
+              current && { ...current, preferences: result.preferences }
+            );
+          }
+          setActiveDraft(undefined);
+          saved.push('Notification preferences');
+        } catch (err) {
+          failures.push(`Could not save notification preferences. ${(err as Error).message}`);
+        }
+      }
+
+      if (!isSessionActive()) return;
+      const savedMessage = saved.length === 2 ? 'Notification settings saved' : saved.map((item) => `${item} saved`).join(' ');
+      if (failures.length) {
+        notify.error([savedMessage && `${savedMessage}.`, ...failures].filter(Boolean).join(' '));
+      } else {
+        notify.success(savedMessage);
+      }
+    } finally {
+      saveInFlight.current = false;
+      if (isSessionActive()) setPrefsSaving(false);
     }
   }
 
-  const handleSave = useCallback(async () => {
-    setPrefsSaving(true);
-    try {
-      if (email !== undefined) {
-        await api.notifications.updateEmail(email || null);
-      }
-      if (!isSessionActive()) return;
-      if (useBoardPrefs && boardPrefs) {
-        const result = await api.notifications.updateHabitatPrefs(habitatId, boardPrefs);
-        setBoardPrefs(result.preferences);
-      } else if (globalPrefs) {
-        const result = await api.notifications.updateGlobalPrefs(globalPrefs);
-        setGlobalPrefs(result.preferences);
-      }
-      if (!isSessionActive()) return;
-      notify.success('Notification settings saved');
-      qc.invalidateQueries({ queryKey: queryKeys.notificationPrefs.habitat(habitatId) });
-    } catch (err) {
-      if (!isSessionActive()) return;
-      notify.error((err as Error).message);
-    } finally {
-      setPrefsSaving(false);
-    }
-  }, [email, useBoardPrefs, boardPrefs, habitatId, globalPrefs, qc, isSessionActive]);
-
-  useImperativeHandle(ref, () => ({ save: handleSave }), [handleSave]);
+  useImperativeHandle(ref, () => ({ save: handleSave }));
 
   return (
     <div className="space-y-4">
       <div>
-        <label className="mb-1 block text-sm font-medium">Email Address</label>
+        <label htmlFor={emailId} className="mb-1 block text-sm font-medium">Email Address</label>
         <input
+          id={emailId}
           type="email"
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
+          value={emailDraft ?? savedEmail ?? ''}
+          disabled={prefsSaving}
+          onChange={(e) => {
+            const value = e.target.value;
+            setEmailDraft(value === (savedEmail ?? '') ? undefined : value);
+          }}
           placeholder="your@email.com"
           className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
         />
         <p className="mt-1 text-xs text-muted-foreground">Required for receiving email notifications</p>
+        {global.isError && !global.data && (
+          <div className="mt-2 flex items-center gap-2 text-sm">
+            <p role="status">Could not load account notification settings.</p>
+            <Button type="button" size="sm" variant="outline" disabled={prefsSaving || global.isFetching}
+              onClick={() => void global.refetch()}>Retry account settings</Button>
+          </div>
+        )}
       </div>
 
       <div className="flex items-center justify-between border-b border-border pb-3">
@@ -114,20 +164,29 @@ export const NotificationsTab = forwardRef<NotificationsTabHandle, Notifications
           <p className="text-xs text-muted-foreground">Override global settings for this habitat</p>
         </div>
         <ToggleSwitch
+          aria-label="Per-Habitat Settings"
           checked={useBoardPrefs}
+          disabled={prefsSaving}
           onChange={(val) => setUseBoardPrefs(val)}
         />
       </div>
 
-      {prefsLoading ? (
+      {!activePrefs && activeQuery.isFetching ? (
         <div className="py-4 text-center text-sm text-muted-foreground">Loading...</div>
-      ) : (
+      ) : !activePrefs && useBoardPrefs && board.isError ? (
+        <div className="flex items-center gap-2 text-sm">
+          <p role="status">Could not load Habitat notification preferences.</p>
+          <Button type="button" size="sm" variant="outline" disabled={prefsSaving}
+            onClick={() => void board.refetch()}>Retry Habitat preferences</Button>
+        </div>
+      ) : activePrefs && (
         <div className="space-y-3">
           {PREF_LABELS.map(({ key, label, description }) => (
             <label key={key} className="flex items-start gap-3 cursor-pointer">
               <input
                 type="checkbox"
-                checked={!!(activePrefs?.[key])}
+                checked={!!(activeDraft?.[key] ?? activePrefs[key])}
+                disabled={prefsSaving}
                 onChange={() => handlePrefToggle(key)}
                 className="mt-0.5 h-4 w-4 rounded border-input text-primary focus:ring-primary"
               />

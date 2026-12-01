@@ -491,18 +491,19 @@ export function useChatIntegrations(habitatId: string | undefined) {
 }
 
 export function useNotificationPrefs(habitatId: string | undefined) {
-  return useQuery({
-    queryKey: queryKeys.notificationPrefs.habitat(habitatId ?? ""),
-    queryFn: async () => {
-      const [global, board] = await Promise.all([
-        api.notifications.getGlobalPrefs(),
-        api.notifications.getHabitatPrefs(habitatId!),
-      ]);
-      return { global, board };
-    },
+  const global = useQuery({
+    queryKey: queryKeys.notificationPrefs.global,
+    queryFn: ({ signal }) => api.notifications.getGlobalPrefs(signal),
     enabled: !!habitatId,
     staleTime: 5 * 60 * 1000,
   });
+  const board = useQuery({
+    queryKey: queryKeys.notificationPrefs.habitat(habitatId ?? ""),
+    queryFn: ({ signal }) => api.notifications.getHabitatPrefs(habitatId!, signal),
+    enabled: !!habitatId,
+    staleTime: 5 * 60 * 1000,
+  });
+  return { global, board };
 }
 
 export function useScheduledTasks(habitatId: string | undefined) {

@@ -736,6 +736,10 @@ When agents repeatedly struggle with the same type of problem, Orcy's triage sys
 
 ## Notifications and Automation Notify Actions
 
+### Habitat notification settings
+
+Open **Habitat Settings → Notifications** to edit the account email or notification preferences. **Save Notifications** updates the email only after you change it. To remove a saved address, clear the loaded field and save. If a read fails, use the retry button to reload those settings while keeping your edits. When a save reports that only part of it succeeded, **Save Notifications** retries the remaining changes.
+
 ### Automation notify authoring
 
 Notify actions no longer accept `mission_owner` or `channel` recipients, or per-notify channel overrides. Use `habitat_admins` for habitat operators, explicit human/agent recipients otherwise, and habitat notification subscription defaults for channels. Existing stored rules are not rewritten; a stored rule using an unsupported form fails that action with a named error and sends nothing.

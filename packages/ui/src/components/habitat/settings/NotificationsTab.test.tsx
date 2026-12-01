@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, waitFor, cleanup } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, cleanup } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { NotificationsTab, NotificationsTabHandle } from './NotificationsTab.js';
 
@@ -11,7 +11,6 @@ const mockUpdateHabitatPrefs = vi.fn();
 const mockUpdateEmail = vi.fn();
 const mockNotifySuccess = vi.fn();
 const mockNotifyError = vi.fn();
-const mockInvalidateQueries = vi.fn();
 
 vi.mock('../../../api/index.js', () => ({
   api: {
@@ -37,20 +36,6 @@ vi.mock('../../ui/ToggleSwitch.js', () => ({
     <button data-testid="toggle" onClick={() => onChange(!checked)} />
   ),
 }));
-
-vi.mock('../../ui/Button.js', () => ({
-  Button: ({ children, onClick, loading }: any) => (
-    <button onClick={onClick} disabled={loading}>{children}</button>
-  ),
-}));
-
-vi.mock('@tanstack/react-query', async () => {
-  const actual = await vi.importActual<any>('@tanstack/react-query');
-  return {
-    ...actual,
-    useQueryClient: () => ({ invalidateQueries: mockInvalidateQueries }),
-  };
-});
 
 function renderWithQC(ui: React.ReactElement) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -88,7 +73,7 @@ describe('NotificationsTab', () => {
     });
     mockUpdateGlobalPrefs.mockResolvedValue({ preferences: mockPrefs });
     mockUpdateHabitatPrefs.mockResolvedValue({ preferences: { ...mockPrefs, habitatId: 'b1' } });
-    mockUpdateEmail.mockResolvedValue({});
+    mockUpdateEmail.mockResolvedValue({ success: true, email: 'new@example.test' });
   });
 
   afterEach(() => {
@@ -148,9 +133,8 @@ describe('NotificationsTab', () => {
 
     renderWithQC(<NotificationsTab habitatId="b1" />);
 
-    await waitFor(() => {
-      expect(screen.getByText('Loading...')).toBeTruthy();
-    });
+    expect(await screen.findByRole('button', { name: 'Retry account settings' })).toBeTruthy();
+    expect(screen.queryByRole('checkbox')).toBeNull();
   });
 
   it('renders prefs from useNotificationPrefs', async () => {
@@ -174,7 +158,7 @@ describe('NotificationsTab', () => {
     expect(typeof ref.current!.save).toBe('function');
   });
 
-  it('save() calls updateEmail and updateGlobalPrefs in global mode', async () => {
+  it('save() writes only the edited global preference', async () => {
     const ref = React.createRef<NotificationsTabHandle>();
     renderWithQC(<NotificationsTab ref={ref} habitatId="b1" />);
 
@@ -182,47 +166,24 @@ describe('NotificationsTab', () => {
       expect(screen.getByDisplayValue('test@test.com')).toBeTruthy();
     });
 
-    await ref.current!.save();
+    fireEvent.click(screen.getByRole('checkbox', { name: /Task Assigned/ }));
+    await act(async () => { await ref.current!.save(); });
 
-    expect(mockUpdateEmail).toHaveBeenCalledWith('test@test.com');
-    expect(mockUpdateGlobalPrefs).toHaveBeenCalledWith(mockPrefs);
-    expect(mockNotifySuccess).toHaveBeenCalledWith('Notification settings saved');
+    expect(mockUpdateEmail).not.toHaveBeenCalled();
+    expect(mockUpdateGlobalPrefs).toHaveBeenCalledWith({ taskAssigned: false });
+    expect(mockNotifySuccess).toHaveBeenCalledWith('Notification preferences saved');
   });
 
-  it('save() calls updateHabitatPrefs when useBoardPrefs is true', async () => {
+  it('save() writes the edited Habitat preference in Habitat mode', async () => {
     const ref = React.createRef<NotificationsTabHandle>();
     renderWithQC(<NotificationsTab ref={ref} habitatId="b1" />);
+    fireEvent.click(screen.getByTestId('toggle'));
+    fireEvent.click(await screen.findByRole('checkbox', { name: /Task Assigned/ }));
+    await act(async () => { await ref.current!.save(); });
 
-    await waitFor(() => {
-      expect(screen.getByDisplayValue('test@test.com')).toBeTruthy();
-    });
-
-    screen.getByTestId('toggle').click();
-
-    await waitFor(() => {
-      expect(mockUpdateHabitatPrefs).not.toHaveBeenCalled();
-    });
-
-    await ref.current!.save();
-
-    expect(mockUpdateEmail).toHaveBeenCalledWith('test@test.com');
-    expect(mockUpdateHabitatPrefs).toHaveBeenCalledWith('b1', { ...mockPrefs, habitatId: 'b1' });
+    expect(mockUpdateEmail).not.toHaveBeenCalled();
+    expect(mockUpdateHabitatPrefs).toHaveBeenCalledWith('b1', { taskAssigned: false });
     expect(mockUpdateGlobalPrefs).not.toHaveBeenCalled();
-  });
-
-  it('save() invalidates notification prefs cache on success', async () => {
-    const ref = React.createRef<NotificationsTabHandle>();
-    renderWithQC(<NotificationsTab ref={ref} habitatId="b1" />);
-
-    await waitFor(() => {
-      expect(screen.getByDisplayValue('test@test.com')).toBeTruthy();
-    });
-
-    await ref.current!.save();
-
-    expect(mockInvalidateQueries).toHaveBeenCalledWith({
-      queryKey: ['notificationPrefs', 'b1'],
-    });
   });
 
   it('save() shows error toast on failure', async () => {
@@ -235,9 +196,10 @@ describe('NotificationsTab', () => {
       expect(screen.getByDisplayValue('test@test.com')).toBeTruthy();
     });
 
-    await ref.current!.save();
+    fireEvent.change(screen.getByLabelText('Email Address'), { target: { value: 'new@example.test' } });
+    await act(async () => { await ref.current!.save(); });
 
-    expect(mockNotifyError).toHaveBeenCalledWith('Network error');
+    expect(mockNotifyError).toHaveBeenCalledWith('Could not save email address. Network error');
     expect(mockNotifySuccess).not.toHaveBeenCalled();
   });
 });
