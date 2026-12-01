@@ -122,6 +122,7 @@ function toAuditQuery(habitatId: string, query: AuditEventQuery): AuditQueryInpu
     habitatId,
     since: query.since,
     until: query.until,
+    instantTimeBounds: true,
     entityType,
     entityTypes,
     entityId: query.entityId,
@@ -313,6 +314,7 @@ export function getAuditSummary(habitatId: string, since?: string, until?: strin
     habitatId,
     since,
     until,
+    instantTimeBounds: true,
     order: "asc",
   });
 

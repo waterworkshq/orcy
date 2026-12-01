@@ -27,6 +27,12 @@ export interface AuditQueryInput {
   includeHealthSnapshots?: boolean;
   limit?: number;
   offset?: number;
+  /**
+   * Read `since`/`until` as instants when they are explicit ISO timestamps,
+   * so equivalent offsets select the same events. Set for caller-supplied
+   * filters; internal canonical cutoffs (archival) keep text order.
+   */
+  instantTimeBounds?: boolean;
   referencedEntities?: readonly AuditEntityReferenceFilter[];
   /** Additional projection-level predicate, applied before warnings, summary, and pagination. */
   eventFilter?: (event: AuditEvent) => boolean;

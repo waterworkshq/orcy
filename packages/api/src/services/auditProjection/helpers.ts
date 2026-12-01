@@ -8,6 +8,8 @@ import type {
 import { AUDIT_SOURCES } from "@orcy/shared/types";
 import { normalizeAuditActorAndSource } from "../auditProjectionNormalizer.js";
 import type { AuditQueryInput } from "../auditQueryService.js";
+import { z } from "zod";
+import { storedDeadlineEpochMs } from "../../lib/storedDeadline.js";
 import { badRequest } from "../../errors.js";
 import { getDb } from "../../db/index.js";
 import { missions, tasks } from "../../db/schema/index.js";
@@ -55,11 +57,88 @@ export function normalizeFilters(input: AuditQueryInput): AuditQueryInput {
   return input;
 }
 
-/** Returns true when an {@link AuditEvent} satisfies every filter field of an {@link AuditQueryInput}. */
-export function matchesFilters(event: AuditEvent, query: AuditQueryInput): boolean {
+/**
+ * The explicit instants the API's own validators accept with offsets
+ * enabled: `YYYY-MM-DDTHH:MM:SS[.fraction]` followed by `Z` or `±HH:MM`,
+ * naming a real calendar instant.
+ */
+const EXPLICIT_INSTANT = z.string().datetime({ offset: true });
+
+/** An instant at the precision its text was written with. `Date` keeps whole milliseconds only. */
+interface AuditInstant {
+  ms: number;
+  /** Fraction digits beyond the milliseconds, without trailing zeros. */
+  digits: string;
+}
+
+/** A `since`/`until` bound resolved once per query. `instant` is null unless the text is an explicit instant. */
+interface AuditTimeBound {
+  text: string;
+  instant: AuditInstant | null;
+}
+
+/** Fraction digits beyond the three `Date` keeps, without trailing zeros. */
+const beyondMilliseconds = (text: string): string => (/\.\d{3}(\d+)/.exec(text)?.[1] ?? "").replace(/0+$/, "");
+
+/** Sign of `left − right`: whole milliseconds first, then any further fraction digits as written. */
+function compareInstants(left: AuditInstant, right: AuditInstant): number {
+  if (left.ms !== right.ms) return left.ms < right.ms ? -1 : 1;
+  const width = Math.max(left.digits.length, right.digits.length);
+  const a = left.digits.padEnd(width, "0");
+  const b = right.digits.padEnd(width, "0");
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
+ * Resolves the `since`/`until` bounds of an {@link AuditQueryInput} once, so
+ * per-event filtering never re-parses caller text.
+ */
+export function resolveTimeBounds(query: AuditQueryInput): { since?: AuditTimeBound; until?: AuditTimeBound } {
+  const resolve = (text: string | undefined): AuditTimeBound | undefined => {
+    if (!text) return undefined;
+    const explicit = query.instantTimeBounds && EXPLICIT_INSTANT.safeParse(text).success;
+    if (!explicit) return { text, instant: null };
+    // Engines differ on fractions longer than three digits, so those are parsed separately.
+    const ms = Date.parse(text.replace(/(\.\d{3})\d+/, "$1"));
+    return { text, instant: Number.isNaN(ms) ? null : { ms, digits: beyondMilliseconds(text) } };
+  };
+  return { since: resolve(query.since), until: resolve(query.until) };
+}
+
+/**
+ * Inclusive time bound. An explicit instant is compared with the instant the
+ * stored timestamp denotes — read as the overdue scan reads stored text, a
+ * missing zone being UTC — so equivalent offsets select the same events.
+ * Stored text that names no instant keeps text order against the bound's UTC
+ * form. Any other bound (date-only, offsetless, malformed) keeps text order
+ * against the text as supplied.
+ */
+function withinTimeBound(occurredAt: string, bound: AuditTimeBound, kind: "since" | "until"): boolean {
+  if (bound.instant === null) return kind === "since" ? occurredAt >= bound.text : occurredAt <= bound.text;
+  const at = storedDeadlineEpochMs(occurredAt);
+  let order: number;
+  if (at === null) {
+    const utc = `${new Date(bound.instant.ms).toISOString().slice(0, -1)}${bound.instant.digits}Z`;
+    order = occurredAt < utc ? -1 : occurredAt > utc ? 1 : 0;
+  } else {
+    order = compareInstants({ ms: at, digits: beyondMilliseconds(occurredAt) }, bound.instant);
+  }
+  return kind === "since" ? order >= 0 : order <= 0;
+}
+
+/**
+ * Returns true when an {@link AuditEvent} satisfies every filter field of an
+ * {@link AuditQueryInput}. `timeBounds` is resolved by the caller when many
+ * events share a query; see {@link resolveTimeBounds}.
+ */
+export function matchesFilters(
+  event: AuditEvent,
+  query: AuditQueryInput,
+  timeBounds = resolveTimeBounds(query),
+): boolean {
   if (event.habitatId !== query.habitatId) return false;
-  if (query.since && event.occurredAt < query.since) return false;
-  if (query.until && event.occurredAt > query.until) return false;
+  if (timeBounds.since && !withinTimeBound(event.occurredAt, timeBounds.since, "since")) return false;
+  if (timeBounds.until && !withinTimeBound(event.occurredAt, timeBounds.until, "until")) return false;
   if (query.entityType && event.entity.type !== query.entityType) return false;
   if (
     query.entityTypes &&

@@ -16,7 +16,7 @@ import type {
   AuditProjectionSet,
 } from "./types.js";
 import type { AuditQueryInput } from "../auditQueryService.js";
-import { matchesFilters, normalizeFilters, sortEvents } from "./helpers.js";
+import { matchesFilters, normalizeFilters, resolveTimeBounds, sortEvents } from "./helpers.js";
 
 function resolveSelectedEntityTypes(
   entityType: AuditQueryEntityType | undefined,
@@ -158,8 +158,9 @@ export function collectAuditProjection(input: AuditQueryInput): AuditProjectionS
     allCaveats.push(...result.caveats);
   }
 
+  const timeBounds = resolveTimeBounds(query);
   let filteredEvents = allEvents.filter(
-    (event) => matchesFilters(event, query) && (!query.eventFilter || query.eventFilter(event)),
+    (event) => matchesFilters(event, query, timeBounds) && (!query.eventFilter || query.eventFilter(event)),
   );
 
   if (query.referencedEntities && query.referencedEntities.length > 0) {

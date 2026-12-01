@@ -1384,6 +1384,10 @@ Automation Run, Notification Event/Delivery, and Plugin Run events each carry ty
 
 The ~21 source tables are read on-demand, each projected via a dedicated `project*Row` function into the canonical `AuditEvent` shape. No materialized `audit_events` table exists. This trades read cost for write simplicity — every domain keeps a single source of truth, and audit never drifts from the systems it observes.
 
+### Time Bounds
+
+`since`/`until` are inclusive. Caller-supplied bounds (events, export, summary, scheduled exports) are read as instants when written as an explicit ISO timestamp — the forms the API's timestamp validators accept with offsets enabled. Each stored timestamp is then read as the overdue scan reads it (a missing zone is UTC, legacy space-separated clock values included), so equivalent offsets select the same events; fraction digits beyond milliseconds are kept. Stored text that names no instant keeps text order against the bound's UTC form, and a date-only, offsetless or malformed bound keeps text order against the text as supplied. Raw `occurredAt` values and their text ordering are never rewritten. Archival compares its canonical cutoff by text order and is unchanged.
+
 ### Provenance Flow
 
 Fastify hooks seed an `AsyncLocalStorage` context with source/request/route/MCP metadata. The `withAuditProvenanceMetadata` helper stamps this into `metadata.audit` on every event write. On read, `normalizeAuditActorAndSource` unpacks it into the structured `AuditEvent.provenance` field, so the query layer reconstructs *who* acted, *through which* surface (REST route, MCP tool, webhook, internal interval), and from *what* origin — without callers threading provenance explicitly.
@@ -1399,7 +1403,7 @@ Every projected `AuditEvent.id` is `"prefix:<source-PK>"` (e.g. `task_event:<uui
 | `packages/api/src/services/auditQueryService.ts` | Public audit query seam — delegates to `collectAuditProjection`, applies pagination and truncation warnings |
 | `packages/api/src/services/auditProjection/collectAuditProjection.ts` | Internal pipeline — collector dispatch, filtering, actor enrichment, sorting (no pagination) |
 | `packages/api/src/services/auditProjection/catalog.ts` | Static 9-collector registry with `selectCollectors` and `assertCatalogCoverage` |
-| `packages/api/src/services/auditProjection/helpers.ts` | Shared helpers — `normalizeFilters`, `matchesFilters`, `sortEvents`, `sanitizeMetadata`, `resolveEntityReferences` |
+| `packages/api/src/services/auditProjection/helpers.ts` | Shared helpers — `normalizeFilters`, `resolveTimeBounds`, `matchesFilters`, `sortEvents`, `sanitizeMetadata`, `resolveEntityReferences` |
 | `packages/api/src/services/auditExportService.ts` | CSV/JSON/JSONL streaming exports with filters, presets, and metadata sanitization |
 | `packages/api/src/services/auditBundleService.ts` | Scoped evidence bundles for individual tasks or missions (pre-pagination `referencedEntities` scope) |
 | `packages/api/src/services/auditProvenanceContext.ts` | AsyncLocalStorage-based provenance injection via Fastify hooks |
