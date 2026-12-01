@@ -165,10 +165,10 @@ test("Sprint card expansion and lifecycle actions work independently with keyboa
 
   const newSprintBtn = page.getByRole("button", { name: /New Sprint/i });
   const activeExpand = page.getByRole("button", { name: /^Active Sprint\b/ });
-  const completeBtn = page.getByRole("button", { name: "Complete", exact: true });
+  const completeBtn = page.getByRole("button", { name: "Complete sprint Active Sprint", exact: true });
   const activeCancelBtn = page.getByRole("button", { name: "Cancel sprint Active Sprint", exact: true });
   const planExpand = page.getByRole("button", { name: /^Planned Sprint\b/ });
-  const startBtn = page.getByRole("button", { name: "Start", exact: true });
+  const startBtn = page.getByRole("button", { name: "Start sprint Planned Sprint", exact: true });
   const planCancelBtn = page.getByRole("button", { name: "Cancel sprint Planned Sprint", exact: true });
   const doneExpand = page.getByRole("button", { name: /^Done Sprint\b/ });
 

@@ -353,7 +353,9 @@ function SprintCard({
   const isActing = acting === sprint.id;
   const hasActions = sprint.status === "planning" || sprint.status === "active";
   const detailsId = useId();
-  const cancelLabel = sprint.name.trim() ? `Cancel sprint ${sprint.name}` : "Cancel sprint";
+  // Each lifecycle action is named after its Sprint: repeated "Start" / "Complete" buttons are otherwise indistinguishable.
+  const actionLabel = (action: string) =>
+    sprint.name.trim() ? `${action} sprint ${sprint.name}` : `${action} sprint`;
 
   const availableFeatures = useMemo(
     () => habitatFeatures.filter((f) => !sprint.committedMissionIds.includes(f.id)),
@@ -398,6 +400,7 @@ function SprintCard({
                 onClick={() => onStart(sprint.id)}
                 loading={isActing}
                 disabled={!!acting}
+                aria-label={actionLabel("Start")}
               >
                 <Play className="h-3 w-3" aria-hidden="true" /> Start
               </Button>
@@ -410,6 +413,7 @@ function SprintCard({
                 onClick={() => onComplete(sprint.id)}
                 loading={isActing}
                 disabled={!!acting}
+                aria-label={actionLabel("Complete")}
               >
                 <CheckCircle className="h-3 w-3" aria-hidden="true" /> Complete
               </Button>
@@ -420,8 +424,8 @@ function SprintCard({
               variant="ghost"
               onClick={() => onCancelRequest(sprint.id)}
               disabled={!!acting}
-              aria-label={cancelLabel}
-              title={cancelLabel}
+              aria-label={actionLabel("Cancel")}
+              title={actionLabel("Cancel")}
             >
               <XCircle className="h-3 w-3" aria-hidden="true" />
             </Button>

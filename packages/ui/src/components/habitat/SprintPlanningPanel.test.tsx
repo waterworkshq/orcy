@@ -513,7 +513,7 @@ describe("SprintPlanningPanel", () => {
 
       renderWithQC(<SprintPlanningPanel habitatId="hab-1" onClose={vi.fn()} />);
       const toggleBtn = screen.getByText("P").closest("button")!;
-      const startBtn = screen.getByRole("button", { name: /^Start$/ });
+      const startBtn = screen.getByRole("button", { name: /^Start sprint P$/ });
       const cancel = screen.getByRole("button", { name: /^Cancel sprint P$/ });
       expect(toggleBtn.getAttribute("aria-expanded")).toBe("false");
       expect(toggleBtn.contains(startBtn)).toBe(false);

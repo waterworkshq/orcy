@@ -130,9 +130,9 @@ describe("SprintPlanningPanel mounted SprintCard controls", () => {
     const planExpand = screen.getByRole("button", { name: /^Planned Sprint\b/ });
     const doneExpand = screen.getByRole("button", { name: /^Done Sprint\b/ });
 
-    const completeBtn = screen.getByRole("button", { name: /^Complete$/ });
+    const completeBtn = screen.getByRole("button", { name: "Complete sprint Active Sprint" });
     const activeCancelBtn = screen.getByRole("button", { name: "Cancel sprint Active Sprint" });
-    const startBtn = screen.getByRole("button", { name: /^Start$/ });
+    const startBtn = screen.getByRole("button", { name: "Start sprint Planned Sprint" });
     const planCancelBtn = screen.getByRole("button", { name: "Cancel sprint Planned Sprint" });
 
     expect(
@@ -166,7 +166,7 @@ describe("SprintPlanningPanel mounted SprintCard controls", () => {
     renderRealPanel();
 
     const planExpand = await screen.findByRole("button", { name: /^Planned Sprint\b/ });
-    const startBtn = screen.getByRole("button", { name: /^Start$/ });
+    const startBtn = screen.getByRole("button", { name: "Start sprint Planned Sprint" });
     const planCancelBtn = screen.getByRole("button", { name: "Cancel sprint Planned Sprint" });
 
     for (const control of [planExpand, startBtn, planCancelBtn]) {
@@ -206,8 +206,8 @@ describe("SprintPlanningPanel mounted SprintCard controls", () => {
 
     const activeExpand = await screen.findByRole("button", { name: /^Active Sprint\b/ });
     const planExpand = screen.getByRole("button", { name: /^Planned Sprint\b/ });
-    const startBtn = screen.getByRole("button", { name: /^Start$/ });
-    const completeBtn = screen.getByRole("button", { name: /^Complete$/ });
+    const startBtn = screen.getByRole("button", { name: "Start sprint Planned Sprint" });
+    const completeBtn = screen.getByRole("button", { name: "Complete sprint Active Sprint" });
     const planCancelBtn = screen.getByRole("button", { name: "Cancel sprint Planned Sprint" });
 
     fireEvent.click(startBtn);
@@ -254,9 +254,9 @@ describe("SprintPlanningPanel mounted SprintCard controls", () => {
     renderRealPanel();
 
     const planExpand = await screen.findByRole("button", { name: /^Planned Sprint\b/ });
-    const startBtn = screen.getByRole("button", { name: /^Start$/ });
+    const startBtn = screen.getByRole("button", { name: "Start sprint Planned Sprint" });
     const planCancelBtn = screen.getByRole("button", { name: "Cancel sprint Planned Sprint" });
-    const completeBtn = screen.getByRole("button", { name: /^Complete$/ });
+    const completeBtn = screen.getByRole("button", { name: "Complete sprint Active Sprint" });
     const activeCancelBtn = screen.getByRole("button", { name: "Cancel sprint Active Sprint" });
 
     fireEvent.click(startBtn);
