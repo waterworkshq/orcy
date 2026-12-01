@@ -31,6 +31,8 @@ import type {
   LearningLoopPolicyRow,
   ExtractionRunHistoryEntry,
   ExtractionRunDisposition,
+  ExtractionWorkStatus,
+  ExtractionAttemptStatus,
 } from "../../../types/index.js";
 
 interface LearningLoopTabProps {
@@ -485,6 +487,66 @@ type EnsureFeedback = {
   description?: string;
 };
 
+function formatPositiveCandidateDetails(candidates: {
+  emitted?: unknown;
+  validated?: unknown;
+  rejected?: unknown;
+}): string | null {
+  const details: string[] = [];
+  if (
+    typeof candidates.rejected === "number" &&
+    Number.isFinite(candidates.rejected) &&
+    candidates.rejected > 0
+  ) {
+    details.push(`${candidates.rejected} rejected`);
+  }
+  if (
+    typeof candidates.emitted === "number" &&
+    Number.isFinite(candidates.emitted) &&
+    candidates.emitted > 0
+  ) {
+    details.push(`${candidates.emitted} emitted`);
+  }
+  if (
+    typeof candidates.validated === "number" &&
+    Number.isFinite(candidates.validated) &&
+    candidates.validated > 0
+  ) {
+    details.push(`${candidates.validated} validated`);
+  }
+  return details.length > 0 ? details.join(", ") : null;
+}
+
+function formatExecutedCounts(
+  persisted: number,
+  deduplicated: number,
+  rejected: unknown,
+): string {
+  const base = `${persisted} persisted, ${deduplicated} deduplicated`;
+  if (typeof rejected === "number" && Number.isFinite(rejected) && rejected > 0) {
+    return `${base}, ${rejected} rejected`;
+  }
+  return base;
+}
+
+function resolveDeduplicatedStatus(
+  workStatus: ExtractionWorkStatus | undefined,
+  attemptStatus: ExtractionAttemptStatus | undefined,
+): ExtractionWorkStatus | undefined {
+  if (workStatus === "failed" || attemptStatus === "failed") return "failed";
+  if (workStatus === "partial" || attemptStatus === "partial") return "partial";
+  if (workStatus === "running" || attemptStatus === "running") return "running";
+  if (workStatus === "pending") return "pending";
+  if (workStatus === "skipped" || attemptStatus === "skipped") return "skipped";
+  if (
+    workStatus === "succeeded" &&
+    (attemptStatus === undefined || attemptStatus === "succeeded")
+  ) {
+    return "succeeded";
+  }
+  return workStatus ?? attemptStatus;
+}
+
 /**
  * Map a resolved Ensure disposition to user-facing feedback without
  * inventing completion or inferring which enable switch caused a skip.
@@ -512,14 +574,17 @@ function describeEnsureOutcome(result: ExtractionRunDisposition | unknown): Ensu
           return { level: "success", message: "Ensure run completed" };
         }
         if (c.persisted === 0 && c.deduplicated === 0) {
+          const detail = formatPositiveCandidateDetails(c);
           return {
             level: "success",
-            message: "Ensure run completed — 0 findings",
+            message: detail
+              ? `Ensure run completed — 0 findings (${detail})`
+              : "Ensure run completed — 0 findings",
           };
         }
         return {
           level: "success",
-          message: `Ensure run completed (${c.persisted} persisted, ${c.deduplicated} deduplicated)`,
+          message: `Ensure run completed (${formatExecutedCounts(c.persisted, c.deduplicated, c.rejected)})`,
         };
       }
 
@@ -539,7 +604,7 @@ function describeEnsureOutcome(result: ExtractionRunDisposition | unknown): Ensu
         return {
           level: "warning",
           message: hasCounts
-            ? `Ensure run partially executed (${c.persisted} persisted, ${c.deduplicated} deduplicated)`
+            ? `Ensure run partially executed (${formatExecutedCounts(c.persisted, c.deduplicated, c.rejected)})`
             : "Ensure run partially executed",
           description,
         };
@@ -566,7 +631,7 @@ function describeEnsureOutcome(result: ExtractionRunDisposition | unknown): Ensu
         case "window_invalid":
           return {
             level: "warning",
-            message: "Ensure skipped — policy window configuration is invalid; no new work ran.",
+            message: "Ensure skipped — policy configuration is invalid; no new work ran.",
           };
         default:
           return {
@@ -578,7 +643,10 @@ function describeEnsureOutcome(result: ExtractionRunDisposition | unknown): Ensu
 
     case "deduplicated": {
       const hasAttempt = disposition.attempt !== null && disposition.attempt !== undefined;
-      const existingStatus = disposition.attempt?.status ?? disposition.workItem?.status;
+      const existingStatus = resolveDeduplicatedStatus(
+        disposition.workItem?.status,
+        disposition.attempt?.status,
+      );
       const attemptError =
         typeof disposition.attempt?.error === "string"
           ? disposition.attempt.error.trim()

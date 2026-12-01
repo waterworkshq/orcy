@@ -292,11 +292,89 @@ describe("Learning Loop Ensure mounted settings outcome feedback", () => {
     });
 
     const message = String(notifySuccessSpy.mock.calls[0]?.[0] ?? "");
-    expect(message).toMatch(/completed/i);
-    expect(message).toMatch(/0 findings/i);
+    expect(message).toBe("Ensure run completed — 0 findings");
+    expect(message).not.toMatch(/rejected|emitted|validated/i);
 
     expect(notifyInfoSpy).not.toHaveBeenCalled();
     expect(notifyWarningSpy).not.toHaveBeenCalled();
+    expect(notifyErrorSpy).not.toHaveBeenCalled();
+    expect(counters.ensureCalls).toBe(1);
+
+    await waitFor(() => {
+      expect(counters.policyFetches).toBeGreaterThanOrEqual(2);
+      expect(counters.runFetches).toBeGreaterThanOrEqual(2);
+    });
+  });
+
+  it("distinguishes zero persisted findings with rejected candidates from a true zero using reported counts", async () => {
+    const rejectedZeroDisposition: ExtractionRunDisposition = {
+      kind: "executed",
+      workItem: makeWorkItem({ status: "succeeded" }),
+      attempt: makeAttempt({ status: "succeeded", candidateCount: 3, persistedCount: 0 }),
+      outcome: "succeeded",
+      sources: [
+        {
+          sourceType: "task_lifecycle_audit",
+          completeness: "complete",
+          observationCount: 4,
+          warnings: [],
+          watermarkAdvanced: true,
+        },
+      ],
+      candidates: { emitted: 3, validated: 1, persisted: 0, deduplicated: 0, rejected: 3 },
+    };
+    const counters = stubMountedExtractionTransport(() =>
+      Response.json({ result: rejectedZeroDisposition }),
+    );
+
+    mountSettings();
+    await openLearningLoopAndTriggerEnsure();
+
+    await waitFor(() => {
+      expect(notifySuccessSpy).toHaveBeenCalledTimes(1);
+    });
+
+    const message = String(notifySuccessSpy.mock.calls[0]?.[0] ?? "");
+    expect(message).toMatch(/0 findings/i);
+    expect(message).toMatch(/3 rejected/i);
+    expect(message).toMatch(/3 emitted/i);
+    expect(message).toMatch(/1 validated/i);
+    expect(notifyInfoSpy).not.toHaveBeenCalled();
+    expect(notifyWarningSpy).not.toHaveBeenCalled();
+    expect(notifyErrorSpy).not.toHaveBeenCalled();
+    expect(counters.ensureCalls).toBe(1);
+
+    await waitFor(() => {
+      expect(counters.policyFetches).toBeGreaterThanOrEqual(2);
+      expect(counters.runFetches).toBeGreaterThanOrEqual(2);
+    });
+  });
+
+  it("uses general policy configuration wording for window_invalid while preserving no-new-work semantics", async () => {
+    const invalidPolicyDisposition: ExtractionRunDisposition = {
+      kind: "skipped",
+      reason: "window_invalid",
+      policyId: "pol-1",
+    };
+    const counters = stubMountedExtractionTransport(() =>
+      Response.json({ result: invalidPolicyDisposition }),
+    );
+
+    mountSettings();
+    await openLearningLoopAndTriggerEnsure();
+
+    await waitFor(() => {
+      expect(notifyWarningSpy).toHaveBeenCalledTimes(1);
+    });
+
+    const message = String(notifyWarningSpy.mock.calls[0]?.[0] ?? "");
+    expect(message).toMatch(/skipped/i);
+    expect(message).toMatch(/policy configuration is invalid/i);
+    expect(message).toMatch(/no new work ran/i);
+    expect(message).not.toMatch(/policy window/i);
+    expect(message).not.toMatch(/completed|succeeded/i);
+    expect(notifySuccessSpy).not.toHaveBeenCalled();
+    expect(notifyInfoSpy).not.toHaveBeenCalled();
     expect(notifyErrorSpy).not.toHaveBeenCalled();
     expect(counters.ensureCalls).toBe(1);
 
@@ -456,11 +534,12 @@ describe("Learning Loop Ensure mounted settings outcome feedback", () => {
     expect(counters.ensureCalls).toBe(1);
   });
 
-  it("reports deduplicated running, partial, and previously succeeded work without calling notify.success", async () => {
+  it("reports deduplicated running, partial, previously succeeded, and workItem/attempt disagreement without calling notify.success", async () => {
     const cases: Array<{
       disposition: ExtractionRunDisposition;
       expectedSpy: () => ReturnType<typeof vi.spyOn>;
       expectedText: RegExp;
+      forbiddenText?: RegExp;
     }> = [
       {
         disposition: {
@@ -489,6 +568,26 @@ describe("Learning Loop Ensure mounted settings outcome feedback", () => {
         expectedSpy: () => notifyInfoSpy,
         expectedText: /already succeeded/i,
       },
+      {
+        disposition: {
+          kind: "deduplicated",
+          workItem: makeWorkItem({ status: "pending", completedByAttemptId: null }),
+          attempt: makeAttempt({ status: "succeeded" }),
+        },
+        expectedSpy: () => notifyInfoSpy,
+        expectedText: /already pending/i,
+        forbiddenText: /succeeded|completed/i,
+      },
+      {
+        disposition: {
+          kind: "deduplicated",
+          workItem: makeWorkItem({ status: "running", completedByAttemptId: null }),
+          attempt: makeAttempt({ status: "succeeded" }),
+        },
+        expectedSpy: () => notifyInfoSpy,
+        expectedText: /already running/i,
+        forbiddenText: /succeeded|completed/i,
+      },
     ];
 
     for (const c of cases) {
@@ -508,6 +607,9 @@ describe("Learning Loop Ensure mounted settings outcome feedback", () => {
       const message = String(spy.mock.calls[0]?.[0] ?? "");
       expect(message).toMatch(/deduplicated/i);
       expect(message).toMatch(c.expectedText);
+      if (c.forbiddenText) {
+        expect(message).not.toMatch(c.forbiddenText);
+      }
       expect(message).toMatch(/no new run started/i);
       expect(notifySuccessSpy).not.toHaveBeenCalled();
       expect(counters.ensureCalls).toBe(1);

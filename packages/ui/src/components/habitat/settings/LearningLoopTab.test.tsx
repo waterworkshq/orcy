@@ -406,7 +406,7 @@ describe("LearningLoopTab", () => {
       expect(mockNotifySuccess).not.toHaveBeenCalled();
     });
 
-    it("reports skipped/window_invalid as warning", async () => {
+    it("reports skipped/window_invalid as warning with policy configuration wording", async () => {
       mockListPolicies.mockResolvedValue([enabledPolicy]);
       mockEnsureRun.mockResolvedValue({
         kind: "skipped",
@@ -418,14 +418,14 @@ describe("LearningLoopTab", () => {
 
       await waitFor(() => {
         expect(mockNotifyWarning).toHaveBeenCalledWith(
-          expect.stringMatching(/window configuration is invalid/i),
+          "Ensure skipped — policy configuration is invalid; no new work ran.",
           undefined,
         );
       });
       expect(mockNotifySuccess).not.toHaveBeenCalled();
     });
 
-    it("reports executed full success with findings and zero findings via notify.success", async () => {
+    it("reports executed full success with zero findings via notify.success without inventing omitted counts", async () => {
       mockListPolicies.mockResolvedValue([enabledPolicy]);
       mockEnsureRun.mockResolvedValueOnce({
         kind: "executed",
@@ -438,6 +438,43 @@ describe("LearningLoopTab", () => {
       await waitFor(() => {
         expect(mockNotifySuccess).toHaveBeenCalledWith("Ensure run completed — 0 findings", undefined);
       });
+    });
+
+    it("reports rejected count without inventing omitted emitted/validated counts when persisted is zero", async () => {
+      mockListPolicies.mockResolvedValue([enabledPolicy]);
+      mockEnsureRun.mockResolvedValueOnce({
+        kind: "executed",
+        outcome: "succeeded",
+        candidates: { persisted: 0, deduplicated: 0, rejected: 2 },
+      });
+
+      await triggerEnsure();
+
+      await waitFor(() => {
+        expect(mockNotifySuccess).toHaveBeenCalledWith(
+          "Ensure run completed — 0 findings (2 rejected)",
+          undefined,
+        );
+      });
+    });
+
+    it("keeps failed/partial attempt diagnostics when deduplicated workItem is pending", async () => {
+      mockListPolicies.mockResolvedValue([enabledPolicy]);
+      mockEnsureRun.mockResolvedValueOnce({
+        kind: "deduplicated",
+        workItem: { status: "pending" },
+        attempt: { status: "failed", error: "Adapter timeout" },
+      });
+
+      await triggerEnsure();
+
+      await waitFor(() => {
+        expect(mockNotifyError).toHaveBeenCalledWith(
+          "Ensure deduplicated — existing extraction work failed; no new run started.",
+          { description: "Adapter timeout" },
+        );
+      });
+      expect(mockNotifySuccess).not.toHaveBeenCalled();
     });
 
     it("reports executed partial via notify.warning", async () => {
