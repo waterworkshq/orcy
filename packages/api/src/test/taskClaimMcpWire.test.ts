@@ -137,6 +137,7 @@ async function startLookupFaultProxy(): Promise<{
   starts: number;
   updates: number;
   approvals: number;
+  rejections: number;
   close: () => Promise<void>;
 }> {
   const { hostname, port } = new URL(baseUrl);
@@ -148,6 +149,7 @@ async function startLookupFaultProxy(): Promise<{
     starts: number;
     updates: number;
     approvals: number;
+    rejections: number;
     close: () => Promise<void>;
   } = {
     url: "",
@@ -157,11 +159,13 @@ async function startLookupFaultProxy(): Promise<{
     starts: 0,
     updates: 0,
     approvals: 0,
+    rejections: 0,
     close: async () => {},
   };
   const server = http.createServer((req, res) => {
     if (req.method === "POST" && /^\/api\/tasks\/[^/]+\/start$/.test(req.url ?? "")) proxy.starts++;
     if (req.method === "POST" && /^\/api\/tasks\/[^/]+\/approve$/.test(req.url ?? "")) proxy.approvals++;
+    if (req.method === "POST" && /^\/api\/tasks\/[^/]+\/reject$/.test(req.url ?? "")) proxy.rejections++;
     if (req.method === "PATCH" && /^\/api\/tasks\/[^/?]+$/.test(req.url ?? "")) proxy.updates++;
     if (req.method === "GET" && /^\/api\/agents\/[^/]+$/.test(req.url ?? "")) proxy.lookups++;
     if (proxy.armed && req.method === "GET" && /^\/api\/agents\/[^/]+$/.test(req.url ?? "")) {
@@ -938,5 +942,75 @@ describe("local MCP Task approval receipts — served MCP wire", () => {
     expect(reviewDecisionCount(taskId)).toBe(decisionsBefore);
     expect(taskRow(taskId).status).toBe("submitted");
     expect(requirementRow(taskId).approvedGeneration).toBeNull();
+  }, 60_000);
+});
+
+describe("local MCP Task rejection receipts — served MCP wire", () => {
+  it.each([
+    { lookup: "unavailable (503)", lookupStatus: 503, assignedAgentName: null },
+    { lookup: "healthy", lookupStatus: 200, assignedAgentName: "claim-mcp-agent" },
+    { lookup: "missing (404)", lookupStatus: 404, assignedAgentName: null },
+  ])("returns the committed rejection when the name lookup is $lookup", async ({
+    lookupStatus,
+    assignedAgentName,
+  }) => {
+    const taskId = await submitTwoReviewerTask(`rejection-${lookupStatus}`);
+    const before = taskRepo.getTaskById(taskId)!;
+    expect(before.status).toBe("submitted");
+    expect(before.executionToken).toEqual(expect.any(String));
+
+    const reason = "Please revise the synthetic work result";
+    const rejectionsBefore = proxy.rejections;
+    const lookupsBefore = proxy.lookups;
+    proxy.lookupStatus = lookupStatus;
+    proxy.armed = lookupStatus !== 200;
+    try {
+      const result = await rivalMcp.callTool({ action: "reject", taskId, reason });
+
+      expect(proxy.rejections - rejectionsBefore).toBe(1);
+      expect(proxy.lookups - lookupsBefore).toBeGreaterThan(0);
+      const persisted = {
+        id: taskId,
+        status: "rejected",
+        rejectionReason: reason,
+        rejectedCount: before.rejectedCount + 1,
+        assignedAgentId: claimant.id,
+        executionToken: before.executionToken,
+      };
+      expect(taskRepo.getTaskById(taskId)).toMatchObject(persisted);
+      expect(result.isError, result.content[0].text).toBeFalsy();
+      expect(toolJson(result)).toMatchObject({
+        success: true,
+        task: { ...persisted, assignedAgentName },
+      });
+    } finally {
+      proxy.armed = false;
+      proxy.lookupStatus = 503;
+    }
+  }, 60_000);
+
+  it("preserves a real rejection refusal and skips the name lookup", async () => {
+    const taskId = await submitTwoReviewerTask("rejection-refused");
+    // A partial approval consumes this agent's pending reviewer assignment.
+    const partial = await rivalMcp.callTool({ action: "approve", taskId });
+    expect(partial.isError).toBeFalsy();
+    const before = taskRepo.getTaskById(taskId)!;
+    expect(before.status).toBe("submitted");
+    const decisionsBefore = reviewDecisionCount(taskId);
+    const rejectionsBefore = proxy.rejections;
+    const lookupsBefore = proxy.lookups;
+
+    const refused = await rivalMcp.callTool({
+      action: "reject",
+      taskId,
+      reason: "This reviewer has already decided",
+    });
+
+    expect(refused.isError).toBe(true);
+    expect(refused.content[0].text).toContain("403");
+    expect(proxy.rejections - rejectionsBefore).toBe(1);
+    expect(proxy.lookups - lookupsBefore).toBe(0);
+    expect(taskRepo.getTaskById(taskId)).toEqual(before);
+    expect(reviewDecisionCount(taskId)).toBe(decisionsBefore);
   }, 60_000);
 });
