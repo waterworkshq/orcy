@@ -1,10 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { execSync } from 'node:child_process';
+import { execFileSync, execSync } from 'node:child_process';
 import { ORCY_PATHS } from '@orcy/shared';
 import type { InstallContext } from './context.js';
 import { record } from './manifest.js';
+import { shellQuote } from './shell-quote.js';
 
 const PID_FILE = path.join(ORCY_PATHS.run, 'api.pid');
 const WRAPPER_SCRIPT = path.join(ORCY_PATHS.bin, 'orcy-api-wrapper');
@@ -59,8 +60,62 @@ WantedBy=default.target
   }
 }
 
+function escapePlistString(value: string): string {
+  return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+}
+
+function writeLaunchdWrapper(wrapperPath: string, content: string): void {
+  const binDir = path.dirname(wrapperPath);
+  fs.mkdirSync(binDir, { recursive: true });
+  // Stage in a private directory on the same filesystem so a loaded job
+  // always sees a complete wrapper, including during a reinstall.
+  const stagingDir = fs.mkdtempSync(path.join(binDir, '.orcy-api-wrapper-'));
+  try {
+    const staged = path.join(stagingDir, 'wrapper');
+    const fd = fs.openSync(staged, 'wx', 0o600);
+    try {
+      fs.writeFileSync(fd, content);
+      fs.fchmodSync(fd, 0o755);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(staged, wrapperPath);
+  } finally {
+    fs.rmSync(stagingDir, { recursive: true, force: true });
+  }
+
+  // Persist the published wrapper before recording it or loading the plist.
+  let dirFd: number | undefined;
+  try {
+    dirFd = fs.openSync(binDir, 'r');
+    fs.fsyncSync(dirFd);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code !== 'EINVAL' && code !== 'ENOSYS' && code !== 'ENOTSUP') throw err;
+  } finally {
+    if (dirFd !== undefined) {
+      try { fs.closeSync(dirFd); } catch { /* best effort */ }
+    }
+  }
+}
+
 function installLaunchd(ctx: InstallContext): boolean {
-  const plistPath = path.join(os.homedir(), 'Library', 'LaunchAgents', 'ai.orcy.api.plist');
+  const wrapperPath = path.join(ctx.binDir, 'orcy-api-wrapper');
+  const pidFile = path.join(ctx.runDir, 'api.pid');
+  const apiEntrypoint = path.join(ctx.orcyHome, 'node_modules', '@orcy', 'api', 'dist', 'index.js');
+  // launchd has a minimal PATH. Use the installer's Node directly and let
+  // the API load .env from the installed working directory.
+  const wrapper = `#!/bin/sh
+set -e
+cd ${shellQuote(ctx.orcyHome)}
+echo "$$" > ${shellQuote(pidFile)}
+exec ${shellQuote(process.execPath)} ${shellQuote(apiEntrypoint)} "$@"
+`;
+  writeLaunchdWrapper(wrapperPath, wrapper);
+  record({ path: wrapperPath, action: 'created' });
+
+  const plistPath = path.join(ctx.homeDir, 'Library', 'LaunchAgents', 'ai.orcy.api.plist');
   const content = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -69,7 +124,7 @@ function installLaunchd(ctx: InstallContext): boolean {
   <string>ai.orcy.api</string>
   <key>ProgramArguments</key>
   <array>
-    <string>${WRAPPER_SCRIPT}</string>
+    <string>${escapePlistString(wrapperPath)}</string>
   </array>
   <key>RunAtLoad</key>
   <true/>
@@ -81,12 +136,14 @@ function installLaunchd(ctx: InstallContext): boolean {
   <key>EnvironmentVariables</key>
   <dict>
     <key>ORCY_API_URL</key>
-    <string>${ctx.apiUrl}</string>
+    <string>${escapePlistString(ctx.apiUrl)}</string>
+    <key>NODE_ENV</key>
+    <string>production</string>
   </dict>
   <key>StandardOutPath</key>
-  <string>${ctx.logsDir}/api.log</string>
+  <string>${escapePlistString(path.join(ctx.logsDir, 'api.log'))}</string>
   <key>StandardErrorPath</key>
-  <string>${ctx.logsDir}/api-error.log</string>
+  <string>${escapePlistString(path.join(ctx.logsDir, 'api-error.log'))}</string>
 </dict>
 </plist>
 `;
@@ -99,11 +156,13 @@ function installLaunchd(ctx: InstallContext): boolean {
     // Guard: launchctl bootstrap is NOT idempotent — it errors if the job is
     // already loaded. Check via launchctl print; only bootstrap if absent.
     try {
-      execSync(`launchctl print gui/${uid}/ai.orcy.api`, { stdio: 'ignore' });
+      execFileSync('launchctl', ['print', `gui/${uid}/ai.orcy.api`], { stdio: 'ignore' });
     } catch {
-      execSync(`launchctl bootstrap gui/${uid} ${plistPath}`, { stdio: 'ignore' });
+      execFileSync('launchctl', ['bootstrap', `gui/${uid}`, plistPath], { stdio: 'ignore' });
+      console.log('launchd service installed and loaded');
+      return true;
     }
-    console.log('launchd service installed and started');
+    console.log('launchd service is already loaded');
     return true;
   } catch (err) {
     console.error('Failed to start launchd service:', err instanceof Error ? err.message : 'unknown');

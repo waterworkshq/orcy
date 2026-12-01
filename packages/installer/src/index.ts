@@ -113,7 +113,7 @@ service
   .description("Install and enable the service")
   .action(() => {
     const ctx = getContext();
-    installService(ctx);
+    if (!installService(ctx)) process.exitCode = 1;
   });
 
 service
