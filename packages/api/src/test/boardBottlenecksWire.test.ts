@@ -13,6 +13,7 @@
  * again without one side failing.
  */
 
+import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -32,7 +33,8 @@ import * as missionRepo from "../repositories/mission.js";
 import * as orgRepo from "../repositories/organization.js";
 import * as teamRepo from "../repositories/team.js";
 
-const TEST_JWT_SECRET = "bottleneck-wire-contract-secret-at-least-32-chars";
+/** Test-only signing key — never the runtime fallback, and never the ambient `JWT_SECRET`. */
+const TEST_JWT_SECRET = randomBytes(32).toString("hex");
 const NOW = "2026-06-05T12:00:00.000Z";
 
 interface WireWarning {
@@ -67,8 +69,16 @@ const FIXTURE = JSON.parse(
 
 const token = (id: string) => jwt.sign({ sub: id, username: id, role: "editor" }, TEST_JWT_SECRET, { issuer: "orcy" });
 
+/** Fail the contract if the route omits `generatedAt` or serves anything other than a canonical UTC ISO timestamp. */
+function requireIsoTimestamp(value: unknown): void {
+  if (typeof value !== "string" || Number.isNaN(Date.parse(value)) || new Date(value).toISOString() !== value) {
+    throw new Error(`Expected generatedAt to be a canonical ISO timestamp, received ${String(value)}`);
+  }
+}
+
 /** Replace the unpredictable identifiers so the whole served document can be compared with the committed fixture. */
 function normalize(response: WireResponse, habitatId: string, columnId?: string): WireResponse {
+  requireIsoTimestamp(response.generatedAt);
   return {
     ...response,
     habitatId: response.habitatId === habitatId ? "__HABITAT_ID__" : response.habitatId,
