@@ -211,9 +211,9 @@ export const extractionApi = {
   // Manual execution controls
   //
   // Mounted under `/habitats/:habitatId/extraction/*` in
-  // `packages/api/src/routes/extraction.ts`. Execution endpoints return
-  // `{ result: ExtractionRunDisposition }` and are unwrapped to the
-  // disposition here.
+  // `packages/api/src/routes/extraction.ts`. `ensureRun` unwraps
+  // `{ result: ExtractionRunDisposition }` to the disposition;
+  // `freshRerun` and `dryRun` still unwrap `{ result: unknown }`.
   // ──────────────────────────────────────────────────────────────
 
   /** Manual ensure — replay extraction for dedup/convergence and return its disposition. */

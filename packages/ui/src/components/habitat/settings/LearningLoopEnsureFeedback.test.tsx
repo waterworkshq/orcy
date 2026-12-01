@@ -564,21 +564,41 @@ describe("Learning Loop Ensure mounted settings outcome feedback", () => {
 
     await openLearningLoopAndTriggerEnsure();
 
+    await waitFor(() => {
+      expect(counters.ensureCalls).toBe(1);
+    });
+
     act(() => {
       switchAccount();
     });
 
+    let bodyParsed = false;
+    const response = Response.json({
+      result: {
+        kind: "skipped",
+        reason: "disabled",
+        policyId: "pol-1",
+      } satisfies ExtractionRunDisposition,
+    });
+    const originalJson = response.json.bind(response);
+    response.json = async () => {
+      const parsed = await originalJson();
+      bodyParsed = true;
+      return parsed;
+    };
+
     await act(async () => {
-      resolveEnsure(
-        Response.json({
-          result: {
-            kind: "skipped",
-            reason: "disabled",
-            policyId: "pol-1",
-          } satisfies ExtractionRunDisposition,
-        }),
-      );
+      resolveEnsure(response);
       await ensurePromise;
+    });
+
+    await waitFor(() => {
+      expect(bodyParsed).toBe(true);
+    });
+    // Flush mutation microtasks after JSON parsing so onSuccess would have run if unguarded.
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
     });
 
     expect(counters.ensureCalls).toBe(1);
