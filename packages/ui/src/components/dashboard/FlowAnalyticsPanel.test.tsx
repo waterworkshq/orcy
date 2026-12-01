@@ -32,7 +32,7 @@ const bottlenecks: BottleneckResponse = {
   habitatId: "habitat-1",
   days: 30,
   generatedAt: "2026-06-05T00:00:00.000Z",
-  findings: [
+  bottlenecks: [
     {
       columnId: "doing",
       columnName: "Doing",
@@ -63,7 +63,7 @@ describe("FlowAnalyticsData", () => {
     render(
       <FlowAnalyticsData
         flow={{ ...flow, data: [], warnings: [] }}
-        bottlenecks={{ ...bottlenecks, findings: [] }}
+        bottlenecks={{ ...bottlenecks, bottlenecks: [] }}
       />,
     );
 

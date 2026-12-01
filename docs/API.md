@@ -2365,10 +2365,26 @@ Get habitat bottleneck findings from dwell-time samples, WIP limits, and blocked
 {
   "habitatId": "habitat-uuid",
   "days": 30,
-  "findings": [{ "type": "wip_exceeded", "severity": "medium", "confidence": "high", "recommendation": "Reduce work in progress before pulling more work." }],
-  "warnings": []
+  "generatedAt": "2026-06-05T12:00:00.000Z",
+  "bottlenecks": [
+    {
+      "columnId": "column-uuid",
+      "columnName": "Doing",
+      "severity": "high",
+      "signal": "wip_exceeded",
+      "confidence": "high",
+      "summary": "Doing has 2 missions against a WIP limit of 1.",
+      "evidence": { "currentCount": 2, "wipLimit": 1 },
+      "recommendation": "Finish or unblock existing work before pulling more missions into this column."
+    }
+  ],
+  "warnings": [
+    { "code": "insufficient_data", "message": "Column Todo has fewer than 3 completed dwell samples.", "severity": "info" }
+  ]
 }
 ```
+
+Each `bottlenecks` item carries `severity` (`low`, `medium`, `high`, `critical`), `signal` (`dwell_time`, `wip_exceeded`, or `blocked_dependencies`), `confidence`, a human-readable `summary`, signal-specific `evidence`, and a `recommendation`. Column signals set `columnId` and `columnName`; blocked-dependency signals set `missionId`. `warnings` items carry `code`, `message`, and `severity` (`info`, `warning`, or `critical`).
 
 ### GET /habitats/:habitatId/agent-quality
 

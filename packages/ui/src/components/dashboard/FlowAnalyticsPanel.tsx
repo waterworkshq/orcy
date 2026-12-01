@@ -69,13 +69,13 @@ export function FlowAnalyticsData({
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
-          {bottlenecks.findings.length === 0 ? (
+          {bottlenecks.bottlenecks.length === 0 ? (
             <p className="text-sm text-on-surface-variant">
               No bottleneck findings in this window.
             </p>
           ) : (
             <div className="space-y-3">
-              {bottlenecks.findings.slice(0, 4).map((finding) => (
+              {bottlenecks.bottlenecks.slice(0, 4).map((finding) => (
                 <article
                   key={`${finding.signal}:${finding.columnId ?? finding.missionId ?? finding.summary}`}
                   className="rounded-lg border border-outline-variant/40 p-3"
