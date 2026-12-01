@@ -1056,9 +1056,9 @@ Update mission fields. Supports optimistic locking via `version`.
 
 | Field | Type | Required | Constraints |
 |-------|------|----------|-------------|
-| `title` | string | no | 1-200 chars |
-| `description` | string | no | max 5000 chars |
-| `acceptanceCriteria` | string | no | max 5000 chars |
+| `title` | string | no | 1-500 chars |
+| `description` | string | no | max 10000 chars |
+| `acceptanceCriteria` | string | no | max 10000 chars |
 | `priority` | enum | no | `low`, `medium`, `high`, `critical` |
 | `labels` | string[] | no | Mission labels |
 | `dueAt` | datetime/null | no | Due date |
