@@ -112,7 +112,7 @@ function parseEntityTypesCsv(value: string | undefined): AuditQueryEntityType[] 
   return filtered.length > 0 ? filtered : undefined;
 }
 
-function toAuditQuery(habitatId: string, query: AuditEventQuery): AuditQueryInput {
+function toAuditQuery(habitatId: string, query: AuditEventQuery, instantTimeBounds: boolean): AuditQueryInput {
   const entityType = isAuditEntityType(query.entityType) ? query.entityType : undefined;
   const source = isAuditSource(query.source) ? query.source : undefined;
   const entityTypes = parseEntityTypesCsv(query.entityTypes);
@@ -122,7 +122,7 @@ function toAuditQuery(habitatId: string, query: AuditEventQuery): AuditQueryInpu
     habitatId,
     since: query.since,
     until: query.until,
-    instantTimeBounds: true,
+    instantTimeBounds,
     entityType,
     entityTypes,
     entityId: query.entityId,
@@ -169,13 +169,19 @@ function eventMatchesExportFilters(
   }
 }
 
-/** Returns the canonical {@link CanonicalAuditEventResult} for a habitat after applying export filters, including the events, any warnings, and a completeness summary. */
+/**
+ * Returns the canonical {@link CanonicalAuditEventResult} for a habitat after
+ * applying export filters, including the events, any warnings, and a
+ * completeness summary. `instantTimeBounds` is set by the served reporting
+ * routes; an internal cutoff, such as a scheduled export's window, keeps text order.
+ */
 export function getCanonicalAuditEvents(
   habitatId: string,
   query: AuditEventQuery,
+  instantTimeBounds = false,
 ): CanonicalAuditEventResult {
   return queryAuditEvents({
-    ...toAuditQuery(habitatId, query),
+    ...toAuditQuery(habitatId, query, instantTimeBounds),
     limit: query.limit,
     offset: query.offset,
     order: query.order ?? "asc",
@@ -241,8 +247,16 @@ export function generateAuditExportContent(habitatId: string, query: AuditExport
   return generateAuditExport(habitatId, query).content;
 }
 
-export function generateAuditExport(habitatId: string, query: AuditExportQuery): { content: string; warnings: AuditWarning[] } {
-  const { events, warnings } = getCanonicalAuditEvents(habitatId, query);
+/**
+ * Renders the audit export payload for a file. `instantTimeBounds` is set by
+ * the served export route; scheduled exports keep text order for their window.
+ */
+export function generateAuditExport(
+  habitatId: string,
+  query: AuditExportQuery,
+  instantTimeBounds = false,
+): { content: string; warnings: AuditWarning[] } {
+  const { events, warnings } = getCanonicalAuditEvents(habitatId, query, instantTimeBounds);
 
   if (query.format === "csv") {
     return { content: canonicalEventsToCsv(events, query), warnings };
@@ -300,7 +314,7 @@ export async function streamAuditExport(
     "Content-Disposition",
     `attachment; filename="${getExportFilename(habitatId, format)}"`,
   );
-  const { content, warnings } = generateAuditExport(habitatId, query);
+  const { content, warnings } = generateAuditExport(habitatId, query, true);
   const { truncated, partial } = summarizeExportWarnings(warnings);
   reply.header("X-Audit-Result-Truncated", String(truncated));
   reply.header("X-Audit-Result-Partial", String(partial));

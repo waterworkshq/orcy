@@ -29,8 +29,9 @@ export interface AuditQueryInput {
   offset?: number;
   /**
    * Read `since`/`until` as instants when they are explicit ISO timestamps,
-   * so equivalent offsets select the same events. Set for caller-supplied
-   * filters; internal canonical cutoffs (archival) keep text order.
+   * so equivalent offsets select the same events. Set at the served reporting
+   * routes (events, export, summary); internal cutoffs (archival, scheduled
+   * exports) keep text order.
    */
   instantTimeBounds?: boolean;
   referencedEntities?: readonly AuditEntityReferenceFilter[];

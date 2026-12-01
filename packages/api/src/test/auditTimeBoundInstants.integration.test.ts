@@ -1,16 +1,17 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import Fastify from "fastify";
 import jwt from "jsonwebtoken";
-import { mkdtempSync, readFileSync, rmSync } from "fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { closeDb, getDb, initTestDb } from "../db/index.js";
-import { taskEvents, users } from "../db/schema/index.js";
+import { auditExportSchedules, taskEvents, users } from "../db/schema/index.js";
 import { registerErrorHandler } from "../errors/plugin.js";
 import { auditExportRoutes } from "../routes/auditExport.js";
 import * as habitatService from "../services/habitatService.js";
 import * as missionRepo from "../repositories/mission.js";
 import * as taskRepo from "../repositories/task.js";
+import * as scheduledTaskService from "../services/scheduledTaskService.js";
 
 const app = Fastify({ logger: false });
 const token = jwt.sign({ sub: "time-bound-user", username: "time-bound-user", role: "admin" }, "dev-secret-change-in-production", { issuer: "orcy" });
@@ -18,6 +19,26 @@ const headers = { authorization: `Bearer ${token}` };
 let base: string;
 let archiveBase: string;
 let archiveHabitatId: string;
+let midnightBase: string;
+let scheduleBase: string;
+let scheduleHabitatId: string;
+
+/** One instant on either side of midnight UTC, each stored the way its source wrote it. */
+const MIDNIGHT_ROWS = {
+  evening: "2020-01-01T19:00:00.000Z",
+  utc: "2020-01-01T21:00:00.000Z",
+  // The same instant as `utc`, stored with its own offset and so another stored date.
+  offset: "2020-01-02T02:30:00.000+05:30",
+} as const;
+
+/** Rows around the window a scheduled export opens: the last 24 hours from a canonical UTC `since`. */
+const SCHEDULE_ROWS = {
+  "legacy-out": "2026-06-02T13:00:00.000Z",
+  "legacy-early": "2026-06-03 01:00:00",
+  "legacy-late": "2026-06-03 15:00:00",
+  canonical: "2026-06-03T13:00:00.000Z",
+  offset: "2026-06-03T20:00:00.000+05:30",
+} as const;
 
 const AT = "2020-01-01T00:10:00.000Z";
 
@@ -100,22 +121,30 @@ beforeAll(async () => {
   await initTestDb();
   const now = new Date().toISOString();
   getDb().insert(users).values({ id: "time-bound-user", username: "time-bound-user", passwordHash: "hash", displayName: "Time Bound User", role: "admin", createdAt: now, updatedAt: now }).run();
-  for (const name of ["Audit time bounds", "Audit time bounds archive"]) {
+  for (const [name, prefix, rows] of [
+    ["Audit time bounds", "tb", ROWS],
+    ["Audit time bounds archive", "arch", {
+      old: "2026-03-05T23:00:00.000Z",
+      "west-offset": "2026-03-06T09:00:00-05:00",
+      "late-clock": "2026-03-06 15:00:00",
+      new: "2026-03-06T13:00:00.000Z",
+    }],
+    ["Audit time bounds midnight", "night", MIDNIGHT_ROWS],
+    ["Audit time bounds schedule", "sched", SCHEDULE_ROWS],
+  ] as const) {
     const { habitat, columns } = habitatService.createHabitat({ name, defaultColumns: true });
     const mission = missionRepo.createMission({ habitatId: habitat.id, columnId: columns[0].id, title: "Mission", createdBy: "time-bound-user" });
     const task = taskRepo.createTask({ missionId: mission.id, title: "Task", createdBy: "time-bound-user" });
-    if (name === "Audit time bounds") {
-      seed(habitat.id, task.id, "tb", ROWS);
-      base = `/habitats/${habitat.id}/audit`;
-    } else {
-      seed(habitat.id, task.id, "arch", {
-        old: "2026-03-05T23:00:00.000Z",
-        "west-offset": "2026-03-06T09:00:00-05:00",
-        "late-clock": "2026-03-06 15:00:00",
-        new: "2026-03-06T13:00:00.000Z",
-      });
+    seed(habitat.id, task.id, prefix, rows);
+    if (name === "Audit time bounds") base = `/habitats/${habitat.id}/audit`;
+    if (name === "Audit time bounds archive") {
       archiveBase = `/habitats/${habitat.id}/audit`;
       archiveHabitatId = habitat.id;
+    }
+    if (name === "Audit time bounds midnight") midnightBase = `/habitats/${habitat.id}/audit`;
+    if (name === "Audit time bounds schedule") {
+      scheduleBase = `/habitats/${habitat.id}/audit`;
+      scheduleHabitatId = habitat.id;
     }
   }
   registerErrorHandler(app);
@@ -247,6 +276,61 @@ describe("audit archival", () => {
       vi.useRealTimers();
       vi.unstubAllEnvs();
       rmSync(archivesDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("audit summary day labels", () => {
+  it("keeps each event's stored date under equivalent bounds across midnight", async () => {
+    // Every east bound falls on January 2 in its own zone while its instant is on January 1 UTC.
+    const dusk = { east: "2020-01-02T02:00:00.000+05:30", utc: "2020-01-01T20:30:00.000Z" };
+    const night = { east: "2020-01-02T02:30:00.000+05:30", utc: "2020-01-01T21:00:00.000Z" };
+    const since = { east: "2020-01-02T00:00:00.000+05:30", utc: "2020-01-01T18:30:00.000Z" };
+    const byDusk = await selection(`until=${encodeURIComponent(dusk.east)}`, midnightBase);
+    expect(byDusk.ids).toEqual(["task_event:night-evening"]);
+    expect(byDusk.summaryByDay).toEqual([{ date: "2020-01-01", count: 1 }]);
+    expect(await selection(`since=${encodeURIComponent(since.east)}&until=${encodeURIComponent(dusk.east)}`, midnightBase)).toEqual(byDusk);
+    for (const [kind, bound] of [["until", dusk], ["until", night], ["since", since]] as const) {
+      expect((await selection(`${kind}=${encodeURIComponent(bound.east)}`, midnightBase)).summaryByDay)
+        .toEqual((await selection(`${kind}=${encodeURIComponent(bound.utc)}`, midnightBase)).summaryByDay);
+    }
+    const byNight = await selection(`until=${encodeURIComponent(night.utc)}`, midnightBase);
+    expect(byNight.ids).toEqual(["night-evening", "night-utc", "night-offset"].map((row) => `task_event:${row}`));
+    // An instant stored with its own offset keeps that stored date; labels are never redrawn.
+    expect(byNight.summaryByDay).toEqual([{ date: "2020-01-01", count: 2 }, { date: "2020-01-02", count: 1 }]);
+  });
+});
+
+describe("scheduled audit exports", () => {
+  it("keep the rolling window on text order while the export route reads instants", async () => {
+    const now = new Date("2026-06-04T12:00:00.000Z");
+    getDb().insert(auditExportSchedules).values({
+      id: "tb-schedule",
+      habitatId: scheduleHabitatId,
+      name: "Daily",
+      format: "json",
+      schedule: "0 0 * * *",
+      nextRunAt: new Date(now.getTime() - 60_000).toISOString(),
+      createdBy: "time-bound-user",
+    }).run();
+    const exportDir = join(process.cwd(), "exports", scheduleHabitatId);
+    try {
+      vi.useFakeTimers();
+      vi.setSystemTime(now);
+      // The scheduler opens its own window: the last 24 hours, written as canonical UTC.
+      const since = new Date(Date.now() - 24 * 60 * 60_000).toISOString();
+      const run = scheduledTaskService.processDueAuditExports();
+      vi.useRealTimers();
+      expect(run).toEqual({ executed: 1, failed: 0 });
+      const [file] = readdirSync(exportDir);
+      expect(eventIds(JSON.parse(readFileSync(join(exportDir, file), "utf-8"))))
+        .toEqual(["task_event:sched-canonical", "task_event:sched-offset"]);
+      // `legacy-late` is inside the window by instant but sorts before the bound as text.
+      expect(eventIds((await get(`${scheduleBase}/export?format=json&since=${since}`)).json()))
+        .toEqual(["task_event:sched-legacy-late", "task_event:sched-canonical", "task_event:sched-offset"]);
+    } finally {
+      vi.useRealTimers();
+      rmSync(exportDir, { recursive: true, force: true });
     }
   });
 });

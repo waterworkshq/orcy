@@ -71,22 +71,34 @@ interface AuditInstant {
   digits: string;
 }
 
-/** A `since`/`until` bound resolved once per query. `instant` is null unless the text is an explicit instant. */
-interface AuditTimeBound {
-  text: string;
-  instant: AuditInstant | null;
+/**
+ * A `since`/`until` bound resolved once per query. An explicit instant also
+ * carries its UTC text, which stored text naming no instant is compared against.
+ */
+type AuditTimeBound =
+  | { text: string; instant: null }
+  | { text: string; instant: AuditInstant; utc: string };
+
+/**
+ * Fraction digits beyond the three `Date` keeps, without trailing zeros. A
+ * scan from the end rather than a regex: `0+$` retries from every zero of a
+ * long run that does not reach the end, which is quadratic on caller text.
+ */
+function beyondMilliseconds(text: string): string {
+  const digits = /\.\d{3}(\d+)/.exec(text)?.[1] ?? "";
+  let end = digits.length;
+  while (end > 0 && digits.charCodeAt(end - 1) === 48) end--;
+  return digits.slice(0, end);
 }
 
-/** Fraction digits beyond the three `Date` keeps, without trailing zeros. */
-const beyondMilliseconds = (text: string): string => (/\.\d{3}(\d+)/.exec(text)?.[1] ?? "").replace(/0+$/, "");
-
-/** Sign of `left − right`: whole milliseconds first, then any further fraction digits as written. */
+/**
+ * Sign of `left − right`: whole milliseconds first, then the fraction digits.
+ * Neither digit string ends in a zero, so when one runs longer the longer one
+ * is the later instant, and text order is the order of the instants.
+ */
 function compareInstants(left: AuditInstant, right: AuditInstant): number {
   if (left.ms !== right.ms) return left.ms < right.ms ? -1 : 1;
-  const width = Math.max(left.digits.length, right.digits.length);
-  const a = left.digits.padEnd(width, "0");
-  const b = right.digits.padEnd(width, "0");
-  return a < b ? -1 : a > b ? 1 : 0;
+  return left.digits < right.digits ? -1 : left.digits > right.digits ? 1 : 0;
 }
 
 /**
@@ -100,7 +112,9 @@ export function resolveTimeBounds(query: AuditQueryInput): { since?: AuditTimeBo
     if (!explicit) return { text, instant: null };
     // Engines differ on fractions longer than three digits, so those are parsed separately.
     const ms = Date.parse(text.replace(/(\.\d{3})\d+/, "$1"));
-    return { text, instant: Number.isNaN(ms) ? null : { ms, digits: beyondMilliseconds(text) } };
+    if (Number.isNaN(ms)) return { text, instant: null };
+    const digits = beyondMilliseconds(text);
+    return { text, instant: { ms, digits }, utc: `${new Date(ms).toISOString().slice(0, -1)}${digits}Z` };
   };
   return { since: resolve(query.since), until: resolve(query.until) };
 }
@@ -116,13 +130,9 @@ export function resolveTimeBounds(query: AuditQueryInput): { since?: AuditTimeBo
 function withinTimeBound(occurredAt: string, bound: AuditTimeBound, kind: "since" | "until"): boolean {
   if (bound.instant === null) return kind === "since" ? occurredAt >= bound.text : occurredAt <= bound.text;
   const at = storedDeadlineEpochMs(occurredAt);
-  let order: number;
-  if (at === null) {
-    const utc = `${new Date(bound.instant.ms).toISOString().slice(0, -1)}${bound.instant.digits}Z`;
-    order = occurredAt < utc ? -1 : occurredAt > utc ? 1 : 0;
-  } else {
-    order = compareInstants({ ms: at, digits: beyondMilliseconds(occurredAt) }, bound.instant);
-  }
+  const order = at === null
+    ? (occurredAt < bound.utc ? -1 : occurredAt > bound.utc ? 1 : 0)
+    : compareInstants({ ms: at, digits: beyondMilliseconds(occurredAt) }, bound.instant);
   return kind === "since" ? order >= 0 : order <= 0;
 }
 

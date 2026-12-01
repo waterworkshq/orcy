@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AuditEvent } from "@orcy/shared/types";
-import { matchesFilters } from "../services/auditProjection/helpers.js";
+import { matchesFilters, resolveTimeBounds } from "../services/auditProjection/helpers.js";
 
 const AT = "2020-01-01T00:10:00.000Z";
 
@@ -71,6 +71,57 @@ describe("audit time bounds", () => {
     }
   });
 
+  it("treats a fraction as the same instant however its trailing zeros and zone are written", () => {
+    const groups = [
+      {
+        forms: ["2020-02-02T00:00:00.0002Z", "2020-02-02T00:00:00.00020Z", "2020-02-02T00:00:00.0002000Z", "2020-02-02T05:30:00.0002+05:30"],
+        stored: ["2020-02-02T00:00:00.0002Z", "2020-02-02T00:00:00.00020Z", "2020-02-02 00:00:00.000200"],
+        below: "2020-02-02T00:00:00.00019999Z",
+        above: "2020-02-02T00:00:00.00020001Z",
+        unreadable: "2020-02-02T00:00:00.0003 UTC",
+      },
+      {
+        // A fraction that is all zeros is no fraction at all.
+        forms: ["2020-02-02T00:00:00.000Z", "2020-02-02T00:00:00.0000Z", "2020-02-02T05:30:00.00000+05:30"],
+        stored: ["2020-02-02T00:00:00.000Z", "2020-02-02T00:00:00.0000Z", "2020-02-02 00:00:00.0000"],
+        below: "2020-02-01T23:59:59.999Z",
+        above: "2020-02-02T00:00:00.001Z",
+        unreadable: "2020-02-02T00:00:00.001 UTC",
+      },
+    ];
+    for (const { forms, stored, below, above, unreadable } of groups) {
+      for (const form of forms) {
+        for (const at of stored) expect(selected(at, { since: form, until: form })).toBe(true);
+        // Order holds on both sides of the instant, including one digit far past the milliseconds.
+        expect(selected(below, { since: form })).toBe(false);
+        expect(selected(below, { until: form })).toBe(true);
+        expect(selected(above, { since: form })).toBe(true);
+        expect(selected(above, { until: form })).toBe(false);
+        // Stored text naming no instant meets the same UTC form whichever spelling was sent.
+        expect(selected(unreadable, { since: form })).toBe(true);
+        expect(selected(unreadable, { until: form })).toBe(false);
+      }
+    }
+  });
+
+  it("reads a fraction of any length in linear time, trailing zeros aside", () => {
+    // 262,000 digits past the milliseconds. A trailing-zero regex that retries from every digit
+    // needs about half a minute on this, past the test timeout; a scan from the end does not.
+    const bound = `2020-02-02T00:00:00.000${"0".repeat(262_000)}1Z`;
+    const equal = `${bound.slice(0, -1)}00Z`;
+    const below = "2020-02-02T00:00:00.000Z";
+    const above = `${bound.slice(0, -2)}11Z`;
+    const within = (occurredAt: string, since?: string, until?: string) => {
+      const query = { habitatId: "h", instantTimeBounds: true, since, until };
+      return matchesFilters(event(occurredAt), query, resolveTimeBounds(query));
+    };
+    expect(within(equal, bound, bound)).toBe(true);
+    expect(within(below, bound)).toBe(false);
+    expect(within(below, undefined, bound)).toBe(true);
+    expect(within(above, bound)).toBe(true);
+    expect(within(above, undefined, bound)).toBe(false);
+  });
+
   it("keeps text order against the bound's UTC form for stored text that names no instant", () => {
     const unreadable = ["2020-01-01T00:10:00 UTC", "", "not-a-timestamp", "2020-13-45", " 2020-01-01T00:10:00.000Z", "1577837400000"];
     for (const stored of unreadable) {
@@ -111,7 +162,7 @@ describe("audit time bounds", () => {
     }
   });
 
-  it("keeps text order without the opt-in, as archival and bundles read", () => {
+  it("keeps text order without the opt-in, as archival, scheduled exports and bundles read", () => {
     expect(selected(AT, { since: "2020-01-01T00:10:00Z" }, false)).toBe(false);
     expect(selected(AT, { since: "2019-12-31T19:10:00.000-05:00" }, false)).toBe(true);
     expect(selected("2020-01-01 00:10:00", { until: AT }, false)).toBe(true);
