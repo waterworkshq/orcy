@@ -79,7 +79,19 @@ export function createHabitat(input: CreateHabitatInput): Habitat {
 }
 
 export function getHabitatById(id: string): Habitat | null {
-  const db = getDb();
+  return getHabitatByIdWithClient(getDb(), id);
+}
+
+/**
+ * Reads one Habitat on the caller's client (see {@link updateHabitatWithClient}
+ * for the `*WithClient` contract). Used by callers that must read the CURRENT
+ * row under the same write lock as the mutation they are about to make, rather
+ * than trusting a read taken before the lock was acquired.
+ */
+export function getHabitatByIdWithClient(
+  db: ReturnType<typeof getDb>,
+  id: string,
+): Habitat | null {
   const row = db.select().from(habitats).where(eq(habitats.id, id)).get();
   return row ?? null;
 }
@@ -113,7 +125,22 @@ export function listHabitats(name?: string, teamIds?: string[]): Habitat[] {
 }
 
 export function updateHabitat(id: string, input: UpdateHabitatInput): Habitat | null {
-  const db = getDb();
+  return updateHabitatWithClient(getDb(), id, input);
+}
+
+/**
+ * Applies a {@link UpdateHabitatInput} on the caller's client. Mirrors
+ * {@link updateHabitat} (which now delegates here) and adds no behavior of its
+ * own, so a domain service can keep a habitat settings write atomic with a
+ * related row change inside one immediate transaction. Never calls `getDb()`,
+ * never opens its own transaction, never emits external effects (SSE /
+ * webhooks); throws only on infrastructure failure.
+ */
+export function updateHabitatWithClient(
+  db: ReturnType<typeof getDb>,
+  id: string,
+  input: UpdateHabitatInput,
+): Habitat | null {
   const values: Partial<typeof habitats.$inferInsert> = {};
   values.updatedAt = new Date().toISOString();
 
@@ -143,7 +170,8 @@ export function updateHabitat(id: string, input: UpdateHabitatInput): Habitat | 
   } catch (err) {
     throw repositoryUpdateError("habitat", err as Error, id);
   }
-  return getHabitatById(id);
+  const row = db.select().from(habitats).where(eq(habitats.id, id)).get();
+  return row ?? null;
 }
 
 export function deleteHabitat(id: string): void {
