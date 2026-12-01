@@ -1,4 +1,5 @@
-import React, { useState, useRef } from "react";
+import React, { useState, useRef, useEffect } from "react";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { toast as sonnerToast } from "sonner";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -14,6 +15,8 @@ import { IntegrationsTab } from "../components/habitat/settings/IntegrationsTab.
 import { NotificationsTab, type NotificationsTabHandle } from "../components/habitat/settings/NotificationsTab.js";
 import type { PublicHabitat, ClonePreparationView, TaskCreationAttemptView } from "../types/index.js";
 import { SessionStateProvider, useAccountSession } from "./sessionState.js";
+import { queryKeys } from "./queryKeys.js";
+import { api } from "../api/index.js";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -61,8 +64,8 @@ function NotificationSettings() {
   const ref = useRef<NotificationsTabHandle>(null);
   return <><NotificationsTab ref={ref} habitatId="h" /><button onClick={() => void ref.current?.save()}>Save preferences</button></>;
 }
-function renderWorkspace(initialPath = "/list") {
-  return render(<MemoryRouter initialEntries={[initialPath]} useTransitions={false}><SessionStateProvider><AccountControls /><Routes>
+function renderWorkspace(initialPath = "/list", probe?: React.ReactNode) {
+  return render(<MemoryRouter initialEntries={[initialPath]} useTransitions={false}><SessionStateProvider>{probe}<AccountControls /><Routes>
     <Route path="/" element={<p>Home workspace</p>} /><Route path="/settings" element={<SettingsRoute />} />
     <Route path="/download-audit" element={<DownloadForm kind="audit" />} /><Route path="/download-habitat" element={<DownloadForm kind="habitat" />} /><Route path="/download-attachment" element={<DownloadForm kind="attachment" />} />
     <Route path="/create-task" element={<PublicationForm />} /><Route path="/clone-task" element={<PublicationForm clone />} />
@@ -279,6 +282,146 @@ it("reloads account settings when a global write settles after closing, eviction
   await act(async () => { reopenedRead.resolve(json({ email: loadedEmail, preferences: { taskAssigned: true } })); });
   expect((await screen.findByRole<HTMLInputElement>("checkbox", { name: /Task Assigned/ })).checked).toBe(false);
   expect(screen.getByDisplayValue(loadedEmail)).toBeTruthy();
+});
+
+function QueryCacheProbe({ onClient }: { onClient: (client: QueryClient) => void }) {
+  const client = useQueryClient();
+  useEffect(() => onClient(client), [client, onClient]);
+  return null;
+}
+
+function reopenNotifications() {
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(screen.queryByRole("dialog", { name: "Habitat Settings" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Open Habitat Settings" }));
+  fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
+}
+
+it.each([
+  { firstCommitsFirst: true, failLateReplyAndRead: false },
+  { firstCommitsFirst: false, failLateReplyAndRead: false },
+  { firstCommitsFirst: false, failLateReplyAndRead: true },
+])("reconciles overlapping email writes across dialogs (first commits first=$firstCommitsFirst, late failures=$failLateReplyAndRead)", async ({
+  firstCommitsFirst, failLateReplyAndRead,
+}) => {
+  const firstReply = deferred<Response>();
+  const secondAddress = "second@example.test";
+  const success = vi.spyOn(sonnerToast, "success");
+  const error = vi.spyOn(sonnerToast, "error");
+  let savedEmail = loadedEmail;
+  let firstResponse: Response | undefined;
+  let accountReads = 0;
+  let accountReadFails = false;
+  let client!: QueryClient;
+  const writes = notificationTransport((path) => {
+    if (path === habitatPreferences) return json({ preferences: { taskAssigned: true } });
+    if (path === globalPreferences) {
+      accountReads++;
+      if (accountReadFails) return new Response(null, { status: 429 });
+      return json({ email: savedEmail, preferences: { taskAssigned: true } });
+    }
+    const { email } = writes.at(-1)!.body as { email: string };
+    if (writes.length === 1) {
+      if (firstCommitsFirst) savedEmail = email;
+      firstResponse = json({ success: true, email });
+      return firstReply.promise;
+    }
+    savedEmail = email;
+    return json({ success: true, email });
+  });
+  renderWorkspace("/settings", <QueryCacheProbe onClient={(value) => { client = value; }} />);
+  fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
+  fireEvent.change(await screen.findByDisplayValue(loadedEmail), { target: { value: draftEmail } });
+  saveNotifications();
+  expect(savedEmail).toBe(firstCommitsFirst ? draftEmail : loadedEmail);
+
+  reopenNotifications();
+  fireEvent.change(screen.getByDisplayValue(loadedEmail), { target: { value: secondAddress } });
+  saveNotifications();
+  await waitFor(() => {
+    expect(success).toHaveBeenCalledTimes(1);
+    expect(screen.getByDisplayValue(secondAddress)).toBeTruthy();
+    expect(client.getQueryData(queryKeys.notificationPrefs.global)).toMatchObject({ email: secondAddress });
+  });
+  expect(savedEmail).toBe(secondAddress);
+  const readsBeforeFirstReply = accountReads;
+
+  if (!firstCommitsFirst) savedEmail = draftEmail;
+  accountReadFails = failLateReplyAndRead;
+  await act(async () => {
+    firstReply.resolve(failLateReplyAndRead ? unavailable("Reply unavailable after commit") : firstResponse!);
+  });
+  if (failLateReplyAndRead) {
+    const retry = await screen.findByRole("button", { name: "Retry account settings" });
+    expect(error.mock.calls[0]?.[0]).toContain("Reply unavailable after commit");
+    expect(screen.getByDisplayValue(secondAddress)).toBeTruthy();
+    accountReadFails = false;
+    fireEvent.click(retry);
+  }
+  const authoritative = await api.notifications.getGlobalPrefs();
+  expect(authoritative.email).toBe(firstCommitsFirst ? secondAddress : draftEmail);
+  await waitFor(() => {
+    expect(screen.getByDisplayValue(authoritative.email!)).toBeTruthy();
+    expect(client.getQueryData(queryKeys.notificationPrefs.global)).toEqual(authoritative);
+  });
+  // The direct GET above observes the fixture server without changing the app cache.
+  expect(accountReads).toBeGreaterThan(readsBeforeFirstReply + 1);
+  expect(writes).toEqual([
+    { path: accountEmail, body: { email: draftEmail } },
+    { path: accountEmail, body: { email: secondAddress } },
+  ]);
+});
+
+it.each(["global", "Habitat"])("reconciles overlapping %s preference responses across dialogs", async (scope) => {
+  const firstReply = deferred<Response>();
+  const path = scope === "global" ? globalPreferences : habitatPreferences;
+  const cacheKey = scope === "global" ? queryKeys.notificationPrefs.global : queryKeys.notificationPrefs.habitat("h");
+  const success = vi.spyOn(sonnerToast, "success");
+  let preferences = { taskAssigned: true, taskSubmitted: true };
+  let firstResponse: Response | undefined;
+  let client!: QueryClient;
+  const writes = notificationTransport((requestPath, method) => {
+    if (method === "PUT") {
+      expect(requestPath).toBe(path);
+      preferences = { ...preferences, ...(writes.at(-1)!.body as Partial<typeof preferences>) };
+      const response = json({ preferences });
+      if (writes.length === 1) {
+        firstResponse = response;
+        return firstReply.promise;
+      }
+      return response;
+    }
+    const currentPrefs = requestPath === path ? preferences : { taskAssigned: true, taskSubmitted: true };
+    return json(requestPath === globalPreferences
+      ? { email: loadedEmail, preferences: currentPrefs }
+      : { preferences: currentPrefs });
+  });
+  function selectScope() {
+    if (scope === "Habitat") fireEvent.click(screen.getByRole("switch", { name: "Per-Habitat Settings" }));
+  }
+  renderWorkspace("/settings", <QueryCacheProbe onClient={(value) => { client = value; }} />);
+  fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
+  selectScope();
+  fireEvent.click(await screen.findByRole("checkbox", { name: /Task Assigned/ }));
+  saveNotifications();
+  expect(preferences).toEqual({ taskAssigned: false, taskSubmitted: true });
+
+  reopenNotifications();
+  selectScope();
+  fireEvent.click(await screen.findByRole("checkbox", { name: /Task Submitted/ }));
+  saveNotifications();
+  await waitFor(() => expect(success).toHaveBeenCalledTimes(1));
+  expect(preferences).toEqual({ taskAssigned: false, taskSubmitted: false });
+
+  await act(async () => { firstReply.resolve(firstResponse!); });
+  await waitFor(() => {
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: /Task Submitted/ }).checked).toBe(false);
+    expect(client.getQueryData(cacheKey)).toMatchObject({ preferences });
+  });
+  expect(writes).toEqual([
+    { path, body: { taskAssigned: false } },
+    { path, body: { taskSubmitted: false } },
+  ]);
 });
 
 it.each(["pending", "failed"])("treats typing then erasing an unread email as a reverted edit (%s)", async (read) => {

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useId, useImperativeHandle, forwardRef } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { hashKey, useQueryClient, type QueryClient, type QueryKey } from '@tanstack/react-query';
 import { Button } from '../../ui/Button.js';
 import { ToggleSwitch } from '../../ui/ToggleSwitch.js';
 import { api } from '../../../api/index.js';
@@ -20,6 +20,48 @@ const PREF_LABELS: Array<{ key: keyof NotificationPreferences; label: string; de
   { key: 'taskReviewAssigned', label: 'Review Assigned', description: 'When you are assigned as a reviewer' },
   { key: 'taskPriorityChanged', label: 'Priority Changed', description: 'When a task priority is changed by a rule' },
 ];
+
+// The account query client outlives any one settings dialog.
+const pendingNotificationWrites = new WeakMap<QueryClient, Set<{ key: string; overlapped: boolean }>>();
+
+async function saveNotificationWrite<T>(
+  qc: QueryClient,
+  queryKey: QueryKey,
+  isSessionActive: () => boolean,
+  send: () => Promise<T>,
+  apply: (result: T) => boolean,
+): Promise<void> {
+  let pending = pendingNotificationWrites.get(qc);
+  if (!pending) {
+    pending = new Set();
+    pendingNotificationWrites.set(qc, pending);
+  }
+  const write = { key: hashKey(queryKey), overlapped: false };
+  for (const other of pending) {
+    if (other.key !== write.key) continue;
+    other.overlapped = true;
+    write.overlapped = true;
+  }
+  pending.add(write);
+
+  try {
+    const outcome = await send().then(
+      (result) => ({ ok: true, result } as const),
+      (error: unknown) => ({ ok: false, error } as const),
+    );
+    // A failed response can also follow a committed write when the transport fails.
+    if (isSessionActive() && (outcome.ok || write.overlapped)) {
+      await qc.cancelQueries({ queryKey });
+      if (isSessionActive() && (write.overlapped || (outcome.ok && !apply(outcome.result)))) {
+        // Reply order cannot tell us which overlapping write committed last.
+        void qc.invalidateQueries({ queryKey });
+      }
+    }
+    if (!outcome.ok) throw outcome.error;
+  } finally {
+    pending.delete(write);
+  }
+}
 
 interface NotificationsTabProps {
   habitatId: string;
@@ -89,18 +131,20 @@ export const NotificationsTab = forwardRef<NotificationsTabHandle, Notifications
     try {
       if (emailDraft !== undefined) {
         try {
-          const result = await api.notifications.updateEmail(emailDraft || null);
-          if (!isSessionActive()) return;
-          await qc.cancelQueries({ queryKey: globalKey });
-          if (!isSessionActive()) return;
-          const email = result.email ?? null;
-          const cached = qc.setQueryData<typeof global.data>(globalKey, (current) =>
-            current && { ...current, email }
+          await saveNotificationWrite(qc, globalKey, isSessionActive,
+            () => api.notifications.updateEmail(emailDraft || null),
+            (result) => {
+              const email = result.email ?? null;
+              const cached = qc.setQueryData<typeof global.data>(globalKey, (current) =>
+                current && { ...current, email }
+              );
+              setConfirmedEmail(email ?? '');
+              return !!cached;
+            },
           );
-          setConfirmedEmail(email ?? '');
+          if (!isSessionActive()) return;
           setEmailDraft(undefined);
           saved.push('Email address');
-          if (!cached) void qc.invalidateQueries({ queryKey: globalKey });
         } catch (err) {
           failures.push(`Could not save email address. ${(err as Error).message}`);
         }
@@ -109,22 +153,20 @@ export const NotificationsTab = forwardRef<NotificationsTabHandle, Notifications
       if (!isSessionActive()) return;
       if (activeDraft) {
         try {
-          const result = useBoardPrefs
-            ? await api.notifications.updateHabitatPrefs(habitatId, activeDraft)
-            : await api.notifications.updateGlobalPrefs(activeDraft);
-          if (!isSessionActive()) return;
           const key = useBoardPrefs ? queryKeys.notificationPrefs.habitat(habitatId) : globalKey;
-          await qc.cancelQueries({ queryKey: key });
+          await saveNotificationWrite(qc, key, isSessionActive,
+            () => useBoardPrefs
+              ? api.notifications.updateHabitatPrefs(habitatId, activeDraft)
+              : api.notifications.updateGlobalPrefs(activeDraft),
+            (result) => {
+              if (useBoardPrefs) return !!qc.setQueryData(key, result);
+              // A long write can outlive a closed dialog and its cached read.
+              return !!qc.setQueryData<typeof global.data>(key, (current) =>
+                current && { ...current, preferences: result.preferences }
+              );
+            },
+          );
           if (!isSessionActive()) return;
-          if (useBoardPrefs) {
-            qc.setQueryData(key, result);
-          } else {
-            const cached = qc.setQueryData<typeof global.data>(key, (current) =>
-              current && { ...current, preferences: result.preferences }
-            );
-            // A long write can outlive a closed dialog and its cached read.
-            if (!cached) void qc.invalidateQueries({ queryKey: key });
-          }
           setActiveDraft(undefined);
           saved.push(useBoardPrefs ? 'Habitat notification preferences' : 'Global notification preferences');
         } catch (err) {
@@ -164,7 +206,7 @@ export const NotificationsTab = forwardRef<NotificationsTabHandle, Notifications
           className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
         />
         <p className="mt-1 text-xs text-muted-foreground">Required for receiving email notifications</p>
-        {global.isError && !global.data && (
+        {global.isError && (
           <div className="mt-2 flex items-center gap-2 text-sm">
             <p role="status">Could not load account notification settings.</p>
             <Button type="button" size="sm" variant="outline" disabled={prefsSaving || global.isFetching}
@@ -188,14 +230,16 @@ export const NotificationsTab = forwardRef<NotificationsTabHandle, Notifications
 
       {inactiveDraft && <p role="status" className="text-sm text-muted-foreground">{inactiveDraftHint}</p>}
 
-      {!activePrefs && activeQuery.isFetching ? (
-        <div className="py-4 text-center text-sm text-muted-foreground">Loading...</div>
-      ) : !activePrefs && useBoardPrefs && board.isError ? (
+      {useBoardPrefs && board.isError && (
         <div className="flex items-center gap-2 text-sm">
           <p role="status">Could not load Habitat notification preferences.</p>
-          <Button type="button" size="sm" variant="outline" disabled={prefsSaving}
+          <Button type="button" size="sm" variant="outline" disabled={prefsSaving || board.isFetching}
             onClick={() => void board.refetch()}>Retry Habitat preferences</Button>
         </div>
+      )}
+
+      {!activePrefs && activeQuery.isFetching ? (
+        <div className="py-4 text-center text-sm text-muted-foreground">Loading...</div>
       ) : activePrefs && (
         <div className="space-y-3">
           {PREF_LABELS.map(({ key, label, description }) => (
