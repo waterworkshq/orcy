@@ -909,12 +909,7 @@ export interface BottleneckFinding {
   columnName?: string;
   missionId?: string;
   severity: "low" | "medium" | "high" | "critical";
-  signal:
-    | "accumulation"
-    | "dwell_time"
-    | "wip_exceeded"
-    | "blocked_dependencies"
-    | "backlog_growth";
+  signal: "dwell_time" | "wip_exceeded" | "blocked_dependencies";
   confidence: AnalyticsConfidence;
   summary: string;
   evidence: Record<string, unknown>;
@@ -925,7 +920,7 @@ export interface BottleneckResponse {
   habitatId: string;
   days: number;
   generatedAt: string;
-  findings: BottleneckFinding[];
+  bottlenecks: BottleneckFinding[];
   warnings: AnalyticsWarning[];
 }
 

@@ -1,0 +1,41 @@
+{
+  "populated": {
+    "habitatId": "__HABITAT_ID__",
+    "days": 30,
+    "generatedAt": "__GENERATED_AT__",
+    "bottlenecks": [
+      {
+        "columnId": "__COLUMN_ID__",
+        "columnName": "Doing",
+        "severity": "high",
+        "signal": "wip_exceeded",
+        "confidence": "high",
+        "summary": "Doing has 2 missions against a WIP limit of 1.",
+        "evidence": {
+          "currentCount": 2,
+          "wipLimit": 1
+        },
+        "recommendation": "Finish or unblock existing work before pulling more missions into this column."
+      }
+    ],
+    "warnings": [
+      {
+        "code": "insufficient_data",
+        "message": "Column Todo has fewer than 3 completed dwell samples.",
+        "severity": "info"
+      },
+      {
+        "code": "insufficient_data",
+        "message": "Column Doing has fewer than 3 completed dwell samples.",
+        "severity": "info"
+      }
+    ]
+  },
+  "empty": {
+    "habitatId": "__HABITAT_ID__",
+    "days": 30,
+    "generatedAt": "__GENERATED_AT__",
+    "bottlenecks": [],
+    "warnings": []
+  }
+}

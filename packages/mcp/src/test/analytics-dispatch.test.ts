@@ -5,19 +5,35 @@ import type { KanbanApiClient } from "../api.js";
 
 describe("analytics dispatch actions", () => {
   it("routes habitat analytics actions to the API client", async () => {
+    const bottleneck = {
+      columnId: "doing",
+      columnName: "Doing",
+      severity: "high",
+      signal: "wip_exceeded",
+      confidence: "high",
+      summary: "Doing has 2 missions against a WIP limit of 1.",
+      evidence: { currentCount: 2, wipLimit: 1 },
+      recommendation: "Finish or unblock existing work before pulling more missions into this column.",
+    };
     const client = {
       getHabitatPredictions: vi.fn().mockResolvedValue({ forecasts: [], atRiskTasks: [] }),
-      getHabitatBottlenecks: vi.fn().mockResolvedValue({ days: 14, findings: [], warnings: [] }),
+      getHabitatBottlenecks: vi.fn().mockResolvedValue({ days: 14, bottlenecks: [bottleneck], warnings: [] }),
       getHabitatAgentQuality: vi.fn().mockResolvedValue({ signals: [] }),
     } as unknown as KanbanApiClient;
 
     await HABITAT_ACTIONS.predictions(client, { habitatId: "habitat-1" });
-    await HABITAT_ACTIONS.bottlenecks(client, { habitatId: "habitat-1", days: 14 });
+    const bottlenecks = await HABITAT_ACTIONS.bottlenecks(client, { habitatId: "habitat-1", days: 14 });
     await HABITAT_ACTIONS["agent-quality"](client, { habitatId: "habitat-1" });
 
     expect(client.getHabitatPredictions).toHaveBeenCalledWith("habitat-1");
     expect(client.getHabitatBottlenecks).toHaveBeenCalledWith("habitat-1", 14);
     expect(client.getHabitatAgentQuality).toHaveBeenCalledWith("habitat-1");
+    expect(bottlenecks).toEqual({
+      habitatId: "habitat-1",
+      days: 14,
+      bottlenecks: [bottleneck],
+      warnings: [],
+    });
   });
 
   it("routes sprint analytics actions and summarizes burndown", async () => {
