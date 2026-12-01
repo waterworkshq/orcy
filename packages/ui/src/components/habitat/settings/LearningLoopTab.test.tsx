@@ -11,6 +11,8 @@ const mockEnsureRun = vi.fn();
 const mockFreshRerun = vi.fn();
 const mockDryRun = vi.fn();
 const mockNotifySuccess = vi.fn();
+const mockNotifyInfo = vi.fn();
+const mockNotifyWarning = vi.fn();
 const mockNotifyError = vi.fn();
 
 vi.mock("../../../api/index.js", () => ({
@@ -29,6 +31,8 @@ vi.mock("../../../api/index.js", () => ({
 vi.mock("../../../lib/toast.js", () => ({
   notify: {
     success: (...args: unknown[]) => mockNotifySuccess(...args),
+    info: (...args: unknown[]) => mockNotifyInfo(...args),
+    warning: (...args: unknown[]) => mockNotifyWarning(...args),
     error: (...args: unknown[]) => mockNotifyError(...args),
   },
 }));
@@ -366,5 +370,130 @@ describe("LearningLoopTab", () => {
     expect(screen.queryByText(/create.*automation.*rule/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/enable.*automation.*rule/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/prefill.*rule/i)).not.toBeInTheDocument();
+  });
+
+  describe("Ensure outcome feedback (bare disposition mocks)", () => {
+    async function triggerEnsure() {
+      renderWithClient(<LearningLoopTab habitatId="hab-1" />);
+      await waitFor(() => {
+        expect(screen.getByLabelText("Ensure run for builtin:pattern_v1")).toBeEnabled();
+      });
+      fireEvent.click(screen.getByLabelText("Ensure run for builtin:pattern_v1"));
+      await waitFor(() => {
+        expect(screen.getByRole("dialog", { name: "Ensure Extraction" })).toBeInTheDocument();
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Ensure" }));
+    }
+
+    it("reports skipped/disabled without calling notify.success", async () => {
+      mockListPolicies.mockResolvedValue([enabledPolicy]);
+      mockEnsureRun.mockResolvedValue({
+        kind: "skipped",
+        reason: "disabled",
+        policyId: "pol-2",
+      });
+
+      await triggerEnsure();
+
+      await waitFor(() => {
+        expect(mockNotifyInfo).toHaveBeenCalledWith(
+          "Ensure skipped — extraction is disabled; no new work ran.",
+          undefined,
+        );
+      });
+      expect(mockEnsureRun).toHaveBeenCalledTimes(1);
+      expect(mockEnsureRun).toHaveBeenCalledWith("hab-1", "pol-2");
+      expect(mockNotifySuccess).not.toHaveBeenCalled();
+    });
+
+    it("reports skipped/window_invalid as warning", async () => {
+      mockListPolicies.mockResolvedValue([enabledPolicy]);
+      mockEnsureRun.mockResolvedValue({
+        kind: "skipped",
+        reason: "window_invalid",
+        policyId: "pol-2",
+      });
+
+      await triggerEnsure();
+
+      await waitFor(() => {
+        expect(mockNotifyWarning).toHaveBeenCalledWith(
+          expect.stringMatching(/window configuration is invalid/i),
+          undefined,
+        );
+      });
+      expect(mockNotifySuccess).not.toHaveBeenCalled();
+    });
+
+    it("reports executed full success with findings and zero findings via notify.success", async () => {
+      mockListPolicies.mockResolvedValue([enabledPolicy]);
+      mockEnsureRun.mockResolvedValueOnce({
+        kind: "executed",
+        outcome: "succeeded",
+        candidates: { emitted: 0, validated: 0, persisted: 0, deduplicated: 0, rejected: 0 },
+      });
+
+      await triggerEnsure();
+
+      await waitFor(() => {
+        expect(mockNotifySuccess).toHaveBeenCalledWith("Ensure run completed — 0 findings", undefined);
+      });
+    });
+
+    it("reports executed partial via notify.warning", async () => {
+      mockListPolicies.mockResolvedValue([enabledPolicy]);
+      mockEnsureRun.mockResolvedValue({
+        kind: "executed",
+        outcome: "partial",
+        sources: [{ sourceType: "task_lifecycle_audit", completeness: "partial", observationCount: 1, warnings: ["source_unavailable"], watermarkAdvanced: false }],
+        candidates: { emitted: 1, validated: 1, persisted: 1, deduplicated: 0, rejected: 0 },
+      });
+
+      await triggerEnsure();
+
+      await waitFor(() => {
+        expect(mockNotifyWarning).toHaveBeenCalledWith(
+          "Ensure run partially executed (1 persisted, 0 deduplicated)",
+          { description: "1 source(s) incomplete; some findings or watermarks were not updated." },
+        );
+      });
+      expect(mockNotifySuccess).not.toHaveBeenCalled();
+    });
+
+    it("reports failed disposition via notify.error", async () => {
+      mockListPolicies.mockResolvedValue([enabledPolicy]);
+      mockEnsureRun.mockResolvedValue({
+        kind: "failed",
+        workItem: null,
+        attempt: null,
+        stage: "extractor_throw",
+        error: "Boom",
+      });
+
+      await triggerEnsure();
+
+      await waitFor(() => {
+        expect(mockNotifyError).toHaveBeenCalledWith(
+          "Ensure run failed (extractor_throw): Boom",
+          undefined,
+        );
+      });
+      expect(mockNotifySuccess).not.toHaveBeenCalled();
+    });
+
+    it("never reports notify.success for unrecognized disposition payloads", async () => {
+      mockListPolicies.mockResolvedValue([enabledPolicy]);
+      mockEnsureRun.mockResolvedValue({ unexpected: true });
+
+      await triggerEnsure();
+
+      await waitFor(() => {
+        expect(mockNotifyWarning).toHaveBeenCalledWith(
+          "Ensure outcome could not be confirmed; check run history.",
+          undefined,
+        );
+      });
+      expect(mockNotifySuccess).not.toHaveBeenCalled();
+    });
   });
 });

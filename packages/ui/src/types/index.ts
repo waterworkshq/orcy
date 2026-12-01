@@ -1750,9 +1750,12 @@ export interface ClonePreparationView {
 
 import type {
   LearningLoopPolicyRow,
+  ExtractionWorkItemRow,
+  ExtractionAttemptRow,
   ExtractedFindingRow,
   ExtractedFindingReviewRow,
   ExtractedFindingScopeRefRow,
+  ExtractionSourceType,
   ExtractionFindingType,
   ExtractionVisibilityClass,
   CitationResolutionState,
@@ -1764,8 +1767,11 @@ import type {
 
 export type {
   LearningLoopPolicyRow,
+  ExtractionWorkItemRow,
+  ExtractionAttemptRow,
   ExtractedFindingRow,
   ExtractedFindingReviewRow,
+  ExtractionSourceType,
   ExtractionFindingType,
   ExtractionVisibilityClass,
   CitationResolutionState,
@@ -1839,6 +1845,53 @@ export interface ExtractionRunHistoryEntry {
   completedAt: string | null;
   createdAt: string;
 }
+
+/** Per-source diagnostics recorded on an extraction attempt snapshot. */
+export interface ExtractionSourceSnapshotEntry {
+  sourceType: ExtractionSourceType;
+  completeness: "complete" | "partial";
+  observationCount: number;
+  warnings: string[];
+  watermarkAdvanced: boolean;
+}
+
+/**
+ * 4-kind discriminated outcome returned inside `{ result }` by
+ * `POST /habitats/:habitatId/extraction/policies/:policyId/ensure`
+ * (mirrors `ExtractionRunDisposition` in `extractionRunLifecycle.ts`).
+ */
+export type ExtractionRunDisposition =
+  | {
+      kind: "executed";
+      workItem: ExtractionWorkItemRow;
+      attempt: ExtractionAttemptRow;
+      outcome: "succeeded" | "partial";
+      sources: ExtractionSourceSnapshotEntry[];
+      candidates: {
+        emitted: number;
+        validated: number;
+        persisted: number;
+        deduplicated: number;
+        rejected: number;
+      };
+    }
+  | {
+      kind: "skipped";
+      reason: "disabled" | "no_enabled_policy" | "window_invalid";
+      policyId: string | null;
+    }
+  | {
+      kind: "deduplicated";
+      workItem: ExtractionWorkItemRow;
+      attempt: ExtractionAttemptRow | null;
+    }
+  | {
+      kind: "failed";
+      workItem: ExtractionWorkItemRow | null;
+      attempt: ExtractionAttemptRow | null;
+      stage: string;
+      error: string;
+    };
 
 /** Human request payload for `POST /automation-rules/:ruleId/simulate`. */
 export interface SimulateAutomationRuleInput {
