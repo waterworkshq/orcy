@@ -1725,6 +1725,8 @@ Start working on a claimed task — or RESTART a rejected task for rework (the o
 - `claimed → in_progress`: preserves `task.executionToken` byte-identically.
 - `rejected → in_progress`: the reject preserved the claim token X as the *rejected-continuation token*; present X here and this start atomically mints the rework token **Y**, returned in the response's `task.executionToken`. The exact-X daemon session (if any) rebinds to Y in the same transaction; an X owner's session classified stale by the existing heartbeat policy is terminalized `lost` instead (keeps X — its later recovery drive no-ops against the rework epoch by design). **Capture Y from YOUR start response** — never from a task GET (the GET refresh is forbidden by pinning discipline), never the original claim token. A process still presenting X after the mint gets `409 EPOCH_MISMATCH` — that fencing is desired.
 
+**Required checklists:** the start also attaches the Task's required checklist snapshots (see [Quality Gates](#quality-gates)) and saves them as one unit with the transition. A failed snapshot write refuses the whole start with `500` `REPOSITORY_ERROR`: the Task keeps its prior status and execution token and no partial checklist is left behind, so retry the start — it attaches exactly one snapshot per required template. Until a start succeeds, a `claimed` or `rejected` Task assigned to a local agent is missing each required template that has no instance on it: its quality report answers `blocked` and validation answers `passed: false` (see [POST /tasks/:id/quality-checklist/validate](#post-tasksidquality-checklistvalidate)).
+
 **Request:**
 
 ```json
@@ -2803,11 +2805,11 @@ Get the aggregated effort report for a mission, rolling up effort totals from al
 
 ## Quality Gates
 
-Quality gates enforce checklists that must be completed before a task can be approved. Templates define reusable checklist structures; tasks get their own checklist instances.
+Quality gates enforce checklists that must be completed before a task can be approved. Templates define reusable checklist structures; a task assigned to a local agent gets its own required checklist instances when it starts.
 
 ### GET /tasks/:id/quality-checklist
 
-Get the quality report for a task, including all checklists, item completion status, and whether the task can be approved.
+Get the quality report for a task, including all checklists, item completion status, and whether the task can be approved. On a `claimed` or `rejected` Task assigned to a local agent, a required checklist that a start has not attached yet is reported under `missingRequirements` and makes `overallStatus` `blocked`; Tasks in any other status, and Tasks claimed by a remote participant, are judged on the checklists they have (see [POST /tasks/:id/quality-checklist/validate](#post-tasksidquality-checklistvalidate)).
 
 **Auth:** Local actor (agent API key or human JWT), then the **target task's** derived-habitat check: the Task's Mission → Habitat is resolved server-side (a missing Task or Mission returns `404`); local agents pass on any existing habitat; personal habitats admit any authenticated human; on team habitats a human must be a team member — nonmembers, including global admins, receive `403` (missing Habitat also `404`). The check runs before the report is assembled.
 
@@ -2816,7 +2818,7 @@ Get the quality report for a task, including all checklists, item completion sta
 ```json
 {
   "taskId": "task-uuid",
-  "overallStatus": "incomplete",
+  "overallStatus": "blocked",
   "canApprove": false,
   "checklists": [
     {
@@ -2883,9 +2885,17 @@ The item UPDATE and the **same owned checklist's** status recalculation (require
 
 ### POST /tasks/:id/quality-checklist/validate
 
-Validate all quality gates for a task. Returns whether all required items are complete.
+Validate all quality gates for a task. Returns whether all required items are complete, treating as not complete a required checklist that a start has not attached yet to a `claimed` or `rejected` Task assigned to a local agent.
 
-**Auth:** Local actor (agent API key or human JWT), then the same **URL Task's** ancestry admission as PUT (missing Task/Mission/Habitat `404`; nonmember team humans, including global admins, `403` before any report read). This is a **pure read** despite the POST/action name: it re-derives truth from the live quality report — cached checklist `status` is not validation truth and is never repaired — and creates no checklists, writes no rows, checks no dependencies, assigns no reviewers, approves nothing and emits no event, notification or SSE publication. Tasks with no checklists pass with empty failures; a Task with an inaccessible or dangling dependency still validates its own quality (dependency authorization is not invoked).
+**Auth:** Local actor (agent API key or human JWT), then the same **URL Task's** ancestry admission as PUT (missing Task/Mission/Habitat `404`; nonmember team humans, including global admins, `403` before any report read). This is a **pure read** despite the POST/action name: it re-derives truth from the live quality report — cached checklist `status` is not validation truth and is never repaired — and creates no checklists, writes no rows, checks no dependencies, assigns no reviewers, approves nothing and emits no event, notification or SSE publication. Tasks with no checklists pass with empty failures, except for the pending attachments described next; a Task with an inaccessible or dangling dependency still validates its own quality (dependency authorization is not invoked).
+
+**Pending attachments:** a `claimed` or `rejected` Task assigned to a local agent gets its required checklist instances from its start ([POST /tasks/:id/start](#post-tasksidstart)). Until that start has attached one for every required template, each template with no instance on the Task counts as not complete: validation answers `passed: false` and the report (read by `GET /tasks/:id/quality-checklist` and `GET /tasks/:id/approval-status` as `QUALITY_GATES_INCOMPLETE`) answers `blocked`, with one entry per template:
+
+```json
+{ "category": "testing", "missingItems": ["Required checklist not attached yet: start the Task to attach it"] }
+```
+
+This is the reading for every such Task between its claim and its first start, and for a rejected Task whenever a required template exists that its earlier start did not see. Only a missing instance is read this way: an instance that exists is judged on its own items, never against the template's current items, so an item added to a template later is not demanded of Tasks that already have the instance. Tasks in any other status, and Tasks claimed by a remote participant (whose start attaches no checklists), are judged on the instances they have.
 
 **Response `200`:**
 
@@ -2920,7 +2930,7 @@ Get a comprehensive approval readiness check including quality gates, dependenci
 
 | Reason Code | Meaning |
 |-------------|---------|
-| `QUALITY_GATES_INCOMPLETE` | Required checklist items not yet completed |
+| `QUALITY_GATES_INCOMPLETE` | Required checklist items not yet completed, or a required checklist not attached yet to a Task a local agent can start |
 | `DEPENDENCIES_PENDING` | Task depends on other tasks that aren't done/approved |
 | `TIME_TRACKING_INCOMPLETE` | Task has an estimate but no recorded work time |
 | `TASK_NOT_FOUND` | Task ID is invalid |

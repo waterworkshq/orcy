@@ -22,14 +22,18 @@ import * as habitatRepo from "../repositories/habitat.js";
 import * as columnRepo from "../repositories/column.js";
 import * as missionRepo from "../repositories/mission.js";
 import * as taskRepo from "../repositories/taskCrud.js";
+import * as agentRepo from "../repositories/agent.js";
+import * as taskStateMachine from "../repositories/taskStateMachine.js";
 import * as qualityRepo from "../repositories/qualityGate.js";
 import {
+  tasks,
   qualityChecklistTemplates,
   taskQualityChecklists,
   taskQualityChecklistItems,
 } from "../db/schema/index.js";
 import { AppError } from "../errors.js";
 import { RepositoryError } from "../errors/repository.js";
+import { ATTACH_FAULT_MESSAGE, armAttachFault, disarmAttachFault } from "./helpers/checklistAttachFault.js";
 
 let dbFile: string;
 let habitatId: string;
@@ -450,5 +454,144 @@ describe("PRODUCTION DRIVER — template authoring aggregate", () => {
     // State before error identity: the defect is a template left behind.
     expect(templateState()).toEqual(before);
     expect(thrown).toBeInstanceOf(RepositoryError);
+  });
+});
+
+describe("PRODUCTION DRIVER — snapshot attachment aggregate (issue #346)", () => {
+  afterEach(disarmAttachFault);
+
+  /** A three-item template, so the armed fault lands on its SECOND item. */
+  const threeItemTemplate = (name: string) =>
+    qualityRepo.createTemplate({
+      name,
+      category: "testing",
+      isRequired: true,
+      items: [
+        { title: `${name}::first`, required: true },
+        { title: `${name}::second`, required: true },
+        { title: `${name}::third`, required: false },
+      ],
+    });
+  const itemIds = (checklistId: string) =>
+    qualityRepo.getChecklistItems(checklistId).map((i) => i.itemId).sort();
+  const templateItemIds = (templateId: string) =>
+    qualityRepo.getTemplateItems(templateId).map((i) => i.id).sort();
+
+  it("an item statement fault after the snapshot parent and first item were written leaves neither; the replay persists the whole snapshot", () => {
+    const template = threeItemTemplate("tqcp-attach");
+    const before = snapshot();
+    armAttachFault();
+    let thrown: unknown;
+    try {
+      qualityRepo.createTaskChecklist(colA.task.id, template.id);
+    } catch (err) {
+      thrown = err;
+    }
+    // State before error identity: the defect is the parent left behind.
+    expect(snapshot()).toEqual(before);
+    expect(thrown).toBeInstanceOf(RepositoryError);
+    expect((thrown as RepositoryError).entity).toBe("taskQualityChecklistItem");
+    // The fault fired at its stage: after the snapshot parent and its first item.
+    expect((thrown as RepositoryError).cause?.message).toContain(ATTACH_FAULT_MESSAGE);
+    disarmAttachFault();
+
+    const checklist = qualityRepo.createTaskChecklist(colA.task.id, template.id);
+    expect(checklist.status).toBe("pending");
+    expect(itemIds(checklist.id)).toEqual(templateItemIds(template.id));
+  });
+
+  it("ensureTaskChecklists attaches every missing required snapshot as one unit and never duplicates an existing one", () => {
+    const probe = seed("tqcp-ensure");
+    threeItemTemplate("tqcp-ensure-late-one");
+    threeItemTemplate("tqcp-ensure-late-two");
+    const required = qualityRepo
+      .listTemplates()
+      .filter((t) => t.isRequired)
+      .map((t) => t.id);
+    // Four required templates have no snapshot on the probe Task yet.
+    expect(required.length - qualityRepo.getTaskChecklists(probe.task.id).length).toBe(4);
+    const before = snapshot();
+    armAttachFault();
+    let thrown: unknown;
+    try {
+      qualityRepo.ensureTaskChecklists(probe.task.id);
+    } catch (err) {
+      thrown = err;
+    }
+    expect(snapshot()).toEqual(before);
+    expect(thrown).toBeInstanceOf(RepositoryError);
+    expect((thrown as RepositoryError).cause?.message).toContain(ATTACH_FAULT_MESSAGE);
+    disarmAttachFault();
+
+    qualityRepo.ensureTaskChecklists(probe.task.id);
+    const attached = qualityRepo.getTaskChecklists(probe.task.id);
+    expect(attached.map((c) => c.templateId).sort()).toEqual(required.sort());
+    for (const checklist of attached) {
+      expect(itemIds(checklist.id)).toEqual(templateItemIds(checklist.templateId!));
+    }
+    // The probe's own pre-existing snapshot is the same row, not a second one.
+    expect(attached.find((c) => c.templateId === probe.template.id)!.id).toBe(probe.checklist.id);
+    // Re-running is a no-op: exactly one snapshot per required template stays.
+    qualityRepo.ensureTaskChecklists(probe.task.id);
+    expect(qualityRepo.getTaskChecklists(probe.task.id).map((c) => c.id).sort()).toEqual(
+      attached.map((c) => c.id).sort(),
+    );
+  });
+
+  it("the Task start carries the attachment: a snapshot fault rolls the status write back with it, and the retry starts once", () => {
+    const { agent } = agentRepo.createAgent({
+      name: "tqcp-start-agent",
+      type: "claude-code",
+      domain: "fullstack",
+      capabilities: [],
+    });
+    const column = columnRepo.createColumn({
+      habitatId,
+      name: "tqcp-col-start",
+      order: ++columnOrder,
+      requiresClaim: false,
+    });
+    const mission = missionRepo.createMission({
+      habitatId,
+      columnId: column.id,
+      title: "tqcp-mission-start",
+      createdBy: "tqcp-seed",
+    });
+    const task = taskRepo.createTask({ missionId: mission.id, title: "tqcp-start", createdBy: "tqcp-seed" });
+    const claimResult = taskStateMachine.claimTask(task.id, agent.id);
+    expect(claimResult.success, JSON.stringify(claimResult)).toBe(true);
+    const row = () => getDb().select().from(tasks).where(eq(tasks.id, task.id)).get();
+    const claimed = row()!;
+    const required = qualityRepo
+      .listTemplates()
+      .filter((t) => t.isRequired)
+      .map((t) => t.id);
+    // The hook the service layer's start hands the progression authority.
+    const attach = (tx: ReturnType<typeof getDb>) =>
+      qualityRepo.ensureTaskChecklistsWithClient(tx, task.id);
+
+    armAttachFault();
+    let thrown: unknown;
+    try {
+      taskStateMachine.startTask(task.id, agent.id, undefined, attach);
+    } catch (err) {
+      thrown = err;
+    }
+    // State before error identity: the defect is a started Task carrying a
+    // partial checklist.
+    expect(row()).toEqual(claimed);
+    expect(qualityRepo.getTaskChecklists(task.id)).toEqual([]);
+    expect(thrown).toBeInstanceOf(RepositoryError);
+    expect((thrown as RepositoryError).cause?.message).toContain(ATTACH_FAULT_MESSAGE);
+    disarmAttachFault();
+
+    expect(taskStateMachine.startTask(task.id, agent.id, undefined, attach)?.status).toBe(
+      "in_progress",
+    );
+    const attached = qualityRepo.getTaskChecklists(task.id);
+    expect(attached.map((c) => c.templateId).sort()).toEqual(required.sort());
+    for (const checklist of attached) {
+      expect(itemIds(checklist.id)).toEqual(templateItemIds(checklist.templateId!));
+    }
   });
 });

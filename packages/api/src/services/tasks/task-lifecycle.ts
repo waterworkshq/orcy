@@ -194,7 +194,16 @@ export function claimTask(
   return result;
 }
 
-/** Transitions a claimed — or rejected (owner rework continuation) — {@link Task} to `in_progress` for its assigned agent; side effect: ensures quality checklists and emits a `started` transition. */
+/**
+ * Transitions a claimed — or rejected (owner rework continuation) —
+ * {@link Task} to `in_progress` for its assigned agent; side effect:
+ * attaches the required quality checklist snapshots and emits a `started`
+ * transition.
+ *
+ * A failed required attachment throws and leaves the Task in its prior
+ * status with its token unchanged and nothing partial published: retrying
+ * the start attaches the snapshots then.
+ */
 export function startTask(
   taskId: string,
   agentId: string,
@@ -207,16 +216,18 @@ export function startTask(
 
   if (!validateTransition(current.status, "in_progress")) return null;
 
+  // The required checklist snapshots attach on the start's own transaction,
+  // so a Task only reaches `in_progress` together with every one of them
+  // written in full. An attachment failure refuses the whole start and
+  // propagates — it is never logged-and-continued, because a started Task
+  // whose required checklists are missing reads as gate-passed.
+  //
   // Epoch-mutation guard: the agent wire's expected token rides the
   // authority tx (undefined = system caller, predicate absent).
-  const task = taskRepo.startTask(taskId, agentId, expectedExecutionToken);
+  const task = taskRepo.startTask(taskId, agentId, expectedExecutionToken, (tx) => {
+    qualityGateService.ensureTaskChecklistsWithClient(tx, taskId);
+  });
   if (!task) return null;
-
-  try {
-    qualityGateService.ensureTaskChecklists(taskId);
-  } catch (err) {
-    logger.warn({ err, taskId }, "Failed to ensure task quality checklists");
-  }
 
   const habitatId = getHabitatId(task);
 

@@ -13,6 +13,7 @@ import {
   progressWithAuthority,
   type ClaimAuthorityOptions,
   type ClaimResult,
+  type ProgressionAuthorityOptions,
 } from "./claimAuthority.js";
 
 /**
@@ -385,6 +386,7 @@ export function startTask(
   taskId: string,
   agentId: string,
   expectedExecutionToken?: string | null,
+  onProgressCommitted?: ProgressionAuthorityOptions["onProgressCommitted"],
 ): Task | null {
   // Routed through the progression authority (T2 remediation M3; REC-10
   // widening): the claimed/rejected → in_progress transition (rejected = the
@@ -398,11 +400,19 @@ export function startTask(
   // Epoch-mutation guard: `expectedExecutionToken` threads the agent wire's
   // client token into the authority tx (disjunction in the re-read AND the
   // UPDATE WHERE). `undefined` (system callers) = predicate absent.
+  //
+  // `onProgressCommitted` (api-internal): optional in-tx success hook — rows
+  // that must commit with the start or not at all (the required quality
+  // checklist snapshots). A hook throw rolls back the ENTIRE start. Undefined
+  // for every other caller = today's behavior exactly.
   return progressWithAuthority(
     getDb(),
     taskId,
     { kind: "local", id: agentId },
-    expectedExecutionToken !== undefined ? { expectedExecutionToken } : undefined,
+    {
+      ...(expectedExecutionToken !== undefined ? { expectedExecutionToken } : {}),
+      ...(onProgressCommitted ? { onProgressCommitted } : {}),
+    },
   );
 }
 

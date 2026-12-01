@@ -1,7 +1,12 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { eq } from 'drizzle-orm';
 import { updateTaskFixtureForTests } from "./helpers/taskFixtures.js";
+import { ATTACH_FAULT_MESSAGE, armAttachFault, disarmAttachFault } from './helpers/checklistAttachFault.js';
 import { initTestDb, closeDb, getDb } from '../db/index.js';
+import { qualityChecklistItems, taskEvents, taskReviewRequirements } from '../db/schema/index.js';
+import { RepositoryError } from '../errors/repository.js';
 import * as taskRepo from '../repositories/task.js';
+import * as taskStateMachine from '../repositories/taskStateMachine.js';
 import * as missionRepo from '../repositories/mission.js';
 import * as habitatService from '../services/habitatService.js';
 import * as columnRepo from '../repositories/column.js';
@@ -601,5 +606,264 @@ describe('Submit Task Quality Gate Validation', () => {
     expect(secondResult.task).not.toBeNull();
     expect(secondResult.task!.status).toBe('submitted');
     expect(secondResult.error).toBeUndefined();
+  });
+});
+
+describe('Task start checklist attachment', () => {
+  // Three items, so the armed snapshot-item fault lands on the SECOND one.
+  const ATTACH_ITEMS = [
+    { title: 'attach::required-1', required: true },
+    { title: 'attach::required-2', required: true },
+    { title: 'attach::optional', required: false },
+  ];
+  const requiredTemplate = (name: string) =>
+    qualityRepo.createTemplate({ name, category: 'testing', isRequired: true, items: ATTACH_ITEMS });
+  const startedEvents = (taskId: string) =>
+    getDb().select().from(taskEvents).where(eq(taskEvents.taskId, taskId)).all()
+      .filter(e => e.action === 'started').length;
+  const reviewRound = (taskId: string) =>
+    getDb().select().from(taskReviewRequirements)
+      .where(eq(taskReviewRequirements.taskId, taskId)).get()!.reviewRound;
+  /** Snapshot item rows and template items as sorted id sets, for a set comparison. */
+  const itemIds = (rows: Array<{ itemId: string }>) => rows.map(r => r.itemId).sort();
+  const templateItemIds = (templateId: string) => qualityRepo.getTemplateItems(templateId).map(i => i.id).sort();
+
+  it('startTask refuses while a required snapshot cannot be written, then attaches exactly one complete snapshot on retry that blocks submit until its required items are complete', () => {
+    const template = requiredTemplate('Required at start');
+    const task = taskRepo.createTask({ missionId, title: 'Start under a snapshot fault', createdBy: 'test-user' });
+    claimTask(task.id, agentId);
+    const claimed = taskRepo.getTaskById(task.id)!;
+
+    armAttachFault();
+    let thrown: unknown;
+    try {
+      startTask(task.id, agentId);
+    } catch (err) {
+      thrown = err;
+    }
+    // State before error identity: the lifecycle must not have proceeded.
+    expect(taskRepo.getTaskById(task.id)).toEqual(claimed);
+    expect(qualityRepo.getTaskChecklists(task.id)).toEqual([]);
+    expect(startedEvents(task.id)).toBe(0);
+    expect(thrown).toBeInstanceOf(RepositoryError);
+    expect((thrown as RepositoryError).cause?.message).toContain(ATTACH_FAULT_MESSAGE);
+    disarmAttachFault();
+
+    // Between the refusal and the retry the gate fails closed on the ABSENT
+    // required snapshot: it does not pass because nothing was copied.
+    const pending = { category: 'testing', missingItems: [qualityRepo.REQUIRED_CHECKLIST_NOT_ATTACHED] };
+    expect(qualityService.validateQualityGates(task.id)).toEqual({ passed: false, failures: [pending] });
+    expect(qualityService.getQualityReport(task.id)).toMatchObject({ overallStatus: 'blocked', canApprove: false });
+
+    expect(startTask(task.id, agentId)?.status).toBe('in_progress');
+    expect(startedEvents(task.id)).toBe(1);
+    const [snapshot, ...extra] = qualityRepo.getTaskChecklists(task.id);
+    expect(extra).toEqual([]);
+    expect(snapshot!.templateId).toBe(template.id);
+    const items = qualityRepo.getChecklistItems(snapshot!.id);
+    expect(itemIds(items)).toEqual(templateItemIds(template.id));
+    // Attached and still open: blocked by the snapshot's OWN items, not pending.
+    expect(qualityService.validateQualityGates(task.id)).toEqual({
+      passed: false,
+      failures: [{ category: 'testing', missingItems: ['attach::required-1', 'attach::required-2'] }],
+    });
+
+    expect(submitTask(task.id, agentId, 'Done', [])).toMatchObject({
+      task: null,
+      error: 'QUALITY_GATES_NOT_MET',
+    });
+    for (const item of items) {
+      const required = qualityRepo.getTemplateItems(template.id).find(t => t.id === item.itemId)!.required;
+      if (required) qualityRepo.updateChecklistItem(task.id, snapshot!.id, item.id, { isCompleted: true });
+    }
+    expect(qualityService.validateQualityGates(task.id).passed).toBe(true);
+    expect(submitTask(task.id, agentId, 'Done', []).task?.status).toBe('submitted');
+  });
+
+  it('a start with no applicable required template never reaches the snapshot write: no template, then an optional one only', () => {
+    armAttachFault();
+    try {
+      const bare = taskRepo.createTask({ missionId, title: 'Start with no template', createdBy: 'test-user' });
+      claimTask(bare.id, agentId);
+      // Nothing is pending: the claimed Task's gate reads passed before the start.
+      expect(qualityService.validateQualityGates(bare.id)).toEqual({ passed: true, failures: [] });
+      expect(startTask(bare.id, agentId)?.status).toBe('in_progress');
+      expect(qualityRepo.getTaskChecklists(bare.id)).toEqual([]);
+
+      qualityRepo.createTemplate({ name: 'Optional only', category: 'testing', isRequired: false, items: ATTACH_ITEMS });
+      const optional = taskRepo.createTask({ missionId, title: 'Start with an optional template', createdBy: 'test-user' });
+      claimTask(optional.id, agentId);
+      expect(qualityService.validateQualityGates(optional.id)).toEqual({ passed: true, failures: [] });
+      expect(startTask(optional.id, agentId)?.status).toBe('in_progress');
+      expect(qualityRepo.getTaskChecklists(optional.id)).toEqual([]);
+      expect(submitTask(optional.id, agentId, 'Done', []).task?.status).toBe('submitted');
+    } finally {
+      disarmAttachFault();
+    }
+  });
+
+  it('a refused rework start leaves the rejected row, its continuation token, review round and existing snapshot untouched; the retry attaches the new template once', () => {
+    const attachedBefore = requiredTemplate('Required before the review');
+    const task = taskRepo.createTask({ missionId, title: 'Rework start', createdBy: 'test-user' });
+    claimTask(task.id, agentId);
+    startTask(task.id, agentId);
+    const snapshot = qualityRepo.getTaskChecklists(task.id)[0]!;
+    expect(snapshot.templateId).toBe(attachedBefore.id);
+    // Work already done on the healthy snapshot: its required items complete.
+    // State a refused start must preserve.
+    for (const item of qualityRepo.getChecklistItems(snapshot.id)) {
+      const required = qualityRepo.getTemplateItems(attachedBefore.id).find(t => t.id === item.itemId)!.required;
+      if (required) qualityRepo.updateChecklistItem(task.id, snapshot.id, item.id, { isCompleted: true });
+    }
+    const itemsBefore = qualityRepo.getChecklistItems(snapshot.id);
+    const checklistBefore = qualityRepo.getTaskChecklistById(snapshot.id);
+    expect(qualityService.validateQualityGates(task.id)).toEqual({ passed: true, failures: [] });
+
+    // Rejected-for-rework row (owner continuation): only the status moves; the
+    // claim token X stays as the rejected-continuation token.
+    updateTaskFixtureForTests(task.id, { status: 'rejected' });
+    const rejected = taskRepo.getTaskById(task.id)!;
+    const continuationToken = rejected.executionToken!;
+    const roundBefore = reviewRound(task.id);
+    // The existing successful snapshot is enough: the rejected Task still reads passed.
+    expect(qualityService.validateQualityGates(task.id)).toEqual({ passed: true, failures: [] });
+    const requiredSince = requiredTemplate('Required since the review');
+    // A required template with no snapshot on the Task is pending until the
+    // rework start attaches it.
+    const pending = { category: 'testing', missingItems: [qualityRepo.REQUIRED_CHECKLIST_NOT_ATTACHED] };
+    expect(qualityService.validateQualityGates(task.id)).toEqual({ passed: false, failures: [pending] });
+
+    armAttachFault();
+    let thrown: unknown;
+    try {
+      startTask(task.id, agentId, continuationToken);
+    } catch (err) {
+      thrown = err;
+    }
+    // State before error identity: the rework start must not have happened.
+    expect(taskRepo.getTaskById(task.id)).toEqual(rejected);
+    expect(reviewRound(task.id)).toBe(roundBefore);
+    expect(qualityRepo.getTaskChecklistById(snapshot.id)).toEqual(checklistBefore);
+    expect(qualityRepo.getChecklistItems(snapshot.id)).toEqual(itemsBefore);
+    expect(qualityRepo.getTaskChecklists(task.id).map(c => c.templateId)).toEqual([attachedBefore.id]);
+    expect(startedEvents(task.id)).toBe(1);
+    expect(qualityService.validateQualityGates(task.id)).toEqual({ passed: false, failures: [pending] });
+    expect(thrown).toBeInstanceOf(RepositoryError);
+    expect((thrown as RepositoryError).cause?.message).toContain(ATTACH_FAULT_MESSAGE);
+    disarmAttachFault();
+
+    const restarted = startTask(task.id, agentId, continuationToken)!;
+    expect(restarted.status).toBe('in_progress');
+    expect(restarted.executionToken).not.toBe(continuationToken);
+    expect(reviewRound(task.id)).toBe(roundBefore + 1);
+    expect(startedEvents(task.id)).toBe(2);
+    // Attached: no longer pending — blocked by the new snapshot's own items.
+    expect(qualityService.validateQualityGates(task.id)).toEqual({
+      passed: false,
+      failures: [{ category: 'testing', missingItems: ['attach::required-1', 'attach::required-2'] }],
+    });
+    const snapshots = qualityRepo.getTaskChecklists(task.id);
+    expect(snapshots.map(c => c.templateId).sort()).toEqual([attachedBefore.id, requiredSince.id].sort());
+    // The existing snapshot is the same row with its completed item intact.
+    expect(qualityRepo.getTaskChecklistById(snapshot.id)).toEqual(checklistBefore);
+    expect(qualityRepo.getChecklistItems(snapshot.id)).toEqual(itemsBefore);
+    const added = snapshots.find(c => c.templateId === requiredSince.id)!;
+    expect(itemIds(qualityRepo.getChecklistItems(added.id))).toEqual(templateItemIds(requiredSince.id));
+  });
+
+  it('a remote participant start attaches nothing while the snapshot-item fault is armed, and a remote claim is never read as pending', () => {
+    requiredTemplate('Required for the remote control');
+    const task = taskRepo.createTask({ missionId, title: 'Remote start', createdBy: 'test-user' });
+    expect(taskStateMachine.claimTaskByRemoteParticipant(task.id, 'attach-remote').success).toBe(true);
+    // No start attaches to a remote claim, so the absent snapshot is not pending.
+    expect(qualityService.validateQualityGates(task.id)).toEqual({ passed: true, failures: [] });
+    expect(qualityService.getQualityReport(task.id).canApprove).toBe(true);
+
+    armAttachFault();
+    try {
+      expect(taskStateMachine.startTaskByRemoteParticipant(task.id, 'attach-remote')?.status).toBe('in_progress');
+      expect(qualityRepo.getTaskChecklists(task.id)).toEqual([]);
+      expect(qualityService.validateQualityGates(task.id).passed).toBe(true);
+    } finally {
+      disarmAttachFault();
+    }
+  });
+
+  it('a snapshot that exists is judged on its own items: an item the template gained afterwards is not demanded, and the snapshot never reads as absent', () => {
+    const template = requiredTemplate('Edited after the attach');
+    const task = taskRepo.createTask({ missionId, title: 'Snapshot before a template edit', createdBy: 'test-user' });
+    claimTask(task.id, agentId);
+    startTask(task.id, agentId);
+    const snapshot = qualityRepo.getTaskChecklists(task.id)[0]!;
+    for (const item of qualityRepo.getChecklistItems(snapshot.id)) {
+      const required = qualityRepo.getTemplateItems(template.id).find(t => t.id === item.itemId)!.required;
+      if (required) qualityRepo.updateChecklistItem(task.id, snapshot.id, item.id, { isCompleted: true });
+    }
+    // Start-eligible again (rework), with the template having gained a
+    // required item since the snapshot was taken (no authoring route exists).
+    updateTaskFixtureForTests(task.id, { status: 'rejected' });
+    getDb().insert(qualityChecklistItems).values({
+      id: 'attach-late-item',
+      templateId: template.id,
+      title: 'attach::added-later',
+      description: '',
+      required: true,
+      orderIndex: 3,
+      createdAt: new Date().toISOString(),
+    }).run();
+
+    expect(qualityService.validateQualityGates(task.id)).toEqual({ passed: true, failures: [] });
+  });
+
+  it('the report reads the Task status before its snapshots: a start committing between the two reads is never read as started with no checklist', () => {
+    const template = requiredTemplate('Read order');
+    const task = taskRepo.createTask({ missionId, title: 'Report across a committing start', createdBy: 'test-user' });
+    claimTask(task.id, agentId);
+
+    // SEAM: inside getQualityReport the Task-status read is the one `select`
+    // that takes a column projection; the snapshot enumeration is the first
+    // one that takes none. A start "commits on another connection" right
+    // before the LATER of the two. The same connection runs it here, between
+    // the two reads, as real SQL — in-read instrumentation, not overlapping
+    // connections.
+    const db = getDb();
+    const realSelect = db.select.bind(db) as (...args: unknown[]) => unknown;
+    let sawStatusRead = false;
+    let sawEnumeration = false;
+    let firing = false;
+    let fired = false;
+    const selectSpy = vi.spyOn(db, 'select').mockImplementation(((...args: unknown[]) => {
+      const isStatusRead = args.length === 1;
+      const laterRead = isStatusRead ? sawEnumeration : sawStatusRead;
+      if (!firing && !fired && laterRead) {
+        fired = true;
+        firing = true;
+        try {
+          expect(startTask(task.id, agentId)?.status).toBe('in_progress');
+        } finally {
+          firing = false;
+        }
+      }
+      if (isStatusRead) sawStatusRead = true;
+      else sawEnumeration = true;
+      return realSelect(...args);
+    }) as never);
+    const report = (() => {
+      try {
+        return qualityService.getQualityReport(task.id);
+      } finally {
+        selectSpy.mockRestore();
+      }
+    })();
+
+    // The start committed between the two reads; the report must answer on
+    // the snapshot it can now see, not pass on the earlier empty enumeration.
+    expect(fired).toBe(true);
+    expect(taskRepo.getTaskById(task.id)?.status).toBe('in_progress');
+    expect(report.checklists.map(c => c.templateId)).toEqual([template.id]);
+    expect(report).toMatchObject({ overallStatus: 'blocked', canApprove: false });
+    expect(report.missingRequirements).toEqual([
+      { category: 'testing', missingItems: ['attach::required-1', 'attach::required-2'] },
+    ]);
   });
 });

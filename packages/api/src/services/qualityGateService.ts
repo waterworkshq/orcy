@@ -114,4 +114,16 @@ export function ensureTaskChecklists(taskId: string): void {
   qualityRepo.ensureTaskChecklists(taskId);
 }
 
+/**
+ * Ensures the expected quality checklists exist for a task on the supplied
+ * transaction client — the Task start's own tx — creating any that are
+ * missing.
+ */
+export function ensureTaskChecklistsWithClient(
+  client: ReturnType<typeof getDb>,
+  taskId: string,
+): void {
+  qualityRepo.ensureTaskChecklistsWithClient(client, taskId);
+}
+
 export { seedDefaultTemplates } from "../repositories/qualityGate.js";

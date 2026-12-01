@@ -641,6 +641,17 @@ export interface ProgressionAuthorityOptions {
    * omitted). Active (predicate joined) iff `!== undefined`.
    */
   expectedExecutionToken?: string | null;
+  /**
+   * In-transaction success hook (api-internal, synchronous): runs AFTER the
+   * post-write verify, still inside the same `BEGIN IMMEDIATE` — the only
+   * sanctioned way to write rows that must commit with the start or not at
+   * all (the required quality checklist snapshots). A hook throw rolls back
+   * the ENTIRE start — status write, rework epoch mint, review-round bump
+   * and session leg — and nothing is driven post-commit. Same contract as
+   * the claim's `onClaimCommitted`: never plugin runs, notifications or
+   * interceptor emits here.
+   */
+  onProgressCommitted?: (tx: TaskPublicationDbClient, task: Task) => void;
 }
 
 /**
@@ -775,6 +786,12 @@ function progressWithAuthorityClient(
     );
     terminalizedSessionsOut.push(...terminalized);
   }
+
+  // 6. In-transaction success hook — rows that must commit with the start or
+  //    not at all (the required quality checklist snapshots). A throw rolls
+  //    back the ENTIRE start: status write, rework epoch mint, review-round
+  //    bump and session leg.
+  opts?.onProgressCommitted?.(tx, updated as unknown as Task);
 
   return updated as unknown as Task;
 }
