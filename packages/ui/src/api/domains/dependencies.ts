@@ -1,6 +1,12 @@
 import { request } from "../transport.js";
 import type { TaskBlockedStatus } from "../../types/index.js";
 
+export interface TaskDependencyEdge {
+  taskId: string;
+  title: string;
+  status: string;
+}
+
 export const dependenciesApi = {
   addTaskDependency: (taskId: string, dependsOnTaskId: string) =>
     request<{ success: boolean }>(`/tasks/${taskId}/dependencies`, {
@@ -9,11 +15,11 @@ export const dependenciesApi = {
     }),
   removeTaskDependency: (taskId: string, depId: string) =>
     request<{ success: boolean }>(`/tasks/${taskId}/dependencies/${depId}`, { method: "DELETE" }),
-  getTaskDependencies: (taskId: string) =>
+  getTaskDependencies: (taskId: string, signal?: AbortSignal) =>
     request<{
-      dependsOn: { taskId: string; taskTitle: string; status: string }[];
-      blocking: { taskId: string; taskTitle: string; status: string }[];
-    }>(`/tasks/${taskId}/dependencies`),
+      dependsOn: (TaskDependencyEdge & { completedAt: string | null })[];
+      blocking: TaskDependencyEdge[];
+    }>(`/tasks/${taskId}/dependencies`, { signal }),
   getBlockedStatus: (taskId: string) =>
     request<TaskBlockedStatus>(`/tasks/${taskId}/blocked-status`),
   addMissionDependency: (missionId: string, dependsOnMissionId: string) =>

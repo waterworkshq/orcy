@@ -1,8 +1,68 @@
 import React, { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { Link2, Link2Off, AlertCircle, ArrowRight, Plus, X } from 'lucide-react';
 import { Badge } from '../ui/Badge.js';
 import { notify } from '../../lib/toast.js';
+import { api } from '../../api/index.js';
+import type { TaskDependencyEdge } from '../../api/domains/dependencies.js';
+import { queryKeys } from '../../lib/queryKeys.js';
 import type { Task, CrossHabitatDependency } from '../../types/index.js';
+
+export function ReadOnlyTaskDependencies({ taskId }: { taskId: string }) {
+  const { data, fetchStatus, isError } = useQuery({
+    queryKey: queryKeys.tasks.dependencies(taskId),
+    queryFn: ({ signal }) => api.dependencies.getTaskDependencies(taskId, signal),
+    staleTime: 0,
+    retry: false,
+  });
+  const messageClass = 'text-sm text-muted-foreground';
+
+  let content: React.ReactNode;
+  if (fetchStatus !== 'idle') {
+    content = <p role="status" className={messageClass}>Loading dependencies…</p>;
+  } else if (isError || !data) {
+    content = <p role="status" className={messageClass}>Could not load dependencies.</p>;
+  } else if (!data.dependsOn.length && !data.blocking.length) {
+    content = <p className={messageClass}>No dependencies.</p>;
+  } else {
+    content = (
+      <>
+        <DependencyRows heading="Depends On" edges={data.dependsOn} />
+        <DependencyRows heading="Blocking" edges={data.blocking} />
+      </>
+    );
+  }
+
+  return (
+    <section aria-label="Dependencies" className="space-y-2">
+      <h3 className="text-xs font-semibold uppercase text-muted-foreground">Dependencies</h3>
+      {content}
+    </section>
+  );
+}
+
+function DependencyRows({ heading, edges }: { heading: string; edges: TaskDependencyEdge[] }) {
+  if (!edges.length) return null;
+
+  return (
+    <div>
+      <h4 className="mb-1 text-xs font-semibold text-muted-foreground">{heading} ({edges.length})</h4>
+      <ul>
+        {edges.map((edge) => (
+          <li key={edge.taskId} className="flex items-start gap-2 py-1 text-sm">
+            <span className="min-w-0 flex-1 break-words">{edge.title}</span>
+            <Badge
+              variant={edge.status === 'done' || edge.status === 'approved' ? 'done' : 'pending'}
+              className="shrink-0 text-xs"
+            >
+              {edge.status.replaceAll('_', ' ')}
+            </Badge>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
 
 interface TaskDependenciesProps {
   task: { dependsOn: string[] };
