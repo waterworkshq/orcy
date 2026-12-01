@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
 import { AUTH_POLICY_IDS } from '../authPolicy.js';
+import { taskEvents } from '../db/schema/task.js';
 import {
   BOARD_REQUEST_COLLECTION_CAP,
   CODE_EVIDENCE_REQUEST_COLLECTION_CAP,
@@ -291,6 +292,39 @@ describe('Documentation validation', () => {
       const rejectSection = doc.substring(doc.indexOf('POST /tasks/:id/reject'));
       expect(rejectSection.substring(0, 500)).toMatch(/human JWT \*\*or\*\* agent API key/i);
       expect(approveSection.substring(0, 700)).toMatch(/pending agent-typed reviewer row/i);
+    });
+  });
+
+  describe('Task events and Task comment live events in API.md', () => {
+    const doc = readDoc('API.md');
+
+    it('Event Actions table lists exactly the persisted task_events.action values', () => {
+      const start = doc.indexOf('### Event Actions');
+      const end = doc.indexOf('Mission events (`mission_events` table)');
+      expect(start, 'API.md must keep its ### Event Actions heading').toBeGreaterThan(-1);
+      expect(end, 'API.md must keep the sentence that bounds the Task event actions').toBeGreaterThan(start);
+      const documented = Array.from(
+        doc.substring(start, end).matchAll(/^\| `([a-z_]+)` \|/gm),
+        (match) => match[1],
+      );
+      // A Task comment writes no Task event, so no comment action belongs here.
+      expect(documented.toSorted()).toEqual([...taskEvents.action.enumValues].toSorted());
+    });
+
+    it('Event Types table lists each Task comment live event once with its served payload', () => {
+      const start = doc.indexOf('### Event Types');
+      const end = doc.indexOf('### Reconnection');
+      expect(start, 'API.md must keep its ### Event Types heading').toBeGreaterThan(-1);
+      expect(end).toBeGreaterThan(start);
+      const rows = doc
+        .substring(start, end)
+        .split('\n')
+        .filter((line) => line.startsWith('| `task.comment'))
+        .map((line) => line.split('|').slice(1, 3).map((cell) => cell.trim()));
+      expect(rows).toEqual([
+        ['`task.commented`', '`{ taskId, comment }`'],
+        ['`task.comment_deleted`', '`{ taskId, commentId }`'],
+      ]);
     });
   });
 
