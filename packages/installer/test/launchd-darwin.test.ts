@@ -47,6 +47,7 @@ console.log(JSON.stringify({
 
 beforeEach(() => {
   fs.mkdirSync(getContext().homeDir, { recursive: true });
+  fs.rmSync(plistFile(), { force: true });
 });
 
 afterEach(() => {
@@ -200,6 +201,44 @@ describe("P2.2 (B3/G7): macOS launchd service installation", () => {
     expect(output).not.toHaveBeenCalledWith(expect.stringMatching(/launchd service (installed|is already loaded)/));
     assertOwnedOnce(wrapper(), plistFile());
   });
+
+  it.each([undefined, "EINVAL", "ENOSYS", "ENOTSUP", "EIO"])(
+    "syncs the published wrapper before recording ownership or bootstrapping (%s)",
+    async (syncError) => {
+      seedInstalledApi();
+      const binDir = fs.statSync(getContext().binDir);
+      const fsync = fs.fsyncSync;
+      const events: string[] = [];
+      vi.spyOn(fs, "fsyncSync").mockImplementation((fd) => {
+        const target = fs.fstatSync(fd);
+        if (target.dev !== binDir.dev || target.ino !== binDir.ino) {
+          return fsync(fd);
+        }
+        fs.accessSync(wrapper(), fs.constants.X_OK);
+        expect(countEntries((entry) => entry.path === wrapper())).toBe(0);
+        expect(fs.existsSync(plistFile())).toBe(false);
+        events.push("sync bin");
+        if (syncError) throw Object.assign(new Error("wrapper directory sync failed"), { code: syncError });
+      });
+      setExecHook((cmd) => {
+        if (cmd.includes("launchctl print ")) throw new Error("job absent");
+        if (cmd.includes("launchctl bootstrap ")) events.push("bootstrap");
+      });
+
+      const exitCode = await runServiceCommand();
+      if (syncError === "EIO") {
+        expect(exitCode).toBe(1);
+        expect(events).toEqual(["sync bin"]);
+        expect(execLog()).toEqual([]);
+        expect(countEntries((entry) => entry.path === wrapper())).toBe(0);
+        expect(fs.existsSync(plistFile())).toBe(false);
+      } else {
+        expect(exitCode).toBeUndefined();
+        expect(events).toEqual(["sync bin", "bootstrap"]);
+        assertOwnedOnce(wrapper(), plistFile());
+      }
+    },
+  );
 
   it("completes the package install with a warning when launchd refuses wizard startup", async () => {
     const warnings = vi.spyOn(console, "warn");

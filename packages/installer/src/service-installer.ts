@@ -84,6 +84,20 @@ function writeLaunchdWrapper(wrapperPath: string, content: string): void {
   } finally {
     fs.rmSync(stagingDir, { recursive: true, force: true });
   }
+
+  // Persist the published wrapper before recording it or loading the plist.
+  let dirFd: number | undefined;
+  try {
+    dirFd = fs.openSync(binDir, 'r');
+    fs.fsyncSync(dirFd);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code !== 'EINVAL' && code !== 'ENOSYS' && code !== 'ENOTSUP') throw err;
+  } finally {
+    if (dirFd !== undefined) {
+      try { fs.closeSync(dirFd); } catch { /* best effort */ }
+    }
+  }
 }
 
 function installLaunchd(ctx: InstallContext): boolean {
