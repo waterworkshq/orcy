@@ -424,6 +424,157 @@ it.each(["global", "Habitat"])("reconciles overlapping %s preference responses a
   ]);
 });
 
+it.each([true, false])("preserves global refresh authority across a later email save (hold reads=%s)", async (holdReads) => {
+  const firstReply = deferred<Response>();
+  const secondRead = deferred<Response>();
+  const thirdRead = deferred<Response>();
+  const success = vi.spyOn(sonnerToast, "success");
+  let client!: QueryClient;
+  let email = loadedEmail;
+  let preferences = { taskAssigned: true, taskSubmitted: true };
+  let firstResponse: Response | undefined;
+  let secondSnapshot: Response | undefined;
+  let thirdSnapshot: Response | undefined;
+  let reads = 0;
+  const writes = notificationTransport((path, method) => {
+    if (path === habitatPreferences) return json({ preferences: {} });
+    if (path === accountEmail) {
+      email = (writes.at(-1)!.body as { email: string }).email;
+      return json({ success: true, email });
+    }
+    if (method === "PUT") {
+      preferences = { ...preferences, ...(writes.at(-1)!.body as Partial<typeof preferences>) };
+      const response = json({ preferences });
+      if (writes.length === 1) {
+        firstResponse = response;
+        return firstReply.promise;
+      }
+      return response;
+    }
+    const response = json({ email, preferences });
+    reads++;
+    if (holdReads && reads === 2) {
+      secondSnapshot = response;
+      return secondRead.promise;
+    }
+    if (holdReads && reads === 3) {
+      thirdSnapshot = response;
+      return thirdRead.promise;
+    }
+    return response;
+  });
+  renderWorkspace("/settings", <QueryCacheProbe onClient={(value) => { client = value; }} />);
+  fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
+  fireEvent.click(await screen.findByRole("checkbox", { name: /Task Assigned/ }));
+  saveNotifications();
+  expect(preferences.taskAssigned).toBe(false);
+
+  reopenNotifications();
+  fireEvent.click(screen.getByRole("checkbox", { name: /Task Submitted/ }));
+  saveNotifications();
+  await waitFor(() => expect(success).toHaveBeenCalledTimes(1));
+  expect(reads).toBe(2);
+  const submittedBeforeRefresh = screen.getByRole<HTMLInputElement>("checkbox", { name: /Task Submitted/ }).checked;
+  await act(async () => { firstReply.resolve(firstResponse!); });
+  expect(reads).toBe(3);
+  if (!holdReads) await waitFor(() => expect(client.getQueryData(queryKeys.notificationPrefs.global)).toMatchObject({ preferences }));
+
+  fireEvent.change(screen.getByDisplayValue(loadedEmail), { target: { value: draftEmail } });
+  saveNotifications();
+  await waitFor(() => expect(success).toHaveBeenCalledTimes(3));
+  if (holdReads) {
+    await act(async () => {
+      secondRead.resolve(secondSnapshot!);
+      thirdRead.resolve(thirdSnapshot!);
+    });
+  }
+  const authoritative = await api.notifications.getGlobalPrefs();
+  expect(authoritative).toEqual({ email: draftEmail, preferences: { taskAssigned: false, taskSubmitted: false } });
+  await waitFor(() => {
+    expect(client.getQueryData(queryKeys.notificationPrefs.global)).toEqual(authoritative);
+    expect(screen.getByDisplayValue(draftEmail)).toBeTruthy();
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: /Task Assigned/ }).checked).toBe(false);
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: /Task Submitted/ }).checked).toBe(false);
+  });
+  if (holdReads) expect(submittedBeforeRefresh).toBe(false);
+  expect(writes).toEqual([
+    { path: globalPreferences, body: { taskAssigned: false } },
+    { path: globalPreferences, body: { taskSubmitted: false } },
+    { path: accountEmail, body: { email: draftEmail } },
+  ]);
+});
+
+it("shows the acknowledged email after a failed overlap refresh without replaying it", async () => {
+  const firstReply = deferred<Response>();
+  const secondAddress = "second@example.test";
+  const success = vi.spyOn(sonnerToast, "success");
+  let firstResponse: Response | undefined;
+  let email = loadedEmail;
+  let failReads = false;
+  const writes = notificationTransport((path) => {
+    if (path === habitatPreferences) return json({ preferences: {} });
+    if (path === globalPreferences) {
+      return failReads ? new Response(null, { status: 429 }) : json({ email, preferences: {} });
+    }
+    email = (writes.at(-1)!.body as { email: string }).email;
+    const response = json({ success: true, email });
+    if (writes.length === 1) {
+      firstResponse = response;
+      return firstReply.promise;
+    }
+    failReads = true;
+    return response;
+  });
+  openNotifications();
+  fireEvent.change(await screen.findByDisplayValue(loadedEmail), { target: { value: draftEmail } });
+  saveNotifications();
+  reopenNotifications();
+  fireEvent.change(screen.getByDisplayValue(loadedEmail), { target: { value: secondAddress } });
+  saveNotifications();
+  await waitFor(() => expect(success).toHaveBeenCalledTimes(1));
+  const retry = await screen.findByRole("button", { name: "Retry account settings" });
+  expect(screen.getByDisplayValue(secondAddress)).toBeTruthy();
+  saveNotifications();
+  expect(writes).toHaveLength(2);
+
+  // The authoritative read can disagree with the local acknowledgement.
+  email = loadedEmail;
+  failReads = false;
+  fireEvent.click(retry);
+  await screen.findByDisplayValue(email);
+  await act(async () => { firstReply.resolve(firstResponse!); });
+  expect(screen.getByDisplayValue(email)).toBeTruthy();
+  expect(writes).toHaveLength(2);
+});
+
+it("refreshes after a lone write loses its reply while retaining the edit and error", async () => {
+  const reply = deferred<Response>();
+  const error = vi.spyOn(sonnerToast, "error");
+  let client!: QueryClient;
+  let email = loadedEmail;
+  const writes = notificationTransport((path) => {
+    if (path === habitatPreferences) return json({ preferences: {} });
+    if (path === globalPreferences) return json({ email, preferences: {} });
+    email = (writes.at(-1)!.body as { email: string }).email;
+    return writes.length === 1 ? reply.promise : json({ success: true, email });
+  });
+  renderWorkspace("/settings", <QueryCacheProbe onClient={(value) => { client = value; }} />);
+  fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
+  fireEvent.change(await screen.findByDisplayValue(loadedEmail), { target: { value: draftEmail } });
+  saveNotifications();
+  expect(email).toBe(draftEmail);
+  await act(async () => { reply.resolve(unavailable("Reply unavailable after commit")); });
+  await waitFor(() => {
+    expect(error.mock.calls[0]?.[0]).toContain("Reply unavailable after commit");
+    expect(client.getQueryData(queryKeys.notificationPrefs.global)).toMatchObject({ email: draftEmail });
+  });
+  expect(screen.getByDisplayValue(draftEmail)).toBeTruthy();
+  const emailWrite = { path: accountEmail, body: { email: draftEmail } };
+  expect(writes).toEqual([emailWrite]);
+  saveNotifications();
+  await waitFor(() => expect(writes).toEqual([emailWrite, emailWrite]));
+});
+
 it.each(["pending", "failed"])("treats typing then erasing an unread email as a reverted edit (%s)", async (read) => {
   const pending = deferred<Response>();
   const writes = notificationTransport((path) => {
@@ -465,6 +616,8 @@ it("allows explicit clearing after an email write is confirmed while the account
 
 it.each([accountEmail, globalPreferences])("retries only the failed write to %s and keeps the draft", async (failedPath) => {
   let failed = false;
+  let savedEmail = loadedEmail;
+  let taskAssigned = true;
   const success = vi.spyOn(sonnerToast, "success");
   const error = vi.spyOn(sonnerToast, "error");
   const writes = notificationTransport((path, method) => {
@@ -472,8 +625,12 @@ it.each([accountEmail, globalPreferences])("retries only the failed write to %s 
       failed = true;
       return unavailable("Write rejected");
     }
-    if (path === accountEmail) return json({ success: true, email: draftEmail });
-    return json({ email: loadedEmail, preferences: { taskAssigned: method === "GET" } });
+    if (path === accountEmail) {
+      savedEmail = draftEmail;
+      return json({ success: true, email: savedEmail });
+    }
+    if (path === globalPreferences && method === "PUT") taskAssigned = false;
+    return json({ email: savedEmail, preferences: { taskAssigned } });
   });
   const email = openNotifications();
   await screen.findByDisplayValue(loadedEmail);
