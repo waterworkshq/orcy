@@ -145,10 +145,8 @@ export function HabitatPage() {
     }
 
     function closeTopmostDialog() {
-      if (showCreateTask) {
-        setCreateTaskDialog(null);
-        return;
-      }
+      // CreateTaskForm owns Escape so it can guard an unresolved publication.
+      if (showCreateTask) return;
       if (showCreateFeature) {
         setShowCreateFeature(false);
         return;

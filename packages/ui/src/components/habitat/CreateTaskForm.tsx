@@ -14,10 +14,11 @@ import { api } from "../../api/index.js";
 import {
   taskPublicationsApi,
   parsePublishTaskResponse,
+  type PublishTaskInput,
   readAssignmentFailure,
 } from "../../api/domains/taskPublications.js";
 import { ApiError } from "../../api/transport.js";
-import { useAgents, useTemplates, useCreateTaskInMission } from "../../lib/useHabitatData.js";
+import { useAgents, useTemplates } from "../../lib/useHabitatData.js";
 import {
   invalidateHabitatRepresentations,
   invalidateMissionRepresentations,
@@ -90,29 +91,15 @@ function generateAttemptKey(): string {
   });
 }
 
-/**
- * Dialog form for creating a new task (T11 Phase 2 — publication attempt-
- * key lifecycle). Supports templates, priority, labels, required domain,
- * due date, and SLA. Resets on open/close.
- *
- * The form attempts `POST /missions/:missionId/task-publications` first and
- * falls back to the legacy `POST /missions/:missionId/tasks` on HTTP 404
- * (the cutover flag is off, the route is not registered). See
- * `packages/ui/src/api/domains/taskPublications.ts` for the flag-detection
- * rationale.
- */
+/** Create a Task using the Mission publication endpoint and its recovery receipt. */
 export function CreateTaskForm({ open, onClose, habitatId, missionId, missions = [] }: CreateTaskFormProps) {
   const isSessionActive = useSessionLiveness();
   const qc = useQueryClient();
   const { data: templatesData } = useTemplates(habitatId);
   const templates = templatesData?.templates ?? [];
   const { data: agents = [] } = useAgents();
-  // The legacy fallback reuses `useCreateTaskInMission` so its invalidation
-  // hooks (mission task lists + habitat/mission representations) fire on
-  // success — same surface the new path invalidates manually below.
   const [selectedMissionId, setSelectedMissionId] = useState("");
   const effectiveMissionId = missionId ?? selectedMissionId;
-  const createTaskMutation = useCreateTaskInMission(effectiveMissionId);
   // Known-ineligible Missions are neither offered nor accepted by the local
   // check. An in-flight attempt keeps its Mission regardless (see the locked
   // option below), and the board inventory itself is untouched.
@@ -127,15 +114,10 @@ export function CreateTaskForm({ open, onClose, habitatId, missionId, missions =
   const [capabilityInput, setCapabilityInput] = useState("");
   const [estimatedMinutes, setEstimatedMinutes] = useState("");
 
-  // --- Publication attempt-key lifecycle -----------------------------------
-  // `attemptKey` is generated on the FIRST Publish press and RETAINED across
-  // repeated clicks / timeouts / status polls. Same-key + same-fingerprint
-  // is an idempotent replay (server returns `replayed`); same-key +
-  // different-fingerprint is a deterministic rejection
-  // (`rejected_fingerprint`, the user must pick a new key).
-  const [attemptKey, setAttemptKey] = useState<string | null>(null);
+  // Retain the exact POST intent until the server establishes an outcome.
+  const [attempt, setAttempt] = useState<{ missionId: string; input: PublishTaskInput } | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [,setOutcome] = useState<TaskPublicationOutcomeView | null>(null);
+  const publishingRef = useRef(false);
   const [validationErrors, setValidationErrors] = useState<
     readonly TaskPublicationErrorView[] | null
   >(null);
@@ -145,8 +127,18 @@ export function CreateTaskForm({ open, onClose, habitatId, missionId, missions =
   const [retryAgentId, setRetryAgentId] = useState("");
   const [submitError, setSubmitError] = useState<string | null>(null);
 
+  const draftLocked = attempt !== null;
+  const publicationBlocked = submitting || polling || !!stillSettlingAttemptId || !!assignmentWarning;
+  const canSubmit = !publicationBlocked && (draftLocked || (
+    !!title.trim() &&
+    !!effectiveMissionId &&
+    (!!missionId || selectableMissions.some((m) => m.id === effectiveMissionId))
+  ));
+  const canDismiss = !submitting && (!draftLocked || !!assignmentWarning);
+
   // Polling bookkeeping — held in refs so the interval closure stays fresh
   // without re-running the effect on every state tick.
+  const canPollRef = useRef(false);
   const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pollDeadlineRef = useRef<number | null>(null);
 
@@ -169,8 +161,7 @@ export function CreateTaskForm({ open, onClose, habitatId, missionId, missions =
       setRequiredCapabilities([]);
       setCapabilityInput("");
       setEstimatedMinutes("");
-      setAttemptKey(null);
-      setOutcome(null);
+      setAttempt(null);
       setValidationErrors(null);
       setPolling(false);
       setStillSettlingAttemptId(null);
@@ -193,8 +184,12 @@ export function CreateTaskForm({ open, onClose, habitatId, missionId, missions =
 
   // Tear down any active poll when the dialog closes or unmounts.
   useEffect(() => {
-    return () => stopPolling();
-  }, []);
+    canPollRef.current = open;
+    return () => {
+      canPollRef.current = false;
+      stopPolling();
+    };
+  }, [open]);
 
   function handleTemplateChange(templateId: string) {
     setSelectedTemplateId(templateId);
@@ -251,8 +246,7 @@ export function CreateTaskForm({ open, onClose, habitatId, missionId, missions =
     setCapabilityInput("");
     setEstimatedMinutes("");
     setSelectedTemplateId("");
-    setAttemptKey(null);
-    setOutcome(null);
+    setAttempt(null);
     setValidationErrors(null);
     setPolling(false);
     setStillSettlingAttemptId(null);
@@ -337,14 +331,14 @@ export function CreateTaskForm({ open, onClose, habitatId, missionId, missions =
     switch (parsed.outcome) {
       case "created": {
         if ("recovering" in parsed && parsed.recovering) {
+          if (!canPollRef.current) return;
           // 202 path — start polling. The committed task id is captured in
           // `parsed.taskId`; the poll resolves the terminal state.
-          setOutcome(parsed);
           setStillSettlingAttemptId(null);
           setAssignmentWarning(null);
           setPolling(true);
           pollDeadlineRef.current = Date.now() + POLL_TIMEOUT_MS;
-          schedulePoll(parsed.attemptId, parsed.taskId);
+          schedulePoll(parsed.attemptId);
           return;
         }
         // 201 terminal — close on success.
@@ -360,7 +354,6 @@ export function CreateTaskForm({ open, onClose, habitatId, missionId, missions =
         // Task committed; otherwise surface the stored terminal so the user
         // can see WHY the stored attempt failed.
         if (parsed.taskId && parsed.assignmentFailure) {
-          setOutcome(parsed);
           showAssignmentWarning({ taskId: parsed.taskId, failure: parsed.assignmentFailure });
           return;
         }
@@ -383,14 +376,12 @@ export function CreateTaskForm({ open, onClose, habitatId, missionId, missions =
         } else {
           setSubmitError("Replayed attempt has no committed Task. Please retry with a new key.");
         }
-        setAttemptKey(null);
-        setOutcome(parsed);
+        setAttempt(null);
         return;
       }
       case "rejected_validation": {
         setValidationErrors(parsed.errors);
-        setAttemptKey(null);
-        setOutcome(parsed);
+        setAttempt(null);
         return;
       }
       case "vetoed": {
@@ -399,16 +390,14 @@ export function CreateTaskForm({ open, onClose, habitatId, missionId, missions =
         );
         // The attempt is terminal — a retry needs a fresh key so a corrected
         // payload doesn't collide with the stored terminal fingerprint.
-        setAttemptKey(null);
-        setOutcome(parsed);
+        setAttempt(null);
         return;
       }
       case "rejected_fingerprint": {
         // The user must pick a new attempt key — the stored payload under
         // the same key is different from the submitted one.
-        setAttemptKey(null);
+        setAttempt(null);
         setSubmitError(parsed.message);
-        setOutcome(parsed);
         return;
       }
       case "guard_mismatch":
@@ -418,13 +407,12 @@ export function CreateTaskForm({ open, onClose, habitatId, missionId, missions =
             ? "Guard drift detected — please retry."
             : `Governance denied: ${parsed.reason}`,
         );
-        setOutcome(parsed);
         return;
       }
     }
   }
 
-  function schedulePoll(attemptId: string, _committedTaskId: string) {
+  function schedulePoll(attemptId: string) {
     if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
     pollTimerRef.current = setTimeout(() => void runPoll(attemptId), POLL_INTERVAL_MS);
   }
@@ -439,7 +427,7 @@ export function CreateTaskForm({ open, onClose, habitatId, missionId, missions =
     }
     try {
       const status = await taskPublicationsApi.getTaskCreationAttempt(attemptId);
-      if (!isSessionActive()) return;
+      if (!isSessionActive() || pollDeadlineRef.current === null) return;
       if (status.state === "created_unassigned") {
         const failure = readAssignmentFailure(status) ?? {
           reason: status.terminalOutcome ?? "assignment_failed",
@@ -448,6 +436,7 @@ export function CreateTaskForm({ open, onClose, habitatId, missionId, missions =
         if (!taskId) {
           stopPolling();
           setPolling(false);
+          setStillSettlingAttemptId(attemptId);
           setSubmitError("Task committed without an assignment, but its task id is unavailable.");
           return;
         }
@@ -469,7 +458,7 @@ export function CreateTaskForm({ open, onClose, habitatId, missionId, missions =
       ) {
         stopPolling();
         setPolling(false);
-        setAttemptKey(null);
+        setAttempt(null);
         setSubmitError(
           status.state === "vetoed"
             ? "Governance refused the task during recovery."
@@ -478,11 +467,12 @@ export function CreateTaskForm({ open, onClose, habitatId, missionId, missions =
         return;
       }
       // Still non-terminal — keep polling.
-      schedulePoll(attemptId, status.committedTaskId ?? "");
+      schedulePoll(attemptId);
     } catch (err) {
-      if (!isSessionActive()) return;
+      if (!isSessionActive() || pollDeadlineRef.current === null) return;
       stopPolling();
       setPolling(false);
+      setStillSettlingAttemptId(attemptId);
       const message = err instanceof Error ? err.message : "Failed to check publication status";
       setSubmitError(message);
       notify.error(message);
@@ -493,111 +483,93 @@ export function CreateTaskForm({ open, onClose, habitatId, missionId, missions =
     if (!stillSettlingAttemptId) return;
     const attemptId = stillSettlingAttemptId;
     setStillSettlingAttemptId(null);
+    setSubmitError(null);
     setPolling(true);
     pollDeadlineRef.current = Date.now() + POLL_TIMEOUT_MS;
     void runPoll(attemptId);
   }
 
-  async function publishViaNewRoute(key: string) {
-    const result = await taskPublicationsApi.publishTask(effectiveMissionId, {
-      attemptKey: key,
-      title: title.trim(),
-      description: description.trim() || undefined,
-      priority,
-      requiredDomain: requiredDomain.trim() || undefined,
-      requiredCapabilities: requiredCapabilities.length > 0 ? requiredCapabilities : undefined,
-      estimatedMinutes: estimatedMinutes ? parseInt(estimatedMinutes, 10) : undefined,
-    });
-    // 2xx — narrow the body through the typed dispatch parser. The HTTP
-    // mapper always emits a closed-union body on success, but we route
-    // through the type guard so a structural drift surfaces as a generic
-    // error rather than a typed wrong-render.
-    const parsed = parsePublishTaskResponse(200, result);
-    if (parsed.kind === "outcome") {
-      handlePublicationOutcome(parsed.outcome);
-      return;
-    }
-    setSubmitError(parsed.body.error ?? "Unexpected response from publication route");
-  }
-
-  async function publishViaLegacyFallback() {
-    if (!isSessionActive()) return;
-    const result = await createTaskMutation.mutateAsync({
-      title: title.trim(),
-      description: description.trim() || undefined,
-      priority,
-      requiredDomain: requiredDomain.trim() || undefined,
-      requiredCapabilities: requiredCapabilities.length > 0 ? requiredCapabilities : undefined,
-      estimatedMinutes: estimatedMinutes ? parseInt(estimatedMinutes, 10) : undefined,
-    });
-    if (!isSessionActive()) return;
-    recordTemplateUsage(selectedTemplateId);
-    notify.success(`Task "${title.trim()}" created`);
-    resetForm();
-    onClose();
-    return result;
-  }
-
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!title.trim() || !effectiveMissionId ||
-        (!missionId && !attemptKey && !selectableMissions.some((m) => m.id === effectiveMissionId))) return;
+    if (publishingRef.current || !canSubmit) return;
 
-    // Reset transient state so a retry after a previous rejection doesn't
-    // show stale errors.
-    setSubmitError(null);
-    setOutcome(null);
-    setValidationErrors(null);
-    setPolling(false);
-    setStillSettlingAttemptId(null);
-    setAssignmentWarning(null);
-    setRetryAgentId("");
-    stopPolling();
+    const intent = attempt ?? {
+      missionId: effectiveMissionId,
+      input: {
+        attemptKey: generateAttemptKey(),
+        title: title.trim(),
+        description: description.trim() || undefined,
+        priority,
+        requiredDomain: requiredDomain.trim() || undefined,
+        requiredCapabilities: requiredCapabilities.length > 0 ? requiredCapabilities : undefined,
+        estimatedMinutes: estimatedMinutes ? parseInt(estimatedMinutes, 10) : undefined,
+      },
+    };
 
-    const key = attemptKey ?? generateAttemptKey();
-    setAttemptKey(key);
+    publishingRef.current = true;
+    setAttempt(intent);
     setSubmitting(true);
+    setSubmitError(null);
+    setValidationErrors(null);
     try {
-      try {
-        await publishViaNewRoute(key);
-        return;
-      } catch (err) {
-        if (!isSessionActive()) return;
-        // The cutover flag is HTTP-404 detected — the route is not
-        // registered while the flag is off. Fall back to the legacy
-        // `POST /missions/:missionId/tasks` so the form keeps working.
-        if (err instanceof ApiError && err.status === 404) {
-          await publishViaLegacyFallback();
+      const result = await taskPublicationsApi.publishTask(intent.missionId, intent.input);
+      if (!isSessionActive()) return;
+      const parsed = parsePublishTaskResponse(200, result);
+      if (parsed.kind === "outcome") {
+        handlePublicationOutcome(parsed.outcome);
+      } else {
+        setSubmitError(parsed.body.error ?? "Unexpected response from publication route");
+      }
+    } catch (err) {
+      if (!isSessionActive()) return;
+      if (err instanceof ApiError) {
+        const parsed = parsePublishTaskResponse(err.status, err.body);
+        if (err.status === 404) {
+          // Mission lookup runs before the publication kernel. It can rule
+          // out this POST, but cannot establish what an earlier POST did.
+          if (!attempt && parsed.kind === "error" &&
+              parsed.body.code === "NOT_FOUND" && parsed.body.error === "Mission not found") {
+            setAttempt(null);
+            setSelectedMissionId("");
+            if (habitatId) {
+              qc.invalidateQueries({ queryKey: queryKeys.habitats.detail(habitatId) });
+            }
+            setSubmitError(missionId
+              ? "Mission not found. Reopen Add Task from an available Mission."
+              : "Mission not found. Select another Mission to publish this draft.");
+          } else {
+            const publication = attempt ? "The earlier publication" : "Publication";
+            setSubmitError(`${err.message}. ${publication} is still unresolved. Retry publication to check the same attempt.`);
+          }
           return;
         }
-        // Non-2xx with a structured body: recover the typed outcome so the
-        // dialog renders the per-field errors / governance refusal rather
-        // than a generic error message.
-        if (err instanceof ApiError) {
-          const recovered = (() => {
-            const body = err.body;
-            if (typeof body !== "object" || body === null) return null;
-            const outcome = (body as { outcome?: unknown }).outcome;
-            if (typeof outcome !== "string") return null;
-            return body as TaskPublicationOutcomeView;
-          })();
-          if (recovered) {
-            handlePublicationOutcome(recovered);
-            return;
-          }
+        if (parsed.kind === "outcome") {
+          handlePublicationOutcome(parsed.outcome);
+          return;
         }
-        // Generic failure — surface the message.
-        const message = err instanceof Error ? err.message : "Failed to create task";
-        setSubmitError(message);
-        notify.error(message);
+        if (!attempt && (
+          (err.status === 400 && parsed.body.code === "VALIDATION_ERROR") ||
+          (err.status === 403 && parsed.body.code === "FORBIDDEN" &&
+            parsed.body.error === "Cannot add tasks to an archived mission")
+        )) {
+          setAttempt(null);
+        }
       }
+      const message = err instanceof Error ? err.message : "Failed to create task";
+      setSubmitError(message);
+      notify.error(message);
     } finally {
+      publishingRef.current = false;
       setSubmitting(false);
     }
   }
 
+  function dismiss() {
+    if (!publishingRef.current && canDismiss) onClose();
+  }
+
   return (
-    <Dialog open={open} onClose={onClose}>
+    <Dialog open={open} onClose={dismiss}>
       <form onSubmit={handleSubmit}>
         <DialogHeader>
           <DialogTitle>Create Task</DialogTitle>
@@ -613,19 +585,19 @@ export function CreateTaskForm({ open, onClose, habitatId, missionId, missions =
                   id="task-mission"
                   value={selectedMissionId}
                   onChange={(e) => setSelectedMissionId(e.target.value)}
-                  disabled={!!attemptKey || submitting || polling || !!assignmentWarning}
+                  disabled={draftLocked}
                   className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
                 >
                   <option value="">
                     {selectableMissions.length ? "Choose a Mission" : missions.length ? "No eligible Missions" : "No Missions available"}
                   </option>
                   {selectableMissions.map((mission) => <option key={mission.id} value={mission.id}>{mission.title}</option>)}
-                  {attemptKey && selectedMissionId && !selectableMissions.some((m) => m.id === selectedMissionId) && (
+                  {draftLocked && selectedMissionId && !selectableMissions.some((m) => m.id === selectedMissionId) && (
                     <option value={selectedMissionId}>Selected Mission (no longer available)</option>
                   )}
                 </select>
                 <p className="mt-1 text-sm text-muted-foreground">
-                  {attemptKey
+                  {draftLocked
                     ? "The Mission is locked while this publication attempt is unresolved."
                     : selectableMissions.length
                       ? "Select a Mission for this task."
@@ -640,6 +612,7 @@ export function CreateTaskForm({ open, onClose, habitatId, missionId, missions =
                 <label className="mb-1 block text-sm font-medium">Template</label>
                 <select
                   value={selectedTemplateId}
+                  disabled={draftLocked}
                   onChange={(e) => handleTemplateChange(e.target.value)}
                   className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
                 >
@@ -658,6 +631,7 @@ export function CreateTaskForm({ open, onClose, habitatId, missionId, missions =
               <input
                 type="text"
                 value={title}
+                disabled={draftLocked}
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder="Task title"
                 required
@@ -670,6 +644,7 @@ export function CreateTaskForm({ open, onClose, habitatId, missionId, missions =
               <label className="mb-1 block text-sm font-medium">Description</label>
               <RichTextEditor
                 content={description}
+                editable={!draftLocked}
                 onChange={setDescription}
                 placeholder="Task description (supports rich text formatting)"
                 minHeight="120px"
@@ -681,6 +656,7 @@ export function CreateTaskForm({ open, onClose, habitatId, missionId, missions =
                 <label className="mb-1 block text-sm font-medium">Priority</label>
                 <select
                   value={priority}
+                  disabled={draftLocked}
                   onChange={(e) => setPriority(e.target.value as TaskPriority)}
                   className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
                 >
@@ -695,6 +671,7 @@ export function CreateTaskForm({ open, onClose, habitatId, missionId, missions =
                 <label className="mb-1 block text-sm font-medium">Required Domain</label>
                 <select
                   value={requiredDomain}
+                  disabled={draftLocked}
                   onChange={(e) => setRequiredDomain(e.target.value)}
                   className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
                 >
@@ -719,6 +696,7 @@ export function CreateTaskForm({ open, onClose, habitatId, missionId, missions =
                     <button
                       type="button"
                       onClick={() => removeCapability(cap)}
+                      disabled={draftLocked}
                       className="ml-1 inline-flex items-center justify-center rounded-full w-4 h-4 hover:bg-foreground/10 text-xs leading-none"
                       aria-label={`Remove ${cap}`}
                     >
@@ -730,10 +708,11 @@ export function CreateTaskForm({ open, onClose, habitatId, missionId, missions =
               <input
                 type="text"
                 value={capabilityInput}
+                disabled={draftLocked}
                 onChange={(e) => setCapabilityInput(e.target.value)}
                 onKeyDown={handleCapabilityKeyDown}
                 onBlur={() => {
-                  if (capabilityInput.trim()) addCapability(capabilityInput);
+                  if (!draftLocked && !publishingRef.current && capabilityInput.trim()) addCapability(capabilityInput);
                 }}
                 placeholder="e.g., typescript, react, python, node.js"
                 className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
@@ -747,6 +726,7 @@ export function CreateTaskForm({ open, onClose, habitatId, missionId, missions =
                 min="1"
                 placeholder="e.g., 60"
                 value={estimatedMinutes}
+                disabled={draftLocked}
                 onChange={(e) => setEstimatedMinutes(e.target.value)}
                 className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
               />
@@ -872,23 +852,15 @@ export function CreateTaskForm({ open, onClose, habitatId, missionId, missions =
         </DialogContent>
 
         <DialogFooter className="mt-4">
-          <Button type="button" variant="ghost" onClick={onClose}>
+          <Button type="button" variant="ghost" onClick={dismiss} disabled={!canDismiss}>
             Cancel
           </Button>
           <Button
             type="submit"
             loading={submitting || polling}
-            disabled={
-              submitting ||
-              polling ||
-              !!stillSettlingAttemptId ||
-              !!assignmentWarning ||
-              !effectiveMissionId ||
-              (!missionId && !attemptKey && !selectableMissions.some((m) => m.id === effectiveMissionId)) ||
-              !title.trim()
-            }
+            disabled={!canSubmit}
           >
-            Create Task
+            {draftLocked && !publicationBlocked ? "Retry publication" : "Create Task"}
           </Button>
         </DialogFooter>
       </form>

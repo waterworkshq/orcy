@@ -1,6 +1,6 @@
 import React from "react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, cleanup, waitFor, act, fireEvent } from "@testing-library/react";
+import { render, screen, cleanup, waitFor, act, fireEvent, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
 import { HabitatPage } from "./HabitatPage.js";
@@ -197,12 +197,8 @@ vi.mock("./CreateMissionForm.js", () => ({ CreateMissionForm: () => null }));
 vi.mock("./DependencyGraphModal.js", () => ({ DependencyGraphModal: () => null }));
 vi.mock("./IntakeReviewPanel.js", () => ({ IntakeReviewPanel: () => null }));
 vi.mock("./TaskTableView.js", () => ({ TaskTableView: () => null }));
-vi.mock("../ui/RichTextEditor.js", () => ({ RichTextEditor: () => <textarea aria-label="Description" /> }));
 vi.mock("../ui/HelpDrawer.js", () => ({ HelpDrawer: () => null }));
 vi.mock("../ui/HelpContent.js", () => ({ HelpContent: () => null }));
-vi.mock("../ui/Button.js", () => ({
-  Button: ({ children, ...props }: any) => <button {...props}>{children}</button>,
-}));
 vi.mock("../../components/layout/DrawerBridgeContext.js", () => ({
   useRegisterDrawerBridge: () => () => () => undefined,
 }));
@@ -452,7 +448,7 @@ describe("Habitat Add Task publication", () => {
     expect(selector.disabled).toBe(true);
     expect(screen.getByText("The Mission is locked while this publication attempt is unresolved.")).toBeTruthy();
     expect(selector.value).toBe("m1");
-    fireEvent.click(screen.getByRole("button", { name: "Create Task" }));
+    fireEvent.click(screen.getByRole("button", { name: "Retry publication" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     const writes = posts();
     expect(writes).toHaveLength(2);
@@ -472,10 +468,42 @@ describe("Habitat Add Task publication", () => {
     fireEvent.click(screen.getByRole("button", { name: "Create Task" }));
     await screen.findByText("Checking publication status…");
     expect(selector.disabled).toBe(true);
-    expect(screen.getByRole("dialog")).toBeTruthy();
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.querySelector(".tiptap")?.getAttribute("contenteditable")).toBe("false");
+    expect(screen.getByPlaceholderText<HTMLInputElement>("Task title").disabled).toBe(true);
+    fireEvent.submit(dialog.querySelector("form")!);
+    expect(posts()).toHaveLength(1);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull(), { timeout: 4000 });
     expect(fetchMock.mock.calls.filter(([, options]) => options?.method === "POST")).toHaveLength(1);
     expect(fetchMock.mock.calls.some(([url]) => url === "/api/task-creation-attempts/a1")).toBe(true);
+  });
+
+  it("rechecks the receipt by GET after a status read fails", async () => {
+    mobile = false;
+    recovering = true;
+    const original = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((url: string | URL, options?: RequestInit) =>
+      url === "/api/task-creation-attempts/a1" ? respond({ error: "Status unavailable" }, 503) : original(url, options),
+    );
+    renderPage();
+    await screen.findByText("Integration Habitat");
+    const selector = await openAddTask(false);
+    const title = screen.getByPlaceholderText<HTMLInputElement>("Task title");
+    fireEvent.change(selector, { target: { value: "m1" } });
+    fireEvent.change(title, { target: { value: "New Task" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create Task" }));
+    const checkAgain = await screen.findByRole("button", { name: "Check again" }, { timeout: 4000 });
+    expect(title.disabled).toBe(true);
+    fireEvent.submit(screen.getByRole("dialog").querySelector("form")!);
+    expect(posts()).toHaveLength(1);
+
+    fetchMock.mockImplementation(original);
+    fireEvent.click(checkAgain);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(posts()).toHaveLength(1);
+    const reads = fetchMock.mock.calls.filter(([url]) => url === "/api/task-creation-attempts/a1");
+    expect(reads).toHaveLength(2);
+    expect(reads.every(([, options]) => (options?.method ?? "GET") === "GET")).toBe(true);
   });
 
   it("keeps the Mission and attempt key after an uncertain transport failure", async () => {
@@ -495,12 +523,74 @@ describe("Habitat Add Task publication", () => {
     fireEvent.click(screen.getByRole("button", { name: "Create Task" }));
     await screen.findByText("Connection lost");
     expect(selector.disabled).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: "Create Task" }));
+    fireEvent.click(screen.getByRole("button", { name: "Retry publication" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     const writes = fetchMock.mock.calls.filter(([, options]) => options?.method === "POST");
     expect(writes).toHaveLength(2);
     expect(writes[0][0]).toBe(writes[1][0]);
     expect(JSON.parse(writes[0][1].body).attemptKey).toBe(JSON.parse(writes[1][1].body).attemptKey);
+  });
+
+  it("keeps the draft editable after a fresh missing-Mission rejection", async () => {
+    mobile = false;
+    availableMissions = [...missions, eligibleMission];
+    const original = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((url: string | URL, options?: RequestInit) =>
+      options?.method === "POST" ? respond({ error: "Mission not found", code: "NOT_FOUND" }, 404) : original(url, options),
+    );
+    renderPage();
+    await screen.findByText("Integration Habitat");
+    const selector = await openAddTask(false);
+    const title = screen.getByPlaceholderText<HTMLInputElement>("Task title");
+    fireEvent.change(selector, { target: { value: "m1" } });
+    fireEvent.change(title, { target: { value: "Draft to keep" } });
+    fireEvent.click(screen.getByTitle("Horizontal Rule"));
+    fireEvent.click(screen.getByRole("button", { name: "Create Task" }));
+
+    await screen.findByText(/Mission not found.*Select another Mission/);
+    expect(posts().map(([url]) => url)).toEqual(["/api/missions/m1/task-publications"]);
+    expect(selector.disabled).toBe(false);
+    expect(title.disabled).toBe(false);
+    expect(title.value).toBe("Draft to keep");
+    expect(screen.getByRole("dialog").querySelector(".tiptap")?.getAttribute("contenteditable")).toBe("true");
+    expect(screen.getByRole("dialog").querySelector(".tiptap hr")).toBeTruthy();
+    fireEvent.change(selector, { target: { value: "m3" } });
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Create Task" }).disabled).toBe(false);
+  });
+
+  it("preserves the unresolved intent when a retry returns missing Mission", async () => {
+    mobile = false;
+    const original = fetchMock.getMockImplementation()!;
+    let sends = 0;
+    fetchMock.mockImplementation((url: string | URL, options?: RequestInit) => {
+      if (options?.method !== "POST") return original(url, options);
+      sends++;
+      if (sends === 1) return Promise.reject(new Error("Connection lost"));
+      if (sends === 2) return respond({ error: "Mission not found", code: "NOT_FOUND" }, 404);
+      return respond({ outcome: "replayed", attemptId: "a1", taskId: "t1" }, 200);
+    });
+    renderPage();
+    await screen.findByText("Integration Habitat");
+    const selector = await openAddTask(false);
+    const title = screen.getByPlaceholderText<HTMLInputElement>("Task title");
+    fireEvent.change(selector, { target: { value: "m1" } });
+    fireEvent.change(title, { target: { value: "Original intent" } });
+    fireEvent.click(screen.getByTitle("Horizontal Rule"));
+    fireEvent.click(screen.getByRole("button", { name: "Create Task" }));
+    const retry = await screen.findByRole("button", { name: "Retry publication" });
+    fireEvent.click(retry);
+    await screen.findByText(/Mission not found.*earlier publication is still unresolved/);
+
+    expect(title.value).toBe("Original intent");
+    expect(title.disabled).toBe(true);
+    expect(selector.disabled).toBe(true);
+    expect(screen.getByRole("dialog").querySelector(".tiptap")?.getAttribute("contenteditable")).toBe("false");
+    fireEvent.click(retry);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(posts().map(([url]) => url)).toEqual(Array(3).fill("/api/missions/m1/task-publications"));
+    const bodies = posts().map(([, options]) => options.body);
+    expect(new Set(bodies).size).toBe(1);
+    expect(JSON.parse(bodies[0])).toMatchObject({ title: "Original intent", description: expect.stringContaining("<hr>"), attemptKey: expect.any(String) });
   });
 
   it("retires an ambiguous draft when switching to a cached Habitat", async () => {
@@ -558,15 +648,40 @@ describe("Habitat Add Task publication", () => {
     const original = fetchMock.getMockImplementation()!;
     let settle!: (response: Response) => void;
     const pending = new Promise<Response>((resolve) => { settle = resolve; });
-    fetchMock.mockImplementation((url: string | URL, options?: RequestInit) => options?.method === "POST" ? pending : original(url, options));
+    fetchMock.mockImplementation((url: string | URL, options?: RequestInit) => {
+      if (options?.method === "POST") return pending;
+      if (url.toString().includes("/templates")) {
+        return respond({ templates: [{ id: "template", name: "Sample", titlePattern: "Draft", descriptionPattern: "" }] }, 200);
+      }
+      return original(url, options);
+    });
     renderPage();
     await screen.findByText("Integration Habitat");
     if (mobile) fireEvent.click(screen.getByRole("button", { name: "Add Task" }));
     else fireEvent.keyDown(window, { key: "n" });
     fireEvent.change(await screen.findByLabelText("Mission *"), { target: { value: "m1" } });
     fireEvent.change(screen.getByPlaceholderText("Task title"), { target: { value: "New Task" } });
+    await screen.findByRole("option", { name: "Sample (global)" });
+    const capability = screen.getByPlaceholderText<HTMLInputElement>("e.g., typescript, react, python, node.js");
+    fireEvent.change(capability, { target: { value: "typescript" } });
+    fireEvent.keyDown(capability, { key: "Enter" });
     fireEvent.click(screen.getByRole("button", { name: "Create Task" }));
     await waitFor(() => expect(fetchMock.mock.calls.filter(([, options]) => options?.method === "POST")).toHaveLength(1));
+    const dialog = screen.getByRole("dialog");
+    const fields = within(dialog);
+    expect(fields.getAllByRole<HTMLSelectElement>("combobox")).toHaveLength(4);
+    expect(fields.getAllByRole<HTMLSelectElement>("combobox").every((field) => field.disabled)).toBe(true);
+    expect(fields.getByPlaceholderText<HTMLInputElement>("Task title").disabled).toBe(true);
+    expect(capability.disabled).toBe(true);
+    expect(fields.getByRole<HTMLInputElement>("spinbutton").disabled).toBe(true);
+    expect(fields.getByRole<HTMLButtonElement>("button", { name: "Remove typescript" }).disabled).toBe(true);
+    expect(dialog.querySelector(".tiptap")?.getAttribute("contenteditable")).toBe("false");
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Cancel" }).disabled).toBe(true);
+    fireEvent.submit(dialog.querySelector("form")!);
+    fireEvent.keyDown(document, { key: "Escape" });
+    fireEvent.click(dialog.previousElementSibling!);
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    expect(posts()).toHaveLength(1);
     if (mobile) fireEvent.click(screen.getByRole("button", { name: "Add Task" }));
     else fireEvent.keyDown(window, { key: "n" });
     await act(async () => settle(new Response(JSON.stringify({ outcome: "created", attemptId: "a1", taskId: "t1" }), { status: 201 })));
