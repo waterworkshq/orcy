@@ -8,7 +8,7 @@ import { SessionStateProvider, useAccountSession } from "../../lib/sessionState.
 import { useHabitatStore } from "../../store/habitatStore.js";
 import { useModalStore } from "../../store/modalStore.js";
 import { queryKeys } from "../../lib/queryKeys.js";
-import { useHabitatTasks, useMissionDetails } from "../../lib/useHabitatData.js";
+import { useHabitatTasks, useMissionDetails, useMissionTasks } from "../../lib/useHabitatData.js";
 import { notify } from "../../lib/toast.js";
 import type { TaskDetailsData } from "../../lib/useTaskData.js";
 import type { Task } from "../../types/index.js";
@@ -218,6 +218,7 @@ function InvalidationObservers() {
   useHabitatTasks("h-2", { status: "pending" });
   useHabitatTasks("h-9");
   useMissionDetails("m-1");
+  useMissionTasks("m-1");
   useMissionDetails("m-9");
   return null;
 }
@@ -298,6 +299,8 @@ beforeEach(() => {
     if (method === "GET") {
       if (url.startsWith("/api/tasks/t-1/details")) return jsonResponse(detailsForA);
       if (url.startsWith("/api/tasks/t-2/details")) return jsonResponse(detailsForB);
+      if (url === "/api/tasks/t-1/dependencies" || url === "/api/tasks/t-2/dependencies")
+        return jsonResponse({ dependsOn: [], blocking: [] });
       if (url.startsWith("/api/missions/m-1/tasks")) return jsonResponse({ tasks: [taskA], total: 1 });
       if (url.startsWith("/api/missions/m-9/tasks")) return jsonResponse({ tasks: [], total: 0 });
       if (url.startsWith("/api/missions/m-1/details")) return jsonResponse(missionComposite);

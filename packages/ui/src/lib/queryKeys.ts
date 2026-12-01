@@ -48,6 +48,7 @@ export const queryKeys = {
     all: ["tasks"] as const,
     detail: (taskId: string) => [...queryKeys.tasks.all, "detail", taskId] as const,
     details: (taskId: string) => [...queryKeys.tasks.all, "details", taskId] as const,
+    dependencies: (taskId: string) => [...queryKeys.tasks.all, "dependencies", taskId] as const,
     events: (taskId: string) => [...queryKeys.tasks.all, "events", taskId] as const,
     watchers: (taskId: string) => [...queryKeys.tasks.all, "watchers", taskId] as const,
     subtasks: (taskId: string) => [...queryKeys.tasks.all, "subtasks", taskId] as const,

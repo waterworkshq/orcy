@@ -77,7 +77,7 @@ vi.mock("./TaskArtifacts.js", () => ({
 }));
 
 vi.mock("./TaskDependencies.js", () => ({
-  TaskDependencies: ({ taskId }: any) => (
+  ReadOnlyTaskDependencies: ({ taskId }: any) => (
     <div data-testid="task-dependencies">Deps for {taskId}</div>
   ),
 }));

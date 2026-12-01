@@ -4,11 +4,11 @@ import { useSessionLiveness } from "../../lib/sessionState.js";
 import { X, Calendar, User, CheckSquare, Share2, Archive } from "lucide-react";
 import { useModalStore } from "../../store/modalStore.js";
 import { useTaskDetails } from "../../lib/useTaskData.js";
-import { useAgents, useMissionTasks } from "../../lib/useHabitatData.js";
+import { useAgents } from "../../lib/useHabitatData.js";
 import { queryKeys } from "../../lib/queryKeys.js";
 import { TaskMetadataEditor, type MetadataEditOpening } from "./TaskMetadataEditor.js";
 import { TaskArtifacts } from "./TaskArtifacts.js";
-import { TaskDependencies } from "./TaskDependencies.js";
+import { ReadOnlyTaskDependencies } from "./TaskDependencies.js";
 import { TaskActivityFeed } from "./TaskActivityFeed.js";
 import { MarkdownContent } from "../ui/MarkdownContent.js";
 import {
@@ -172,16 +172,9 @@ export function TaskDetailModal() {
     isOpen ? (selectedTaskId ?? undefined) : undefined,
   );
 
-  const { data: missionData } = useMissionTasks(taskDetails?.mission?.id);
-  const missionTasks = missionData?.tasks ?? [];
-
   const task = taskDetails?.task ?? null;
   const subtasks = taskDetails?.subtasks ?? [];
   const events = taskDetails?.events ?? [];
-  const dependencies = taskDetails?.dependencies ?? [];
-  const blockedBy = taskDetails?.blockedBy ?? [];
-  const blocking = taskDetails?.blocking ?? [];
-  const crossHabitatDependsOn = taskDetails?.crossHabitatDependsOn ?? [];
 
   const dirty = draftStatus?.dirty === true;
   const confirming = !!pending || !!switchIntent;
@@ -448,23 +441,7 @@ export function TaskDetailModal() {
                       )}
                     </div>
 
-                    <TaskDependencies
-                      task={{ dependsOn: dependencies.map((d) => d.id) }}
-                      taskId={task.id}
-                      dependencies={dependencies}
-                      crossHabitatDependsOn={crossHabitatDependsOn}
-                      blockedBy={blockedBy}
-                      blocking={blocking}
-                      boardTasks={missionTasks.map((t) => ({
-                        id: t.id,
-                        title: t.title,
-                        status: t.status,
-                      }))}
-                      onSelectTask={() => {}}
-                      onAddDependency={async () => {}}
-                      onRemoveDependency={async () => {}}
-                      addingDep={false}
-                    />
+                    <ReadOnlyTaskDependencies taskId={task.id} />
                   </div>
                 </CustomScrollbar>
               </div>
