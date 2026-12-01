@@ -171,7 +171,7 @@ describe('NotificationsTab', () => {
 
     expect(mockUpdateEmail).not.toHaveBeenCalled();
     expect(mockUpdateGlobalPrefs).toHaveBeenCalledWith({ taskAssigned: false });
-    expect(mockNotifySuccess).toHaveBeenCalledWith('Notification preferences saved');
+    expect(mockNotifySuccess).toHaveBeenCalledWith('Global notification preferences saved');
   });
 
   it('save() writes the edited Habitat preference in Habitat mode', async () => {

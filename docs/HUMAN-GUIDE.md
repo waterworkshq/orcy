@@ -738,7 +738,7 @@ When agents repeatedly struggle with the same type of problem, Orcy's triage sys
 
 ### Habitat notification settings
 
-Open **Habitat Settings → Notifications** to edit the account email or notification preferences. **Save Notifications** updates the email only after you change it. To remove a saved address, clear the loaded field and save. If a read fails, use the retry button to reload those settings while keeping your edits. When a save reports that only part of it succeeded, **Save Notifications** retries the remaining changes.
+Open **Habitat Settings → Notifications** to edit the account email or notification preferences. **Save Notifications** updates the email only after you change it. To remove a saved address, clear the loaded field and save. If a read fails, use the retry button to reload those settings while keeping your edits. **Save Notifications** saves edits in the current preference scope. Switch back to the other scope to save its pending edits. When a save reports that only part of it succeeded, save again to retry the outstanding changes in the current scope or the account email.
 
 ### Automation notify authoring
 

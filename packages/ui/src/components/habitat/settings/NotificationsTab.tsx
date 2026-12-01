@@ -52,6 +52,11 @@ export const NotificationsTab = forwardRef<NotificationsTabHandle, Notifications
   const activeDraft = useBoardPrefs ? boardDraft : globalDraft;
   const setActiveDraft = useBoardPrefs ? setBoardDraft : setGlobalDraft;
   const activePrefs = activeQuery.data?.preferences;
+  const scopeName = useBoardPrefs ? 'Habitat' : 'global';
+  const inactiveDraft = useBoardPrefs ? globalDraft : boardDraft;
+  const inactiveDraftHint = useBoardPrefs
+    ? 'Turn Per-Habitat Settings off to save your global changes.'
+    : 'Turn Per-Habitat Settings on to save your Habitat changes.';
 
   useEffect(() => {
     onSavingChange?.(prefsSaving);
@@ -59,14 +64,22 @@ export const NotificationsTab = forwardRef<NotificationsTabHandle, Notifications
 
   function handlePrefToggle(key: keyof NotificationPreferences) {
     if (!activePrefs || saveInFlight.current) return;
-    setActiveDraft({
-      ...activeDraft,
-      [key]: !(activeDraft?.[key] ?? activePrefs[key]),
+    setActiveDraft((current) => {
+      const saved = activePrefs[key];
+      const next = !(current?.[key] ?? saved);
+      if (next !== saved) return { ...current, [key]: next };
+      const remaining = { ...current };
+      delete remaining[key];
+      return Object.keys(remaining).length ? remaining : undefined;
     });
   }
 
   async function handleSave() {
-    if (saveInFlight.current || !isSessionActive() || (emailDraft === undefined && !activeDraft)) return;
+    if (saveInFlight.current || !isSessionActive()) return;
+    if (emailDraft === undefined && !activeDraft) {
+      if (inactiveDraft) notify.info(inactiveDraftHint);
+      return;
+    }
     saveInFlight.current = true;
     setPrefsSaving(true);
     const saved: string[] = [];
@@ -111,18 +124,18 @@ export const NotificationsTab = forwardRef<NotificationsTabHandle, Notifications
             );
           }
           setActiveDraft(undefined);
-          saved.push('Notification preferences');
+          saved.push(useBoardPrefs ? 'Habitat notification preferences' : 'Global notification preferences');
         } catch (err) {
-          failures.push(`Could not save notification preferences. ${(err as Error).message}`);
+          failures.push(`Could not save ${scopeName} notification preferences. ${(err as Error).message}`);
         }
       }
 
       if (!isSessionActive()) return;
-      const savedMessage = saved.length === 2 ? 'Notification settings saved' : saved.map((item) => `${item} saved`).join(' ');
+      const savedMessage = saved.map((item) => `${item} saved`).join('. ');
       if (failures.length) {
         notify.error([savedMessage && `${savedMessage}.`, ...failures].filter(Boolean).join(' '));
       } else {
-        notify.success(savedMessage);
+        notify.success(inactiveDraft ? `${savedMessage}. ${inactiveDraftHint}` : savedMessage);
       }
     } finally {
       saveInFlight.current = false;
@@ -170,6 +183,8 @@ export const NotificationsTab = forwardRef<NotificationsTabHandle, Notifications
           onChange={(val) => setUseBoardPrefs(val)}
         />
       </div>
+
+      {inactiveDraft && <p role="status" className="text-sm text-muted-foreground">{inactiveDraftHint}</p>}
 
       {!activePrefs && activeQuery.isFetching ? (
         <div className="py-4 text-center text-sm text-muted-foreground">Loading...</div>

@@ -265,8 +265,8 @@ it.each([accountEmail, globalPreferences])("retries only the failed write to %s 
   const emailWrite = { path: accountEmail, body: { email: draftEmail } };
   const preferenceWrite = { path: globalPreferences, body: { taskAssigned: false } };
   const partial = failedPath === accountEmail
-    ? "Notification preferences saved. Could not save email address. Write rejected"
-    : "Email address saved. Could not save notification preferences. Write rejected";
+    ? "Global notification preferences saved. Could not save email address. Write rejected"
+    : "Email address saved. Could not save global notification preferences. Write rejected";
   await waitFor(() => expect(error.mock.calls[0]?.[0]).toBe(partial));
   expect(success).not.toHaveBeenCalled();
   expect(writes).toEqual([emailWrite, preferenceWrite]);
@@ -275,6 +275,66 @@ it.each([accountEmail, globalPreferences])("retries only the failed write to %s 
   saveNotifications();
   await waitFor(() => expect(success).toHaveBeenCalledTimes(1));
   expect(writes).toEqual([emailWrite, preferenceWrite, failedPath === accountEmail ? emailWrite : preferenceWrite]);
+});
+
+it("saves the selected preference scope and retains a failed draft across scope changes", async () => {
+  let habitatFailed = false;
+  const success = vi.spyOn(sonnerToast, "success");
+  const info = vi.spyOn(sonnerToast, "info");
+  const error = vi.spyOn(sonnerToast, "error");
+  const writes = notificationTransport((path, method) => {
+    if (method === "PUT" && path === habitatPreferences && !habitatFailed) {
+      habitatFailed = true;
+      return unavailable("Write rejected");
+    }
+    return json({ email: loadedEmail, preferences: { taskAssigned: method === "GET" } });
+  });
+  openNotifications();
+  const scope = screen.getByRole("switch", { name: "Per-Habitat Settings" });
+  fireEvent.click(await screen.findByRole("checkbox", { name: /Task Assigned/ }));
+  fireEvent.click(scope);
+  expect(screen.getByText("Turn Per-Habitat Settings off to save your global changes.")).toBeTruthy();
+  saveNotifications();
+  expect(info.mock.calls[0]?.[0]).toBe("Turn Per-Habitat Settings off to save your global changes.");
+  expect(writes).toEqual([]);
+  fireEvent.click(await screen.findByRole("checkbox", { name: /Task Assigned/ }));
+  saveNotifications();
+
+  const globalWrite = { path: globalPreferences, body: { taskAssigned: false } };
+  const habitatWrite = { path: habitatPreferences, body: { taskAssigned: false } };
+  await waitFor(() => expect(error.mock.calls[0]?.[0]).toBe("Could not save Habitat notification preferences. Write rejected"));
+  expect(writes).toEqual([habitatWrite]);
+  expect(screen.getByText("Turn Per-Habitat Settings off to save your global changes.")).toBeTruthy();
+
+  fireEvent.click(scope);
+  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: /Task Assigned/ }).checked).toBe(false);
+  expect(screen.getByText("Turn Per-Habitat Settings on to save your Habitat changes.")).toBeTruthy();
+  saveNotifications();
+  await waitFor(() => expect(success.mock.calls[0]?.[0]).toBe(
+    "Global notification preferences saved. Turn Per-Habitat Settings on to save your Habitat changes.",
+  ));
+  expect(writes).toEqual([habitatWrite, globalWrite]);
+
+  fireEvent.click(scope);
+  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: /Task Assigned/ }).checked).toBe(false);
+  saveNotifications();
+  await waitFor(() => expect(success.mock.calls[1]?.[0]).toBe("Habitat notification preferences saved"));
+  expect(writes).toEqual([habitatWrite, globalWrite, habitatWrite]);
+  expect(screen.queryByText("Turn Per-Habitat Settings on to save your Habitat changes.")).toBeNull();
+  expect(screen.queryByText("Turn Per-Habitat Settings off to save your global changes.")).toBeNull();
+});
+
+it.each([true, false])("omits a reverted preference while saving an optional second edit (second edit=%s)", async (secondEdit) => {
+  const writes = notificationTransport((_path, method) =>
+    json({ email: loadedEmail, preferences: { taskAssigned: true, taskSubmitted: method === "GET" } }));
+  openNotifications();
+  const assigned = await screen.findByRole("checkbox", { name: /Task Assigned/ });
+  fireEvent.click(assigned);
+  fireEvent.click(assigned);
+  if (secondEdit) fireEvent.click(screen.getByRole("checkbox", { name: /Task Submitted/ }));
+  saveNotifications();
+  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: "Save Notifications" }).disabled).toBe(false));
+  expect(writes).toEqual(secondEdit ? [{ path: globalPreferences, body: { taskSubmitted: false } }] : []);
 });
 
 it.each([true, false])("keeps sequential preference writes in their originating account (retire=%s)", async (retire) => {
@@ -587,8 +647,8 @@ it.each([[true, false], [true, true], [false, false], [false, true]] as const)(
   expect(writes).toEqual(["Bearer alice-token"]);
   expect(success).toHaveBeenCalledTimes(!retire && !fail ? 1 : 0);
   expect(error).toHaveBeenCalledTimes(!retire && fail ? 1 : 0);
-  if (!retire && fail) expect(error.mock.calls[0][0]).toBe("Email address saved. Could not save notification preferences. Alice private preference refusal");
-  if (!retire && !fail) expect(success.mock.calls[0][0]).toBe("Notification settings saved");
+  if (!retire && fail) expect(error.mock.calls[0][0]).toBe("Email address saved. Could not save global notification preferences. Alice private preference refusal");
+  if (!retire && !fail) expect(success.mock.calls[0][0]).toBe("Email address saved. Global notification preferences saved");
   sonnerToast.dismiss();
 });
 
