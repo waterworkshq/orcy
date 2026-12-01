@@ -535,9 +535,9 @@ function resolveDeduplicatedStatus(
 ): ExtractionWorkStatus | undefined {
   if (workStatus === "failed" || attemptStatus === "failed") return "failed";
   if (workStatus === "partial" || attemptStatus === "partial") return "partial";
+  if (workStatus === "skipped" || attemptStatus === "skipped") return "skipped";
   if (workStatus === "running" || attemptStatus === "running") return "running";
   if (workStatus === "pending") return "pending";
-  if (workStatus === "skipped" || attemptStatus === "skipped") return "skipped";
   if (
     workStatus === "succeeded" &&
     (attemptStatus === undefined || attemptStatus === "succeeded")

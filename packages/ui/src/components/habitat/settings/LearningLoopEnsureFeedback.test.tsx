@@ -588,6 +588,26 @@ describe("Learning Loop Ensure mounted settings outcome feedback", () => {
         expectedText: /already running/i,
         forbiddenText: /succeeded|completed/i,
       },
+      {
+        disposition: {
+          kind: "deduplicated",
+          workItem: makeWorkItem({ status: "pending", completedByAttemptId: null }),
+          attempt: makeAttempt({ status: "skipped" }),
+        },
+        expectedSpy: () => notifyInfoSpy,
+        expectedText: /was skipped/i,
+        forbiddenText: /pending|running|succeeded|completed/i,
+      },
+      {
+        disposition: {
+          kind: "deduplicated",
+          workItem: makeWorkItem({ status: "running", completedByAttemptId: null }),
+          attempt: makeAttempt({ status: "skipped" }),
+        },
+        expectedSpy: () => notifyInfoSpy,
+        expectedText: /was skipped/i,
+        forbiddenText: /pending|running|succeeded|completed/i,
+      },
     ];
 
     for (const c of cases) {
