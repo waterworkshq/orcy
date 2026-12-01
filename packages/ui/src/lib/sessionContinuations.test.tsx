@@ -42,6 +42,7 @@ function SettingsRoute() {
   const [open, setOpen] = useState(true);
   const navigate = useNavigate();
   // Match HabitatPage's actual caller: deletion navigates through the persistent router.
+  if (!open) return <button onClick={() => setOpen(true)}>Open Habitat Settings</button>;
   return <HabitatSettingsDialog habitat={habitat} open={open} onClose={() => setOpen(false)}
     onUpdate={() => {}} onDelete={() => navigate("/")} />;
 }
@@ -242,6 +243,81 @@ it("saves an email entered before the account read and ignores the older respons
   expect(email.value).toBe(draftEmail);
   expect(reads).toBe(2);
   expect(writes).toEqual([{ path: accountEmail, body: { email: draftEmail } }]);
+});
+
+it("reloads account settings when a global write settles after closing, eviction, and reopening", async () => {
+  const put = deferred<Response>();
+  const reopenedRead = deferred<Response>();
+  let reads = 0;
+  const success = vi.spyOn(sonnerToast, "success");
+  const writes = notificationTransport((path, method) => {
+    if (path === habitatPreferences) return json({ preferences: { taskAssigned: true } });
+    if (method === "PUT") return put.promise;
+    reads++;
+    if (reads === 2) return reopenedRead.promise;
+    return json({ email: loadedEmail, preferences: { taskAssigned: reads === 1 } });
+  });
+  openNotifications();
+  fireEvent.click(await screen.findByRole("checkbox", { name: /Task Assigned/ }));
+  saveNotifications();
+  expect(writes).toEqual([{ path: globalPreferences, body: { taskAssigned: false } }]);
+
+  vi.useFakeTimers();
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(screen.queryByRole("dialog", { name: "Habitat Settings" })).toBeNull();
+  await act(async () => { await vi.advanceTimersByTimeAsync(10 * 60_000 + 1); });
+  vi.useRealTimers();
+
+  fireEvent.click(screen.getByRole("button", { name: "Open Habitat Settings" }));
+  fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
+  expect(reads).toBe(2);
+  expect(screen.queryByRole("checkbox", { name: /Task Assigned/ })).toBeNull();
+
+  await act(async () => { put.resolve(json({ preferences: { taskAssigned: false } })); });
+  expect(success.mock.calls[0]?.[0]).toBe("Global notification preferences saved");
+  expect(reads).toBe(3);
+  await act(async () => { reopenedRead.resolve(json({ email: loadedEmail, preferences: { taskAssigned: true } })); });
+  expect((await screen.findByRole<HTMLInputElement>("checkbox", { name: /Task Assigned/ })).checked).toBe(false);
+  expect(screen.getByDisplayValue(loadedEmail)).toBeTruthy();
+});
+
+it.each(["pending", "failed"])("treats typing then erasing an unread email as a reverted edit (%s)", async (read) => {
+  const pending = deferred<Response>();
+  const writes = notificationTransport((path) => {
+    if (path === accountEmail) return json({ success: true, email: null });
+    if (path === globalPreferences) {
+      return read === "pending" ? pending.promise : new Response(null, { status: 429 });
+    }
+    return json({ preferences: { taskAssigned: true } });
+  });
+  const email = openNotifications();
+  if (read === "failed") await screen.findByRole("button", { name: "Retry account settings" });
+  fireEvent.change(email, { target: { value: draftEmail } });
+  fireEvent.change(email, { target: { value: "" } });
+  saveNotifications();
+  expect(writes).toEqual([]);
+});
+
+it("allows explicit clearing after an email write is confirmed while the account read remains unavailable", async () => {
+  const success = vi.spyOn(sonnerToast, "success");
+  const writes = notificationTransport((path) => {
+    if (path === accountEmail) return json({ success: true, email: (writes.at(-1)!.body as { email: string | null }).email });
+    if (path === globalPreferences) return new Response(null, { status: 429 });
+    return json({ preferences: { taskAssigned: true } });
+  });
+  const email = openNotifications();
+  await screen.findByRole("button", { name: "Retry account settings" });
+  fireEvent.change(email, { target: { value: draftEmail } });
+  saveNotifications();
+  await waitFor(() => expect(success).toHaveBeenCalledTimes(1));
+  expect(email.value).toBe(draftEmail);
+  fireEvent.change(email, { target: { value: "" } });
+  saveNotifications();
+  await waitFor(() => expect(success).toHaveBeenCalledTimes(2));
+  expect(writes).toEqual([
+    { path: accountEmail, body: { email: draftEmail } },
+    { path: accountEmail, body: { email: null } },
+  ]);
 });
 
 it.each([accountEmail, globalPreferences])("retries only the failed write to %s and keeps the draft", async (failedPath) => {

@@ -119,9 +119,11 @@ export const NotificationsTab = forwardRef<NotificationsTabHandle, Notifications
           if (useBoardPrefs) {
             qc.setQueryData(key, result);
           } else {
-            qc.setQueryData<typeof global.data>(key, (current) =>
+            const cached = qc.setQueryData<typeof global.data>(key, (current) =>
               current && { ...current, preferences: result.preferences }
             );
+            // A long write can outlive a closed dialog and its cached read.
+            if (!cached) void qc.invalidateQueries({ queryKey: key });
           }
           setActiveDraft(undefined);
           saved.push(useBoardPrefs ? 'Habitat notification preferences' : 'Global notification preferences');
