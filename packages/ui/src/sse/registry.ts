@@ -157,6 +157,22 @@ function invalidateTaskDetail<T extends SSEEventType>(context: ServerProjectionC
 }
 
 /**
+ * Refresh every cached comment list of the event's Task — the Mission Code
+ * Review / Agent Reasoning Trace panels and the `tasks.comments` list — and
+ * no other Task's. A list still on its first read is cancelled first: an
+ * invalidation would only join that read, and it may have started before the
+ * comment changed, so its page could land as current.
+ */
+function invalidateTaskComments<T extends SSEEventType>(context: ServerProjectionContext<T>): void {
+  const taskId = getTaskId(context.event);
+  if (!taskId) return;
+  for (const queryKey of [queryKeys.tasks.comments(taskId), queryKeys.comments.list(taskId)]) {
+    void context.queryClient.cancelQueries({ queryKey });
+    void context.queryClient.invalidateQueries({ queryKey });
+  }
+}
+
+/**
  * Coalesce the habitat-scoped invalidation pair across task-lifecycle bursts:
  * one trailing-window flush per habitat per QueryClient instead of one
  * cancel-restart refetch per event. Timer — not `queueMicrotask` — because a
@@ -443,17 +459,13 @@ export const SSE_EVENT_REGISTRY = {
     },
   }),
   "task.commented": defineSSEHandler<"task.commented">({
-    server: ({ event, queryClient, subscriptionHabitatId }) => {
-      const taskId = getTaskId(event);
-      if (taskId) queryClient.invalidateQueries({ queryKey: queryKeys.tasks.comments(taskId) });
-      resetEventsInfiniteForHabitat(queryClient, subscriptionHabitatId);
+    server: (context) => {
+      invalidateTaskComments(context);
+      resetEventsInfiniteForHabitat(context.queryClient, context.subscriptionHabitatId);
     },
   }),
   "task.comment_deleted": defineSSEHandler<"task.comment_deleted">({
-    server: ({ event, queryClient }) => {
-      const taskId = getTaskId(event);
-      if (taskId) queryClient.invalidateQueries({ queryKey: queryKeys.tasks.comments(taskId) });
-    },
+    server: invalidateTaskComments,
   }),
   "agent.status_changed": defineSSEHandler<"agent.status_changed">({
     server: ({ event, queryClient }) => {

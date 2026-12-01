@@ -27,7 +27,6 @@ import { EditMissionForm } from "../components/habitat/EditMissionForm.js";
 import { RiskAnalysisSidebar } from "../components/habitat/RiskAnalysisSidebar.js";
 import { CodeReviewSection } from "../components/habitat/CodeReviewSection.js";
 import { AgentReasoningTrace } from "../components/habitat/AgentReasoningTrace.js";
-import { CommentInputBar } from "../components/habitat/CommentInputBar.js";
 import { MissionCommunicationBoard } from "../components/habitat/MissionCommunicationBoard.js";
 import { WorkflowDagView } from "../components/workflow/WorkflowDagView.js";
 import type { MissionEvent } from "../types/index.js";
@@ -331,7 +330,11 @@ export function MissionDetailPage() {
             )}
           </div>
 
-          {activeTab === "tasks" && <CommentInputBar tasks={tasks} />}
+          {activeTab === "tasks" && (
+            <p className="ghost-border-t bg-[var(--surface-container)]/40 px-4 py-2 text-xs text-[var(--on-surface-variant)]">
+              Task comments are read-only. To add a note of your own, use the Communication tab.
+            </p>
+          )}
         </section>
 
         <RiskAnalysisSidebar mission={feature}

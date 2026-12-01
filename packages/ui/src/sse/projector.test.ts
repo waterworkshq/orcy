@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import { QueryClient } from "@tanstack/react-query";
-import { projectSSEServerEvent, applySSEEphemeralUpdate } from "./registry.js";
+import {
+  applySSEEphemeralUpdate,
+  getSSENotification,
+  projectSSEServerEvent,
+} from "./registry.js";
 import { queryKeys } from "../lib/queryKeys.js";
 import type { ServerProjectionContext, SSEStoreState, SSEEventType } from "./types.js";
 import type {
@@ -558,5 +562,64 @@ describe("M7 — review_completed refreshes reviewers (real QueryClient)", () =>
     expect(invalidateSpy).toHaveBeenCalledWith(
       expect.objectContaining({ queryKey: queryKeys.tasks.reviewers("t1") }),
     );
+  });
+});
+
+describe("M8 — Task comment events refresh the event Task's comment lists only (real QueryClient)", () => {
+  const commentEvents: { type: SSEEventType; data: unknown }[] = [
+    { type: "task.commented", data: { taskId: "t1", comment: { id: "c1" } } },
+    { type: "task.comment_deleted", data: { taskId: "t1", commentId: "c1" } },
+  ];
+
+  function seedCommentLists(qc: QueryClient) {
+    for (const taskId of ["t1", "t2"]) {
+      qc.setQueryData(queryKeys.tasks.comments(taskId), { comments: [], total: 0 });
+      qc.setQueryData(queryKeys.comments.list(taskId), { comments: [], total: 0 });
+    }
+  }
+
+  it.each(commentEvents)(
+    "$type invalidates the Task detail and Mission panel comment lists of its own Task alone",
+    async ({ type, data }) => {
+      const qc = qcWithDetail();
+      seedCommentLists(qc);
+      const event = { type, data } as SSEEvent;
+
+      await projectSSEServerEvent(event, ctx(event, qc));
+
+      expect(qc.getQueryState(queryKeys.tasks.comments("t1"))?.isInvalidated).toBe(true);
+      expect(qc.getQueryState(queryKeys.comments.list("t1"))?.isInvalidated).toBe(true);
+      expect(qc.getQueryState(queryKeys.tasks.comments("t2"))?.isInvalidated).toBe(false);
+      expect(qc.getQueryState(queryKeys.comments.list("t2"))?.isInvalidated).toBe(false);
+    },
+  );
+
+  it("task.mentioned keeps its recipient toast and leaves every comment list untouched", async () => {
+    const qc = qcWithDetail();
+    seedCommentLists(qc);
+    const event: SSEEvent = {
+      type: "task.mentioned",
+      data: {
+        taskId: "t1",
+        commentId: "c1",
+        mentionedType: "human",
+        mentionedId: "u1",
+        mentionedName: "Ada",
+        habitatId: "h1",
+      },
+    };
+
+    expect(getSSENotification(event, makeState(), "u2")).toBeNull();
+    expect(getSSENotification(event, makeState(), "u1")?.toast?.message).toBe(
+      'You were mentioned on "Task t1"',
+    );
+
+
+    await projectSSEServerEvent(event, ctx(event, qc));
+
+    for (const taskId of ["t1", "t2"]) {
+      expect(qc.getQueryState(queryKeys.tasks.comments(taskId))?.isInvalidated).toBe(false);
+      expect(qc.getQueryState(queryKeys.comments.list(taskId))?.isInvalidated).toBe(false);
+    }
   });
 });

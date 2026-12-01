@@ -108,10 +108,11 @@ function makeEvent(
   };
 }
 
-const { mockFeatureDetails, mockOpenModal, mockCommentsList } = vi.hoisted(() => ({
+const { mockFeatureDetails, mockOpenModal, mockCommentsList, mockCommentsCreate } = vi.hoisted(() => ({
   mockFeatureDetails: vi.fn(),
   mockOpenModal: vi.fn(),
   mockCommentsList: vi.fn(),
+  mockCommentsCreate: vi.fn(),
 }));
 
 vi.mock("../api/index.js", () => ({
@@ -121,7 +122,7 @@ vi.mock("../api/index.js", () => ({
     },
     comments: {
       list: (...args: any[]) => mockCommentsList(...args),
-      create: vi.fn().mockResolvedValue({}),
+      create: (...args: any[]) => mockCommentsCreate(...args),
     },
     featureComments: {
       list: vi.fn().mockResolvedValue({ comments: [], total: 0 }),
@@ -250,6 +251,7 @@ describe("MissionDetailPage", () => {
     mockFeatureDetails.mockReset();
     mockOpenModal.mockReset();
     mockCommentsList.mockReset();
+    mockCommentsCreate.mockReset();
   });
 
   it("shows loading skeleton while fetching", async () => {
@@ -377,22 +379,34 @@ describe("MissionDetailPage", () => {
     });
   });
 
-  it("renders comment input bar at bottom", async () => {
+  it("renders no Task comment composer and points to Communication instead", async () => {
     const feature = makeMission({ id: "feat-123" });
     mockFeatureDetails.mockResolvedValue({
       mission: feature,
-      tasks: [],
+      tasks: [
+        makeTask({ id: "task-1", missionId: "feat-123", title: "First Task" }),
+        makeTask({ id: "task-2", missionId: "feat-123", title: "Second Task" }),
+      ],
       events: [],
-      progress: { completed: 0, total: 0, percentage: 0, byStatus: {} },
+      progress: { completed: 0, total: 2, percentage: 0, byStatus: {} },
       dependencies: { dependsOn: [], blocks: [] },
     });
 
     renderWithProviders();
 
     await waitFor(() => {
-      expect(screen.getByPlaceholderText("Add a review comment...")).toBeTruthy();
+      expect(screen.getByText("Test Feature")).toBeTruthy();
     });
+    // The Task comment read surfaces stay; the unsupported write control does not.
+    expect(screen.getByText("Code Review")).toBeTruthy();
+    expect(screen.getByText("Agent Reasoning Trace")).toBeTruthy();
+    expect(mockCommentsList.mock.calls.map(([taskId]) => taskId)).toEqual(["task-1", "task-2"]);
+    expect(screen.queryByPlaceholderText("Add a review comment...")).toBeNull();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.getByText(/use the Communication tab/)).toBeTruthy();
+    expect(mockCommentsCreate).not.toHaveBeenCalled();
   });
+
 
   it("renders feature header with title and status", async () => {
     const feature = makeMission({
@@ -688,6 +702,7 @@ describe("MissionDetailPage integration", () => {
     mockFeatureDetails.mockReset();
     mockOpenModal.mockReset();
     mockCommentsList.mockReset();
+    mockCommentsCreate.mockReset();
   });
 
   it("navigates to /missions/:id and shows feature detail", async () => {

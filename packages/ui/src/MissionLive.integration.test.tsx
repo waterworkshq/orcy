@@ -612,3 +612,139 @@ it("does not restore an old session invalidation after account replacement", asy
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 100)); });
   expect(invalidate).toHaveBeenCalledTimes(count);
 });
+
+const comment = (id: string, taskId: string, content: string, authorType: "agent" | "human" = "agent") => ({
+  id, taskId, parentId: null, authorType, authorId: authorType === "agent" ? "a1" : "u1", content,
+  createdAt: "2024-01-01T00:00:00Z", updatedAt: "2024-01-01T00:00:00Z", mentions: [],
+});
+const commentListPath = /^\/api\/tasks\/([^/]+)\/comments$/;
+const missionDetails = (tasks: object[]) => ({ mission, tasks, events: [], progress: { completed: 0, total: tasks.length, percentage: 0, byStatus: {} }, dependencies: { dependsOn: [], blocks: [] } });
+const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 100)); });
+
+it("refreshes both Task comment panels on delivered comment events for the affected Task only", async () => {
+  const reads: string[] = [];
+  const lists: Record<string, ReturnType<typeof comment>[]> = {
+    t1: [comment("c1", "t1", "Initial agent note")],
+    t2: [comment("c2", "t2", "Other task note", "human")],
+  };
+  vi.stubGlobal("EventSource", Stream);
+  vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+    const path = new URL(input, "http://localhost").pathname;
+    const list = path.match(commentListPath)?.[1];
+    if (list) reads.push(list);
+    const body = path === "/api/auth/stream-token" ? { token: "stream" }
+      : path === "/api/missions/m1/details" ? missionDetails([{ ...task }, { ...task, id: "t2" }])
+      : list ? { comments: lists[list], total: lists[list].length }
+      : path === "/api/agents" ? { agents: [] } : {};
+    return { ok: true, status: 200, headers: new Headers(), json: async () => body };
+  }));
+  localStorage.setItem("orcy_token", "synthetic");
+  history.replaceState({}, "", "/missions/m1");
+  render(<App />);
+  const readsFor = (taskId: string) => reads.filter((read) => read === taskId).length;
+  // Initial load: one shared read per Task serves both panels.
+  await waitFor(() => expect(screen.getAllByText("Initial agent note")).toHaveLength(2));
+  await waitFor(() => expect(Stream.instances).toHaveLength(1));
+  expect(screen.getAllByText("Other task note")).toHaveLength(1);
+  expect(readsFor("t1")).toBe(1);
+  expect(readsFor("t2")).toBe(1);
+  lists.t1 = [...lists.t1, comment("c3", "t1", "Live agent note")];
+  act(() => Stream.instances[0].message({ type: "task.commented", data: { taskId: "t1", comment: lists.t1[1] } }));
+  await waitFor(() => expect(screen.getAllByText("Live agent note")).toHaveLength(2));
+  expect(readsFor("t1")).toBe(2);
+  // A mention adds no comment read, and another Task's comment leaves both panels alone.
+  act(() => Stream.instances[0].message({ type: "task.mentioned", data: { taskId: "t1", commentId: "c3", mentionedType: "human", mentionedId: "u1", mentionedName: "Ada", habitatId: "h1" } }));
+  act(() => Stream.instances[0].message({ type: "task.commented", data: { taskId: "t9", comment: comment("c9", "t9", "Unrelated task note") } }));
+  await settle();
+  expect(readsFor("t1")).toBe(2);
+  expect(readsFor("t2")).toBe(1);
+  expect(reads).not.toContain("t9");
+  lists.t1 = [lists.t1[0]];
+  act(() => Stream.instances[0].message({ type: "task.comment_deleted", data: { taskId: "t1", commentId: "c3" } }));
+  await waitFor(() => expect(screen.queryAllByText("Live agent note")).toHaveLength(0));
+  expect(screen.getAllByText("Initial agent note")).toHaveLength(2);
+  expect(screen.getAllByText("Other task note")).toHaveLength(1);
+  expect(readsFor("t1")).toBe(3);
+  expect(readsFor("t2")).toBe(1);
+});
+
+it.each([
+  {
+    type: "task.commented",
+    data: { taskId: "t1", comment: comment("c3", "t1", "Live agent note") },
+    held: [comment("c1", "t1", "Initial agent note")],
+    live: [comment("c1", "t1", "Initial agent note"), comment("c3", "t1", "Live agent note")],
+  },
+  {
+    type: "task.comment_deleted",
+    data: { taskId: "t1", commentId: "c3" },
+    held: [comment("c1", "t1", "Initial agent note"), comment("c3", "t1", "Removed agent note")],
+    live: [comment("c1", "t1", "Initial agent note")],
+  },
+])("shows the live Task comments when a $type event lands during the list's first read", async ({ type, data, held, live }) => {
+  let starts = 0;
+  let release!: () => void;
+  vi.stubGlobal("EventSource", Stream);
+  vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+    const path = new URL(input, "http://localhost").pathname;
+    let list: { comments: ReturnType<typeof comment>[]; total: number } | undefined;
+    if (commentListPath.test(path)) {
+      // The first read predates the event: hold it, then answer with the pre-event page.
+      list = ++starts === 1
+        ? await new Promise((resolve) => { release = () => resolve({ comments: held, total: held.length }); })
+        : { comments: live, total: live.length };
+    }
+    const body = path === "/api/auth/stream-token" ? { token: "stream" }
+      : path === "/api/missions/m1/details" ? missionDetails([{ ...task }])
+      : (list ?? (path === "/api/agents" ? { agents: [] } : {}));
+    return { ok: true, status: 200, headers: new Headers(), json: async () => body };
+  }));
+  localStorage.setItem("orcy_token", "synthetic");
+  history.replaceState({}, "", "/missions/m1");
+  render(<App />);
+  await screen.findAllByText("Before update");
+  await waitFor(() => expect(Stream.instances).toHaveLength(1));
+  await waitFor(() => expect(starts).toBe(1));
+  act(() => Stream.instances[0].message({ type, data }));
+  await act(async () => release());
+  await waitFor(() => expect(screen.getAllByText("Initial agent note")).toHaveLength(2));
+  await settle();
+  expect(starts).toBe(2);
+  for (const { content } of live) expect(screen.getAllByText(content)).toHaveLength(2);
+  for (const { id, content } of held) {
+    if (live.some((kept) => kept.id === id)) continue;
+    expect(screen.queryAllByText(content)).toHaveLength(0);
+  }
+});
+
+it("offers no Task comment write on the Tasks tab and posts human comments through Communication", async () => {
+  const posted: unknown[] = [];
+  vi.stubGlobal("EventSource", Stream);
+  vi.stubGlobal("fetch", vi.fn(async (input: string, options: RequestInit = {}) => {
+    const path = new URL(input, "http://localhost").pathname;
+    const post = path === "/api/missions/m1/comments" && options.method === "POST";
+    if (post) posted.push(JSON.parse(String(options.body)));
+    const body = path === "/api/auth/stream-token" ? { token: "stream" }
+      : post ? { comment: { id: "mc1", missionId: "m1", authorType: "human", authorId: "u1", parentId: null, content: "Human note", createdAt: "2024-01-01T00:00:00Z", updatedAt: "2024-01-01T00:00:00Z" } }
+      : path === "/api/missions/m1/details" ? missionDetails([{ ...task, title: "First task" }, { ...task, id: "t2", title: "Second task" }])
+      : commentListPath.test(path) ? { comments: [], total: 0 }
+      : path === "/api/missions/m1/comments" ? { comments: [], total: 0 }
+      : path === "/api/missions/m1/pulse" ? { items: [], total: 0 }
+      : path === "/api/agents" ? { agents: [] } : {};
+    return { ok: true, status: post ? 201 : 200, headers: new Headers(), json: async () => body };
+  }));
+  localStorage.setItem("orcy_token", "synthetic");
+  history.replaceState({}, "", "/missions/m1");
+  render(<App />);
+  await screen.findAllByText("First task");
+  expect(screen.queryByPlaceholderText("Add a review comment...")).toBeNull();
+  expect(screen.getByText(/use the Communication tab/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /communication/i }));
+  fireEvent.change(await screen.findByPlaceholderText("Add a comment about this mission..."), { target: { value: "Human note" } });
+  fireEvent.click(screen.getByRole("button", { name: /post comment/i }));
+  await waitFor(() => expect(posted).toEqual([{ content: "Human note" }]));
+  // No Task comment write was attempted, on the first Task or any other.
+  const taskCommentWrites = vi.mocked(fetch).mock.calls.filter(([url, options]) =>
+    commentListPath.test(new URL(String(url), "http://localhost").pathname) && (options?.method ?? "GET") !== "GET");
+  expect(taskCommentWrites).toEqual([]);
+});
