@@ -9,16 +9,20 @@ import { queryKeys } from '../../lib/queryKeys.js';
 import type { Task, CrossHabitatDependency } from '../../types/index.js';
 
 export function ReadOnlyTaskDependencies({ taskId }: { taskId: string }) {
-  const { data, fetchStatus, isError } = useQuery({
+  const { data, isFetchedAfterMount, isError } = useQuery({
     queryKey: queryKeys.tasks.dependencies(taskId),
     queryFn: ({ signal }) => api.dependencies.getTaskDependencies(taskId, signal),
     staleTime: 0,
+    // Edge writes emit no SSE, and related Tasks can live outside the current
+    // Habitat subscription. Refresh only while the section is mounted and visible.
+    refetchInterval: 15_000,
+    refetchOnWindowFocus: true,
     retry: false,
   });
   const messageClass = 'text-sm text-muted-foreground';
 
   let content: React.ReactNode;
-  if (fetchStatus !== 'idle') {
+  if (!isFetchedAfterMount) {
     content = <p role="status" className={messageClass}>Loading dependencies…</p>;
   } else if (isError || !data) {
     content = <p role="status" className={messageClass}>Could not load dependencies.</p>;

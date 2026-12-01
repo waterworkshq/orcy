@@ -50,7 +50,7 @@ const task: Task = {
   nextRetryAt: null,
 };
 
-function openTask(dependencies: unknown, status = 200) {
+function openTask(dependencies: object | (() => Response | Promise<Response>), status = 200) {
   const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
     if ((init?.method ?? "GET") !== "GET") throw new Error("Unexpected write");
     switch (input) {
@@ -82,7 +82,9 @@ function openTask(dependencies: unknown, status = 200) {
           canEditMetadata: false,
         });
       case "/api/tasks/task-1/dependencies":
-        return Response.json(dependencies, { status });
+        return typeof dependencies === "function"
+          ? dependencies()
+          : Response.json(dependencies, { status });
       case "/api/agents":
         return Response.json({ agents: [] });
       case "/api/missions/mission-1/tasks":
@@ -113,6 +115,7 @@ afterEach(() => {
   cleanup();
   useModalStore.getState().closeModal();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 const crossHabitatEdge = {
@@ -163,6 +166,67 @@ it("reports a refused dependency read as unavailable", async () => {
   openTask({ error: "Forbidden" }, 403);
   expect(await screen.findByText("Could not load dependencies.")).toBeVisible();
   expect(screen.queryByText("No dependencies.")).not.toBeInTheDocument();
+});
+
+it("refreshes an open modal, retaining rows while loading and removing them on refusal", async () => {
+  vi.useFakeTimers();
+  const heldRefresh = Promise.withResolvers<Response>();
+  const readDependencies = vi.fn<() => Response | Promise<Response>>()
+    .mockReturnValueOnce(Response.json({ dependsOn: [crossHabitatEdge], blocking: [] }))
+    .mockReturnValueOnce(heldRefresh.promise)
+    .mockReturnValue(Response.json({ error: "Forbidden" }, { status: 403 }));
+  openTask(readDependencies);
+  await act(async () => vi.advanceTimersByTimeAsync(100));
+  expect(screen.getByText(crossHabitatEdge.title)).toBeVisible();
+
+  // No SSE event is delivered for this external update.
+  await act(async () => vi.advanceTimersByTimeAsync(15_000));
+  expect(readDependencies).toHaveBeenCalledTimes(2);
+  expect(screen.getByText(crossHabitatEdge.title)).toBeVisible();
+  expect(screen.queryByText("Loading dependencies…")).not.toBeInTheDocument();
+
+  heldRefresh.resolve(Response.json({
+    dependsOn: [{ ...crossHabitatEdge, title: "Renamed approval", status: "done" }],
+    blocking: [{ taskId: "new-edge", title: "New dependent", status: "pending" }],
+  }));
+  await act(async () => vi.advanceTimersByTimeAsync(100));
+  const section = within(screen.getByRole("region", { name: "Dependencies" }));
+  expect(section.queryByText(crossHabitatEdge.title)).not.toBeInTheDocument();
+  expect(section.getByText("Renamed approval")).toBeVisible();
+  expect(section.getByText("done")).toBeVisible();
+  expect(section.getByText("New dependent")).toBeVisible();
+
+  await act(async () => vi.advanceTimersByTimeAsync(15_000));
+  expect(section.getByText("Could not load dependencies.")).toBeVisible();
+  expect(section.queryByText("Renamed approval")).not.toBeInTheDocument();
+  expect(section.queryByText("New dependent")).not.toBeInTheDocument();
+
+  act(() => useModalStore.getState().closeModal());
+  await act(async () => vi.advanceTimersByTimeAsync(15_000));
+  expect(readDependencies).toHaveBeenCalledTimes(3);
+});
+
+it("checks access again before showing cached dependency rows on reopen", async () => {
+  vi.useFakeTimers();
+  const reopenedRead = Promise.withResolvers<Response>();
+  const readDependencies = vi.fn<() => Response | Promise<Response>>()
+    .mockReturnValueOnce(Response.json({ dependsOn: [crossHabitatEdge], blocking: [] }))
+    .mockReturnValueOnce(reopenedRead.promise);
+  openTask(readDependencies);
+  await act(async () => vi.advanceTimersByTimeAsync(100));
+  expect(screen.getByText(crossHabitatEdge.title)).toBeVisible();
+
+  act(() => useModalStore.getState().closeModal());
+  act(() => useModalStore.getState().openModal(task.id));
+  await act(async () => vi.advanceTimersByTimeAsync(100));
+  expect(readDependencies).toHaveBeenCalledTimes(2);
+  expect(screen.getByText("Loading dependencies…")).toBeVisible();
+  expect(screen.queryByText(crossHabitatEdge.title)).not.toBeInTheDocument();
+
+  reopenedRead.resolve(Response.json({ error: "Forbidden" }, { status: 403 }));
+  await act(async () => vi.advanceTimersByTimeAsync(100));
+  expect(screen.getByText("Could not load dependencies.")).toBeVisible();
+  expect(screen.queryByText(crossHabitatEdge.title)).not.toBeInTheDocument();
 });
 
 it("keeps the editable dependency component's select, add and remove actions", async () => {

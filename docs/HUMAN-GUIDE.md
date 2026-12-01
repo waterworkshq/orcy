@@ -195,7 +195,7 @@ A Task's detail modal is read-only by default. An **Edit** action appears only w
 
 Edit mode changes exactly three fields: **title**, **description**, and **priority**. Assignment, status, and every other field are not editable here.
 
-The **Dependencies** section shows the Tasks this Task depends on and the Tasks it blocks, with their current statuses. It can include Tasks in other Habitats when you have access. Dependency rows are read-only.
+The read-only **Dependencies** section shows the Tasks this Task depends on and the Tasks it blocks, with their current statuses. It can include Tasks in other Habitats when you have access. If the read fails or is refused, the section shows **Could not load dependencies**. A successful read with no linked Tasks shows **No dependencies**.
 
 What happens around your draft:
 
