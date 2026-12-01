@@ -1,5 +1,6 @@
 import { getDb } from "../db/index.js";
 import {
+  tasks,
   qualityChecklistTemplates,
   qualityChecklistItems,
   taskQualityChecklists,
@@ -119,13 +120,50 @@ export function listTemplates(): QualityChecklistTemplate[] {
   return db.select().from(qualityChecklistTemplates).all() as QualityChecklistTemplate[];
 }
 
+/** Client type shared by the ordinary `getDb()` handle and a transaction's tx. */
+type QualityDbClient = ReturnType<typeof getDb>;
+
+/**
+ * Attaches one snapshot of `templateId` to the Task. One atomic aggregate
+ * under the writer reservation: the snapshot and every item copied from the
+ * template commit together or not at all, and the returned snapshot is read
+ * on the same transaction. A failed item write must not leave a snapshot
+ * that later attachment treats as existing and that the quality gate
+ * evaluates as though it were the whole checklist.
+ */
 export function createTaskChecklist(taskId: string, templateId: string): TaskQualityChecklist {
-  const db = getDb();
   const id = uuid();
+  try {
+    return getDb().transaction(
+      (tx) => createTaskChecklistWithClient(tx, taskId, templateId, id),
+      { behavior: "immediate" },
+    );
+  } catch (err) {
+    // The statement failures inside rethrow unwrapped — never masked by a
+    // generic transaction error.
+    if (isAppError(err)) throw err;
+    throw repositoryTransactionError("taskQualityChecklist", err as Error, id);
+  }
+}
+
+/**
+ * Client primitive for the snapshot aggregate — runs on the caller-supplied
+ * `client` (the tx from `db.transaction`, or the Task start's own tx through
+ * `ensureTaskChecklistsWithClient`). Never calls `getDb()`, never opens a
+ * nested tx. A failed statement rethrows its repository error so the
+ * caller's transaction rolls every write back.
+ */
+function createTaskChecklistWithClient(
+  client: QualityDbClient,
+  taskId: string,
+  templateId: string,
+  id: string,
+): TaskQualityChecklist {
   const now = new Date().toISOString();
 
   try {
-    db.insert(taskQualityChecklists)
+    client
+      .insert(taskQualityChecklists)
       .values({
         id,
         taskId,
@@ -141,10 +179,16 @@ export function createTaskChecklist(taskId: string, templateId: string): TaskQua
     throw repositoryCreateError("taskQualityChecklist", err as Error, id);
   }
 
-  const items = getTemplateItems(templateId);
+  const items = client
+    .select()
+    .from(qualityChecklistItems)
+    .where(eq(qualityChecklistItems.templateId, templateId))
+    .orderBy(qualityChecklistItems.orderIndex)
+    .all() as QualityChecklistItem[];
   for (const item of items) {
     try {
-      db.insert(taskQualityChecklistItems)
+      client
+        .insert(taskQualityChecklistItems)
         .values({
           id: uuid(),
           checklistId: id,
@@ -161,7 +205,12 @@ export function createTaskChecklist(taskId: string, templateId: string): TaskQua
     }
   }
 
-  const checklist = getTaskChecklistById(id);
+  // Read on the transaction client: a failed read rolls the inserts back too.
+  const checklist = client
+    .select()
+    .from(taskQualityChecklists)
+    .where(eq(taskQualityChecklists.id, id))
+    .get() as TaskQualityChecklist | undefined;
   if (!checklist) throw repositoryNotFoundError("taskQualityChecklist", id);
   return checklist;
 }
@@ -194,9 +243,6 @@ export function getChecklistItems(checklistId: string): TaskQualityChecklistItem
     .where(eq(taskQualityChecklistItems.checklistId, checklistId))
     .all() as TaskQualityChecklistItem[];
 }
-
-/** Client type shared by the ordinary `getDb()` handle and a transaction's tx. */
-type QualityDbClient = ReturnType<typeof getDb>;
 
 export function updateChecklistItem(
   taskId: string,
@@ -366,8 +412,28 @@ function recalcChecklistStatusWithClient(
 export function updateChecklistStatus(taskId: string, checklistId: string): string {
   return recalcChecklistStatusWithClient(getDb(), taskId, checklistId);
 }
+
+/**
+ * The `missingItems` entry the quality report and validation return for a
+ * required template that has no snapshot on a Task a start can attach it to.
+ */
+export const REQUIRED_CHECKLIST_NOT_ATTACHED =
+  "Required checklist not attached yet: start the Task to attach it";
+
 export function getQualityReport(taskId: string): TaskQualityReport {
   const db = getDb();
+  // Read the Task BEFORE enumerating its snapshots. The two reads are not one
+  // consistent snapshot, so a start committing on another connection can land
+  // between them. Status first, an observed `in_progress` is always followed
+  // by the snapshots that start attached (they commit together), and an
+  // observed `claimed`/`rejected` is judged against whatever snapshots the
+  // later read shows. The reverse order could pair a pre-start empty
+  // enumeration with a post-start status and answer `passed`.
+  const task = db
+    .select({ status: tasks.status, assignedAgentId: tasks.assignedAgentId })
+    .from(tasks)
+    .where(eq(tasks.id, taskId))
+    .get();
   const checklists = getTaskChecklists(taskId);
 
   const reportChecklists: TaskQualityReport["checklists"] = [];
@@ -419,6 +485,30 @@ export function getQualityReport(taskId: string): TaskQualityReport {
     });
   }
 
+  // A locally owned claimed or rejected Task is one start away from
+  // in_progress, and that start attaches its required snapshots. A required
+  // template with no snapshot on it yet is therefore a pending requirement,
+  // never a vacuous pass — the exact shape a start refused because the
+  // attachment failed leaves behind. Only ABSENCE is read: a snapshot that
+  // exists was judged on its own items above, never against today's template.
+  // Every other status, and a Task claimed by a remote participant (whose
+  // start attaches nothing), keeps the item-derived reading.
+  if (task && task.assignedAgentId !== null && (task.status === "claimed" || task.status === "rejected")) {
+    const requiredTemplates = db
+      .select()
+      .from(qualityChecklistTemplates)
+      .where(eq(qualityChecklistTemplates.isRequired, true))
+      .all() as QualityChecklistTemplate[];
+    for (const template of requiredTemplates) {
+      if (checklists.some((c) => c.templateId === template.id)) continue;
+      allPassed = false;
+      missingRequirements.push({
+        category: template.category,
+        missingItems: [REQUIRED_CHECKLIST_NOT_ATTACHED],
+      });
+    }
+  }
+
   return {
     taskId,
     overallStatus: allPassed ? "passed" : "blocked",
@@ -445,15 +535,28 @@ export function validateQualityGates(taskId: string): {
 }
 
 export function ensureTaskChecklists(taskId: string): void {
-  const db = getDb();
-  const templates = db
+  // Writer-reserved: every missing required snapshot attaches in ONE
+  // transaction, so a failed write leaves none of them behind.
+  getDb().transaction((tx) => ensureTaskChecklistsWithClient(tx, taskId), { behavior: "immediate" });
+}
+
+/**
+ * Client primitive for required-checklist attachment — attaches a snapshot
+ * for every required template the Task does not already have one for, on the
+ * caller-supplied `client`. The Task start supplies its own transaction so
+ * the snapshots commit with the `in_progress` write or not at all. Never
+ * calls `getDb()`, never opens a nested tx; a failed snapshot rethrows so
+ * the caller's transaction rolls back.
+ */
+export function ensureTaskChecklistsWithClient(client: QualityDbClient, taskId: string): void {
+  const templates = client
     .select()
     .from(qualityChecklistTemplates)
     .where(eq(qualityChecklistTemplates.isRequired, true))
     .all() as QualityChecklistTemplate[];
 
   for (const template of templates) {
-    const existing = db
+    const existing = client
       .select()
       .from(taskQualityChecklists)
       .where(
@@ -463,10 +566,7 @@ export function ensureTaskChecklists(taskId: string): void {
         ),
       )
       .get();
-
-    if (!existing) {
-      createTaskChecklist(taskId, template.id);
-    }
+    if (!existing) createTaskChecklistWithClient(client, taskId, template.id, uuid());
   }
 }
 
