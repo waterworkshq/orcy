@@ -37,6 +37,8 @@ import type { MissionStatus, TaskPriority } from "../../types/index.js";
 interface CreateTaskFormProps {
   open: boolean;
   onClose: () => void;
+  /** Hide an unresolved attempt while keeping this form mounted. */
+  onCloseForNow?: () => void;
   habitatId?: string;
   missionId?: string;
   /** Candidate Missions for the picker — the board's own inventory, unfiltered. */
@@ -92,7 +94,7 @@ function generateAttemptKey(): string {
 }
 
 /** Create a Task using the Mission publication endpoint and its recovery receipt. */
-export function CreateTaskForm({ open, onClose, habitatId, missionId, missions = [] }: CreateTaskFormProps) {
+export function CreateTaskForm({ open, onClose, onCloseForNow, habitatId, missionId, missions = [] }: CreateTaskFormProps) {
   const isSessionActive = useSessionLiveness();
   const qc = useQueryClient();
   const { data: templatesData } = useTemplates(habitatId);
@@ -135,6 +137,7 @@ export function CreateTaskForm({ open, onClose, habitatId, missionId, missions =
     (!!missionId || selectableMissions.some((m) => m.id === effectiveMissionId))
   ));
   const canDismiss = !submitting && (!draftLocked || !!assignmentWarning);
+  const canCloseForNow = onCloseForNow && draftLocked && !submitting && !polling && !assignmentWarning;
 
   // Polling bookkeeping — held in refs so the interval closure stays fresh
   // without re-running the effect on every state tick.
@@ -151,7 +154,9 @@ export function CreateTaskForm({ open, onClose, habitatId, missionId, missions =
   }
 
   useEffect(() => {
-    if (open) {
+    // The Habitat owns the mounted form's lifetime. Its hide/reopen cycle
+    // preserves the draft and any publication receipt.
+    if (open && !onCloseForNow) {
       setSelectedTemplateId("");
       setSelectedMissionId("");
       setTitle("");
@@ -170,7 +175,7 @@ export function CreateTaskForm({ open, onClose, habitatId, missionId, missions =
       setSubmitError(null);
       stopPolling();
     }
-  }, [open]);
+  }, [open, onCloseForNow]);
 
   // Eligibility is decided on the board's copy of each Mission, and that copy
   // can be stale: a change made while the stream was down is not replayed,
@@ -524,35 +529,41 @@ export function CreateTaskForm({ open, onClose, habitatId, missionId, missions =
       if (!isSessionActive()) return;
       if (err instanceof ApiError) {
         const parsed = parsePublishTaskResponse(err.status, err.body);
-        if (err.status === 404) {
-          // Mission lookup runs before the publication kernel. It can rule
-          // out this POST, but cannot establish what an earlier POST did.
-          if (!attempt && parsed.kind === "error" &&
-              parsed.body.code === "NOT_FOUND" && parsed.body.error === "Mission not found") {
-            setAttempt(null);
-            setSelectedMissionId("");
-            if (habitatId) {
-              qc.invalidateQueries({ queryKey: queryKeys.habitats.detail(habitatId) });
-            }
-            setSubmitError(missionId
-              ? "Mission not found. Reopen Add Task from an available Mission."
-              : "Mission not found. Select another Mission to publish this draft.");
-          } else {
-            const publication = attempt ? "The earlier publication" : "Publication";
-            setSubmitError(`${err.message}. ${publication} is still unresolved. Retry publication to check the same attempt.`);
-          }
-          return;
-        }
-        if (parsed.kind === "outcome") {
+        if (parsed.kind === "outcome" && err.status !== 404) {
           handlePublicationOutcome(parsed.outcome);
           return;
         }
-        if (!attempt && (
-          (err.status === 400 && parsed.body.code === "VALIDATION_ERROR") ||
-          (err.status === 403 && parsed.body.code === "FORBIDDEN" &&
-            parsed.body.error === "Cannot add tasks to an archived mission")
-        )) {
-          setAttempt(null);
+        if (parsed.kind === "error") {
+          const { code, error } = parsed.body;
+          const missingMission = err.status === 404 && code === "NOT_FOUND" && error === "Mission not found";
+          // These envelopes come from auth, schema validation, or Mission
+          // guards before publication. They can only rule out the current POST.
+          const refusedBeforePublication =
+            missingMission ||
+            (err.status === 404 && code === "NOT_FOUND" && error === "Habitat not found") ||
+            (err.status === 401 && (code === "UNAUTHORIZED" || code === "TOKEN_EXPIRED")) ||
+            (err.status === 400 && code === "VALIDATION_ERROR") ||
+            (err.status === 403 && (
+              code === "BOARD_ACCESS_DENIED" ||
+              (code === "FORBIDDEN" && error === "Cannot add tasks to an archived mission")
+            ));
+          if (!attempt && refusedBeforePublication) {
+            setAttempt(null);
+            if (missingMission) {
+              setSelectedMissionId("");
+              if (habitatId) {
+                qc.invalidateQueries({ queryKey: queryKeys.habitats.detail(habitatId) });
+              }
+              setSubmitError(missionId
+                ? "Mission not found. Reopen Add Task from an available Mission."
+                : "Mission not found. Select another Mission to publish this draft.");
+              return;
+            }
+          } else if (refusedBeforePublication || err.status === 404) {
+            const publication = attempt ? "The earlier publication" : "Publication";
+            setSubmitError(`${err.message}. ${publication} is still unresolved. Retry publication to check the same attempt.`);
+            return;
+          }
         }
       }
       const message = err instanceof Error ? err.message : "Failed to create task";
@@ -852,9 +863,17 @@ export function CreateTaskForm({ open, onClose, habitatId, missionId, missions =
         </DialogContent>
 
         <DialogFooter className="mt-4">
-          <Button type="button" variant="ghost" onClick={dismiss} disabled={!canDismiss}>
-            Cancel
-          </Button>
+          {canCloseForNow ? (
+            <Button type="button" variant="ghost" onClick={() => {
+              if (!publishingRef.current) onCloseForNow();
+            }}>
+              Close for now
+            </Button>
+          ) : (
+            <Button type="button" variant="ghost" onClick={dismiss} disabled={!canDismiss}>
+              Cancel
+            </Button>
+          )}
           <Button
             type="submit"
             loading={submitting || polling}

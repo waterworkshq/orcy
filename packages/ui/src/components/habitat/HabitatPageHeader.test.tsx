@@ -1,6 +1,6 @@
 import React from "react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { HabitatPage } from "./HabitatPage.js";
 
@@ -44,7 +44,10 @@ vi.mock("./ColumnSettingsDialog.js", () => ({ ColumnSettingsDialog: () => null }
 vi.mock("./CreateColumnDialog.js", () => ({ CreateColumnDialog: () => null }));
 vi.mock("./DependencyGraphModal.js", () => ({ DependencyGraphModal: () => null }));
 vi.mock("./HabitatSettingsDialog.js", () => ({ HabitatSettingsDialog: () => null }));
-vi.mock("./CreateTaskForm.js", () => ({ CreateTaskForm: () => null }));
+const lazyTaskForm = vi.hoisted(() =>
+  Promise.withResolvers<{ CreateTaskForm: React.ComponentType }>(),
+);
+vi.mock("./CreateTaskForm.js", () => lazyTaskForm.promise);
 vi.mock("./CreateMissionForm.js", () => ({ CreateMissionForm: () => null }));
 vi.mock("../ui/Button.js", () => ({
   Button: ({ children, ...props }: any) => <button {...props}>{children}</button>,
@@ -113,6 +116,20 @@ function renderWithQC(ui: React.ReactElement) {
 }
 
 describe("HabitatPage Header", () => {
+  it("dismisses Add Task with Escape while its component is loading", async () => {
+    renderWithQC(<HabitatPage />);
+    fireEvent.keyDown(window, { key: "n" });
+    fireEvent.keyDown(document, { key: "Escape" });
+    await act(async () => {
+      lazyTaskForm.resolve({ CreateTaskForm: () => <p>Loaded Task form</p> });
+      await import("./CreateTaskForm.js");
+    });
+
+    expect(screen.queryByText("Loaded Task form")).toBeNull();
+    fireEvent.keyDown(window, { key: "n" });
+    expect(await screen.findByText("Loaded Task form")).toBeTruthy();
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
   });
