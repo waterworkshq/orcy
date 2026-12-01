@@ -1725,7 +1725,7 @@ Start working on a claimed task — or RESTART a rejected task for rework (the o
 - `claimed → in_progress`: preserves `task.executionToken` byte-identically.
 - `rejected → in_progress`: the reject preserved the claim token X as the *rejected-continuation token*; present X here and this start atomically mints the rework token **Y**, returned in the response's `task.executionToken`. The exact-X daemon session (if any) rebinds to Y in the same transaction; an X owner's session classified stale by the existing heartbeat policy is terminalized `lost` instead (keeps X — its later recovery drive no-ops against the rework epoch by design). **Capture Y from YOUR start response** — never from a task GET (the GET refresh is forbidden by pinning discipline), never the original claim token. A process still presenting X after the mint gets `409 EPOCH_MISMATCH` — that fencing is desired.
 
-**Required checklists:** the start also attaches the Task's required checklist snapshots (see [Quality Gates](#quality-gates)) and saves them as one unit with the transition. A failed snapshot write refuses the whole start with `500` `REPOSITORY_ERROR`: the Task keeps its prior status and execution token and no partial checklist is left behind, so retry the start — it attaches exactly one snapshot per required template. Until a start succeeds, a required template with no instance on the Task is still missing, and the Task's quality report answers `blocked` while validation answers `passed: false` (see [POST /tasks/:id/quality-checklist/validate](#post-tasksidquality-checklistvalidate)).
+**Required checklists:** the start also attaches the Task's required checklist snapshots (see [Quality Gates](#quality-gates)) and saves them as one unit with the transition. A failed snapshot write refuses the whole start with `500` `REPOSITORY_ERROR`: the Task keeps its prior status and execution token and no partial checklist is left behind, so retry the start — it attaches exactly one snapshot per required template. Until a start succeeds, a `claimed` or `rejected` Task assigned to a local agent is missing each required template that has no instance on it: its quality report answers `blocked` and validation answers `passed: false` (see [POST /tasks/:id/quality-checklist/validate](#post-tasksidquality-checklistvalidate)).
 
 **Request:**
 
@@ -2789,7 +2789,7 @@ Get the aggregated effort report for a mission, rolling up effort totals from al
 
 ## Quality Gates
 
-Quality gates enforce checklists that must be completed before a task can be approved. Templates define reusable checklist structures; a task gets its own required checklist instances when it starts.
+Quality gates enforce checklists that must be completed before a task can be approved. Templates define reusable checklist structures; a task assigned to a local agent gets its own required checklist instances when it starts.
 
 ### GET /tasks/:id/quality-checklist
 
