@@ -243,9 +243,11 @@ describe("auditExportRoutes auth", () => {
       {} as any,
     );
 
+    // The served route reads time bounds as instants.
     expect(mockGetCanonicalAuditEvents).toHaveBeenCalledWith(
       "habitat-1",
       expect.objectContaining({ entityType: "task", includeHealthSnapshots: "true" }),
+      true,
     );
     expect(response).toMatchObject({
       events: [],

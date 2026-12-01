@@ -83,7 +83,7 @@ export async function auditExportRoutes(fastify: FastifyInstance): Promise<void>
         throw badRequest("Invalid query", parsed.error.flatten());
       }
 
-      return auditExportService.getCanonicalAuditEvents(request.params.habitatId, parsed.data);
+      return auditExportService.getCanonicalAuditEvents(request.params.habitatId, parsed.data, true);
     },
   );
 

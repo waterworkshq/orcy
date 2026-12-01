@@ -5531,6 +5531,8 @@ Query canonical audit events for a habitat.
 
 All supported filters apply before pagination. The completeness summary describes all matching events, not just the returned page.
 
+`since` and `until` are inclusive; an empty one is ignored. A bound written as an ISO timestamp with an explicit zone (`Z` or `±HH:MM`) selects by the instant it denotes, so `2019-12-31T19:10:00.000-05:00` and `2020-01-01T00:10:00.000Z` return the same events; a stored timestamp without a zone is read as UTC. Any other non-empty bound — date-only, without a zone, or invalid — is compared as text, as before.
+
 **Response `200`:** `{ "events": AuditEvent[], "warnings": AuditWarning[], "completenessSummary": {...} }`
 
 ### GET /habitats/:id/audit/export
@@ -5544,6 +5546,9 @@ Export canonical audit events.
 The `X-Audit-Result-Truncated` response header is `true` when more than 1,000 matching events exist and `false` otherwise. Narrow the time range or filters to retrieve records beyond that limit. `X-Audit-Result-Partial` is `true` when a collector fails or projection warns that source rows were omitted; it is separate from truncation and does not cover every per-event provenance caveat. Scheduled exports retain their cadence and record a bounded warning summary in the structured execution log, at warning level when records are omitted or truncated.
 
 CSV includes stable canonical columns by default. JSON exports an array of canonical `AuditEvent` objects. JSONL emits one canonical event per line.
+
+`since` and `until` are read as on the events route. Scheduled exports are unchanged: their rolling window and stored filters are compared as text.
+
 CSV quotes fields containing carriage returns and prefixes an apostrophe to fields whose first non-whitespace or control character is `=`, `+`, `-`, or `@`, to reduce spreadsheet formula interpretation. Use JSON or JSONL when exact raw field values are required.
 
 ### GET /tasks/:taskId/audit/bundle
@@ -5567,9 +5572,10 @@ Get a scoped audit evidence bundle for a mission.
 Get audit summary statistics.
 
 **Auth:** JWT required (human)
+**Query:** `since?`, `until?` — read as on the events route
 **Response `200`:** `{ "totalEvents": 150, "byAction": {...}, "byActorType": {...}, "byDay": [...], "topMissions": [...], "warnings": [...], "completenessSummary": {...} }`
 
-Aggregates all default-selected canonical audit events (lifecycle, code evidence, operational sources). `warnings` and `completenessSummary` are additive fields (v0.29) that surface degraded-collector caveats.
+Aggregates all default-selected canonical audit events (lifecycle, code evidence, operational sources). `warnings` and `completenessSummary` are additive fields (v0.29) that surface degraded-collector caveats. `byDay` counts each event under the date written in its stored `occurredAt`, whatever zone the bounds were sent in.
 
 ### POST /habitats/:id/audit/schedule
 
