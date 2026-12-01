@@ -117,6 +117,16 @@ Development mode may seed `admin` / `admin123`; production installs do not rely 
 | `orcy-install list` | Show what's installed and where |
 | `orcy-install service install` | Install systemd/launchd auto-start unit |
 
+If the service manager refuses setup, `orcy-install service install` exits
+with status 1. During wizard setup, a manager refusal leaves the packages
+installed and the wizard reports that service startup failed. After resolving
+the manager error, run `orcy-install service install` again.
+
+On macOS, launchd runs the installed wrapper at
+`~/.orcy/bin/orcy-api-wrapper`. The wrapper uses the Node executable that ran
+the installer and starts the API from `~/.orcy` so it can load the installed
+`.env`.
+
 ### Uninstall safety: blocked agent deletion preserves user data
 
 `uninstall --purge` deactivates the registered agent via the self-delete API

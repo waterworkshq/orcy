@@ -99,6 +99,8 @@ function observeBootstrap(wizardInstall: boolean) {
       expect(target).toBe(path.join(orcyHome(), "bin &amp; &lt;tools&gt;'", "orcy-api-wrapper"));
       const executable = target!.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
       fs.accessSync(executable, fs.constants.X_OK);
+      expect(fs.readdirSync(getContext().binDir)).not.toContainEqual(expect.stringMatching(/^\.orcy-api-wrapper-/));
+      expect(fs.statSync(getContext().logsDir).isDirectory()).toBe(true);
       const env = Object.fromEntries(
         [...(plist.match(/<key>EnvironmentVariables<\/key>\s*<dict>([\s\S]*?)<\/dict>/)?.[1] ?? "")
           .matchAll(/<key>([^<]+)<\/key>\s*<string>([^<]*)<\/string>/g)]

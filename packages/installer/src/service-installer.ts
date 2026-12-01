@@ -5,7 +5,6 @@ import { execFileSync, execSync } from 'node:child_process';
 import { ORCY_PATHS } from '@orcy/shared';
 import type { InstallContext } from './context.js';
 import { record } from './manifest.js';
-import { atomicWriteJson } from './atomic-write.js';
 import { shellQuote } from './shell-quote.js';
 
 const PID_FILE = path.join(ORCY_PATHS.run, 'api.pid');
@@ -65,6 +64,28 @@ function escapePlistString(value: string): string {
   return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 }
 
+function writeLaunchdWrapper(wrapperPath: string, content: string): void {
+  const binDir = path.dirname(wrapperPath);
+  fs.mkdirSync(binDir, { recursive: true });
+  // Stage in a private directory on the same filesystem so a loaded job
+  // always sees a complete wrapper, including during a reinstall.
+  const stagingDir = fs.mkdtempSync(path.join(binDir, '.orcy-api-wrapper-'));
+  try {
+    const staged = path.join(stagingDir, 'wrapper');
+    const fd = fs.openSync(staged, 'wx', 0o600);
+    try {
+      fs.writeFileSync(fd, content);
+      fs.fchmodSync(fd, 0o755);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(staged, wrapperPath);
+  } finally {
+    fs.rmSync(stagingDir, { recursive: true, force: true });
+  }
+}
+
 function installLaunchd(ctx: InstallContext): boolean {
   const wrapperPath = path.join(ctx.binDir, 'orcy-api-wrapper');
   const pidFile = path.join(ctx.runDir, 'api.pid');
@@ -77,7 +98,7 @@ cd ${shellQuote(ctx.orcyHome)}
 echo "$$" > ${shellQuote(pidFile)}
 exec ${shellQuote(process.execPath)} ${shellQuote(apiEntrypoint)} "$@"
 `;
-  atomicWriteJson(wrapperPath, wrapper, 0o755);
+  writeLaunchdWrapper(wrapperPath, wrapper);
   record({ path: wrapperPath, action: 'created' });
 
   const plistPath = path.join(ctx.homeDir, 'Library', 'LaunchAgents', 'ai.orcy.api.plist');
