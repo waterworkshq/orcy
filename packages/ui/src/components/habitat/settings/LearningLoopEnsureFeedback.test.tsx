@@ -126,6 +126,46 @@ function makeAttempt(overrides: Partial<ExtractionAttemptRow> = {}): ExtractionA
   };
 }
 
+interface MountedTransportCounters {
+  policyFetches: number;
+  runFetches: number;
+  ensureCalls: number;
+}
+
+type EnsureHandler = () => Response | Promise<Response>;
+
+function stubMountedExtractionTransport(onEnsure: EnsureHandler): MountedTransportCounters {
+  const counters: MountedTransportCounters = {
+    policyFetches: 0,
+    runFetches: 0,
+    ensureCalls: 0,
+  };
+
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+
+      if (method === "GET" && url === "/api/habitats/hab-1/extraction/policies") {
+        counters.policyFetches++;
+        return Response.json({ policies: [enabledPolicyFixture] });
+      }
+      if (method === "GET" && url === "/api/habitats/hab-1/extraction/runs") {
+        counters.runFetches++;
+        return Response.json({ runs: [] });
+      }
+      if (method === "POST" && url === "/api/habitats/hab-1/extraction/policies/pol-1/ensure") {
+        counters.ensureCalls++;
+        return await onEnsure();
+      }
+      throw new Error(`Unexpected request: ${method} ${url}`);
+    }),
+  );
+
+  return counters;
+}
+
 function AccountSwitcher({ onRef }: { onRef: (switchFn: () => void) => void }) {
   const session = useAccountSession();
   React.useEffect(() => {
@@ -189,34 +229,13 @@ describe("Learning Loop Ensure mounted settings outcome feedback", () => {
   });
 
   it("reports skipped/disabled without false completion or inferring enable switch and refreshes queries", async () => {
-    let policyFetches = 0;
-    let runFetches = 0;
-    let ensureCalls = 0;
-
     const skippedDisposition: ExtractionRunDisposition = {
       kind: "skipped",
       reason: "disabled",
       policyId: "pol-1",
     };
-
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = String(input);
-        if (url.endsWith("/extraction/policies") && (!init?.method || init.method === "GET")) {
-          policyFetches++;
-          return Response.json({ policies: [enabledPolicyFixture] });
-        }
-        if (url.endsWith("/extraction/runs") && (!init?.method || init.method === "GET")) {
-          runFetches++;
-          return Response.json({ runs: [] });
-        }
-        if (url.endsWith("/extraction/policies/pol-1/ensure") && init?.method === "POST") {
-          ensureCalls++;
-          return Response.json({ result: skippedDisposition });
-        }
-        throw new Error(`Unexpected request: ${init?.method ?? "GET"} ${url}`);
-      }),
+    const counters = stubMountedExtractionTransport(() =>
+      Response.json({ result: skippedDisposition }),
     );
 
     mountSettings();
@@ -236,19 +255,15 @@ describe("Learning Loop Ensure mounted settings outcome feedback", () => {
     expect(notifySuccessSpy).not.toHaveBeenCalled();
     expect(notifyWarningSpy).not.toHaveBeenCalled();
     expect(notifyErrorSpy).not.toHaveBeenCalled();
-    expect(ensureCalls).toBe(1);
+    expect(counters.ensureCalls).toBe(1);
 
     await waitFor(() => {
-      expect(policyFetches).toBeGreaterThanOrEqual(2);
-      expect(runFetches).toBeGreaterThanOrEqual(2);
+      expect(counters.policyFetches).toBeGreaterThanOrEqual(2);
+      expect(counters.runFetches).toBeGreaterThanOrEqual(2);
     });
   });
 
   it("reports executed full success with zero findings as success and refreshes queries", async () => {
-    let policyFetches = 0;
-    let runFetches = 0;
-    let ensureCalls = 0;
-
     const executedZeroDisposition: ExtractionRunDisposition = {
       kind: "executed",
       workItem: makeWorkItem({ status: "succeeded" }),
@@ -265,25 +280,8 @@ describe("Learning Loop Ensure mounted settings outcome feedback", () => {
       ],
       candidates: { emitted: 0, validated: 0, persisted: 0, deduplicated: 0, rejected: 0 },
     };
-
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = String(input);
-        if (url.endsWith("/extraction/policies")) {
-          policyFetches++;
-          return Response.json({ policies: [enabledPolicyFixture] });
-        }
-        if (url.endsWith("/extraction/runs")) {
-          runFetches++;
-          return Response.json({ runs: [] });
-        }
-        if (url.endsWith("/extraction/policies/pol-1/ensure") && init?.method === "POST") {
-          ensureCalls++;
-          return Response.json({ result: executedZeroDisposition });
-        }
-        throw new Error(`Unexpected request: ${init?.method ?? "GET"} ${url}`);
-      }),
+    const counters = stubMountedExtractionTransport(() =>
+      Response.json({ result: executedZeroDisposition }),
     );
 
     mountSettings();
@@ -300,18 +298,15 @@ describe("Learning Loop Ensure mounted settings outcome feedback", () => {
     expect(notifyInfoSpy).not.toHaveBeenCalled();
     expect(notifyWarningSpy).not.toHaveBeenCalled();
     expect(notifyErrorSpy).not.toHaveBeenCalled();
-    expect(ensureCalls).toBe(1);
+    expect(counters.ensureCalls).toBe(1);
 
     await waitFor(() => {
-      expect(policyFetches).toBeGreaterThanOrEqual(2);
-      expect(runFetches).toBeGreaterThanOrEqual(2);
+      expect(counters.policyFetches).toBeGreaterThanOrEqual(2);
+      expect(counters.runFetches).toBeGreaterThanOrEqual(2);
     });
   });
 
   it("reports partial execution as warning without false completion", async () => {
-    let ensureCalls = 0;
-    let runFetches = 0;
-
     const partialDisposition: ExtractionRunDisposition = {
       kind: "executed",
       workItem: makeWorkItem({ status: "partial" }),
@@ -328,24 +323,8 @@ describe("Learning Loop Ensure mounted settings outcome feedback", () => {
       ],
       candidates: { emitted: 2, validated: 1, persisted: 1, deduplicated: 0, rejected: 1 },
     };
-
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = String(input);
-        if (url.endsWith("/extraction/policies")) {
-          return Response.json({ policies: [enabledPolicyFixture] });
-        }
-        if (url.endsWith("/extraction/runs")) {
-          runFetches++;
-          return Response.json({ runs: [] });
-        }
-        if (url.endsWith("/extraction/policies/pol-1/ensure") && init?.method === "POST") {
-          ensureCalls++;
-          return Response.json({ result: partialDisposition });
-        }
-        throw new Error(`Unexpected request: ${init?.method ?? "GET"} ${url}`);
-      }),
+    const counters = stubMountedExtractionTransport(() =>
+      Response.json({ result: partialDisposition }),
     );
 
     mountSettings();
@@ -359,14 +338,14 @@ describe("Learning Loop Ensure mounted settings outcome feedback", () => {
     expect(message).toMatch(/partial/i);
     expect(message).not.toMatch(/completed/i);
     expect(notifySuccessSpy).not.toHaveBeenCalled();
-    expect(ensureCalls).toBe(1);
-    await waitFor(() => expect(runFetches).toBeGreaterThanOrEqual(2));
+    expect(counters.ensureCalls).toBe(1);
+    await waitFor(() => {
+      expect(counters.policyFetches).toBeGreaterThanOrEqual(2);
+      expect(counters.runFetches).toBeGreaterThanOrEqual(2);
+    });
   });
 
   it("reports failed disposition as error without false completion", async () => {
-    let ensureCalls = 0;
-    let runFetches = 0;
-
     const failedDisposition: ExtractionRunDisposition = {
       kind: "failed",
       workItem: makeWorkItem({ status: "failed" }),
@@ -374,24 +353,8 @@ describe("Learning Loop Ensure mounted settings outcome feedback", () => {
       stage: "extractor_throw",
       error: "Extractor crashed",
     };
-
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = String(input);
-        if (url.endsWith("/extraction/policies")) {
-          return Response.json({ policies: [enabledPolicyFixture] });
-        }
-        if (url.endsWith("/extraction/runs")) {
-          runFetches++;
-          return Response.json({ runs: [] });
-        }
-        if (url.endsWith("/extraction/policies/pol-1/ensure") && init?.method === "POST") {
-          ensureCalls++;
-          return Response.json({ result: failedDisposition });
-        }
-        throw new Error(`Unexpected request: ${init?.method ?? "GET"} ${url}`);
-      }),
+    const counters = stubMountedExtractionTransport(() =>
+      Response.json({ result: failedDisposition }),
     );
 
     mountSettings();
@@ -406,35 +369,21 @@ describe("Learning Loop Ensure mounted settings outcome feedback", () => {
     expect(message).toMatch(/Extractor crashed/);
     expect(message).not.toMatch(/completed/i);
     expect(notifySuccessSpy).not.toHaveBeenCalled();
-    expect(ensureCalls).toBe(1);
-    await waitFor(() => expect(runFetches).toBeGreaterThanOrEqual(2));
+    expect(counters.ensureCalls).toBe(1);
+    await waitFor(() => {
+      expect(counters.policyFetches).toBeGreaterThanOrEqual(2);
+      expect(counters.runFetches).toBeGreaterThanOrEqual(2);
+    });
   });
 
   it("reports deduplicated known non-success (failed attempt) as error without inventing success", async () => {
-    let ensureCalls = 0;
-
     const dedupeFailedDisposition: ExtractionRunDisposition = {
       kind: "deduplicated",
       workItem: makeWorkItem({ status: "failed" }),
       attempt: makeAttempt({ status: "failed", error: "Prior adapter failure" }),
     };
-
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = String(input);
-        if (url.endsWith("/extraction/policies")) {
-          return Response.json({ policies: [enabledPolicyFixture] });
-        }
-        if (url.endsWith("/extraction/runs")) {
-          return Response.json({ runs: [] });
-        }
-        if (url.endsWith("/extraction/policies/pol-1/ensure") && init?.method === "POST") {
-          ensureCalls++;
-          return Response.json({ result: dedupeFailedDisposition });
-        }
-        throw new Error(`Unexpected request: ${init?.method ?? "GET"} ${url}`);
-      }),
+    const counters = stubMountedExtractionTransport(() =>
+      Response.json({ result: dedupeFailedDisposition }),
     );
 
     mountSettings();
@@ -451,34 +400,17 @@ describe("Learning Loop Ensure mounted settings outcome feedback", () => {
     expect(String(message)).not.toMatch(/completed|succeeded/i);
     expect(options).toEqual({ description: "Prior adapter failure" });
     expect(notifySuccessSpy).not.toHaveBeenCalled();
-    expect(ensureCalls).toBe(1);
+    expect(counters.ensureCalls).toBe(1);
   });
 
   it("reports deduplicated with missing attempt (pending work) without inventing success", async () => {
-    let ensureCalls = 0;
-
     const dedupeMissingAttemptDisposition: ExtractionRunDisposition = {
       kind: "deduplicated",
       workItem: makeWorkItem({ status: "pending", completedByAttemptId: null }),
       attempt: null,
     };
-
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = String(input);
-        if (url.endsWith("/extraction/policies")) {
-          return Response.json({ policies: [enabledPolicyFixture] });
-        }
-        if (url.endsWith("/extraction/runs")) {
-          return Response.json({ runs: [] });
-        }
-        if (url.endsWith("/extraction/policies/pol-1/ensure") && init?.method === "POST") {
-          ensureCalls++;
-          return Response.json({ result: dedupeMissingAttemptDisposition });
-        }
-        throw new Error(`Unexpected request: ${init?.method ?? "GET"} ${url}`);
-      }),
+    const counters = stubMountedExtractionTransport(() =>
+      Response.json({ result: dedupeMissingAttemptDisposition }),
     );
 
     mountSettings();
@@ -495,34 +427,17 @@ describe("Learning Loop Ensure mounted settings outcome feedback", () => {
     expect(message).toMatch(/no new run started/i);
     expect(message).not.toMatch(/completed|succeeded/i);
     expect(notifySuccessSpy).not.toHaveBeenCalled();
-    expect(ensureCalls).toBe(1);
+    expect(counters.ensureCalls).toBe(1);
   });
 
   it("reports deduplicated with missing attempt (failed work) as error without inventing success", async () => {
-    let ensureCalls = 0;
-
     const dedupeMissingAttemptFailedDisposition: ExtractionRunDisposition = {
       kind: "deduplicated",
       workItem: makeWorkItem({ status: "failed", completedByAttemptId: null }),
       attempt: null,
     };
-
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = String(input);
-        if (url.endsWith("/extraction/policies")) {
-          return Response.json({ policies: [enabledPolicyFixture] });
-        }
-        if (url.endsWith("/extraction/runs")) {
-          return Response.json({ runs: [] });
-        }
-        if (url.endsWith("/extraction/policies/pol-1/ensure") && init?.method === "POST") {
-          ensureCalls++;
-          return Response.json({ result: dedupeMissingAttemptFailedDisposition });
-        }
-        throw new Error(`Unexpected request: ${init?.method ?? "GET"} ${url}`);
-      }),
+    const counters = stubMountedExtractionTransport(() =>
+      Response.json({ result: dedupeMissingAttemptFailedDisposition }),
     );
 
     mountSettings();
@@ -538,18 +453,16 @@ describe("Learning Loop Ensure mounted settings outcome feedback", () => {
     expect(message).toMatch(/no new run started/i);
     expect(message).not.toMatch(/completed|succeeded/i);
     expect(notifySuccessSpy).not.toHaveBeenCalled();
-    expect(ensureCalls).toBe(1);
+    expect(counters.ensureCalls).toBe(1);
   });
 
   it("reports deduplicated running, partial, and previously succeeded work without calling notify.success", async () => {
     const cases: Array<{
-      name: string;
       disposition: ExtractionRunDisposition;
       expectedSpy: () => ReturnType<typeof vi.spyOn>;
       expectedText: RegExp;
     }> = [
       {
-        name: "running",
         disposition: {
           kind: "deduplicated",
           workItem: makeWorkItem({ status: "running" }),
@@ -559,7 +472,6 @@ describe("Learning Loop Ensure mounted settings outcome feedback", () => {
         expectedText: /running/i,
       },
       {
-        name: "partial",
         disposition: {
           kind: "deduplicated",
           workItem: makeWorkItem({ status: "partial" }),
@@ -569,7 +481,6 @@ describe("Learning Loop Ensure mounted settings outcome feedback", () => {
         expectedText: /partial/i,
       },
       {
-        name: "succeeded",
         disposition: {
           kind: "deduplicated",
           workItem: makeWorkItem({ status: "succeeded" }),
@@ -582,24 +493,8 @@ describe("Learning Loop Ensure mounted settings outcome feedback", () => {
 
     for (const c of cases) {
       vi.clearAllMocks();
-      let ensureCalls = 0;
-
-      vi.stubGlobal(
-        "fetch",
-        vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-          const url = String(input);
-          if (url.endsWith("/extraction/policies")) {
-            return Response.json({ policies: [enabledPolicyFixture] });
-          }
-          if (url.endsWith("/extraction/runs")) {
-            return Response.json({ runs: [] });
-          }
-          if (url.endsWith("/extraction/policies/pol-1/ensure") && init?.method === "POST") {
-            ensureCalls++;
-            return Response.json({ result: c.disposition });
-          }
-          throw new Error(`Unexpected request: ${init?.method ?? "GET"} ${url}`);
-        }),
+      const counters = stubMountedExtractionTransport(() =>
+        Response.json({ result: c.disposition }),
       );
 
       mountSettings();
@@ -615,30 +510,14 @@ describe("Learning Loop Ensure mounted settings outcome feedback", () => {
       expect(message).toMatch(c.expectedText);
       expect(message).toMatch(/no new run started/i);
       expect(notifySuccessSpy).not.toHaveBeenCalled();
-      expect(ensureCalls).toBe(1);
+      expect(counters.ensureCalls).toBe(1);
       cleanup();
     }
   });
 
   it("preserves thrown transport and HTTP error feedback without false completion", async () => {
-    let ensureCalls = 0;
-
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = String(input);
-        if (url.endsWith("/extraction/policies")) {
-          return Response.json({ policies: [enabledPolicyFixture] });
-        }
-        if (url.endsWith("/extraction/runs")) {
-          return Response.json({ runs: [] });
-        }
-        if (url.endsWith("/extraction/policies/pol-1/ensure") && init?.method === "POST") {
-          ensureCalls++;
-          return new Response(JSON.stringify({ error: "Authentication required" }), { status: 401 });
-        }
-        throw new Error(`Unexpected request: ${init?.method ?? "GET"} ${url}`);
-      }),
+    const counters = stubMountedExtractionTransport(
+      () => new Response(JSON.stringify({ error: "Authentication required" }), { status: 401 }),
     );
 
     mountSettings();
@@ -650,29 +529,13 @@ describe("Learning Loop Ensure mounted settings outcome feedback", () => {
 
     expect(notifyErrorSpy).toHaveBeenCalledWith("Authentication required");
     expect(notifySuccessSpy).not.toHaveBeenCalled();
-    expect(ensureCalls).toBe(1);
+    expect(counters.ensureCalls).toBe(1);
   });
 
   it("preserves thrown network transport rejection without false completion", async () => {
-    let ensureCalls = 0;
-
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = String(input);
-        if (url.endsWith("/extraction/policies")) {
-          return Response.json({ policies: [enabledPolicyFixture] });
-        }
-        if (url.endsWith("/extraction/runs")) {
-          return Response.json({ runs: [] });
-        }
-        if (url.endsWith("/extraction/policies/pol-1/ensure") && init?.method === "POST") {
-          ensureCalls++;
-          throw new TypeError("Failed to fetch");
-        }
-        throw new Error(`Unexpected request: ${init?.method ?? "GET"} ${url}`);
-      }),
-    );
+    const counters = stubMountedExtractionTransport(() => {
+      throw new TypeError("Failed to fetch");
+    });
 
     mountSettings();
     await openLearningLoopAndTriggerEnsure();
@@ -683,7 +546,7 @@ describe("Learning Loop Ensure mounted settings outcome feedback", () => {
 
     expect(notifyErrorSpy).toHaveBeenCalledWith("Failed to fetch");
     expect(notifySuccessSpy).not.toHaveBeenCalled();
-    expect(ensureCalls).toBe(1);
+    expect(counters.ensureCalls).toBe(1);
   });
 
   it("ignores late Ensure settlement after account switch", async () => {
@@ -692,22 +555,7 @@ describe("Learning Loop Ensure mounted settings outcome feedback", () => {
       resolveEnsure = resolve;
     });
 
-    vi.stubGlobal(
-      "fetch",
-      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-        const url = String(input);
-        if (url.endsWith("/extraction/policies")) {
-          return Promise.resolve(Response.json({ policies: [enabledPolicyFixture] }));
-        }
-        if (url.endsWith("/extraction/runs")) {
-          return Promise.resolve(Response.json({ runs: [] }));
-        }
-        if (url.endsWith("/extraction/policies/pol-1/ensure") && init?.method === "POST") {
-          return ensurePromise;
-        }
-        return Promise.reject(new Error(`Unexpected request: ${init?.method ?? "GET"} ${url}`));
-      }),
-    );
+    const counters = stubMountedExtractionTransport(() => ensurePromise);
 
     let switchAccount!: () => void;
     mountSettings((fn) => {
@@ -733,6 +581,7 @@ describe("Learning Loop Ensure mounted settings outcome feedback", () => {
       await ensurePromise;
     });
 
+    expect(counters.ensureCalls).toBe(1);
     expect(notifySuccessSpy).not.toHaveBeenCalled();
     expect(notifyInfoSpy).not.toHaveBeenCalled();
     expect(notifyWarningSpy).not.toHaveBeenCalled();

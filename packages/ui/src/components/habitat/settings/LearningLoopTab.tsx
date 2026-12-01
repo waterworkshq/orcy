@@ -526,7 +526,10 @@ function describeEnsureOutcome(result: ExtractionRunDisposition | unknown): Ensu
       if (disposition.outcome === "partial") {
         const partialSources = Array.isArray(disposition.sources)
           ? disposition.sources.filter(
-              (s) => s.completeness === "partial" || !s.watermarkAdvanced,
+              (s) =>
+                s !== null &&
+                typeof s === "object" &&
+                (s.completeness === "partial" || s.watermarkAdvanced === false),
             )
           : [];
         const description =

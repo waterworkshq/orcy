@@ -460,6 +460,26 @@ describe("LearningLoopTab", () => {
       expect(mockNotifySuccess).not.toHaveBeenCalled();
     });
 
+    it("reports executed partial with malformed source entries safely via generic partial warning", async () => {
+      mockListPolicies.mockResolvedValue([enabledPolicy]);
+      mockEnsureRun.mockResolvedValue({
+        kind: "executed",
+        outcome: "partial",
+        sources: [null, {}],
+        candidates: { emitted: 1, validated: 1, persisted: 1, deduplicated: 0, rejected: 0 },
+      });
+
+      await triggerEnsure();
+
+      await waitFor(() => {
+        expect(mockNotifyWarning).toHaveBeenCalledWith(
+          "Ensure run partially executed (1 persisted, 0 deduplicated)",
+          { description: "Some sources or extractors did not complete cleanly." },
+        );
+      });
+      expect(mockNotifySuccess).not.toHaveBeenCalled();
+    });
+
     it("reports failed disposition via notify.error", async () => {
       mockListPolicies.mockResolvedValue([enabledPolicy]);
       mockEnsureRun.mockResolvedValue({
