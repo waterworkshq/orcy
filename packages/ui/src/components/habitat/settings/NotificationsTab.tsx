@@ -249,7 +249,9 @@ export const NotificationsTab = forwardRef<NotificationsTabHandle, Notifications
         )}
         {global.isError && (
           <div className="mt-2 flex items-center gap-2 text-sm">
-            <p role="status">Could not load account notification settings.</p>
+            <p role="status">
+              {global.data ? 'Could not refresh account notification settings.' : 'Could not load account notification settings.'}
+            </p>
             <Button type="button" size="sm" variant="outline" disabled={prefsSaving || global.isFetching}
               onClick={() => void global.refetch()}>Retry account settings</Button>
           </div>

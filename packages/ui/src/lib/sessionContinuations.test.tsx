@@ -353,6 +353,7 @@ it.each([
   });
   if (failLateReplyAndRead) {
     const retry = await screen.findByRole("button", { name: "Retry account settings" });
+    expect(screen.getByText("Could not refresh account notification settings.")).toBeTruthy();
     expect(error.mock.calls[0]?.[0]).toContain("Reply unavailable after commit");
     expect(screen.getByDisplayValue(secondAddress)).toBeTruthy();
     accountReadFails = false;
@@ -585,7 +586,10 @@ it.each(["pending", "failed"])("treats typing then erasing an unread email as a 
     return json({ preferences: { taskAssigned: true } });
   });
   const email = openNotifications();
-  if (read === "failed") await screen.findByRole("button", { name: "Retry account settings" });
+  if (read === "failed") {
+    expect(await screen.findByText("Could not load account notification settings.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry account settings" })).toBeTruthy();
+  }
   fireEvent.change(email, { target: { value: draftEmail } });
   fireEvent.change(email, { target: { value: "" } });
   saveNotifications();
