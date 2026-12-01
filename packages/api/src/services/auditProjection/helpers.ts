@@ -93,8 +93,10 @@ function beyondMilliseconds(text: string): string {
 
 /**
  * Sign of `left − right`: whole milliseconds first, then the fraction digits.
- * Neither digit string ends in a zero, so when one runs longer the longer one
- * is the later instant, and text order is the order of the instants.
+ * Text order is the order of the instants, so the digits need no padding: a
+ * differing digit decides for both alike (`19` is less than `2`), and where
+ * one string extends the other (`21` extends `2`) the longer is the later
+ * instant, since neither ends in a zero.
  */
 function compareInstants(left: AuditInstant, right: AuditInstant): number {
   if (left.ms !== right.ms) return left.ms < right.ms ? -1 : 1;
