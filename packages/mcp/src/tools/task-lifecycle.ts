@@ -215,7 +215,7 @@ export async function habitatRejectTask(
   args: { taskId: string; reason: string },
 ) {
   const result = await client.rejectTask(args.taskId, args.reason);
-  const enrichedTask = await enrichTaskWithAgentName(client, result.task);
+  const enrichedTask = await enrichTaskWithOptionalAgentName(client, result.task);
   return { success: true, task: enrichedTask };
 }
 
