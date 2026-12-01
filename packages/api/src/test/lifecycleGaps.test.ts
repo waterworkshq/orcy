@@ -771,7 +771,7 @@ describe('Task start checklist attachment', () => {
     expect(itemIds(qualityRepo.getChecklistItems(added.id))).toEqual(templateItemIds(requiredSince.id));
   });
 
-  it('a remote participant start attaches nothing, with the snapshot-item fault armed or not, and a remote claim is never read as pending', () => {
+  it('a remote participant start attaches nothing while the snapshot-item fault is armed, and a remote claim is never read as pending', () => {
     requiredTemplate('Required for the remote control');
     const task = taskRepo.createTask({ missionId, title: 'Remote start', createdBy: 'test-user' });
     expect(taskStateMachine.claimTaskByRemoteParticipant(task.id, 'attach-remote').success).toBe(true);
