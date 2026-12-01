@@ -342,4 +342,57 @@ describe("AutomationTab simulate against the served human simulation route", () 
     );
     expect(unauthenticated.status).toBe(401);
   });
+
+  it("reports truthful invalidity for a malformed persisted comparison under NOT and accepts a valid override", async () => {
+    const habitat = seedHabitat();
+    const rule = seedRule(habitat.id, {
+      name: "Malformed Persisted Rule",
+      condition: {
+        type: "not",
+        child: { type: "field", field: "task.priority", operator: "equals" },
+      },
+    });
+    const token = humanToken();
+    localStorage.setItem("orcy_token", token);
+
+    renderTab(habitat.id);
+
+    const simButton = await screen.findByTitle("Simulate");
+    simButton.click();
+
+    const result = await screen.findByTestId("automation-simulation-result");
+    await waitFor(() => {
+      expect(result.textContent).toContain('"wouldExecute": false');
+      expect(result.textContent).toContain('"conditionType": "invalid"');
+      expect(result.textContent).toContain('"valid": false');
+      expect(result.textContent).toContain("child.value");
+      expect(result.textContent).toContain("task.priority");
+    });
+
+    // Normal repair preview via valid overrideCondition succeeds on the mounted route.
+    const repaired = await originalFetch(
+      `${baseUrl}/api/automation-rules/${rule.id}/simulate`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          overrideCondition: {
+            type: "field",
+            field: "raw.count",
+            operator: "equals",
+            value: 0,
+          },
+          payload: { count: 0 },
+        }),
+      },
+    );
+    expect(repaired.status).toBe(200);
+    const repairedBody = await repaired.json();
+    expect(repairedBody.wouldExecute).toBe(true);
+    expect(repairedBody.validation.valid).toBe(true);
+    expect(repairedBody.conditionResult.matched).toBe(true);
+
+    expect(pulseRepo.getPulsesByHabitat(habitat.id, { limit: 100, offset: 0 }).total).toBe(0);
+    expect(runRepo.listRunsByRule(rule.id, { limit: 100, offset: 0 }).total).toBe(0);
+  });
 });

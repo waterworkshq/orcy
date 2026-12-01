@@ -288,6 +288,60 @@ describe("validatePersistedCondition — runtime fallback", () => {
       expect(validatePersistedCondition(payload).valid).toBe(true);
     }
   });
+
+  it("rejects binary field comparisons when value is omitted or undefined and identifies the operand", () => {
+    const binaryOperators = [
+      "equals",
+      "not_equals",
+      "contains",
+      "greater_than",
+      "less_than",
+      "in",
+      "not_in",
+    ] as const;
+
+    for (const operator of binaryOperators) {
+      const omitted = JSON.parse(
+        JSON.stringify({ type: "field", field: "task.priority", operator }),
+      );
+      const parsed = automationConditionSchema.safeParse(omitted);
+      expect(parsed.success, `operator ${operator} omitted`).toBe(false);
+      if (!parsed.success) {
+        const issue = parsed.error.issues[0];
+        expect(issue.path).toEqual(["value"]);
+        expect(issue.message).toContain("task.priority");
+        expect(issue.message).toContain(operator);
+        expect(issue.message).toContain("value");
+      }
+
+      const explicitUndefined = {
+        type: "field",
+        field: "task.priority",
+        operator,
+        value: undefined,
+      };
+      expect(automationConditionSchema.safeParse(explicitUndefined).success).toBe(false);
+
+      const persisted = validatePersistedCondition({
+        type: "not",
+        child: omitted,
+      });
+      expect(persisted.valid).toBe(false);
+      expect(persisted.issues[0]).toContain("child.value");
+      expect(persisted.issues[0]).toContain("task.priority");
+      expect(persisted.diagnostic).toContain("child.value");
+    }
+  });
+
+  it("preserves explicit null, zero, false, empty string, and empty array operands for binary comparisons", () => {
+    for (const value of [null, 0, false, "", []]) {
+      const payload = JSON.parse(
+        JSON.stringify({ type: "field", field: "task.rejectedCount", operator: "equals", value }),
+      );
+      expect(automationConditionSchema.safeParse(payload).success).toBe(true);
+      expect(validatePersistedCondition(payload).valid).toBe(true);
+    }
+  });
 });
 
 describe("MAX_CONDITION_DEPTH contract", () => {
