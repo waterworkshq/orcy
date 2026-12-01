@@ -505,26 +505,22 @@ describe("SprintPlanningPanel", () => {
       expect(mockNotifySuccess).toHaveBeenCalledWith("Sprint completed");
     });
 
-    it("opens cancel confirm dialog when cancel icon clicked", () => {
+    it("opens cancel confirm dialog when cancel button clicked without toggling expansion", () => {
       mockSprintsList.mockReturnValue({
         data: { sprints: [makeSprint({ id: "s-1", name: "P", status: "planning" })] },
         isLoading: false,
       });
 
       renderWithQC(<SprintPlanningPanel habitatId="hab-1" onClose={vi.fn()} />);
-      // The cancel button is the XCircle-icon button (lucide-circle-x) inside the
-      // toggleable card. It's a sibling of the Start button inside the action row.
       const toggleBtn = screen.getByText("P").closest("button")!;
-      const startBtn = screen.getByRole("button", { name: /^Start$/ });
-      const actionRow = startBtn.parentElement!;
-      const allActionBtns = [...actionRow.querySelectorAll("button")];
-      // Cancel is the only icon-only (no text) action button.
-      const cancel = allActionBtns.find((b) => !b.textContent?.trim());
-      expect(cancel).toBeTruthy();
-      // Sanity: ensure cancel is inside the same toggle card.
-      expect(toggleBtn.contains(cancel!)).toBe(true);
-      fireEvent.click(cancel!);
+      const startBtn = screen.getByRole("button", { name: /^Start sprint P$/ });
+      const cancel = screen.getByRole("button", { name: /^Cancel sprint P$/ });
+      expect(toggleBtn.getAttribute("aria-expanded")).toBe("false");
+      expect(toggleBtn.contains(startBtn)).toBe(false);
+      expect(toggleBtn.contains(cancel)).toBe(false);
+      fireEvent.click(cancel);
 
+      expect(toggleBtn.getAttribute("aria-expanded")).toBe("false");
       expect(screen.getByTestId("confirm-dialog")).toBeTruthy();
       // The dialog displays the title; my mock ConfirmDialog also renders the title in a span.
       expect(screen.getAllByText("Cancel Sprint").length).toBeGreaterThan(0);
@@ -540,11 +536,8 @@ describe("SprintPlanningPanel", () => {
       });
 
       renderWithQC(<SprintPlanningPanel habitatId="hab-1" onClose={vi.fn()} />);
-      const startBtn = screen.getByRole("button", { name: /^Start$/ });
-      const actionRow = startBtn.parentElement!;
-      const allActionBtns = [...actionRow.querySelectorAll("button")];
-      const cancel = allActionBtns.find((b) => !b.textContent?.trim());
-      fireEvent.click(cancel!);
+      const cancel = screen.getByRole("button", { name: /^Cancel sprint P$/ });
+      fireEvent.click(cancel);
 
       fireEvent.click(screen.getByTestId("confirm-btn"));
 
@@ -561,11 +554,8 @@ describe("SprintPlanningPanel", () => {
       });
 
       renderWithQC(<SprintPlanningPanel habitatId="hab-1" onClose={vi.fn()} />);
-      const startBtn = screen.getByRole("button", { name: /^Start$/ });
-      const actionRow = startBtn.parentElement!;
-      const allActionBtns = [...actionRow.querySelectorAll("button")];
-      const cancel = allActionBtns.find((b) => !b.textContent?.trim());
-      fireEvent.click(cancel!);
+      const cancel = screen.getByRole("button", { name: /^Cancel sprint P$/ });
+      fireEvent.click(cancel);
 
       expect(screen.getByTestId("confirm-dialog")).toBeTruthy();
       fireEvent.click(screen.getByTestId("cancel-btn"));

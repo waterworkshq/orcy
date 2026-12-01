@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from "react";
+import React, { useId, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Drawer } from "../ui/Drawer.js";
 import { Button } from "../ui/Button.js";
@@ -351,6 +351,11 @@ function SprintCard({
   habitatId: string;
 }) {
   const isActing = acting === sprint.id;
+  const hasActions = sprint.status === "planning" || sprint.status === "active";
+  const detailsId = useId();
+  // Each lifecycle action is named after its Sprint: repeated "Start" / "Complete" buttons are otherwise indistinguishable.
+  const actionLabel = (action: string) =>
+    sprint.name.trim() ? `${action} sprint ${sprint.name}` : `${action} sprint`;
 
   const availableFeatures = useMemo(
     () => habitatFeatures.filter((f) => !sprint.committedMissionIds.includes(f.id)),
@@ -359,20 +364,22 @@ function SprintCard({
 
   return (
     <div className="rounded-lg border border-border">
-      <button
-        type="button"
-        onClick={onToggle}
-        className="w-full flex items-center justify-between p-3 text-left hover:bg-muted/50 transition-colors"
-      >
-        <div className="flex items-center gap-2 min-w-0">
+      <div className="flex items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-expanded={expanded}
+          aria-controls={expanded ? detailsId : undefined}
+          className="flex flex-1 items-center gap-2 min-w-0 p-3 text-left hover:bg-muted/50 transition-colors"
+        >
           {expanded ? (
-            <ChevronDown className="h-3.5 w-3.5 flex-shrink-0" />
+            <ChevronDown className="h-3.5 w-3.5 flex-shrink-0" aria-hidden="true" />
           ) : (
-            <ChevronRight className="h-3.5 w-3.5 flex-shrink-0" />
+            <ChevronRight className="h-3.5 w-3.5 flex-shrink-0" aria-hidden="true" />
           )}
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <span className="text-sm font-medium truncate">{sprint.name}</span>
+              <span className="text-sm font-medium truncate">{sprint.name}</span>{" "}
               <SprintBadge
                 sprintName={STATUS_LABELS[sprint.status] ?? sprint.status}
                 sprintStatus={sprint.status}
@@ -383,44 +390,51 @@ function SprintCard({
               {sprint.committedMissionIds.length !== 1 ? "s" : ""}
             </p>
           </div>
-        </div>
-        <div className="flex items-center gap-1 flex-shrink-0" onClick={(e) => e.stopPropagation()}>
-          {sprint.status === "planning" && (
+        </button>
+        {hasActions && (
+          <div className="flex items-center gap-1 flex-shrink-0 pr-3">
+            {sprint.status === "planning" && (
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => onStart(sprint.id)}
+                loading={isActing}
+                disabled={!!acting}
+                aria-label={actionLabel("Start")}
+              >
+                <Play className="h-3 w-3" aria-hidden="true" /> Start
+              </Button>
+            )}
+            {sprint.status === "active" && (
+              <Button
+                type="button"
+                size="sm"
+                variant="success"
+                onClick={() => onComplete(sprint.id)}
+                loading={isActing}
+                disabled={!!acting}
+                aria-label={actionLabel("Complete")}
+              >
+                <CheckCircle className="h-3 w-3" aria-hidden="true" /> Complete
+              </Button>
+            )}
             <Button
-              size="sm"
-              onClick={() => onStart(sprint.id)}
-              loading={isActing}
-              disabled={!!acting}
-            >
-              <Play className="h-3 w-3" /> Start
-            </Button>
-          )}
-          {sprint.status === "active" && (
-            <Button
-              size="sm"
-              variant="success"
-              onClick={() => onComplete(sprint.id)}
-              loading={isActing}
-              disabled={!!acting}
-            >
-              <CheckCircle className="h-3 w-3" /> Complete
-            </Button>
-          )}
-          {(sprint.status === "planning" || sprint.status === "active") && (
-            <Button
+              type="button"
               size="sm"
               variant="ghost"
               onClick={() => onCancelRequest(sprint.id)}
               disabled={!!acting}
+              aria-label={actionLabel("Cancel")}
+              title={actionLabel("Cancel")}
             >
-              <XCircle className="h-3 w-3" />
+              <XCircle className="h-3 w-3" aria-hidden="true" />
             </Button>
-          )}
-        </div>
-      </button>
+          </div>
+        )}
+      </div>
 
       {expanded && (
-        <div className="border-t border-border p-3 space-y-3">
+        <div id={detailsId} className="border-t border-border p-3 space-y-3">
           {(sprint.status === "active" || sprint.status === "planning") && (
             <SprintDashboard sprint={sprint} habitatId={habitatId} />
           )}
