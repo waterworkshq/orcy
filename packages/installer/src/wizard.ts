@@ -330,7 +330,9 @@ export async function wizard(opts: WizardOptions = {}): Promise<void> {
 
   if (components.includes("api") && apiConfig.autostart) {
     console.log("==> Installing service...");
-    installService(ctx);
+    if (!installService(ctx)) {
+      console.warn("    Packages are installed, but service startup failed. Re-run `orcy-install service install` after resolving the service error.");
+    }
   }
 
   if (components.includes("mcp")) {
