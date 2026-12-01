@@ -21,7 +21,7 @@ import Fastify, { type FastifyInstance } from "fastify";
 import { serializerCompiler, validatorCompiler } from "fastify-type-provider-zod";
 import jwt from "jsonwebtoken";
 import { closeDb, getDb, initTestDb } from "../db/index.js";
-import { users } from "../db/schema/index.js";
+import { taskEvents, users } from "../db/schema/index.js";
 import { registerErrorHandler } from "../errors/plugin.js";
 import { setJwtSecret } from "../middleware/jwt-verification.js";
 import { habitatAnalyticsRoutes } from "../routes/board-analytics.js";
@@ -31,11 +31,17 @@ import * as habitatRepo from "../repositories/habitat.js";
 import * as memberRepo from "../repositories/teamMember.js";
 import * as missionRepo from "../repositories/mission.js";
 import * as orgRepo from "../repositories/organization.js";
+import * as taskRepo from "../repositories/task.js";
 import * as teamRepo from "../repositories/team.js";
 
 /** Test-only signing key — never the runtime fallback, and never the ambient `JWT_SECRET`. */
 const TEST_JWT_SECRET = randomBytes(32).toString("hex");
 const NOW = "2026-06-05T12:00:00.000Z";
+
+/** ISO timestamp a whole number of days before the frozen clock. */
+function daysAgo(days: number): string {
+  return new Date(new Date(NOW).getTime() - days * 24 * 60 * 60 * 1000).toISOString();
+}
 
 interface WireWarning {
   code: string;
@@ -93,6 +99,7 @@ function normalize(response: WireResponse, habitatId: string, columnId?: string)
 describe("GET /habitats/:habitatId/bottlenecks served contract", () => {
   let app: FastifyInstance;
   let populatedHabitatId: string;
+  let populatedTodoColumnId: string;
   let populatedColumnId: string;
   let emptyHabitatId: string;
   let agentKey: string;
@@ -117,7 +124,7 @@ describe("GET /habitats/:habitatId/bottlenecks served contract", () => {
 
     const populated = habitatRepo.createHabitat({ name: "Populated Habitat", teamId: team.id });
     populatedHabitatId = populated.id;
-    columnRepo.createColumn({ habitatId: populated.id, name: "Todo", order: 0 });
+    populatedTodoColumnId = columnRepo.createColumn({ habitatId: populated.id, name: "Todo", order: 0 }).id;
     populatedColumnId = columnRepo.createColumn({
       habitatId: populated.id,
       name: "Doing",
@@ -194,6 +201,75 @@ describe("GET /habitats/:habitatId/bottlenecks served contract", () => {
       ...FIXTURE.populated,
       days: 7,
     });
+  });
+
+  it("applies the requested lookback window to the served findings", async () => {
+    const doneColumnId = columnRepo.createColumn({ habitatId: populatedHabitatId, name: "Done", order: 2 }).id;
+    const windowMission = missionRepo.createMission({
+      habitatId: populatedHabitatId,
+      columnId: populatedColumnId,
+      title: "Window Mission",
+      createdBy: "user-1",
+    });
+
+    // Three finished 48h dwell samples live 21-25 days ago: inside the 30-day
+    // lookback (60-day event window) and outside the 7-day lookback (14 days).
+    for (let index = 0; index < 3; index += 1) {
+      const task = taskRepo.createTask({
+        missionId: windowMission.id,
+        title: `Window Task ${index}`,
+        priority: "medium",
+        createdBy: "user-1",
+      });
+      const events = [
+        { fromColumnId: null, toColumnId: populatedTodoColumnId, timestamp: daysAgo(25) },
+        { fromColumnId: populatedTodoColumnId, toColumnId: populatedColumnId, timestamp: daysAgo(23) },
+        { fromColumnId: populatedColumnId, toColumnId: doneColumnId, timestamp: daysAgo(21) },
+      ];
+      for (const [eventIndex, event] of events.entries()) {
+        getDb()
+          .insert(taskEvents)
+          .values({
+            id: `window-${index}-${eventIndex}`,
+            taskId: task.id,
+            actorType: "human",
+            actorId: "user-1",
+            action: "moved",
+            ...event,
+            fromStatus: null,
+            toStatus: null,
+            metadata: {},
+          })
+          .run();
+      }
+    }
+
+    const [shortWindow, longWindow] = await Promise.all([
+      app.inject({
+        method: "GET",
+        url: `/api/habitats/${populatedHabitatId}/bottlenecks?days=7`,
+        headers: { authorization: `Bearer ${token("member")}` },
+      }),
+      app.inject({
+        method: "GET",
+        url: `/api/habitats/${populatedHabitatId}/bottlenecks?days=30`,
+        headers: { authorization: `Bearer ${token("member")}` },
+      }),
+    ]);
+
+    expect(shortWindow.statusCode).toBe(200);
+    expect(longWindow.statusCode).toBe(200);
+    const shortBody = shortWindow.json() as WireResponse;
+    const longBody = longWindow.json() as WireResponse;
+
+    expect(shortBody.bottlenecks.map((item) => item.signal)).toEqual(["wip_exceeded"]);
+    const longDwell = longBody.bottlenecks.filter((item) => item.signal === "dwell_time");
+    expect(longDwell.map((item) => item.columnId)).toEqual([populatedTodoColumnId, populatedColumnId]);
+    expect(longDwell.every((item) => item.severity === "medium")).toBe(true);
+    expect(shortBody.warnings.some((warning) => warning.message.startsWith("Column Done"))).toBe(true);
+    expect(longBody.warnings.some((warning) => warning.message.startsWith("Column Done"))).toBe(true);
+    expect(shortBody.warnings.some((warning) => warning.message.startsWith("Column Todo"))).toBe(true);
+    expect(longBody.warnings.some((warning) => warning.message.startsWith("Column Todo"))).toBe(false);
   });
 
   it("serves the same wrapper to an authenticated agent", async () => {
