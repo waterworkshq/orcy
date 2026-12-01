@@ -61,6 +61,12 @@ const FIELD_COMPARISON_OPERATORS = [
   "not_exists",
 ] as const satisfies readonly AutomationConditionComparison[];
 
+/** Unary existence operators that do not require a comparison `value` operand. */
+const UNARY_FIELD_OPERATORS = [
+  "exists",
+  "not_exists",
+] as const satisfies readonly AutomationConditionComparison[];
+
 /** Boolean combinators (preserve the existing `and`/`or` shapes). */
 const BOOLEAN_OPERATORS = ["and", "or"] as const satisfies readonly AutomationConditionOperator[];
 
@@ -100,23 +106,36 @@ function makeDiscriminatedUnion(): z.ZodType<AutomationCondition> {
         // readable for runtime fail-closed handling.
         child: conditionSchema,
       }),
-      z.object({
-        type: z.literal("field"),
-        field: z
-          .string()
-          .min(1)
-          .refine(
-            (field) => {
-              const root = field.split(".")[0];
-              return (FIELD_ROOTS as readonly string[]).includes(root);
-            },
-            {
-              message: `field root must be one of ${FIELD_ROOTS.join(", ")}`,
-            },
-          ),
-        operator: z.enum(FIELD_COMPARISON_OPERATORS),
-        value: z.unknown().optional(),
-      }),
+      z
+        .object({
+          type: z.literal("field"),
+          field: z
+            .string()
+            .min(1)
+            .refine(
+              (field) => {
+                const root = field.split(".")[0];
+                return (FIELD_ROOTS as readonly string[]).includes(root);
+              },
+              {
+                message: `field root must be one of ${FIELD_ROOTS.join(", ")}`,
+              },
+            ),
+          operator: z.enum(FIELD_COMPARISON_OPERATORS),
+          value: z.unknown().optional(),
+        })
+        .superRefine((val, ctx) => {
+          if (
+            !(UNARY_FIELD_OPERATORS as readonly string[]).includes(val.operator) &&
+            val.value === undefined
+          ) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              path: ["value"],
+              message: `field comparison "${val.field}" (${val.operator}) requires a comparison value operand`,
+            });
+          }
+        }),
       z.object({
         type: z.literal("priority_above"),
         threshold: z.enum(["low", "medium", "high", "critical"]),

@@ -608,6 +608,32 @@ describe("automationEvaluator - condition types", () => {
       );
       expect(result.matched).toBe(true);
     });
+
+    it("preserves explicit null, zero, and false operands under current comparator semantics", () => {
+      const eqNull = evaluateCondition(
+        { type: "field", field: "task.assignedAgentId", operator: "equals", value: null },
+        { ...buildEmptyContext(), task: { assignedAgentId: null } as any },
+      );
+      expect(eqNull.matched).toBe(true);
+
+      const eqNullMissing = evaluateCondition(
+        { type: "field", field: "raw.missing", operator: "equals", value: null },
+        buildEmptyContext(),
+      );
+      expect(eqNullMissing.matched).toBe(false);
+
+      const eqZero = evaluateCondition(
+        { type: "field", field: "raw.count", operator: "equals", value: 0 },
+        { ...buildEmptyContext(), raw: { count: 0 } },
+      );
+      expect(eqZero.matched).toBe(true);
+
+      const eqFalse = evaluateCondition(
+        { type: "field", field: "raw.flag", operator: "equals", value: false },
+        { ...buildEmptyContext(), raw: { flag: false } },
+      );
+      expect(eqFalse.matched).toBe(true);
+    });
   });
 
   describe("nesting", () => {
@@ -912,6 +938,39 @@ describe("automationSimulationService", () => {
     });
 
     expect(result.wouldExecute).toBe(true);
+  });
+
+  it("reports invalid stored condition instead of evaluating it and supports valid overrideCondition", () => {
+    const habitat = setupHabitat();
+    const rule = buildRule({
+      habitatId: habitat.id,
+      condition: {
+        type: "not",
+        child: { type: "field", field: "raw.missing", operator: "equals" } as unknown as AutomationCondition,
+      },
+    });
+    const trigger = buildSimulationTrigger({
+      habitatId: habitat.id,
+      triggerType: "task.rejected",
+    });
+
+    const invalidResult = simulateRule({ rule, trigger });
+    expect(invalidResult.wouldExecute).toBe(false);
+    expect(invalidResult.skipReason).toBeUndefined();
+    expect(invalidResult.conditionResult.matched).toBe(false);
+    expect(invalidResult.conditionResult.conditionType).toBe("invalid");
+    expect(invalidResult.conditionResult.reason).toContain("child.value");
+    expect(invalidResult.validation.valid).toBe(false);
+    expect(invalidResult.validation.errors.some((e) => e.includes("child.value"))).toBe(true);
+
+    const repairedResult = simulateRule({
+      rule,
+      trigger,
+      overrideCondition: { type: "field", field: "raw.missing", operator: "not_exists" } as AutomationCondition,
+    });
+    expect(repairedResult.wouldExecute).toBe(true);
+    expect(repairedResult.validation.valid).toBe(true);
+    expect(repairedResult.conditionResult.matched).toBe(true);
   });
 
   it("preview text describes each action type", () => {

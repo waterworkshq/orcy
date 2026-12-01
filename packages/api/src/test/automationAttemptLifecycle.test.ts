@@ -314,6 +314,48 @@ describe("CS-56 T3 — failed condition branch", () => {
     expect(metadata.stage).toBe("condition");
     expect(String(metadata.diagnostic)).toMatch(/depth|MAX_CONDITION_DEPTH/);
   });
+
+  it("historical omitted-operand field comparison under NOT fails closed with invalid diagnostic and runs no action", async () => {
+    const h = setupHabitat();
+    const mission = setupMission(h.id);
+    const task = setupTask(mission.id);
+    const rule = createEnabledRule(h.id, { cooldownSeconds: 0 });
+
+    const malformedUnderNot = {
+      type: "not",
+      child: {
+        type: "field",
+        field: "task.assignedAgentId",
+        operator: "equals",
+      },
+    } as unknown as AutomationCondition;
+    const db = (await import("../db/index.js")).getDb();
+    const { automationRules } = await import("../db/schema/index.js");
+    const { eq } = await import("drizzle-orm");
+    db.update(automationRules)
+      .set({ condition: malformedUnderNot })
+      .where(eq(automationRules.id, rule.id))
+      .run();
+
+    const persistedRule = ruleRepo.getAutomationRuleById(rule.id)!;
+    const pulsesBefore = pulseRepo.getPulsesByHabitat(h.id, { limit: 100, offset: 0 }).total;
+
+    const result = await attemptRuleRun(makeInput(persistedRule, h.id, task.id));
+
+    expect(result.kind).toBe("failed");
+    if (result.kind !== "failed") throw new Error("expected failed");
+    expect(result.stage).toBe("condition");
+    expect(result.run.status).toBe("failed");
+    expect(result.run.conditionResult?.matched).toBe(false);
+    expect(result.run.conditionResult?.conditionType).toBe("invalid");
+    expect(result.run.conditionResult?.reason).toContain("child.value");
+    expect(result.run.actionResults).toBeNull();
+
+    const metadata = result.run.metadata as Record<string, unknown>;
+    expect(metadata.stage).toBe("condition");
+    expect(String(metadata.diagnostic)).toContain("child.value");
+    expect(pulseRepo.getPulsesByHabitat(h.id, { limit: 100, offset: 0 }).total).toBe(pulsesBefore);
+  });
 });
 
 // ---------------------------------------------------------------------------

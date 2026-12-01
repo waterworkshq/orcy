@@ -8,12 +8,14 @@ import {
   validateRule,
   type RuleValidationResult,
 } from "./automationEvaluator.js";
+import { validatePersistedCondition } from "../models/automationConditionSchema.js";
 import type {
   AutomationRule,
   AutomationSimulationResult,
   AutomationTriggerContext,
   AutomationAction,
   AutomationActionType,
+  AutomationConditionResult,
   AutomationSkipReason,
 } from "@orcy/shared";
 
@@ -33,18 +35,36 @@ export interface SimulateRuleResult extends AutomationSimulationResult {
 /** Simulates an automation rule against a trigger, reporting whether it would execute and previewing each action without side effects. */
 export function simulateRule(input: SimulateRuleInput): SimulateRuleResult {
   const context = buildEvaluationContext(input.trigger);
-  const validation = validateRule(input.rule);
+  const actionValidation = validateRule(input.rule);
 
   const condition = input.overrideCondition ?? input.rule.condition;
-  const conditionResult = evaluateCondition(condition, context);
+  const conditionValidation = validatePersistedCondition(condition);
+
+  const validation: RuleValidationResult = conditionValidation.valid
+    ? actionValidation
+    : {
+        valid: false,
+        errors: [...actionValidation.errors, ...conditionValidation.issues],
+        warnings: actionValidation.warnings,
+      };
+
+  const conditionResult: AutomationConditionResult = conditionValidation.valid
+    ? evaluateCondition(condition, context)
+    : {
+        matched: false,
+        conditionType: "invalid",
+        reason: conditionValidation.diagnostic ?? "invalid condition",
+      };
 
   const wouldExecute = conditionResult.matched && validation.valid;
 
   const skipReason: AutomationSkipReason | undefined = wouldExecute
     ? undefined
-    : !validation.valid
-      ? "missing_target"
-      : "condition_false";
+    : !conditionValidation.valid
+      ? undefined
+      : !actionValidation.valid
+        ? "missing_target"
+        : "condition_false";
 
   const actionPreviews = (input.rule.actions ?? []).map((action, index) =>
     previewAction(action, index, context),

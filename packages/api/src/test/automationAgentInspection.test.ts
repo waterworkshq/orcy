@@ -997,6 +997,48 @@ describe("agent simulate — restricted contract", () => {
     expect(simRes.body).not.toContain("SECRET-INVALID-NODE");
   });
 
+  it("classifies a malformed binary field comparison nested under NOT as invalid_condition without evaluating", async () => {
+    const evaluateSpy = vi.spyOn(
+      await import("../services/automationEvaluator.js"),
+      "evaluateCondition",
+    );
+    const rule = ruleRepo.createAutomationRule({
+      habitatId: habitatA.id,
+      name: "Historical omitted-operand NOT rule",
+      description: "",
+      priority: 0,
+      trigger: { type: "event", eventType: "task.rejected" } as never,
+      condition: {
+        type: "not",
+        child: {
+          type: "field",
+          field: "raw.SECRET_FIELD_KEY",
+          operator: "equals",
+        },
+      } as never,
+      actions: [{ type: "create_signal", content: "should never fire" }] as never,
+      cooldownSeconds: 0,
+      maxRunsPerHour: 10,
+      enabled: true,
+      createdBy: "test",
+    });
+
+    const simRes = await app.inject({
+      method: "POST",
+      url: `/automation-rules/${rule.id}/simulate`,
+      headers: agentHeaders(workAgentKey),
+      payload: { targetType: "task", targetId: workAgentTaskId },
+    });
+    expect(simRes.statusCode).toBe(200);
+    const body = simRes.json();
+    expect(body.validation).toEqual({ valid: false, code: "invalid_condition" });
+    expect(body.wouldExecute).toBe(false);
+    expect(body.conditionResult).toEqual({ matched: false, conditionType: "invalid" });
+    expect(body).not.toHaveProperty("skipReason");
+    expect(simRes.body).not.toContain("SECRET_FIELD_KEY");
+    expect(evaluateSpy).not.toHaveBeenCalled();
+  });
+
   it("denies simulate 404 for no-work agents, cross-habitat rules, and missing rules", async () => {
     for (const [url, headers] of [
       [`/automation-rules/${plainRuleId}/simulate`, agentHeaders(idleAgentKey)],
