@@ -5,6 +5,7 @@ import * as habitatRepo from "../repositories/habitat.js";
 import * as wikiCoverageRepo from "../repositories/wikiCoverage.js";
 import * as scheduledTaskRepo from "../repositories/scheduledTask.js";
 import * as scheduledTaskService from "./scheduledTaskService.js";
+import { validateScheduleConfiguration } from "./scheduledTaskConfiguration.js";
 import * as wikiService from "./wikiService.js";
 import type { WikiSettings } from "@orcy/shared";
 import type { WikiCoverageMarker } from "../repositories/wikiCoverage.js";
@@ -66,11 +67,104 @@ export interface SetCadenceInput {
   timezone?: string;
 }
 
+/** The schedule half of a {@link CadencePlan}: what the enabled case must register. */
+type CadenceSchedulePlan = Pick<
+  scheduledTaskRepo.CreateScheduledTaskInput,
+  "scheduleType" | "cronExpression" | "intervalMinutes" | "timezone" | "nextRunAt"
+>;
+
+/**
+ * A fully validated cadence replacement, computed before any write. `schedule` is
+ * `null` when the replacement disables the cadence (no row to register).
+ */
+interface CadencePlan {
+  settings: Omit<WikiSettings, "scheduledTaskId" | "updatedAt">;
+  schedule: CadenceSchedulePlan | null;
+}
+
+/**
+ * Validates a {@link SetCadenceInput} and derives everything the write needs,
+ * touching no rows. Every rejection the service can express is raised HERE —
+ * missing schedule shape, missing interval, cron expression or timezone the
+ * generic scheduler policy refuses, and an unrepresentable next run — so a
+ * rejected replacement can never leave the habitat without its prior cadence.
+ */
+function planCadence(input: SetCadenceInput): CadencePlan {
+  const timezone = input.timezone ?? "UTC";
+
+  if (!input.enabled) {
+    return {
+      settings: {
+        enabled: false,
+        scheduleType: undefined,
+        ...(input.intervalMinutes !== undefined ? { intervalMinutes: input.intervalMinutes } : {}),
+        ...(input.cronExpression !== undefined ? { cronExpression: input.cronExpression } : {}),
+        timezone,
+      },
+      schedule: null,
+    };
+  }
+
+  const scheduleType = input.scheduleType;
+  if (scheduleType === "interval") {
+    if (!input.intervalMinutes || input.intervalMinutes < 1) {
+      throw badRequest("intervalMinutes is required and must be >= 1 for interval cadence");
+    }
+  } else if (scheduleType === "cron") {
+    if (!input.cronExpression) {
+      throw badRequest("cronExpression is required for cron cadence");
+    }
+  } else {
+    throw badRequest("scheduleType is required when enabled is true");
+  }
+
+  // Reuse the generic scheduled-task policy unchanged: a cadence the scheduler
+  // would refuse to run (invalid cron expression, unknown timezone, absurd
+  // interval) is refused at save time instead of being persisted broken.
+  const scheduleError = validateScheduleConfiguration({
+    scheduleType,
+    cronExpression: input.cronExpression ?? null,
+    intervalMinutes: input.intervalMinutes ?? null,
+    scheduledAt: null,
+    timezone,
+  });
+  if (scheduleError) throw badRequest(scheduleError);
+
+  const nextRunAt = scheduledTaskService.calculateNextRun(
+    scheduleType,
+    input.cronExpression ?? null,
+    input.intervalMinutes ?? null,
+    timezone,
+  );
+
+  return {
+    settings: {
+      enabled: true,
+      scheduleType,
+      ...(input.intervalMinutes !== undefined ? { intervalMinutes: input.intervalMinutes } : {}),
+      ...(input.cronExpression !== undefined ? { cronExpression: input.cronExpression } : {}),
+      timezone,
+    },
+    schedule: {
+      scheduleType,
+      cronExpression: input.cronExpression ?? null,
+      intervalMinutes: input.intervalMinutes ?? null,
+      timezone,
+      nextRunAt,
+    },
+  };
+}
+
 /**
  * Persists the cadence config and (when `enabled: true`) registers a `scheduled_tasks` row that
  * runs the cadence on the configured interval/cron. When `enabled: false`, deregisters any prior
  * schedule. Mirrors the v0.18.1 `habitats.automation_settings` precedent for per-habitat config
  * (ADR-0008: cadence is habitat-wide — no per-page config).
+ *
+ * **Replacement is all-or-nothing.** The replacement is validated by {@link planCadence} before
+ * any write, and the settings blob and its backing schedule are then swapped in ONE immediate
+ * transaction. A rejected or storage-failed replacement therefore leaves the prior enabled
+ * settings and its scheduled Task exactly as they were — still registered, still runnable.
  */
 export function setCadence(
   habitatId: string,
@@ -80,76 +174,64 @@ export function setCadence(
   const habitat = habitatRepo.getHabitatById(habitatId);
   if (!habitat) throw notFound(`Habitat not found: ${habitatId}`);
 
-  const priorScheduleId = habitat.wikiSettings?.scheduledTaskId ?? null;
-  if (priorScheduleId) {
-    try {
-      scheduledTaskRepo.deleteScheduledTask(priorScheduleId);
-    } catch (err) {
-      logger.warn(
-        { err, priorScheduleId, habitatId },
-        "Failed to delete prior wiki cadence schedule",
-      );
-    }
-  }
+  const plan = planCadence(input);
 
-  let scheduledTaskId: string | undefined;
-  let validatedScheduleType: "interval" | "cron" | undefined;
-  if (input.enabled) {
-    const scheduleType = input.scheduleType;
-    if (scheduleType === "interval") {
-      if (!input.intervalMinutes || input.intervalMinutes < 1) {
-        throw badRequest("intervalMinutes is required and must be >= 1 for interval cadence");
+  const next = getDb().transaction(
+    (tx): WikiSettings => {
+      // The prior id is NOT the one read above: a second writer can replace the
+      // cadence between that read and this lock. Resolve the CURRENT pair under
+      // the write lock so the swap retires whatever is live now — never a stale
+      // id — and refuse outright if the Habitat is gone.
+      const current = habitatRepo.getHabitatByIdWithClient(tx, habitatId);
+      if (!current) throw notFound(`Habitat not found: ${habitatId}`);
+      const priorScheduleId = current.wikiSettings?.scheduledTaskId ?? null;
+
+      // The prior registration goes first: the cadence schedule carries a stable
+      // per-habitat name (`wiki-cadence:<habitatId>`), so the replacement reuses
+      // that identity and must release it before taking it again.
+      if (priorScheduleId) {
+        scheduledTaskRepo.deleteScheduledTaskWithClient(tx, priorScheduleId);
       }
-    } else if (scheduleType === "cron") {
-      if (!input.cronExpression) {
-        throw badRequest("cronExpression is required for cron cadence");
-      }
-    } else {
-      throw badRequest("scheduleType is required when enabled is true");
-    }
-    validatedScheduleType = scheduleType;
 
-    const timezone = input.timezone ?? "UTC";
-    const nextRunAt = scheduledTaskService.calculateNextRun(
-      scheduleType,
-      input.cronExpression ?? null,
-      input.intervalMinutes ?? null,
-      timezone,
-    );
-    const schedule = scheduledTaskRepo.createScheduledTask({
-      habitatId,
-      name: `${CADENCE_SCHEDULE_NAME_PREFIX}${habitatId}`,
-      description: `Wiki cadence run for habitat ${habitatId}. On due, the registered handler invokes wikiSchedulerService.runCadence to spawn wiki-authoring tasks for the current coverage gap.`,
-      scheduleType,
-      cronExpression: input.cronExpression ?? null,
-      intervalMinutes: input.intervalMinutes ?? null,
-      timezone,
-      missionTitle: "Wiki cadence run",
-      missionDescription: `Run wiki cadence for habitat ${habitatId}. Invoked automatically by the scheduled-task handler registered under the wiki-cadence handlerKey.`,
-      missionPriority: "low",
-      missionLabels: ["wiki", "cadence"],
-      missionDomain: "wiki",
-      handlerKey: scheduledTaskService.WIKI_CADENCE_HANDLER_KEY,
-      tasksTemplate: [],
-      nextRunAt,
-      createdBy,
-    });
-    scheduledTaskId = schedule.id;
-  } else {
-    scheduledTaskId = undefined;
-  }
+      const schedule = plan.schedule
+        ? scheduledTaskRepo.createScheduledTaskWithClient(tx, {
+            habitatId,
+            name: `${CADENCE_SCHEDULE_NAME_PREFIX}${habitatId}`,
+            description: `Wiki cadence run for habitat ${habitatId}. On due, the registered handler invokes wikiSchedulerService.runCadence to spawn wiki-authoring tasks for the current coverage gap.`,
+            missionTitle: "Wiki cadence run",
+            missionDescription: `Run wiki cadence for habitat ${habitatId}. Invoked automatically by the scheduled-task handler registered under the wiki-cadence handlerKey.`,
+            missionPriority: "low",
+            missionLabels: ["wiki", "cadence"],
+            missionDomain: "wiki",
+            handlerKey: scheduledTaskService.WIKI_CADENCE_HANDLER_KEY,
+            tasksTemplate: [],
+            createdBy,
+            ...plan.schedule,
+          })
+        : null;
 
-  const next: WikiSettings = {
-    enabled: input.enabled,
-    scheduleType: validatedScheduleType,
-    ...(input.intervalMinutes !== undefined ? { intervalMinutes: input.intervalMinutes } : {}),
-    ...(input.cronExpression !== undefined ? { cronExpression: input.cronExpression } : {}),
-    timezone: input.timezone ?? "UTC",
-    ...(scheduledTaskId ? { scheduledTaskId } : {}),
-    updatedAt: new Date().toISOString(),
-  };
+      const settings: WikiSettings = {
+        ...plan.settings,
+        ...(schedule ? { scheduledTaskId: schedule.id } : {}),
+        updatedAt: new Date().toISOString(),
+      };
 
-  const updatedHabitat = habitatRepo.updateHabitat(habitatId, { wikiSettings: next });
+      // An absent write target is a refusal, not a success: the settings write
+      // matching zero rows must roll the whole swap back rather than report a
+      // cadence this Habitat never persisted.
+      const written = habitatRepo.updateHabitatWithClient(tx, habitatId, {
+        wikiSettings: settings,
+      });
+      if (!written) throw notFound(`Habitat not found: ${habitatId}`);
+
+      return settings;
+    },
+    { behavior: "immediate" },
+  );
+
+  // External effects (SSE) stay outside the transaction: they must observe the
+  // committed pair, and a rollback must publish nothing.
+  const updatedHabitat = habitatRepo.getHabitatById(habitatId);
   if (updatedHabitat) {
     publishHabitatUpdate(habitatId, updatedHabitat);
   }

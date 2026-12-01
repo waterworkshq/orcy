@@ -56,7 +56,21 @@ export interface UpdateScheduledTaskInput {
 }
 
 export function createScheduledTask(input: CreateScheduledTaskInput): ScheduledTask {
-  const db = getDb();
+  return createScheduledTaskWithClient(getDb(), input);
+}
+
+/**
+ * Inserts a `scheduled_tasks` row on the caller's client (see the
+ * "additive tx-aware schedule primitives" block below for the `*WithClient`
+ * contract). Byte-identical to {@link createScheduledTask}, which now delegates
+ * here, so a domain service that must keep a schedule registration atomic with
+ * its own settings write can compose it inside one immediate transaction
+ * instead of reaching for `getDb()`.
+ */
+export function createScheduledTaskWithClient(
+  db: ReturnType<typeof getDb>,
+  input: CreateScheduledTaskInput,
+): ScheduledTask {
   const id = uuid();
   const now = new Date().toISOString();
 
@@ -94,7 +108,7 @@ export function createScheduledTask(input: CreateScheduledTaskInput): ScheduledT
     throw repositoryCreateError("scheduledTask", err as Error, id);
   }
 
-  const task = getScheduledTaskById(id);
+  const task = getScheduledTaskById(id, db);
   if (!task) throw repositoryNotFoundError("scheduledTask", id);
   return task;
 }
@@ -240,8 +254,20 @@ export function finalizeExecution(id: string, missionId: string | null): void {
 }
 
 export function deleteScheduledTask(id: string): boolean {
-  const db = getDb();
-  const existing = getScheduledTaskById(id);
+  return deleteScheduledTaskWithClient(getDb(), id);
+}
+
+/**
+ * Deletes a `scheduled_tasks` row on the caller's client (see the
+ * "additive tx-aware schedule primitives" block below for the `*WithClient`
+ * contract). Returns `false` when no row exists; throws only on infrastructure
+ * failure. Byte-identical to {@link deleteScheduledTask}, which delegates here.
+ */
+export function deleteScheduledTaskWithClient(
+  db: ReturnType<typeof getDb>,
+  id: string,
+): boolean {
+  const existing = getScheduledTaskById(id, db);
   if (!existing) return false;
 
   try {
