@@ -303,11 +303,12 @@ describe('Documentation validation', () => {
       const end = doc.indexOf('Mission events (`mission_events` table)');
       expect(start, 'API.md must keep its ### Event Actions heading').toBeGreaterThan(-1);
       expect(end, 'API.md must keep the sentence that bounds the Task event actions').toBeGreaterThan(start);
+      // Every action row counts, dotted names included, so a foreign row such
+      // as `habitat.created` or the non-persisted `commented` cannot slip past.
       const documented = Array.from(
-        doc.substring(start, end).matchAll(/^\| `([a-z_]+)` \|/gm),
+        doc.substring(start, end).matchAll(/^\| `([^`]+)` \|/gm),
         (match) => match[1],
       );
-      // A Task comment writes no Task event, so no comment action belongs here.
       expect(documented.toSorted()).toEqual([...taskEvents.action.enumValues].toSorted());
     });
 

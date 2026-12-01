@@ -331,7 +331,7 @@ export function MissionDetailPage() {
           </div>
 
           {activeTab === "tasks" && (
-            <p className="ghost-border-t bg-[var(--surface-container)]/40 px-4 py-2 text-xs text-[var(--on-surface-variant)]">
+            <p className="border-t border-[var(--outline-variant)] bg-[var(--surface-container)]/40 px-4 py-2 text-xs text-[var(--on-surface-variant)]">
               Task comments are read-only. To add a note of your own, use the Communication tab.
             </p>
           )}

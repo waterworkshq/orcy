@@ -3038,7 +3038,7 @@ Get the audit trail for a task.
 
 ### Event Actions
 
-`action` is one value of the closed persisted set below (`task_events.action`). `actorType` records who made the change: `human`, `agent`, `system`, `remote_human`, `remote_orcy` or `remote_pod`. A Task comment writes no Task event — it is announced only as the live `task.commented` and `task.comment_deleted` events in [Event Types](#event-types).
+`action` is one value of the closed persisted set below (`task_events.action`). `actorType` records who made the change: `human`, `agent`, `system`, `remote_human`, `remote_orcy` or `remote_pod`. A Task comment writes no Task event: creation and deletion are announced by the live `task.commented` and `task.comment_deleted` events, and a resolved mention also emits `task.mentioned` (see [Event Types](#event-types)).
 
 | Action | Description |
 |--------|-------------|
