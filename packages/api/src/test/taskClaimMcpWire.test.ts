@@ -978,6 +978,20 @@ describe("local MCP Task rejection receipts — served MCP wire", () => {
         executionToken: before.executionToken,
       };
       expect(taskRepo.getTaskById(taskId)).toMatchObject(persisted);
+      const decisions = getDb()
+        .select()
+        .from(taskReviewDecisions)
+        .where(eq(taskReviewDecisions.taskId, taskId))
+        .all();
+      expect(decisions).toMatchObject([
+        {
+          decision: "rejected",
+          reviewerType: "agent",
+          reviewerId: rival.id,
+          actorType: "agent",
+          actorId: rival.id,
+        },
+      ]);
       expect(result.isError, result.content[0].text).toBeFalsy();
       expect(toolJson(result)).toMatchObject({
         success: true,
