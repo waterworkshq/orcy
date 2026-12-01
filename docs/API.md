@@ -3054,25 +3054,38 @@ Get the audit trail for a task.
 
 ### Event Actions
 
-| Action | Actor Type | Description |
-|--------|-----------|-------------|
-| `created` | human | Task created |
-| `claimed` | agent/system | Task claimed by an agent |
-| `started` | agent | Agent began working |
-| `submitted` | agent | Work submitted for review |
-| `approved` | human/system | Task approved |
-| `rejected` | human/system | Task sent back for rework |
-| `completed` | human/system | Task marked done |
-| `failed` | agent | Task failed |
-| `released` | human/agent/system | Task released back to pending |
-| `dependency_resolved` | system | Dependency unblocked |
-| `commented` | human/agent | Comment added to task |
-| `habitat.created` | human/system | Habitat created |
-| `habitat.updated` | human/system | Habitat updated |
-| `habitat.deleted` | human/system | Habitat deleted |
-| `column.created` | human/system | Column created |
-| `column.updated` | human/system | Column updated |
-| `column.deleted` | human/system | Column deleted |
+`action` is one value of the closed persisted set below (`task_events.action`). `actorType` records who made the change: `human`, `agent`, `system`, `remote_human`, `remote_orcy` or `remote_pod`. A Task comment writes no Task event: creation and deletion are announced by the live `task.commented` and `task.comment_deleted` events, and a resolved mention also emits `task.mentioned` (see [Event Types](#event-types)).
+
+| Action | Description |
+|--------|-------------|
+| `created` | Task created |
+| `cloned` | Task created as a clone of another Task |
+| `claimed` | Task claimed |
+| `started` | Claimed Task started |
+| `submitted` | Work submitted for review |
+| `approved` | Task approved |
+| `rejected` | Task sent back for rework |
+| `completed` | Task marked done |
+| `failed` | Task failed |
+| `moved` | Task moved between columns (legacy rows only; no current write path records it) |
+| `released` | Task released back to pending |
+| `updated` | Task fields changed |
+| `delegated` | Task delegated to another agent |
+| `dependency_resolved` | System recorded that the Task's dependencies are met |
+| `effort_logged` | Effort entry added |
+| `effort_corrected` | Effort entry corrected |
+| `retry_scheduled` | Retry scheduled for a failed Task |
+| `retry_executed` | Retry executed |
+| `escalated` | Task escalated |
+| `code_evidence_linked` | Code evidence linked to the Task |
+| `code_evidence_corrected` | Code evidence link corrected |
+| `code_evidence_gap_reported` | Code evidence gap reported |
+| `code_evidence_gap_resolved` | Code evidence gap resolved |
+| `code_evidence_marked_not_applicable` | Code evidence marked not applicable |
+| `code_evidence_cleared_not_applicable` | Not-applicable marking cleared |
+| `workflow_gate_satisfied` | Workflow gate satisfied by a lifecycle, Pulse, automation or recovery trigger |
+| `workflow_gate_unblocked` | Workflow gate manually unblocked |
+| `workflow_evaluation_error` | Workflow gate evaluation faulted |
 
 Mission events (`mission_events` table) use a separate set of actions:
 
@@ -7180,7 +7193,6 @@ Everything else is suppressed, including **Task and Mission deletion** (`task.de
 | `task.released` | `{ taskId, reason }` | Task released |
 | `task.moved` | `{ taskId, fromStatus, toStatus }` | Task status changed |
 | `task.deleted` | `{ taskId }` | Task deleted |
-| `task.commented` | `{ taskId, commentId }` | Comment added to task |
 | `task.delegated` | `{ taskId, toAgentId }` | Task delegated to another agent |
 | `task.cloned` | `{ taskId, clonedTaskId }` | Task cloned |
 | `task.overdue` | `{ taskId }` | Task passed its due date |
@@ -7543,7 +7555,7 @@ Returns comments on a visible task.
 
 #### POST /api/shared/tasks/:id/comments
 
-Adds a comment to a visible task. Creates an audit event with `actorType: "remote_orcy"`.
+Adds a comment to a visible task. The comment is authored as the remote participant (`remote_human` or `remote_orcy`). Like every Task comment it writes no Task event; it publishes `task.commented` to the Task's habitat.
 
 **Auth:** `X-Orcy-Remote-Key` + `comment` scope + `Idempotency-Key`
 
