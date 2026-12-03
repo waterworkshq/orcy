@@ -204,13 +204,6 @@ export function getTaskEffortReport(taskId: string): EffortReport | null {
 }
 
 /**
- * Build a {@link MissionEffortReport} by aggregating per-task effort totals across all tasks in a mission.
- *
- * Returns `null` only when the Mission does not exist. An existing Mission always yields a report —
- * one without Tasks returns the documented empty aggregate (null planned estimate, zero totals, and
- * empty `tasks`/`byActor`/`warnings` arrays) rather than `null`.
- */
-/**
  * Resolve the Task rows for a Mission report from both the requested id and the
  * canonical stored id. A legacy `mission-`-prefixed Mission is reachable through
  * its bare UUID, and its Tasks may have been stored under either spelling, so
@@ -226,6 +219,13 @@ function getMissionTasksForReport(missionId: string, canonicalMissionId: string)
   return [...byTaskId.values()];
 }
 
+/**
+ * Build a {@link MissionEffortReport} by aggregating per-task effort totals across all tasks in a mission.
+ *
+ * Returns `null` only when the Mission does not exist. An existing Mission always yields a report —
+ * one without Tasks returns the documented empty aggregate (null planned estimate, zero totals, and
+ * empty `tasks`/`byActor`/`warnings` arrays) rather than `null`.
+ */
 export function getMissionEffortReport(missionId: string): MissionEffortReport | null {
   const mission = missionRepo.getMissionById(missionId);
   if (!mission) return null;
