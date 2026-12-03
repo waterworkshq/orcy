@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, lstatSync, writeFileSync, existsSync, renameSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, lstatSync, writeFileSync, existsSync, renameSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import jwt from "jsonwebtoken";
@@ -13,6 +13,23 @@ import * as taskRepo from "../repositories/task.js";
 import * as eventRepo from "../repositories/events/index.js";
 import { setJwtSecret } from "../middleware/jwt-verification.js";
 import type { HttpRuntimeHandle } from "../httpApp.js";
+
+const writeFault = vi.hoisted(() => ({ inject: false, partialWrites: 0 }));
+
+vi.mock("fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("fs")>();
+  return {
+    ...fs,
+    writeFileSync: ((file, data, options) => {
+      if (writeFault.inject && typeof data === "string" && data.startsWith('{\n  "schemaVersion": 2,')) {
+        fs.writeFileSync(file, data.slice(0, 32), options);
+        writeFault.partialWrites++;
+        throw Object.assign(new Error("Injected failure after partial archive write"), { code: "ENOSPC" });
+      }
+      fs.writeFileSync(file, data, options);
+    }) satisfies typeof fs.writeFileSync,
+  };
+});
 
 const dir = mkdtempSync(join(tmpdir(), "orcy-archive-integrity-"));
 const secret = "archive-integrity-test-secret";
@@ -235,6 +252,60 @@ for (const prefix of ["/api/v1", "/api"]) {
       const response = await app.inject({ method: "POST", url: `${prefix}/habitats/${habitatId}/archive-events` });
       expect(response.statusCode).toBe(401);
       expect(getDb().select().from(taskEvents).all().some((e) => e.taskId === taskId)).toBe(true);
+    });
+
+    it("preserves the prior archive and live sources after a partial replacement write", async () => {
+      const earlier = addEvent("claimed");
+      archiveDate();
+      expect((await archive(prefix)).statusCode).toBe(200);
+      const previousBytes = readFileSync(archivePath);
+      const previousEvents = stored().events;
+
+      oldDate();
+      const incoming = addEvent("released");
+      archiveDate();
+      const recent = addEvent("claimed");
+      const liveIds = () => getDb().select().from(taskEvents).where(eq(taskEvents.taskId, taskId)).all()
+        .map((event) => event.id);
+      expect(liveIds()).toEqual(expect.arrayContaining([incoming.id, recent.id]));
+      expect(liveIds()).not.toContain(earlier.id);
+
+      writeFault.partialWrites = 0;
+      writeFault.inject = true;
+      try {
+        expect((await archive(prefix)).statusCode).toBe(500);
+      } finally {
+        writeFault.inject = false;
+      }
+      expect(writeFault.partialWrites).toBe(1);
+      expect(liveIds()).toEqual(expect.arrayContaining([incoming.id, recent.id]));
+      expect(readFileSync(archivePath)).toEqual(previousBytes);
+      expect(readdirSync(join(dir, habitatId))).toEqual(["2026-06-04.json"]);
+
+      expect((await archive(prefix)).statusCode).toBe(200);
+      const merged = stored();
+      expect(merged.metadata.eventCount).toBe(2);
+      expect(merged.events).toEqual([...previousEvents, expect.objectContaining({ id: `task_event:${incoming.id}` })]);
+      expect(liveIds()).toEqual([recent.id]);
+      expect(readdirSync(join(dir, habitatId))).toEqual(["2026-06-04.json"]);
+    });
+
+    it("refuses a symlink to a valid archive and preserves its target and live row", async () => {
+      addEvent("claimed");
+      archiveDate();
+      expect((await archive(prefix)).statusCode).toBe(200);
+      const target = join(dir, habitatId, "archive-target");
+      renameSync(archivePath, target);
+      const previousBytes = readFileSync(target);
+      symlinkSync(target, archivePath);
+      oldDate();
+      const incoming = addEvent("released");
+      archiveDate();
+
+      expect((await archive(prefix)).statusCode).toBe(500);
+      expect(lstatSync(archivePath).isSymbolicLink()).toBe(true);
+      expect(readFileSync(target)).toEqual(previousBytes);
+      expect(getDb().select().from(taskEvents).where(eq(taskEvents.id, incoming.id)).all()).toHaveLength(1);
     });
 
     it("does not treat a dangling archive symlink as a missing archive", async () => {
@@ -490,22 +561,6 @@ for (const prefix of ["/api/v1", "/api"]) {
       expect(result.events).toHaveLength(3);
       expect(new Set(result.events.map((event: { id: string }) => event.id)).size).toBe(2);
       expect(result.metadata).toMatchObject({ eventCount: 3, completenessSummary: { totalEvents: 3 } });
-    });
-
-    it("continues to write through an existing valid symlink", async () => {
-      addEvent("claimed");
-      archiveDate();
-      expect((await archive(prefix)).statusCode).toBe(200);
-      const target = join(dir, `${habitatId}-target.json`);
-      writeFileSync(target, readFileSync(archivePath));
-      rmSync(archivePath);
-      symlinkSync(target, archivePath);
-      oldDate();
-      addEvent("released");
-      archiveDate();
-      expect((await archive(prefix)).statusCode).toBe(200);
-      expect(lstatSync(archivePath).isSymbolicLink()).toBe(true);
-      expect(JSON.parse(readFileSync(target, "utf8")).events).toHaveLength(2);
     });
 
     it("merges a previously accepted unversioned events wrapper", async () => {
