@@ -48,7 +48,7 @@ export async function daemonRoutes(fastify: FastifyInstance): Promise<void> {
     async (request: FastifyRequest, _reply: FastifyReply) => {
       const daemonId = request.daemon!.id;
       const sessions = daemonRepo.getActiveSessionsByDaemonId(daemonId);
-      return { sessions };
+      return { sessions, maxConcurrent: request.daemon!.maxConcurrent };
     },
   );
 

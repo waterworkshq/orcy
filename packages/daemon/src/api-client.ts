@@ -113,7 +113,7 @@ export class DaemonApiClient {
     }
   }
 
-  async getActiveSessions(): Promise<
+  async getActiveSessions(onRegisteredLimit?: (limit: number) => void): Promise<
     Array<{
       id: string;
       agentId: string;
@@ -138,7 +138,11 @@ export class DaemonApiClient {
       throw new Error(`Get sessions failed (${res.status}): ${body}`);
     }
 
-    const data = (await res.json()) as { sessions: any[] };
+    const data = (await res.json()) as { sessions: any[]; maxConcurrent?: number };
+    const limit = data.maxConcurrent;
+    if (typeof limit === "number" && Number.isInteger(limit) && limit > 0) {
+      onRegisteredLimit?.(limit);
+    }
     return data.sessions;
   }
 

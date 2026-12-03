@@ -389,9 +389,18 @@ export function registerDaemonCommands(program: any) {
 
           console.log(`Daemon ${creds.daemonId} starting...`);
           console.log(`Agents: ${creds.agents.map((a) => a.name).join(", ")}`);
-          console.log(`Max concurrent: ${config.maxConcurrent}`);
-
-          const recoveryResults = await recoverSessions(apiClient, creds.agents);
+          let registeredLimit: number | undefined;
+          const recoveryResults = await recoverSessions(apiClient, creds.agents, (limit) => {
+            registeredLimit = limit;
+          });
+          // Match the existing poll behavior: NaN and nonpositive values issue no claims.
+          const localLimit = Math.max(0, config.maxConcurrent || 0);
+          const effectiveLimit = registeredLimit === undefined && localLimit > 0
+            ? "unknown"
+            : Math.min(localLimit, registeredLimit ?? localLimit);
+          console.log(
+            `Effective polling cap: ${effectiveLimit} (local: ${config.maxConcurrent}, registered: ${registeredLimit ?? "unavailable"})`,
+          );
           if (recoveryResults.length > 0) {
             console.log(`Recovered ${recoveryResults.length} session(s):`);
             for (const r of recoveryResults) {

@@ -141,6 +141,56 @@ afterEach(async () => {
   await closeDb();
 });
 
+it("reports the persisted quota and preserves active sessions and claim admission", async () => {
+  const registration = daemonEngine.registerHttpDaemon({
+    name: "capacity-wire-daemon",
+    hostname: "test",
+    maxConcurrent: 1,
+    daemonVersion: "test",
+    habitatIds: [habitatId],
+    detectedClis: [
+      { type: "claude-code", path: "/fixture/claude" },
+      { type: "codex", path: "/fixture/codex" },
+    ],
+  });
+  const headers = { "X-Daemon-Token": registration.daemonToken };
+  const claim = (id: string) => fetch(`${baseUrl}/api/v1/daemon/tasks/claim-next`, {
+    method: "POST",
+    headers: { ...headers, "Content-Type": "application/json" },
+    body: JSON.stringify({ agentId: id, habitatId }),
+  });
+
+  seedTask("first available task");
+  const first = await claim(registration.agents[0]!.id);
+  expect(first.status).toBe(200);
+  const { daemonSessionId } = await first.json() as { daemonSessionId: string };
+  const waitingTask = seedTask("second available task");
+
+  const sessionsUrl = `${baseUrl}/api/v1/daemon/sessions`;
+  expect((await fetch(sessionsUrl)).status).toBe(401);
+  const response = await fetch(sessionsUrl, { headers });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({
+    maxConcurrent: 1,
+    sessions: [{ id: daemonSessionId, agentId: registration.agents[0]!.id }],
+  });
+  expect((await claim(registration.agents[1]!.id)).status).toBe(204);
+  expect(taskRepo.getTaskById(waitingTask)?.status).toBe("pending");
+  const afterRefusal = await fetch(sessionsUrl, { headers });
+  expect(await afterRefusal.json()).toMatchObject({
+    maxConcurrent: 1,
+    sessions: [{ id: daemonSessionId }],
+  });
+
+  const release = await fetch(`${sessionsUrl}/${daemonSessionId}`, {
+    method: "PATCH",
+    headers: { ...headers, "Content-Type": "application/json" },
+    body: JSON.stringify({ status: "released" }),
+  });
+  expect(release.status).toBe(200);
+  expect((await claim(registration.agents[1]!.id)).status).toBe(200);
+});
+
 describe("acceptance 1 — standalone transport: daemon-auth terminal PATCH drives the fail bundle", () => {
   it("PATCH /daemon/sessions/:id {status:failed} lands the task-side effects inside the awaited request", async () => {
     const taskId = seedTask("wire-fail");

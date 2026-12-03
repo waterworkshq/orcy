@@ -305,3 +305,61 @@ test('foreground startup rejects an existing owner before contacting recovery', 
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 }));
+
+test.each([
+  { local: '2', registered: 4, report: '2 (local: 2, registered: 4)' },
+  { local: '7', registered: 3, report: '3 (local: 7, registered: 3)' },
+  { local: '2sessions', registered: 4, report: '2 (local: 2, registered: 4)' },
+  { local: 'invalid', registered: 4, report: '0 (local: NaN, registered: 4)' },
+  { local: '7', registered: undefined, report: 'unknown (local: 7, registered: unavailable)' },
+])('foreground start reports $report', ({ local, registered, report }) => withHome(async (home) => {
+  const requests: Array<{ method?: string; url?: string; token?: string | string[] }> = [];
+  const server = createServer((req, res) => {
+    requests.push({ method: req.method, url: req.url, token: req.headers['x-daemon-token'] });
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ sessions: [], maxConcurrent: registered }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const credentials = JSON.stringify({
+    daemonId: 'synthetic', daemonToken: 'synthetic', apiUrl: 'http://127.0.0.1:1',
+    habitatIds: [], agents: [], registeredAt: 'test',
+  });
+  const credentialsFile = join(home, 'data/credentials.json');
+  mkdirSync(join(home, 'data'));
+  writeFileSync(credentialsFile, credentials);
+  const child = spawn(process.execPath, [
+    cli, 'daemon', 'start', '--api-url', `http://127.0.0.1:${address.port}`, '--max-concurrent', local,
+  ], { env: { ...process.env, HOME: home, ORCY_DAEMON_DIR: join(home, 'data') } });
+  const exited = new Promise<number | null>((resolve) => child.once('exit', resolve));
+  let stdout = '';
+  try {
+    await requestDeadline(new Promise<void>((resolve, reject) => {
+      child.once('error', reject);
+      child.once('exit', () => reject(new Error('foreground exited before readiness')));
+      child.stdout.on('data', (chunk) => {
+        stdout += chunk;
+        if (stdout.includes('Daemon running')) resolve();
+      });
+    }));
+    assert.ok(stdout.includes(`Effective polling cap: ${report}\n`), stdout);
+    assert.deepEqual(requests, [{ method: 'GET', url: '/api/v1/daemon/sessions', token: 'synthetic' }]);
+    assert.equal(readFileSync(credentialsFile, 'utf8'), credentials);
+    child.kill('SIGTERM');
+    assert.equal(await exited, 0);
+    assert.equal(existsSync(pidFile(home)), false);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await exited;
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}), 10000);
+
+test('start still rejects a missing --max-concurrent value', () => withHome((home) => {
+  const result = run(home, ['start', '--max-concurrent']);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /option '--max-concurrent <n>' argument missing/);
+  assert.equal(existsSync(pidFile(home)), false);
+}));

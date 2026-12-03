@@ -331,6 +331,8 @@ The daemon lets AI CLIs work tasks autonomously without manual session managemen
 4. **Start the daemon** — `orcy daemon start` or the UI **Start** button begins the poll loop: claim tasks, spawn CLIs, monitor sessions, report progress
 5. **Monitor** — `orcy daemon status` shows CLI daemon state; the UI **Daemons** section shows online/offline state and active sessions
 
+Check foreground startup output or `~/.orcy/logs/daemon.log` for the effective polling cap, local setting, and registered server quota. `orcy daemon start --max-concurrent <n>` sets the local polling bound. The API enforces its persisted registration quota separately.
+
 **Daemon credentials** for the standalone CLI daemon are stored in `~/.orcy/daemon/credentials.json` (mode 600). Agent API keys are shown once at registration — store them if needed. The UI in-process daemon keeps generated agent keys in API process memory so it can start immediately without writing credential files; if the API restarts, register a new UI daemon or use the standalone CLI daemon for persisted credentials.
 
 **Environment variables:**

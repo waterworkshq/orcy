@@ -12,12 +12,13 @@ export interface RecoveredSession {
 export async function recoverSessions(
   apiClient: DaemonApiClient,
   agents: RegisteredAgent[],
+  onRegisteredLimit?: (limit: number) => void,
 ): Promise<RecoveredSession[]> {
   const results: RecoveredSession[] = [];
 
   let activeSessions: any[];
   try {
-    activeSessions = await apiClient.getActiveSessions();
+    activeSessions = await apiClient.getActiveSessions(onRegisteredLimit);
   } catch {
     return results;
   }
