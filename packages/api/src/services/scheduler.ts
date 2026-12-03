@@ -288,7 +288,22 @@ export function startAllSchedulers(log: FastifyBaseLogger): { stop: () => void }
         try {
           const clearanceResults = runScheduledClearance();
           const cleared = clearanceResults.reduce((sum, r) => sum + r.cleared, 0);
-          if (cleared > 0) {
+          // A Habitat's failures stay inside its result and never reach the
+          // catch below, so each failed Habitat is reported on its own. The
+          // deliveries it did clear still count: those transitions happened.
+          const failed = clearanceResults.filter((r) => r.errors.length > 0);
+          for (const { habitatId, cleared: habitatCleared, errors } of failed) {
+            log.error(
+              { habitatId, cleared: habitatCleared, errors },
+              "Notification clearance failed for habitat",
+            );
+          }
+          if (failed.length > 0) {
+            log.info(
+              { habitats: clearanceResults.length, cleared, failedHabitats: failed.length },
+              "Notification clearance completed with failures",
+            );
+          } else if (cleared > 0) {
             log.info(
               { habitats: clearanceResults.length, cleared },
               "Notification clearance completed",
