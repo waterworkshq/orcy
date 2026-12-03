@@ -1,5 +1,20 @@
 import type { DaemonConfig, RegisteredDaemon, ClaimResult, DetectedCli } from "./types.js";
 
+export interface ActiveDaemonSession {
+  id: string;
+  agentId: string;
+  taskId: string;
+  habitatId: string;
+  status: string;
+  workdir: string;
+  pid: number | null;
+}
+
+interface DaemonSessionSnapshot {
+  sessions: ActiveDaemonSession[];
+  registeredLimit?: number;
+}
+
 /** HTTP client for the daemon's own internal control API (register, heartbeat, claim-next, session update). */
 export class DaemonApiClient {
   private baseUrl: string;
@@ -113,17 +128,11 @@ export class DaemonApiClient {
     }
   }
 
-  async getActiveSessions(onRegisteredLimit?: (limit: number) => void): Promise<
-    Array<{
-      id: string;
-      agentId: string;
-      taskId: string;
-      habitatId: string;
-      status: string;
-      workdir: string;
-      pid: number | null;
-    }>
-  > {
+  async getActiveSessions(): Promise<ActiveDaemonSession[]> {
+    return (await this.getSessionSnapshot()).sessions;
+  }
+
+  async getSessionSnapshot(): Promise<DaemonSessionSnapshot> {
     this.requireToken();
     const res = await fetch(`${this.baseUrl}/api/v1/daemon/sessions`, {
       method: "GET",
@@ -138,12 +147,13 @@ export class DaemonApiClient {
       throw new Error(`Get sessions failed (${res.status}): ${body}`);
     }
 
-    const data = (await res.json()) as { sessions: any[]; maxConcurrent?: number };
-    const limit = data.maxConcurrent;
-    if (typeof limit === "number" && Number.isInteger(limit) && limit > 0) {
-      onRegisteredLimit?.(limit);
-    }
-    return data.sessions;
+    const { sessions, maxConcurrent } = (await res.json()) as {
+      sessions: ActiveDaemonSession[];
+      maxConcurrent?: unknown;
+    };
+    const registeredLimit = typeof maxConcurrent === "number" &&
+      Number.isInteger(maxConcurrent) && maxConcurrent > 0 ? maxConcurrent : undefined;
+    return { sessions, registeredLimit };
   }
 
   private requireToken(): void {

@@ -316,8 +316,16 @@ test.each([
   const requests: Array<{ method?: string; url?: string; token?: string | string[] }> = [];
   const server = createServer((req, res) => {
     requests.push({ method: req.method, url: req.url, token: req.headers['x-daemon-token'] });
+    if (req.method === 'PATCH') {
+      req.resume();
+      res.writeHead(204).end();
+      return;
+    }
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ sessions: [], maxConcurrent: registered }));
+    res.end(JSON.stringify({
+      sessions: [{ id: 'orphan-session', agentId: 'removed-agent', workdir: 'pending' }],
+      maxConcurrent: registered,
+    }));
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
@@ -344,7 +352,11 @@ test.each([
       });
     }));
     assert.ok(stdout.includes(`Effective polling cap: ${report}\n`), stdout);
-    assert.deepEqual(requests, [{ method: 'GET', url: '/api/v1/daemon/sessions', token: 'synthetic' }]);
+    assert.match(stdout, /orphan-session → released/);
+    assert.deepEqual(requests, [
+      { method: 'GET', url: '/api/v1/daemon/sessions', token: 'synthetic' },
+      { method: 'PATCH', url: '/api/v1/daemon/sessions/orphan-session', token: 'synthetic' },
+    ]);
     assert.equal(readFileSync(credentialsFile, 'utf8'), credentials);
     child.kill('SIGTERM');
     assert.equal(await exited, 0);

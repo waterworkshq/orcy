@@ -14,7 +14,7 @@ import {
   Store,
   PollLoop,
   SessionManager,
-  recoverSessions,
+  recoverStartupSessions,
 } from "@orcy/daemon";
 
 const PID_FILE = path.join(ORCY_PATHS.run, "daemon.pid");
@@ -389,10 +389,7 @@ export function registerDaemonCommands(program: any) {
 
           console.log(`Daemon ${creds.daemonId} starting...`);
           console.log(`Agents: ${creds.agents.map((a) => a.name).join(", ")}`);
-          let registeredLimit: number | undefined;
-          const recoveryResults = await recoverSessions(apiClient, creds.agents, (limit) => {
-            registeredLimit = limit;
-          });
+          const { registeredLimit, recoveryResults } = await recoverStartupSessions(apiClient, creds.agents);
           // Match the existing poll behavior: NaN and nonpositive values issue no claims.
           const localLimit = Math.max(0, config.maxConcurrent || 0);
           const effectiveLimit = registeredLimit === undefined && localLimit > 0
