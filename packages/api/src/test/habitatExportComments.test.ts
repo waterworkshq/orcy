@@ -6,7 +6,7 @@
  * Uses the real production HTTP assembly (`createHttpApplication` + `finalize`)
  * backed by a disposable native SQLite file (`initDb`).
  */
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -253,6 +253,67 @@ describe("portable Habitat export comment completeness (#239)", () => {
       .where(eq(missionComments.missionId, newMissions[0]!.id))
       .all();
     expect(storedComments).toHaveLength(1000);
+  });
+
+  it("bounds Task and comment reads on served v2 exports and skips omitted sections", async () => {
+    const { habitatId } = seedTaskWithComments("Selection", buildSequentialComments(2));
+    const column = habitatRepo.getHabitatWithColumnsAndTasks(habitatId)!.columns[0]!;
+    const another = missionRepo.createMission({
+      habitatId, columnId: column.id, title: "Another Mission", createdBy: adminId,
+    });
+    const task = taskRepo.createTask({ missionId: another.id, title: "Another Task", createdBy: adminId });
+    commentRepo.createComment({
+      taskId: task.id, content: "Another comment", authorType: "human", authorId: adminId,
+    });
+
+    const url = `/api/v1/habitats/${habitatId}/export`;
+    expect((await app.inject({ method: "GET", url })).statusCode).toBe(401);
+
+    const sqlite = (getDb() as unknown as { $client: import("better-sqlite3").Database }).$client;
+    const prepare = vi.spyOn(sqlite, "prepare");
+    try {
+      const read = async (include: string) => {
+        prepare.mockClear();
+        const response = await app.inject({
+          method: "GET",
+          url: url + include,
+          headers: authHeader,
+        });
+        expect(response.statusCode).toBe(200);
+        const queries = prepare.mock.calls.map(([sql]) => sql);
+        return {
+          habitat: response.json().habitat,
+          taskReads: queries.filter((sql) => sql.includes('from "tasks"')).length,
+          commentReads: queries.filter((sql) => sql.includes('from "task_comments"')).length,
+        };
+      };
+
+      const full = await read("");
+      const columns = await read("?include=columns");
+      const noComments = await read("?include=columns,missions,templates");
+      const commentsOnly = await read("?include=comments");
+
+      expect(full.habitat.comments.map(({ taskTitle, content }: { taskTitle: string; content: string }) =>
+        [taskTitle, content],
+      )).toEqual([
+        ["Selection Task", "Comment #0002"],
+        ["Selection Task", "Comment #0001"],
+        ["Another Task", "Another comment"],
+      ]);
+      expect(columns.habitat).toEqual({
+        ...full.habitat, missions: [], comments: [], templates: [], webhooks: [],
+      });
+      expect(noComments.habitat).toEqual({ ...full.habitat, comments: [] });
+      expect(commentsOnly.habitat).toEqual({
+        ...full.habitat, columns: [], missions: [], templates: [], webhooks: [],
+      });
+      expect([columns.taskReads, columns.commentReads, noComments.commentReads]).toEqual([0, 0, 0]);
+      expect(full.taskReads).toBe(1);
+      expect(full.commentReads).toBe(1);
+      expect(commentsOnly.commentReads).toBe(1);
+    } finally {
+      prepare.mockRestore();
+    }
   });
 
   it("keeps omitted-comments section exclusion on a 1,001-comment Habitat", async () => {

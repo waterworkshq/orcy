@@ -455,9 +455,9 @@ canonical Habitat/Mission vocabulary (`habitat.columns`,
 `habitat.missions`, `habitat.comments`, `habitat.templates`,
 `habitat.webhooks`) so the same export shape round-trips through
 import. Secret-bearing webhook fields are redacted (`url`, `headers`)
-before the response leaves the server. The export carries every accepted
-mission's progress at export time — re-import may regenerate progress on
-the next calculate.
+before the response leaves the server. Unselected sections are empty arrays.
+Selecting `comments` includes the full Task comment history even when
+`missions` is omitted.
 
 **Auth:** Human JWT required.
 
@@ -465,7 +465,7 @@ the next calculate.
 
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
-| `include` | csv | `columns,missions,comments,templates` | Comma-separated list of export sections. Including `webhooks` adds redacted webhook entries |
+| `include` | csv | `columns,missions,comments,templates,webhooks` | Comma-separated list of export sections |
 
 **Response `200`:**
 
