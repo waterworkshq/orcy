@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtemp, mkdir, copyFile, writeFile, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, copyFile, writeFile, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -96,6 +96,7 @@ for (const scenario of ['build-failure', 'launch-failure', 'seed-failure', 'succ
       }
       if (scenario === 'ipc-disconnect') assert.equal(await readFile(join(root, 'disconnected'), 'utf8'), 'yes');
       if (scenario === 'ipc-send-failure') assert.equal(await readFile(join(root, 'send-error'), 'utf8'), 'ERR_IPC_CHANNEL_CLOSED');
+      assert.deepEqual(await readdir(join(root, '.e2e-db')), [], 'owned database directory must be removed');
       assert.equal(unrelated.exitCode, null);
       process.kill(unrelated.pid, 0);
       await assert.rejects(readFile(join(root, 'pkill')), { code: 'ENOENT' });

@@ -350,15 +350,17 @@ test.describe('Feature Name', () => {
 
 ### Debugging E2E Tests
 
+Run these commands from the repository root.
+
 ```bash
 # Run with headed browser
-pnpm exec playwright test --headed
+pnpm --dir packages/ui exec playwright test --headed
 
 # Run with Playwright Inspector
-pnpm exec playwright test --debug
+pnpm --dir packages/ui exec playwright test --debug
 
 # Generate trace for failed tests (already configured)
-pnpm exec playwright test --trace on
+pnpm --dir packages/ui exec playwright test --trace on
 ```
 
 ---
