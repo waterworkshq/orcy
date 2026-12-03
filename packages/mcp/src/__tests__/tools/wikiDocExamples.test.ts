@@ -31,8 +31,11 @@ const INSTALLED_SKILL = "packages/installer/skills/orcy-mcp-usage/SKILL.md";
 const ROOT_SKILL = "docs/SKILL.md";
 
 const LIVE_ACTIONS =
-  (WIKI_DISPATCH_TOOL.inputSchema as { properties: { action: { enum?: string[] } } }).properties
-    .action.enum ?? [];
+  (
+    WIKI_DISPATCH_TOOL.inputSchema as unknown as {
+      properties: { action: { enum?: string[] } };
+    }
+  ).properties.action.enum ?? [];
 
 type DocExample = { line: number; block: string; args: Record<string, unknown> };
 
@@ -134,7 +137,7 @@ function expectedMethod(args: Record<string, unknown>): string {
 /** Runs one example through the live dispatcher; returns the handler payload + client calls. */
 async function dispatch(args: Record<string, unknown>) {
   const calls: Call[] = [];
-  const result = await WIKI_DISPATCH_HANDLER(recordingClient(calls), args);
+  const result = await WIKI_DISPATCH_HANDLER(recordingClient(calls) as never, args);
   const payload = JSON.parse(result.content[0].text) as Record<string, unknown>;
   return { payload, calls };
 }
