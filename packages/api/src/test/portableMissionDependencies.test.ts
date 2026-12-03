@@ -11,6 +11,7 @@ import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
 import { getJwtSecret } from "../middleware/jwt-verification.js";
 import * as missionRepo from "../repositories/mission.js";
 import * as taskRepo from "../repositories/task.js";
+import { exportHabitatManifest } from "../services/habitatManifestExporter.js";
 import { createHabitat } from "../services/habitatService.js";
 
 let app: HttpRuntimeHandle;
@@ -50,6 +51,68 @@ function seed(name: string) {
   const { habitat, columns } = createHabitat({ name, defaultColumns: true });
   const mission = (title: string) => missionRepo.createMission({ habitatId: habitat.id, columnId: columns[0].id, title, createdBy: "test" });
   return { habitat, mission };
+}
+
+async function expectMissionEdges(habitatId: string, expected: "one" | "none" | "cycle") {
+  const detail = await request("GET", `/habitats/${habitatId}`);
+  expect(detail.statusCode, detail.body).toBe(200);
+  const rows = detail.json<{ missions: { id: string; title: string }[] }>().missions;
+  const dependent = rows.find(m => m.title === "Dependent")!;
+  const prerequisite = rows.find(m => m.title === "Prerequisite")!;
+  // Read both roots to catch a spurious reverse edge, including when neither
+  // Mission is reachable from the other in the expected graph.
+  for (const { id } of [dependent, prerequisite]) {
+    const graph = await request("GET", `/missions/${id}/dependency-graph`);
+    expect(graph.statusCode, graph.body).toBe(200);
+    if (expected === "cycle") {
+      expect(graph.json().edges).toHaveLength(2);
+      expect(graph.json().edges).toEqual(expect.arrayContaining([
+        { from: dependent.id, to: prerequisite.id },
+        { from: prerequisite.id, to: dependent.id },
+      ]));
+    } else {
+      expect(graph.json().edges).toEqual(
+        expected === "one" && id === dependent.id
+          ? [{ from: dependent.id, to: prerequisite.id }]
+          : [],
+      );
+    }
+  }
+}
+
+async function v2MissionPair() {
+  const { habitat, mission } = seed("Legacy Mission pair");
+  mission("Dependent");
+  mission("Prerequisite");
+  const exported = await request("GET", `/habitats/${habitat.id}/export`);
+  expect(exported.statusCode, exported.body).toBe(200);
+  const snapshot = exported.json<{
+    version: number;
+    habitat: { missions: { title: string; dependsOn: string[]; blocks: string[] }[] };
+  }>();
+  expect(snapshot.version).toBe(2);
+  const dependent = snapshot.habitat.missions.find(m => m.title === "Dependent")!;
+  const prerequisite = snapshot.habitat.missions.find(m => m.title === "Prerequisite")!;
+  return { snapshot, dependent, prerequisite };
+}
+
+function v3MissionPair() {
+  const { habitat, mission } = seed("Native Mission pair");
+  mission("Dependent");
+  mission("Prerequisite");
+  const manifest = exportHabitatManifest(habitat.id)!;
+  expect(manifest.domains.dependencies).toEqual({ disposition: "replace", data: [] });
+  const rows = manifest.domains.missions!.data;
+  const dependent = rows.find(m => m.title === "Dependent")!;
+  const prerequisite = rows.find(m => m.title === "Prerequisite")!;
+  return { manifest, dependent, prerequisite };
+}
+
+async function importNewMissionPair(payload: object) {
+  const imported = await request("POST", "/habitats/import", payload);
+  expect(imported.statusCode, imported.body).toBe(201);
+  expect(imported.json()).toMatchObject({ outcome: "published", importedCounts: { missions: 2 } });
+  return imported.json<{ habitatId: string }>().habitatId;
 }
 
 describe("portable Mission dependency graph", () => {
@@ -96,6 +159,91 @@ describe("portable Mission dependency graph", () => {
     const blocked = await request("GET", `/missions/${newDependent.id}/blocked-status`);
     expect(blocked.statusCode).toBe(200);
     expect(blocked.json().canComplete).toBe(false);
+  });
+
+  it("imports a v2 blocks-only reference as one directed edge", async () => {
+    const { snapshot, prerequisite } = await v2MissionPair();
+    prerequisite.blocks = ["Dependent"];
+    await expectMissionEdges(await importNewMissionPair(snapshot), "one");
+  });
+
+  it.each(["blocks-only", "reciprocal"] as const)(
+    "imports a v3 %s reference as one directed edge",
+    async (aliases) => {
+      const { manifest, dependent, prerequisite } = v3MissionPair();
+      prerequisite.blocksSourceIds = [dependent.sourceId];
+      if (aliases === "reciprocal") dependent.dependsOnSourceIds = [prerequisite.sourceId];
+      await expectMissionEdges(await importNewMissionPair(manifest), "one");
+    },
+  );
+
+  it.each(["dependsOn only", "mixed aliases"] as const)(
+    "rejects a genuine v3 cycle declared by %s",
+    async (aliases) => {
+      const { manifest, dependent, prerequisite } = v3MissionPair();
+      prerequisite.dependsOnSourceIds = [dependent.sourceId];
+      if (aliases === "mixed aliases") {
+        prerequisite.blocksSourceIds = [dependent.sourceId];
+      } else {
+        dependent.dependsOnSourceIds = [prerequisite.sourceId];
+      }
+      const imported = await request("POST", "/habitats/import", manifest);
+      expect(imported.statusCode, imported.body).toBe(422);
+      expect(imported.json()).toMatchObject({
+        outcome: "rejected_preflight",
+        errors: [expect.objectContaining({ field: "dependencies", code: "cycle_detected" })],
+      });
+    },
+  );
+
+  it("admits a legacy v2 cycle without a dependencies envelope", async () => {
+    const { snapshot, dependent, prerequisite } = await v2MissionPair();
+    prerequisite.dependsOn = ["Dependent"];
+    dependent.dependsOn = ["Prerequisite"];
+    await expectMissionEdges(await importNewMissionPair(snapshot), "cycle");
+  });
+
+  it("admits a missing legacy v2 blocks reference without writing an edge", async () => {
+    const { snapshot, prerequisite } = await v2MissionPair();
+    prerequisite.blocks = ["Missing"];
+    await expectMissionEdges(await importNewMissionPair(snapshot), "none");
+  });
+
+  it("rejects an ambiguous legacy v2 blocks reference", async () => {
+    const { snapshot, dependent, prerequisite } = await v2MissionPair();
+    snapshot.habitat.missions.push({ ...dependent });
+    prerequisite.blocks = ["Dependent"];
+    const imported = await request("POST", "/habitats/import", snapshot);
+    expect(imported.statusCode, imported.body).toBe(400);
+    expect(imported.json()).toMatchObject({
+      code: "AMBIGUOUS_LEGACY_TITLE",
+      details: { ambiguities: [{ kind: "duplicate_mission_title_in_blocks", missionTitle: "Dependent" }] },
+    });
+  });
+
+  it("preserves replacement publication for a v3 blocks-only reference", async () => {
+    const { manifest, dependent, prerequisite } = v3MissionPair();
+    manifest.mode = "replacement";
+    prerequisite.blocksSourceIds = [dependent.sourceId];
+    const { habitat } = seed("Replacement target");
+    const replaced = await request("POST", `/habitats/${habitat.id}/import`, manifest);
+    expect(replaced.statusCode, replaced.body).toBe(201);
+    expect(replaced.json().habitatId).toBe(habitat.id);
+    await expectMissionEdges(habitat.id, "none");
+  });
+
+  it("preserves v3 replacement preflight for reciprocal aliases", async () => {
+    const { manifest, dependent, prerequisite } = v3MissionPair();
+    manifest.mode = "replacement";
+    prerequisite.blocksSourceIds = [dependent.sourceId];
+    dependent.dependsOnSourceIds = [prerequisite.sourceId];
+    const { habitat } = seed("Replacement target");
+    const replaced = await request("POST", `/habitats/${habitat.id}/import`, manifest);
+    expect(replaced.statusCode, replaced.body).toBe(422);
+    expect(replaced.json()).toMatchObject({
+      outcome: "rejected_preflight",
+      errors: [expect.objectContaining({ field: "dependencies", code: "cycle_detected" })],
+    });
   });
 
   it("does not resurrect removed mirrored edges or export external endpoints", async () => {

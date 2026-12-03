@@ -491,14 +491,19 @@ the next calculate.
 
 ### POST /habitats/import
 
-Create a new Habitat from an export document (versions 1 and 2 are
-supported). Returns the canonical `{ habitat, columns, imported,
-warnings }` shape. Import deduplicates existing missions by title and
-emits `habitat.created` after commit.
+Create a new Habitat from an export document or import manifest.
 
 **Auth:** Human JWT required.
 
-**Request:** `HabitatExportData` payload (see `GET /habitats/:id/export`).
+**Request:** A legacy `HabitatExportData` payload (see `GET /habitats/:id/export`)
+or a v3 manifest with `mode: "new"`.
+
+For a new Habitat, a Mission's `blocks` reference and the blocked Mission's
+reciprocal `dependsOn` reference describe one edge. Either declaration is
+sufficient. Legacy exports refer to Missions by title, while v3 manifests use
+`blocksSourceIds` and `dependsOnSourceIds`. When a v3 manifest includes a
+`dependencies` envelope, preflight rejects cycles in the normalized Mission
+graph.
 
 This route raises the request collection cap to 16,384 elements or keys per
 collection (see [Request Collection Cap](#request-collection-cap)), so that a
@@ -510,15 +515,15 @@ reach it inside the body limit.
 
 ```json
 {
-  "habitat": { "id": "...", "name": "...", "...": "..." },
-  "columns": [ { "id": "...", "name": "...", "...": "..." } ],
-  "imported": {
+  "outcome": "published",
+  "importAttempt": { "id": "...", "state": "published" },
+  "habitatId": "...",
+  "importedCounts": {
     "missions": 12,
     "tasks": 84,
     "comments": 0,
     "templates": 2
-  },
-  "warnings": []
+  }
 }
 ```
 

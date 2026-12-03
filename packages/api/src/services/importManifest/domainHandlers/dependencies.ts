@@ -63,6 +63,7 @@ import {
   validationErr,
   validationOk,
 } from "../domainHandler.js";
+import { buildMissionDependencyGraph } from "../missionDependencyGraph.js";
 import { addTaskDependencyWithClient } from "../../../repositories/taskPublication.js";
 import type { TaskPublicationDbClient } from "../../../repositories/taskPublication.js";
 
@@ -270,7 +271,10 @@ export function validateDependencies(
   // Mission graph cycle detection (cross-domain — reads missions envelope).
   const missionsEnv = ctx.crossDomainState?.missionsEnvelope;
   if (missionsEnv && Array.isArray(missionsEnv.data)) {
-    const missionCycleErrors = detectMissionDependencyCycles(missionsEnv.data as MissionPortable[]);
+    const missionCycleErrors = detectMissionDependencyCycles(
+      missionsEnv.data as MissionPortable[],
+      ctx.mode,
+    );
     errors.push(...missionCycleErrors);
   }
 
@@ -311,30 +315,18 @@ function detectTaskDependencyCycles(edges: ValidatedDependencyEdge[]): DomainErr
 // Cycle detection — mission dependency graph
 // ---------------------------------------------------------------------------
 
-/**
- * Detects cycles in the mission dependency graph. Each mission's
- * `dependsOnSourceIds` creates an arc: mission → dependency. Each mission's
- * `blocksSourceIds` creates an arc: mission → blocked. A cycle means circular
- * ordering constraints.
- */
-function detectMissionDependencyCycles(missions: MissionPortable[]): DomainError[] {
-  // Build adjacency: mission sourceId → {set of missions it points to}.
-  // dependsOn: mission → each dependency (the mission "points to" what it needs).
-  // blocks: mission → each blocked mission.
-  const adjacency = new Map<string, Set<string>>();
-  for (const m of missions) {
-    let outs = adjacency.get(m.sourceId);
-    if (!outs) {
-      outs = new Set();
-      adjacency.set(m.sourceId, outs);
-    }
-    for (const dep of m.dependsOnSourceIds) outs.add(dep);
-    for (const blk of m.blocksSourceIds) outs.add(blk);
-    // Ensure referenced nodes are in the map (even if they have no outgoing edges).
-    for (const dep of m.dependsOnSourceIds) if (!adjacency.has(dep)) adjacency.set(dep, new Set());
-    for (const blk of m.blocksSourceIds) if (!adjacency.has(blk)) adjacency.set(blk, new Set());
-  }
-
+function detectMissionDependencyCycles(
+  missions: MissionPortable[],
+  mode: ManifestContext["mode"],
+): DomainError[] {
+  const adjacency = buildMissionDependencyGraph(
+    missions.map(m => ({
+      id: m.sourceId,
+      dependsOn: m.dependsOnSourceIds,
+      blocks: m.blocksSourceIds,
+    })),
+    mode,
+  );
   return findCycles(adjacency, "mission");
 }
 

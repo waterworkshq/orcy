@@ -49,6 +49,7 @@ import {
   validationErr,
   validationOk,
 } from "../domainHandler.js";
+import { buildMissionDependencyGraph } from "../missionDependencyGraph.js";
 import { missionDependencies, missions } from "../../../db/schema/habitat.js";
 import type { TaskPublicationDbClient } from "../../../repositories/taskPublication.js";
 
@@ -90,7 +91,7 @@ export interface PreparedMission {
   labels: string[];
   /** Structural source IDs (rewritten to server IDs in resolveReferences). */
   dependsOnSourceIds: string[];
-  /** Resolved server IDs (null until resolveReferences runs). */
+  /** Resolved prerequisites, including reverse blocks references for new Habitats. */
   dependsOnServerIds: string[];
   blocksSourceIds: string[];
   blocksServerIds: string[];
@@ -459,6 +460,23 @@ export function resolveMissionsReferences(
   });
 
   if (errors.length > 0) return resolutionErr(errors);
+
+  // Publication also calls the insert handler after a replacement's scoped
+  // delete. Use the original import mode here to scope alias normalization.
+  if (ctx.mode === "new") {
+    const graph = buildMissionDependencyGraph(
+      resolvedMissions.map(m => ({
+        id: m.missionServerId,
+        dependsOn: m.dependsOnServerIds,
+        blocks: m.blocksServerIds,
+      })),
+      ctx.mode,
+    );
+    for (const mission of resolvedMissions) {
+      mission.dependsOnServerIds = [...graph.get(mission.missionServerId)!];
+    }
+  }
+
   return resolutionOk({ missions: resolvedMissions });
 }
 
@@ -566,17 +584,8 @@ export function applyMissions(
     committedServerIds.push(m.missionServerId);
   }
 
-  // PASS 2 — mission-level dependency EDGES. The `mission_dependencies`
-  // table is keyed `(missionId, dependsOnId)`; one INSERT per edge. Only
-  // `dependsOnServerIds` are written here — `blocksServerIds` is intentionally
-  // dropped (CS-63 acknowledged gap). The DB models blocks as reverse
-  // dependsOn edges (if A blocks B, then B dependsOn A), so the blocked
-  // mission's own `dependsOnServerIds` should carry the reverse edge. If a
-  // manifest declares blocks without the reciprocal dependsOn, the blocks
-  // relationship is lost. Real-world impact is nil: `createMission` models
-  // blocks as reverse dependsOn edges, so exporters rarely emit explicit
-  // blocks. All mission rows now exist, so FK targets resolve regardless
-  // of manifest ordering.
+  // PASS 2 — write dependencies after every Mission row exists for the FKs.
+  // Fresh imports already folded both aliases into dependsOnServerIds.
   for (const m of prepared.missions) {
     for (const depId of m.dependsOnServerIds) {
       tx.insert(missionDependencies)
