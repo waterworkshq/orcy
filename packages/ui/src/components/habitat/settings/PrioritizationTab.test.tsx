@@ -203,6 +203,43 @@ describe('PrioritizationTab', () => {
     expect(intervalInput.value).toBe('5');
   });
 
+  it('preserves a draft across equivalent persisted settings and applies changed settings', () => {
+    const { rerender } = render(
+      <PrioritizationTab
+        habitatId="b1"
+        boardPrioritizationSettings={defaultSettings}
+        onSaved={mockOnSaved}
+      />
+    );
+    const interval = screen.getByLabelText('Evaluate Interval (min)');
+    fireEvent.change(interval, { target: { value: '12' } });
+    fireEvent.click(screen.getByText('Advanced Mode (JSON)'));
+    const editor = screen.getByTestId('prio-rules-editor');
+    const draft = JSON.stringify([{ ...defaultSettings.rules[0], name: 'Unsubmitted rule' }]);
+    fireEvent.change(editor, { target: { value: draft } });
+
+    rerender(
+      <PrioritizationTab
+        habitatId="b1"
+        boardPrioritizationSettings={structuredClone(defaultSettings)}
+        onSaved={mockOnSaved}
+      />
+    );
+    expect(interval).toHaveProperty('value', '12');
+    expect(editor).toHaveProperty('value', draft);
+
+    const changed = { ...defaultSettings, evaluateIntervalMinutes: 18, rules: [] };
+    rerender(
+      <PrioritizationTab
+        habitatId="b1"
+        boardPrioritizationSettings={changed}
+        onSaved={mockOnSaved}
+      />
+    );
+    expect(interval).toHaveProperty('value', '18');
+    expect(editor).toHaveProperty('value', '[]');
+  });
+
   it('renders rule cards from settings', () => {
     render(
       <PrioritizationTab

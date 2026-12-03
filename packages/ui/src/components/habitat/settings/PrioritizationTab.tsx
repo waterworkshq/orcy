@@ -1,5 +1,5 @@
-import React, { useState, useLayoutEffect, useCallback, useImperativeHandle, forwardRef } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import React, { useState, useRef, useLayoutEffect, useCallback, useImperativeHandle, forwardRef } from "react";
+import { replaceEqualDeep, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   DndContext,
   type DragEndEvent,
@@ -573,6 +573,7 @@ export const PrioritizationTab = forwardRef<PrioritizationTabHandle, Prioritizat
     const [advancedOpen, setAdvancedOpen] = useState(false);
     const [advancedText, setAdvancedText] = useState("");
     const [validationError, setValidationError] = useState<string | null>(null);
+    const lastRead = useRef<{ habitatId: string; settings: PrioritizationSettings } | null>(null);
 
     const isSessionActive = useSessionLiveness();
 
@@ -596,6 +597,14 @@ export const PrioritizationTab = forwardRef<PrioritizationTabHandle, Prioritizat
 
     useLayoutEffect(() => {
       if (!initialSettings) return;
+      const previous = lastRead.current;
+      if (
+        previous?.habitatId === habitatId &&
+        replaceEqualDeep(previous.settings, initialSettings) === previous.settings
+      ) {
+        return;
+      }
+      lastRead.current = { habitatId, settings: initialSettings };
       setEnabled(initialSettings.enabled);
       setFallbackToManual(initialSettings.fallbackToManual);
       setEvaluateInterval(String(initialSettings.evaluateIntervalMinutes));
@@ -603,7 +612,7 @@ export const PrioritizationTab = forwardRef<PrioritizationTabHandle, Prioritizat
       setAdvancedText(JSON.stringify(initialSettings.rules, null, 2));
       setValidationError(null);
       setExpandedId(null);
-    }, [initialSettings]);
+    }, [habitatId, initialSettings]);
 
     const sensors = useSensors(
       useSensor(PointerSensor, { activationConstraint: { distance: 8 } }),
