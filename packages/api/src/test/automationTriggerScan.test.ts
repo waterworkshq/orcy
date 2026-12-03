@@ -654,6 +654,36 @@ describe("sprint_ending scan window", () => {
     });
   });
 
+  it.each(["10:00 06-16-2026", "10:00 2026-06-16", "10:00 06/16-2026", "2026-06-16t10:00:00"])(
+    "reads a legacy date as UTC (%s)",
+    async (endDate) => {
+      await withHostZone("Asia/Kolkata", async () => {
+        vi.setSystemTime(new Date("2026-06-16T09:00:00.000Z"));
+        const habitat = setupHabitat();
+        seedSprint(habitat.id, endDate, "active");
+        createEnabledRule(habitat.id, "sprint_ending", EVENT_ONLY);
+
+        await runAllScans();
+
+        expect(sprintRuns(habitat.id)).toHaveLength(1);
+      });
+    },
+  );
+
+  it("keeps a standalone numeric offset after a time-first date", async () => {
+    await withHostZone("Asia/Kolkata", async () => {
+      // 10:00-0500 is 15:00Z, so it is still ending at 14:00Z.
+      vi.setSystemTime(new Date("2026-06-16T14:00:00.000Z"));
+      const habitat = setupHabitat();
+      seedSprint(habitat.id, "10:00 06-16-2026 -0500", "active");
+      createEnabledRule(habitat.id, "sprint_ending", EVENT_ONLY);
+
+      await runAllScans();
+
+      expect(sprintRuns(habitat.id)).toHaveLength(1);
+    });
+  });
+
   it("keeps a numeric offset that follows a time component", async () => {
     await withHostZone("Asia/Kolkata", async () => {
       // The offset yields 2026-06-16T05:30Z, inside the window at 04:00Z.
