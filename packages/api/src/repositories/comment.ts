@@ -109,6 +109,23 @@ export function getCommentsByTaskId(
   return { comments: attachMentions(comments), total: totalResult?.count ?? 0 };
 }
 
+/**
+ * Returns every comment for `taskId` in newest-first order (`createdAt DESC`,
+ * tie-broken by SQLite rowid descending) without pagination limits or mention
+ * hydration. Used by portable Habitat exporters so full comment history is
+ * preserved without silent truncation.
+ */
+export function getAllCommentsByTaskId(taskId: string): Comment[] {
+  const db = getDb();
+
+  return db
+    .select()
+    .from(taskComments)
+    .where(eq(taskComments.taskId, taskId))
+    .orderBy(desc(taskComments.createdAt), desc(sql`rowid`))
+    .all() as Comment[];
+}
+
 export function getCommentById(commentId: string): Comment | null {
   const db = getDb();
   const row = db.select().from(taskComments).where(eq(taskComments.id, commentId)).get();

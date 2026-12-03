@@ -575,7 +575,7 @@ export function exportHabitat(habitatId: string): HabitatExportData | null {
     const columnName = columnMap.get(mission.columnId)?.name ?? "";
 
     for (const task of missionTasks) {
-      const { comments: taskComments } = commentRepo.getCommentsByTaskId(task.id, 1000, 0);
+      const taskComments = commentRepo.getAllCommentsByTaskId(task.id);
       for (const comment of taskComments) {
         comments.push({
           taskTitle: task.title,
