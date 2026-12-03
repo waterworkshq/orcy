@@ -670,6 +670,20 @@ describe("sprint_ending scan window", () => {
     },
   );
 
+  it.each([
+    ["GMT-5", "16:59", 1],
+    ["GMT+5:30", "06:30", 0],
+  ])("uses the named numeric offset at the ending cutoff (%s)", async (zone, now, expectedRuns) => {
+    vi.setSystemTime(new Date(`2026-06-16T${now}:00.000Z`));
+    const habitat = setupHabitat();
+    seedSprint(habitat.id, `Tue Jun 16 2026 12:00:00 ${zone}`, "active");
+    createEnabledRule(habitat.id, "sprint_ending", EVENT_ONLY);
+
+    await runAllScans();
+
+    expect(sprintRuns(habitat.id)).toHaveLength(expectedRuns);
+  });
+
   it("keeps a standalone numeric offset after a time-first date", async () => {
     await withHostZone("Asia/Kolkata", async () => {
       // 10:00-0500 is 15:00Z, so it is still ending at 14:00Z.
