@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { closeDb, getDb, initTestDb } from "../db/index.js";
 import { missions } from "../db/schema/index.js";
+import { createAgent } from "../repositories/agent.js";
 import { createColumn } from "../repositories/column.js";
 import { createHabitat } from "../repositories/habitat.js";
 import { createMission, updateMission } from "../repositories/mission.js";
@@ -11,6 +12,7 @@ import { generateHabitatSummary } from "../services/boardSummaryService.js";
 import { evaluateRules } from "../services/prioritizationService.js";
 import { getSprintBurndown, getSprintMetrics } from "../services/sprintAnalyticsService.js";
 import { addMissionToSprint } from "../services/sprintService.js";
+import { getSuggestionsForAgent } from "../services/taskSuggestion.js";
 import { scoreTask } from "../services/taskScoring.js";
 import { updateTaskFixtureForTests } from "./helpers/taskFixtures.js";
 
@@ -79,6 +81,28 @@ describe("stored Mission deadlines", () => {
       expect(overdue()).toEqual([]);
     },
   );
+
+  it.each([...ends, ["unreadable", "unreadable"]] as const)(
+    "keeps the SLA suggestion reason aligned with the scoring weight (%s)",
+    (label, deadline) => {
+      vi.setSystemTime(Date.parse("2026-06-16T11:00:00Z"));
+      const { mission, task } = missionWithTask("SLA suggestion");
+      getDb().update(missions).set({ slaDeadlineAt: deadline })
+        .where(eq(missions.id, mission.id)).run();
+      const { agent } = createAgent({ name: "Suggestion agent", type: "claude-code", domain: "backend" });
+      const { suggestions } = getSuggestionsForAgent(habitatId, agent.id);
+
+      expect(suggestions).toHaveLength(1);
+      const [suggestion] = suggestions;
+      expect(suggestion.taskId).toBe(task.id);
+      const readable = label !== "unreadable";
+      expect(suggestion.factors.slaUrgencyWeight).toBe(readable ? 28 : 0);
+      expect(suggestion.reasons.filter((reason) => reason.startsWith("SLA"))).toEqual(
+        readable ? ["SLA deadline within 24h"] : [],
+      );
+    },
+  );
+
 });
 
 describe("stored Sprint analytics bounds", () => {
