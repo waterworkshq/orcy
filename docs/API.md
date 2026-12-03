@@ -5138,7 +5138,7 @@ Trigger a manual sync. Pull external issues from the connected provider and reco
 }
 ```
 
-The connection's `lastSyncStatus` mirrors the run outcome. `createdCount` includes both new Missions and new intake candidates. `updatedCount` includes updates, closures, and guarded closures that persist changes with a warning. `skippedCount` includes genuine skips and identical guarded-warning replays that persist no change. For example, a guarded close that changes its link counts as one update; replaying the unchanged issue counts as one skip. A warning alone can leave the run status as `success`.
+The connection's `lastSyncStatus` mirrors the run outcome. `createdCount` includes both new Missions and new intake candidates. `updatedCount` includes updates, closures, and guarded closures that persist changes with a warning. A closure is guarded when the external issue closes while the Mission has non-terminal Tasks, or when a Linear issue is canceled. `skippedCount` includes genuine skips and identical guarded-warning replays that persist no change. For example, a guarded close that changes its link counts as one update; replaying the unchanged issue counts as one skip. A warning alone can leave the run status as `success`.
 
 Individual issue failures increment `failedCount`. If the run reaches the end of issue processing with failures, it reports `partial` when it counted any creates or updates and `failed` otherwise.
 
