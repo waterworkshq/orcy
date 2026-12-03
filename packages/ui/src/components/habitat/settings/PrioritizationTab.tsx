@@ -30,6 +30,7 @@ interface PrioritizationTabProps {
   isActive?: boolean;
   boardPrioritizationSettings: PrioritizationSettings | null;
   onSaved: (settings: PrioritizationSettings) => void;
+  onSaveAvailabilityChange?: (available: boolean) => void;
 }
 
 export interface PrioritizationTabHandle {
@@ -561,7 +562,7 @@ function SortableRuleCard({
 
 export const PrioritizationTab = forwardRef<PrioritizationTabHandle, PrioritizationTabProps>(
   function PrioritizationTab(
-    { habitatId, isActive = true, boardPrioritizationSettings, onSaved },
+    { habitatId, isActive = true, boardPrioritizationSettings, onSaved, onSaveAvailabilityChange },
     ref,
   ) {
     const [enabled, setEnabled] = useState(true);
@@ -582,8 +583,16 @@ export const PrioritizationTab = forwardRef<PrioritizationTabHandle, Prioritizat
         (await api.habitats.getPrioritizationRules(habitatId, signal)).rules,
       enabled: isActive && boardPrioritizationSettings === null,
       refetchOnWindowFocus: false,
+      staleTime: 0,
     });
     const initialSettings = boardPrioritizationSettings ?? rulesQuery.data;
+    const rulesLoadFailed = boardPrioritizationSettings === null && rulesQuery.isError;
+    const rulesLoading = boardPrioritizationSettings === null && rulesQuery.isFetching;
+    const canSave = Boolean(initialSettings) && !rulesLoadFailed && !rulesLoading;
+
+    useLayoutEffect(() => {
+      onSaveAvailabilityChange?.(canSave);
+    }, [canSave, onSaveAvailabilityChange]);
 
     useLayoutEffect(() => {
       if (!initialSettings) return;
@@ -591,6 +600,7 @@ export const PrioritizationTab = forwardRef<PrioritizationTabHandle, Prioritizat
       setFallbackToManual(initialSettings.fallbackToManual);
       setEvaluateInterval(String(initialSettings.evaluateIntervalMinutes));
       setRules(initialSettings.rules);
+      setAdvancedText(JSON.stringify(initialSettings.rules, null, 2));
       setValidationError(null);
       setExpandedId(null);
     }, [initialSettings]);
@@ -657,7 +667,7 @@ export const PrioritizationTab = forwardRef<PrioritizationTabHandle, Prioritizat
     }
 
     const handleSave = useCallback(async () => {
-      if (!initialSettings) return;
+      if (!canSave) return;
       setValidationError(null);
 
       let rulesToSave = rules;
@@ -727,7 +737,7 @@ export const PrioritizationTab = forwardRef<PrioritizationTabHandle, Prioritizat
       notify.success("Prioritization rules saved");
       onSaved(saved);
     }, [
-      initialSettings,
+      canSave,
       habitatId,
       isSessionActive,
       onSaved,
@@ -742,8 +752,8 @@ export const PrioritizationTab = forwardRef<PrioritizationTabHandle, Prioritizat
 
     useImperativeHandle(ref, () => ({ save: handleSave }), [handleSave]);
 
-    if (!initialSettings) {
-      return rulesQuery.isError ? (
+    if (!canSave) {
+      return rulesLoadFailed ? (
         <div className="space-y-2">
           <p role="alert" className="text-sm text-destructive">Failed to load prioritization rules.</p>
           <Button loading={rulesQuery.isFetching} onClick={() => void rulesQuery.refetch()}>

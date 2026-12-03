@@ -1,9 +1,10 @@
 import { randomBytes } from "node:crypto";
 import React, { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { api } from "../../api/index.js";
+import { queryKeys } from "../../lib/queryKeys.js";
 import { notify } from "../../lib/toast.js";
 import { GlassToaster } from "../ui/Toast.js";
 import type { PrioritizationSettings, PublicHabitat } from "../../types/index.js";
@@ -128,6 +129,7 @@ function mountSettings() {
       <GlassToaster />
     </QueryClientProvider>,
   );
+  return client;
 }
 
 async function openPrioritization() {
@@ -176,13 +178,19 @@ describe("Habitat Prioritization persistence", () => {
   it("loads served defaults before the first save and preserves all default rules", async () => {
     habitats.updateHabitat(habitatId, { prioritizationSettings: null });
     const { rules: defaults } = await api.habitats.getPrioritizationRules(habitatId);
+    let failRead!: (error: Error) => void;
     const readRules = vi.spyOn(api.habitats, "getPrioritizationRules")
-      .mockRejectedValueOnce(new Error("Fixture read unavailable"));
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { failRead = reject; }));
 
-    mountSettings();
+    const client = mountSettings();
     await openPrioritization();
+    expect(screen.getByText("Loading prioritization rules…")).toBeTruthy();
+    const saveButton = button("Save Prioritization Rules");
+    expect(saveButton).toHaveProperty("disabled", true);
+    await act(async () => failRead(new Error("Fixture read unavailable")));
     expect(await screen.findByText("Failed to load prioritization rules.")).toBeTruthy();
-    await save();
+    expect(saveButton).toHaveProperty("disabled", true);
+    fireEvent.click(saveButton);
     expect(requests.filter(({ method }) => method === "PUT")).toEqual([]);
     expect(habitats.getHabitatById(habitatId).prioritizationSettings).toBeNull();
 
@@ -193,6 +201,20 @@ describe("Habitat Prioritization persistence", () => {
     expect(interval()).toHaveProperty("value", String(defaults.evaluateIntervalMinutes));
     expect(screen.getByText(defaults.rules[0]!.name)).toBeTruthy();
 
+    readRules.mockRejectedValueOnce(new Error("Fixture refresh unavailable"));
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: queryKeys.habitats.prioritizationRules(habitatId) });
+    });
+    expect(await screen.findByText("Failed to load prioritization rules.")).toBeTruthy();
+    expect(saveButton).toHaveProperty("disabled", true);
+    expect(screen.queryByLabelText("Evaluate Interval (min)")).toBeNull();
+    fireEvent.click(saveButton);
+    expect(requests.filter(({ method }) => method === "PUT")).toEqual([]);
+    expect(habitats.getHabitatById(habitatId).prioritizationSettings).toBeNull();
+
+    fireEvent.click(button("Retry"));
+    await screen.findByLabelText("Evaluate Interval (min)");
+    expect(readRules).toHaveBeenCalledTimes(4);
     fireEvent.change(interval(), { target: { value: "12" } });
     await save();
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
