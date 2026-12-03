@@ -210,15 +210,28 @@ export function getTaskEffortReport(taskId: string): EffortReport | null {
  * one without Tasks returns the documented empty aggregate (null planned estimate, zero totals, and
  * empty `tasks`/`byActor`/`warnings` arrays) rather than `null`.
  */
+/**
+ * Resolve the Task rows for a Mission report from both the requested id and the
+ * canonical stored id. A legacy `mission-`-prefixed Mission is reachable through
+ * its bare UUID, and its Tasks may have been stored under either spelling, so
+ * reading only one of them would silently drop work from the aggregate.
+ */
+function getMissionTasksForReport(missionId: string, canonicalMissionId: string) {
+  if (missionId === canonicalMissionId) {
+    return taskRepo.getTasksByMissionId(canonicalMissionId);
+  }
+  const byTaskId = new Map<string, ReturnType<typeof taskRepo.getTasksByMissionId>[number]>();
+  for (const task of taskRepo.getTasksByMissionId(missionId)) byTaskId.set(task.id, task);
+  for (const task of taskRepo.getTasksByMissionId(canonicalMissionId)) byTaskId.set(task.id, task);
+  return [...byTaskId.values()];
+}
+
 export function getMissionEffortReport(missionId: string): MissionEffortReport | null {
   const mission = missionRepo.getMissionById(missionId);
   if (!mission) return null;
 
-  // Address the resolved row, not the request: a legacy `mission-`-prefixed
-  // stored id is reachable through its bare UUID, and the task query and the
-  // report target must both use the canonical stored id.
   const canonicalMissionId = mission.id;
-  const missionTasks = taskRepo.getTasksByMissionId(canonicalMissionId);
+  const missionTasks = getMissionTasksForReport(missionId, canonicalMissionId);
 
   const taskReports: MissionEffortReport["tasks"] = [];
   let totalLogged = 0;

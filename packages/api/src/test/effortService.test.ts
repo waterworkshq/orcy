@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { randomUUID } from "node:crypto";
+import { sql } from "drizzle-orm";
 import { initTestDb, closeDb, getDb } from "../db/index.js";
 import { missions } from "../db/schema/index.js";
 import * as taskRepo from "../repositories/task.js";
@@ -471,6 +472,51 @@ describe("getMissionEffortReport", () => {
 
   it("returns null for a missing mission", () => {
     expect(effortService.getMissionEffortReport("missing-mission-id")).toBeNull();
+  });
+
+  it("keeps Tasks stored under the bare UUID when the Mission row is mission-prefixed", () => {
+    const bareId = randomUUID();
+    const storedId = `mission-${bareId}`;
+    getDb()
+      .insert(missions)
+      .values({
+        id: storedId,
+        habitatId,
+        columnId,
+        title: "Prefixed mission, bare-stored tasks",
+        createdBy: "test-user",
+      })
+      .run();
+    // Historical rows can predate FK enforcement; seed one deliberately, then
+    // restore and assert the constraint, exactly like the orphan-ancestry
+    // fixtures elsewhere in the suite.
+    const db = getDb();
+    let task: ReturnType<typeof taskRepo.createTask>;
+    db.run(sql`PRAGMA foreign_keys = OFF`);
+    try {
+      expect(db.all(sql`PRAGMA foreign_keys`)).toEqual([{ foreign_keys: 0 }]);
+      task = taskRepo.createTask({
+        missionId: bareId,
+        title: "Bare-stored task",
+        createdBy: "test-user",
+      });
+    } finally {
+      db.run(sql`PRAGMA foreign_keys = ON`);
+    }
+    expect(db.all(sql`PRAGMA foreign_keys`)).toEqual([{ foreign_keys: 1 }]);
+    effortRepo.createEffortEntry({
+      taskId: task.id,
+      actorType: "human",
+      minutes: 25,
+      source: "human_manual",
+    });
+
+    const report = effortService.getMissionEffortReport(bareId);
+
+    expect(report).not.toBeNull();
+    expect(report!.target.id).toBe(storedId);
+    expect(report!.tasks).toHaveLength(1);
+    expect(report!.totals.loggedEffortMinutes).toBe(25);
   });
 
   it("resolves a legacy mission-prefixed stored id to the canonical target and its tasks", () => {
