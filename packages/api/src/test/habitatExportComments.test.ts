@@ -15,7 +15,7 @@ import jwt from "jsonwebtoken";
 import { eq } from "drizzle-orm";
 
 import { closeDb, getDb, initDb } from "../db/index.js";
-import { missionComments, taskComments, users } from "../db/schema/index.js";
+import { missionComments, missions, taskComments, tasks, users } from "../db/schema/index.js";
 import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
 import { getJwtSecret } from "../middleware/jwt-verification.js";
 import { BOARD_REQUEST_COLLECTION_CAP } from "../middleware/requestCollectionCap.js";
@@ -24,7 +24,7 @@ import * as habitatRepo from "../repositories/habitat.js";
 import * as missionRepo from "../repositories/mission.js";
 import * as taskRepo from "../repositories/task.js";
 import * as templateRepo from "../repositories/template.js";
-import { createHabitat } from "../services/habitatService.js";
+import { createHabitat, type HabitatExportData } from "../services/habitatService.js";
 import { exportHabitatManifest } from "../services/habitatManifestExporter.js";
 
 let app: HttpRuntimeHandle;
@@ -311,6 +311,70 @@ describe("portable Habitat export comment completeness (#239)", () => {
       expect(full.taskReads).toBe(1);
       expect(full.commentReads).toBe(1);
       expect(commentsOnly.commentReads).toBe(1);
+    } finally {
+      prepare.mockRestore();
+    }
+  });
+
+  it("splits served v2 Task and comment reads within the SQLite bind budget", async () => {
+    const { habitat } = createHabitat({ name: "Export batch boundaries", defaultColumns: true });
+    const column = habitatRepo.getHabitatWithColumnsAndTasks(habitat.id)!.columns[0]!;
+    const createdAt = "2026-01-01T00:00:00.000Z";
+    const missionRows = Array.from({ length: 501 }, (_, i) => ({
+      // Put the prefixed alias in a different batch from the unprefixed Mission.
+      id: i === 500 ? "miss-batch-0" : `batch-${i}`,
+      habitatId: habitat.id,
+      columnId: column.id,
+      title: `Mission ${i}`,
+      displayOrder: i,
+      createdBy: adminId,
+    }));
+    const taskRows = missionRows.map((mission, i) => ({
+      id: `task-batch-${i}`,
+      missionId: mission.id,
+      title: `Task ${i}`,
+      order: i,
+      createdBy: adminId,
+    }));
+    getDb().transaction((tx) => {
+      for (let i = 0; i < missionRows.length; i += 50) {
+        const taskBatch = taskRows.slice(i, i + 50);
+        tx.insert(missions).values(missionRows.slice(i, i + 50)).run();
+        tx.insert(tasks).values(taskBatch).run();
+        tx.insert(taskComments).values(taskBatch.map((task) => ({
+          id: `comment-${task.id}`,
+          taskId: task.id,
+          content: `Comment for ${task.title}`,
+          authorType: "human" as const,
+          authorId: adminId,
+          createdAt,
+          updatedAt: createdAt,
+        }))).run();
+      }
+    });
+
+    const sqlite = (getDb() as unknown as { $client: import("better-sqlite3").Database }).$client;
+    const prepare = vi.spyOn(sqlite, "prepare");
+    try {
+      const response = await app.inject({
+        method: "GET",
+        url: `/api/v1/habitats/${habitat.id}/export?include=missions,comments`,
+        headers: authHeader,
+      });
+      expect(response.statusCode).toBe(200);
+      const bindCounts = (table: string) => prepare.mock.calls
+        .filter(([sql]) => sql.includes(`from "${table}"`))
+        .map(([sql]) => [...sql.matchAll(/\?/g)].length);
+      expect.soft(bindCounts("tasks")).toEqual([500, 500, 1]);
+      expect.soft(bindCounts("task_comments")).toEqual([500, 1]);
+
+      const { habitat: exported } = response.json<HabitatExportData>();
+      const missionTaskTitles = taskRows.map((task) => [task.title]);
+      missionTaskTitles[0]!.push(taskRows[500]!.title);
+      expect(exported.missions.map((mission) => mission.tasks.map((task) => task.title)))
+        .toEqual(missionTaskTitles);
+      expect(exported.comments.map(({ taskTitle, content }) => [taskTitle, content]))
+        .toEqual(missionTaskTitles.flat().map((title) => [title, `Comment for ${title}`]));
     } finally {
       prepare.mockRestore();
     }
