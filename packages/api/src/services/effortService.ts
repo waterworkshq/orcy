@@ -214,12 +214,12 @@ export function getMissionEffortReport(missionId: string): MissionEffortReport |
   const mission = missionRepo.getMissionById(missionId);
   if (!mission) return null;
 
-  // Tasks are FK-bound to exactly one Mission id. Address the RESOLVED row so
-  // every admitted spelling of the same Mission aggregates the same Tasks; the
-  // raw request spelling is never queried, because it can name a different
-  // persisted Mission and would make the report request-dependent.
+  // Tasks are FK-bound to exactly one Mission id. Aggregate only rows whose FK
+  // is this resolved Mission: the alias-expanding lookup used by Mission
+  // listing/status would also match a distinct Mission literally named
+  // `miss-<id>` and leak its work into this report.
   const canonicalMissionId = mission.id;
-  const missionTasks = taskRepo.getTasksByMissionId(canonicalMissionId);
+  const missionTasks = taskRepo.getTasksByExactMissionId(canonicalMissionId);
 
   const taskReports: MissionEffortReport["tasks"] = [];
   let totalLogged = 0;

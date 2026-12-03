@@ -14,6 +14,7 @@ export {
 export type { TaskSortField, TaskListFilters } from "./taskQueries.js";
 export {
   getTasksByMissionId,
+  getTasksByExactMissionId,
   getTasksByMissionIds,
   getTasksByIds,
   getAvailableTasksForAgent,

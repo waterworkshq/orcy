@@ -31,7 +31,8 @@ import net from "node:net";
 import jwt from "jsonwebtoken";
 import type { MissionEffortReport } from "@orcy/shared";
 import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
-import { initTestDb, closeDb } from "../db/index.js";
+import { initTestDb, closeDb, getDb } from "../db/index.js";
+import { missions } from "../db/schema/index.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as columnRepo from "../repositories/column.js";
 import * as missionRepo from "../repositories/mission.js";
@@ -56,6 +57,8 @@ let app: HttpRuntimeHandle;
 let baseUrl: string;
 let emptyMissionId: string;
 let populatedMissionId: string;
+let shadowControlMissionId: string;
+let shadowControlOwnTaskId: string;
 let humanToken: string;
 let agentApiKey: string;
 
@@ -158,6 +161,46 @@ beforeAll(async () => {
     minutes: 30,
     source: "human_manual",
   });
+
+  // FK-valid alias-separation control: a Mission row literally named
+  // `miss-<id>` is a distinct Mission; its 40 minutes must not enter this
+  // Mission's 10-minute aggregate. No application path creates such ids, so
+  // the row is seeded directly.
+  shadowControlMissionId = makeMission("merw-shadow-control");
+  shadowControlOwnTaskId = taskRepo.createTask({
+    missionId: shadowControlMissionId,
+    title: "merw own shadow-control task",
+    createdBy: "merw-seed",
+  }).id;
+  const shadowMission = missionRepo.getMissionById(shadowControlMissionId)!;
+  const shadowId = `miss-${shadowControlMissionId}`;
+  getDb()
+    .insert(missions)
+    .values({
+      id: shadowId,
+      habitatId: shadowMission.habitatId,
+      columnId: shadowMission.columnId,
+      title: "merw alias shadow",
+      createdBy: "merw-seed",
+    })
+    .run();
+  const shadowTask = taskRepo.createTask({
+    missionId: shadowId,
+    title: "merw foreign shadow task",
+    createdBy: "merw-seed",
+  });
+  effortRepo.createEffortEntry({
+    taskId: shadowControlOwnTaskId,
+    actorType: "human",
+    minutes: 10,
+    source: "human_manual",
+  });
+  effortRepo.createEffortEntry({
+    taskId: shadowTask.id,
+    actorType: "human",
+    minutes: 40,
+    source: "human_manual",
+  });
 });
 
 let requestWindow = Date.now();
@@ -222,6 +265,16 @@ describe.each(PREFIXES)("Mission effort report at %s", (prefix) => {
     const res = await wire(prefix, "merw-missing-mission", { token: humanToken });
     expect(res.status).toBe(404);
     expect(res.body).toMatchObject({ error: "Mission not found", code: "NOT_FOUND" });
+  });
+
+  it("excludes Tasks owned by a distinct Mission named miss-<id>", async () => {
+    const res = await wire(prefix, shadowControlMissionId, { token: humanToken });
+    expect(res.status).toBe(200);
+
+    const report: MissionEffortReport = res.body as MissionEffortReport;
+    expect(report.target).toEqual({ type: "mission", id: shadowControlMissionId });
+    expect(report.tasks.map((task) => task.taskId)).toEqual([shadowControlOwnTaskId]);
+    expect(report.totals.loggedEffortMinutes).toBe(10);
   });
 
   it("refuses anonymous and invalid credentials with 401", async () => {
