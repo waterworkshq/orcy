@@ -534,9 +534,13 @@ reach it inside the body limit.
 **Response `422` — Mission dependency cycle.** The response includes
 `outcome: "rejected_preflight"`, `importAttemptId`, and an `errors` entry with
 field `dependencies` and code `cycle_detected`. For a cycle introduced by a
-`blocks` reference without a `dependencies` envelope, the error message identifies
-both ends of one cyclic edge. The import leaves a rejected attempt record.
-It writes no Habitat, Mission, or Mission dependency rows.
+`blocks` reference without a `dependencies` envelope, the message names the
+blocking Mission first. Each Mission is identified by its one-based position
+in the manifest's Mission list after legacy adaptation and a source ID preview
+limited to 80 UTF-16 code units before any ellipsis. The blocking Mission's
+`blocks` or `blocksSourceIds` list contains the reference to remove.
+The import leaves a rejected attempt record. It writes no Habitat, Mission,
+or Mission dependency rows.
 
 **Response `400` — `AMBIGUOUS_LEGACY_TITLE`:** A legacy v1/v2 export
 contains a title-based reference that matches multiple Tasks or Missions,

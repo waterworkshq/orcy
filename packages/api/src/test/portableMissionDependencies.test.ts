@@ -258,19 +258,27 @@ describe("portable Mission dependency graph", () => {
       const message = await expectIntroducedCycleRejection(manifest);
       expect(message).toContain(dependent.sourceId);
       expect(message).toContain(prerequisite.sourceId);
+      if (aliases === "mixed aliases") {
+        expect(message).toContain(`[${prerequisite.sourceId}] blocks Mission`);
+        expect(message).toContain("blocking Mission's blocks list");
+      }
     },
   );
 
-  it("bounds long source IDs in the envelope-free cycle response", async () => {
+  it("distinguishes colliding source ID previews in the envelope-free cycle response", async () => {
     const { manifest, dependent, prerequisite } = v3MissionPair();
     delete manifest.domains.dependencies;
-    dependent.sourceId = "long-dependent-" + "x".repeat(800) + "-end-marker";
+    const prefix = "x".repeat(80);
+    dependent.sourceId = prefix + "d".repeat(800) + "-dependent";
+    prerequisite.sourceId = prefix + "p".repeat(800) + "-prerequisite";
     prerequisite.blocksSourceIds = [dependent.sourceId];
     dependent.blocksSourceIds = [prerequisite.sourceId];
 
     const message = await expectIntroducedCycleRejection(manifest);
-    expect(message).toContain("long-dependent-");
-    expect(message).not.toContain("-end-marker");
+    expect(message).toContain(`Mission entry 1 [${prefix}...]`);
+    expect(message).toContain(`Mission entry 2 [${prefix}...]`);
+    expect(message).not.toContain("-dependent");
+    expect(message).not.toContain("-prerequisite");
     expect(message.length).toBeLessThan(350);
   });
 

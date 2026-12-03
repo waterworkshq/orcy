@@ -464,9 +464,12 @@ export function resolveMissionsReferences(
   return resolutionOk({ missions: resolvedMissions });
 }
 
-function missionSourceIdPreview(sourceId: string): string {
+function describeMissionEntry(entries: readonly PreparedMission[], serverId: string): string {
+  const index = entries.findIndex(m => m.missionServerId === serverId);
+  const { sourceId } = entries[index];
   const preview = sourceId.slice(0, 80).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ");
-  return sourceId.length > 80 ? `${preview}...` : preview;
+  const suffix = sourceId.length > 80 ? "..." : "";
+  return `Mission entry ${index + 1} [${preview}${suffix}]`;
 }
 
 /** Prepares the exact set of Mission edges that fresh-Habitat publication will write. */
@@ -487,12 +490,13 @@ export function normalizeNewMissionDependencies(
   // manifest. Otherwise compare the writable graph to the historical edges.
   const cycleEdge = hasDependenciesEnvelope ? undefined : findIntroducedMissionCycleEdge(aliases, graph);
   if (cycleEdge) {
-    const dependent = prepared.missions.find(m => m.missionServerId === cycleEdge.dependent)!;
-    const prerequisite = prepared.missions.find(m => m.missionServerId === cycleEdge.prerequisite)!;
+    const dependent = describeMissionEntry(prepared.missions, cycleEdge.dependent);
+    const prerequisite = describeMissionEntry(prepared.missions, cycleEdge.prerequisite);
     return domainError(
       "dependencies",
       "cycle_detected",
-      `Mission [${missionSourceIdPreview(dependent.sourceId)}] depends on Mission [${missionSourceIdPreview(prerequisite.sourceId)}] through a blocks reference that introduces a cycle. Remove that blocks reference and retry.`,
+      `${prerequisite} blocks ${dependent}, introducing a cycle. ` +
+        "Remove that reference from the blocking Mission's blocks list and retry.",
     );
   }
 
