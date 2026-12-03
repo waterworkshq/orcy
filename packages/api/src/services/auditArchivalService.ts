@@ -1,5 +1,5 @@
 import { AUDIT_ENTITY_TYPES, AUDIT_SOURCES, type AuditCompletenessSummary, type AuditEvent } from "@orcy/shared/types";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "fs";
+import { chmodSync, closeSync, constants, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "fs";
 import { daysAgoISO } from "./analyticsDate.js";
 import { dirname, join } from "path";
 import { isDeepStrictEqual } from "node:util";
@@ -52,12 +52,29 @@ class ArchiveFileError extends Error {
   }
 }
 
+function readArchiveFile(archivePath: string): { contents: string; mode: number } | undefined {
+  let fd: number;
+  try {
+    // Preserve the previous writer's requirement for write access to existing archives.
+    fd = openSync(archivePath, constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw err;
+  }
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) throw new Error("Expected a regular audit archive file");
+    return { contents: readFileSync(fd, "utf-8"), mode: stat.mode & 0o777 };
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function readExistingArchive(archivePath: string, habitatId: string): { events: AuditEvent[]; mode?: number } {
   try {
-    const stat = lstatSync(archivePath, { throwIfNoEntry: false });
-    if (!stat) return { events: [] };
-    if (!stat.isFile()) throw new Error("Expected a regular audit archive file (symlinks are refused)");
-    const parsed: unknown = JSON.parse(readFileSync(archivePath, "utf-8"));
+    const file = readArchiveFile(archivePath);
+    if (!file) return { events: [] };
+    const parsed: unknown = JSON.parse(file.contents);
     const wrapper = parsed && typeof parsed === "object" && !Array.isArray(parsed)
       ? parsed as Record<string, unknown>
       : null;
@@ -97,7 +114,7 @@ function readExistingArchive(archivePath: string, habitatId: string): { events: 
     )) {
       throw new Error("Unsupported audit archive format");
     }
-    return { events: events as AuditEvent[], mode: stat.mode & 0o777 };
+    return { events: events as AuditEvent[], mode: file.mode };
   } catch (err) {
     logger.warn({ err, archivePath }, "Failed to read or recognize existing audit archive");
     throw new ArchiveFileError("Failed to read or recognize existing audit archive", err);

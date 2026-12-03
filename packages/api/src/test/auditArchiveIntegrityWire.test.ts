@@ -14,12 +14,21 @@ import * as eventRepo from "../repositories/events/index.js";
 import { setJwtSecret } from "../middleware/jwt-verification.js";
 import type { HttpRuntimeHandle } from "../httpApp.js";
 
+const beforeArchiveOpen = vi.hoisted(() => ({ run: undefined as ((path: unknown) => void) | undefined }));
 const writeFault = vi.hoisted(() => ({ inject: false, partialWrites: 0 }));
 
 vi.mock("fs", async (importOriginal) => {
   const fs = await importOriginal<typeof import("fs")>();
   return {
     ...fs,
+    openSync: ((path, flags, mode) => {
+      beforeArchiveOpen.run?.(path);
+      return fs.openSync(path, flags, mode);
+    }) satisfies typeof fs.openSync,
+    readFileSync: ((path, options) => {
+      beforeArchiveOpen.run?.(path);
+      return fs.readFileSync(path, options);
+    }) as typeof fs.readFileSync,
     writeFileSync: ((file, data, options) => {
       if (writeFault.inject && typeof data === "string" && data.startsWith('{\n  "schemaVersion": 2,')) {
         fs.writeFileSync(file, data.slice(0, 32), options);
@@ -609,3 +618,49 @@ for (const prefix of ["/api/v1", "/api"]) {
     });
   });
 }
+
+it("refuses a symlink substituted as the archive is opened", async () => {
+  addEvent("claimed");
+  archiveDate();
+  expect((await archive("/api/v1")).statusCode).toBe(200);
+  const savedArchive = join(dir, habitatId, "saved-archive");
+  const linkTarget = join(dir, habitatId, "link-target");
+  const previousBytes = readFileSync(archivePath);
+  writeFileSync(linkTarget, previousBytes);
+  oldDate();
+  const incoming = addEvent("released");
+  archiveDate();
+
+  beforeArchiveOpen.run = (path) => {
+    if (path !== archivePath) return;
+    beforeArchiveOpen.run = undefined;
+    renameSync(archivePath, savedArchive);
+    symlinkSync(linkTarget, archivePath);
+  };
+  try {
+    expect((await archive("/api/v1")).statusCode).toBe(500);
+    expect(beforeArchiveOpen.run).toBeUndefined();
+  } finally {
+    beforeArchiveOpen.run = undefined;
+  }
+  expect(lstatSync(archivePath).isSymbolicLink()).toBe(true);
+  expect(readFileSync(savedArchive)).toEqual(previousBytes);
+  expect(readFileSync(linkTarget)).toEqual(previousBytes);
+  expect(getDb().select().from(taskEvents).where(eq(taskEvents.id, incoming.id)).all()).toHaveLength(1);
+});
+
+it.skipIf(process.getuid?.() === 0 || process.platform === "win32")("retains a read-only archive and incoming rows", async () => {
+  addEvent("claimed");
+  archiveDate();
+  expect((await archive("/api/v1")).statusCode).toBe(200);
+  const previousBytes = readFileSync(archivePath);
+  chmodSync(archivePath, 0o444);
+  oldDate();
+  const incoming = addEvent("released");
+  archiveDate();
+
+  expect((await archive("/api/v1")).statusCode).toBe(500);
+  expect(readFileSync(archivePath)).toEqual(previousBytes);
+  expect(statSync(archivePath).mode & 0o777).toBe(0o444);
+  expect(getDb().select().from(taskEvents).where(eq(taskEvents.id, incoming.id)).all()).toHaveLength(1);
+});
