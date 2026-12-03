@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,7 +6,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import jwt from "jsonwebtoken";
 import { eq } from "drizzle-orm";
 import { closeDb, getDb, initDb } from "../db/index.js";
-import { missions, users } from "../db/schema/index.js";
+import { habitats, importAttempts, missionDependencies, missions, users } from "../db/schema/index.js";
 import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
 import { getJwtSecret } from "../middleware/jwt-verification.js";
 import * as missionRepo from "../repositories/mission.js";
@@ -17,6 +17,7 @@ import { createHabitat } from "../services/habitatService.js";
 let app: HttpRuntimeHandle;
 let tempDir: string;
 let token: string;
+let userId: string;
 const priorEnv = Object.fromEntries(["SLACK_SIGNING_SECRET", "DISCORD_PUBLIC_KEY", "ORCY_REGISTRATION_TOKEN", "HOST"].map(k => [k, process.env[k]]));
 
 beforeAll(async () => {
@@ -26,13 +27,21 @@ beforeAll(async () => {
   delete process.env.HOST;
   tempDir = mkdtempSync(join(tmpdir(), "orcy-portable-deps-"));
   await initDb(join(tempDir, "orcy.sqlite"));
-  const id = randomUUID();
-  getDb().insert(users).values({ id, username: `user-${id}`, passwordHash: "x", role: "admin" }).run();
-  token = jwt.sign({ sub: id, username: `user-${id}`, role: "admin" }, getJwtSecret(), { issuer: "orcy", expiresIn: "1h" });
+  userId = randomUUID();
+  getDb().insert(users).values({ id: userId, username: `user-${userId}`, passwordHash: "x", role: "admin" }).run();
   app = await createHttpApplication({ logger: false });
   await app.installPluginRoutes([]);
   await app.finalize();
 }, 120_000);
+
+beforeEach(() => {
+  // Give each scenario its own rate-limit bucket while exercising real auth.
+  token = jwt.sign(
+    { sub: userId, username: `user-${userId}`, role: "admin" },
+    getJwtSecret(),
+    { issuer: "orcy", expiresIn: "1h", jwtid: randomUUID() },
+  );
+});
 
 afterAll(async () => {
   await app?.close();
@@ -108,11 +117,29 @@ function v3MissionPair() {
   return { manifest, dependent, prerequisite };
 }
 
-async function importNewMissionPair(payload: object) {
+async function importNewMissionPair(payload: object, missionCount = 2) {
   const imported = await request("POST", "/habitats/import", payload);
   expect(imported.statusCode, imported.body).toBe(201);
-  expect(imported.json()).toMatchObject({ outcome: "published", importedCounts: { missions: 2 } });
+  expect(imported.json()).toMatchObject({ outcome: "published", importedCounts: { missions: missionCount } });
   return imported.json<{ habitatId: string }>().habitatId;
+}
+
+async function expectIntroducedCycleRejection(payload: object) {
+  const publicationCounts = () => {
+    const db = getDb();
+    return [db.$count(habitats), db.$count(missions), db.$count(missionDependencies)];
+  };
+  const before = publicationCounts();
+  const imported = await request("POST", "/habitats/import", payload);
+  expect(imported.statusCode, imported.body).toBe(422);
+  expect(imported.json()).toMatchObject({
+    outcome: "rejected_preflight",
+    errors: [expect.objectContaining({ field: "dependencies", code: "cycle_detected" })],
+  });
+  expect(publicationCounts()).toEqual(before);
+  const attempt = getDb().select().from(importAttempts)
+    .where(eq(importAttempts.id, imported.json().importAttemptId)).get();
+  expect(attempt).toMatchObject({ state: "rejected", createdHabitatId: null });
 }
 
 describe("portable Mission dependency graph", () => {
@@ -205,6 +232,53 @@ describe("portable Mission dependency graph", () => {
       });
     },
   );
+
+  it.each(["mutual blocks", "mixed aliases"] as const)(
+    "rejects a newly introduced v2 cycle through %s before publication",
+    async (aliases) => {
+      const { snapshot, dependent, prerequisite } = await v2MissionPair();
+      prerequisite.blocks = ["Dependent"];
+      if (aliases === "mutual blocks") dependent.blocks = ["Prerequisite"];
+      else prerequisite.dependsOn = ["Dependent"];
+      await expectIntroducedCycleRejection(snapshot);
+    },
+  );
+
+  it.each(["mutual blocks", "mixed aliases"] as const)(
+    "rejects a newly introduced envelope-free v3 cycle through %s before publication",
+    async (aliases) => {
+      const { manifest, dependent, prerequisite } = v3MissionPair();
+      delete manifest.domains.dependencies;
+      prerequisite.blocksSourceIds = [dependent.sourceId];
+      if (aliases === "mutual blocks") dependent.blocksSourceIds = [prerequisite.sourceId];
+      else prerequisite.dependsOnSourceIds = [dependent.sourceId];
+      await expectIntroducedCycleRejection(manifest);
+    },
+  );
+
+  it("admits reciprocal aliases for an already writable v2 cycle", async () => {
+    const { snapshot, dependent, prerequisite } = await v2MissionPair();
+    prerequisite.dependsOn = ["Dependent"];
+    dependent.dependsOn = ["Prerequisite"];
+    prerequisite.blocks = ["Dependent"];
+    dependent.blocks = ["Prerequisite"];
+    await expectMissionEdges(await importNewMissionPair(snapshot), "cycle");
+  });
+
+  it("admits a new acyclic edge attached to an already writable v2 cycle", async () => {
+    const { snapshot, dependent, prerequisite } = await v2MissionPair();
+    prerequisite.dependsOn = ["Dependent"];
+    dependent.dependsOn = ["Prerequisite"];
+    prerequisite.blocks = ["Third"];
+    snapshot.habitat.missions.push({ ...dependent, title: "Third", dependsOn: [] });
+    const habitatId = await importNewMissionPair(snapshot, 3);
+    await expectMissionEdges(habitatId, "cycle");
+    const exported = await request("GET", `/habitats/${habitatId}/export`);
+    expect(exported.statusCode, exported.body).toBe(200);
+    expect(exported.json().habitat.missions).toContainEqual(
+      expect.objectContaining({ title: "Third", dependsOn: ["Prerequisite"] }),
+    );
+  });
 
   it("admits a legacy v2 cycle without a dependencies envelope", async () => {
     const { snapshot, dependent, prerequisite } = await v2MissionPair();

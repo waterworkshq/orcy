@@ -49,7 +49,7 @@ import {
   validationErr,
   validationOk,
 } from "../domainHandler.js";
-import { buildMissionDependencyGraph } from "../missionDependencyGraph.js";
+import { buildMissionDependencyGraph, hasIntroducedMissionCycle } from "../missionDependencyGraph.js";
 import { missionDependencies, missions } from "../../../db/schema/habitat.js";
 import type { TaskPublicationDbClient } from "../../../repositories/taskPublication.js";
 
@@ -461,25 +461,36 @@ export function resolveMissionsReferences(
 
   if (errors.length > 0) return resolutionErr(errors);
 
-  // Publication also calls the insert handler after a replacement's scoped
-  // delete. Use the original import mode here to scope alias normalization.
-  if (ctx.mode === "new") {
-    const graph = buildMissionDependencyGraph(
-      resolvedMissions.map(m => ({
-        id: m.missionServerId,
-        dependsOn: m.dependsOnServerIds,
-        // Preserve the historical no-op for self-blocks when cycle validation
-        // is absent. The validator still sees the original source references.
-        blocks: m.blocksServerIds.filter(id => id !== m.missionServerId),
-      })),
-      ctx.mode,
+  return resolutionOk({ missions: resolvedMissions });
+}
+
+/** Prepares the exact set of Mission edges that fresh-Habitat publication will write. */
+export function normalizeNewMissionDependencies(
+  prepared: PreparedMissions,
+  hasDependenciesEnvelope: boolean,
+): DomainError | undefined {
+  const aliases = prepared.missions.map(m => ({
+    id: m.missionServerId,
+    dependsOn: m.dependsOnServerIds,
+    // A self-block contributed no edge in legacy publication. Strict v3
+    // validation still sees the original reference in the manifest.
+    blocks: m.blocksServerIds.filter(id => id !== m.missionServerId),
+  }));
+  const graph = buildMissionDependencyGraph(aliases, "new");
+
+  // Declared dependencies already run strict cycle validation on the
+  // manifest. Otherwise compare the writable graph to the historical edges.
+  if (!hasDependenciesEnvelope && hasIntroducedMissionCycle(aliases, graph)) {
+    return domainError(
+      "dependencies",
+      "cycle_detected",
+      "Mission blocks references introduce a dependency cycle. Remove a blocks reference in the cycle and retry.",
     );
-    for (const mission of resolvedMissions) {
-      mission.dependsOnServerIds = [...graph.get(mission.missionServerId)!];
-    }
   }
 
-  return resolutionOk({ missions: resolvedMissions });
+  for (const mission of prepared.missions) {
+    mission.dependsOnServerIds = [...graph.get(mission.missionServerId)!];
+  }
 }
 
 // ---------------------------------------------------------------------------

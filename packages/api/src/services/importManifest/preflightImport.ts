@@ -146,7 +146,7 @@ import {
   type PreparedHabitatSettings,
 } from "./domainHandlers/habitatSettings.js";
 import { columnsHandler, type PreparedColumns } from "./domainHandlers/columns.js";
-import { missionsHandler, type PreparedMissions } from "./domainHandlers/missions.js";
+import { missionsHandler, normalizeNewMissionDependencies, type PreparedMissions } from "./domainHandlers/missions.js";
 import { tasksHandler, type PreparedTasks } from "./domainHandlers/tasks.js";
 import { subtasksHandler, type PreparedSubtasks } from "./domainHandlers/subtasks.js";
 import { dependenciesHandler, type PreparedDependencies } from "./domainHandlers/dependencies.js";
@@ -1796,6 +1796,16 @@ export function runPreflightPipeline(
     // (load-bearing for the dependencies handler's cycle detection over the
     // mission graph + the missions handler's columnName validation).
     exposeEnvelopeToCrossDomain(crossDomainState, domainName, envelope);
+  }
+
+  // Use the original import mode. Replacement publication can invoke the
+  // insert handler after a scoped delete, but retains its preflight semantics.
+  if (mode === "new" && preparedDomains.missions) {
+    const cycleError = normalizeNewMissionDependencies(
+      preparedDomains.missions,
+      manifest.domains.dependencies !== undefined,
+    );
+    if (cycleError) errors.push(cycleError);
   }
 
   // Early-return if any structural / reference errors accumulated — there is

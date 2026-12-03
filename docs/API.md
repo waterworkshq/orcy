@@ -503,7 +503,11 @@ reciprocal `dependsOn` reference describe one edge. Either declaration is
 sufficient. Legacy exports refer to Missions by title, while v3 manifests use
 `blocksSourceIds` and `dependsOnSourceIds`. When a v3 manifest includes a
 `dependencies` envelope, preflight rejects cycles in the normalized Mission
-graph.
+graph. Without that envelope, a fresh import returns HTTP 422 with
+`outcome: "rejected_preflight"` and error code `cycle_detected` if a new edge
+from a `blocks` reference belongs to a cycle. An edge already declared by
+`dependsOn` counts once. Cycles made entirely of `dependsOn`
+declarations remain admissible without the envelope.
 
 This route raises the request collection cap to 16,384 elements or keys per
 collection (see [Request Collection Cap](#request-collection-cap)), so that a
