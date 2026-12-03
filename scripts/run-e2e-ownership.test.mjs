@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 // The copied runner only sees disposable commands and mocked HTTP; even its old
 // pkill implementation can invoke only the inert stub in this fixture.
-for (const scenario of ['build-failure', 'launch-failure', 'seed-failure', 'success', 'test-failure', 'interrupt', 'ui-failure', 'cleanup-interrupt', 'api-ready-interrupt', 'ui-ready-interrupt', 'build-interrupt', 'build-parent-success', 'build-parent-failure', 'graceful-drain', 'grace-overflow', 'ipc-disconnect', 'ipc-send-failure', 'observer-hang', 'observer-error', 'interrupt-twice']) {
+for (const scenario of ['build-failure', 'launch-failure', 'seed-failure', 'success', 'test-failure', 'cleanup-failure-test', 'cleanup-failure-success', 'cleanup-failure-interrupt', 'interrupt', 'ui-failure', 'cleanup-interrupt', 'api-ready-interrupt', 'ui-ready-interrupt', 'build-interrupt', 'build-parent-success', 'build-parent-failure', 'graceful-drain', 'grace-overflow', 'ipc-disconnect', 'ipc-send-failure', 'observer-hang', 'observer-error', 'interrupt-twice']) {
   test(`runner owns only its servers: ${scenario}`, { skip: process.platform !== 'linux', timeout: 15000 }, async () => {
     const root = await mkdtemp(join(tmpdir(), 'orcy-e2e-ownership-'));
     const bin = join(root, 'bin');
@@ -22,7 +22,7 @@ for (const scenario of ['build-failure', 'launch-failure', 'seed-failure', 'succ
     await executable('pnpm', `case "$*" in
       build:api) case "$SCENARIO" in build-parent-*) touch "$FIXTURE/build-started"; while [ ! -f "$FIXTURE/release-build" ]; do sleep 0.05; done; [ "$SCENARIO" = build-parent-success ]; exit $? ;; esac; if [ "$SCENARIO" = build-interrupt ]; then touch "$FIXTURE/build-started"; exec sleep 10; fi; [ "$SCENARIO" != build-failure ] ;;
       "exec tsx scripts/seed.ts") touch "$FIXTURE/seed-started"; [ "$SCENARIO" != seed-failure ] && [ "$SCENARIO" != launch-failure ] && [ "$SCENARIO" != ipc-disconnect ] && [ "$SCENARIO" != ipc-send-failure ] ;;
-      "exec playwright test") touch "$FIXTURE/playwright-started"; if [ "$SCENARIO" = test-failure ]; then exit 7; fi ;;
+      "exec playwright test") touch "$FIXTURE/playwright-started"; if [ "$SCENARIO" = test-failure ] || [ "$SCENARIO" = cleanup-failure-test ]; then exit 7; fi ;;
       *) if [ "$SCENARIO" = ui-failure ]; then touch "$FIXTURE/ui-failed"; exit 127; fi; exec "$REAL_NODE" "$FIXTURE/launcher.cjs" ui ;;
     esac`);
     await executable('node', `case "$*" in *install-browser.js*) touch "$FIXTURE/browser-started"; exit 0 ;; *) [ "$SCENARIO" != launch-failure ] || exit 127; exec "$REAL_NODE" "$FIXTURE/launcher.cjs" api ;; esac`);
@@ -37,6 +37,7 @@ for (const scenario of ['build-failure', 'launch-failure', 'seed-failure', 'succ
     `);
     await writeFile(join(root, 'http.cjs'), `
       const http = require('http'); const fs = require('fs'); const { EventEmitter } = require('events');
+      if (process.argv[1]?.endsWith('run-e2e.js') && process.env.SCENARIO.startsWith('cleanup-failure-')) fs.rmSync = () => { throw new Error('synthetic removal failure'); };
       const cp = require('child_process'); const originalSpawn = cp.spawn; const supervisors = [];
       if (process.argv[1]?.endsWith('run-e2e.js')) cp.spawn = (...args) => { const c = originalSpawn(...args); if (args[2]?.stdio?.includes('ipc')) { supervisors.push(c); if (process.env.SCENARIO === 'ipc-send-failure' && supervisors.length === 1) { const send = c.send.bind(c); c.send = (message, callback) => { c.disconnect(); return send(message, (err) => { fs.writeFileSync(process.env.FIXTURE + '/send-error', err?.code || 'none'); callback(err); }); }; } } return c; };
       http.get = (url, cb) => { const req = new EventEmitter(); req.end = () => {
@@ -56,7 +57,7 @@ for (const scenario of ['build-failure', 'launch-failure', 'seed-failure', 'succ
     let output = '';
     runner.stdout.on('data', (chunk) => { output += chunk.toString(); if (scenario === 'interrupt-twice' && output.includes('Received SIGINT') && !output.includes('second-signal-sent')) { output += 'second-signal-sent'; runner.kill('SIGINT'); } });
     if (scenario.endsWith('ready-interrupt')) runner.stdout.on('data', (chunk) => { if (chunk.toString().includes('Received SIGINT')) void writeFile(join(root, 'release-health'), 'yes'); });
-    if (scenario === 'cleanup-interrupt') runner.stdout.on('data', (chunk) => { if (chunk.toString().includes('Cleaning up...')) runner.kill('SIGINT'); });
+    if (scenario === 'cleanup-interrupt' || scenario === 'cleanup-failure-interrupt') runner.stdout.on('data', (chunk) => { if (chunk.toString().includes('Cleaning up...')) runner.kill('SIGINT'); });
     const exit = new Promise((done, reject) => { runner.once('error', reject); runner.once('exit', (code, signal) => done({ code, signal })); });
     try {
       if (scenario.endsWith('ready-interrupt') || scenario === 'build-interrupt' || scenario.startsWith('build-parent-')) {
@@ -74,7 +75,7 @@ for (const scenario of ['build-failure', 'launch-failure', 'seed-failure', 'succ
         runner.kill('SIGINT');
       }
       const result = await exit;
-      assert.equal(result.code, { 'build-failure': 1, 'launch-failure': 1, 'seed-failure': 1, success: 0, 'test-failure': 7, interrupt: 130, 'ui-failure': 1, 'cleanup-interrupt': 130, 'api-ready-interrupt': 130, 'ui-ready-interrupt': 130, 'build-interrupt': 130, 'build-parent-success': 130, 'build-parent-failure': 130, 'graceful-drain': 0, 'grace-overflow': 0, 'ipc-disconnect': 1, 'ipc-send-failure': 1, 'observer-hang': 0, 'observer-error': 0, 'interrupt-twice': 130 }[scenario]);
+      assert.equal(result.code, { 'build-failure': 1, 'launch-failure': 1, 'seed-failure': 1, success: 0, 'test-failure': 7, 'cleanup-failure-test': 7, 'cleanup-failure-success': 1, 'cleanup-failure-interrupt': 130, interrupt: 130, 'ui-failure': 1, 'cleanup-interrupt': 130, 'api-ready-interrupt': 130, 'ui-ready-interrupt': 130, 'build-interrupt': 130, 'build-parent-success': 130, 'build-parent-failure': 130, 'graceful-drain': 0, 'grace-overflow': 0, 'ipc-disconnect': 1, 'ipc-send-failure': 1, 'observer-hang': 0, 'observer-error': 0, 'interrupt-twice': 130 }[scenario]);
       if (scenario === 'interrupt-twice') assert.match(output, /Cleanup already in progress/);
       if (scenario === 'observer-error') {
         const count = (await readFile(join(root, 'observer-errors'), 'utf8')).trim().split(/\n/).length;
@@ -96,7 +97,12 @@ for (const scenario of ['build-failure', 'launch-failure', 'seed-failure', 'succ
       }
       if (scenario === 'ipc-disconnect') assert.equal(await readFile(join(root, 'disconnected'), 'utf8'), 'yes');
       if (scenario === 'ipc-send-failure') assert.equal(await readFile(join(root, 'send-error'), 'utf8'), 'ERR_IPC_CHANNEL_CLOSED');
-      assert.deepEqual(await readdir(join(root, '.e2e-db')), [], 'owned database directory must be removed');
+      if (scenario.startsWith('cleanup-failure-')) {
+        assert.match(output, /Cleanup failed: synthetic removal failure/);
+        assert.equal((await readdir(join(root, '.e2e-db'))).length, 1);
+      } else {
+        assert.deepEqual(await readdir(join(root, '.e2e-db')), [], 'owned database directory must be removed');
+      }
       assert.equal(unrelated.exitCode, null);
       process.kill(unrelated.pid, 0);
       await assert.rejects(readFile(join(root, 'pkill')), { code: 'ENOENT' });

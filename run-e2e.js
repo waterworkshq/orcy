@@ -297,7 +297,7 @@ async function main() {
     log('Cleaning up...');
     // Synchronous commands can leave a delivered SIGINT queued on the loop.
     await new Promise(setImmediate);
-    try { await cleanupRun(); } catch (err) { log(`Cleanup failed: ${err.message}`); exitCode = 1; }
+    try { await cleanupRun(); } catch (err) { log(`Cleanup failed: ${err.message}`); if (exitCode === 0) exitCode = 1; }
     process.exit(interrupted ? 130 : exitCode);
   }
 }
