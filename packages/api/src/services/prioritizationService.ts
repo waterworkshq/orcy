@@ -1,3 +1,4 @@
+import { storedDeadlineEpochMs } from "../lib/storedDeadline.js";
 import { getDb } from "../db/index.js";
 import { tasks, agents, taskDependencies } from "../db/schema/index.js";
 import { eq, inArray, count } from "drizzle-orm";
@@ -164,8 +165,10 @@ function evaluateOverdue(
 ): boolean {
   const mission = context.missionMap.get(task.missionId);
   if (!mission?.dueAt) return false;
+  const dueMs = storedDeadlineEpochMs(mission.dueAt);
+  if (dueMs === null) return false;
   const byDays = condition.byDays ?? 0;
-  const threshold = new Date(mission.dueAt).getTime() + byDays * 86_400_000;
+  const threshold = dueMs + byDays * 86_400_000;
   return Date.now() > threshold;
 }
 
@@ -176,7 +179,9 @@ function evaluateSlaApproaching(
 ): boolean {
   const mission = context.missionMap.get(task.missionId);
   if (!mission?.slaDeadlineAt) return false;
-  const msRemaining = new Date(mission.slaDeadlineAt).getTime() - Date.now();
+  const deadlineMs = storedDeadlineEpochMs(mission.slaDeadlineAt);
+  if (deadlineMs === null) return false;
+  const msRemaining = deadlineMs - Date.now();
   return msRemaining > 0 && msRemaining <= condition.withinHours * 3_600_000;
 }
 
@@ -187,7 +192,9 @@ function evaluateDueSoon(
 ): boolean {
   const mission = context.missionMap.get(task.missionId);
   if (!mission?.dueAt) return false;
-  const msRemaining = new Date(mission.dueAt).getTime() - Date.now();
+  const deadlineMs = storedDeadlineEpochMs(mission.dueAt);
+  if (deadlineMs === null) return false;
+  const msRemaining = deadlineMs - Date.now();
   return msRemaining > 0 && msRemaining <= condition.withinDays * 86_400_000;
 }
 

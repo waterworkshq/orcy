@@ -1,3 +1,4 @@
+import { storedDeadlineEpochMs } from "../lib/storedDeadline.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as taskRepo from "../repositories/task.js";
 import * as missionRepo from "../repositories/mission.js";
@@ -171,7 +172,7 @@ function buildSnapshot(habitatId: string, missionList: any[], allTasks: any[]) {
   const blockedMissions: { title: string; blockedBy: string[] }[] = [];
   const overdueMissions: { title: string; dueAt: string }[] = [];
 
-  const now = new Date();
+  const now = Date.now();
   const missionMap = new Map(missionList.map((f) => [f.id, f]));
 
   for (const mission of missionList) {
@@ -190,7 +191,8 @@ function buildSnapshot(habitatId: string, missionList: any[], allTasks: any[]) {
       }
     }
 
-    if (mission.dueAt && new Date(mission.dueAt) < now && !["done"].includes(mission.status)) {
+    const dueMs = mission.dueAt ? storedDeadlineEpochMs(mission.dueAt) : null;
+    if (dueMs !== null && dueMs < now && mission.status !== "done") {
       overdueMissions.push({ title: mission.title, dueAt: mission.dueAt });
     }
   }

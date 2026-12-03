@@ -1,3 +1,4 @@
+import { storedDeadlineEpochMs } from "../lib/storedDeadline.js";
 import type { Task, TaskPriority, Mission } from "../models/index.js";
 import * as missionRepo from "../repositories/mission.js";
 
@@ -43,7 +44,9 @@ export function scoreTask(
 
 function computeUrgencyWeight(dueAt: string | null): number {
   if (!dueAt) return 0;
-  const ms = new Date(dueAt).getTime() - Date.now();
+  const deadlineMs = storedDeadlineEpochMs(dueAt);
+  if (deadlineMs === null) return 0;
+  const ms = deadlineMs - Date.now();
   if (ms < 0) return 30;
   if (ms < MS_PER_DAY) return 25;
   if (ms < 3 * MS_PER_DAY) return 15;
@@ -54,7 +57,9 @@ function computeUrgencyWeight(dueAt: string | null): number {
 /** Return a 0-35 urgency weight based on how close an SLA deadline is to (or past) now. */
 export function computeSlaUrgencyWeight(slaDeadlineAt: string | null): number {
   if (!slaDeadlineAt) return 0;
-  const ms = new Date(slaDeadlineAt).getTime() - Date.now();
+  const deadlineMs = storedDeadlineEpochMs(slaDeadlineAt);
+  if (deadlineMs === null) return 0;
+  const ms = deadlineMs - Date.now();
   if (ms < 0) return SLA_URGENCY_WEIGHT_MAX;
   if (ms < MS_PER_DAY) return 28;
   if (ms < 3 * MS_PER_DAY) return 18;
