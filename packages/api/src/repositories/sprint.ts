@@ -196,20 +196,20 @@ export function removeMission(sprintId: string, missionId: string): Sprint | nul
   return getById(sprintId);
 }
 
-export function getExpiredActiveSprints(): Sprint[] {
+export function getExpiredActiveSprintIds(): string[] {
   const db = getDb();
   const now = Date.now();
-  // Read only active rows in SQL, then apply the same stored-date contract
-  // as Sprint-ending Automation, including Date.parse-compatible legacy forms.
+  // Read only the fields needed to compare instants. Completion loads the
+  // selected Sprints through its normal path, including their mission lists.
   return db
-    .select()
+    .select({ id: sprints.id, endDate: sprints.endDate })
     .from(sprints)
     .where(eq(sprints.status, "active"))
     .all()
-    .filter(({ endDate }) => {
+    .flatMap(({ id, endDate }) => {
       const endMs = storedSprintEpochMs(endDate);
-      return endMs !== null && endMs < now;
-    }) as Sprint[];
+      return endMs !== null && endMs < now ? [id] : [];
+    });
 }
 
 export function markMissionsCompleted(sprintId: string, missionIds: string[]): void {

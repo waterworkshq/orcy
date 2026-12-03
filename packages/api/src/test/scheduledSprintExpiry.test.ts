@@ -15,6 +15,7 @@ const ENDS_BEFORE_NOW = [
   ["UTC ISO", "2026-06-16T12:00:00.000Z"],
   ["SQLite datetime", "2026-06-16 12:00:00"],
   ["offsetless ISO datetime", "2026-06-16T12:00:00"],
+  ["lowercase ISO separator", "2026-06-16t12:00:00"],
   ["explicit offset", "2026-06-16T17:30:00+05:30"],
   ["legacy non-ISO", "June 16, 2026 12:00:00"],
 ] as const;
@@ -100,6 +101,7 @@ describe("scheduled Sprint completion", () => {
   it.each([
     ["exact cutoff", "2026-06-16 13:00:00"],
     ["future", "2026-06-16 08:00:00.001-05:00"],
+    ["future time-first legacy date", "14:00 06-16-2026"],
     ["unreadable", "!"],
   ])("retains the active Sprint at the %s and still blocks the successor", (_, end) => {
     const { sprint, successor } = createSprints(end);
@@ -107,6 +109,31 @@ describe("scheduled Sprint completion", () => {
     runRegisteredExpiryJob();
     expect(getById(sprint.id)?.status).toBe("active");
     expect(() => startSprint(successor.id)).toThrow("Habitat already has an active sprint");
+  });
+
+  it("expires a date-only Sprint strictly after UTC midnight", () => {
+    const { sprint } = createSprints("2026-06-16");
+    startSprint(sprint.id);
+    const midnight = Date.parse("2026-06-16T00:00:00Z");
+    vi.setSystemTime(midnight);
+    runRegisteredExpiryJob();
+    expect(getById(sprint.id)?.status).toBe("active");
+
+    vi.setSystemTime(midnight + 1);
+    runRegisteredExpiryJob();
+    expect(getById(sprint.id)?.status).toBe("completed");
+  });
+
+  it("can complete an expired Sprint without decoding future Sprint details", () => {
+    const future = createSprints("2026-06-17T00:00:00Z").sprint;
+    const expired = createSprints("2026-06-16T12:00:00Z").sprint;
+    startSprint(future.id);
+    startSprint(expired.id);
+    getDb().run(sql`UPDATE sprints SET committed_mission_ids = 'invalid-json' WHERE id = ${future.id}`);
+
+    runRegisteredExpiryJob();
+
+    expect(getById(expired.id)?.status).toBe("completed");
   });
 
   it("leaves expired planning Sprints eligible for a manual start", () => {

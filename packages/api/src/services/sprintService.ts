@@ -268,20 +268,20 @@ export function removeMissionFromSprint(sprintId: string, missionId: string): Sp
  * Scans for expired active {@link Sprint}s and completes each via {@link completeSprint}, returning the count successfully completed.
  */
 export function autoCompleteSprints(): number {
-  const expired = sprintRepo.getExpiredActiveSprints();
+  const expiredIds = sprintRepo.getExpiredActiveSprintIds();
   let completed = 0;
 
-  for (const sprint of expired) {
+  for (const sprintId of expiredIds) {
     try {
-      completeSprint(sprint.id);
+      completeSprint(sprintId);
       completed++;
     } catch (err) {
-      logger.error({ err, sprintId: sprint.id }, "Failed to auto-complete expired sprint");
+      logger.error({ err, sprintId }, "Failed to auto-complete expired sprint");
     }
   }
 
   if (completed > 0) {
-    logger.info({ completed, total: expired.length }, "Auto-completed expired sprints");
+    logger.info({ completed, total: expiredIds.length }, "Auto-completed expired sprints");
   }
 
   return completed;
