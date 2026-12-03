@@ -103,6 +103,8 @@ describe("scheduled Sprint completion", () => {
     ["future", "2026-06-16 08:00:00.001-05:00"],
     ["future time-first legacy date", "14:00 06-16-2026"],
     ["unreadable", "!"],
+    ["unreadable date with an unclosed comment", "June 16 2026 10:00(open"],
+    ["unreadable date with a balanced comment", "June 16 2026 10:00(closed)"],
   ])("retains the active Sprint at the %s and still blocks the successor", (_, end) => {
     const { sprint, successor } = createSprints(end);
     startSprint(sprint.id);
@@ -117,6 +119,8 @@ describe("scheduled Sprint completion", () => {
     ["named terminal half-hour offset", "June 16 2026 10:00 GMT+5:30", "04:30:00"],
     ["named interior offset", "10:00 GMT-5 06-16-2026", "15:00:00"],
     ["bare interior offset", "10:00-0500 06-16-2026", "15:00:00"],
+    ["admitted unclosed comment", "June 16 2026 10:00 (open", "10:00:00"],
+    ["admitted unclosed comment with an offset", "10:00 GMT-5 06-16-2026 (open", "15:00:00"],
   ])("expires a Sprint strictly after the stored instant (%s)", (_, endDate, utcTime) => {
     const { sprint, successor } = createSprints(endDate);
     startSprint(sprint.id);
