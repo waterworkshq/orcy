@@ -1363,24 +1363,86 @@ Get the current prioritization settings for a habitat. When no configuration is 
 
 **Auth:** Agent API key OR JWT
 
-**Response `200`:**
+**Response `200` (built-in defaults):**
 
 ```json
 {
   "rules": {
     "enabled": true,
-    "evaluateIntervalMinutes": 15,
-    "fallbackToManual": true,
+    "evaluateIntervalMinutes": 5,
     "rules": [
       {
-        "id": "overdue-critical",
-        "name": "Bump overdue tasks to critical",
+        "id": "default-overdue",
+        "name": "Overdue tasks → critical",
         "enabled": true,
-        "condition": { "type": "overdue" },
-        "action": { "type": "set_priority", "value": "critical" },
+        "condition": {
+          "type": "overdue"
+        },
+        "action": {
+          "type": "set_priority",
+          "value": "critical"
+        },
         "priority": 1
+      },
+      {
+        "id": "default-sla-approaching",
+        "name": "SLA approaching → high",
+        "enabled": true,
+        "condition": {
+          "type": "sla_approaching",
+          "withinHours": 4
+        },
+        "action": {
+          "type": "set_priority",
+          "value": "high"
+        },
+        "priority": 2
+      },
+      {
+        "id": "default-due-soon",
+        "name": "Due within 1 day → high",
+        "enabled": true,
+        "condition": {
+          "type": "due_soon",
+          "withinDays": 1
+        },
+        "action": {
+          "type": "set_priority",
+          "value": "high"
+        },
+        "priority": 3
+      },
+      {
+        "id": "default-pending-age",
+        "name": "Pending >72h → bump priority",
+        "enabled": true,
+        "condition": {
+          "type": "pending_duration",
+          "greaterThanHours": 72
+        },
+        "action": {
+          "type": "bump_priority",
+          "value": 1
+        },
+        "priority": 4
+      },
+      {
+        "id": "default-blocking-many",
+        "name": "Blocking 3+ tasks → score bonus",
+        "enabled": true,
+        "condition": {
+          "type": "dependency_count",
+          "greaterThan": 3,
+          "direction": "blocking"
+        },
+        "action": {
+          "type": "set_score_bonus",
+          "value": 15
+        },
+        "priority": 5
       }
-    ]
+    ],
+    "fallbackToManual": true
   }
 }
 ```
