@@ -50,8 +50,41 @@ function mountDashboard(path: string, respond?: (url: URL) => Response | Promise
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   localStorage.clear();
   window.history.replaceState(null, '', '/');
+});
+
+it('offers retry when a previously loaded period fails to refresh', async () => {
+  const now = vi.spyOn(Date, 'now');
+  let attempts = 0;
+  let finishRetry!: (response: Response) => void;
+  const retryResponse = new Promise<Response>((resolve) => { finishRetry = resolve; });
+  const requests = mountDashboard(`/dashboard?habitatId=${habitatId}&period=7d`, (url) => {
+    if (url.pathname !== burndownPath || url.searchParams.get('days') !== '7') return;
+    if (++attempts === 2) return Response.json({ error: 'Rate limited' }, { status: 429 });
+    if (attempts > 2) return retryResponse;
+  });
+
+  expect(await screen.findByText('2.0/day')).toBeVisible();
+  fireEvent.change(screen.getByRole('combobox'), { target: { value: '90d' } });
+  expect(await screen.findByText('In last 90d · matches throughput')).toBeVisible();
+  expect(await screen.findByText('Remaining Tasks')).toBeVisible();
+
+  now.mockReturnValue(Date.now() + 6 * 60 * 1000);
+  fireEvent.change(screen.getByRole('combobox'), { target: { value: '7d' } });
+  expect(await screen.findByRole('alert')).toHaveTextContent('Could not load predictive analytics.');
+  expect(screen.getByText('In last 7d · matches throughput')).toBeVisible();
+  expect(screen.queryByText('Remaining Tasks')).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Retry predictive analytics' }));
+  expect(await screen.findByText('Loading predictive analytics...')).toBeVisible();
+  finishRetry(Response.json({ ...burndown, remainingTasks: 4 }));
+  const remaining = await screen.findByText('Remaining Tasks');
+  expect(within(remaining.parentElement!).getByText('4')).toBeVisible();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  expect(requests.filter((request) => request === `${burndownPath}?days=7`)).toHaveLength(3);
+  expect(requests.filter((request) => request === predictionsPath)).toHaveLength(1);
 });
 
 it.each([

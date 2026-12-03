@@ -45,13 +45,11 @@ function ScopedDashboardPage() {
   const burndownQuery = useHabitatBurndown(habitatId, period === '7d' ? 7 : period === '90d' ? 90 : 30);
   const { data: predictions } = predictionsQuery;
   const { data: burndown } = burndownQuery;
-  const predictionsFailed = !predictions && predictionsQuery.isError;
-  const burndownFailed = !burndown && burndownQuery.isError;
-  const predictiveError = predictionsFailed || burndownFailed;
+  const failedPredictiveQueries = [predictionsQuery, burndownQuery].filter((query) => query.isError);
+  const retryablePredictiveQueries = failedPredictiveQueries.filter((query) => !query.isFetching);
 
   const retryPredictiveAnalytics = () => {
-    if (predictionsFailed) void predictionsQuery.refetch();
-    if (burndownFailed) void burndownQuery.refetch();
+    for (const query of retryablePredictiveQueries) void query.refetch();
   };
 
   const error = statsError ? (statsError as Error).message : null;
@@ -120,7 +118,7 @@ function ScopedDashboardPage() {
 
         {!loading && !error && habitatId && (
           <div className="mt-8">
-            {predictions && burndown ? (
+            {predictions && burndown && failedPredictiveQueries.length === 0 ? (
               <PredictionSection predictions={predictions} burndown={burndown} />
             ) : (
               <Card>
@@ -128,7 +126,7 @@ function ScopedDashboardPage() {
                   <h2 className="text-lg font-semibold text-on-surface">Predictive Analytics</h2>
                 </CardHeader>
                 <CardContent>
-                  {predictiveError ? (
+                  {retryablePredictiveQueries.length > 0 ? (
                     <div className="space-y-3">
                       <p role="alert" className="text-sm text-error">Could not load predictive analytics.</p>
                       <Button type="button" variant="outline" size="sm" onClick={retryPredictiveAnalytics}>
