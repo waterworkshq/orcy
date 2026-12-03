@@ -1,0 +1,200 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { sql } from "drizzle-orm";
+import type { FastifyBaseLogger } from "fastify";
+import { closeDb, getDb, initTestDb } from "../db/index.js";
+import { createHabitat } from "../repositories/habitat.js";
+import { createNotificationEvent, listNotificationEventsByHabitat } from "../repositories/notificationEvent.js";
+import { createNotificationDelivery } from "../repositories/notificationDelivery.js";
+import { createSubscription } from "../repositories/notificationSubscription.js";
+import { getDigestItemsByDigestEvent } from "../repositories/notificationDigest.js";
+import { adminClearDeliveries } from "../services/notificationClearanceService.js";
+import { startAllSchedulers } from "../services/scheduler.js";
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+
+function clock(iso: string) {
+  vi.setSystemTime(new Date(iso));
+}
+
+function mount() {
+  const timer = vi.spyOn(globalThis, "setInterval");
+  const log = { info: vi.fn(), error: vi.fn() };
+  const schedulers = startAllSchedulers(log as unknown as FastifyBaseLogger);
+  const calendar = timer.mock.calls.find(
+    ([callback, delay]) => delay === MINUTE && callback.name === "runCalendarDigests",
+  )?.[0] as (() => void) | undefined;
+  const hourly = timer.mock.calls.find(
+    ([, delay]) => delay === HOUR,
+  )?.[0] as () => void;
+  schedulers.stop();
+  timer.mockRestore();
+  return { calendar, hourly, log };
+}
+
+function fixture(
+  cadence: "hourly" | "daily" | "weekly",
+  options: { localSendTime?: string; timezone?: string } = {},
+) {
+  const habitat = createHabitat({ name: "Digest calendar" });
+  const recipientId = "calendar-user";
+  createSubscription({
+    habitatId: habitat.id, recipientType: "human", recipientId,
+    scope: "recipient_override", eventType: "task.assigned", channels: ["in_app"],
+    cadence, ...options,
+  });
+  function addDelivery() {
+    const event = createNotificationEvent({
+      habitatId: habitat.id, eventType: "task.assigned", sourceType: "task",
+      severity: "info", title: "Calendar fixture", body: "Calendar fixture", createdByType: "system",
+    });
+    return createNotificationDelivery({
+      habitatId: habitat.id, eventId: event.id, recipientType: "human", recipientId, channels: ["in_app"],
+    });
+  }
+  const digests = () => listNotificationEventsByHabitat(habitat.id, { eventType: "digest.ready" }).events;
+  return { habitat, addDelivery, digests };
+}
+
+describe("mounted notification digest timers", () => {
+  beforeEach(async () => { await initTestDb(); });
+  afterEach(() => {
+    vi.useRealTimers();
+    closeDb();
+  });
+
+  it("reaches UTC midnight from a :17 startup phase, independent of the hourly timer", () => {
+    clock("2026-06-14T23:17:40Z");
+    const daily = fixture("daily");
+    const hourly = fixture("hourly");
+    daily.addDelivery();
+    hourly.addDelivery();
+    const jobs = mount();
+    expect(daily.digests()).toHaveLength(0);
+    expect(hourly.digests()).toHaveLength(0);
+
+    // Base mounts only the old hourly callback, which wakes at :17.
+    if (jobs.calendar) {
+      clock("2026-06-15T00:00:40Z");
+      jobs.calendar();
+      expect(hourly.digests()).toHaveLength(0);
+    }
+    clock("2026-06-15T00:17:40Z");
+    jobs.hourly();
+    expect(hourly.digests()).toHaveLength(1);
+    expect(daily.digests()).toHaveLength(1);
+    expect(daily.digests()[0]!.createdAt).toBe("2026-06-15T00:00:40.000Z");
+  });
+
+  it("runs configured weekly digests on local Monday even when UTC is still Sunday", () => {
+    clock("2026-06-14T23:00:00Z");
+    const weekly = fixture("weekly", { timezone: "Asia/Kolkata", localSendTime: "05:00" });
+    weekly.addDelivery();
+    const jobs = mount();
+    const tick = jobs.calendar ?? jobs.hourly;
+    clock("2026-06-14T23:30:00Z");
+    tick();
+    expect(weekly.digests()).toHaveLength(1);
+    clock("2026-06-15T23:30:00Z");
+    tick();
+    expect(weekly.digests()).toHaveLength(1);
+  });
+
+  it.each([
+    ["spring gap", "2026-03-08T06:58:00Z", "02:30", "2026-03-08T07:00:00Z", "2026-03-08T07:30:00Z"],
+    ["fall fold", "2026-11-01T05:28:00Z", "01:30", "2026-11-01T05:30:00Z", "2026-11-01T06:30:00Z"],
+  ])("uses the first valid instant during a %s", (_name, before, localSendTime, due, later) => {
+    clock(before);
+    const daily = fixture("daily", { timezone: "America/New_York", localSendTime });
+    daily.addDelivery();
+    const jobs = mount();
+    const tick = jobs.calendar ?? jobs.hourly;
+    clock(new Date(Date.parse(due) - MINUTE).toISOString());
+    tick();
+    expect(daily.digests()).toHaveLength(0);
+    clock(due);
+    tick();
+    expect(daily.digests()).toHaveLength(1);
+    clock(later);
+    tick();
+    mount();
+    expect(daily.digests()).toHaveLength(1);
+    expect(daily.digests()[0]!.createdAt).toBe(new Date(due).toISOString());
+  });
+
+  it("catches up only the most recent due occurrence and retains its identity through clearance and restart", () => {
+    clock("2026-06-01T11:45:00Z");
+    const daily = fixture("daily", { localSendTime: "12:00" });
+    const first = daily.addDelivery();
+    clock("2026-06-15T15:40:00Z");
+    const newer = daily.addDelivery();
+    const { calendar } = mount();
+    const [digest] = daily.digests();
+    expect(daily.digests()).toHaveLength(1);
+    expect(new Set(getDigestItemsByDigestEvent(digest!.id).map((item) => item.includedDeliveryId)))
+      .toEqual(new Set([first.id, newer.id]));
+    expect(adminClearDeliveries([first.id]).cleared).toBe(1);
+    daily.addDelivery();
+
+    calendar?.();
+    mount();
+    expect(daily.digests().map((row) => row.id)).toEqual([digest!.id]);
+    expect(getDigestItemsByDigestEvent(digest!.id)).toHaveLength(2);
+
+    clock("2026-06-16T12:01:00Z");
+    mount();
+    expect(daily.digests()).toHaveLength(2);
+  });
+
+  it("does not replay expired weekly occurrences or catch up for work arriving after the latest due time", () => {
+    clock("2026-06-01T11:45:00Z");
+    const weekly = fixture("weekly", { localSendTime: "12:00" });
+    const expired = weekly.addDelivery();
+    expect(adminClearDeliveries([expired.id]).cleared).toBe(1);
+
+    clock("2026-06-15T12:01:00Z");
+    weekly.addDelivery();
+    const { calendar } = mount();
+    expect(weekly.digests()).toHaveLength(0);
+    clock("2026-06-16T12:01:00Z");
+    calendar?.();
+    expect(weekly.digests()).toHaveLength(0);
+    clock("2026-06-22T12:01:00Z");
+    mount();
+    expect(weekly.digests()).toHaveLength(1);
+  });
+
+  it("rolls back the event and item links and can retry the same occurrence", () => {
+    clock("2026-06-14T23:17:00Z");
+    const daily = fixture("daily");
+    const first = daily.addDelivery();
+    daily.addDelivery();
+    getDb().run(sql.raw(`CREATE TRIGGER refuse_digest_link BEFORE INSERT ON notification_digest_items
+      WHEN NEW.included_delivery_id = '${first.id}'
+      BEGIN SELECT RAISE(ABORT, 'fixture link failure'); END`));
+    clock("2026-06-15T00:02:00Z");
+    const { calendar, log } = mount();
+    expect(log.error).toHaveBeenCalledOnce();
+    expect(daily.digests()).toHaveLength(0);
+    expect(getDb().all(sql`SELECT id FROM notification_digest_items`)).toHaveLength(0);
+    getDb().run(sql`DROP TRIGGER refuse_digest_link`);
+
+    calendar?.();
+    expect(daily.digests()).toHaveLength(1);
+    expect(getDigestItemsByDigestEvent(daily.digests()[0]!.id)).toHaveLength(2);
+  });
+
+  it("skips malformed stored times and zones while using the UTC weekly default", () => {
+    clock("2026-06-14T23:17:00Z");
+    const invalidTime = fixture("daily", { localSendTime: "00:79" });
+    const invalidZone = fixture("daily", { localSendTime: "00:00", timezone: "Planet/Mars" });
+    const weekly = fixture("weekly", { timezone: "America/New_York" });
+    for (const group of [invalidTime, invalidZone, weekly]) group.addDelivery();
+    const jobs = mount();
+    clock("2026-06-15T00:02:00Z");
+    (jobs.calendar ?? jobs.hourly)();
+    expect(invalidTime.digests()).toHaveLength(0);
+    expect(invalidZone.digests()).toHaveLength(0);
+    expect(weekly.digests()).toHaveLength(1);
+  });
+});

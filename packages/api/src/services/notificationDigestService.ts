@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import { getDb } from "../db/index.js";
+import { latestDigestOccurrence, type DigestCalendarScan } from "./notificationDigestCalendar.js";
 import * as subscriptionRepo from "../repositories/notificationSubscription.js";
 import * as deliveryRepo from "../repositories/notificationDelivery.js";
 import * as eventRepo from "../repositories/notificationEvent.js";
@@ -22,13 +25,13 @@ export function generateHourlyDigests(): DigestGroupResult[] {
 }
 
 /** Generates digest events for all subscriptions on the daily cadence and returns per-recipient results. */
-export function generateDailyDigests(): DigestGroupResult[] {
-  return generateDigestsForCadence("daily");
+export function generateDailyDigests(scan = currentDigestWindow()): DigestGroupResult[] {
+  return generateDigestsForCadence("daily", scan);
 }
 
 /** Generates digest events for all subscriptions on the weekly cadence and returns per-recipient results. */
-export function generateWeeklyDigests(): DigestGroupResult[] {
-  return generateDigestsForCadence("weekly");
+export function generateWeeklyDigests(scan = currentDigestWindow()): DigestGroupResult[] {
+  return generateDigestsForCadence("weekly", scan);
 }
 
 /** Runs hourly, daily, and weekly digest generation and returns the combined per-recipient results. */
@@ -36,12 +39,35 @@ export function generateAllDigests(): DigestGroupResult[] {
   return [...generateHourlyDigests(), ...generateDailyDigests(), ...generateWeeklyDigests()];
 }
 
-function generateDigestsForCadence(cadence: NotificationCadence): DigestGroupResult[] {
+function currentDigestWindow(): DigestCalendarScan {
+  const now = Date.now();
+  return { now, after: now - 5 * 60_000 };
+}
+
+function generateDigestsForCadence(
+  cadence: "hourly" | "daily" | "weekly",
+  scan?: DigestCalendarScan,
+): DigestGroupResult[] {
   const results: DigestGroupResult[] = [];
   const groups = digestGroupsForCadence(cadence);
   if (groups.length === 0) return results;
+  const occurrences = new Map<string, ReturnType<typeof latestDigestOccurrence>>();
   for (const group of groups) {
-    results.push(processDigestGroup(cadence, group));
+    if (cadence === "hourly" || !scan) {
+      results.push(processDigestGroup(cadence, group, null, null));
+      continue;
+    }
+    const key = JSON.stringify([group.timezone, group.localSendTime]);
+    if (!occurrences.has(key)) {
+      occurrences.set(key, latestDigestOccurrence(cadence, group.timezone, group.localSendTime, scan));
+    }
+    const occurrence = occurrences.get(key);
+    const sourceId = occurrence
+      ? createHash("sha256")
+          .update(JSON.stringify([group.habitatId, group.recipientType, group.recipientId, cadence, occurrence.date]))
+          .digest("hex")
+      : null;
+    results.push(processDigestGroup(cadence, group, sourceId, scan.after === null ? occurrence?.instant ?? null : null));
   }
   return results;
 }
@@ -51,7 +77,7 @@ function generateDigestsForCadence(cadence: NotificationCadence): DigestGroupRes
  *  cadence (migration 0087 — the required-default path: a recipient with no
  *  personal subscription row still digests on the mandatory cadence). Delivery
  *  groups carry no timezone/localSendTime (those live on subscription rows),
- *  so their daily/weekly firing uses the existing UTC default windows. */
+ *  so their daily/weekly firing uses the UTC calendar defaults. */
 function digestGroupsForCadence(cadence: NotificationCadence): RecipientGroup[] {
   const groups = groupSubscriptionsByRecipient(findSubscriptionsForCadence(cadence));
   const seen = new Set(groups.map((g) => `${g.habitatId}:${g.recipientType}:${g.recipientId}`));
@@ -107,39 +133,37 @@ function groupSubscriptionsByRecipient(subs: NotificationSubscription[]): Recipi
 function processDigestGroup(
   cadence: NotificationCadence,
   group: RecipientGroup,
+  sourceId: string | null,
+  catchUpInstant: number | null,
 ): DigestGroupResult {
-  const errors: string[] = [];
-  try {
-    if (!shouldProcessAtThisTime(cadence, group.timezone, group.localSendTime)) {
-      return {
-        cadence,
-        habitatId: group.habitatId,
-        recipientType: group.recipientType,
-        recipientId: group.recipientId,
-        deliveriesGrouped: 0,
-        digestEventId: null,
-        errors: [],
-      };
-    }
+  const result: DigestGroupResult = {
+    cadence,
+    habitatId: group.habitatId,
+    recipientType: group.recipientType,
+    recipientId: group.recipientId,
+    deliveriesGrouped: 0,
+    digestEventId: null,
+    errors: [],
+  };
+  if (cadence !== "hourly" && sourceId === null) return result;
 
+  function groupInbox(): DigestGroupResult {
+    if (sourceId && eventRepo.getNotificationEventsBySource("digest", sourceId).length > 0) {
+      return result;
+    }
     const { deliveries } = deliveryRepo.getActiveInbox(
       group.habitatId,
       group.recipientType as any,
       group.recipientId,
       { limit: 200 },
     );
-
     const pending = deliveries.filter((d) => d.status === "pending" || d.status === "delivered");
-    if (pending.length === 0) {
-      return {
-        cadence,
-        habitatId: group.habitatId,
-        recipientType: group.recipientType,
-        recipientId: group.recipientId,
-        deliveriesGrouped: 0,
-        digestEventId: null,
-        errors: [],
-      };
+    if (pending.length === 0) return result;
+
+    // A missed occurrence is eligible if it had an item to digest when due.
+    // Once eligible, keep the existing whole-inbox grouping policy.
+    if (catchUpInstant !== null && !pending.some((d) => Date.parse(d.createdAt) <= catchUpInstant)) {
+      return result;
     }
 
     const titles = pending.map(
@@ -149,6 +173,7 @@ function processDigestGroup(
       habitatId: group.habitatId,
       eventType: "digest.ready",
       sourceType: "digest",
+      ...(sourceId ? { sourceId } : {}),
       severity: "info",
       title: `Digest (${cadence}): ${titles.length} notification(s)`,
       body: `You have ${titles.length} notifications:\n${titles.map((t) => `- ${t}`).join("\n")}`,
@@ -163,67 +188,15 @@ function processDigestGroup(
         includedDeliveryId: d.id,
       });
     }
+    return { ...result, deliveriesGrouped: pending.length, digestEventId: digestEvent.id };
+  }
 
-    return {
-      cadence,
-      habitatId: group.habitatId,
-      recipientType: group.recipientType,
-      recipientId: group.recipientId,
-      deliveriesGrouped: pending.length,
-      digestEventId: digestEvent.id,
-      errors,
-    };
+  try {
+    // The existing repositories share this synchronous SQLite connection.
+    // Reserve the writer before checking the key, and commit it with its items.
+    return sourceId ? getDb().transaction(groupInbox, { behavior: "immediate" }) : groupInbox();
   } catch (err) {
-    errors.push(err instanceof Error ? err.message : String(err));
-    return {
-      cadence,
-      habitatId: group.habitatId,
-      recipientType: group.recipientType,
-      recipientId: group.recipientId,
-      deliveriesGrouped: 0,
-      digestEventId: null,
-      errors,
-    };
+    result.errors.push(err instanceof Error ? err.message : String(err));
+    return result;
   }
-}
-
-/**
- * Determines whether a digest should fire at the current wall-clock minute.
- *
- * Relies on `Date.prototype.toLocaleString(..., { timeZone })` to resolve the
- * caller's preferred local time.  This API depends on **full-icu** support
- * from the Node runtime.  If the runtime was built with the default small-icu
- * (`--with-intl=small-icu`), only the host's system timezone is available
- * and arbitrary IANA timezone strings will produce "Invalid time zone";
- * in that case this function returns `false` so digest cadences quietly
- * fall back to UTC-based defaults.
- */
-function shouldProcessAtThisTime(
-  cadence: NotificationCadence,
-  timezone: string | null,
-  localSendTime: string | null,
-): boolean {
-  if (cadence === "hourly") return true;
-  if ((cadence === "daily" || cadence === "weekly") && localSendTime) {
-    const now = new Date();
-    const tz = timezone ?? "UTC";
-    try {
-      const local = new Date(now.toLocaleString("en-US", { timeZone: tz }));
-      const [h, m] = localSendTime.split(":").map(Number);
-      if (h === undefined || m === undefined) return false;
-      const expected = h * 60 + m;
-      const current = local.getHours() * 60 + local.getMinutes();
-      return Math.abs(current - expected) <= 5;
-    } catch {
-      return false;
-    }
-  }
-  if (cadence === "daily") {
-    return new Date().getUTCHours() === 0 && new Date().getUTCMinutes() < 5;
-  }
-  if (cadence === "weekly") {
-    const d = new Date();
-    return d.getUTCDay() === 1 && d.getUTCHours() === 0 && d.getUTCMinutes() < 5;
-  }
-  return false;
 }

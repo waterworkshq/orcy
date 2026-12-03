@@ -9,7 +9,12 @@ import { startScheduledTaskProcessor as startScheduledTaskPoller } from "./sched
 import { autoCompleteSprints } from "./sprintService.js";
 import { nudgeAllDaemons } from "./daemonNudgeService.js";
 import { generateAllDigests as generateAllHabitatDigests } from "./habitatDigestService.js";
-import { generateAllDigests as generateAllNotificationDigests } from "./notificationDigestService.js";
+import {
+  generateDailyDigests,
+  generateHourlyDigests,
+  generateWeeklyDigests,
+  type DigestGroupResult,
+} from "./notificationDigestService.js";
 import { regenerateAllSkills } from "./habitatSkillService.js";
 import { runAllScans } from "./automationScanService.js";
 import {
@@ -21,7 +26,7 @@ import {
   getStalePluginRunThresholdMinutes,
   scanStalePluginRuns,
 } from "./pluginEnrollmentService.js";
-import { getDb } from "../db/index.js";
+import { getDb, isDatabaseInitialized } from "../db/index.js";
 import { tasks, missions } from "../db/schema/index.js";
 import { and, or, sql, notInArray, eq } from "drizzle-orm";
 import type { Column } from "drizzle-orm";
@@ -265,22 +270,36 @@ export function startAllSchedulers(log: FastifyBaseLogger): { stop: () => void }
     }, 5 * 60_000),
   );
 
-  intervals.push(
-    setInterval(() => {
-      try {
-        const digestResults = generateAllNotificationDigests();
-        const grouped = digestResults.reduce((sum, r) => sum + r.deliveriesGrouped, 0);
-        if (grouped > 0) {
-          log.info(
-            { results: digestResults.length, grouped },
-            "Notification digests generated",
-          );
-        }
-      } catch (err) {
-        log.error({ err }, "Error generating notification digests");
+  function runNotificationDigests(generate: () => DigestGroupResult[]): boolean {
+    try {
+      const results = generate();
+      const grouped = results.reduce((sum, r) => sum + r.deliveriesGrouped, 0);
+      if (grouped > 0) {
+        log.info({ results: results.length, grouped }, "Notification digests generated");
       }
-    }, 60 * 60_000),
-  );
+      const failures = results.filter((result) => result.errors.length > 0);
+      if (failures.length > 0) {
+        log.error({ failures }, "Error generating notification digests");
+      }
+      return failures.length === 0;
+    } catch (err) {
+      log.error({ err }, "Error generating notification digests");
+      return false;
+    }
+  }
+
+  intervals.push(setInterval(() => runNotificationDigests(generateHourlyDigests), 60 * 60_000));
+
+  let lastCalendarScan: number | null = null;
+  function runCalendarDigests() {
+    const now = Date.now();
+    const scan = { now, after: lastCalendarScan };
+    if (runNotificationDigests(() => [...generateDailyDigests(scan), ...generateWeeklyDigests(scan)])) {
+      lastCalendarScan = now;
+    }
+  }
+  if (isDatabaseInitialized()) runCalendarDigests();
+  intervals.push(setInterval(runCalendarDigests, 60_000));
 
   intervals.push(
     setInterval(
