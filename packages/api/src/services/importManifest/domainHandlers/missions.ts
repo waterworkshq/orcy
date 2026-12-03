@@ -587,7 +587,9 @@ export function applyMissions(
   }
 
   // PASS 2 — write dependencies after every Mission row exists for the FKs.
-  // Fresh imports already folded both aliases into dependsOnServerIds.
+  // Fresh imports fold both aliases into dependsOnServerIds in preflight.
+  // Replacement inserts retain dependsOnServerIds alone. A blocks-only
+  // reference still contributes no edge during replacement.
   for (const m of prepared.missions) {
     for (const depId of m.dependsOnServerIds) {
       tx.insert(missionDependencies)

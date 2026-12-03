@@ -4,7 +4,12 @@ interface MissionDependencyAliases {
   blocks: readonly string[];
 }
 
-/** Builds a graph directed from each dependent Mission to its prerequisites. */
+/**
+ * Builds the Mission graph for fresh-import edge normalization and cycle
+ * validation. Fresh imports reverse each blocks reference so every edge
+ * points from a dependent to its prerequisite. Replacement cycle validation
+ * keeps the historical blocker-to-blocked direction for blocks references.
+ */
 export function buildMissionDependencyGraph(
   missions: Iterable<MissionDependencyAliases>,
   mode: "new" | "replacement",
