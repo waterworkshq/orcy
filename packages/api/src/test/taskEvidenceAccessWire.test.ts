@@ -59,6 +59,7 @@ import { agents, codeEvidenceLinks, codeEvidenceGaps, missions, taskEvents } fro
 import { getJwtSecret } from "../middleware/jwt-verification.js";
 import * as pluginManager from "../plugins/pluginManager.js";
 import { sseBroadcaster } from "../sse/broadcaster.js";
+import { taskIdForUrl } from "@orcy/shared";
 
 const MCP_ENTRY = join(import.meta.dirname, "..", "..", "..", "mcp", "src", "index.ts");
 const PREFIXES = ["/api/v1", "/api"] as const;
@@ -460,9 +461,23 @@ describe("Mission evidence child rollup", () => {
     const shadowLink = seedLink("task", "rollup-id");
     for (const prefix of PREFIXES) {
       const mission = await wire(prefix, "GET", `/missions/${child.missionId}/code-evidence`, { token: memberViewerJwt });
-      const actual = await wire(prefix, "GET", "/tasks/feat-feat-rollup-id/code-evidence", { token: memberViewerJwt });
+      const selectedId = mission.body.tasks[0].taskId;
+      const actual = await wire(prefix, "GET", `/tasks/${taskIdForUrl(selectedId)}/code-evidence`, { token: memberViewerJwt });
+      const direct = await wire(prefix, "GET", `/tasks/${taskIdForUrl(selectedId)}`, { token: memberViewerJwt });
+      const plain = await wire(prefix, "GET", `/tasks/${taskIdForUrl("rollup-id")}`, { token: memberBJwt });
+      const plainEvidence = await wire(prefix, "GET", `/tasks/${taskIdForUrl("rollup-id")}/code-evidence`, { token: memberBJwt });
+      const denied = await wire(prefix, "GET", `/tasks/${taskIdForUrl("rollup-id")}`, { token: memberViewerJwt });
+      const deniedChild = await wire(prefix, "GET", `/tasks/${taskIdForUrl(selectedId)}/code-evidence`, { token: memberBJwt });
       const shadowed = await wire(prefix, "GET", "/tasks/feat-rollup-id/code-evidence", { token: memberViewerJwt });
       expect(actual.status).toBe(200);
+      expect(direct.status).toBe(200);
+      expect(direct.body.task.id).toBe(selectedId);
+      expect(plain.status).toBe(200);
+      expect(plain.body.task.id).toBe("rollup-id");
+      expect(plainEvidence.status).toBe(200);
+      expect(plainEvidence.body.groups.flatMap((g: any) => g.items.map((i: any) => i.linkId))).toEqual([shadowLink.id]);
+      expect(denied.status).toBe(403);
+      expect(deniedChild.status).toBe(403);
       expect(shadowed.status).toBe(403);
       expect(mission.body.tasks.map((t: any) => t.taskId)).toEqual(["feat-rollup-id"]);
       const ids = mission.body.rolledUpEvidence.flatMap((g: any) => g.items.map((i: any) => i.linkId));

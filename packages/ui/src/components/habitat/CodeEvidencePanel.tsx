@@ -213,6 +213,7 @@ function InlineEvidenceDialog({
 
 export function CodeEvidencePanel({ targetType, targetId }: CodeEvidencePanelProps) {
   const queryClient = useQueryClient();
+  const [selection, setSelection] = useState<{ missionId: string; taskId: string } | null>(null);
 
   const [linkDialogOpen, setLinkDialogOpen] = useState(false);
   const [notApplicableDialogOpen, setNotApplicableDialogOpen] = useState(false);
@@ -579,6 +580,23 @@ export function CodeEvidencePanel({ targetType, targetId }: CodeEvidencePanelPro
       <CardContent className="p-3 pt-0">
         {actionButtons}
         {dialogs}
+
+        {isMission && evidence && "tasks" in evidence && evidence.tasks.length > 0 && (
+          <div className="mb-4 space-y-2">
+            <h4 className="text-xs font-semibold uppercase text-muted-foreground">Task evidence</h4>
+            <div className="flex flex-wrap gap-2">
+              {evidence.tasks.map((task) => (
+                <Button key={task.taskId} size="sm" variant="ghost"
+                  onClick={() => setSelection({ missionId: targetId, taskId: task.taskId })}>
+                  {task.title}
+                </Button>
+              ))}
+            </div>
+            {selection?.missionId === targetId && evidence.tasks.some((task) => task.taskId === selection.taskId) && (
+              <CodeEvidencePanel key={selection.taskId} targetType="task" targetId={selection.taskId} />
+            )}
+          </div>
+        )}
 
         {isEmpty ? (
           <div className="py-4 text-center text-sm text-muted-foreground">
