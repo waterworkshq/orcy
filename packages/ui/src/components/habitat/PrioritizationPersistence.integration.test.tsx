@@ -173,6 +173,34 @@ describe("Habitat Prioritization persistence", () => {
     expect(engine().getAttribute("aria-checked")).toBe("false");
   });
 
+  it("loads served defaults before the first save and preserves all default rules", async () => {
+    habitats.updateHabitat(habitatId, { prioritizationSettings: null });
+    const { rules: defaults } = await api.habitats.getPrioritizationRules(habitatId);
+    const readRules = vi.spyOn(api.habitats, "getPrioritizationRules")
+      .mockRejectedValueOnce(new Error("Fixture read unavailable"));
+
+    mountSettings();
+    await openPrioritization();
+    expect(await screen.findByText("Failed to load prioritization rules.")).toBeTruthy();
+    await save();
+    expect(requests.filter(({ method }) => method === "PUT")).toEqual([]);
+    expect(habitats.getHabitatById(habitatId).prioritizationSettings).toBeNull();
+
+    fireEvent.click(button("Retry"));
+    const enabledToggle = await screen.findByRole("switch", { name: "Enable Prioritization Engine" });
+    expect(enabledToggle.getAttribute("aria-checked")).toBe(String(defaults.enabled));
+    expect(readRules).toHaveBeenCalledTimes(2);
+    expect(interval()).toHaveProperty("value", String(defaults.evaluateIntervalMinutes));
+    expect(screen.getByText(defaults.rules[0]!.name)).toBeTruthy();
+
+    fireEvent.change(interval(), { target: { value: "12" } });
+    await save();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const expected = { ...defaults, evaluateIntervalMinutes: 12 };
+    expect(await api.habitats.getPrioritizationRules(habitatId)).toEqual({ rules: expected });
+    expect(habitats.getHabitatById(habitatId).prioritizationSettings).toEqual(expected);
+  });
+
   it("keeps invalid and refused saves visible and preserves the row", async () => {
     const success = vi.spyOn(notify, "success");
     mountSettings();

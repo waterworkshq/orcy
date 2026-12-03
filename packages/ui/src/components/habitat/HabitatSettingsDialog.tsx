@@ -300,6 +300,7 @@ export function HabitatSettingsDialog({
             <PrioritizationTab
               ref={prioritizationRef}
               habitatId={habitat.id}
+              isActive={open && activeTab === "prioritization"}
               boardPrioritizationSettings={habitat.prioritizationSettings}
               onSaved={(prioritizationSettings) =>
                 handleOtherTabUpdate({ ...habitat, prioritizationSettings })

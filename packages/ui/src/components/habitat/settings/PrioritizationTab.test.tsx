@@ -1,8 +1,16 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup, fireEvent, act } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { render as renderComponent, screen, cleanup, fireEvent, act } from '@testing-library/react';
 import { PrioritizationTab } from './PrioritizationTab.js';
 import type { PrioritizationSettings } from '../../../types/index.js';
+
+function render(children: React.ReactNode) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return renderComponent(children, {
+    wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+  });
+}
 
 const mockUpdate = vi.fn();
 const mockNotifySuccess = vi.fn();
@@ -154,7 +162,7 @@ describe('PrioritizationTab', () => {
     render(
       <PrioritizationTab
         habitatId="b1"
-        boardPrioritizationSettings={null}
+        boardPrioritizationSettings={{ ...defaultSettings, enabled: false }}
         onSaved={mockOnSaved}
       />
     );
@@ -176,7 +184,7 @@ describe('PrioritizationTab', () => {
     rerender(
       <PrioritizationTab
         habitatId="b1"
-        boardPrioritizationSettings={null}
+        boardPrioritizationSettings={{ ...defaultSettings, enabled: false }}
         onSaved={mockOnSaved}
       />
     );
@@ -397,6 +405,26 @@ describe('PrioritizationTab', () => {
       })
     );
     expect(mockNotifySuccess).toHaveBeenCalledWith('Prioritization rules saved');
+  });
+
+  it('reports a persisted save even if the parent update fails', async () => {
+    mockUpdate.mockResolvedValueOnce({ rules: defaultSettings });
+    const ref = React.createRef<{ save: () => Promise<void> }>();
+    render(
+      <PrioritizationTab
+        ref={ref}
+        habitatId="b1"
+        boardPrioritizationSettings={defaultSettings}
+        onSaved={() => { throw new Error('Parent update failed'); }}
+      />
+    );
+
+    await act(async () => {
+      await expect(ref.current!.save()).rejects.toThrow('Parent update failed');
+    });
+    expect(mockNotifySuccess).toHaveBeenCalledWith('Prioritization rules saved');
+    expect(mockNotifyError).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('clears validation for a draft replaced by an in-flight save response', async () => {

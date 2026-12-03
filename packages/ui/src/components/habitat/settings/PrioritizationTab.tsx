@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useCallback, useImperativeHandle, forwardRef } from "react";
+import React, { useState, useLayoutEffect, useCallback, useImperativeHandle, forwardRef } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   DndContext,
   type DragEndEvent,
@@ -14,6 +15,7 @@ import { GripVertical, Trash2, Plus, ChevronDown, ChevronRight, AlertTriangle } 
 import { ToggleSwitch } from "../../ui/ToggleSwitch.js";
 import { Button } from "../../ui/Button.js";
 import { api } from "../../../api/index.js";
+import { queryKeys } from "../../../lib/queryKeys.js";
 import { notify } from "../../../lib/toast.js";
 import { useSessionLiveness } from "../../../lib/sessionState.js";
 import type {
@@ -25,6 +27,7 @@ import type {
 
 interface PrioritizationTabProps {
   habitatId: string;
+  isActive?: boolean;
   boardPrioritizationSettings: PrioritizationSettings | null;
   onSaved: (settings: PrioritizationSettings) => void;
 }
@@ -558,7 +561,7 @@ function SortableRuleCard({
 
 export const PrioritizationTab = forwardRef<PrioritizationTabHandle, PrioritizationTabProps>(
   function PrioritizationTab(
-    { habitatId, boardPrioritizationSettings, onSaved },
+    { habitatId, isActive = true, boardPrioritizationSettings, onSaved },
     ref,
   ) {
     const [enabled, setEnabled] = useState(true);
@@ -572,21 +575,25 @@ export const PrioritizationTab = forwardRef<PrioritizationTabHandle, Prioritizat
 
     const isSessionActive = useSessionLiveness();
 
-    useEffect(() => {
-      if (boardPrioritizationSettings) {
-        setEnabled(boardPrioritizationSettings.enabled);
-        setFallbackToManual(boardPrioritizationSettings.fallbackToManual);
-        setEvaluateInterval(boardPrioritizationSettings.evaluateIntervalMinutes.toString());
-        setRules(boardPrioritizationSettings.rules);
-      } else {
-        setEnabled(false);
-        setFallbackToManual(true);
-        setEvaluateInterval("5");
-        setRules([]);
-      }
+    const queryClient = useQueryClient();
+    const rulesQuery = useQuery({
+      queryKey: queryKeys.habitats.prioritizationRules(habitatId),
+      queryFn: async ({ signal }) =>
+        (await api.habitats.getPrioritizationRules(habitatId, signal)).rules,
+      enabled: isActive && boardPrioritizationSettings === null,
+      refetchOnWindowFocus: false,
+    });
+    const initialSettings = boardPrioritizationSettings ?? rulesQuery.data;
+
+    useLayoutEffect(() => {
+      if (!initialSettings) return;
+      setEnabled(initialSettings.enabled);
+      setFallbackToManual(initialSettings.fallbackToManual);
+      setEvaluateInterval(String(initialSettings.evaluateIntervalMinutes));
+      setRules(initialSettings.rules);
       setValidationError(null);
       setExpandedId(null);
-    }, [boardPrioritizationSettings]);
+    }, [initialSettings]);
 
     const sensors = useSensors(
       useSensor(PointerSensor, { activationConstraint: { distance: 8 } }),
@@ -650,6 +657,7 @@ export const PrioritizationTab = forwardRef<PrioritizationTabHandle, Prioritizat
     }
 
     const handleSave = useCallback(async () => {
+      if (!initialSettings) return;
       setValidationError(null);
 
       let rulesToSave = rules;
@@ -696,28 +704,34 @@ export const PrioritizationTab = forwardRef<PrioritizationTabHandle, Prioritizat
         fallbackToManual,
       };
 
+      let saved: PrioritizationSettings;
       try {
-        const { rules: saved } = await api.habitats.updatePrioritizationRules(habitatId, settings);
-        if (!isSessionActive()) return;
-        setEnabled(saved.enabled);
-        setFallbackToManual(saved.fallbackToManual);
-        setEvaluateInterval(String(saved.evaluateIntervalMinutes));
-        setRules(saved.rules);
-        setAdvancedText(JSON.stringify(saved.rules, null, 2));
-        setValidationError(null);
-        onSaved(saved);
-        notify.success("Prioritization rules saved");
+        ({ rules: saved } = await api.habitats.updatePrioritizationRules(habitatId, settings));
+        if (!saved) throw new Error("The server did not return saved prioritization rules");
       } catch (err) {
         if (!isSessionActive()) return;
         const message =
           err instanceof Error && err.message ? err.message : "Failed to save prioritization rules";
         setValidationError(message);
         notify.error(message);
+        return;
       }
+      if (!isSessionActive()) return;
+      setEnabled(saved.enabled);
+      setFallbackToManual(saved.fallbackToManual);
+      setEvaluateInterval(String(saved.evaluateIntervalMinutes));
+      setRules(saved.rules);
+      setAdvancedText(JSON.stringify(saved.rules, null, 2));
+      setValidationError(null);
+      queryClient.setQueryData(queryKeys.habitats.prioritizationRules(habitatId), saved);
+      notify.success("Prioritization rules saved");
+      onSaved(saved);
     }, [
+      initialSettings,
       habitatId,
       isSessionActive,
       onSaved,
+      queryClient,
       enabled,
       evaluateInterval,
       rules,
@@ -727,6 +741,19 @@ export const PrioritizationTab = forwardRef<PrioritizationTabHandle, Prioritizat
     ]);
 
     useImperativeHandle(ref, () => ({ save: handleSave }), [handleSave]);
+
+    if (!initialSettings) {
+      return rulesQuery.isError ? (
+        <div className="space-y-2">
+          <p role="alert" className="text-sm text-destructive">Failed to load prioritization rules.</p>
+          <Button loading={rulesQuery.isFetching} onClick={() => void rulesQuery.refetch()}>
+            Retry
+          </Button>
+        </div>
+      ) : (
+        <p role="status" className="text-sm text-muted-foreground">Loading prioritization rules…</p>
+      );
+    }
 
     return (
       <div className="space-y-4">

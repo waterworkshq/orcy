@@ -1449,7 +1449,7 @@ Get the current prioritization settings for a habitat. When no configuration is 
 
 ### PUT /habitats/:id/rules
 
-Update prioritization settings while preserving other Habitat settings. Habitat Settings uses this endpoint to save the Prioritization tab and reads persisted `prioritizationSettings` from the Habitat detail response when reopened.
+Update prioritization settings while preserving other Habitat settings. Habitat Settings uses this endpoint to save the Prioritization tab and reads persisted `prioritizationSettings` from the Habitat detail response when reopened. When the detail response has no stored settings, the editor loads the current rules through GET before allowing a save.
 
 **Auth:** JWT required (human)
 
