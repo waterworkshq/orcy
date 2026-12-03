@@ -23,7 +23,7 @@ import { createOrganization } from "../repositories/organization.js";
 import { createTeam } from "../repositories/team.js";
 import { addMember } from "../repositories/teamMember.js";
 import { createUser } from "../repositories/user.js";
-import { getPulseById } from "../repositories/pulse.js";
+import * as pulseRepo from "../repositories/pulse.js";
 import { broadcastPulse, createPulseBatchAtomic, postMissionPulseSignal } from "../services/pulseService.js";
 import { sseBroadcaster } from "../sse/broadcaster.js";
 import * as chatService from "../services/chatService.js";
@@ -277,7 +277,30 @@ it("keeps targeted threads, remote and system producers, and automation-created 
   });
   const targeted = await postPulse(scope, "Addressed directly", { toAgentId: agent.id });
   const reply = await postPulse(scope, "Unaddressed reply in targeted thread", { replyToId: targeted });
-  await postPulse(scope, "Nested reply in targeted thread", { replyToId: reply });
+  const getPulse = vi.spyOn(pulseRepo, "getPulseById");
+  try {
+    await postPulse(scope, "Nested reply in targeted thread", { replyToId: reply });
+    // Reply admission reads the immediate parent. The ancestry check must
+    // avoid adding one repository read per parent.
+    expect(getPulse).toHaveBeenCalledTimes(1);
+  } finally {
+    getPulse.mockRestore();
+  }
+  const otherMission = createMission({ habitatId, title: "Other Mission", createdBy: "operator" });
+  const parentFields = {
+    habitatId, fromType: "human" as const, fromId: "operator", signalType: "context" as const,
+  };
+  const outside = pulseRepo.createPulse({
+    ...parentFields, missionId: otherMission.id, subject: "Root in a different Mission",
+  });
+  await postPulse(scope, "Reply spanning Missions", { replyToId: outside.id });
+
+  const cycle = pulseRepo.createPulse({
+    ...parentFields, missionId: mission.id, subject: "Cyclic stored ancestry",
+  });
+  getDb().run(sql`UPDATE pulses SET reply_to_id = id WHERE id = ${cycle.id}`);
+  await postPulse(scope, "Reply into a stored cycle", { replyToId: cycle.id });
+
   postMissionPulseSignal({
     missionId: mission.id, caller: { type: "remote_human", id: "remote-test" },
     body: { signalType: "context", subject: "Remote service path" },
@@ -289,21 +312,23 @@ it("keeps targeted threads, remote and system producers, and automation-created 
   const taskId = await producers[1].produce();
   const runs = await listRuns(createSignalRule);
   expect(runs).toEqual([expect.objectContaining({ status: "succeeded", targetId: taskId })]);
-  const generated = getPulseById(runs[0].actionResults[0].result.pulseId);
+  const generated = pulseRepo.getPulseById(runs[0].actionResults[0].result.pulseId);
   expect(generated).toMatchObject({ fromType: "system", fromId: `automation:${createSignalRule}`, isAuto: true });
   broadcastPulse(generated!);
   expect(await listRuns(pulseRule)).toEqual([]);
 
   const humanTarget = await postPulse(scope, "Ordinary Mission Pulse");
+  const humanReply = await postPulse(scope, "Ordinary Mission reply", { replyToId: humanTarget });
   const agentPost = await app.inject({
     method: "POST", url: `${scope}/pulse`, headers: { "x-agent-api-key": plainApiKey },
     payload: { signalType: "context", subject: "Ordinary Agent Pulse" },
   });
   expect(agentPost.statusCode, agentPost.body).toBe(201);
   const pulseRuns = await listRuns(pulseRule);
-  expect(pulseRuns).toHaveLength(2);
+  expect(pulseRuns).toHaveLength(3);
   expect(pulseRuns).toEqual(expect.arrayContaining([
     expect.objectContaining({ status: "succeeded", targetId: humanTarget }),
+    expect.objectContaining({ status: "succeeded", targetId: humanReply }),
     expect.objectContaining({ status: "succeeded", targetId: agentPost.json().pulse.id }),
   ]));
 });

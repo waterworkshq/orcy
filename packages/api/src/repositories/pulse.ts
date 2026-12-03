@@ -241,6 +241,29 @@ export function getPulseById(id: string): Pulse | null {
   return rows.length > 0 ? rowToPulse(rows[0]) : null;
 }
 
+/** A reply can reach Automation only if its eligible ancestry reaches a root. */
+export function hasOrdinaryPulseAncestry(pulse: Pulse): boolean {
+  // UNION visits each ancestor once, including when stored reply links cycle.
+  const root = getDb().get<{ found: number }>(sql`
+    WITH RECURSIVE ancestry(id, reply_to_id) AS (
+      VALUES (${pulse.id}, ${pulse.replyToId})
+      UNION
+      SELECT parent.id, parent.reply_to_id
+      FROM ${pulses} AS parent
+      JOIN ancestry ON parent.id = ancestry.reply_to_id
+      WHERE parent.habitat_id = ${pulse.habitatId}
+        AND parent.scope = ${pulse.scope}
+        AND parent.mission_id IS ${pulse.missionId}
+        AND COALESCE(parent.to_type, '') = ''
+        AND COALESCE(parent.to_id, '') = ''
+        AND parent.is_auto = 0
+        AND parent.from_type <> 'system'
+    )
+    SELECT 1 AS found FROM ancestry WHERE reply_to_id IS NULL OR reply_to_id = '' LIMIT 1
+  `);
+  return root?.found === 1;
+}
+
 export function getPulsesByMission(
   missionId: string,
   filters?: PulseFilters,

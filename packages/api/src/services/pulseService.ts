@@ -214,27 +214,11 @@ function resolveRecipient(body: PulsePostInput): { toType?: "human" | "agent"; t
 
 function isOrdinaryPulse(pulse: pulseRepo.Pulse): boolean {
   if (pulse.fromType !== "human" && pulse.fromType !== "agent") return false;
+  if (pulse.toType || pulse.toId || pulse.isAuto) return false;
   if (pulse.fromType === "human" && !humanCanAccessHabitat(pulse.habitatId, pulse.fromId)) {
     return false;
   }
-
-  // Replies inherit the privacy boundary of their thread, even without a recipient.
-  const seen = new Set<string>();
-  let current = pulse;
-  while (true) {
-    if (current.toType || current.toId || current.isAuto || current.fromType === "system") {
-      return false;
-    }
-    if (!current.replyToId) return true;
-    if (seen.has(current.replyToId)) return false;
-    seen.add(current.replyToId);
-    const parent = pulseRepo.getPulseById(current.replyToId);
-    if (!parent || parent.habitatId !== pulse.habitatId || parent.scope !== pulse.scope ||
-        parent.missionId !== pulse.missionId) {
-      return false;
-    }
-    current = parent;
-  }
+  return !pulse.replyToId || pulseRepo.hasOrdinaryPulseAncestry(pulse);
 }
 
 export function broadcastPulse(pulse: pulseRepo.Pulse, ordinaryPost = false): void {
