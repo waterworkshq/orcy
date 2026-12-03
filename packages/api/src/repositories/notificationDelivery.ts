@@ -433,7 +433,10 @@ export function clearDelivery(deliveryId: string): NotificationDelivery | null {
  * non-terminal channel units: the admin path's channel-unit policy is
  * unresolved and stays outside this transition.
  */
-export function transitionDeliveryToCleared(deliveryId: string): boolean {
+export function transitionDeliveryToCleared(
+  deliveryId: string,
+  expectedAcknowledgement?: { clearAfter: string },
+): boolean {
   const db = getDb();
   const now = new Date().toISOString();
 
@@ -444,7 +447,9 @@ export function transitionDeliveryToCleared(deliveryId: string): boolean {
         clearedAt: now,
         updatedAt: now,
       })
-      .where(liveDeliveryPredicate(deliveryId))
+      .where(expectedAcknowledgement
+        ? and(liveDeliveryPredicate(deliveryId), eq(notificationDeliveries.status, "acknowledged"), eq(notificationDeliveries.clearAfter, expectedAcknowledgement.clearAfter))
+        : liveDeliveryPredicate(deliveryId))
       .returning({ id: notificationDeliveries.id })
       .all();
     return applied.length > 0;
