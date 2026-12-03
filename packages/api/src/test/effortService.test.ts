@@ -445,7 +445,7 @@ describe("getTaskEffortReport", () => {
 });
 
 describe("getMissionEffortReport", () => {
-  it("returns null for mission with no tasks", () => {
+  it("returns the empty report for an existing mission with no tasks", () => {
     const mission = missionRepo.createMission({
       habitatId,
       columnId,
@@ -453,7 +453,22 @@ describe("getMissionEffortReport", () => {
       createdBy: "test-user",
     });
     const report = effortService.getMissionEffortReport(mission.id);
-    expect(report).toBeNull();
+    expect(report).not.toBeNull();
+    expect(report!.target).toEqual({ type: "mission", id: mission.id });
+    expect(report!.estimate.plannedMinutes).toBeNull();
+    expect(report!.totals).toEqual({
+      loggedEffortMinutes: 0,
+      inferredPresenceMinutes: 0,
+      correctionAdjustmentMinutes: 0,
+      totalAccountedMinutes: 0,
+    });
+    expect(report!.tasks).toEqual([]);
+    expect(report!.byActor).toEqual([]);
+    expect(report!.warnings).toEqual([]);
+  });
+
+  it("returns null for a missing mission", () => {
+    expect(effortService.getMissionEffortReport("missing-mission-id")).toBeNull();
   });
 
   it("aggregates task totals into mission totals", () => {

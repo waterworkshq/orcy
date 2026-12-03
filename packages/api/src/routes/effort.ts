@@ -2,7 +2,6 @@ import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
 import * as effortService from "../services/effortService.js";
-import * as missionRepo from "../repositories/mission.js";
 import { notFound } from "../errors.js";
 import type { CodeEvidenceActorType } from "@orcy/shared";
 import { applyDeclaredAuthPolicies } from "../authPolicy.js";
@@ -148,12 +147,12 @@ export async function effortRoutes(fastify: FastifyInstance): Promise<void> {
       config: { authPolicy: "local_actor" },
     },
     async (request) => {
-      const mission = missionRepo.getMissionById(request.params.id);
-      if (!mission) {
+      const report = effortService.getMissionEffortReport(request.params.id);
+      if (!report) {
         throw notFound("Mission not found");
       }
 
-      return effortService.getMissionEffortReport(request.params.id);
+      return report;
     },
   );
 }

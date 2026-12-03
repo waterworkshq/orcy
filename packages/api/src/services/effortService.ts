@@ -1,4 +1,5 @@
 import * as effortRepo from "../repositories/effortEntry.js";
+import * as missionRepo from "../repositories/mission.js";
 import * as taskRepo from "../repositories/task.js";
 import { sseBroadcaster } from "../sse/broadcaster.js";
 import { getHabitatIdForTask } from "../repositories/task.js";
@@ -202,10 +203,17 @@ export function getTaskEffortReport(taskId: string): EffortReport | null {
   };
 }
 
-/** Build a {@link MissionEffortReport} by aggregating per-task effort totals across all tasks in a mission. */
+/**
+ * Build a {@link MissionEffortReport} by aggregating per-task effort totals across all tasks in a mission.
+ *
+ * Returns `null` only when the Mission does not exist. An existing Mission always yields a report —
+ * one without Tasks returns the documented empty aggregate (null planned estimate, zero totals, and
+ * empty `tasks`/`byActor`/`warnings` arrays) rather than `null`.
+ */
 export function getMissionEffortReport(missionId: string): MissionEffortReport | null {
+  if (!missionRepo.getMissionById(missionId)) return null;
+
   const missionTasks = taskRepo.getTasksByMissionId(missionId);
-  if (!missionTasks || missionTasks.length === 0) return null;
 
   const taskReports: MissionEffortReport["tasks"] = [];
   let totalLogged = 0;
