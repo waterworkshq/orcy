@@ -30,15 +30,20 @@ function withoutTrailingComments(value: string): string {
 }
 
 /**
- * True when the text ends in an explicit offset or a named zone. A numeric
- * offset only counts after a time component: a dashed date such as
- * `06-16-2026` also ends in a sign and four digits, and reading that year as
- * an offset would hand the value to `Date.parse` as host-local time.
+ * True when the text ends in an explicit offset or a named zone. A
+ * numeric suffix must be separated from the date or attached to the time.
+ * In time-first text such as `10:00 06-16-2026`, the attached year is
+ * part of the date even though a time appears earlier.
  */
 function hasExplicitOffset(text: string): boolean {
   if (/(?:Z|(?:GMT|UTC)(?:[+-]\d{2}:?\d{2})?|[ECMP][SD]T)$/i.test(text)) return true;
   const numeric = /[+-]\d{1,2}(?::?\d{2})?$/.exec(text);
-  return numeric !== null && /\d{1,2}:\d{2}/.test(text.slice(0, numeric.index));
+  if (!numeric) return false;
+  const beforeOffset = text.slice(0, numeric.index);
+  return (
+    /\d{1,2}:\d{2}/.test(beforeOffset) &&
+    /(?:\s|:\d{2}(?:\.\d+)?|\b[AP]M)$/i.test(beforeOffset)
+  );
 }
 
 /**
@@ -55,9 +60,11 @@ function hasExplicitOffset(text: string): boolean {
  * local zone. Anything else is null.
  */
 export function storedSprintEpochMs(value: string): number | null {
-  const canonical = storedDeadlineEpochMs(value);
+  // Date.parse accepts a lowercase separator, but the SQLite-shaped reader uses T.
+  const normalized = value.replace(/^(\d{4}-\d{2}-\d{2})t(?=\d{2}:)/, "$1T");
+  const canonical = storedDeadlineEpochMs(normalized);
   if (canonical !== null) return canonical;
-  const text = withoutTrailingComments(value);
+  const text = withoutTrailingComments(normalized);
   if (text === "") return null;
   const parsed = Date.parse(hasExplicitOffset(text) ? text : `${text} UTC`);
   return Number.isNaN(parsed) ? null : parsed;
