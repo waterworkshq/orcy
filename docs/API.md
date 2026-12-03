@@ -491,14 +491,23 @@ Selecting `comments` includes the full Task comment history even when
 
 ### POST /habitats/import
 
-Create a new Habitat from an export document (versions 1 and 2 are
-supported). Returns the canonical `{ habitat, columns, imported,
-warnings }` shape. Import deduplicates existing missions by title and
-emits `habitat.created` after commit.
+Create a new Habitat from an export document or import manifest.
 
 **Auth:** Human JWT required.
 
-**Request:** `HabitatExportData` payload (see `GET /habitats/:id/export`).
+**Request:** A legacy `HabitatExportData` payload (see `GET /habitats/:id/export`)
+or a v3 manifest with `mode: "new"`.
+
+For a new Habitat, a `blocks` reference to another Mission and that Mission's
+reciprocal `dependsOn` reference describe one edge. Either declaration is
+sufficient. Legacy exports refer to Missions by title, while v3 manifests use
+`blocksSourceIds` and `dependsOnSourceIds`. When a v3 manifest includes a
+`dependencies` envelope, preflight rejects cycles in the normalized Mission
+graph. Without that envelope, a fresh import returns HTTP 422 with
+`outcome: "rejected_preflight"` and error code `cycle_detected` if a new edge
+from a `blocks` reference belongs to a cycle. An edge already declared by
+`dependsOn` counts once. Cycles made entirely of `dependsOn`
+declarations remain admissible without the envelope.
 
 This route raises the request collection cap to 16,384 elements or keys per
 collection (see [Request Collection Cap](#request-collection-cap)), so that a
@@ -510,17 +519,30 @@ reach it inside the body limit.
 
 ```json
 {
-  "habitat": { "id": "...", "name": "...", "...": "..." },
-  "columns": [ { "id": "...", "name": "...", "...": "..." } ],
-  "imported": {
+  "outcome": "published",
+  "importAttempt": { "id": "...", "state": "published" },
+  "habitatId": "...",
+  "importedCounts": {
     "missions": 12,
     "tasks": 84,
     "comments": 0,
     "templates": 2
-  },
-  "warnings": []
+  }
 }
 ```
+
+**Response `422` — Mission dependency cycle.** The response includes
+`outcome: "rejected_preflight"`, `importAttemptId`, and an `errors` entry with
+field `dependencies` and code `cycle_detected`. For a cycle introduced by a
+`blocks` reference without a `dependencies` envelope, the message names the
+blocking Mission first. Each Mission is identified by its one-based position
+in the manifest's Mission list after legacy adaptation and a source ID preview
+limited to 80 UTF-16 code units before any ellipsis. Control and format
+characters and line and paragraph separators appear as spaces in the preview.
+The blocking Mission's `blocks` or `blocksSourceIds` list contains the
+reference to remove.
+The import leaves a rejected attempt record. It writes no Habitat, Mission,
+or Mission dependency rows.
 
 **Response `400` — `AMBIGUOUS_LEGACY_TITLE`:** A legacy v1/v2 export
 contains a title-based reference that matches multiple Tasks or Missions,

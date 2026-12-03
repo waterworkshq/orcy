@@ -49,6 +49,7 @@ import {
   validationErr,
   validationOk,
 } from "../domainHandler.js";
+import { buildMissionDependencyGraph, findIntroducedMissionCycleEdge } from "../missionDependencyGraph.js";
 import { missionDependencies, missions } from "../../../db/schema/habitat.js";
 import type { TaskPublicationDbClient } from "../../../repositories/taskPublication.js";
 
@@ -90,7 +91,7 @@ export interface PreparedMission {
   labels: string[];
   /** Structural source IDs (rewritten to server IDs in resolveReferences). */
   dependsOnSourceIds: string[];
-  /** Resolved server IDs (null until resolveReferences runs). */
+  /** Resolved prerequisites, including reverse blocks references for new Habitats. */
   dependsOnServerIds: string[];
   blocksSourceIds: string[];
   blocksServerIds: string[];
@@ -459,7 +460,49 @@ export function resolveMissionsReferences(
   });
 
   if (errors.length > 0) return resolutionErr(errors);
+
   return resolutionOk({ missions: resolvedMissions });
+}
+
+function describeMissionEntry(entries: readonly PreparedMission[], serverId: string): string {
+  const index = entries.findIndex(m => m.missionServerId === serverId);
+  const { sourceId } = entries[index];
+  const preview = sourceId.slice(0, 80).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ");
+  const suffix = sourceId.length > 80 ? "..." : "";
+  return `Mission entry ${index + 1} [${preview}${suffix}]`;
+}
+
+/** Prepares the exact set of Mission edges that fresh-Habitat publication will write. */
+export function normalizeNewMissionDependencies(
+  prepared: PreparedMissions,
+  hasDependenciesEnvelope: boolean,
+): DomainError | undefined {
+  const aliases = prepared.missions.map(m => ({
+    id: m.missionServerId,
+    dependsOn: m.dependsOnServerIds,
+    // A self-block contributed no edge in legacy publication. Strict v3
+    // validation still sees the original reference in the manifest.
+    blocks: m.blocksServerIds.filter(id => id !== m.missionServerId),
+  }));
+  const graph = buildMissionDependencyGraph(aliases, "new");
+
+  // Declared dependencies already run strict cycle validation on the
+  // manifest. Otherwise compare the writable graph to the historical edges.
+  const cycleEdge = hasDependenciesEnvelope ? undefined : findIntroducedMissionCycleEdge(aliases, graph);
+  if (cycleEdge) {
+    const dependent = describeMissionEntry(prepared.missions, cycleEdge.dependent);
+    const prerequisite = describeMissionEntry(prepared.missions, cycleEdge.prerequisite);
+    return domainError(
+      "dependencies",
+      "cycle_detected",
+      `${prerequisite} blocks ${dependent}, introducing a cycle. ` +
+        "Remove that reference from the blocking Mission's blocks list and retry.",
+    );
+  }
+
+  for (const mission of prepared.missions) {
+    mission.dependsOnServerIds = [...graph.get(mission.missionServerId)!];
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -566,17 +609,10 @@ export function applyMissions(
     committedServerIds.push(m.missionServerId);
   }
 
-  // PASS 2 — mission-level dependency EDGES. The `mission_dependencies`
-  // table is keyed `(missionId, dependsOnId)`; one INSERT per edge. Only
-  // `dependsOnServerIds` are written here — `blocksServerIds` is intentionally
-  // dropped (CS-63 acknowledged gap). The DB models blocks as reverse
-  // dependsOn edges (if A blocks B, then B dependsOn A), so the blocked
-  // mission's own `dependsOnServerIds` should carry the reverse edge. If a
-  // manifest declares blocks without the reciprocal dependsOn, the blocks
-  // relationship is lost. Real-world impact is nil: `createMission` models
-  // blocks as reverse dependsOn edges, so exporters rarely emit explicit
-  // blocks. All mission rows now exist, so FK targets resolve regardless
-  // of manifest ordering.
+  // PASS 2 — write dependencies after every Mission row exists for the FKs.
+  // Fresh imports fold both aliases into dependsOnServerIds in preflight.
+  // Replacement inserts retain dependsOnServerIds alone. A blocks-only
+  // reference still contributes no edge during replacement.
   for (const m of prepared.missions) {
     for (const depId of m.dependsOnServerIds) {
       tx.insert(missionDependencies)
