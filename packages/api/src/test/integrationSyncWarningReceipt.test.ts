@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // @ts-ignore TS6059: exercise the registered Linear plugin adapter in this integration test
 import linearPlugin from "../../../../plugins/integration-linear/index.js";
 import { closeDb, getDb, initTestDb } from "../db/index.js";
-import { columns as columnsTable, habitats, tasks } from "../db/schema/index.js";
+import { columns as columnsTable, habitats, missionEvents, tasks } from "../db/schema/index.js";
+import { eq } from "drizzle-orm";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as columnRepo from "../repositories/column.js";
 import * as connectionRepo from "../repositories/integrationConnection.js";
@@ -138,6 +139,24 @@ afterEach(() => {
 });
 
 describe("integration sync warning receipts", () => {
+  it("preserves ordinary replay updates and their audit events", () => {
+    const conn = connectionRepo.getById(githubConnectionId)!;
+    const issue = makeGitHubIssue();
+    const created = syncExternalIssue(conn, issue);
+    const events = () => getDb().select().from(missionEvents)
+      .where(eq(missionEvents.missionId, created.missionId)).all();
+
+    const beforeOpen = events().length;
+    expect(syncExternalIssue(conn, issue).action).toBe("updated");
+    expect(events().slice(beforeOpen).map((event) => event.action)).toEqual(["updated"]);
+
+    const closed = { ...issue, status: "closed" as const };
+    syncExternalIssue(conn, closed);
+    const beforeClosedReplay = events().length;
+    expect(syncExternalIssue(conn, closed).action).toBe("closed");
+    expect(events().slice(beforeClosedReplay).map((event) => event.action))
+      .toEqual(["updated", "status_changed"]);
+  });
   it("counts a guarded closure that persists a changed link as updated, preserves warning details, and counts identical replay as skipped", async () => {
     await syncConnection(githubConnectionId, "manual", makeGitHubAdapter([makeGitHubIssue()]));
     const mission = missionRepo.getMissionsByHabitatId(habitatId).missions[0];

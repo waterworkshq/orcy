@@ -272,9 +272,15 @@ function updateLinkedMission(
   const mission = missionRepo.getMissionById(missionId);
   const currentLabels = mission?.labels ?? [];
   const previousProviderLabels = existingLink.providerLabels ?? [];
+  const state = issue.rawProviderPayload?.state;
+  const canceledLinear = issue.provider === "linear" && typeof state === "object" &&
+    state !== null && "type" in state && state.type === "canceled";
+  const allTerminal = issue.status === "closed" &&
+    taskRepo.getTasksByMissionId(missionId).every((t) => TERMINAL_TASK_STATUSES.includes(t.status));
+  const guardedClose = issue.status === "closed" && (!allTerminal || canceledLinear);
 
   const orcyOnlyLabels = currentLabels.filter((l) => !previousProviderLabels.includes(l));
-  const newLabels = Array.from(new Set([...orcyOnlyLabels, ...issue.labels]));
+  const newLabels = [...orcyOnlyLabels, ...issue.labels];
   if (!newLabels.includes(`external:${issue.provider}`)) {
     newLabels.push(`external:${issue.provider}`);
   }
@@ -286,7 +292,7 @@ function updateLinkedMission(
     mission.description !== nextDescription ||
     !sameLabelSet(currentLabels, newLabels);
 
-  if (missionFieldsChanged) {
+  if (!guardedClose || missionFieldsChanged) {
     missionRepo.updateMission(missionId, {
       title: issue.title,
       description: nextDescription,
@@ -313,6 +319,8 @@ function updateLinkedMission(
       issue,
       existingLink,
       missionFieldsChanged,
+      allTerminal,
+      canceledLinear,
       syncRunId,
     );
   }
@@ -336,15 +344,10 @@ function handleExternalClose(
   issue: ExternalIssue,
   existingLink: NonNullable<ReturnType<typeof linkRepo.getById>>,
   missionFieldsChanged: boolean,
+  allTerminal: boolean,
+  canceledLinear: boolean,
   syncRunId?: string,
 ): ExternalIssueSyncResult {
-  const tasks = taskRepo.getTasksByMissionId(missionId);
-
-  const allTerminal = tasks.every((t) => TERMINAL_TASK_STATUSES.includes(t.status));
-  const state = issue.rawProviderPayload?.state;
-  const canceledLinear = issue.provider === "linear" && typeof state === "object" &&
-    state !== null && "type" in state && state.type === "canceled";
-
   if (allTerminal && !canceledLinear) {
     missionRepo.updateMission(missionId, { status: "done" });
 
@@ -363,7 +366,6 @@ function handleExternalClose(
     linkRepo.update(linkId, {
       externalStatus: "closed",
       externalUpdatedAt: issue.updatedAt,
-      providerLabels: issue.labels,
       syncStatus: "synced",
       syncWarning: null,
       lastSyncedAt: new Date().toISOString(),
