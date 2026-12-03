@@ -454,8 +454,8 @@ Export a versioned snapshot of a Habitat. The portable document uses the
 canonical Habitat/Mission vocabulary (`habitat.columns`,
 `habitat.missions`, `habitat.comments`, `habitat.templates`,
 `habitat.webhooks`) so the same export shape round-trips through
-import. Secret-bearing webhook fields are redacted (`url`, `headers`)
-before the response leaves the server. Unselected sections are empty arrays.
+import. The response masks embedded userinfo in webhook URLs and redacts
+sensitive webhook headers. Unselected sections are empty arrays.
 Selecting `comments` includes the full Task comment history even when
 `missions` is omitted.
 

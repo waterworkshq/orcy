@@ -559,7 +559,12 @@ function getExportTasksByMission(missionIds: string[]): Map<string, Task[]> {
   return byMission;
 }
 
-/** Returns a versioned Habitat snapshot, with unselected sections represented by empty arrays. */
+/**
+ * Returns a versioned Habitat snapshot or null if the Habitat does not exist.
+ * Omit `include` to select every section. An explicit array selects only the
+ * named sections, and unselected sections are returned as empty arrays.
+ * Webhook URLs and headers are returned as stored. The HTTP route applies redaction.
+ */
 export function exportHabitat(habitatId: string, include?: readonly string[]): HabitatExportData | null {
   const selected = (section: string) => include === undefined || include.includes(section);
   const includeMissions = selected("missions");
