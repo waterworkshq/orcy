@@ -1,6 +1,14 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, it, expect, beforeEach } from "vitest";
 import { createMockWikiClient } from "../__fixtures__/mock-domains.js";
-import { WIKI_DISPATCH_TOOL, WIKI_ACTIONS } from "../../tools/wiki-dispatch.js";
+import {
+  WIKI_DISPATCH_TOOL,
+  WIKI_DISPATCH_HANDLER,
+  WIKI_ACTIONS,
+} from "../../tools/wiki-dispatch.js";
+import { WIKI_SKILL_TEXT } from "../../tools/wiki-skill.js";
 import * as wiki from "../../tools/wiki.js";
 
 describe("WIKI_DISPATCH_TOOL", () => {
@@ -451,5 +459,120 @@ describe("wiki action handlers — delegation to WikiClient", () => {
       error: "Invalid signalClass. Must be one of: experience, finding, both, detected",
     });
     expect(client.getSignalSurface).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Paging guidance + served behavior (#457). The registered descriptor and the
+// rendered skill guide are the surfaces an agent reads BEFORE calling, so a
+// claim they make is a contract claim. Only `search` forwards paging; the
+// list action returns the full filtered set. These guards pin both halves:
+// the guidance must not advertise list paging, and the synthetic dispatch
+// proves list still ignores limit/offset while search forwards them.
+// ---------------------------------------------------------------------------
+
+describe("wiki paging guidance — discoverable surfaces", () => {
+  const props = WIKI_DISPATCH_TOOL.inputSchema.properties as Record<
+    string,
+    { description?: string }
+  >;
+
+  it("documents limit/offset for search with the served bounds", () => {
+    expect(props.limit?.description).toMatch(/search/);
+    expect(props.limit?.description).toMatch(/1-100/);
+    expect(props.offset?.description).toMatch(/search/);
+  });
+
+  it("does not advertise paging for list_pages in the descriptor", () => {
+    expect(props.limit?.description).not.toMatch(/list_pages/);
+    expect(props.offset?.description).not.toMatch(/list_pages/);
+  });
+
+  it("keeps search paging and list completeness explicit in the skill guide", () => {
+    expect(WIKI_SKILL_TEXT).toMatch(/`search`[\s\S]*?`limit`[\s\S]*?`offset`/);
+    expect(WIKI_SKILL_TEXT).toMatch(/`list_pages`[\s\S]*?not paged/);
+  });
+});
+
+describe("wiki paging dispatch — synthetic served call", () => {
+  let client: ReturnType<typeof createMockWikiClient>;
+
+  beforeEach(() => {
+    client = createMockWikiClient();
+  });
+
+  it("list_pages ignores limit/offset and still forwards its filters", async () => {
+    client.listWikiPages.mockResolvedValue([]);
+    const result = await WIKI_DISPATCH_HANDLER(client as never, {
+      action: "list_pages",
+      habitatId: "h-1",
+      tag: "design",
+      status: "published",
+      limit: 5,
+      offset: 10,
+    });
+    expect(result.isError).toBeFalsy();
+    expect(client.listWikiPages).toHaveBeenCalledWith("h-1", {
+      tag: "design",
+      status: "published",
+    });
+  });
+
+  it("list_pages with only paging args calls the client with no filters", async () => {
+    client.listWikiPages.mockResolvedValue([]);
+    await WIKI_DISPATCH_HANDLER(client as never, {
+      action: "list_pages",
+      habitatId: "h-1",
+      limit: 5,
+      offset: 10,
+    });
+    expect(client.listWikiPages).toHaveBeenCalledWith("h-1", {});
+  });
+
+  it("search forwards limit/offset through the served dispatcher", async () => {
+    client.searchWiki.mockResolvedValue([]);
+    const result = await WIKI_DISPATCH_HANDLER(client as never, {
+      action: "search",
+      habitatId: "h-1",
+      query: "auth",
+      limit: 5,
+      offset: 10,
+    });
+    expect(result.isError).toBeFalsy();
+    expect(client.searchWiki).toHaveBeenCalledWith("h-1", "auth", {
+      limit: 5,
+      offset: 10,
+    });
+  });
+});
+
+describe("installed skill Wiki examples — paging guidance", () => {
+  const repoRoot = path.resolve(
+    path.dirname(fileURLToPath(import.meta.url)),
+    "..",
+    "..",
+    "..",
+    "..",
+    "..",
+  );
+  const examples = readFileSync(
+    path.join(repoRoot, "packages/installer/skills/orcy-mcp-usage/SKILL.md"),
+    "utf8",
+  )
+    .split("\n")
+    .filter((line) => line.includes("orcy_wiki({ action:"));
+
+  it("shows search with an explicit limit and offset", () => {
+    const search = examples.filter((line) => line.includes('action: "search"'));
+    expect(search).toHaveLength(1);
+    expect(search[0]).toContain("limit:");
+    expect(search[0]).toContain("offset:");
+  });
+
+  it("does not show list_pages with paging arguments", () => {
+    const list = examples.filter((line) => line.includes('action: "list_pages"'));
+    expect(list).toHaveLength(1);
+    expect(list[0]).not.toContain("limit:");
+    expect(list[0]).not.toContain("offset:");
   });
 });

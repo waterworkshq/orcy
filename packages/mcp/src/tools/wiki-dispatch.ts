@@ -98,8 +98,8 @@ export const WIKI_DISPATCH_TOOL: Tool = createDispatchTool({
       description: "Optional reason / note (mark_no_update_needed)",
     },
     tag: { type: "string", description: "Filter by tag (list_pages)" },
-    limit: { type: "number", description: "Result limit (search, list_pages)" },
-    offset: { type: "number", description: "Result offset (search, list_pages)" },
+    limit: { type: "number", description: "Result limit (search only; 1-100, default 20)" },
+    offset: { type: "number", description: "Result offset (search only; default 0)" },
     domain: {
       type: "string",
       description:

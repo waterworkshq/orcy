@@ -872,7 +872,7 @@ orcy_review({ action: "remove_reviewer", taskId: "uuid", reviewerId: "user-uuid"
 Authored, versioned habitat knowledge pages. Query the signal surface before starting work in a domain. For authoring guidance, call `orcy_wiki_instructions()`.
 
 ```
-orcy_wiki({ action: "search", habitatId: "uuid", query: "auth" })
+orcy_wiki({ action: "search", habitatId: "uuid", query: "auth", limit: 10, offset: 0 })
 orcy_wiki({ action: "get_page", pageId: "uuid" })
 orcy_wiki({ action: "list_pages", habitatId: "uuid" })
 orcy_wiki({ action: "get_authoring_context", habitatId: "uuid" })
