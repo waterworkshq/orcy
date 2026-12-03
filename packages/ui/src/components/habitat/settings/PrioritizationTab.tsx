@@ -704,6 +704,7 @@ export const PrioritizationTab = forwardRef<PrioritizationTabHandle, Prioritizat
         setEvaluateInterval(String(saved.evaluateIntervalMinutes));
         setRules(saved.rules);
         setAdvancedText(JSON.stringify(saved.rules, null, 2));
+        setValidationError(null);
         onSaved(saved);
         notify.success("Prioritization rules saved");
       } catch (err) {

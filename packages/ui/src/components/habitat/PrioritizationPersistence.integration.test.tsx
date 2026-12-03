@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import React, { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -12,7 +13,6 @@ import { HabitatSettingsDialog } from "./HabitatSettingsDialog.js";
 // to registered Fastify routes and a disposable SQL.js database.
 const loadApi = (path: string): Promise<any> =>
   import(/* @vite-ignore */ `${process.cwd()}/../api/src/${path}.ts`);
-const secret = "synthetic-prioritization-fixture-secret";
 const initial: PrioritizationSettings = {
   enabled: false,
   evaluateIntervalMinutes: 5,
@@ -49,6 +49,7 @@ beforeEach(async () => {
   db = await loadApi("db/index");
   habitats = await loadApi("repositories/habitat");
   await db.initTestDb();
+  const secret = randomBytes(32).toString("hex");
   auth.setJwtSecret(secret);
   const token = (id: string) => jwt.default.sign(
     { sub: id, username: id, role: "editor" }, secret, { issuer: "orcy" },

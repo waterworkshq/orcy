@@ -399,6 +399,35 @@ describe('PrioritizationTab', () => {
     expect(mockNotifySuccess).toHaveBeenCalledWith('Prioritization rules saved');
   });
 
+  it('clears validation for a draft replaced by an in-flight save response', async () => {
+    let finishSave!: (response: { rules: PrioritizationSettings }) => void;
+    mockUpdate.mockReturnValueOnce(new Promise((resolve) => { finishSave = resolve; }));
+    const ref = React.createRef<{ save: () => Promise<void> }>();
+    render(
+      <PrioritizationTab
+        ref={ref}
+        habitatId="b1"
+        boardPrioritizationSettings={defaultSettings}
+        onSaved={mockOnSaved}
+      />
+    );
+
+    fireEvent.click(screen.getByText('Advanced Mode (JSON)'));
+    const editor = screen.getByTestId('prio-rules-editor');
+    const saving = ref.current!.save();
+    fireEvent.change(editor, { target: { value: '{' } });
+    expect(screen.getByRole('alert').textContent).toContain('Invalid JSON');
+
+    await act(async () => {
+      finishSave({ rules: defaultSettings });
+      await saving;
+    });
+
+    expect(editor).toHaveProperty('value', JSON.stringify(defaultSettings.rules, null, 2));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(mockNotifySuccess).toHaveBeenCalledWith('Prioritization rules saved');
+  });
+
   it('save with advanced open validates JSON first', async () => {
     mockUpdate.mockResolvedValue({ rules: defaultSettings });
 
