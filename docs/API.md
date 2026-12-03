@@ -498,7 +498,7 @@ Create a new Habitat from an export document or import manifest.
 **Request:** A legacy `HabitatExportData` payload (see `GET /habitats/:id/export`)
 or a v3 manifest with `mode: "new"`.
 
-For a new Habitat, a Mission's `blocks` reference and the blocked Mission's
+For a new Habitat, a `blocks` reference to another Mission and that Mission's
 reciprocal `dependsOn` reference describe one edge. Either declaration is
 sufficient. Legacy exports refer to Missions by title, while v3 manifests use
 `blocksSourceIds` and `dependsOnSourceIds`. When a v3 manifest includes a

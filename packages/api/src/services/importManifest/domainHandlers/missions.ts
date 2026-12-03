@@ -468,7 +468,9 @@ export function resolveMissionsReferences(
       resolvedMissions.map(m => ({
         id: m.missionServerId,
         dependsOn: m.dependsOnServerIds,
-        blocks: m.blocksServerIds,
+        // Preserve the historical no-op for self-blocks when cycle validation
+        // is absent. The validator still sees the original source references.
+        blocks: m.blocksServerIds.filter(id => id !== m.missionServerId),
       })),
       ctx.mode,
     );

@@ -167,6 +167,12 @@ describe("portable Mission dependency graph", () => {
     await expectMissionEdges(await importNewMissionPair(snapshot), "one");
   });
 
+  it("ignores a legacy v2 self-block while importing a valid blocks reference", async () => {
+    const { snapshot, prerequisite } = await v2MissionPair();
+    prerequisite.blocks = ["Prerequisite", "Dependent"];
+    await expectMissionEdges(await importNewMissionPair(snapshot), "one");
+  });
+
   it.each(["blocks-only", "reciprocal"] as const)(
     "imports a v3 %s reference as one directed edge",
     async (aliases) => {
@@ -177,15 +183,19 @@ describe("portable Mission dependency graph", () => {
     },
   );
 
-  it.each(["dependsOn only", "mixed aliases"] as const)(
+  it.each(["dependsOn only", "mixed aliases", "a self-block"] as const)(
     "rejects a genuine v3 cycle declared by %s",
     async (aliases) => {
       const { manifest, dependent, prerequisite } = v3MissionPair();
-      prerequisite.dependsOnSourceIds = [dependent.sourceId];
-      if (aliases === "mixed aliases") {
-        prerequisite.blocksSourceIds = [dependent.sourceId];
+      if (aliases === "a self-block") {
+        prerequisite.blocksSourceIds = [prerequisite.sourceId];
       } else {
-        dependent.dependsOnSourceIds = [prerequisite.sourceId];
+        prerequisite.dependsOnSourceIds = [dependent.sourceId];
+        if (aliases === "mixed aliases") {
+          prerequisite.blocksSourceIds = [dependent.sourceId];
+        } else {
+          dependent.dependsOnSourceIds = [prerequisite.sourceId];
+        }
       }
       const imported = await request("POST", "/habitats/import", manifest);
       expect(imported.statusCode, imported.body).toBe(422);
