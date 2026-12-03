@@ -4,6 +4,8 @@ export interface DigestCalendarScan {
   now: number;
   /** An exclusive lower bound for a running scheduler, null for startup catch-up. */
   after: number | null;
+  /** The previous scan time when retrying a failed window. */
+  through?: number;
 }
 
 interface DigestOccurrence {
@@ -76,6 +78,7 @@ export function latestDigestOccurrence(
     instant = resolveLocalTime(format, day + timeOfDay);
   }
   if (scan.after !== null && instant <= scan.after) return null;
+  if (scan.through !== undefined && instant > scan.through) return null;
   if (scan.after === null && scan.now >= resolveLocalTime(format, day + interval + timeOfDay)) return null;
   return { date: new Date(day).toISOString().slice(0, 10), instant };
 }

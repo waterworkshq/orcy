@@ -271,7 +271,7 @@ export function startAllSchedulers(log: FastifyBaseLogger): { stop: () => void }
     }, 5 * 60_000),
   );
 
-  function runNotificationDigests(generate: () => DigestGroupResult[]): DigestGroupResult[] {
+  function runNotificationDigests(generate: () => DigestGroupResult[]): DigestGroupResult[] | null {
     try {
       const results = generate();
       const grouped = results.reduce((sum, r) => sum + r.deliveriesGrouped, 0);
@@ -285,32 +285,43 @@ export function startAllSchedulers(log: FastifyBaseLogger): { stop: () => void }
       return failures;
     } catch (err) {
       log.error({ err }, "Error generating notification digests");
-      return [];
+      return null;
     }
   }
 
   intervals.push(setInterval(() => runNotificationDigests(generateHourlyDigests), 60 * 60_000));
 
-  let lastCalendarScan: number | null = null;
-  let calendarRetry: { scan: DigestCalendarScan; keys: Set<string> } | null = null;
-  function runCalendarDigests() {
-    const now = Date.now();
-    const scan = { now, after: lastCalendarScan };
-    const previousRetry = calendarRetry;
-    const failures = runNotificationDigests(() => [...generateDailyDigests(scan), ...generateWeeklyDigests(scan)]);
-    const keys = new Set(failures.flatMap(({ failedOccurrenceKey }) => failedOccurrenceKey ? [failedOccurrenceKey] : []));
-    calendarRetry = keys.size > 0 ? { scan, keys } : null;
-    lastCalendarScan = now;
+  function calendarDigestJob(generate: typeof generateDailyDigests) {
+    let retry: { scan: DigestCalendarScan; keys?: Set<string> } | null = null;
 
-    // Retry only the failed keys, once on the next tick within five minutes.
-    // Resolve against the current clock so a newer due occurrence supersedes it.
-    if (previousRetry && now >= previousRetry.scan.now && now - previousRetry.scan.now <= 5 * 60_000) {
-      const retryScan = { now, after: previousRetry.scan.after };
-      runNotificationDigests(() => [
-        ...generateDailyDigests(retryScan, previousRetry.keys),
-        ...generateWeeklyDigests(retryScan, previousRetry.keys),
-      ]);
-    }
+    return (scan: DigestCalendarScan) => {
+      const previousRetry = retry;
+      const failures = runNotificationDigests(() => generate(scan));
+      if (failures === null) {
+        // Discovery failed before it could identify individual occurrences.
+        retry = { scan };
+      } else {
+        const keys = new Set(failures.flatMap(({ failedOccurrenceKey }) => failedOccurrenceKey ? [failedOccurrenceKey] : []));
+        retry = keys.size > 0 ? { scan, keys } : null;
+      }
+
+      // Retry the failed window once on the next tick within five minutes.
+      // Resolve against the current clock so newer occurrences supersede it.
+      if (previousRetry && scan.now >= previousRetry.scan.now && scan.now - previousRetry.scan.now <= 5 * 60_000) {
+        const retryScan = { now: scan.now, after: previousRetry.scan.after, through: previousRetry.scan.now };
+        runNotificationDigests(() => generate(retryScan, previousRetry.keys));
+      }
+    };
+  }
+
+  const runDailyDigests = calendarDigestJob(generateDailyDigests);
+  const runWeeklyDigests = calendarDigestJob(generateWeeklyDigests);
+  let lastCalendarScan: number | null = null;
+  function runCalendarDigests() {
+    const scan = { now: Date.now(), after: lastCalendarScan };
+    lastCalendarScan = scan.now;
+    runDailyDigests(scan);
+    runWeeklyDigests(scan);
   }
   if (isDatabaseInitialized()) runCalendarDigests();
   intervals.push(setInterval(runCalendarDigests, 60_000));

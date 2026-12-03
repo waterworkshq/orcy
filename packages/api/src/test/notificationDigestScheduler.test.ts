@@ -5,7 +5,7 @@ import { closeDb, getDb, initTestDb } from "../db/index.js";
 import { createHabitat } from "../repositories/habitat.js";
 import { createNotificationEvent, listNotificationEventsByHabitat } from "../repositories/notificationEvent.js";
 import { acknowledgeDelivery, createNotificationDelivery } from "../repositories/notificationDelivery.js";
-import { createSubscription } from "../repositories/notificationSubscription.js";
+import * as subscriptionRepo from "../repositories/notificationSubscription.js";
 import { getDigestItemsByDigestEvent } from "../repositories/notificationDigest.js";
 import { adminClearDeliveries } from "../services/notificationClearanceService.js";
 import { startAllSchedulers } from "../services/scheduler.js";
@@ -38,7 +38,7 @@ function fixture(
 ) {
   const habitat = createHabitat({ name: "Digest calendar" });
   const recipientId = "calendar-user";
-  createSubscription({
+  subscriptionRepo.createSubscription({
     habitatId: habitat.id, recipientType: "human", recipientId,
     scope: "recipient_override", eventType: "task.assigned", channels: ["in_app"],
     cadence, ...options,
@@ -184,6 +184,83 @@ describe("mounted notification digest timers", () => {
     expect(getDigestItemsByDigestEvent(daily.digests()[0]!.id)).toHaveLength(2);
   });
 
+  it("retries only the cadence whose discovery threw on a running tick", () => {
+    clock("2026-06-14T23:59:00Z");
+    const daily = fixture("daily");
+    const weekly = fixture("weekly");
+    daily.addDelivery();
+    const { calendar, log } = mount();
+
+    const listSubscriptions = subscriptionRepo.listEnabledDigestSubscriptions;
+    const discover = vi.spyOn(subscriptionRepo, "listEnabledDigestSubscriptions")
+      .mockImplementationOnce(() => { throw new Error("fixture discovery failure"); })
+      .mockImplementation(listSubscriptions);
+    try {
+      clock("2026-06-15T00:00:00Z");
+      calendar!();
+      expect(log.error).toHaveBeenCalledTimes(1);
+      expect(daily.digests()).toHaveLength(0);
+      expect(weekly.digests()).toHaveLength(0);
+
+      clock("2026-06-15T00:00:30Z");
+      weekly.addDelivery();
+      clock("2026-06-15T00:01:00Z");
+      calendar!();
+      expect(daily.digests()).toHaveLength(1);
+      expect(weekly.digests()).toHaveLength(0);
+      expect(discover.mock.calls.map(([cadence]) => cadence)).toEqual([
+        "daily", "weekly", "daily", "daily", "weekly",
+      ]);
+    } finally {
+      discover.mockRestore();
+    }
+  });
+
+  it("gives a newly due occurrence its own retry after consecutive discovery errors", () => {
+    clock("2026-06-14T23:17:00Z");
+    const daily = fixture("daily");
+    daily.addDelivery();
+    const listSubscriptions = subscriptionRepo.listEnabledDigestSubscriptions;
+    let failures = 2;
+    const discover = vi.spyOn(subscriptionRepo, "listEnabledDigestSubscriptions")
+      .mockImplementation((cadence) => {
+        if (cadence === "daily" && failures > 0) {
+          failures--;
+          throw new Error("fixture discovery failure");
+        }
+        return listSubscriptions(cadence);
+      });
+    try {
+      clock("2026-06-15T23:59:00Z");
+      const { calendar, log } = mount();
+      clock("2026-06-16T00:00:00Z");
+      calendar!();
+      expect(log.error).toHaveBeenCalledTimes(2);
+      expect(daily.digests()).toHaveLength(0);
+
+      clock("2026-06-16T00:01:00Z");
+      calendar!();
+      expect(daily.digests()).toHaveLength(1);
+      clock("2026-06-16T00:02:00Z");
+      calendar!();
+      expect(daily.digests()).toHaveLength(1);
+    } finally {
+      discover.mockRestore();
+    }
+  });
+
+  it("requires a groupable row in the first 200 even when an older item is eligible", () => {
+    clock("2026-06-14T23:17:00Z");
+    const daily = fixture("daily");
+    const old = daily.addDelivery();
+    clock("2026-06-15T00:01:00Z");
+    for (let index = 0; index < 200; index++) daily.addDelivery();
+    getDb().run(sql`UPDATE notification_deliveries SET status = 'failed'
+      WHERE habitat_id = ${daily.habitat.id} AND id <> ${old.id}`);
+    mount();
+    expect(daily.digests()).toHaveLength(0);
+  });
+
   it("checks startup eligibility beyond the 200 rows used for grouping", () => {
     clock("2026-06-14T23:17:00Z");
     const daily = fixture("daily");
@@ -232,7 +309,7 @@ describe("mounted notification digest timers", () => {
   it("keeps the first matching recipient subscription and the delivery-only UTC group", () => {
     clock("2026-06-14T23:17:00Z");
     const daily = fixture("daily", { localSendTime: "00:15", timezone: "UTC" });
-    createSubscription({
+    subscriptionRepo.createSubscription({
       habitatId: daily.habitat.id, scope: "recipient_override", recipientType: "human",
       recipientId: "calendar-user", eventType: "agent.joined", channels: ["in_app"],
       cadence: "daily", localSendTime: "02:00", timezone: "Europe/Paris",
