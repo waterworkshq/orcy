@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { getDb, closeDb, initTestDb } from "../db/index.js";
 import * as eventRepo from "../repositories/notificationEvent.js";
 import * as deliveryRepo from "../repositories/notificationDelivery.js";
@@ -330,35 +330,38 @@ describe("notificationDelivery repository", () => {
     const habitat = setupHabitat();
     const e1 = createTestEvent(habitat.id);
     const e2 = createTestEvent(habitat.id);
-    const now = new Date().toISOString();
-
     const d1 = deliveryRepo.createNotificationDelivery({
       eventId: e1.id,
       habitatId: habitat.id,
       recipientType: "human",
       recipientId: "user-1",
-      clearAfter: "2020-01-01T00:00:00Z",
+      clearAfter: "2099-01-01T00:00:00.000Z",
     });
-    deliveryRepo.acknowledgeDelivery(d1.id);
-    deliveryRepo.batchUpdateDeliveryStatus([d1.id], "acknowledged", { clearAfter: "2020-01-01T00:00:00Z" });
-
     const d2 = deliveryRepo.createNotificationDelivery({
       eventId: e2.id,
       habitatId: habitat.id,
       recipientType: "human",
       recipientId: "user-1",
-      clearAfter: "2099-01-01T00:00:00Z",
+      clearAfter: "2020-01-01T00:00:00.000Z",
     });
-    deliveryRepo.acknowledgeDelivery(d2.id);
-    deliveryRepo.batchUpdateDeliveryStatus([d2.id], "acknowledged", { clearAfter: "2099-01-01T00:00:00Z" });
 
-    const candidates = deliveryRepo.getClearanceCandidates(
-      habitat.id,
-      ["acknowledged"],
-      "2026-01-01T00:00:00Z",
-    );
-    expect(candidates).toHaveLength(1);
-    expect(candidates[0].id).toBe(d1.id);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date("2020-01-01T00:00:00.000Z"));
+      expect(deliveryRepo.acknowledgeDelivery(d1.id)?.clearAfter).toBe("2020-01-01T00:00:00.000Z");
+      vi.setSystemTime(new Date("2099-01-01T00:00:00.000Z"));
+      expect(deliveryRepo.acknowledgeDelivery(d2.id)?.clearAfter).toBe("2099-01-01T00:00:00.000Z");
+
+      const candidates = deliveryRepo.getClearanceCandidates(
+        habitat.id,
+        ["acknowledged"],
+        "2026-01-01T00:00:00Z",
+      );
+      expect(candidates).toHaveLength(1);
+      expect(candidates[0].id).toBe(d1.id);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("gets deliveries by event", () => {
