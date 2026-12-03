@@ -166,7 +166,12 @@ const f = {
         "Array of task UUIDs (action=batch-assign, action=batch-set-priority, action=batch-delete)",
     },
   ),
-  subtaskId: field.string({ description: "The UUID of the subtask (action=delete-subtask)" }),
+  subtaskId: field.string({
+    description: "The UUID of the subtask (action=update, action=delete-subtask)",
+  }),
+  subtaskCompleted: field.boolean({
+    description: "Mark a subtask as completed (true) or reopen it (false) (action=update)",
+  }),
   includeHistory: field.boolean({
     description: "Include historical links and resolved gaps (action=list-code-evidence)",
   }),
