@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdtemp, mkdir, copyFile, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 
 // ---------------------------------------------------------------------------
 // Workspace-local E2E runner: the selected API port must reach API startup,
@@ -143,7 +143,9 @@ for (const scenario of HEALTHY_SCENARIOS) {
       assert.equal(await readTrimmed(join(fixture.root, 'api-child-port')), String(scenario.expected));
       assert.equal(await readTrimmed(join(fixture.root, 'playwright-port')), String(scenario.expected));
       const db = await readTrimmed(join(fixture.root, 'api-db'));
-      assert.match(db, new RegExp(`^${fixture.root}/\\.e2e-db/run-[^/]+/kanban\\.db$`));
+      assert.equal(basename(db), 'kanban.db');
+      assert.match(basename(dirname(db)), /^run-.+$/);
+      assert.equal(dirname(dirname(db)), join(fixture.root, '.e2e-db'));
       await assert.rejects(readFile(db), { code: 'ENOENT' });
       for (const marker of ['api-db', 'seed-db', 'playwright-db']) assert.equal(await readTrimmed(join(fixture.root, marker)), db);
       assert.equal(await readTrimmed(join(fixture.root, 'playwright-cwd')), join(fixture.root, 'packages/ui'));
