@@ -1205,7 +1205,7 @@ Durable mapping between an external issue and an Orcy mission. This is the idemp
 | `external_status` | TEXT | NOT NULL | Normalized status: 'open' or 'closed' |
 | `external_updated_at` | TEXT | DEFAULT NULL | Provider-side last update timestamp |
 | `provider_labels` | TEXT | NOT NULL DEFAULT '[]' (JSON) | JSON array of last-known provider labels |
-| `last_synced_at` | TEXT | DEFAULT NULL | Last sync timestamp for this link |
+| `last_synced_at` | TEXT | DEFAULT NULL | Link sync timestamp; an unchanged guarded-warning replay leaves it intact |
 | `sync_status` | TEXT | NOT NULL DEFAULT 'synced' | Link health: 'synced', 'warning', 'failed' |
 | `sync_warning` | TEXT | DEFAULT NULL | Sync warning message (e.g. external closed while tasks active) |
 | `created_at` | TEXT | NOT NULL DEFAULT (datetime('now')) | Creation timestamp |

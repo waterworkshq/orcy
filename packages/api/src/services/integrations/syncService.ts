@@ -63,8 +63,13 @@ export async function syncConnection(
       try {
         const result = syncExternalIssue(connection, issue, syncRun.id, importColumn);
         if (result.action === "created") createdCount++;
-        else if (result.action === "updated" || result.action === "closed") updatedCount++;
-        else skippedCount++;
+        else if (
+          result.action === "updated" ||
+          result.action === "closed" ||
+          result.action === "warning"
+        ) {
+          updatedCount++;
+        } else skippedCount++;
       } catch (err: any) {
         failedCount++;
         logger.warn({ err, externalId: issue.externalId }, "Failed to sync external issue");
@@ -244,6 +249,16 @@ function syncAsIntakeCandidate(
   return { action: "created", missionId: "", linkId: "" };
 }
 
+function sameLabelSet(a: readonly string[], b: readonly string[]): boolean {
+  const setA = new Set(a);
+  const setB = new Set(b);
+  if (setA.size !== setB.size) return false;
+  for (const label of setA) {
+    if (!setB.has(label)) return false;
+  }
+  return true;
+}
+
 function updateLinkedMission(
   connection: IntegrationConnection,
   issue: ExternalIssue,
@@ -254,8 +269,15 @@ function updateLinkedMission(
   const existingLink = linkRepo.getById(linkId);
   if (!existingLink) throw notFound("External issue link not found");
 
-  const currentLabels = missionRepo.getMissionById(missionId)?.labels ?? [];
+  const mission = missionRepo.getMissionById(missionId);
+  const currentLabels = mission?.labels ?? [];
   const previousProviderLabels = existingLink.providerLabels ?? [];
+  const state = issue.rawProviderPayload?.state;
+  const canceledLinear = issue.provider === "linear" && typeof state === "object" &&
+    state !== null && "type" in state && state.type === "canceled";
+  const allTerminal = issue.status === "closed" &&
+    taskRepo.getTasksByMissionId(missionId).every((t) => TERMINAL_TASK_STATUSES.includes(t.status));
+  const guardedClose = issue.status === "closed" && (!allTerminal || canceledLinear);
 
   const orcyOnlyLabels = currentLabels.filter((l) => !previousProviderLabels.includes(l));
   const newLabels = [...orcyOnlyLabels, ...issue.labels];
@@ -263,25 +285,44 @@ function updateLinkedMission(
     newLabels.push(`external:${issue.provider}`);
   }
 
-  missionRepo.updateMission(missionId, {
-    title: issue.title,
-    description: issue.body || "",
-    labels: newLabels,
-  });
+  const nextDescription = issue.body || "";
+  const missionFieldsChanged =
+    !mission ||
+    mission.title !== issue.title ||
+    mission.description !== nextDescription ||
+    !sameLabelSet(currentLabels, newLabels);
 
-  emitMissionAuditEvent({
-    missionId,
-    actorType: "system",
-    actorId: "system:integration-sync",
-    action: "updated",
-    metadata: integrationAuditMetadata(connection, issue, syncRunId, {
-      externalIssueLinkId: linkId,
-      changedFields: ["title", "description", "labels"],
-    }),
-  });
+  if (!guardedClose || missionFieldsChanged) {
+    missionRepo.updateMission(missionId, {
+      title: issue.title,
+      description: nextDescription,
+      labels: newLabels,
+    });
+
+    emitMissionAuditEvent({
+      missionId,
+      actorType: "system",
+      actorId: "system:integration-sync",
+      action: "updated",
+      metadata: integrationAuditMetadata(connection, issue, syncRunId, {
+        externalIssueLinkId: linkId,
+        changedFields: ["title", "description", "labels"],
+      }),
+    });
+  }
 
   if (issue.status === "closed") {
-    return handleExternalClose(connection, missionId, linkId, issue, syncRunId);
+    return handleExternalClose(
+      connection,
+      missionId,
+      linkId,
+      issue,
+      existingLink,
+      missionFieldsChanged,
+      allTerminal,
+      canceledLinear,
+      syncRunId,
+    );
   }
 
   linkRepo.update(linkId, {
@@ -301,15 +342,12 @@ function handleExternalClose(
   missionId: string,
   linkId: string,
   issue: ExternalIssue,
+  existingLink: NonNullable<ReturnType<typeof linkRepo.getById>>,
+  missionFieldsChanged: boolean,
+  allTerminal: boolean,
+  canceledLinear: boolean,
   syncRunId?: string,
 ): ExternalIssueSyncResult {
-  const tasks = taskRepo.getTasksByMissionId(missionId);
-
-  const allTerminal = tasks.every((t) => TERMINAL_TASK_STATUSES.includes(t.status));
-  const state = issue.rawProviderPayload?.state;
-  const canceledLinear = issue.provider === "linear" && typeof state === "object" &&
-    state !== null && "type" in state && state.type === "canceled";
-
   if (allTerminal && !canceledLinear) {
     missionRepo.updateMission(missionId, { status: "done" });
 
@@ -340,7 +378,8 @@ function handleExternalClose(
     ? "Linear issue canceled; Orcy mission status was preserved"
     : "External issue closed while Orcy mission has active tasks";
   const currentLabels = missionRepo.getMissionById(missionId)?.labels ?? [];
-  if (!canceledLinear && !currentLabels.includes("external-closed")) {
+  const addedClosedLabel = !canceledLinear && !currentLabels.includes("external-closed");
+  if (addedClosedLabel) {
     missionRepo.updateMission(missionId, { labels: [...currentLabels, "external-closed"] });
     emitMissionAuditEvent({
       missionId,
@@ -356,9 +395,21 @@ function handleExternalClose(
     });
   }
 
+  const linkChanged =
+    existingLink.externalStatus !== "closed" ||
+    (existingLink.externalUpdatedAt ?? null) !== (issue.updatedAt ?? null) ||
+    !sameLabelSet(existingLink.providerLabels ?? [], issue.labels) ||
+    existingLink.syncStatus !== "warning" ||
+    existingLink.syncWarning !== warning;
+
+  if (!linkChanged && !missionFieldsChanged && !addedClosedLabel) {
+    return { action: "skipped", missionId, linkId };
+  }
+
   linkRepo.update(linkId, {
     externalStatus: "closed",
     externalUpdatedAt: issue.updatedAt,
+    providerLabels: issue.labels,
     syncStatus: "warning",
     syncWarning: warning,
     lastSyncedAt: new Date().toISOString(),

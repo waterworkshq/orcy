@@ -140,8 +140,7 @@ export function exportHabitatManifest(
   const commentsByTask = new Map<string, TaskComment[]>();
   for (const task of allTasks) {
     subtasksByTask.set(task.id, subtaskRepo.getSubtasksByTaskId(task.id));
-    // Comment pagination cap (1000) matches v2 exportHabitat precedent.
-    commentsByTask.set(task.id, commentRepo.getCommentsByTaskId(task.id, 1000, 0).comments);
+    commentsByTask.set(task.id, commentRepo.getAllCommentsByTaskId(task.id));
   }
 
   // Read task-level dependency edges directly from the join table. The

@@ -3,7 +3,6 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
   Loader2,
-  AlertTriangle,
   Link2,
   Link2Off,
   Tag,
@@ -27,6 +26,7 @@ import {
   DialogFooter,
 } from "../ui/Dialog.js";
 import { WikiVersionHistory } from "./WikiVersionHistory.js";
+import { WikiReadFailure } from "./WikiReadFailure.js";
 import type { WikiPageLinkWithDangling } from "../../types/index.js";
 
 interface WikiPageViewerProps {
@@ -44,7 +44,9 @@ export function WikiPageViewer({ habitatId, pageId, onBack, onEdit }: WikiPageVi
   const {
     data: page,
     isLoading,
-    error,
+    isError,
+    isPaused,
+    refetch,
   } = useQuery({
     queryKey: queryKeys.wiki.page(habitatId, pageId),
     queryFn: () => wikiApi.getPage(habitatId, pageId),
@@ -72,11 +74,16 @@ export function WikiPageViewer({ habitatId, pageId, onBack, onEdit }: WikiPageVi
     );
   }
 
-  if (error || !page) {
+  if (!page) {
     return (
-      <div className="flex flex-col items-center justify-center py-16 text-[var(--error)] gap-2">
-        <AlertTriangle className="h-8 w-8 opacity-60" />
-        <span className="text-sm">Failed to load wiki page.</span>
+      <div className="flex flex-col items-center">
+        {isPaused ? (
+          <p role="status" className="py-10 text-xs text-[var(--on-surface-variant)]">
+            Waiting for a connection to load this wiki page.
+          </p>
+        ) : isError && (
+          <WikiReadFailure label="this wiki page" onRetry={() => void refetch()} />
+        )}
         <button
           type="button"
           onClick={onBack}
@@ -124,6 +131,15 @@ export function WikiPageViewer({ habitatId, pageId, onBack, onEdit }: WikiPageVi
           <Trash2 className="h-3.5 w-3.5" /> Delete
         </button>
       </div>
+
+      {isError && (
+        <WikiReadFailure
+          label="this wiki page"
+          refreshing
+          variant="banner"
+          onRetry={() => void refetch()}
+        />
+      )}
 
       <div className="rounded-lg border border-[var(--outline-variant)] bg-[var(--surface-container-low)] p-4 space-y-3">
         <div className="flex flex-wrap items-start gap-2">

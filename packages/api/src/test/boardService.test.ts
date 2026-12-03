@@ -29,6 +29,7 @@ const missionRepoMocks = vi.hoisted(() => ({
 const eventRepoMocks = vi.hoisted(() => ({ getHabitatStats: vi.fn() }));
 const commentRepoMocks = vi.hoisted(() => ({
   getCommentsByTaskId: vi.fn(),
+  getAllCommentsByTaskId: vi.fn(),
   createComment: vi.fn(),
 }));
 const templateRepoMocks = vi.hoisted(() => ({
@@ -94,6 +95,7 @@ describe("boardService", () => {
     missionRepoMocks.getMissionsByHabitatId.mockReturnValue({ missions: [], total: 0 });
     taskRepoMocks.getTasksByMissionId.mockReturnValue([]);
     commentRepoMocks.getCommentsByTaskId.mockReturnValue({ comments: [], total: 0 });
+    commentRepoMocks.getAllCommentsByTaskId.mockReturnValue([]);
     templateRepoMocks.getTemplatesByHabitatId.mockReturnValue([]);
     webhookMocks.getWebhookSubscriptions.mockReturnValue([]);
   });

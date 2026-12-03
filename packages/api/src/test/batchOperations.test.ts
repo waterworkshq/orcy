@@ -33,7 +33,9 @@ vi.mock("../services/autoAssignService.js", () => ({
 }));
 
 vi.mock("../services/missionService.js", () => ({
+  deriveMissionStatus: vi.fn(),
   recalculateMissionStatus: vi.fn(),
+  reconcileCommittedMissionTransition: vi.fn(),
 }));
 
 vi.mock("../plugins/pluginManager.js", () => ({
@@ -63,6 +65,7 @@ vi.mock("../repositories/taskStateMachine.js", () => ({
 import { batchOperateTasks } from "../services/tasks/index.js";
 import * as taskRepo from "../repositories/task.js";
 import * as agentRepo from "../repositories/agent.js";
+import * as missionService from "../services/missionService.js";
 import { checkClaimability } from "../repositories/taskQueries.js";
 import { claimTask } from "../repositories/taskStateMachine.js";
 
@@ -216,6 +219,64 @@ describe("batchOperateTasks", () => {
         success: false,
         error: "already_claimed",
       }),
+    );
+    expect(missionService.reconcileCommittedMissionTransition).not.toHaveBeenCalled();
+  });
+
+  it("assign: reconciles once per affected Mission and isolates post-commit reconciliation errors", () => {
+    const task1 = makeTask({ id: "task-1", missionId: "feat-1", status: "pending" });
+    const task2 = makeTask({ id: "task-2", missionId: "feat-1", status: "pending" });
+    const task3 = makeTask({ id: "task-3", missionId: "feat-2", status: "pending" });
+    vi.mocked(taskRepo.getTaskById).mockImplementation((id: string) => {
+      if (id === "task-1") return task1;
+      if (id === "task-2") return task2;
+      if (id === "task-3") return task3;
+      return null;
+    });
+    vi.mocked(agentRepo.getAgentById).mockReturnValue(
+      makeAgent({ id: "agent-1", domain: "fullstack" }) as unknown as ReturnType<
+        typeof agentRepo.getAgentById
+      >,
+    );
+    vi.mocked(checkClaimability).mockReturnValue({ claimable: true });
+    vi.mocked(claimTask).mockImplementation((id) => ({
+      success: true,
+      task: makeTask({
+        id,
+        missionId: id === "task-3" ? "feat-2" : "feat-1",
+        status: "claimed",
+        assignedAgentId: "agent-1",
+      }),
+    }));
+    vi.mocked(missionService.reconcileCommittedMissionTransition).mockImplementationOnce(() => {
+      throw new Error("post-commit boom");
+    });
+
+    const result = batchOperateTasks(
+      "habitat-1",
+      {
+        taskIds: ["task-1", "task-2", "task-3"],
+        operation: "assign",
+        payload: { assignedAgentId: "agent-1" },
+      },
+      "user-1",
+      "human",
+    );
+
+    expect(result.successCount).toBe(3);
+    expect(result.failureCount).toBe(0);
+    expect(missionService.reconcileCommittedMissionTransition).toHaveBeenCalledTimes(2);
+    expect(missionService.reconcileCommittedMissionTransition).toHaveBeenNthCalledWith(
+      1,
+      "feat-1",
+      null,
+      { actorType: "agent", actorId: "agent-1" },
+    );
+    expect(missionService.reconcileCommittedMissionTransition).toHaveBeenNthCalledWith(
+      2,
+      "feat-2",
+      null,
+      { actorType: "agent", actorId: "agent-1" },
     );
   });
 
