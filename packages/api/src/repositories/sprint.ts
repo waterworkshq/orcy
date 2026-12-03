@@ -1,3 +1,4 @@
+import { storedSprintEpochMs } from "../lib/storedSprint.js";
 import { getDb } from "../db/index.js";
 import { sprints, missions } from "../db/schema/index.js";
 import { eq, and, sql } from "drizzle-orm";
@@ -197,12 +198,18 @@ export function removeMission(sprintId: string, missionId: string): Sprint | nul
 
 export function getExpiredActiveSprints(): Sprint[] {
   const db = getDb();
-  const nowSql = sql`(datetime('now'))`;
+  const now = Date.now();
+  // Read only active rows in SQL, then apply the same stored-date contract
+  // as Sprint-ending Automation, including Date.parse-compatible legacy forms.
   return db
     .select()
     .from(sprints)
-    .where(and(eq(sprints.status, "active"), sql`${sprints.endDate} < ${nowSql}`))
-    .all() as Sprint[];
+    .where(eq(sprints.status, "active"))
+    .all()
+    .filter(({ endDate }) => {
+      const endMs = storedSprintEpochMs(endDate);
+      return endMs !== null && endMs < now;
+    }) as Sprint[];
 }
 
 export function markMissionsCompleted(sprintId: string, missionIds: string[]): void {
