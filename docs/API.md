@@ -537,8 +537,10 @@ field `dependencies` and code `cycle_detected`. For a cycle introduced by a
 `blocks` reference without a `dependencies` envelope, the message names the
 blocking Mission first. Each Mission is identified by its one-based position
 in the manifest's Mission list after legacy adaptation and a source ID preview
-limited to 80 UTF-16 code units before any ellipsis. The blocking Mission's
-`blocks` or `blocksSourceIds` list contains the reference to remove.
+limited to 80 UTF-16 code units before any ellipsis. Control and format
+characters and line and paragraph separators appear as spaces in the preview.
+The blocking Mission's `blocks` or `blocksSourceIds` list contains the
+reference to remove.
 The import leaves a rejected attempt record. It writes no Habitat, Mission,
 or Mission dependency rows.
 
