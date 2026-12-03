@@ -3593,10 +3593,12 @@ If the intent write itself fails, interactive Stop returns an error and leaves t
 | Method | Path | Auth | Purpose |
 |--------|------|------|---------|
 | `POST` | `/daemon/register` | Registration token | Register daemon instance and daemon-owned agents |
-| `GET` | `/daemon/sessions` | `X-Daemon-Token` | List active sessions for this daemon |
+| `GET` | `/daemon/sessions` | `X-Daemon-Token` | List active sessions and the registered concurrency quota for this daemon |
 | `POST` | `/daemon/heartbeat` | `X-Daemon-Token` | Update daemon, agent, and session progress state |
 | `POST` | `/daemon/tasks/claim-next` | `X-Daemon-Token` | Claim next suggested task for an owned agent |
 | `PATCH` | `/daemon/sessions/:id` | `X-Daemon-Token` | Update daemon session status/progress |
+
+`GET /daemon/sessions` returns `{ sessions, maxConcurrent }`. The quota comes from the authenticated daemon's persisted registration and applies to server-side claims. Older servers may return only `sessions`.
 
 `claim-next` returns a `daemonSessionId` alongside task/worktree data. The daemon passes that ID to the session manager so process exit, timeout, and shutdown updates are written back to `daemon_sessions`. The claimed `task` object also carries `executionToken` — the claim-epoch token minted by this very claim (never re-fetched). The daemon embeds it in the spawned CLI's prompt (never in `.mcp.json` or any workdir file): the task arrives pre-claimed, and the CLI presents the token as `executionToken` on `start`/`submit`/`fail`/`release`.
 
