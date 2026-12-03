@@ -237,7 +237,7 @@ const f = {
     description: "Include correction records in listing (action=list-effort)",
   }),
   includeHealthSnapshots: field.boolean({
-    description: "Include habitat health snapshots in audit evidence bundles",
+    description: "Opt in to the habitat health-snapshot source for audit projection. Habitat-level snapshots are outside the target scope and are not returned in the bundle.",
   }),
 };
 

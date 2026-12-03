@@ -370,7 +370,7 @@ describe("orcy_habitat_task — ListTools descriptor (firewall)", () => {
               "type": "boolean",
             },
             "includeHealthSnapshots": {
-              "description": "Include habitat health snapshots in audit evidence bundles",
+              "description": "Opt in to the habitat health-snapshot source for audit projection. Habitat-level snapshots are outside the target scope and are not returned in the bundle.",
               "type": "boolean",
             },
             "includeHistory": {

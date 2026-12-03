@@ -627,7 +627,7 @@ Authority: `correct-code-evidence-link` and `resolve-gap` resolve the task's Mis
 
 ### Get Audit Evidence Bundle
 
-Scoped audit evidence bundle for the task (lifecycle, effort, evidence, and pipeline sources; optional habitat health snapshots).
+Scoped audit evidence bundle for the task (lifecycle, effort, evidence, and pipeline sources). The health snapshot option selects the habitat source, but habitat-level snapshots are outside Task and Mission bundle scopes and are not returned.
 
 ```
 orcy_habitat_task({ action: "get-audit-bundle", taskId: "uuid", includeHealthSnapshots: false })
