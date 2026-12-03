@@ -1,5 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { initTestDb, closeDb } from "../db/index.js";
+import { randomUUID } from "node:crypto";
+import { initTestDb, closeDb, getDb } from "../db/index.js";
+import { missions } from "../db/schema/index.js";
 import * as taskRepo from "../repositories/task.js";
 import * as missionRepo from "../repositories/mission.js";
 import * as habitatService from "../services/habitatService.js";
@@ -469,6 +471,39 @@ describe("getMissionEffortReport", () => {
 
   it("returns null for a missing mission", () => {
     expect(effortService.getMissionEffortReport("missing-mission-id")).toBeNull();
+  });
+
+  it("resolves a legacy mission-prefixed stored id to the canonical target and its tasks", () => {
+    const storedId = `mission-${randomUUID()}`;
+    getDb()
+      .insert(missions)
+      .values({
+        id: storedId,
+        habitatId,
+        columnId,
+        title: "Legacy prefixed mission",
+        createdBy: "test-user",
+      })
+      .run();
+    const task = taskRepo.createTask({
+      missionId: storedId,
+      title: "Legacy prefixed task",
+      createdBy: "test-user",
+    });
+    effortRepo.createEffortEntry({
+      taskId: task.id,
+      actorType: "human",
+      minutes: 15,
+      source: "human_manual",
+    });
+
+    // Reachable through its bare UUID, exactly like the served route's lookup.
+    const report = effortService.getMissionEffortReport(storedId.replace(/^mission-/, ""));
+
+    expect(report).not.toBeNull();
+    expect(report!.target.id).toBe(storedId);
+    expect(report!.tasks).toHaveLength(1);
+    expect(report!.totals.loggedEffortMinutes).toBe(15);
   });
 
   it("aggregates task totals into mission totals", () => {

@@ -211,9 +211,14 @@ export function getTaskEffortReport(taskId: string): EffortReport | null {
  * empty `tasks`/`byActor`/`warnings` arrays) rather than `null`.
  */
 export function getMissionEffortReport(missionId: string): MissionEffortReport | null {
-  if (!missionRepo.getMissionById(missionId)) return null;
+  const mission = missionRepo.getMissionById(missionId);
+  if (!mission) return null;
 
-  const missionTasks = taskRepo.getTasksByMissionId(missionId);
+  // Address the resolved row, not the request: a legacy `mission-`-prefixed
+  // stored id is reachable through its bare UUID, and the task query and the
+  // report target must both use the canonical stored id.
+  const canonicalMissionId = mission.id;
+  const missionTasks = taskRepo.getTasksByMissionId(canonicalMissionId);
 
   const taskReports: MissionEffortReport["tasks"] = [];
   let totalLogged = 0;
@@ -267,7 +272,7 @@ export function getMissionEffortReport(missionId: string): MissionEffortReport |
   const plannedMinutes = missionTasks.reduce((s, t) => s + (t.estimatedMinutes ?? 0), 0);
 
   return {
-    target: { type: "mission", id: missionId },
+    target: { type: "mission", id: canonicalMissionId },
     estimate: { plannedMinutes: plannedMinutes > 0 ? plannedMinutes : null },
     totals: {
       loggedEffortMinutes: totalLogged,
