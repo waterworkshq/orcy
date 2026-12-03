@@ -55,6 +55,36 @@ describe("built CLI entry", () => {
 
   function resolveEntry() { return resolve(import.meta.dirname, "../dist/index.js"); }
 
+  it("rejects the retired habitat settings write without contacting the API", async () => {
+    requests.length = 0;
+    const result = await run("habitat", "update-settings", "habitat-test", "--name", "Changed");
+    expect(requests).toEqual([]);
+    expect(result.code).not.toBe(0);
+    expect(result.stderr).toContain("unknown command");
+    const help = await run("habitat", "--help");
+    expect(help.code).toBe(0);
+    expect(help.stdout).not.toContain("update-settings");
+  });
+
+  it("keeps the five Habitat read commands available through the built CLI", async () => {
+    requests.length = 0;
+    const cases = [
+      [["list"], "/api/habitats"],
+      [["find", "sprint one"], "/api/habitats?name=sprint%20one"],
+      [["get-settings", "habitat-test"], "/api/habitats/habitat-test"],
+      [["summary", "habitat-test"], "/api/habitats/habitat-test/summary?since=7d&maxTasks=20"],
+      [["metrics", "habitat-test"], "/api/habitats/habitat-test/metrics"],
+    ] as const;
+    for (const [args, url] of cases) {
+      const result = await run("habitat", ...args);
+      expect(result.code, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout)).toEqual({ ok: true });
+      expect(requests.at(-1)).toEqual({ method: "GET", url, body: undefined });
+    }
+    expect(requests).toHaveLength(cases.length);
+    requests.length = 0;
+  });
+
   it("handles root help, version, and unrelated command help", async () => {
     for (const [args, expected] of [
       [["--help"], "Orcy — orchestrate your AI fleet"],

@@ -210,6 +210,29 @@ describe("admin clearance receipt (repository transition)", () => {
  * untouched and stays uncounted.
  */
 describe("clearance transition/summary failure boundary", () => {
+  it("does not clear a delivery re-acknowledged after scheduled selection", () => {
+    const { event, delivery } = seedDelivery();
+    retentionRepo.createRetentionPolicy({ habitatId, acknowledgedClearAfterDays: 1 });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+      deliveryRepo.acknowledgeDelivery(delivery.id);
+      vi.setSystemTime(new Date("2026-01-02T00:00:00.000Z"));
+      const getEvent = eventRepo.getNotificationEventById;
+      const spy = vi.spyOn(eventRepo, "getNotificationEventById").mockImplementation((id) => {
+        spy.mockRestore();
+        expect(deliveryRepo.acknowledgeDelivery(delivery.id)?.acknowledgedAt).toBe("2026-01-02T00:00:00.000Z");
+        return getEvent(id);
+      });
+      const result = runScheduledClearance().find((r) => r.habitatId === habitatId);
+      expect(result).toMatchObject({ cleared: 0, errors: [] });
+      expect(deliveryRepo.getNotificationDeliveryById(delivery.id)?.status).toBe("acknowledged");
+      expect(eventRepo.getNotificationEventById(event.id)?.historySummary).toBeNull();
+    } finally {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    }
+  });
   afterEach(() => vi.restoreAllMocks());
 
   it("leaves the delivery live when the event lookup fails, so a retry can still clear it", async () => {

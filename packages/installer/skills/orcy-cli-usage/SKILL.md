@@ -71,9 +71,7 @@ orcy habitat get-settings <habitatId>
 
 ### Update Habitat Settings
 
-```bash
-orcy habitat update-settings <habitatId> --name "Sprint 25" --description "Updated"
-```
+Use Habitat settings in the Orcy UI to update a Habitat. Settings changes require a human account with access to that Habitat.
 
 ### Habitat Summary
 

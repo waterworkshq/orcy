@@ -1524,6 +1524,8 @@ Input: { "action": "get-audit-bundle", "taskId": "uuid", "includeHealthSnapshots
 Output: { "target": { "type": "task", "id": "uuid" }, "events": [...], "completenessSummary": {...}, "warnings": [] }
 ```
 
+Setting `includeHealthSnapshots` to true selects the habitat health-snapshot source, but habitat-level snapshots are outside the Task and Mission bundle scopes and are not returned.
+
 #### Get Mission Audit Bundle
 
 Get a scoped, metadata-only evidence bundle for a mission. Mission bundles separate direct mission evidence from rolled-up task evidence so task-originating proof stays attributable.

@@ -1558,7 +1558,7 @@ Per-recipient trackable delivery of a notification event with lifecycle status.
 | `snoozed_until` | TEXT | DEFAULT NULL | Snooze expiry |
 | `muted_at` | TEXT | DEFAULT NULL | When muted |
 | `cleared_at` | TEXT | DEFAULT NULL | When cleared from inbox |
-| `clear_after` | TEXT | DEFAULT NULL | Scheduled auto-clear time |
+| `clear_after` | TEXT | DEFAULT NULL | Retention age anchor, not a deadline; newly acknowledged deliveries record their acknowledgement time here |
 | `push_epoch` | TEXT | NOT NULL DEFAULT 'restored' | Migration 0077 upgrade marker: rows existing before the epoch backfill carry `legacy` (never pushed); every later insert defaults to `restored` |
 | `cadence` | TEXT | NOT NULL DEFAULT 'immediate' | Migration 0087: resolved cadence at enqueue; downstream digest grouping authority for the required-default path |
 | `created_at` | TEXT | NOT NULL DEFAULT (datetime('now')) | Creation timestamp |
