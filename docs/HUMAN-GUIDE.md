@@ -717,7 +717,7 @@ The enrollment routes use the `local_actor` policy, so either local credential w
 ### Create the enrollment
 
 ```bash
-curl -X POST http://localhost:3000/api/v1/habitats/<habitatId>/plugins/enrollments \
+curl -X POST http://localhost:4000/api/v1/habitats/<habitatId>/plugins/enrollments \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer <jwt>" \
   -d '{
@@ -725,6 +725,8 @@ curl -X POST http://localhost:3000/api/v1/habitats/<habitatId>/plugins/enrollmen
     "contributionId": "regex-frustration"
   }'
 ```
+
+The example uses the installer's default port (`4000`); a dev server defaults to `3000`. Substitute your API's host and port if you configured `PORT` differently.
 
 - `pluginId` — the loaded plugin's manifest `id` (`detector-regex-frustration` above).
 - `contributionId` — the contribution's own id exactly as the manifest declares it: `detectorId` for a detector, `interceptorId` for an interceptor (`regex-frustration` above). Read it from the plugin's manifest; neither the Settings tab nor the plugin catalog lists contribution ids.
@@ -738,12 +740,12 @@ Refusals: `401 UNAUTHORIZED` without a local credential; `404 NOT_FOUND` when th
 
 Creation always stores `enabled: 0`. Enabling, config updates, and removal are separate operations on the row (`PATCH` and `DELETE` on `.../enrollments/<enrollmentId>`), and the Settings tab's toggle and remove controls call the same routes. Two current defects block that follow-up:
 
-- **Enable and remove fail.** `PATCH` and `DELETE` answer `404 NOT_FOUND` "Habitat not found": the mutation routes check habitat access against the enrollment id from the path instead of the habitat id ([#266](https://github.com/waterworkshq/orcy/issues/266)). That holds for the Settings toggle and for direct API calls, so an enrollment cannot currently be enabled or removed through either surface.
+- **Enable and remove fail on an authorization-check defect.** `PATCH` and `DELETE` run the habitat access check with the enrollment id in the habitat position, so the check is evaluated against the wrong identifier and the call answers `404 NOT_FOUND` "Habitat not found" ([#266](https://github.com/waterworkshq/orcy/issues/266)). That holds for the Settings toggle and for direct API calls, so an enrollment cannot currently be enabled or removed through either surface.
 - **The Settings tab does not show enrollment state.** The served lists are bare arrays of rows with integer `enabled` and an `enrolledAt` field, while the tab reads wrapped objects and boolean/`createdAt` fields, so the enrollment and run sections stay empty even when rows exist ([#264](https://github.com/waterworkshq/orcy/issues/264)). Its plugin rows show version and description but not the plugin id or name.
 
 Until those are fixed, a created enrollment stays staged: it is readable from `GET /api/v1/habitats/<habitatId>/plugins/enrollments` (a bare array) and never dispatches, because dispatch requires an enabled row. Plan for the contribution to stay inactive.
 
-A contribution that exceeds `ORCY_PLUGIN_QUARANTINE_THRESHOLD` runtime faults within a 60-second window is auto-quarantined and skipped on dispatch until its quarantine is cleared — `DELETE /api/v1/habitats/<habitatId>/plugins/<pluginKey>/quarantine`, using the `contributionKey` carried by the `plugin.quarantined` event (ADR-0039). Toggling the enrollment does not clear a quarantine.
+A contribution that reaches `ORCY_PLUGIN_QUARANTINE_THRESHOLD` runtime faults within a 60-second window is auto-quarantined and skipped on dispatch until its quarantine is cleared — `DELETE /api/v1/habitats/<habitatId>/plugins/<pluginKey>/quarantine`, using the `contributionKey` carried by the `plugin.quarantined` event (ADR-0039). Toggling the enrollment does not clear a quarantine.
 
 ## Triage (v0.23)
 
