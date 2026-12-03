@@ -1,7 +1,7 @@
 import React from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, onlineManager } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
 import { WikiPage } from "./WikiPage.js";
 
@@ -38,6 +38,7 @@ const unavailable = () => json({ error: "unavailable" }, 503);
 
 interface StubState {
   list: Mode;
+  pageParentId: string | null;
   failedReads: Set<string>;
   emptyVersionDetail: boolean;
   search: Mode;
@@ -77,7 +78,7 @@ function stubFetch(state: StubState) {
     const pageDetail = path?.match(/^\/pages\/(p[12])$/);
     if (pageDetail) {
       const [, id] = pageDetail;
-      return json({ page: { ...page, id, habitatId, title: id === "p1" && habitatId === "h1" ? page.title : `Runbook ${habitatId}/${id}` } });
+      return json({ page: { ...page, id, habitatId, parentId: state.pageParentId, title: id === "p1" && habitatId === "h1" ? page.title : `Runbook ${habitatId}/${id}` } });
     }
     if (url.endsWith("/wiki/pages")) {
       if (state.list === "fail") return unavailable();
@@ -113,6 +114,7 @@ function mount(state: StubState, entry: string) {
 
 const baseState = (overrides: Partial<StubState> = {}): StubState => ({
   list: "ok",
+  pageParentId: null,
   failedReads: new Set(),
   emptyVersionDetail: false,
   search: "ok",
@@ -124,6 +126,7 @@ const baseState = (overrides: Partial<StubState> = {}): StubState => ({
 
 afterEach(() => {
   cleanup();
+  onlineManager.setOnline(true);
   vi.unstubAllGlobals();
 });
 
@@ -381,6 +384,20 @@ it("retries a cold page-viewer failure in place and preserves Back to browser", 
   expect(screen.getByRole("button", { name: "Edit" })).toBeTruthy();
 });
 
+it("shows connection guidance for a paused page read and resumes when online", async () => {
+  onlineManager.setOnline(false);
+  const { fetcher } = mount(baseState(), "/habitats/h1/wiki?page=p1");
+
+  expect((await screen.findByRole("status")).textContent).toMatch(/waiting for a connection/i);
+  expect(screen.getByRole("button", { name: "Back to browser" })).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(fetcher.mock.calls.some(([url]) => String(url).endsWith("/wiki/pages/p1"))).toBe(false);
+
+  act(() => onlineManager.setOnline(true));
+  expect(await screen.findByText("Existing body")).toBeTruthy();
+  expect(screen.queryByRole("status")).toBeNull();
+});
+
 it("keeps the page and open history on a failed refresh and scopes retry to the new page", async () => {
   const state = baseState();
   const { client, fetcher, navigate } = mount(state, "/habitats/h1/wiki?page=p1");
@@ -428,6 +445,24 @@ it("recovers a cold parent-list failure to an empty success without losing the c
   expect(parent.options).toHaveLength(1);
   expect(title.value).toBe("Draft title");
   expect(create.disabled).toBe(false);
+});
+
+it("shows the current parent while options are unavailable and restores its name on retry", async () => {
+  const state = baseState({ list: "fail", pageParentId: "p2" });
+  mount(state, "/habitats/h1/wiki?page=p1&edit=true");
+
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toMatch(/failed to load parent page options/i);
+  const select = screen.getByRole<HTMLSelectElement>("combobox", { name: "Parent page" });
+  expect(select.value).toBe("p2");
+  expect(select.selectedOptions[0].textContent).toBe("Current parent (name unavailable)");
+
+  state.list = "ok";
+  fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+  await screen.findByRole("option", { name: "Parent runbook" });
+  expect(select.value).toBe("p2");
+  expect(select.selectedOptions[0].textContent).toBe("Parent runbook");
+  expect(screen.queryByRole("option", { name: /name unavailable/i })).toBeNull();
 });
 
 it("retains a selected cached parent and the edit draft through a failed list refresh", async () => {

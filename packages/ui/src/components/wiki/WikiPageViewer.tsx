@@ -45,6 +45,7 @@ export function WikiPageViewer({ habitatId, pageId, onBack, onEdit }: WikiPageVi
     data: page,
     isLoading,
     isError,
+    isPaused,
     refetch,
   } = useQuery({
     queryKey: queryKeys.wiki.page(habitatId, pageId),
@@ -76,7 +77,11 @@ export function WikiPageViewer({ habitatId, pageId, onBack, onEdit }: WikiPageVi
   if (!page) {
     return (
       <div className="flex flex-col items-center">
-        {isError && (
+        {isPaused ? (
+          <p role="status" className="py-10 text-xs text-[var(--on-surface-variant)]">
+            Waiting for a connection to load this wiki page.
+          </p>
+        ) : isError && (
           <WikiReadFailure label="this wiki page" onRetry={() => void refetch()} />
         )}
         <button

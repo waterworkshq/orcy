@@ -304,6 +304,7 @@ function WikiEditorSession({ habitatId, mode, pageId, onDone, onCancel, onCancel
   }
 
   const parentOptions = (allPages ?? []).filter((p) => p.id !== pageId);
+  const hasUnlistedParent = parentId !== "" && !parentOptions.some((p) => p.id === parentId);
 
   return (
     <div className="space-y-3">
@@ -399,6 +400,9 @@ function WikiEditorSession({ habitatId, mode, pageId, onDone, onCancel, onCancel
                 className="mt-1 w-full rounded-md border border-[var(--outline-variant)] bg-[var(--surface)] px-2 py-1.5 text-xs text-[var(--on-surface)] focus:outline-none focus:ring-1 focus:ring-[var(--primary)]"
               >
                 <option value="">— Root page (no parent) —</option>
+                {hasUnlistedParent && (
+                  <option value={parentId}>Current parent (name unavailable)</option>
+                )}
                 {parentOptions.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.title}
