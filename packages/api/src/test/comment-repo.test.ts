@@ -92,6 +92,7 @@ import {
   createComment,
   createReplyComment,
   getCommentsByTaskId,
+  getAllCommentsByTaskId,
   getCommentById,
   updateComment,
   deleteComment,
@@ -203,6 +204,42 @@ describe("comment repository", () => {
       const result = getCommentsByTaskId("empty");
       expect(result.comments).toEqual([]);
       expect(result.total).toBe(0);
+    });
+  });
+
+  describe("getAllCommentsByTaskId", () => {
+    it("returns all comments without mention hydration", () => {
+      _selectAllResult = [
+        {
+          id: "c2",
+          taskId: "task-1",
+          parentId: null,
+          authorType: "human",
+          authorId: "u1",
+          content: "Second",
+          createdAt: "2025-01-02",
+          updatedAt: "2025-01-02",
+        },
+        {
+          id: "c1",
+          taskId: "task-1",
+          parentId: null,
+          authorType: "human",
+          authorId: "u1",
+          content: "First",
+          createdAt: "2025-01-01",
+          updatedAt: "2025-01-01",
+        },
+      ];
+      const result = getAllCommentsByTaskId("task-1");
+      expect(result).toHaveLength(2);
+      expect(result.map((c) => c.id)).toEqual(["c2", "c1"]);
+      expect(mentionMock.getMentionsByCommentIds).not.toHaveBeenCalled();
+    });
+
+    it("returns empty array when task has no comments", () => {
+      _selectAllResult = [];
+      expect(getAllCommentsByTaskId("empty")).toEqual([]);
     });
   });
 
