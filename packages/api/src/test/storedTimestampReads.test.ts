@@ -106,14 +106,23 @@ describe("stored Mission deadlines", () => {
 });
 
 describe("stored Sprint analytics bounds", () => {
-  it.each([...ends, ["unreadable end", "unreadable"], ["unreadable start", END_ISO]] as const)(
+  it.each([
+    ...ends,
+    ["interior named offset", "07:00 GMT-5 06-16-2026"],
+    ["interior numeric offset", "07:00-0500 06-16-2026"],
+    ["unreadable end", "unreadable"],
+    ["unreadable start", END_ISO],
+  ] as const)(
     "preserves forecast and burndown semantics (%s)",
     (label, endDate) => {
       const now = "2026-06-15T12:00:00.000Z";
       vi.setSystemTime(Date.parse(now));
+      const startDate = label.startsWith("interior")
+        ? "2026-06-15T02:00:00.000Z"
+        : "2026-06-15 02:00:00";
       const sprint = createSprint(habitatId, {
         name: "Sprint",
-        startDate: label === "unreadable start" ? "unreadable" : "2026-06-15 02:00:00",
+        startDate: label === "unreadable start" ? "unreadable" : startDate,
         endDate,
         createdBy: "test",
       });
