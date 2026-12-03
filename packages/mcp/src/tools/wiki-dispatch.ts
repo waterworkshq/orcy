@@ -52,7 +52,8 @@ export const WIKI_DISPATCH_TOOL: Tool = createDispatchTool({
     },
     parentId: {
       type: ["string", "null"],
-      description: "Parent page id (create_page, update_metadata); null = root",
+      description:
+        "Parent page id filter (list_pages) or parent to set (create_page, update_metadata). null = root for create_page/update_metadata; treated as omitted by list_pages",
     },
     tags: {
       type: "array",
@@ -62,7 +63,7 @@ export const WIKI_DISPATCH_TOOL: Tool = createDispatchTool({
     status: {
       type: "string",
       enum: ["draft", "published"],
-      description: "Curation status (update_metadata)",
+      description: "Filter by status (list_pages) or set curation status (update_metadata)",
     },
     coverageFrom: {
       type: "string",
@@ -98,8 +99,14 @@ export const WIKI_DISPATCH_TOOL: Tool = createDispatchTool({
       description: "Optional reason / note (mark_no_update_needed)",
     },
     tag: { type: "string", description: "Filter by tag (list_pages)" },
-    limit: { type: "number", description: "Result limit (search only; 1-100, default 20)" },
-    offset: { type: "number", description: "Result offset (search only; default 0)" },
+    limit: {
+      type: "number",
+      description: "Result limit (search only; integer 1-100, default 20)",
+    },
+    offset: {
+      type: "number",
+      description: "Result offset (search only; integer >= 0, default 0)",
+    },
     domain: {
       type: "string",
       description:

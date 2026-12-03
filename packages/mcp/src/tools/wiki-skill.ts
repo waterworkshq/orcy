@@ -28,12 +28,14 @@ page is authored by an orcy (human or agent).
 Use the \`orcy_wiki\` MCP tool:
 
 - **\`search\`** — full-text search across published pages. Use before starting work in
-  an unfamiliar area. Results are paged: pass \`limit\` (1-100, default 20) and
-  \`offset\` (default 0).
+  an unfamiliar area. Results are paged: pass \`limit\` (integer 1-100, default 20) and
+  \`offset\` (nonnegative integer, default 0).
 - **\`get_page\`** — read a specific page with resolved citations.
-- **\`list_pages\`** — browse the page tree. Returns every matching page in one response
-  (filter with \`parentId\`, \`tag\`, \`status\`); it is not paged — use \`search\` when you
-  need \`limit\`/\`offset\`.
+- **\`list_pages\`** — browse the page tree. Returns every matching page in one response.
+  A parent page ID filters the list to that page's children; omitting it (or passing
+  null) leaves the list unfiltered — there is no root-only null mode. \`tag\` and
+  \`status\` narrow it further. It is not paged — use \`search\` when you need
+  \`limit\`/\`offset\`.
 - **\`get_signal_surface\`** — check what agents struggle with (experience patterns,
   aggregated and privacy-protected) and what engineering findings exist before starting
   work in a domain. Pass \`signalClass: "both"\` to get patterns + findings in one call.

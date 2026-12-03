@@ -477,10 +477,28 @@ describe("wiki paging guidance — discoverable surfaces", () => {
     { description?: string }
   >;
 
-  it("documents limit/offset for search with the served bounds", () => {
+  /**
+   * The rendered guide bullet for one action, bounded at the next action
+   * bullet. A boundary-crossing regex would accept the `list_pages` bullet's
+   * cross-reference (`use \`search\` ... \`limit\`/\`offset\``) as proof that
+   * the `search` bullet is paged, so every guide assertion reads one bullet.
+   */
+  function actionBullet(text: string, action: string): string {
+    const marker = `- **\`${action}\`**`;
+    const start = text.indexOf(marker);
+    if (start === -1) return "";
+    const rest = text.slice(start + marker.length);
+    const end = rest.search(/\n- \*\*/);
+    return end === -1 ? rest : rest.slice(0, end);
+  }
+
+  it("documents integer search paging bounds in the descriptor", () => {
     expect(props.limit?.description).toMatch(/search/);
-    expect(props.limit?.description).toMatch(/1-100/);
+    expect(props.limit?.description).toMatch(/integer 1-100/);
+    expect(props.limit?.description).toMatch(/default 20/);
     expect(props.offset?.description).toMatch(/search/);
+    expect(props.offset?.description).toMatch(/integer >= 0/);
+    expect(props.offset?.description).toMatch(/default 0/);
   });
 
   it("does not advertise paging for list_pages in the descriptor", () => {
@@ -488,9 +506,43 @@ describe("wiki paging guidance — discoverable surfaces", () => {
     expect(props.offset?.description).not.toMatch(/list_pages/);
   });
 
-  it("keeps search paging and list completeness explicit in the skill guide", () => {
-    expect(WIKI_SKILL_TEXT).toMatch(/`search`[\s\S]*?`limit`[\s\S]*?`offset`/);
-    expect(WIKI_SKILL_TEXT).toMatch(/`list_pages`[\s\S]*?not paged/);
+  it("identifies list_pages filters and keeps their null handling accurate", () => {
+    expect(props.parentId?.description).toMatch(/list_pages/);
+    expect(props.status?.description).toMatch(/list_pages/);
+    expect(props.tag?.description).toMatch(/list_pages/);
+    expect(props.parentId?.description).toMatch(/treated as omitted by list_pages/);
+    expect(props.parentId?.description).toMatch(/null = root for create_page\/update_metadata/);
+  });
+
+  it("keeps search paging and integer bounds in the search bullet", () => {
+    const searchBullet = actionBullet(WIKI_SKILL_TEXT, "search");
+    expect(searchBullet).toMatch(/`limit`[\s\S]*?integer 1-100, default 20/);
+    expect(searchBullet).toMatch(/`offset`[\s\S]*?nonnegative integer, default 0/);
+  });
+
+  it("keeps list completeness, filter meaning, and its search cross-reference in the list bullet", () => {
+    const listBullet = actionBullet(WIKI_SKILL_TEXT, "list_pages");
+    expect(listBullet).toMatch(/not paged/);
+    expect(listBullet).toMatch(/parent page ID filters the list/);
+    expect(listBullet).toMatch(/omitting it \(or passing\s+null\) leaves the list unfiltered/);
+    expect(listBullet).toMatch(/there is no root-only null mode/);
+    expect(listBullet).toMatch(/`search`[\s\S]*?`limit`\/`offset`/);
+  });
+
+  it("rejects a search bullet that loses paging while list still cross-references it", () => {
+    // Negative control for the guard itself: only the search bullet loses its
+    // paging sentence; the list bullet still names `limit`/`offset`. A regex
+    // spanning bullet boundaries (the pre-fix guard) would still pass here.
+    const withoutSearchPaging = WIKI_SKILL_TEXT.replace(
+      /Results are paged:[\s\S]*?`offset` \(nonnegative integer, default 0\)\./,
+      "Use before starting work in an unfamiliar area.",
+    );
+    expect(withoutSearchPaging).not.toBe(WIKI_SKILL_TEXT);
+    expect(withoutSearchPaging).toMatch(/`search`[\s\S]*?`limit`[\s\S]*?`offset`/);
+    const searchBullet = actionBullet(withoutSearchPaging, "search");
+    expect(searchBullet).not.toBe("");
+    expect(searchBullet).not.toMatch(/`limit`/);
+    expect(searchBullet).not.toMatch(/`offset`/);
   });
 });
 
