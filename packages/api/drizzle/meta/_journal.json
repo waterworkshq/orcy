@@ -484,6 +484,13 @@
       "when": 1789021200013,
       "tag": "0092_mission_only_template_receipts",
       "breakpoints": true
+    },
+    {
+      "idx": 69,
+      "version": "6",
+      "when": 1789021200014,
+      "tag": "0093_automation_event_approval",
+      "breakpoints": true
     }
   ]
 }

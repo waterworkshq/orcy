@@ -2,6 +2,7 @@ import * as pulseRepo from "../repositories/pulse.js";
 import * as missionRepo from "../repositories/mission.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as agentRepo from "../repositories/agent.js";
+import { humanCanAccessHabitat } from "../repositories/teamMember.js";
 import * as taskRepo from "../repositories/task.js";
 import { sseBroadcaster } from "../sse/broadcaster.js";
 import { logger } from "../lib/logger.js";
@@ -211,7 +212,41 @@ function resolveRecipient(body: PulsePostInput): { toType?: "human" | "agent"; t
   return {};
 }
 
-export function broadcastPulse(pulse: pulseRepo.Pulse): void {
+function isOrdinaryPulse(pulse: pulseRepo.Pulse): boolean {
+  if (pulse.fromType !== "human" && pulse.fromType !== "agent") return false;
+  if (pulse.fromType === "human" && !humanCanAccessHabitat(pulse.habitatId, pulse.fromId)) {
+    return false;
+  }
+
+  // Replies inherit the privacy boundary of their thread, even without a recipient.
+  const seen = new Set<string>();
+  let current = pulse;
+  while (true) {
+    if (current.toType || current.toId || current.isAuto || current.fromType === "system") {
+      return false;
+    }
+    if (!current.replyToId) return true;
+    if (seen.has(current.replyToId)) return false;
+    seen.add(current.replyToId);
+    const parent = pulseRepo.getPulseById(current.replyToId);
+    if (!parent || parent.habitatId !== pulse.habitatId || parent.scope !== pulse.scope ||
+        parent.missionId !== pulse.missionId) {
+      return false;
+    }
+    current = parent;
+  }
+}
+
+export function broadcastPulse(pulse: pulseRepo.Pulse, ordinaryPost = false): void {
+  let forwardPulseToAutomation = false;
+  if (ordinaryPost) {
+    try {
+      forwardPulseToAutomation = isOrdinaryPulse(pulse);
+    } catch (err) {
+      logger.warn({ err, pulseId: pulse.id }, "Could not check Pulse eligibility for Automation");
+    }
+  }
+
   try {
     sseBroadcaster.publish(pulse.habitatId, {
       type: "pulse.signal_posted",
@@ -223,7 +258,7 @@ export function broadcastPulse(pulse: pulseRepo.Pulse): void {
         fromId: pulse.fromId,
         subject: pulse.subject,
       },
-    });
+    }, { forwardPulseToAutomation });
   } catch (err) {
     logger.warn({ err }, "SSE broadcast failed after pulse creation");
   }
@@ -371,7 +406,7 @@ export function postMissionPulseSignal(input: {
     });
   }
 
-  broadcastPulse(pulse);
+  broadcastPulse(pulse, true);
 
   return {
     pulse,
@@ -424,7 +459,7 @@ export function postHabitatPulseSignal(input: {
     });
   }
 
-  broadcastPulse(pulse);
+  broadcastPulse(pulse, true);
 
   return {
     pulse,

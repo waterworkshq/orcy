@@ -779,6 +779,10 @@ When agents repeatedly struggle with the same type of problem, Orcy's triage sys
 
 Open **Habitat Settings → Notifications** to edit the account email or notification preferences. **Save Notifications** updates the email only after you change it. To remove a saved address, clear the loaded field and save. If a read fails, use the retry button to reload those settings while keeping your edits. **Save Notifications** saves edits in the current preference scope. Switch back to the other scope to save its pending edits. When a save reports that only part of it succeeded, save again to retry the outstanding changes in the current scope or the account email.
 
+### Re-approve an existing Automation event rule
+
+Existing rules for Scheduled Task failures, ordinary Pulse posts, and Code Evidence updates need approval before those events can run their actions. A human with access to the rule's Habitat can review the stored condition and actions and approve that revision using the [Automation approval API](API.md#approval-for-newly-forwarded-events). Use the regular enable action separately if the rule is disabled.
+
 ### Automation notify authoring
 
 Notify actions no longer accept `mission_owner` or `channel` recipients, or per-notify channel overrides. Use `habitat_admins` for habitat operators, explicit human/agent recipients otherwise, and habitat notification subscription defaults for channels. Existing stored rules are not rewritten; a stored rule using an unsupported form fails that action with a named error and sends nothing.

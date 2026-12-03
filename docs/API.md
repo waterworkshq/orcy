@@ -7338,6 +7338,7 @@ Workflow automation engine — event-driven and scheduled rules with conditions,
 | PUT | `/automation-rules/:rid` | Update rule |
 | DELETE | `/automation-rules/:rid` | Delete rule + runs |
 | POST | `/automation-rules/:rid/enable` | Enable rule |
+| POST | `/automation-rules/:rid/approve-event` | Approve automatic execution for the reviewed event trigger |
 | POST | `/automation-rules/:rid/disable` | Disable rule |
 | POST | `/automation-rules/:rid/simulate` | Simulate (agent path: the restricted contract above — constrained read-only simulation; human simulation validates the effective condition—reporting an invalid stored tree as `conditionType: "invalid"` / `validation.valid: false` without evaluation and supporting valid `overrideCondition`—while retaining full response details and registered plugin-condition evaluation) |
 | POST | `/automation-rules/:rid/run` | Manual run |
@@ -7368,6 +7369,18 @@ Disposition contracts: a state race on either disposition returns **409 CONFLICT
 ### Event Types
 
 `task.rejected`, `task.overdue`, `task.priority_changed`, `task.review_assigned`, `task.review_completed`, `mission.status_changed`, `mission.progress`, `pulse.signal_posted`, `scheduled_task.failed`, `code_evidence.updated`, `anomaly.detected`, `sprint.started`, `sprint.completed`
+
+#### Approval for newly forwarded events
+
+`scheduled_task.failed`, `pulse.signal_posted`, and `code_evidence.updated` use the live Automation event lifecycle. Only ordinary local human or agent Habitat and Mission Pulse posts qualify. Targeted posts and replies in targeted threads, remote shared posts, and system or Automation signals are excluded. Scheduled Task failures forward from the initial execution, and Code Evidence events match against the affected Task or Mission. Approval applies to future qualifying events.
+
+Rules created through authorized rule authoring can use these triggers immediately when enabled. Rules already stored at upgrade need explicit approval even if they are enabled. To approve one:
+
+1. As a human with access to the rule's Habitat, fetch `GET /automation-rules/:rid`. Review the returned trigger, condition, and actions. For these event triggers, the response includes `eventApproval` with `eventType`, `revisionId` (possibly `null` for legacy rules), and `approved`.
+2. Send `POST /automation-rules/:rid/approve-event` with a JSON body containing the reviewed `eventType` and `revisionId`. A changed trigger or revision returns `409`. Fetch and review the rule again before submitting a new approval.
+3. If the rule is disabled, enable it with the usual bodyless `POST /automation-rules/:rid/enable`. Approval can be recorded while the rule is enabled or disabled.
+
+Updates involving a current or incoming affected trigger, approval requests, and enable requests for affected rules all require a human with access to the rule's Habitat. Changing the trigger clears its approval. Ordinary edits and bodyless enable requests never grant approval. The manual-run and simulate routes continue to follow their own authorization and execution policies.
 
 ### Scan Types
 

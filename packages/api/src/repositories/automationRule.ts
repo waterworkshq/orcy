@@ -1,6 +1,6 @@
 import { getDb } from "../db/index.js";
-import { automationRules } from "../db/schema/index.js";
-import { eq, and, asc, desc, sql } from "drizzle-orm";
+import { automationRules, automationRuleRevisions } from "../db/schema/index.js";
+import { eq, and, asc, desc, sql, getTableColumns } from "drizzle-orm";
 import { v4 as uuid } from "uuid";
 import {
   repositoryCreateError,
@@ -8,7 +8,11 @@ import {
   repositoryUpdateError,
   repositoryDeleteError,
 } from "../errors/repository.js";
-import { createRuleRevision, type RevisionAuthor } from "./automationRuleRevision.js";
+import { badRequest, conflict, forbidden, notFound } from "../errors.js";
+import { humanCanAccessHabitat } from "./teamMember.js";
+import { validatePersistedCondition } from "../models/automationConditionSchema.js";
+import { getApprovalGatedEvent, requiresEventApproval } from "../models/automationEventApproval.js";
+import { createRuleRevision, getLatestRuleRevision, type RevisionAuthor } from "./automationRuleRevision.js";
 import type {
   AutomationRule,
   CreateAutomationRuleInput,
@@ -48,12 +52,25 @@ function withRuleWriteTransaction<T>(fn: () => T): T {
   }
 }
 
-export function createAutomationRule(input: CreateAutomationRuleInput): AutomationRule {
+const { approvedEvent, ...ruleFields } = getTableColumns(automationRules);
+
+function requireRuleHabitatAccess(habitatId: string, userId: string): void {
+  if (!humanCanAccessHabitat(habitatId, userId)) {
+    throw forbidden("You do not have access to this habitat", "BOARD_ACCESS_DENIED");
+  }
+}
+
+export function createAutomationRule(
+  input: CreateAutomationRuleInput,
+  opts?: { approveEvent?: boolean },
+): AutomationRule {
   const db = getDb();
   const id = uuid();
   const now = new Date().toISOString();
 
   return withRuleWriteTransaction(() => {
+    const eventType = opts?.approveEvent ? getApprovalGatedEvent(input.trigger) : null;
+    if (eventType) requireRuleHabitatAccess(input.habitatId, input.createdBy);
     try {
       db.insert(automationRules)
         .values({
@@ -62,6 +79,7 @@ export function createAutomationRule(input: CreateAutomationRuleInput): Automati
           name: input.name,
           description: input.description ?? "",
           enabled: input.enabled ?? false,
+          approvedEvent: eventType,
           priority: input.priority ?? 0,
           trigger: input.trigger as unknown as Record<string, unknown>,
           condition: (input.condition ?? { type: "always" }) as unknown as Record<string, unknown>,
@@ -87,14 +105,37 @@ export function createAutomationRule(input: CreateAutomationRuleInput): Automati
 
 export function getAutomationRuleById(id: string): AutomationRule | null {
   const db = getDb();
-  const row = db.select().from(automationRules).where(eq(automationRules.id, id)).get();
+  const row = db.select(ruleFields).from(automationRules).where(eq(automationRules.id, id)).get();
   return row ? (row as unknown as AutomationRule) : null;
+}
+
+/** Read the displayed rule and its review token from one SQLite snapshot. */
+export function getAutomationRuleForReview(id: string) {
+  const db = getDb();
+  const latestRevisionId = db
+    .select({ id: automationRuleRevisions.id })
+    .from(automationRuleRevisions)
+    .where(eq(automationRuleRevisions.ruleId, automationRules.id))
+    .orderBy(desc(automationRuleRevisions.revisionNumber))
+    .limit(1);
+  const row = db.select({
+    ...ruleFields,
+    approvedEvent,
+    revisionId: sql<string | null>`(${latestRevisionId})`,
+  }).from(automationRules).where(eq(automationRules.id, id)).get();
+  if (!row) return null;
+  const { approvedEvent: approved, revisionId, ...fields } = row;
+  const rule = fields as unknown as AutomationRule;
+  const eventType = getApprovalGatedEvent(rule.trigger);
+  return eventType
+    ? { ...rule, eventApproval: { eventType, revisionId, approved: approved === eventType } }
+    : rule;
 }
 
 export function listAutomationRulesByHabitat(habitatId: string): AutomationRule[] {
   const db = getDb();
   return db
-    .select()
+    .select(ruleFields)
     .from(automationRules)
     .where(eq(automationRules.habitatId, habitatId))
     .orderBy(asc(automationRules.priority))
@@ -104,7 +145,7 @@ export function listAutomationRulesByHabitat(habitatId: string): AutomationRule[
 export function getEnabledRulesByHabitat(habitatId: string): AutomationRule[] {
   const db = getDb();
   return db
-    .select()
+    .select(ruleFields)
     .from(automationRules)
     .where(and(eq(automationRules.habitatId, habitatId), eq(automationRules.enabled, true)))
     .orderBy(asc(automationRules.priority))
@@ -117,14 +158,16 @@ export function getEnabledRulesByHabitatAndTrigger(
 ): AutomationRule[] {
   const db = getDb();
   return db
-    .select()
+    .select(ruleFields)
     .from(automationRules)
-    .where(and(eq(automationRules.habitatId, habitatId), eq(automationRules.enabled, true)))
+    .where(and(
+      eq(automationRules.habitatId, habitatId),
+      eq(automationRules.enabled, true),
+      requiresEventApproval(triggerType) ? eq(approvedEvent, triggerType) : undefined,
+    ))
     .orderBy(asc(automationRules.priority))
     .all()
-    .filter((rule) =>
-      matchesTriggerType(rule as unknown as AutomationRule, triggerType),
-    ) as unknown as AutomationRule[];
+    .filter((rule) => matchesTriggerType(rule as unknown as AutomationRule, triggerType)) as unknown as AutomationRule[];
 }
 
 function matchesTriggerType(rule: AutomationRule, triggerType: AutomationTriggerType): boolean {
@@ -143,19 +186,42 @@ function matchesTriggerType(rule: AutomationRule, triggerType: AutomationTrigger
 export function updateAutomationRule(
   id: string,
   updates: UpdateAutomationRuleInput,
-  opts?: { author?: RevisionAuthor },
+  opts?: { author?: RevisionAuthor; enableOperatorId?: string },
 ): AutomationRule {
   const db = getDb();
   const now = new Date().toISOString();
 
   return withRuleWriteTransaction(() => {
+    const current = getAutomationRuleById(id);
+    if (!current) throw repositoryNotFoundError("automationRule", id);
+    const currentEvent = getApprovalGatedEvent(current.trigger);
+    const incomingEvent = getApprovalGatedEvent(updates.trigger);
+    const operatorId = opts?.enableOperatorId ??
+      (opts?.author?.type === "human" ? opts.author.id : undefined);
+    if ((currentEvent || incomingEvent) && operatorId !== undefined) {
+      requireRuleHabitatAccess(current.habitatId, operatorId);
+    }
+    if (opts?.enableOperatorId !== undefined) {
+      const outcome = validatePersistedCondition(current.condition);
+      if (!outcome.valid) {
+        throw badRequest(
+          "Stored condition is invalid and must be repaired before the rule can be enabled",
+          { issues: outcome.issues, diagnostic: outcome.diagnostic },
+        );
+      }
+    }
+
     const set: Record<string, unknown> = { updatedAt: now };
     if (updates.name !== undefined) set.name = updates.name;
     if (updates.description !== undefined) set.description = updates.description;
     if (updates.enabled !== undefined) set.enabled = updates.enabled;
     if (updates.priority !== undefined) set.priority = updates.priority;
-    if (updates.trigger !== undefined)
+    if (updates.trigger !== undefined) {
       set.trigger = updates.trigger as unknown as Record<string, unknown>;
+      if (currentEvent !== incomingEvent) {
+        set.approvedEvent = null;
+      }
+    }
     if (updates.condition !== undefined)
       set.condition = updates.condition as unknown as Record<string, unknown>;
     if (updates.actions !== undefined)
@@ -176,8 +242,46 @@ export function updateAutomationRule(
   });
 }
 
-export function setRuleEnabled(id: string, enabled: boolean): AutomationRule {
-  return updateAutomationRule(id, { enabled });
+/** Approve the reviewed event and rule revision in the same transaction as the write. */
+export function approveAutomationEvent(input: {
+  ruleId: string;
+  habitatId: string;
+  eventType: string;
+  revisionId: string | null;
+  author: RevisionAuthor;
+}): AutomationRule {
+  return withRuleWriteTransaction(() => {
+    const rule = getAutomationRuleById(input.ruleId);
+    if (!rule || rule.habitatId !== input.habitatId) throw notFound("Rule not found");
+
+    requireRuleHabitatAccess(rule.habitatId, input.author.id);
+    const latest = getLatestRuleRevision(rule.id);
+    if (getApprovalGatedEvent(rule.trigger) !== input.eventType ||
+        (latest?.id ?? null) !== input.revisionId) {
+      throw conflict("Rule changed since review. Reload it before approving the event");
+    }
+
+    const outcome = validatePersistedCondition(rule.condition);
+    if (!outcome.valid) {
+      throw badRequest("Stored condition is invalid and must be repaired before approval", {
+        issues: outcome.issues,
+        diagnostic: outcome.diagnostic,
+      });
+    }
+
+    const updated = getDb()
+      .update(automationRules)
+      .set({ approvedEvent: input.eventType, updatedAt: new Date().toISOString() })
+      .where(eq(automationRules.id, rule.id))
+      .returning(ruleFields)
+      .get() as unknown as AutomationRule;
+    createRuleRevision(updated, input.author);
+    return updated;
+  });
+}
+
+export function setRuleEnabled(id: string, enabled: boolean, enableOperatorId?: string): AutomationRule {
+  return updateAutomationRule(id, { enabled }, { enableOperatorId });
 }
 
 export function recordRuleLastRun(id: string, lastRunAt: string): AutomationRule {
@@ -227,7 +331,7 @@ export function countRulesByHabitat(habitatId: string): number {
 export function listAllRulesForHabitatDescending(habitatId: string): AutomationRule[] {
   const db = getDb();
   return db
-    .select()
+    .select(ruleFields)
     .from(automationRules)
     .where(eq(automationRules.habitatId, habitatId))
     .orderBy(desc(automationRules.priority))
