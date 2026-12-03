@@ -6551,9 +6551,12 @@ rows. The top-level history and compatibility remain Mission-only. These
 additive Task fields are served by the API; clients must read them to detect
 child truncation and legacy evidence.
 
-Each `tasks[].taskId` is the exact persisted Task ID. Task URLs strip one
-leading `feat-`, so a stored ID that itself starts with `feat-` requires one
-additional `feat-` in the URL to address that row. Per-Task collection caps
+Each `tasks[].taskId` is the exact persisted Task ID. Use `taskIdForUrl` from
+`@orcy/shared` when putting that stored ID in a direct Task API path. The helper
+adds the prefix consumed by the route and encodes the path segment: stored
+`abc` becomes `feat-abc`, while stored `feat-abc` becomes `feat-feat-abc`.
+Use it once on a stored ID, not on an existing URL spelling. Existing route
+spellings remain supported. Per-Task collection caps
 do not bound the aggregate Mission response size; it grows with the number of
 authorized child Tasks and their materialized evidence.
 
