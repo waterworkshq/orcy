@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, lstatSync, writeFileSync, existsSync, renameSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, lstatSync, writeFileSync, existsSync, renameSync, readdirSync, chmodSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import jwt from "jsonwebtoken";
@@ -13,6 +13,32 @@ import * as taskRepo from "../repositories/task.js";
 import * as eventRepo from "../repositories/events/index.js";
 import { setJwtSecret } from "../middleware/jwt-verification.js";
 import type { HttpRuntimeHandle } from "../httpApp.js";
+
+const beforeArchiveOpen = vi.hoisted(() => ({ run: undefined as ((path: unknown) => void) | undefined }));
+const writeFault = vi.hoisted(() => ({ inject: false, partialWrites: 0 }));
+
+vi.mock("fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("fs")>();
+  return {
+    ...fs,
+    openSync: ((path, flags, mode) => {
+      beforeArchiveOpen.run?.(path);
+      return fs.openSync(path, flags, mode);
+    }) satisfies typeof fs.openSync,
+    readFileSync: ((path, options) => {
+      beforeArchiveOpen.run?.(path);
+      return fs.readFileSync(path, options);
+    }) as typeof fs.readFileSync,
+    writeFileSync: ((file, data, options) => {
+      if (writeFault.inject && typeof data === "string" && data.startsWith('{\n  "schemaVersion": 2,')) {
+        fs.writeFileSync(file, data.slice(0, 32), options);
+        writeFault.partialWrites++;
+        throw Object.assign(new Error("Injected failure after partial archive write"), { code: "ENOSPC" });
+      }
+      fs.writeFileSync(file, data, options);
+    }) satisfies typeof fs.writeFileSync,
+  };
+});
 
 const dir = mkdtempSync(join(tmpdir(), "orcy-archive-integrity-"));
 const secret = "archive-integrity-test-secret";
@@ -70,6 +96,25 @@ function archive(prefix: string) {
 function stored() { return JSON.parse(readFileSync(archivePath, "utf8")); }
 function oldDate() { vi.setSystemTime(new Date("2026-01-01T12:00:00Z")); }
 function archiveDate() { vi.setSystemTime(new Date("2026-06-04T12:00:00Z")); }
+
+it.skipIf(process.platform === "win32")("preserves existing archive permissions under a restrictive umask", async () => {
+  const previousUmask = process.umask(0o077);
+  try {
+    addEvent("claimed");
+    archiveDate();
+    expect((await archive("/api/v1")).statusCode).toBe(200);
+    expect(statSync(archivePath).mode & 0o777).toBe(0o600);
+    chmodSync(archivePath, 0o640);
+
+    oldDate();
+    addEvent("released");
+    archiveDate();
+    expect((await archive("/api/v1")).statusCode).toBe(200);
+    expect(statSync(archivePath).mode & 0o777).toBe(0o640);
+  } finally {
+    process.umask(previousUmask);
+  }
+});
 
 it.each(["malformed", "output"])("isolates %s failure and archives the later habitat", async (fault) => {
   const initial = addEvent("claimed");
@@ -235,6 +280,60 @@ for (const prefix of ["/api/v1", "/api"]) {
       const response = await app.inject({ method: "POST", url: `${prefix}/habitats/${habitatId}/archive-events` });
       expect(response.statusCode).toBe(401);
       expect(getDb().select().from(taskEvents).all().some((e) => e.taskId === taskId)).toBe(true);
+    });
+
+    it("preserves the prior archive and live sources after a partial replacement write", async () => {
+      const earlier = addEvent("claimed");
+      archiveDate();
+      expect((await archive(prefix)).statusCode).toBe(200);
+      const previousBytes = readFileSync(archivePath);
+      const previousEvents = stored().events;
+
+      oldDate();
+      const incoming = addEvent("released");
+      archiveDate();
+      const recent = addEvent("claimed");
+      const liveIds = () => getDb().select().from(taskEvents).where(eq(taskEvents.taskId, taskId)).all()
+        .map((event) => event.id);
+      expect(liveIds()).toEqual(expect.arrayContaining([incoming.id, recent.id]));
+      expect(liveIds()).not.toContain(earlier.id);
+
+      writeFault.partialWrites = 0;
+      writeFault.inject = true;
+      try {
+        expect((await archive(prefix)).statusCode).toBe(500);
+      } finally {
+        writeFault.inject = false;
+      }
+      expect(writeFault.partialWrites).toBe(1);
+      expect(liveIds()).toEqual(expect.arrayContaining([incoming.id, recent.id]));
+      expect(readFileSync(archivePath)).toEqual(previousBytes);
+      expect(readdirSync(join(dir, habitatId))).toEqual(["2026-06-04.json"]);
+
+      expect((await archive(prefix)).statusCode).toBe(200);
+      const merged = stored();
+      expect(merged.metadata.eventCount).toBe(2);
+      expect(merged.events).toEqual([...previousEvents, expect.objectContaining({ id: `task_event:${incoming.id}` })]);
+      expect(liveIds()).toEqual([recent.id]);
+      expect(readdirSync(join(dir, habitatId))).toEqual(["2026-06-04.json"]);
+    });
+
+    it("refuses a symlink to a valid archive and preserves its target and live row", async () => {
+      addEvent("claimed");
+      archiveDate();
+      expect((await archive(prefix)).statusCode).toBe(200);
+      const target = join(dir, habitatId, "archive-target");
+      renameSync(archivePath, target);
+      const previousBytes = readFileSync(target);
+      symlinkSync(target, archivePath);
+      oldDate();
+      const incoming = addEvent("released");
+      archiveDate();
+
+      expect((await archive(prefix)).statusCode).toBe(500);
+      expect(lstatSync(archivePath).isSymbolicLink()).toBe(true);
+      expect(readFileSync(target)).toEqual(previousBytes);
+      expect(getDb().select().from(taskEvents).where(eq(taskEvents.id, incoming.id)).all()).toHaveLength(1);
     });
 
     it("does not treat a dangling archive symlink as a missing archive", async () => {
@@ -492,22 +591,6 @@ for (const prefix of ["/api/v1", "/api"]) {
       expect(result.metadata).toMatchObject({ eventCount: 3, completenessSummary: { totalEvents: 3 } });
     });
 
-    it("continues to write through an existing valid symlink", async () => {
-      addEvent("claimed");
-      archiveDate();
-      expect((await archive(prefix)).statusCode).toBe(200);
-      const target = join(dir, `${habitatId}-target.json`);
-      writeFileSync(target, readFileSync(archivePath));
-      rmSync(archivePath);
-      symlinkSync(target, archivePath);
-      oldDate();
-      addEvent("released");
-      archiveDate();
-      expect((await archive(prefix)).statusCode).toBe(200);
-      expect(lstatSync(archivePath).isSymbolicLink()).toBe(true);
-      expect(JSON.parse(readFileSync(target, "utf8")).events).toHaveLength(2);
-    });
-
     it("merges a previously accepted unversioned events wrapper", async () => {
       const first = addEvent("claimed");
       archiveDate();
@@ -535,3 +618,49 @@ for (const prefix of ["/api/v1", "/api"]) {
     });
   });
 }
+
+it("refuses a symlink substituted as the archive is opened", async () => {
+  addEvent("claimed");
+  archiveDate();
+  expect((await archive("/api/v1")).statusCode).toBe(200);
+  const savedArchive = join(dir, habitatId, "saved-archive");
+  const linkTarget = join(dir, habitatId, "link-target");
+  const previousBytes = readFileSync(archivePath);
+  writeFileSync(linkTarget, previousBytes);
+  oldDate();
+  const incoming = addEvent("released");
+  archiveDate();
+
+  beforeArchiveOpen.run = (path) => {
+    if (path !== archivePath) return;
+    beforeArchiveOpen.run = undefined;
+    renameSync(archivePath, savedArchive);
+    symlinkSync(linkTarget, archivePath);
+  };
+  try {
+    expect((await archive("/api/v1")).statusCode).toBe(500);
+    expect(beforeArchiveOpen.run).toBeUndefined();
+  } finally {
+    beforeArchiveOpen.run = undefined;
+  }
+  expect(lstatSync(archivePath).isSymbolicLink()).toBe(true);
+  expect(readFileSync(savedArchive)).toEqual(previousBytes);
+  expect(readFileSync(linkTarget)).toEqual(previousBytes);
+  expect(getDb().select().from(taskEvents).where(eq(taskEvents.id, incoming.id)).all()).toHaveLength(1);
+});
+
+it.skipIf(process.getuid?.() === 0 || process.platform === "win32")("retains a read-only archive and incoming rows", async () => {
+  addEvent("claimed");
+  archiveDate();
+  expect((await archive("/api/v1")).statusCode).toBe(200);
+  const previousBytes = readFileSync(archivePath);
+  chmodSync(archivePath, 0o444);
+  oldDate();
+  const incoming = addEvent("released");
+  archiveDate();
+
+  expect((await archive("/api/v1")).statusCode).toBe(500);
+  expect(readFileSync(archivePath)).toEqual(previousBytes);
+  expect(statSync(archivePath).mode & 0o777).toBe(0o444);
+  expect(getDb().select().from(taskEvents).where(eq(taskEvents.id, incoming.id)).all()).toHaveLength(1);
+});

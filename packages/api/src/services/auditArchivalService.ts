@@ -1,5 +1,5 @@
 import { AUDIT_ENTITY_TYPES, AUDIT_SOURCES, type AuditCompletenessSummary, type AuditEvent } from "@orcy/shared/types";
-import { existsSync, mkdirSync, readFileSync, writeFileSync, lstatSync } from "fs";
+import { chmodSync, closeSync, constants, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "fs";
 import { daysAgoISO } from "./analyticsDate.js";
 import { dirname, join } from "path";
 import { isDeepStrictEqual } from "node:util";
@@ -52,9 +52,29 @@ class ArchiveFileError extends Error {
   }
 }
 
-function readExistingArchive(archivePath: string, habitatId: string): AuditEvent[] {
+function readArchiveFile(archivePath: string): { contents: string; mode: number } | undefined {
+  let fd: number;
   try {
-    const parsed: unknown = JSON.parse(readFileSync(archivePath, "utf-8"));
+    // Preserve the previous writer's requirement for write access to existing archives.
+    fd = openSync(archivePath, constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw err;
+  }
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) throw new Error("Expected a regular audit archive file");
+    return { contents: readFileSync(fd, "utf-8"), mode: stat.mode & 0o777 };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function readExistingArchive(archivePath: string, habitatId: string): { events: AuditEvent[]; mode?: number } {
+  try {
+    const file = readArchiveFile(archivePath);
+    if (!file) return { events: [] };
+    const parsed: unknown = JSON.parse(file.contents);
     const wrapper = parsed && typeof parsed === "object" && !Array.isArray(parsed)
       ? parsed as Record<string, unknown>
       : null;
@@ -94,19 +114,32 @@ function readExistingArchive(archivePath: string, habitatId: string): AuditEvent
     )) {
       throw new Error("Unsupported audit archive format");
     }
-    return events as AuditEvent[];
+    return { events: events as AuditEvent[], mode: file.mode };
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
-      try {
-        lstatSync(archivePath); // A dangling symlink is an existing, unsafe archive path.
-      } catch (statErr) {
-        if ((statErr as NodeJS.ErrnoException).code === "ENOENT") return [];
-        logger.warn({ err: statErr, archivePath }, "Failed to read or recognize existing audit archive");
-        throw new ArchiveFileError("Failed to read or recognize existing audit archive", statErr);
-      }
-    }
     logger.warn({ err, archivePath }, "Failed to read or recognize existing audit archive");
     throw new ArchiveFileError("Failed to read or recognize existing audit archive", err);
+  }
+}
+
+function publishArchive(archivePath: string, contents: string, mode?: number): void {
+  let stagingDir: string | undefined;
+  try {
+    stagingDir = mkdtempSync(join(dirname(archivePath), ".audit-archive-"));
+    const replacement = join(stagingDir, "replacement");
+    writeFileSync(replacement, contents, { mode });
+    if (mode !== undefined) chmodSync(replacement, mode);
+    // Rename within the same filesystem makes the completed file visible in one step.
+    renameSync(replacement, archivePath);
+  } catch (err) {
+    throw new ArchiveFileError("Failed to write audit archive", err);
+  } finally {
+    if (stagingDir) {
+      try {
+        rmSync(stagingDir, { recursive: true, force: true });
+      } catch (err) {
+        logger.warn({ err, stagingDir }, "Failed to clean up staged audit archive");
+      }
+    }
   }
 }
 
@@ -229,7 +262,7 @@ export function archiveOldEvents(habitatId: string): ArchiveResult {
 
   const date = new Date().toISOString().split("T")[0];
   const archivePath = join(habitatDir, `${date}.json`);
-  const existing = readExistingArchive(archivePath, habitatId);
+  const { events: existing, mode } = readExistingArchive(archivePath, habitatId);
   const liveById = new Map(events.map((event) => [event.id, event]));
   for (const archived of existing) {
     const live = liveById.get(archived.id);
@@ -248,12 +281,7 @@ export function archiveOldEvents(habitatId: string): ArchiveResult {
   const mergedEvents = [...existing, ...events.filter((event) => !existingIds.has(event.id))];
   const archiveFile = buildArchiveFile(habitatId, cutoff, mergedEvents);
 
-  const contents = JSON.stringify(archiveFile, null, 2);
-  try {
-    writeFileSync(archivePath, contents);
-  } catch (err) {
-    throw new ArchiveFileError("Failed to write audit archive", err);
-  }
+  publishArchive(archivePath, JSON.stringify(archiveFile, null, 2), mode);
 
   for (const event of events) {
     const taskEventId = extractProjectedSourceId(event.id, "task_event");

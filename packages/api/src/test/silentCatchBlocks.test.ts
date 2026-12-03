@@ -94,11 +94,14 @@ vi.mock("child_process", () => ({
   execFileSync: vi.fn(),
 }));
 
-vi.mock("fs", () => ({
+vi.mock("fs", async (importOriginal) => ({
+  ...await importOriginal<typeof import("fs")>(),
   existsSync: vi.fn().mockReturnValue(false),
   rmSync: vi.fn(),
   mkdirSync: vi.fn(),
-  lstatSync: vi.fn(),
+  openSync: vi.fn(),
+  fstatSync: vi.fn(),
+  closeSync: vi.fn(),
   readFileSync: vi.fn(),
   writeFileSync: vi.fn(),
 }));
@@ -111,7 +114,7 @@ import * as agentRepo from "../repositories/agent.js";
 import * as taskRepo from "../repositories/task.js";
 import { getHabitatById } from "../repositories/habitat.js";
 import { execFileSync } from "child_process";
-import { existsSync, lstatSync, readFileSync, writeFileSync } from "fs";
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, writeFileSync, type Stats } from "fs";
 import {
   createWorktree,
   removeWorktree,
@@ -175,13 +178,18 @@ describe("Silent catch block remediation", () => {
   });
 
   describe("services/auditArchivalService.ts - archive read/parse", () => {
-    it.each(["read", "stat"])("logs and wraps archive %s failures", async (failure) => {
+    it.each(["open", "stat", "read"] as const)("logs and wraps archive %s failures", async (failure) => {
       vi.mocked(existsSync).mockReturnValue(true);
-      const underlying = Object.assign(new Error(`${failure} failed`), { code: failure === "stat" ? "EACCES" : "EIO" });
-      vi.mocked(readFileSync).mockImplementation(() => {
-        throw failure === "stat" ? Object.assign(new Error("missing"), { code: "ENOENT" }) : underlying;
+      const underlying = Object.assign(new Error(`${failure} failed`), { code: failure === "open" ? "EACCES" : "EIO" });
+      vi.mocked(openSync).mockImplementation(() => {
+        if (failure === "open") throw underlying;
+        return 17;
       });
-      vi.mocked(lstatSync).mockImplementation(() => { throw underlying; });
+      vi.mocked(fstatSync).mockImplementation(() => {
+        if (failure === "stat") throw underlying;
+        return { isFile: () => true } as Stats;
+      });
+      vi.mocked(readFileSync).mockImplementation(() => { throw underlying; });
       vi.mocked(writeFileSync).mockImplementation(() => {});
 
       const mockGet = vi.fn().mockReturnValue({ eventRetentionDays: 90 });
@@ -226,6 +234,8 @@ describe("Silent catch block remediation", () => {
       } catch (err) {
         expect(err).toMatchObject({ message: "Failed to read or recognize existing audit archive", cause: underlying });
       }
+      if (failure === "open") expect(closeSync).not.toHaveBeenCalled();
+      else expect(closeSync).toHaveBeenCalledWith(17);
       expect(writeFileSync).not.toHaveBeenCalled();
 
       expect(logger.warn).toHaveBeenCalledWith(
