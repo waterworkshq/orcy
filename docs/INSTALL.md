@@ -333,6 +333,8 @@ The daemon lets AI CLIs work tasks autonomously without manual session managemen
 
 Check foreground startup output or `~/.orcy/logs/daemon.log` for the effective polling cap, local setting, and registered server quota. `orcy daemon start --max-concurrent <n>` sets the local polling bound. The API enforces its persisted registration quota separately. A cap of `unknown` means local polling can claim work but the server quota was unavailable.
 
+If `--max-concurrent` cannot be parsed as a number, startup warns that the daemon will run without claiming work and reports a local bound of zero.
+
 **Daemon credentials** for the standalone CLI daemon are stored in `~/.orcy/daemon/credentials.json` (mode 600). Agent API keys are shown once at registration — store them if needed. The UI in-process daemon keeps generated agent keys in API process memory so it can start immediately without writing credential files; if the API restarts, register a new UI daemon or use the standalone CLI daemon for persisted credentials.
 
 **Environment variables:**

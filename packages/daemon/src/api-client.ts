@@ -151,8 +151,9 @@ export class DaemonApiClient {
       sessions: ActiveDaemonSession[];
       maxConcurrent?: unknown;
     };
-    const registeredLimit = typeof maxConcurrent === "number" &&
-      Number.isInteger(maxConcurrent) && maxConcurrent > 0 ? maxConcurrent : undefined;
+    const registeredLimit = typeof maxConcurrent === "number" && Number.isFinite(maxConcurrent)
+      ? maxConcurrent
+      : undefined;
     return { sessions, registeredLimit };
   }
 

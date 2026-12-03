@@ -141,6 +141,35 @@ afterEach(async () => {
   await closeDb();
 });
 
+it.each([0, -2, 1.5])("reports stored numeric quota %s without changing claim admission", async (maxConcurrent) => {
+  const registration = daemonEngine.registerHttpDaemon({
+    name: "numeric-quota-daemon",
+    hostname: "test",
+    maxConcurrent,
+    daemonVersion: "test",
+    habitatIds: [habitatId],
+    detectedClis: [
+      { type: "claude-code", path: "/fixture/claude" },
+      { type: "codex", path: "/fixture/codex" },
+      { type: "gemini", path: "/fixture/gemini" },
+    ],
+  });
+  const headers = { "X-Daemon-Token": registration.daemonToken };
+  const response = await fetch(`${baseUrl}/api/v1/daemon/sessions`, { headers });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ maxConcurrent, sessions: [] });
+
+  for (const [index, agent] of registration.agents.entries()) {
+    seedTask(`available task ${index}`);
+    const claim = await fetch(`${baseUrl}/api/v1/daemon/tasks/claim-next`, {
+      method: "POST",
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify({ agentId: agent.id, habitatId }),
+    });
+    expect(claim.status).toBe(index < maxConcurrent ? 200 : 204);
+  }
+});
+
 it("reports the persisted quota and preserves active sessions and claim admission", async () => {
   const registration = daemonEngine.registerHttpDaemon({
     name: "capacity-wire-daemon",

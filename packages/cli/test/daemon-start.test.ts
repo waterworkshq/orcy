@@ -310,9 +310,12 @@ test.each([
   { local: '2', registered: 4, report: '2 (local: 2, registered: 4)' },
   { local: '7', registered: 3, report: '3 (local: 7, registered: 3)' },
   { local: '2sessions', registered: 4, report: '2 (local: 2, registered: 4)' },
-  { local: 'invalid', registered: 4, report: '0 (local: NaN, registered: 4)' },
+  { local: '7', registered: 0, report: '0 (local: 7, registered: 0)' },
+  { local: '7', registered: -2, report: '0 (local: 7, registered: -2)' },
+  { local: '7', registered: 1.5, report: '2 (local: 7, registered: 1.5)' },
+  { local: 'invalid', registered: 4, report: '0 (local: 0, registered: 4)', warning: true },
   { local: '7', registered: undefined, report: 'unknown (local: 7, registered: unavailable)' },
-])('foreground start reports $report', ({ local, registered, report }) => withHome(async (home) => {
+])('foreground start with $local and server quota $registered reports $report', ({ local, registered, report, warning }) => withHome(async (home) => {
   const requests: Array<{ method?: string; url?: string; token?: string | string[] }> = [];
   const server = createServer((req, res) => {
     requests.push({ method: req.method, url: req.url, token: req.headers['x-daemon-token'] });
@@ -340,8 +343,10 @@ test.each([
   const child = spawn(process.execPath, [
     cli, 'daemon', 'start', '--api-url', `http://127.0.0.1:${address.port}`, '--max-concurrent', local,
   ], { env: { ...process.env, HOME: home, ORCY_DAEMON_DIR: join(home, 'data') } });
-  const exited = new Promise<number | null>((resolve) => child.once('exit', resolve));
+  const closed = new Promise<number | null>((resolve) => child.once('close', resolve));
   let stdout = '';
+  let stderr = '';
+  child.stderr.on('data', (chunk) => { stderr += chunk; });
   try {
     await requestDeadline(new Promise<void>((resolve, reject) => {
       child.once('error', reject);
@@ -359,11 +364,12 @@ test.each([
     ]);
     assert.equal(readFileSync(credentialsFile, 'utf8'), credentials);
     child.kill('SIGTERM');
-    assert.equal(await exited, 0);
+    assert.equal(await closed, 0);
+    assert.equal(stderr.includes('--max-concurrent did not parse as a number'), warning ?? false, stderr);
     assert.equal(existsSync(pidFile(home)), false);
   } finally {
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-    await exited;
+    await closed;
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }

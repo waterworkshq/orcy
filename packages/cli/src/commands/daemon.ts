@@ -392,11 +392,16 @@ export function registerDaemonCommands(program: any) {
           const { registeredLimit, recoveryResults } = await recoverStartupSessions(apiClient, creds.agents);
           // Match the existing poll behavior: NaN and nonpositive values issue no claims.
           const localLimit = Math.max(0, config.maxConcurrent || 0);
-          const effectiveLimit = registeredLimit === undefined && localLimit > 0
+          if (Number.isNaN(config.maxConcurrent)) {
+            console.warn("Warning: --max-concurrent did not parse as a number. The daemon will not claim work.");
+          }
+          // Claim admission stops when the whole active-session count reaches the stored quota.
+          const serverLimit = registeredLimit === undefined ? undefined : Math.max(0, Math.ceil(registeredLimit));
+          const effectiveLimit = serverLimit === undefined && localLimit > 0
             ? "unknown"
-            : Math.min(localLimit, registeredLimit ?? localLimit);
+            : Math.min(localLimit, serverLimit ?? localLimit);
           console.log(
-            `Effective polling cap: ${effectiveLimit} (local: ${config.maxConcurrent}, registered: ${registeredLimit ?? "unavailable"})`,
+            `Effective polling cap: ${effectiveLimit} (local: ${localLimit}, registered: ${registeredLimit ?? "unavailable"})`,
           );
           if (recoveryResults.length > 0) {
             console.log(`Recovered ${recoveryResults.length} session(s):`);
