@@ -874,7 +874,7 @@ Authored, versioned habitat knowledge pages. Query the signal surface before sta
 `get_authoring_context` takes a page-specific `pageId` for edit deltas, or a `from` + `to` date window for primitives in a new page's range.
 
 ```
-orcy_wiki({ action: "search", habitatId: "uuid", query: "auth" })
+orcy_wiki({ action: "search", habitatId: "uuid", query: "auth", limit: 10, offset: 0 })
 orcy_wiki({ action: "get_page", habitatId: "uuid", pageId: "uuid" })
 orcy_wiki({ action: "list_pages", habitatId: "uuid" })
 orcy_wiki({ action: "get_authoring_context", habitatId: "uuid", pageId: "uuid" })
