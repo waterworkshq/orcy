@@ -43,7 +43,7 @@
     "@vitest/coverage-v8": "^4.1.12",
     "git-cliff": "^2.14.2",
     "oxlint": "^1.94.0",
-    "release-it": "^20.0.1",
+    "release-it": "^20.2.1",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vitest": "^4.1.12"
