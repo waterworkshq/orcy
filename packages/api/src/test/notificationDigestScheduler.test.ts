@@ -4,7 +4,7 @@ import type { FastifyBaseLogger } from "fastify";
 import { closeDb, getDb, initTestDb } from "../db/index.js";
 import { createHabitat } from "../repositories/habitat.js";
 import { createNotificationEvent, listNotificationEventsByHabitat } from "../repositories/notificationEvent.js";
-import { createNotificationDelivery } from "../repositories/notificationDelivery.js";
+import { acknowledgeDelivery, createNotificationDelivery } from "../repositories/notificationDelivery.js";
 import { createSubscription } from "../repositories/notificationSubscription.js";
 import { getDigestItemsByDigestEvent } from "../repositories/notificationDigest.js";
 import { adminClearDeliveries } from "../services/notificationClearanceService.js";
@@ -182,6 +182,117 @@ describe("mounted notification digest timers", () => {
     calendar?.();
     expect(daily.digests()).toHaveLength(1);
     expect(getDigestItemsByDigestEvent(daily.digests()[0]!.id)).toHaveLength(2);
+  });
+
+  it("checks startup eligibility beyond the 200 rows used for grouping", () => {
+    clock("2026-06-14T23:17:00Z");
+    const daily = fixture("daily");
+    const oldId = daily.addDelivery().id;
+    const ineligible = fixture("daily");
+    acknowledgeDelivery(ineligible.addDelivery().id);
+    clock("2026-06-15T00:01:00Z");
+    ineligible.addDelivery();
+    for (let index = 0; index < 200; index++) daily.addDelivery();
+
+    mount();
+    expect(daily.digests()).toHaveLength(1);
+    const items = getDigestItemsByDigestEvent(daily.digests()[0]!.id);
+    expect(items).toHaveLength(200);
+    expect(items.map((item) => item.includedDeliveryId)).not.toContain(oldId);
+    expect(ineligible.digests()).toHaveLength(0);
+  });
+
+  it("retries a failed calendar scan once while still handling a newly due occurrence", () => {
+    clock("2026-06-14T23:17:00Z");
+    const failing = fixture("daily");
+    const healthy = fixture("daily", { localSendTime: "00:02" });
+    const refused = failing.addDelivery();
+    getDb().run(sql.raw(`CREATE TRIGGER refuse_digest_for_recipient BEFORE INSERT ON notification_digest_items
+      WHEN NEW.included_delivery_id = '${refused.id}'
+      BEGIN SELECT RAISE(ABORT, 'fixture link failure'); END`));
+
+    clock("2026-06-15T00:01:00Z");
+    const { calendar, log } = mount();
+    expect(log.error).toHaveBeenCalledTimes(1);
+
+    clock("2026-06-15T00:02:00Z");
+    healthy.addDelivery();
+    clock("2026-06-15T00:02:40Z");
+    calendar!();
+    expect(log.error).toHaveBeenCalledTimes(2);
+    expect(healthy.digests()).toHaveLength(1);
+
+    clock("2026-06-15T00:03:40Z");
+    calendar!();
+    expect(log.error).toHaveBeenCalledTimes(2);
+    expect(failing.digests()).toHaveLength(0);
+    expect(healthy.digests()).toHaveLength(1);
+  });
+
+  it("keeps the first matching recipient subscription and the delivery-only UTC group", () => {
+    clock("2026-06-14T23:17:00Z");
+    const daily = fixture("daily", { localSendTime: "00:15", timezone: "UTC" });
+    createSubscription({
+      habitatId: daily.habitat.id, scope: "recipient_override", recipientType: "human",
+      recipientId: "calendar-user", eventType: "agent.joined", channels: ["in_app"],
+      cadence: "daily", localSendTime: "02:00", timezone: "Europe/Paris",
+    });
+    const { eventId } = daily.addDelivery();
+    const required = createNotificationDelivery({
+      habitatId: daily.habitat.id, eventId, recipientType: "human", recipientId: "required-only",
+      cadence: "daily", channels: ["in_app"], required: true,
+    });
+    const { calendar } = mount();
+    clock("2026-06-15T00:01:00Z");
+    calendar!();
+    expect(daily.digests()).toHaveLength(1);
+    expect(getDigestItemsByDigestEvent(daily.digests()[0]!.id).map((item) => item.includedDeliveryId))
+      .toEqual([required.id]);
+
+    clock("2026-06-15T00:15:00Z");
+    calendar!();
+    expect(daily.digests()).toHaveLength(2);
+  });
+
+  it("drops a failed startup occurrence when the next calendar occurrence becomes due", () => {
+    clock("2026-06-14T23:17:00Z");
+    const daily = fixture("daily");
+    daily.addDelivery();
+    getDb().run(sql`CREATE TRIGGER refuse_old_digest BEFORE INSERT ON notification_digest_items
+      BEGIN SELECT RAISE(ABORT, 'fixture link failure'); END`);
+    clock("2026-06-15T23:59:00Z");
+    const { calendar, log } = mount();
+    expect(log.error).toHaveBeenCalledTimes(1);
+
+    getDb().run(sql`DROP TRIGGER refuse_old_digest`);
+    clock("2026-06-16T00:00:00Z");
+    calendar!();
+    expect(log.error).toHaveBeenCalledTimes(1);
+    expect(daily.digests()).toHaveLength(1);
+    mount();
+    expect(daily.digests()).toHaveLength(1);
+  });
+
+  it("retries only the failed groups and leaves previously empty groups for their next occurrence", () => {
+    clock("2026-06-14T23:17:00Z");
+    const failing = fixture("daily");
+    const empty = fixture("daily");
+    failing.addDelivery();
+    const { calendar, log } = mount();
+    getDb().run(sql`CREATE TRIGGER refuse_digest BEFORE INSERT ON notification_digest_items
+      BEGIN SELECT RAISE(ABORT, 'fixture link failure'); END`);
+
+    clock("2026-06-15T00:00:00Z");
+    calendar!();
+    expect(log.error).toHaveBeenCalledTimes(1);
+
+    getDb().run(sql`DROP TRIGGER refuse_digest`);
+    clock("2026-06-15T00:00:30Z");
+    empty.addDelivery();
+    clock("2026-06-15T00:01:00Z");
+    calendar!();
+    expect(failing.digests()).toHaveLength(1);
+    expect(empty.digests()).toHaveLength(0);
   });
 
   it("skips malformed stored times and zones while using the UTC weekly default", () => {

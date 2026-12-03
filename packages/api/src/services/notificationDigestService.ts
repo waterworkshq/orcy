@@ -5,8 +5,7 @@ import * as subscriptionRepo from "../repositories/notificationSubscription.js";
 import * as deliveryRepo from "../repositories/notificationDelivery.js";
 import * as eventRepo from "../repositories/notificationEvent.js";
 import * as digestRepo from "../repositories/notificationDigest.js";
-import * as habitatRepo from "../repositories/habitat.js";
-import type { NotificationSubscription, NotificationCadence } from "@orcy/shared";
+import type { NotificationSubscription, NotificationCadence, NotificationRecipientType } from "@orcy/shared";
 
 /** Outcome of grouping a recipient's pending deliveries into a single digest event for a given cadence. */
 export interface DigestGroupResult {
@@ -17,6 +16,7 @@ export interface DigestGroupResult {
   deliveriesGrouped: number;
   digestEventId: string | null;
   errors: string[];
+  failedOccurrenceKey?: string;
 }
 
 /** Generates digest events for all subscriptions on the hourly cadence and returns per-recipient results. */
@@ -25,13 +25,19 @@ export function generateHourlyDigests(): DigestGroupResult[] {
 }
 
 /** Generates digest events for all subscriptions on the daily cadence and returns per-recipient results. */
-export function generateDailyDigests(scan = currentDigestWindow()): DigestGroupResult[] {
-  return generateDigestsForCadence("daily", scan);
+export function generateDailyDigests(
+  scan = currentDigestWindow(),
+  retryKeys?: ReadonlySet<string>,
+): DigestGroupResult[] {
+  return generateDigestsForCadence("daily", scan, retryKeys);
 }
 
 /** Generates digest events for all subscriptions on the weekly cadence and returns per-recipient results. */
-export function generateWeeklyDigests(scan = currentDigestWindow()): DigestGroupResult[] {
-  return generateDigestsForCadence("weekly", scan);
+export function generateWeeklyDigests(
+  scan = currentDigestWindow(),
+  retryKeys?: ReadonlySet<string>,
+): DigestGroupResult[] {
+  return generateDigestsForCadence("weekly", scan, retryKeys);
 }
 
 /** Runs hourly, daily, and weekly digest generation and returns the combined per-recipient results. */
@@ -47,6 +53,7 @@ function currentDigestWindow(): DigestCalendarScan {
 function generateDigestsForCadence(
   cadence: "hourly" | "daily" | "weekly",
   scan?: DigestCalendarScan,
+  retryKeys?: ReadonlySet<string>,
 ): DigestGroupResult[] {
   const results: DigestGroupResult[] = [];
   const groups = digestGroupsForCadence(cadence);
@@ -67,6 +74,7 @@ function generateDigestsForCadence(
           .update(JSON.stringify([group.habitatId, group.recipientType, group.recipientId, cadence, occurrence.date]))
           .digest("hex")
       : null;
+    if (retryKeys && (!sourceId || !retryKeys.has(sourceId))) continue;
     results.push(processDigestGroup(cadence, group, sourceId, scan.after === null ? occurrence?.instant ?? null : null));
   }
   return results;
@@ -79,7 +87,7 @@ function generateDigestsForCadence(
  *  groups carry no timezone/localSendTime (those live on subscription rows),
  *  so their daily/weekly firing uses the UTC calendar defaults. */
 function digestGroupsForCadence(cadence: NotificationCadence): RecipientGroup[] {
-  const groups = groupSubscriptionsByRecipient(findSubscriptionsForCadence(cadence));
+  const groups = groupSubscriptionsByRecipient(subscriptionRepo.listEnabledDigestSubscriptions(cadence));
   const seen = new Set(groups.map((g) => `${g.habitatId}:${g.recipientType}:${g.recipientId}`));
   for (const d of deliveryRepo.listDigestCandidateRecipientsByCadence(cadence)) {
     const key = `${d.habitatId}:${d.recipientType}:${d.recipientId}`;
@@ -88,20 +96,6 @@ function digestGroupsForCadence(cadence: NotificationCadence): RecipientGroup[] 
     groups.push({ habitatId: d.habitatId, recipientType: d.recipientType, recipientId: d.recipientId, timezone: null, localSendTime: null });
   }
   return groups;
-}
-
-function findSubscriptionsForCadence(cadence: NotificationCadence): NotificationSubscription[] {
-  const habitats = habitatRepo.listHabitats();
-  const matching: NotificationSubscription[] = [];
-  for (const h of habitats) {
-    const subs = subscriptionRepo.getAllSubscriptionsByHabitat(h.id);
-    for (const sub of subs) {
-      if (sub.enabled && sub.cadence === cadence && sub.recipientType && sub.recipientId) {
-        matching.push(sub);
-      }
-    }
-  }
-  return matching;
 }
 
 interface RecipientGroup {
@@ -153,7 +147,7 @@ function processDigestGroup(
     }
     const { deliveries } = deliveryRepo.getActiveInbox(
       group.habitatId,
-      group.recipientType as any,
+      group.recipientType as NotificationRecipientType,
       group.recipientId,
       { limit: 200 },
     );
@@ -162,7 +156,16 @@ function processDigestGroup(
 
     // A missed occurrence is eligible if it had an item to digest when due.
     // Once eligible, keep the existing whole-inbox grouping policy.
-    if (catchUpInstant !== null && !pending.some((d) => Date.parse(d.createdAt) <= catchUpInstant)) {
+    if (
+      catchUpInstant !== null &&
+      !pending.some((d) => Date.parse(d.createdAt) <= catchUpInstant) &&
+      !deliveryRepo.hasDigestibleDeliveryAt(
+        group.habitatId,
+        group.recipientType as NotificationRecipientType,
+        group.recipientId,
+        new Date(catchUpInstant).toISOString(),
+      )
+    ) {
       return result;
     }
 
@@ -197,6 +200,7 @@ function processDigestGroup(
     return sourceId ? getDb().transaction(groupInbox, { behavior: "immediate" }) : groupInbox();
   } catch (err) {
     result.errors.push(err instanceof Error ? err.message : String(err));
+    if (sourceId) result.failedOccurrenceKey = sourceId;
     return result;
   }
 }
