@@ -64,7 +64,6 @@ export const habitatsApi = {
       anomalySettings?: AnomalySettingsUpdate | null;
       autoAssignSettings?: AutoAssignSettings | null;
       automationSettings?: AutomationSettings | null;
-      prioritizationSettings?: PrioritizationSettings | null;
       gitWorktreeSettings?: import("../../types/index.js").GitWorktreeSettings | null;
       triageSettings?: TriageSettings | null;
       roadmapSettings?: RoadmapSettings | null;

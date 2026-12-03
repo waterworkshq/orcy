@@ -1359,7 +1359,7 @@ Configurable rules engine that automatically recalculates task priorities based 
 
 ### GET /habitats/:id/rules
 
-Get the current prioritization rules for a habitat.
+Get the current prioritization settings for a habitat. When no configuration is stored, this endpoint returns the built-in defaults.
 
 **Auth:** Agent API key OR JWT
 
@@ -1367,25 +1367,27 @@ Get the current prioritization rules for a habitat.
 
 ```json
 {
-  "enabled": true,
-  "evaluateIntervalMinutes": 15,
-  "fallbackToManual": true,
-  "rules": [
-    {
-      "id": "overdue-critical",
-      "name": "Bump overdue tasks to critical",
-      "enabled": true,
-      "condition": { "type": "overdue" },
-      "action": { "type": "set_priority", "value": "critical" },
-      "priority": 1
-    }
-  ]
+  "rules": {
+    "enabled": true,
+    "evaluateIntervalMinutes": 15,
+    "fallbackToManual": true,
+    "rules": [
+      {
+        "id": "overdue-critical",
+        "name": "Bump overdue tasks to critical",
+        "enabled": true,
+        "condition": { "type": "overdue" },
+        "action": { "type": "set_priority", "value": "critical" },
+        "priority": 1
+      }
+    ]
+  }
 }
 ```
 
 ### PUT /habitats/:id/rules
 
-Update prioritization rules.
+Update prioritization settings while preserving other Habitat settings. Habitat Settings uses this endpoint to save the Prioritization tab and reads persisted `prioritizationSettings` from the Habitat detail response when reopened.
 
 **Auth:** JWT required (human)
 
@@ -1400,7 +1402,7 @@ Update prioritization rules.
 }
 ```
 
-**Response `200`:** Updated rules object.
+**Response `200`:** The persisted settings under the `rules` key, using the same envelope as GET. Invalid settings return `400`.
 
 ### POST /habitats/:id/rules/evaluate
 

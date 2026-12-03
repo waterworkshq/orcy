@@ -101,10 +101,11 @@ export async function prioritizationRoutes(fastify: FastifyInstance): Promise<vo
       const updatedHabitat = habitatRepo.updateHabitat(params.habitatId, {
         prioritizationSettings: updated,
       });
-      if (updatedHabitat) {
-        publishHabitatUpdate(params.habitatId, updatedHabitat);
+      if (!updatedHabitat) {
+        throw notFound("Habitat not found", "HABITAT_NOT_FOUND");
       }
-      return { rules: updated };
+      publishHabitatUpdate(params.habitatId, updatedHabitat);
+      return { rules: updatedHabitat.prioritizationSettings };
     },
   );
 

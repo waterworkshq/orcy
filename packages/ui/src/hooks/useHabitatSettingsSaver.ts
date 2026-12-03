@@ -23,7 +23,6 @@ export function useHabitatSettingsSaver({ habitatId, onUpdate }: UseHabitatSetti
         anomalySettings?: import("../api/domains/habitats.js").AnomalySettingsUpdate | null;
         autoAssignSettings?: import("../types/index.js").AutoAssignSettings | null;
         automationSettings?: import("../types/index.js").AutomationSettings | null;
-        prioritizationSettings?: import("../types/index.js").PrioritizationSettings | null;
         gitWorktreeSettings?: import("../types/index.js").GitWorktreeSettings | null;
         triageSettings?: import("../types/index.js").TriageSettings | null;
         roadmapSettings?: import("../types/index.js").RoadmapSettings | null;

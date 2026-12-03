@@ -301,8 +301,9 @@ export function HabitatSettingsDialog({
               ref={prioritizationRef}
               habitatId={habitat.id}
               boardPrioritizationSettings={habitat.prioritizationSettings}
-              onUpdate={handleOtherTabUpdate}
-              onSavingChange={handleTabSavingChange}
+              onSaved={(prioritizationSettings) =>
+                handleOtherTabUpdate({ ...habitat, prioritizationSettings })
+              }
             />
           </div>
           <div className={activeTab !== "scheduled_tasks" ? "hidden" : ""}>
