@@ -1,6 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { randomUUID } from "node:crypto";
-import { sql } from "drizzle-orm";
 import { initTestDb, closeDb, getDb } from "../db/index.js";
 import { missions } from "../db/schema/index.js";
 import * as taskRepo from "../repositories/task.js";
@@ -474,66 +473,25 @@ describe("getMissionEffortReport", () => {
     expect(effortService.getMissionEffortReport("missing-mission-id")).toBeNull();
   });
 
-  it("keeps Tasks stored under the bare UUID when the Mission row is mission-prefixed", () => {
-    const bareId = randomUUID();
-    const storedId = `mission-${bareId}`;
+  it("returns the same report for both admitted spellings of one stored Mission", () => {
+    // Historical resolver fixture: the schema accepts a `mission-`-prefixed
+    // Mission row and getMissionById resolves it from its bare UUID too. Tasks
+    // are FK-bound to exactly this row, so no split-storage is assumed.
+    const addition = randomUUID();
+    const storedId = `mission-${addition}`;
     getDb()
       .insert(missions)
       .values({
         id: storedId,
         habitatId,
         columnId,
-        title: "Prefixed mission, bare-stored tasks",
-        createdBy: "test-user",
-      })
-      .run();
-    // Historical rows can predate FK enforcement; seed one deliberately, then
-    // restore and assert the constraint, exactly like the orphan-ancestry
-    // fixtures elsewhere in the suite.
-    const db = getDb();
-    let task: ReturnType<typeof taskRepo.createTask>;
-    db.run(sql`PRAGMA foreign_keys = OFF`);
-    try {
-      expect(db.all(sql`PRAGMA foreign_keys`)).toEqual([{ foreign_keys: 0 }]);
-      task = taskRepo.createTask({
-        missionId: bareId,
-        title: "Bare-stored task",
-        createdBy: "test-user",
-      });
-    } finally {
-      db.run(sql`PRAGMA foreign_keys = ON`);
-    }
-    expect(db.all(sql`PRAGMA foreign_keys`)).toEqual([{ foreign_keys: 1 }]);
-    effortRepo.createEffortEntry({
-      taskId: task.id,
-      actorType: "human",
-      minutes: 25,
-      source: "human_manual",
-    });
-
-    const report = effortService.getMissionEffortReport(bareId);
-
-    expect(report).not.toBeNull();
-    expect(report!.target.id).toBe(storedId);
-    expect(report!.tasks).toHaveLength(1);
-    expect(report!.totals.loggedEffortMinutes).toBe(25);
-  });
-
-  it("resolves a legacy mission-prefixed stored id to the canonical target and its tasks", () => {
-    const storedId = `mission-${randomUUID()}`;
-    getDb()
-      .insert(missions)
-      .values({
-        id: storedId,
-        habitatId,
-        columnId,
-        title: "Legacy prefixed mission",
+        title: "Prefixed stored mission",
         createdBy: "test-user",
       })
       .run();
     const task = taskRepo.createTask({
       missionId: storedId,
-      title: "Legacy prefixed task",
+      title: "Prefixed-stored task",
       createdBy: "test-user",
     });
     effortRepo.createEffortEntry({
@@ -543,13 +501,55 @@ describe("getMissionEffortReport", () => {
       source: "human_manual",
     });
 
-    // Reachable through its bare UUID, exactly like the served route's lookup.
-    const report = effortService.getMissionEffortReport(storedId.replace(/^mission-/, ""));
+    const byExact = effortService.getMissionEffortReport(storedId);
+    const byBare = effortService.getMissionEffortReport(addition);
 
-    expect(report).not.toBeNull();
-    expect(report!.target.id).toBe(storedId);
-    expect(report!.tasks).toHaveLength(1);
-    expect(report!.totals.loggedEffortMinutes).toBe(15);
+    expect(byExact).not.toBeNull();
+    expect(byBare).toEqual(byExact);
+    expect(byExact!.target.id).toBe(storedId);
+    expect(byExact!.tasks).toHaveLength(1);
+    expect(byExact!.totals.loggedEffortMinutes).toBe(15);
+  });
+
+  it("keeps distinct Missions' aggregates separate", () => {
+    const otherMission = missionRepo.createMission({
+      habitatId,
+      columnId,
+      title: "Distinct mission",
+      createdBy: "test-user",
+    });
+    const ownTask = taskRepo.createTask({
+      missionId,
+      title: "Own task",
+      createdBy: "test-user",
+    });
+    const otherTask = taskRepo.createTask({
+      missionId: otherMission.id,
+      title: "Other task",
+      createdBy: "test-user",
+    });
+    effortRepo.createEffortEntry({
+      taskId: ownTask.id,
+      actorType: "human",
+      minutes: 10,
+      source: "human_manual",
+    });
+    effortRepo.createEffortEntry({
+      taskId: otherTask.id,
+      actorType: "human",
+      minutes: 40,
+      source: "human_manual",
+    });
+
+    const ownReport = effortService.getMissionEffortReport(missionId);
+    const otherReport = effortService.getMissionEffortReport(otherMission.id);
+
+    expect(ownReport!.target.id).toBe(missionId);
+    expect(ownReport!.tasks.map((task) => task.taskId)).toEqual([ownTask.id]);
+    expect(ownReport!.totals.loggedEffortMinutes).toBe(10);
+    expect(otherReport!.target.id).toBe(otherMission.id);
+    expect(otherReport!.tasks.map((task) => task.taskId)).toEqual([otherTask.id]);
+    expect(otherReport!.totals.loggedEffortMinutes).toBe(40);
   });
 
   it("aggregates task totals into mission totals", () => {

@@ -204,22 +204,6 @@ export function getTaskEffortReport(taskId: string): EffortReport | null {
 }
 
 /**
- * Resolve the Task rows for a Mission report from both the requested id and the
- * canonical stored id. A legacy `mission-`-prefixed Mission is reachable through
- * its bare UUID, and its Tasks may have been stored under either spelling, so
- * reading only one of them would silently drop work from the aggregate.
- */
-function getMissionTasksForReport(missionId: string, canonicalMissionId: string) {
-  if (missionId === canonicalMissionId) {
-    return taskRepo.getTasksByMissionId(canonicalMissionId);
-  }
-  const byTaskId = new Map<string, ReturnType<typeof taskRepo.getTasksByMissionId>[number]>();
-  for (const task of taskRepo.getTasksByMissionId(missionId)) byTaskId.set(task.id, task);
-  for (const task of taskRepo.getTasksByMissionId(canonicalMissionId)) byTaskId.set(task.id, task);
-  return [...byTaskId.values()];
-}
-
-/**
  * Build a {@link MissionEffortReport} by aggregating per-task effort totals across all tasks in a mission.
  *
  * Returns `null` only when the Mission does not exist. An existing Mission always yields a report —
@@ -230,8 +214,12 @@ export function getMissionEffortReport(missionId: string): MissionEffortReport |
   const mission = missionRepo.getMissionById(missionId);
   if (!mission) return null;
 
+  // Tasks are FK-bound to exactly one Mission id. Address the RESOLVED row so
+  // every admitted spelling of the same Mission aggregates the same Tasks; the
+  // raw request spelling is never queried, because it can name a different
+  // persisted Mission and would make the report request-dependent.
   const canonicalMissionId = mission.id;
-  const missionTasks = getMissionTasksForReport(missionId, canonicalMissionId);
+  const missionTasks = taskRepo.getTasksByMissionId(canonicalMissionId);
 
   const taskReports: MissionEffortReport["tasks"] = [];
   let totalLogged = 0;
