@@ -300,6 +300,7 @@ function acknowledgeDeliveryInTx(
       .set({
         status: "acknowledged",
         acknowledgedAt: now,
+        clearAfter: now,
         updatedAt: now,
       })
       .where(liveDeliveryPredicate(deliveryId))

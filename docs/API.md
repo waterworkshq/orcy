@@ -7276,6 +7276,8 @@ Remote participants are not admitted on recipient routes (`local_actor` accepts 
 
 Recipient actions are state transitions on a live delivery. **Cleared is the terminal state**: once a recipient clears a delivery, any further recipient action on it is rejected `409` at the route and by the writer's own statement-time predicate (a late action from a stale tab or a racing request cannot resurrect a dismissed delivery into the active inbox). All other transitions — including acknowledge → clear and snooze → acknowledge — remain allowed.
 
+New acknowledgements record the time from which the Habitat's configured `acknowledgedClearAfterDays` is measured. A scheduled sweep can clear an acknowledged delivery once that interval has elapsed; zero disables this clearance. A later acknowledgement resets the timestamp. Existing rows without a clearance timestamp are not retroactively changed.
+
 ### Admin Routes
 
 | Method | Route | Purpose |

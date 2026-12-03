@@ -340,6 +340,7 @@ describe("notificationDelivery repository", () => {
       clearAfter: "2020-01-01T00:00:00Z",
     });
     deliveryRepo.acknowledgeDelivery(d1.id);
+    deliveryRepo.batchUpdateDeliveryStatus([d1.id], "acknowledged", { clearAfter: "2020-01-01T00:00:00Z" });
 
     const d2 = deliveryRepo.createNotificationDelivery({
       eventId: e2.id,
@@ -349,6 +350,7 @@ describe("notificationDelivery repository", () => {
       clearAfter: "2099-01-01T00:00:00Z",
     });
     deliveryRepo.acknowledgeDelivery(d2.id);
+    deliveryRepo.batchUpdateDeliveryStatus([d2.id], "acknowledged", { clearAfter: "2099-01-01T00:00:00Z" });
 
     const candidates = deliveryRepo.getClearanceCandidates(
       habitat.id,
