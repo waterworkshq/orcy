@@ -1659,7 +1659,9 @@ Perform batch operations on multiple tasks within missions. Tasks no longer have
 | `assign` | `{ assignedAgentId: "agent-uuid" }` | Assign all tasks to an agent |
 | `delete` | `{}` | Delete all specified tasks |
 
-> **Note:** Tasks belong to the parent mission and do not carry `columnId`. Column movement is managed at the mission level via `POST /missions/:id/move`.
+Tasks belong to their parent Mission and do not carry `columnId`. Use `POST /missions/:id/move` for explicit board moves.
+
+Each successful `assign` claim commits independently with its derived Mission status. After the batch, the server applies the same automatic column advancement as an ordinary claim, records each actual status transition once with the triggering claimant in the Mission event metadata, and publishes one `mission.progress` SSE update per affected Mission, even when its status and column stay the same. Failed and no-op claims produce no Mission effects. These post-commit effects are best effort. An error while applying them leaves committed claims and their per-task results intact.
 
 **Response `200`:**
 
