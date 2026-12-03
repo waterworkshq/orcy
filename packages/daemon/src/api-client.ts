@@ -15,6 +15,18 @@ interface DaemonSessionSnapshot {
   registeredLimit?: number;
 }
 
+function isActiveDaemonSession(value: unknown): value is ActiveDaemonSession {
+  if (value === null || typeof value !== "object") return false;
+  const { id, agentId, taskId, habitatId, status, workdir, pid } = value as Partial<ActiveDaemonSession>;
+  return typeof id === "string" && id.length > 0 &&
+    typeof agentId === "string" &&
+    typeof taskId === "string" &&
+    typeof habitatId === "string" &&
+    typeof status === "string" &&
+    typeof workdir === "string" &&
+    (pid === null || typeof pid === "number");
+}
+
 /** HTTP client for the daemon's own internal control API (register, heartbeat, claim-next, session update). */
 export class DaemonApiClient {
   private baseUrl: string;
@@ -151,7 +163,7 @@ export class DaemonApiClient {
       sessions?: unknown;
       maxConcurrent?: unknown;
     } | null;
-    const sessions = Array.isArray(raw?.sessions) ? raw.sessions as ActiveDaemonSession[] : [];
+    const sessions = Array.isArray(raw?.sessions) ? raw.sessions.filter(isActiveDaemonSession) : [];
     const maxConcurrent = raw?.maxConcurrent;
     const registeredLimit = typeof maxConcurrent === "number" && Number.isFinite(maxConcurrent)
       ? maxConcurrent

@@ -316,8 +316,14 @@ test.each([
   { local: 'invalid', registered: 4, report: '0 (local: 0, registered: 4)', warning: true },
   { local: '7', registered: undefined, report: 'unknown (local: 7, registered: unavailable)' },
   { local: '6', registered: 3, report: '3 (local: 6, registered: 3)', malformedSessions: true },
-])('foreground start with $local and server quota $registered reports $report', ({ local, registered, report, warning, malformedSessions }) => withHome(async (home) => {
+  { local: '5', registered: 3, report: '3 (local: 5, registered: 3)', malformedEntries: true },
+])('foreground start with $local and server quota $registered reports $report', ({ local, registered, report, warning, malformedSessions, malformedEntries }) => withHome(async (home) => {
   const requests: Array<{ method?: string; url?: string; token?: string | string[] }> = [];
+  const orphan = {
+    id: 'orphan-session', agentId: 'removed-agent', workdir: 'pending',
+    taskId: 'task', habitatId: 'habitat', status: 'starting', pid: null,
+  };
+  const sessions = malformedEntries ? [null, { ...orphan, id: 42 }, orphan] : [orphan];
   const server = createServer((req, res) => {
     requests.push({ method: req.method, url: req.url, token: req.headers['x-daemon-token'] });
     if (req.method === 'PATCH') {
@@ -327,7 +333,7 @@ test.each([
     }
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({
-      sessions: malformedSessions ? {} : [{ id: 'orphan-session', agentId: 'removed-agent', workdir: 'pending' }],
+      sessions: malformedSessions ? {} : sessions,
       maxConcurrent: registered,
     }));
   });
