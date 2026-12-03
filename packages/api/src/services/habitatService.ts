@@ -24,6 +24,7 @@ import type {
   MissionTemplate,
   CodeReviewSettings,
   CiCdSettings,
+  Task,
   TaskPriority,
   Mission,
   MissionStatus,
@@ -537,26 +538,59 @@ export interface ImportResult {
   warnings: string[];
 }
 
-/** Returns a versioned {@link HabitatExportData} snapshot of the habitat (columns, missions, tasks, comments, templates, and webhooks), or null when the habitat does not exist. */
-export function exportHabitat(habitatId: string): HabitatExportData | null {
+const EXPORT_READ_BATCH_SIZE = 500;
+// Task lookups can bind both the stored Mission ID and its legacy alias.
+const EXPORT_TASK_MISSION_BATCH_SIZE = 250;
+
+function getExportTasksByMission(missionIds: string[]): Map<string, Task[]> {
+  const byMission = new Map(missionIds.map((id) => [id, [] as Task[]]));
+  for (let i = 0; i < missionIds.length; i += EXPORT_TASK_MISSION_BATCH_SIZE) {
+    const batch = missionIds.slice(i, i + EXPORT_TASK_MISSION_BATCH_SIZE);
+    const batchIds = new Set(batch);
+    for (const task of taskRepo.getTasksByMissionIds(batch)) {
+      if (batchIds.has(task.missionId)) byMission.get(task.missionId)!.push(task);
+      // Match the single-Mission reader's legacy unprefixed-ID fallback.
+      const legacyId = task.missionId.slice(5);
+      if (task.missionId.startsWith("miss-") && !legacyId.startsWith("miss-") && batchIds.has(legacyId)) {
+        byMission.get(legacyId)!.push(task);
+      }
+    }
+  }
+  return byMission;
+}
+
+/**
+ * Returns a versioned Habitat snapshot or null if the Habitat does not exist.
+ * Omit `include` to select every section. An explicit array selects only the
+ * named sections, and unselected sections are returned as empty arrays.
+ * Webhook URLs and headers are returned as stored. The HTTP route applies redaction.
+ */
+export function exportHabitat(habitatId: string, include?: readonly string[]): HabitatExportData | null {
+  const selected = (section: string) => include === undefined || include.includes(section);
+  const includeMissions = selected("missions");
+  const includeComments = selected("comments");
   const result = habitatRepo.getHabitatWithColumnsAndTasks(habitatId);
   if (!result) return null;
 
   const { habitat, columns: habitatColumns } = result;
-  const webhooks = getWebhookSubscriptions(habitatId).filter((w) => w.habitatId === habitatId);
-  const templates = templateRepo
-    .getTemplatesByHabitatId(habitatId)
-    .filter((t) => t.habitatId !== null);
-  const { missions: missionList } = missionRepo.getMissionsByHabitatId(habitatId);
-
+  const webhooks = selected("webhooks")
+    ? getWebhookSubscriptions(habitatId).filter((w) => w.habitatId === habitatId)
+    : [];
+  const templates = selected("templates")
+    ? templateRepo.getTemplatesByHabitatId(habitatId).filter((t) => t.habitatId !== null)
+    : [];
+  const missionList = includeMissions || includeComments
+    ? missionRepo.getMissionsByHabitatId(habitatId).missions
+    : [];
+  const tasksByMission = getExportTasksByMission(missionList.map((mission) => mission.id));
   const columnMap = new Map(habitatColumns.map((c) => [c.id, c]));
-  const missionMap = new Map(missionList.map((f) => [f.id, f]));
+  const missionMap = new Map(missionList.map((mission) => [mission.id, mission]));
   const dependsOn = new Map<string, string[]>();
   const blocks = new Map<string, string[]>();
-  const missionIds = [...missionMap.keys()];
+  const missionIds = includeMissions ? [...missionMap.keys()] : [];
   // Keep each IN query below SQLite's bind-variable limit, even for large Habitats.
-  for (let i = 0; i < missionIds.length; i += 500) {
-    for (const edge of missionRepo.getMissionDependencyEdges(missionIds.slice(i, i + 500))) {
+  for (let i = 0; i < missionIds.length; i += EXPORT_READ_BATCH_SIZE) {
+    for (const edge of missionRepo.getMissionDependencyEdges(missionIds.slice(i, i + EXPORT_READ_BATCH_SIZE))) {
       const dependent = missionMap.get(edge.missionId);
       const prerequisite = missionMap.get(edge.dependsOnId);
       // Only disclose edges whose two endpoints are in this export.
@@ -569,14 +603,18 @@ export function exportHabitat(habitatId: string): HabitatExportData | null {
   }
 
   const comments: HabitatExportData["habitat"]["comments"] = [];
-
-  const exportedMissions: HabitatExportData["habitat"]["missions"] = missionList.map((mission) => {
-    const missionTasks = taskRepo.getTasksByMissionId(mission.id);
-    const columnName = columnMap.get(mission.columnId)?.name ?? "";
-
-    for (const task of missionTasks) {
-      const taskComments = commentRepo.getAllCommentsByTaskId(task.id);
-      for (const comment of taskComments) {
+  if (includeComments) {
+    const orderedTasks = [...tasksByMission.values()].flat();
+    const taskIds = [...new Set(orderedTasks.map((task) => task.id))];
+    const commentsByTask = new Map<string, commentRepo.Comment[]>();
+    for (let i = 0; i < taskIds.length; i += EXPORT_READ_BATCH_SIZE) {
+      const rows = commentRepo.getAllCommentsByTaskIds(taskIds.slice(i, i + EXPORT_READ_BATCH_SIZE));
+      for (const [taskId, history] of Map.groupBy(rows, (row) => row.taskId)) {
+        commentsByTask.set(taskId, history);
+      }
+    }
+    for (const task of orderedTasks) {
+      for (const comment of commentsByTask.get(task.id) ?? []) {
         comments.push({
           taskTitle: task.title,
           parentTaskTitle: null,
@@ -586,6 +624,11 @@ export function exportHabitat(habitatId: string): HabitatExportData | null {
         });
       }
     }
+  }
+
+  const exportedMissions: HabitatExportData["habitat"]["missions"] = (includeMissions ? missionList : []).map((mission) => {
+    const missionTasks = tasksByMission.get(mission.id) ?? [];
+    const columnName = columnMap.get(mission.columnId)?.name ?? "";
 
     return {
       title: mission.title,
@@ -618,7 +661,7 @@ export function exportHabitat(habitatId: string): HabitatExportData | null {
     habitat: {
       name: habitat.name,
       description: habitat.description,
-      columns: habitatColumns.map((col) => ({
+      columns: (selected("columns") ? habitatColumns : []).map((col) => ({
         name: col.name,
         order: col.order,
         wipLimit: col.wipLimit,

@@ -454,10 +454,10 @@ Export a versioned snapshot of a Habitat. The portable document uses the
 canonical Habitat/Mission vocabulary (`habitat.columns`,
 `habitat.missions`, `habitat.comments`, `habitat.templates`,
 `habitat.webhooks`) so the same export shape round-trips through
-import. Secret-bearing webhook fields are redacted (`url`, `headers`)
-before the response leaves the server. The export carries every accepted
-mission's progress at export time — re-import may regenerate progress on
-the next calculate.
+import. The response masks embedded userinfo in webhook URLs and redacts
+sensitive webhook headers. Unselected sections are empty arrays.
+Selecting `comments` includes the full Task comment history even when
+`missions` is omitted.
 
 **Auth:** Human JWT required.
 
@@ -465,7 +465,7 @@ the next calculate.
 
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
-| `include` | csv | `columns,missions,comments,templates` | Comma-separated list of export sections. Including `webhooks` adds redacted webhook entries |
+| `include` | csv | `columns,missions,comments,templates,webhooks` | Comma-separated list of export sections |
 
 **Response `200`:**
 
@@ -5583,7 +5583,7 @@ CSV quotes fields containing carriage returns and prefixes an apostrophe to fiel
 Get a scoped audit evidence bundle for a task.
 
 **Auth:** Agent or Human
-**Query:** `includeHealthSnapshots` — `true` or `false`. `true` opts the habitat health-snapshot source into the audit projection; `false` (or omission) leaves it out. Habitat-level snapshot events are outside the task entity scope, so they are not returned here.
+**Query:** `includeHealthSnapshots` — `true` or `false`. `true` opts the habitat health-snapshot source into the audit projection; `false` (or omission) leaves it out. Repeated identical boolean values have the same effect as one value; conflicting `true` and `false` values return HTTP 400. Habitat-level snapshot events are outside the task entity scope, so they are not returned here.
 **Response `200`:** task target, canonical evidence events, warnings, and completeness summary.
 
 ### GET /missions/:missionId/audit/bundle
@@ -5591,7 +5591,7 @@ Get a scoped audit evidence bundle for a task.
 Get a scoped audit evidence bundle for a mission.
 
 **Auth:** Agent or Human
-**Query:** `includeHealthSnapshots` — `true` or `false`. `true` opts the habitat health-snapshot source into the audit projection; `false` (or omission) leaves it out. Habitat-level snapshot events are outside the mission entity scope, so they are not returned here.
+**Query:** `includeHealthSnapshots` — `true` or `false`. `true` opts the habitat health-snapshot source into the audit projection; `false` (or omission) leaves it out. Repeated identical boolean values have the same effect as one value; conflicting `true` and `false` values return HTTP 400. Habitat-level snapshot events are outside the mission entity scope, so they are not returned here.
 **Response `200`:** mission target, direct mission evidence, rolled-up task evidence, warnings, and completeness summary.
 
 ### GET /habitats/:id/audit/summary
@@ -6551,9 +6551,12 @@ rows. The top-level history and compatibility remain Mission-only. These
 additive Task fields are served by the API; clients must read them to detect
 child truncation and legacy evidence.
 
-Each `tasks[].taskId` is the exact persisted Task ID. Task URLs strip one
-leading `feat-`, so a stored ID that itself starts with `feat-` requires one
-additional `feat-` in the URL to address that row. Per-Task collection caps
+Each `tasks[].taskId` is the exact persisted Task ID. Use `taskIdForUrl` from
+`@orcy/shared` when putting that stored ID in a direct Task API path. The helper
+adds the prefix consumed by the route and encodes the path segment: stored
+`abc` becomes `feat-abc`, while stored `feat-abc` becomes `feat-feat-abc`.
+Use it once on a stored ID, not on an existing URL spelling. Existing route
+spellings remain supported. Per-Task collection caps
 do not bound the aggregate Mission response size; it grows with the number of
 authorized child Tasks and their materialized evidence.
 
@@ -7276,6 +7279,8 @@ Remote participants are not admitted on recipient routes (`local_actor` accepts 
 
 Recipient actions are state transitions on a live delivery. **Cleared is the terminal state**: once a recipient clears a delivery, any further recipient action on it is rejected `409` at the route and by the writer's own statement-time predicate (a late action from a stale tab or a racing request cannot resurrect a dismissed delivery into the active inbox). All other transitions — including acknowledge → clear and snooze → acknowledge — remain allowed.
 
+New acknowledgements record the time from which the Habitat's configured `acknowledgedClearAfterDays` is measured. A scheduled sweep can clear an acknowledged delivery once that interval has elapsed; zero disables this clearance. A later acknowledgement resets the timestamp. Existing rows without a clearance timestamp are not retroactively changed.
+
 ### Admin Routes
 
 | Method | Route | Purpose |
@@ -7301,6 +7306,8 @@ A clearance reads the event first, then commits the delivery's `cleared` transit
 A cleared delivery does not necessarily carry a history summary. The summary is written only when the event row was found, and it can fail after the transition is committed — in that case the delivery is left cleared with no summary recorded for it. The receipt reports the failure but does not roll the transition back.
 
 **History summary retention:** The scheduled clearance sweep expires only the cached event history summary when its latest successfully recorded `clearedAt` reaches the configured `historySummaryRetentionDays` age. Null or zero is unbounded; a summary without a valid ISO timestamp with an explicit timezone is retained. A later successful summary write resets its age. Event, delivery, and attempt records are retained independently; ordinary delivery clearance rules are unchanged.
+
+**Scheduled clearance reporting:** The daily clearance sweep handles each Habitat on its own. A Habitat with errors — an unreadable retention policy, a failed summary-expiry page, or a failed step for one delivery — is logged at error level with its Habitat ID, the deliveries it did clear, and its error strings, including when the run clears nothing. The run then logs one summary line with the count of failed Habitats beside the deliveries that cleared across every Habitat; a failed Habitat's own transitions stay in that count. A run without errors logs its summary line only when something cleared. A failure that aborts the whole sweep, such as an unreadable Habitat list, is logged as the sweep's error instead, with no per-Habitat line and no summary line. A per-Habitat line holds only the Habitat ID, that count, and the error strings.
 
 **Delivery monitor:** requires a human admin JWT and access to the requested Habitat (including current membership for a team-owned Habitat). Returns `{ attempts: NotificationDeliveryAttempt[] }` across all recipient types and IDs in that Habitat only. Attempts are ordered globally by `createdAt` descending, then `id` descending for ties; the limit applies to attempts, including multiple attempts for a single delivery. An empty Habitat or unmatched channel returns `{ attempts: [] }`.
 

@@ -513,11 +513,22 @@ it("retains staleness when leaving before a dirty trailing read", async () => {
   await waitFor(() => expect(m1Reads).toBe(2));
   title = "Latest task";
   act(() => Stream.instances[0].message({ type: "task.updated", data: task }));
-  await act(async () => release());
-  await screen.findAllByText("Intermediate task");
-  act(() => { history.pushState({}, "", "/missions/m2"); window.dispatchEvent(new PopStateEvent("popstate")); });
+  const departingStream = Stream.instances[0];
+  // Releasing the dirty read arms the 50 ms trailing timer. Control that
+  // clock so the intermediate result can render before we retire the route.
+  vi.useFakeTimers();
+  try {
+    await act(async () => release());
+    // Flush React Query's deferred observer notification.
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(screen.getAllByText("Intermediate task").length).toBeGreaterThan(0);
+    act(() => { history.pushState({}, "", "/missions/m2"); window.dispatchEvent(new PopStateEvent("popstate")); });
+    expect(departingStream.close).toHaveBeenCalledOnce();
+    await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+  } finally {
+    vi.useRealTimers();
+  }
   await screen.findAllByText("Other Mission task");
-  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 100)); });
   expect(m1Reads).toBe(2);
   act(() => { history.pushState({}, "", "/missions/m1"); window.dispatchEvent(new PopStateEvent("popstate")); });
   await screen.findAllByText("Latest task");

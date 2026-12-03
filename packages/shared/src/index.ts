@@ -1,7 +1,7 @@
 export { ORCY_HOME, ORCY_PATHS } from "./paths.js";
 export { getOrcyConfig, getRemoteConfig, getAuthMode, resetConfig } from "./config.js";
 export type { OrcyConfig, OrcyRemoteConfig, AuthMode } from "./config.js";
-export { normalizeTaskId, normalizeMissionId } from "./id.js";
+export { normalizeTaskId, normalizeMissionId, taskIdForUrl } from "./id.js";
 export { parseDurationWindow } from "./duration.js";
 export { stableStringify, stableHash } from "./stableHash.js";
 export { substituteTokens } from "./scheduleTokens.js";
