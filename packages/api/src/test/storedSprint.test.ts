@@ -4,6 +4,7 @@ import { storedSprintEpochMs } from "../lib/storedSprint.js";
 describe("stored Sprint instants", () => {
   it.each([
     ["date only", "2026-06-16", "00:00:00"],
+    ["stored ISO with trailing space", "2026-06-16T10:00:00Z ", "10:00:00"],
     ["SQLite datetime", "2026-06-16 10:00:00", "10:00:00"],
     ["offsetless lowercase t", "2026-06-16t10:00:00", "10:00:00"],
     ["lowercase t with offset", "2026-06-16t10:00:00+05:30", "04:30:00"],
@@ -34,11 +35,17 @@ describe("stored Sprint instants", () => {
     ["GMT with padded offset", "June 16 2026 10:00 GMT+05:30", "04:30:00"],
     ["offset followed by a comment", "June 16 2026 10:00 GMT+0530 (India)", "04:30:00"],
     ["offsetless with a comment", "June 16 2026 10:00 (India)", "10:00:00"],
+    ["offsetless with a write-admitted unclosed comment", "June 16 2026 10:00 (open", "10:00:00"],
+    ["explicit offset with a write-admitted unclosed comment", "10:00 GMT-5 06-16-2026 (open", "15:00:00"],
   ])("reads %s at the expected UTC epoch", (_label, date, utcTime) => {
     expect(storedSprintEpochMs(date)).toBe(Date.parse(`2026-06-16T${utcTime}Z`));
   });
 
-  it.each(["", "unreadable"])("rejects unreadable text (%s)", (date) => {
-    expect(storedSprintEpochMs(date)).toBeNull();
-  });
+  it.each(["", "unreadable", "June 16 2026 10:00(open", "June 16 2026 10:00(closed)"])(
+    "rejects unreadable legacy text (%s)",
+    (date) => {
+      expect(Date.parse(date)).toBeNaN();
+      expect(storedSprintEpochMs(date)).toBeNull();
+    },
+  );
 });

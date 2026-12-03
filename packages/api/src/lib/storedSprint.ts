@@ -61,8 +61,13 @@ export function storedSprintEpochMs(value: string): number | null {
   const normalized = value.replace(/^(\d{4}-\d{2}-\d{2})t(?=\d{2}:)/, "$1T");
   const canonical = storedDeadlineEpochMs(normalized);
   if (canonical !== null) return canonical;
-  const text = withoutComments(normalized);
-  if (text === "") return null;
-  const parsed = Date.parse(hasExplicitOffset(text) ? normalized : `${text} UTC`);
-  return Number.isNaN(parsed) ? null : parsed;
+  // Validate the original legacy spelling before normalization can turn
+  // unreadable text into a valid date.
+  const original = Date.parse(value);
+  if (Number.isNaN(original)) return null;
+  const text = withoutComments(value);
+  if (hasExplicitOffset(text)) return original;
+
+  const utc = Date.parse(`${text} UTC`);
+  return Number.isNaN(utc) ? null : utc;
 }
