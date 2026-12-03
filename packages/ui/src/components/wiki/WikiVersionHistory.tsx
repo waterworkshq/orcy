@@ -124,7 +124,12 @@ function VersionRow({
   isRestoring: boolean;
   onRestore: () => void;
 }) {
-  const { data: fullVersion, isLoading } = useQuery({
+  const {
+    data: fullVersion,
+    isLoading,
+    isError,
+    refetch,
+  } = useQuery({
     queryKey: [...queryKeys.wiki.versions(habitatId, pageId), "view", version.versionNumber],
     queryFn: () => wikiApi.getVersion(habitatId, pageId, version.versionNumber),
     enabled: expanded,
@@ -173,15 +178,25 @@ function VersionRow({
         )}
       </div>
       {expanded && (
-        <div className="px-3 pb-3">
+        <div className="px-3 pb-3 space-y-2">
           {isLoading ? (
             <div className="flex items-center justify-center py-4">
               <Loader2 className="h-4 w-4 animate-spin text-[var(--on-surface-variant)]" />
             </div>
           ) : (
-            <div className="rounded-md border border-[var(--outline-variant)] bg-[var(--surface)] p-3 max-h-80 overflow-y-auto">
-              <MarkdownContent content={fullVersion?.content ?? version.content} />
-            </div>
+            <>
+              {isError && (
+                <WikiReadFailure
+                  label={`version v${version.versionNumber}`}
+                  refreshing={fullVersion !== undefined}
+                  variant="banner"
+                  onRetry={() => void refetch()}
+                />
+              )}
+              <div className="rounded-md border border-[var(--outline-variant)] bg-[var(--surface)] p-3 max-h-80 overflow-y-auto">
+                <MarkdownContent content={fullVersion?.content ?? version.content} />
+              </div>
+            </>
           )}
         </div>
       )}
