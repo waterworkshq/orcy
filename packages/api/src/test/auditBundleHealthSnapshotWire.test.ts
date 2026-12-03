@@ -15,11 +15,8 @@
  *  - Target identity, entity scope (Task vs Mission, direct vs rolled-up),
  *    and route admission (401 anonymous, 403 team-nonmember human, 200
  *    agent/member, 404 unknown entity) are unchanged.
- *  - The fix is narrow: only the single literal token `false` changes reading.
- *    Every other input keeps its legacy `Boolean(value)` coercion — `1`/`yes`
- *    opt in, the empty string does not, and repeated parameters (including a
- *    pair of `false` values, which the array coercion reads as truthy) stay an
- *    opt-in.
+ *  - Identical repeated booleans match their single-value behavior; conflicts
+ *    return 400 before collection. Other lexical inputs retain legacy coercion.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import jwt from "jsonwebtoken";
@@ -296,7 +293,7 @@ describe("health snapshot selection on the audit bundle option", () => {
   }
 });
 
-describe("health snapshot lexical compatibility outside the documented pair", () => {
+describe("health snapshot repeated values and lexical compatibility", () => {
   it.each(PREFIXES)("%s keeps legacy readings for other lexical values", async (prefix) => {
     const legacyTruthy = await probe(prefix, bundlePath("task", "?includeHealthSnapshots=1"));
     expect(legacyTruthy.status).toBe(200);
@@ -307,21 +304,27 @@ describe("health snapshot lexical compatibility outside the documented pair", ()
     expect(empty.collectorCalls).toBe(0);
   });
 
-  it.each(PREFIXES)("%s keeps legacy truthiness for repeated parameters", async (prefix) => {
-    const mixed = await probe(
-      prefix,
-      bundlePath("task", "?includeHealthSnapshots=true&includeHealthSnapshots=false"),
-    );
-    expect(mixed.status).toBe(200);
-    expect(mixed.collectorCalls).toBe(1);
-
-    const bothFalse = await probe(
-      prefix,
-      bundlePath("task", "?includeHealthSnapshots=false&includeHealthSnapshots=false"),
-    );
-    expect(bothFalse.status).toBe(200);
-    expect(bothFalse.collectorCalls).toBe(1);
-  });
+  for (const kind of TARGET_KINDS) {
+    it.each(PREFIXES)(`%s applies repeated boolean policy to the ${kind} bundle`, async (prefix) => {
+      for (const [query, status, calls] of [
+        ["true&includeHealthSnapshots=true", 200, 1],
+        ["false&includeHealthSnapshots=false", 200, 0],
+        ["true&includeHealthSnapshots=false", 400, 0],
+        ["false&includeHealthSnapshots=true", 400, 0],
+        ["true&includeHealthSnapshots=1&includeHealthSnapshots=false", 400, 0],
+        ["false&includeHealthSnapshots=1", 200, 1],
+      ] as const) {
+        const result = await probe(prefix, bundlePath(kind, `?includeHealthSnapshots=${query}`));
+        expect(result.status, query).toBe(status);
+        expect(result.collectorCalls, query).toBe(calls);
+        if (status === 200) {
+          expect(bundleRows(result.body).map((event) => event.entity.type)).not.toContain(
+            "health_snapshot",
+          );
+        }
+      }
+    });
+  }
 });
 
 describe("bundle target scope and route admission", () => {

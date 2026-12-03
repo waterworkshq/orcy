@@ -10,23 +10,27 @@ import { applyDeclaredAuthPolicies } from "../authPolicy.js";
 const taskIdParamsSchema = z.object({ taskId: z.string() });
 const missionIdParamsSchema = z.object({ missionId: z.string() });
 
-/**
- * `includeHealthSnapshots` keeps its legacy optional boolean coercion with one
- * literal exception: the single token `false` means DISABLED. Everything else
- * still reads as `Boolean(value)` — `true`, `1`, and `yes` opt in, the empty
- * string does not, and repeated parameters stay truthy exactly as before
- * (`?includeHealthSnapshots=true&includeHealthSnapshots=false` was, and
- * remains, an opt-in because the repeated value is an array).
- *
- * This replaces the plain `z.coerce.boolean()`, whose truthiness turned the
- * explicit `?includeHealthSnapshots=false` into TRUE and activated the real
- * health snapshot collector. Only that single documented token changes
- * reading; other lexical compatibility choices are a separate decision.
- */
-const includeHealthSnapshotsSchema = z.preprocess(
-  (value) => (value === "false" ? false : value),
-  z.coerce.boolean().optional(),
-);
+// Reject conflicting documented tokens; otherwise retain legacy coercion for
+// values outside the identical documented boolean repetitions.
+const includeHealthSnapshotsSchema = z
+  .any()
+  .refine(
+    (value) =>
+      !Array.isArray(value) ||
+      !value.includes("true") ||
+      !value.includes("false"),
+    "Conflicting includeHealthSnapshots values",
+  )
+  .pipe(
+    z.preprocess(
+      (value) =>
+        value === "false" || (Array.isArray(value) && value.every((token) => token === "false"))
+          ? false
+          : value,
+      z.coerce.boolean(),
+    ),
+  )
+  .optional();
 
 const bundleQuerySchema = z.object({ includeHealthSnapshots: includeHealthSnapshotsSchema });
 
