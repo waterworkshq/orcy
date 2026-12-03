@@ -7,6 +7,7 @@ import { notify } from "../../lib/toast.js";
 import { MarkdownContent } from "../ui/MarkdownContent.js";
 import { AuthoringPanel } from "./AuthoringPanel.js";
 import { LinkPicker } from "./LinkPicker.js";
+import { WikiReadFailure } from "./WikiReadFailure.js";
 import type { WikiPage, WikiPageStatus } from "../../types/index.js";
 
 interface WikiEditorProps {
@@ -78,7 +79,11 @@ function WikiEditorSession({ habitatId, mode, pageId, onDone, onCancel, onCancel
     enabled: isEdit,
   });
 
-  const { data: allPages } = useQuery({
+  const {
+    data: allPages,
+    isError: allPagesError,
+    refetch: refetchAllPages,
+  } = useQuery({
     queryKey: queryKeys.wiki.pages(habitatId),
     queryFn: () => wikiApi.listPages(habitatId),
     staleTime: 30 * 1000,
@@ -299,6 +304,7 @@ function WikiEditorSession({ habitatId, mode, pageId, onDone, onCancel, onCancel
   }
 
   const parentOptions = (allPages ?? []).filter((p) => p.id !== pageId);
+  const hasUnlistedParent = parentId !== "" && !parentOptions.some((p) => p.id === parentId);
 
   return (
     <div className="space-y-3">
@@ -394,6 +400,9 @@ function WikiEditorSession({ habitatId, mode, pageId, onDone, onCancel, onCancel
                 className="mt-1 w-full rounded-md border border-[var(--outline-variant)] bg-[var(--surface)] px-2 py-1.5 text-xs text-[var(--on-surface)] focus:outline-none focus:ring-1 focus:ring-[var(--primary)]"
               >
                 <option value="">— Root page (no parent) —</option>
+                {hasUnlistedParent && (
+                  <option value={parentId}>Current parent (name unavailable)</option>
+                )}
                 {parentOptions.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.title}
@@ -401,6 +410,14 @@ function WikiEditorSession({ habitatId, mode, pageId, onDone, onCancel, onCancel
                 ))}
               </select>
             </label>
+            {allPagesError && (
+              <WikiReadFailure
+                label="parent page options"
+                refreshing={allPages !== undefined}
+                variant="banner"
+                onRetry={() => void refetchAllPages()}
+              />
+            )}
 
             <label className="block">
               <span className="text-[10px] font-semibold text-[var(--on-surface-variant)] uppercase tracking-wider">
