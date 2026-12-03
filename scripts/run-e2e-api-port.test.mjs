@@ -62,7 +62,8 @@ const HTTP_PRELOAD = `
 const PNPM_STUB = `#!/bin/sh
 case "$*" in
   build:api) echo built > "$FIXTURE/build-started"; exit 0 ;;
-  db:seed) echo seeded > "$FIXTURE/seed-started"; exit 0 ;;
+  "exec tsx scripts/seed.ts") echo "$DB_PATH" > "$FIXTURE/seed-db"; echo seeded > "$FIXTURE/seed-started"; exit 0 ;;
+  "exec playwright test") echo "$PORT" > "$FIXTURE/playwright-port"; echo "$DB_PATH" > "$FIXTURE/playwright-db"; pwd > "$FIXTURE/playwright-cwd"; echo "$*" > "$FIXTURE/playwright-args"; echo ran > "$FIXTURE/playwright-started"; exit 0 ;;
   *) echo ui > "$FIXTURE/ui-started"; exit 0 ;;
 esac
 `;
@@ -71,13 +72,8 @@ const NODE_STUB = `#!/bin/sh
 case "$*" in
   *install-browser.js*) exit 0 ;;
 esac
+echo "$DB_PATH" > "$FIXTURE/api-db"
 echo "$PORT" > "$FIXTURE/api-child-port"
-exit 0
-`;
-
-const NPX_STUB = `#!/bin/sh
-echo "$PORT" > "$FIXTURE/playwright-port"
-echo ran > "$FIXTURE/playwright-started"
 exit 0
 `;
 
@@ -90,7 +86,6 @@ async function makeFixture() {
   await copyFile(resolve('run-e2e.js'), join(root, 'run-e2e.js'));
   await writeFile(join(bin, 'pnpm'), PNPM_STUB, { mode: 0o755 });
   await writeFile(join(bin, 'node'), NODE_STUB, { mode: 0o755 });
-  await writeFile(join(bin, 'npx'), NPX_STUB, { mode: 0o755 });
   await writeFile(join(root, 'http.cjs'), HTTP_PRELOAD);
   return { root, bin };
 }
@@ -147,6 +142,10 @@ for (const scenario of HEALTHY_SCENARIOS) {
       assert.equal(result.code, 0, output());
       assert.equal(await readTrimmed(join(fixture.root, 'api-child-port')), String(scenario.expected));
       assert.equal(await readTrimmed(join(fixture.root, 'playwright-port')), String(scenario.expected));
+      const db = join(fixture.root, '.e2e-db/kanban.db');
+      for (const marker of ['api-db', 'seed-db', 'playwright-db']) assert.equal(await readTrimmed(join(fixture.root, marker)), db);
+      assert.equal(await readTrimmed(join(fixture.root, 'playwright-cwd')), join(fixture.root, 'packages/ui'));
+      assert.equal(await readTrimmed(join(fixture.root, 'playwright-args')), 'exec playwright test');
       // Every readiness poll targeted the selected API port — never another.
       const requests = (await readFile(join(fixture.root, 'health-requests'), 'utf8'))
         .trim().split('\n').filter((url) => url.endsWith('/health'));

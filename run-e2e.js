@@ -3,6 +3,7 @@
 const { execSync, spawn } = require('child_process');
 const { resolve } = require('path');
 const http = require('http');
+const { mkdirSync } = require('fs');
 
 const ROOT = __dirname;
 const API_DIR = resolve(ROOT, 'packages/api');
@@ -234,6 +235,7 @@ async function main() {
   let exitCode = 0;
 
   try {
+    mkdirSync(e2eDbDir, { recursive: true });
     log('Building API...');
     run('pnpm build:api');
     await new Promise(setImmediate);
@@ -253,7 +255,7 @@ async function main() {
     log('API is healthy.');
 
     log('Seeding database...');
-    run('pnpm db:seed');
+    run('pnpm exec tsx scripts/seed.ts');
     await new Promise(setImmediate);
     if (interrupted) return;
 
@@ -267,7 +269,7 @@ async function main() {
 
     log('Running Playwright tests...');
     try {
-      execSync('npx playwright test', {
+      execSync('pnpm exec playwright test', {
         stdio: 'inherit',
         cwd: UI_DIR,
       });

@@ -21,11 +21,11 @@ for (const scenario of ['build-failure', 'launch-failure', 'seed-failure', 'succ
     await executable('pkill', 'echo invoked >> "$FIXTURE/pkill"');
     await executable('pnpm', `case "$*" in
       build:api) case "$SCENARIO" in build-parent-*) touch "$FIXTURE/build-started"; while [ ! -f "$FIXTURE/release-build" ]; do sleep 0.05; done; [ "$SCENARIO" = build-parent-success ]; exit $? ;; esac; if [ "$SCENARIO" = build-interrupt ]; then touch "$FIXTURE/build-started"; exec sleep 10; fi; [ "$SCENARIO" != build-failure ] ;;
-      db:seed) touch "$FIXTURE/seed-started"; [ "$SCENARIO" != seed-failure ] && [ "$SCENARIO" != launch-failure ] && [ "$SCENARIO" != ipc-disconnect ] && [ "$SCENARIO" != ipc-send-failure ] ;;
+      "exec tsx scripts/seed.ts") touch "$FIXTURE/seed-started"; [ "$SCENARIO" != seed-failure ] && [ "$SCENARIO" != launch-failure ] && [ "$SCENARIO" != ipc-disconnect ] && [ "$SCENARIO" != ipc-send-failure ] ;;
+      "exec playwright test") touch "$FIXTURE/playwright-started"; if [ "$SCENARIO" = test-failure ]; then exit 7; fi ;;
       *) if [ "$SCENARIO" = ui-failure ]; then touch "$FIXTURE/ui-failed"; exit 127; fi; exec "$REAL_NODE" "$FIXTURE/launcher.cjs" ui ;;
     esac`);
     await executable('node', `case "$*" in *install-browser.js*) touch "$FIXTURE/browser-started"; exit 0 ;; *) [ "$SCENARIO" != launch-failure ] || exit 127; exec "$REAL_NODE" "$FIXTURE/launcher.cjs" api ;; esac`);
-    await executable('npx', 'touch "$FIXTURE/playwright-started"; [ "$SCENARIO" != test-failure ]');
     await writeFile(join(root, 'launcher.cjs'), `
       const { spawn } = require('child_process');
       const fs = require('fs');
@@ -74,7 +74,7 @@ for (const scenario of ['build-failure', 'launch-failure', 'seed-failure', 'succ
         runner.kill('SIGINT');
       }
       const result = await exit;
-      assert.equal(result.code, { 'build-failure': 1, 'launch-failure': 1, 'seed-failure': 1, success: 0, 'test-failure': 1, interrupt: 130, 'ui-failure': 1, 'cleanup-interrupt': 130, 'api-ready-interrupt': 130, 'ui-ready-interrupt': 130, 'build-interrupt': 130, 'build-parent-success': 130, 'build-parent-failure': 130, 'graceful-drain': 0, 'grace-overflow': 0, 'ipc-disconnect': 1, 'ipc-send-failure': 1, 'observer-hang': 0, 'observer-error': 0, 'interrupt-twice': 130 }[scenario]);
+      assert.equal(result.code, { 'build-failure': 1, 'launch-failure': 1, 'seed-failure': 1, success: 0, 'test-failure': 7, interrupt: 130, 'ui-failure': 1, 'cleanup-interrupt': 130, 'api-ready-interrupt': 130, 'ui-ready-interrupt': 130, 'build-interrupt': 130, 'build-parent-success': 130, 'build-parent-failure': 130, 'graceful-drain': 0, 'grace-overflow': 0, 'ipc-disconnect': 1, 'ipc-send-failure': 1, 'observer-hang': 0, 'observer-error': 0, 'interrupt-twice': 130 }[scenario]);
       if (scenario === 'interrupt-twice') assert.match(output, /Cleanup already in progress/);
       if (scenario === 'observer-error') {
         const count = (await readFile(join(root, 'observer-errors'), 'utf8')).trim().split(/\n/).length;
