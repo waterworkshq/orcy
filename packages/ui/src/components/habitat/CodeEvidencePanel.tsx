@@ -601,7 +601,7 @@ export function CodeEvidencePanel({ targetType, targetId, readOnly = false }: Co
         {isEmpty ? (
           <div className="py-4 text-center text-sm text-muted-foreground">
             <Link2 className="mx-auto mb-1 h-6 w-6 opacity-40" />
-            No code evidence linked
+            {isMission ? "No direct Mission code evidence linked" : "No code evidence linked"}
           </div>
         ) : (
           <>

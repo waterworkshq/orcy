@@ -22,6 +22,8 @@ it("opens the selected stored child through authenticated evidence requests and 
   const view = render(<QueryClientProvider client={client}><MissionCodeEvidence missionId="mission-one" /></QueryClientProvider>);
   fireEvent.click(await screen.findByRole("button", { name: "Plain" }));
   expect(await screen.findByText("Plain evidence")).toBeTruthy();
+  expect(screen.queryByText("No code evidence linked")).toBeNull();
+  expect(screen.getByText("No direct Mission code evidence linked")).toBeTruthy();
   for (const name of ["Link Evidence", "Mark Not Applicable", "Report Gap"]) {
     expect(screen.getAllByRole("button", { name })).toHaveLength(1);
   }
