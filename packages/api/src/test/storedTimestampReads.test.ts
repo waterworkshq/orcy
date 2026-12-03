@@ -30,11 +30,15 @@ beforeEach(async () => {
   await initTestDb();
   habitatId = createHabitat({ name: "Stored timestamp habitat" }).id;
   columnId = createColumn({ habitatId, name: "Backlog", order: 0, requiresClaim: false }).id;
+  // Force offsetless timestamp regressions to discriminate on UTC runners.
+  vi.stubEnv("TZ", "Asia/Kolkata");
+  expect(new Date(END_ISO).getTimezoneOffset()).toBe(-330);
   vi.useFakeTimers({ toFake: ["Date"] });
 });
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllEnvs();
   closeDb();
 });
 
