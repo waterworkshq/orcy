@@ -5140,7 +5140,7 @@ Trigger a manual sync. Pull external issues from the connected provider and reco
 }
 ```
 
-The connection's `lastSyncStatus` mirrors the run outcome. `createdCount` includes both new Missions and new intake candidates. `updatedCount` includes updates and closures. `skippedCount` includes skips and issue-level warnings. A warning alone can leave the run status as `success`.
+The connection's `lastSyncStatus` mirrors the run outcome. `createdCount` includes both new Missions and new intake candidates. `updatedCount` includes updates, closures, and guarded closures that persist changes with a warning. A closure is guarded when the external issue closes while the Mission has non-terminal Tasks, or when a Linear issue is canceled. `skippedCount` includes genuine skips and identical guarded-warning replays that persist no change. For example, a guarded close that changes its link counts as one update; replaying the unchanged issue counts as one skip. A warning alone can leave the run status as `success`.
 
 Individual issue failures increment `failedCount`. If the run reaches the end of issue processing with failures, it reports `partial` when it counted any creates or updates and `failed` otherwise.
 
@@ -5191,6 +5191,8 @@ List external issue links for a mission. Shows linked GitHub/Jira/Linear issues 
 **Errors:** `401 UNAUTHORIZED` for unauthenticated callers; `403 BOARD_ACCESS_DENIED` for a nonmember human; `404 NOT_FOUND` when the Mission or its parent Habitat is missing.
 
 An existing admitted Mission with no links returns `200 { "externalLinks": [] }`. A missing Mission now returns `404` rather than an empty successful response.
+
+An identical guarded-warning replay that is skipped leaves the link unchanged, including its `lastSyncedAt` timestamp. The timestamp therefore does not necessarily reflect the most recent sync attempt.
 
 **Response:**
 ```json
