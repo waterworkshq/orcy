@@ -16,7 +16,9 @@
  * seam" asserts this structurally.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { mkdir, writeFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { eq } from "drizzle-orm";
 import { closeDb, getDb, initTestDb } from "../db/index.js";
 import { missions, tasks, taskCreationAttempts } from "../db/schema/index.js";
@@ -80,8 +82,7 @@ function enrollInterceptor(hId: string, pluginId: string, contributionId: string
 }
 
 async function writePlugin(name: string, moduleBody: string): Promise<string> {
-  const tmpDir = `/tmp/test-t3b-verify-${name}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  await mkdir(tmpDir, { recursive: true });
+  const tmpDir = await mkdtemp(join(tmpdir(), `test-t3b-verify-${name}-`));
   await writeFile(`${tmpDir}/${name}.mjs`, `export default ${moduleBody};`);
   pluginManager.setPluginDirectory(tmpDir);
   await pluginManager.loadPlugins();

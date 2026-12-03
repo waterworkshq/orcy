@@ -30,7 +30,9 @@
  * `taskReader` off `automationAction`, so read-observation flows are exercised
  * at the context seam the loader would gate.
  */
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi, onTestFinished } from "vitest";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { eq, and } from "drizzle-orm";
 import { closeDb, getDb, initTestDb } from "../db/index.js";
 import { tasks, taskEvents, effectReceipts } from "../db/schema/index.js";
@@ -144,9 +146,9 @@ function buildCtx(requires: PluginCapabilityName[], runId = "run-direct") {
 }
 
 async function writePlugin(name: string, moduleBody: string): Promise<string> {
-  const { mkdir, writeFile } = await import("node:fs/promises");
-  const tmpDir = `/tmp/test-pto-${name}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  await mkdir(tmpDir, { recursive: true });
+  const { mkdtemp, writeFile, rm } = await import("node:fs/promises");
+  const tmpDir = await mkdtemp(join(tmpdir(), `test-pto-${name}-`));
+  onTestFinished(() => rm(tmpDir, { recursive: true, force: true }));
   await writeFile(`${tmpDir}/${name}.mjs`, `export default ${moduleBody};`);
   pluginManager.setPluginDirectory(tmpDir);
   await pluginManager.loadPlugins();

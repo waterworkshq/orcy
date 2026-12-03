@@ -1,4 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 const dnsState = vi.hoisted(() => ({
   v4: ["93.184.216.34"],
   v6: [] as string[],
@@ -296,7 +298,7 @@ describe("delivery status after channel dispatch", () => {
 //
 // Registry miss falls through to the in-tree switch (inApp/webhook/slack/
 // discord). These tests drive BOTH paths end-to-end: a real plugin file
-// loaded under /tmp + the public `deliverNotification(deliveryId)` consumer.
+// loaded from a temporary directory + the public `deliverNotification(deliveryId)` consumer.
 // Direct `pluginManager.dispatchToChannelPlugin` tests do not satisfy this
 // coverage — they bypass the delivery-loop / attempt-record seam.
 // ---------------------------------------------------------------------------
@@ -323,9 +325,8 @@ describe("ADR-0039 R5: plugin channel consumer path (dispatchChannel → pluginM
     channelId: string,
     handlerBody: string,
   ): Promise<void> {
-    const { mkdir, writeFile } = await import("node:fs/promises");
-    tmpDir = `/tmp/test-r5-chan-${name}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    await mkdir(tmpDir, { recursive: true });
+    const { mkdtemp, writeFile } = await import("node:fs/promises");
+    tmpDir = await mkdtemp(join(tmpdir(), `test-r5-chan-${name}-`));
     await writeFile(
       `${tmpDir}/${name}.mjs`,
       `export default {
@@ -445,9 +446,8 @@ describe("ADR-0039 R5: plugin channel consumer path (dispatchChannel → pluginM
     // Asserting via the handler's `ctx.chatIntegrationReader` access proves the
     // consumer seam does not strip the capability surface.
     const habitat = setupHabitat();
-    const { mkdir, writeFile } = await import("node:fs/promises");
-    tmpDir = `/tmp/test-r5-chan-capability-${Date.now()}`;
-    await mkdir(tmpDir, { recursive: true });
+    const { mkdtemp, writeFile } = await import("node:fs/promises");
+    tmpDir = await mkdtemp(join(tmpdir(), "test-r5-chan-capability-"));
     await writeFile(
       `${tmpDir}/chan-cap-plugin.mjs`,
       `export default {

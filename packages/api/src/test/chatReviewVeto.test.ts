@@ -6,6 +6,8 @@
  * writes (task state, task_events rows, and the retry ladder all untouched).
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import crypto from "node:crypto";
 import { eq } from "drizzle-orm";
 import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
@@ -146,9 +148,8 @@ beforeAll(async () => {
   agentId = agent.id;
 
   // REAL plugin file: a pre-interceptor that vetoes both review events.
-  const { mkdir, writeFile } = await import("node:fs/promises");
-  pluginDir = `/tmp/test-chat-veto-${Date.now()}`;
-  await mkdir(pluginDir, { recursive: true });
+  const { mkdtemp, writeFile } = await import("node:fs/promises");
+  pluginDir = await mkdtemp(join(tmpdir(), "test-chat-veto-"));
   await writeFile(
     `${pluginDir}/veto-review.mjs`,
     `export default {

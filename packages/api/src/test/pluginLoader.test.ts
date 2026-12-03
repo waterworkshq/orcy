@@ -1,4 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import Fastify from "fastify";
 import * as pluginManager from "../plugins/pluginManager.js";
 import { installPluginRoutes } from "../plugins/pluginHttpRoutes.js";
@@ -21,9 +23,8 @@ vi.mock("../services/tasks/task-lifecycle.js", () => ({ onTaskEvent: vi.fn() }))
 vi.mock("../services/commentService.js", () => ({ onCommentCreated: vi.fn() }));
 
 async function writePlugin(name: string, moduleBody: string): Promise<string> {
-  const tmpDir = `/tmp/test-loader-${name}-${Date.now()}`;
-  const { mkdir, writeFile } = await import("node:fs/promises");
-  await mkdir(tmpDir, { recursive: true });
+  const { mkdtemp, writeFile } = await import("node:fs/promises");
+  const tmpDir = await mkdtemp(join(tmpdir(), `test-loader-${name}-`));
   await writeFile(`${tmpDir}/${name}.mjs`, `export default ${moduleBody};`);
   pluginManager.setPluginDirectory(tmpDir);
   await pluginManager.loadPlugins();
@@ -160,8 +161,8 @@ describe("pluginLoader: core-owned HTTP seam (ADR-0050, supersedes ADR-0041)", (
     // Breaking plugin-SDK contract: the unrestricted callback is gone. The
     // rejection is a structural LOAD fault (whole plugin, scan continues) —
     // not a mount-time crash. There is no mount-time plugin execution anymore.
-    const { mkdir, writeFile } = await import("node:fs/promises");
-    const dir = `/tmp/test-loader-legacy-${Date.now()}`;
+    const { mkdir, mkdtemp, writeFile } = await import("node:fs/promises");
+    const dir = await mkdtemp(join(tmpdir(), "test-loader-legacy-"));
     await mkdir(`${dir}/aa-legacy`, { recursive: true });
     await mkdir(`${dir}/bb-good`, { recursive: true });
     await writeFile(
@@ -197,8 +198,8 @@ describe("pluginLoader: core-owned HTTP seam (ADR-0050, supersedes ADR-0041)", (
     // check, this plugin validated and the builtin was mounted as the
     // handler. It must reject during discovery and leave the catalog empty
     // of its entries while the later valid plugin loads.
-    const { mkdir, writeFile } = await import("node:fs/promises");
-    const dir = `/tmp/test-loader-magic-${Date.now()}`;
+    const { mkdir, mkdtemp, writeFile } = await import("node:fs/promises");
+    const dir = await mkdtemp(join(tmpdir(), "test-loader-magic-"));
     await mkdir(`${dir}/aa-magic`, { recursive: true });
     await mkdir(`${dir}/bb-good`, { recursive: true });
     await writeFile(
@@ -268,9 +269,8 @@ describe("pluginLoader: core-owned HTTP seam (ADR-0050, supersedes ADR-0041)", (
         { kind: "customHttpRoute", scope: "system", routeId: "boom", method: "GET", path: "/boom", requires: [] },
       ],
     };
-    const dir = `/tmp/test-loader-thrower-${Date.now()}`;
-    const { mkdir, writeFile } = await import("node:fs/promises");
-    await mkdir(dir, { recursive: true });
+    const { mkdtemp, writeFile } = await import("node:fs/promises");
+    const dir = await mkdtemp(join(tmpdir(), "test-loader-thrower-"));
     await writeFile(
       `${dir}/thrower.mjs`,
       `export default { manifest: ${JSON.stringify(manifest)}, httpHandlers: { boom: async () => { throw new Error('boom-per-request'); } } };`,

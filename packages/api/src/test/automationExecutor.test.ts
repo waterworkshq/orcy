@@ -1,4 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { updateTaskFixtureForTests } from "./helpers/taskFixtures.js";
 const dnsState = vi.hoisted(() => ({ v4: ["93.184.216.34"], v6: [] as string[] }));
 vi.mock("node:dns", () => ({
@@ -1065,7 +1067,7 @@ describe("attemptRuleRun (canonical lifecycle — formerly executeAndRecordRuleR
 //   await import("../plugins/pluginManager.js")
 //
 // These tests drive the real seam end-to-end (no spies on pluginManager) by
-// loading a real plugin file under /tmp, enrolling it, and calling
+// loading a real plugin file from a temporary directory, enrolling it, and calling
 // `executeActions` with an automation rule whose action is `{type:"plugin"}`.
 // This crosses the rule-run seam AND the consumer seam; direct pluginManager
 // unit tests do not satisfy this coverage.
@@ -1090,9 +1092,8 @@ describe("ADR-0039 R5: plugin action consumer path (executePluginAction → plug
   });
 
   async function writeActionPlugin(name: string, handlerBody: string): Promise<void> {
-    const { mkdir, writeFile } = await import("node:fs/promises");
-    tmpDir = `/tmp/test-r5-act-${name}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    await mkdir(tmpDir, { recursive: true });
+    const { mkdtemp, writeFile } = await import("node:fs/promises");
+    tmpDir = await mkdtemp(join(tmpdir(), `test-r5-act-${name}-`));
     await writeFile(
       `${tmpDir}/${name}.mjs`,
       `export default {
@@ -1272,9 +1273,8 @@ describe("ADR-0039 R5: plugin action consumer path (executePluginAction → plug
     // `automationAction` per CAPABILITY_MATRIX) and assert the handler observes
     // it as an object on `ctx`.
     const habitat = setupHabitat();
-    const { mkdir, writeFile } = await import("node:fs/promises");
-    tmpDir = `/tmp/test-r5-act-capability-${Date.now()}`;
-    await mkdir(tmpDir, { recursive: true });
+    const { mkdtemp, writeFile } = await import("node:fs/promises");
+    tmpDir = await mkdtemp(join(tmpdir(), "test-r5-act-capability-"));
     await writeFile(
       `${tmpDir}/cap-plugin.mjs`,
       `export default {

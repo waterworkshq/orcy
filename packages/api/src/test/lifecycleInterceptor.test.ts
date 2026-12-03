@@ -25,9 +25,8 @@ describe("Lifecycle interceptor runner — real end-to-end (Phase 5 fix)", () =>
   });
 
   async function writePlugin(name: string, moduleBody: string): Promise<void> {
-    const { mkdir, writeFile } = await import("node:fs/promises");
-    tmpDir = `/tmp/test-runner-${name}-${Date.now()}`;
-    await mkdir(tmpDir, { recursive: true });
+    const { mkdtemp, writeFile } = await import("node:fs/promises");
+    tmpDir = await mkdtemp(join(tmpdir(), `test-runner-${name}-`));
     await writeFile(`${tmpDir}/${name}.mjs`, `export default ${moduleBody};`);
     pluginManager.setPluginDirectory(tmpDir);
     await pluginManager.loadPlugins();
@@ -172,6 +171,8 @@ describe("Lifecycle interceptor runner — real end-to-end (Phase 5 fix)", () =>
   });
 });
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { sql } from "drizzle-orm";
 import { initTestDb, closeDb, getDb } from "../db/index.js";
 import * as habitatRepo from "../repositories/habitat.js";
@@ -627,7 +628,7 @@ describe("Lifecycle interceptor seams (Phase 4)", () => {
 // exercise the Plugin Invocation Runtime end-to-end.
 // ---------------------------------------------------------------------------
 describe("ADR-0039 T7: pre-veto runtime migration (real end-to-end)", () => {
-  let tmpDir: string;
+  const tmpDirs: string[] = [];
 
   beforeEach(async () => {
     await initTestDb();
@@ -638,8 +639,8 @@ describe("ADR-0039 T7: pre-veto runtime migration (real end-to-end)", () => {
     pluginManager.resetPlugins();
     closeDb();
     delete process.env.ORCY_PLUGIN_QUARANTINE_THRESHOLD;
-    if (tmpDir) {
-      const { rm } = await import("node:fs/promises");
+    const { rm } = await import("node:fs/promises");
+    for (const tmpDir of tmpDirs.splice(0)) {
       await rm(tmpDir, { recursive: true, force: true });
     }
   });
@@ -650,9 +651,9 @@ describe("ADR-0039 T7: pre-veto runtime migration (real end-to-end)", () => {
     interceptorId: string,
     handlerBody = "() => ({ allow: false, reason: 'matrix-veto' })",
   ): Promise<void> {
-    const { mkdir, writeFile } = await import("node:fs/promises");
-    tmpDir = `/tmp/test-t7-${name}-${Date.now()}`;
-    await mkdir(tmpDir, { recursive: true });
+    const { mkdtemp, writeFile } = await import("node:fs/promises");
+    const tmpDir = await mkdtemp(join(tmpdir(), `test-t7-${name}-`));
+    tmpDirs.push(tmpDir);
     await writeFile(
       `${tmpDir}/${name}.mjs`,
       `export default {
@@ -821,9 +822,9 @@ describe("ADR-0039 T7: pre-veto runtime migration (real end-to-end)", () => {
       event: string,
       interceptorId: string,
     ): Promise<void> {
-      const { mkdir, writeFile } = await import("node:fs/promises");
-      tmpDir = `/tmp/test-r5-fveto-${name}-${Date.now()}`;
-      await mkdir(tmpDir, { recursive: true });
+      const { mkdtemp, writeFile } = await import("node:fs/promises");
+      const tmpDir = await mkdtemp(join(tmpdir(), `test-r5-fveto-${name}-`));
+      tmpDirs.push(tmpDir);
       await writeFile(
         `${tmpDir}/${name}.mjs`,
         `export default {

@@ -8,6 +8,8 @@
  *  - timeoutMs=0 disables the watchdog (handler completes normally).
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { closeDb, initTestDb } from "../db/index.js";
 import * as pluginManager from "../plugins/pluginManager.js";
 import * as enrollmentRepo from "../repositories/pluginEnrollment.js";
@@ -40,9 +42,8 @@ describe("plugin timeoutMs watchdog (v0.22.3)", () => {
   });
 
   async function writePlugin(name: string, moduleBody: string): Promise<void> {
-    const { mkdir, writeFile } = await import("node:fs/promises");
-    tmpDir = `/tmp/test-timeout-${name}-${Date.now()}`;
-    await mkdir(tmpDir, { recursive: true });
+    const { mkdtemp, writeFile } = await import("node:fs/promises");
+    tmpDir = await mkdtemp(join(tmpdir(), `test-timeout-${name}-`));
     await writeFile(`${tmpDir}/${name}.mjs`, `export default ${moduleBody};`);
     pluginManager.setPluginDirectory(tmpDir);
     await pluginManager.loadPlugins();
