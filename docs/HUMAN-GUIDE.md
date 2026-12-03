@@ -701,16 +701,49 @@ Drafts live only in the current editor. Opening another page or Habitat, switchi
 
 ## Plugin Enrollment
 
-Habitat admins can enroll habitat-scoped plugin contributions (detectors, lifecycle interceptors) via Habitat Settings → Plugins tab. Server operators control which detectors can be enrolled via the `ORCY_DETECTOR_ALLOWLIST` environment variable.
+A plugin can contribute behavior that belongs to a single habitat: signal detectors and lifecycle interceptors. Those two kinds are **habitat-scoped**; every other contribution kind is system-scoped and cannot be enrolled. An enrollment records one habitat-scoped contribution for one habitat. Enrollments are independent per habitat, while the plugin itself is loaded once for the whole API process. Creating an enrollment starts nothing by itself: new rows are stored **disabled**, and the plugin runtime dispatches only to enabled enrollments.
 
-To enable a detector:
+**Creation is API-only.** Habitat Settings → Plugins has no enrollment form; its empty state points you at the API and plugin manager. The tab is where loaded plugins, existing enrollments, and recent runs are meant to be reviewed — its current display defects are described below.
 
-1. Ensure the plugin is loaded (add to `PLUGINS_ENABLED` env and restart the API)
-2. Ensure the plugin ID is in `ORCY_DETECTOR_ALLOWLIST` (or set to `*` for open mode)
-3. Navigate to Habitat Settings → Plugins → enroll the contribution
-4. Toggle enabled
+The enrollment routes use the `local_actor` policy, so either local credential works — a human JWT (`Authorization: Bearer <jwt>`) or an agent API key (`X-Agent-API-Key`). A human must be able to access the habitat: a personal habitat admits any signed-in human, and a team habitat admits its members. For a human, that access check is the only habitat-level gate — there is no separate habitat-admin role requirement. Route list and policy: [API-ROUTES.md](API-ROUTES.md); credential details: [API.md § Authentication](API.md#authentication); storage and contract decisions: [ADR-0016](adr/0016-plugin-storage-enrollments-runs-quarantine-allowlist.md).
 
-Plugin run history (status, signals emitted, errors) is visible in the same tab. A contribution (detector, action, or pre-interceptor) that exceeds `ORCY_PLUGIN_QUARANTINE_THRESHOLD` runtime faults within a 60-second window is auto-quarantined and skipped on dispatch until a habitat admin re-enables it (ADR-0039).
+### Before you create an enrollment
+
+1. **The plugin must be loaded** by the API process that serves the habitat. Loading happens at boot: `PLUGINS_ENABLED` selects plugin directory names under `PLUGINS_DIR` (comma-separated; when unset, every discovered plugin loads), and changing it needs an API restart. `GET /api/v1/plugins` lists the loaded plugin ids with their versions, descriptions, and any load errors — it does not list contribution ids.
+2. **The contribution must be habitat-scoped** and belong to that loaded plugin. Detectors and lifecycle interceptors qualify. A system-scoped contribution is refused with `400 VALIDATION_ERROR` "Cannot enroll system-scoped contributions", and an unknown plugin or contribution id is refused with `400` naming the contribution and the plugin.
+3. **Detectors need server-operator approval.** `ORCY_DETECTOR_ALLOWLIST` gates signal detectors only; lifecycle interceptors are not gated. Unset or empty means no detector can be enrolled — the request answers `403 FORBIDDEN` with `Plugin '<pluginId>' not allowed by ORCY_DETECTOR_ALLOWLIST`. `*` allows every loaded detector; otherwise it is a comma-separated list of plugin ids (the manifest `id`, not the contribution id), whitespace-trimmed. Set it on the API server and restart so the process starts with the value. Field reference: [CONFIGURATION.md](CONFIGURATION.md).
+4. **Configuration is validated when you submit it.** `config` is optional. When the contribution declares a configuration schema in its manifest, the object is validated against it and a mismatch answers `400 VALIDATION_ERROR` "Config validation failed". When it declares none, the object is stored as sent; no reference plugin declares one today.
+
+### Create the enrollment
+
+```bash
+curl -X POST http://localhost:3000/api/v1/habitats/<habitatId>/plugins/enrollments \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer <jwt>" \
+  -d '{
+    "pluginId": "detector-regex-frustration",
+    "contributionId": "regex-frustration"
+  }'
+```
+
+- `pluginId` — the loaded plugin's manifest `id` (`detector-regex-frustration` above).
+- `contributionId` — the contribution's own id exactly as the manifest declares it: `detectorId` for a detector, `interceptorId` for an interceptor (`regex-frustration` above). Read it from the plugin's manifest; neither the Settings tab nor the plugin catalog lists contribution ids.
+- `config` — optional object, validated as described above.
+
+The response is the stored row: `{ id, habitatId, pluginId, contributionId, contributionKind, enabled: 0, config, enrolledBy, enrolledAt, updatedAt, disabledAt, lastScannedAt }`. `id` is the enrollment id used by later calls. Only one enrollment exists per habitat, plugin, and contribution, so repeating the POST for the same trio fails instead of creating a second row.
+
+Refusals: `401 UNAUTHORIZED` without a local credential; `404 NOT_FOUND` when the habitat does not exist; `403 BOARD_ACCESS_DENIED` when a human cannot access a team habitat; `403` when the allowlist blocks a detector; and `400 VALIDATION_ERROR` for a malformed body, an unloaded plugin, an unknown or system-scoped contribution, or invalid config.
+
+### New enrollments are disabled, and enabling is currently blocked
+
+Creation always stores `enabled: 0`. Enabling, config updates, and removal are separate operations on the row (`PATCH` and `DELETE` on `.../enrollments/<enrollmentId>`), and the Settings tab's toggle and remove controls call the same routes. Two current defects block that follow-up:
+
+- **Enable and remove fail.** `PATCH` and `DELETE` answer `404 NOT_FOUND` "Habitat not found": the mutation routes check habitat access against the enrollment id from the path instead of the habitat id ([#266](https://github.com/waterworkshq/orcy/issues/266)). That holds for the Settings toggle and for direct API calls, so an enrollment cannot currently be enabled or removed through either surface.
+- **The Settings tab does not show enrollment state.** The served lists are bare arrays of rows with integer `enabled` and an `enrolledAt` field, while the tab reads wrapped objects and boolean/`createdAt` fields, so the enrollment and run sections stay empty even when rows exist ([#264](https://github.com/waterworkshq/orcy/issues/264)). Its plugin rows show version and description but not the plugin id or name.
+
+Until those are fixed, a created enrollment stays staged: it is readable from `GET /api/v1/habitats/<habitatId>/plugins/enrollments` (a bare array) and never dispatches, because dispatch requires an enabled row. Plan for the contribution to stay inactive.
+
+A contribution that exceeds `ORCY_PLUGIN_QUARANTINE_THRESHOLD` runtime faults within a 60-second window is auto-quarantined and skipped on dispatch until its quarantine is cleared — `DELETE /api/v1/habitats/<habitatId>/plugins/<pluginKey>/quarantine`, using the `contributionKey` carried by the `plugin.quarantined` event (ADR-0039). Toggling the enrollment does not clear a quarantine.
 
 ## Triage (v0.23)
 
