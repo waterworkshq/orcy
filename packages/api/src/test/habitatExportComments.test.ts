@@ -6,7 +6,7 @@
  * Uses the real production HTTP assembly (`createHttpApplication` + `finalize`)
  * backed by a disposable native SQLite file (`initDb`).
  */
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,7 +15,7 @@ import jwt from "jsonwebtoken";
 import { eq } from "drizzle-orm";
 
 import { closeDb, getDb, initDb } from "../db/index.js";
-import { missionComments, taskComments, users } from "../db/schema/index.js";
+import { missionComments, missions, taskComments, tasks, users } from "../db/schema/index.js";
 import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
 import { getJwtSecret } from "../middleware/jwt-verification.js";
 import { BOARD_REQUEST_COLLECTION_CAP } from "../middleware/requestCollectionCap.js";
@@ -24,7 +24,7 @@ import * as habitatRepo from "../repositories/habitat.js";
 import * as missionRepo from "../repositories/mission.js";
 import * as taskRepo from "../repositories/task.js";
 import * as templateRepo from "../repositories/template.js";
-import { createHabitat } from "../services/habitatService.js";
+import { createHabitat, type HabitatExportData } from "../services/habitatService.js";
 import { exportHabitatManifest } from "../services/habitatManifestExporter.js";
 
 let app: HttpRuntimeHandle;
@@ -253,6 +253,131 @@ describe("portable Habitat export comment completeness (#239)", () => {
       .where(eq(missionComments.missionId, newMissions[0]!.id))
       .all();
     expect(storedComments).toHaveLength(1000);
+  });
+
+  it("bounds Task and comment reads on served v2 exports and skips omitted sections", async () => {
+    const { habitatId } = seedTaskWithComments("Selection", buildSequentialComments(2));
+    const column = habitatRepo.getHabitatWithColumnsAndTasks(habitatId)!.columns[0]!;
+    const another = missionRepo.createMission({
+      habitatId, columnId: column.id, title: "Another Mission", createdBy: adminId,
+    });
+    const task = taskRepo.createTask({ missionId: another.id, title: "Another Task", createdBy: adminId });
+    commentRepo.createComment({
+      taskId: task.id, content: "Another comment", authorType: "human", authorId: adminId,
+    });
+
+    const url = `/api/v1/habitats/${habitatId}/export`;
+    expect((await app.inject({ method: "GET", url })).statusCode).toBe(401);
+
+    const sqlite = (getDb() as unknown as { $client: import("better-sqlite3").Database }).$client;
+    const prepare = vi.spyOn(sqlite, "prepare");
+    try {
+      const read = async (include: string) => {
+        prepare.mockClear();
+        const response = await app.inject({
+          method: "GET",
+          url: url + include,
+          headers: authHeader,
+        });
+        expect(response.statusCode).toBe(200);
+        const queries = prepare.mock.calls.map(([sql]) => sql);
+        return {
+          habitat: response.json().habitat,
+          taskReads: queries.filter((sql) => sql.includes('from "tasks"')).length,
+          commentReads: queries.filter((sql) => sql.includes('from "task_comments"')).length,
+        };
+      };
+
+      const full = await read("");
+      const columns = await read("?include=columns");
+      const noComments = await read("?include=columns,missions,templates");
+      const commentsOnly = await read("?include=comments");
+
+      expect(full.habitat.comments.map(({ taskTitle, content }: { taskTitle: string; content: string }) =>
+        [taskTitle, content],
+      )).toEqual([
+        ["Selection Task", "Comment #0002"],
+        ["Selection Task", "Comment #0001"],
+        ["Another Task", "Another comment"],
+      ]);
+      expect(columns.habitat).toEqual({
+        ...full.habitat, missions: [], comments: [], templates: [], webhooks: [],
+      });
+      expect(noComments.habitat).toEqual({ ...full.habitat, comments: [] });
+      expect(commentsOnly.habitat).toEqual({
+        ...full.habitat, columns: [], missions: [], templates: [], webhooks: [],
+      });
+      expect([columns.taskReads, columns.commentReads, noComments.commentReads]).toEqual([0, 0, 0]);
+      expect(full.taskReads).toBe(1);
+      expect(full.commentReads).toBe(1);
+      expect(commentsOnly.commentReads).toBe(1);
+    } finally {
+      prepare.mockRestore();
+    }
+  });
+
+  it("splits served v2 Task and comment reads within the SQLite bind budget", async () => {
+    const { habitat } = createHabitat({ name: "Export batch boundaries", defaultColumns: true });
+    const column = habitatRepo.getHabitatWithColumnsAndTasks(habitat.id)!.columns[0]!;
+    const createdAt = "2026-01-01T00:00:00.000Z";
+    const missionRows = Array.from({ length: 501 }, (_, i) => ({
+      // Put the prefixed alias in a different batch from the unprefixed Mission.
+      id: i === 500 ? "miss-batch-0" : `batch-${i}`,
+      habitatId: habitat.id,
+      columnId: column.id,
+      title: `Mission ${i}`,
+      displayOrder: i,
+      createdBy: adminId,
+    }));
+    const taskRows = missionRows.map((mission, i) => ({
+      id: `task-batch-${i}`,
+      missionId: mission.id,
+      title: `Task ${i}`,
+      order: i,
+      createdBy: adminId,
+    }));
+    getDb().transaction((tx) => {
+      for (let i = 0; i < missionRows.length; i += 50) {
+        const taskBatch = taskRows.slice(i, i + 50);
+        tx.insert(missions).values(missionRows.slice(i, i + 50)).run();
+        tx.insert(tasks).values(taskBatch).run();
+        tx.insert(taskComments).values(taskBatch.map((task) => ({
+          id: `comment-${task.id}`,
+          taskId: task.id,
+          content: `Comment for ${task.title}`,
+          authorType: "human" as const,
+          authorId: adminId,
+          createdAt,
+          updatedAt: createdAt,
+        }))).run();
+      }
+    });
+
+    const sqlite = (getDb() as unknown as { $client: import("better-sqlite3").Database }).$client;
+    const prepare = vi.spyOn(sqlite, "prepare");
+    try {
+      const response = await app.inject({
+        method: "GET",
+        url: `/api/v1/habitats/${habitat.id}/export?include=missions,comments`,
+        headers: authHeader,
+      });
+      expect(response.statusCode).toBe(200);
+      const bindCounts = (table: string) => prepare.mock.calls
+        .filter(([sql]) => sql.includes(`from "${table}"`))
+        .map(([sql]) => [...sql.matchAll(/\?/g)].length);
+      expect.soft(bindCounts("tasks")).toEqual([500, 500, 1]);
+      expect.soft(bindCounts("task_comments")).toEqual([500, 1]);
+
+      const { habitat: exported } = response.json<HabitatExportData>();
+      const missionTaskTitles = taskRows.map((task) => [task.title]);
+      missionTaskTitles[0]!.push(taskRows[500]!.title);
+      expect(exported.missions.map((mission) => mission.tasks.map((task) => task.title)))
+        .toEqual(missionTaskTitles);
+      expect(exported.comments.map(({ taskTitle, content }) => [taskTitle, content]))
+        .toEqual(missionTaskTitles.flat().map((title) => [title, `Comment for ${title}`]));
+    } finally {
+      prepare.mockRestore();
+    }
   });
 
   it("keeps omitted-comments section exclusion on a 1,001-comment Habitat", async () => {
