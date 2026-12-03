@@ -54,7 +54,9 @@ function cleanup(): void {
   }
 }
 
-setInterval(cleanup, 60_000);
+// Housekeeping must not keep short-lived consumers of the service graph alive.
+const cleanupInterval = setInterval(cleanup, 60_000);
+cleanupInterval.unref();
 
 export async function perAgentRateLimit(
   request: FastifyRequest,

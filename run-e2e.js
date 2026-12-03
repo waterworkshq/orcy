@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 
 const { execSync, spawn } = require('child_process');
-const { resolve } = require('path');
+const { resolve, join } = require('path');
 const http = require('http');
+const { mkdirSync, mkdtempSync, rmSync } = require('fs');
 
 const ROOT = __dirname;
 const API_DIR = resolve(ROOT, 'packages/api');
@@ -217,7 +218,14 @@ async function main() {
   const apiHealthUrl = `http://127.0.0.1:${apiPort}/health`;
 
   const e2eDbDir = resolve(ROOT, '.e2e-db');
-  process.env.DB_PATH = resolve(e2eDbDir, 'kanban.db');
+  let runDbDir;
+  let cleanupRunPromise;
+  function cleanupRun() {
+    if (!cleanupRunPromise) cleanupRunPromise = killAll().then(() => {
+      if (runDbDir) rmSync(runDbDir, { recursive: true, force: true });
+    });
+    return cleanupRunPromise;
+  }
 
   let interrupted = false;
   process.on('SIGINT', async () => {
@@ -227,13 +235,16 @@ async function main() {
     }
     interrupted = true;
     log('Received SIGINT, cleaning up...');
-    await killAll();
+    try { await cleanupRun(); } catch (err) { log(`Cleanup failed: ${err.message}`); }
     process.exit(130);
   });
 
   let exitCode = 0;
 
   try {
+    mkdirSync(e2eDbDir, { recursive: true });
+    runDbDir = mkdtempSync(join(e2eDbDir, 'run-'));
+    process.env.DB_PATH = join(runDbDir, 'kanban.db');
     log('Building API...');
     run('pnpm build:api');
     await new Promise(setImmediate);
@@ -253,7 +264,7 @@ async function main() {
     log('API is healthy.');
 
     log('Seeding database...');
-    run('pnpm db:seed');
+    run('pnpm exec tsx scripts/seed.ts');
     await new Promise(setImmediate);
     if (interrupted) return;
 
@@ -267,7 +278,7 @@ async function main() {
 
     log('Running Playwright tests...');
     try {
-      execSync('npx playwright test', {
+      execSync('pnpm exec playwright test', {
         stdio: 'inherit',
         cwd: UI_DIR,
       });
@@ -286,7 +297,7 @@ async function main() {
     log('Cleaning up...');
     // Synchronous commands can leave a delivered SIGINT queued on the loop.
     await new Promise(setImmediate);
-    await killAll();
+    try { await cleanupRun(); } catch (err) { log(`Cleanup failed: ${err.message}`); if (exitCode === 0) exitCode = 1; }
     process.exit(interrupted ? 130 : exitCode);
   }
 }

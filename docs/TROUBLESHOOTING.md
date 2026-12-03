@@ -774,7 +774,7 @@ pnpm build:ui
 # Run Playwright tests
 node run-e2e.js
 # or
-cd packages/ui && npx playwright test
+cd packages/ui && pnpm exec playwright test
 ```
 
 The E2E runner and the standalone Playwright config both honor `PORT`

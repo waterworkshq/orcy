@@ -64,7 +64,7 @@ pnpm build:ui
 # Run E2E tests (starts API and UI servers automatically)
 node run-e2e.js
 # or
-cd packages/ui && npx playwright test
+cd packages/ui && pnpm exec playwright test
 ```
 
 ### Type checking
@@ -350,15 +350,17 @@ test.describe('Feature Name', () => {
 
 ### Debugging E2E Tests
 
+Run these commands from the repository root.
+
 ```bash
 # Run with headed browser
-npx playwright test --headed
+pnpm --dir packages/ui exec playwright test --headed
 
 # Run with Playwright Inspector
-npx playwright test --debug
+pnpm --dir packages/ui exec playwright test --debug
 
 # Generate trace for failed tests (already configured)
-npx playwright test --trace on
+pnpm --dir packages/ui exec playwright test --trace on
 ```
 
 ---

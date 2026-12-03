@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdtemp, mkdir, copyFile, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 
 // ---------------------------------------------------------------------------
 // Workspace-local E2E runner: the selected API port must reach API startup,
@@ -62,7 +62,8 @@ const HTTP_PRELOAD = `
 const PNPM_STUB = `#!/bin/sh
 case "$*" in
   build:api) echo built > "$FIXTURE/build-started"; exit 0 ;;
-  db:seed) echo seeded > "$FIXTURE/seed-started"; exit 0 ;;
+  "exec tsx scripts/seed.ts") echo witness > "$DB_PATH"; echo "$DB_PATH" > "$FIXTURE/seed-db"; echo seeded > "$FIXTURE/seed-started"; exit 0 ;;
+  "exec playwright test") echo "$PORT" > "$FIXTURE/playwright-port"; echo "$DB_PATH" > "$FIXTURE/playwright-db"; pwd > "$FIXTURE/playwright-cwd"; echo "$*" > "$FIXTURE/playwright-args"; echo ran > "$FIXTURE/playwright-started"; exit 0 ;;
   *) echo ui > "$FIXTURE/ui-started"; exit 0 ;;
 esac
 `;
@@ -71,13 +72,8 @@ const NODE_STUB = `#!/bin/sh
 case "$*" in
   *install-browser.js*) exit 0 ;;
 esac
+echo "$DB_PATH" > "$FIXTURE/api-db"
 echo "$PORT" > "$FIXTURE/api-child-port"
-exit 0
-`;
-
-const NPX_STUB = `#!/bin/sh
-echo "$PORT" > "$FIXTURE/playwright-port"
-echo ran > "$FIXTURE/playwright-started"
 exit 0
 `;
 
@@ -90,7 +86,6 @@ async function makeFixture() {
   await copyFile(resolve('run-e2e.js'), join(root, 'run-e2e.js'));
   await writeFile(join(bin, 'pnpm'), PNPM_STUB, { mode: 0o755 });
   await writeFile(join(bin, 'node'), NODE_STUB, { mode: 0o755 });
-  await writeFile(join(bin, 'npx'), NPX_STUB, { mode: 0o755 });
   await writeFile(join(root, 'http.cjs'), HTTP_PRELOAD);
   return { root, bin };
 }
@@ -147,6 +142,14 @@ for (const scenario of HEALTHY_SCENARIOS) {
       assert.equal(result.code, 0, output());
       assert.equal(await readTrimmed(join(fixture.root, 'api-child-port')), String(scenario.expected));
       assert.equal(await readTrimmed(join(fixture.root, 'playwright-port')), String(scenario.expected));
+      const db = await readTrimmed(join(fixture.root, 'api-db'));
+      assert.equal(basename(db), 'kanban.db');
+      assert.match(basename(dirname(db)), /^run-.+$/);
+      assert.equal(dirname(dirname(db)), join(fixture.root, '.e2e-db'));
+      await assert.rejects(readFile(db), { code: 'ENOENT' });
+      for (const marker of ['api-db', 'seed-db', 'playwright-db']) assert.equal(await readTrimmed(join(fixture.root, marker)), db);
+      assert.equal(await readTrimmed(join(fixture.root, 'playwright-cwd')), join(fixture.root, 'packages/ui'));
+      assert.equal(await readTrimmed(join(fixture.root, 'playwright-args')), 'exec playwright test');
       // Every readiness poll targeted the selected API port — never another.
       const requests = (await readFile(join(fixture.root, 'health-requests'), 'utf8'))
         .trim().split('\n').filter((url) => url.endsWith('/health'));
@@ -164,6 +167,30 @@ for (const scenario of HEALTHY_SCENARIOS) {
     }
   });
 }
+
+test('repeated runs use and remove distinct databases without touching an existing database', { skip: process.platform !== 'linux', timeout: 20000 }, async () => {
+  const fixture = await makeFixture();
+  const scenario = { name: 'repeated', expected: 4123 };
+  const env = fixtureEnv(fixture, scenario);
+  const legacyDir = join(fixture.root, '.e2e-db');
+  await mkdir(legacyDir);
+  const legacy = join(legacyDir, 'kanban.db');
+  await writeFile(legacy, 'preserve');
+  try {
+    const paths = [];
+    for (let i = 0; i < 2; i++) {
+      const { exit, output } = runRunner(fixture.root, env, ['--api-port', '4123']);
+      assert.equal((await exit).code, 0, output());
+      paths.push(await readTrimmed(join(fixture.root, 'seed-db')));
+      await assert.rejects(readFile(paths[i]), { code: 'ENOENT' });
+      await assert.rejects(readFile(dirname(paths[i])), { code: 'ENOENT' });
+      assert.equal(await readFile(legacy, 'utf8'), 'preserve');
+    }
+    assert.notEqual(paths[0], paths[1]);
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
 
 test('a healthy unrelated default-port service cannot satisfy non-default readiness', { skip: process.platform !== 'linux', timeout: 20000 }, async () => {
   const scenario = { name: 'unrelated-default-port', expected: 4125 };

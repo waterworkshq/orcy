@@ -1,6 +1,6 @@
 import { initDb, getDb } from "../packages/api/src/db/index.js";
 import { createHabitat } from "../packages/api/src/services/habitatService.js";
-import { createMission } from "../packages/api/src/services/featureService.js";
+import { createMission } from "../packages/api/src/services/missionService.js";
 import { createTask } from "../packages/api/src/services/taskService.js";
 import { createAgent } from "../packages/api/src/services/agentService.js";
 
