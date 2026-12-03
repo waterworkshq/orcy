@@ -315,7 +315,8 @@ test.each([
   { local: '7', registered: 1.5, report: '2 (local: 7, registered: 1.5)' },
   { local: 'invalid', registered: 4, report: '0 (local: 0, registered: 4)', warning: true },
   { local: '7', registered: undefined, report: 'unknown (local: 7, registered: unavailable)' },
-])('foreground start with $local and server quota $registered reports $report', ({ local, registered, report, warning }) => withHome(async (home) => {
+  { local: '6', registered: 3, report: '3 (local: 6, registered: 3)', malformedSessions: true },
+])('foreground start with $local and server quota $registered reports $report', ({ local, registered, report, warning, malformedSessions }) => withHome(async (home) => {
   const requests: Array<{ method?: string; url?: string; token?: string | string[] }> = [];
   const server = createServer((req, res) => {
     requests.push({ method: req.method, url: req.url, token: req.headers['x-daemon-token'] });
@@ -326,7 +327,7 @@ test.each([
     }
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({
-      sessions: [{ id: 'orphan-session', agentId: 'removed-agent', workdir: 'pending' }],
+      sessions: malformedSessions ? {} : [{ id: 'orphan-session', agentId: 'removed-agent', workdir: 'pending' }],
       maxConcurrent: registered,
     }));
   });
@@ -350,18 +351,19 @@ test.each([
   try {
     await requestDeadline(new Promise<void>((resolve, reject) => {
       child.once('error', reject);
-      child.once('exit', () => reject(new Error('foreground exited before readiness')));
+      child.once('close', () => reject(new Error(`foreground exited before readiness: ${stderr}`)));
       child.stdout.on('data', (chunk) => {
         stdout += chunk;
         if (stdout.includes('Daemon running')) resolve();
       });
     }));
     assert.ok(stdout.includes(`Effective polling cap: ${report}\n`), stdout);
-    assert.match(stdout, /orphan-session → released/);
-    assert.deepEqual(requests, [
-      { method: 'GET', url: '/api/v1/daemon/sessions', token: 'synthetic' },
-      { method: 'PATCH', url: '/api/v1/daemon/sessions/orphan-session', token: 'synthetic' },
-    ]);
+    const expectedRequests = [{ method: 'GET', url: '/api/v1/daemon/sessions', token: 'synthetic' }];
+    if (!malformedSessions) {
+      assert.match(stdout, /orphan-session → released/);
+      expectedRequests.push({ method: 'PATCH', url: '/api/v1/daemon/sessions/orphan-session', token: 'synthetic' });
+    }
+    assert.deepEqual(requests, expectedRequests);
     assert.equal(readFileSync(credentialsFile, 'utf8'), credentials);
     child.kill('SIGTERM');
     assert.equal(await closed, 0);

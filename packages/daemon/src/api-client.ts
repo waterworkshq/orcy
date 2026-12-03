@@ -147,10 +147,12 @@ export class DaemonApiClient {
       throw new Error(`Get sessions failed (${res.status}): ${body}`);
     }
 
-    const { sessions, maxConcurrent } = (await res.json()) as {
-      sessions: ActiveDaemonSession[];
+    const raw = (await res.json()) as {
+      sessions?: unknown;
       maxConcurrent?: unknown;
-    };
+    } | null;
+    const sessions = Array.isArray(raw?.sessions) ? raw.sessions as ActiveDaemonSession[] : [];
+    const maxConcurrent = raw?.maxConcurrent;
     const registeredLimit = typeof maxConcurrent === "number" && Number.isFinite(maxConcurrent)
       ? maxConcurrent
       : undefined;
