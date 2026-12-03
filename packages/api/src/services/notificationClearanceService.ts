@@ -81,7 +81,7 @@ function clearHabitat(habitatId: string): ClearanceResult {
       );
       for (const d of candidates) {
         try {
-          const outcome = processClearance(d);
+          const outcome = processClearance(d, true);
           if (outcome.transitioned) cleared++;
           if (outcome.error !== undefined) {
             errors.push(`ack-clear ${d.id}: ${outcome.error}`);
@@ -160,7 +160,7 @@ export function adminClearDeliveries(deliveryIds: string[]): ClearanceResult {
  *    already committed by then, so a failed summary write cannot un-commit
  *    it: the transition still counts and the failure is still reported.
  */
-function processClearance(delivery: NotificationDelivery): ClearanceOutcome {
+function processClearance(delivery: NotificationDelivery, guardAcknowledgement = false): ClearanceOutcome {
   // A delivery already in the terminal cleared state transitions nothing.
   // Skip it entirely, as before, so a repeat stays a silent no-op.
   if (delivery.status === "cleared") {
@@ -176,7 +176,11 @@ function processClearance(delivery: NotificationDelivery): ClearanceOutcome {
     return { transitioned: false, error: err instanceof Error ? err.message : String(err) };
   }
 
-  if (!deliveryRepo.transitionDeliveryToCleared(delivery.id)) {
+  if (guardAcknowledgement && !delivery.clearAfter) return { transitioned: false };
+  if (!deliveryRepo.transitionDeliveryToCleared(
+    delivery.id,
+    guardAcknowledgement && delivery.clearAfter ? { clearAfter: delivery.clearAfter } : undefined,
+  )) {
     return { transitioned: false };
   }
 

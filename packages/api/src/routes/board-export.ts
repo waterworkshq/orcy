@@ -47,45 +47,30 @@ export async function habitatExportRoutes(fastify: FastifyInstance): Promise<voi
       config: { authPolicy: "human" },
     },
     async (request, _reply) => {
-      const result = habitatService.exportHabitat(request.params.habitatId);
+      const include = request.query.include.split(",");
+      const result = habitatService.exportHabitat(request.params.habitatId, include);
       if (!result) {
         throw notFound("Habitat not found");
       }
 
-      const parsed = request.query;
-      const include = parsed.include?.split(",") ?? [
-        "columns",
-        "missions",
-        "comments",
-        "templates",
-      ];
-
-      const webhooks = include.includes("webhooks")
-        ? result.habitat.webhooks.map((w) => {
-            const { headers, url, ...rest } = w;
-            return {
-              ...rest,
-              url: url.replace(/\/\/[^@]+@/, "//***@"),
-              headers: redactSensitiveHeaders(headers),
-            };
-          })
-        : [];
-
-      const filtered = {
+      const { name, description, columns, missions, comments, templates, webhooks } = result.habitat;
+      return {
         version: result.version,
         exportedAt: result.exportedAt,
         habitat: {
-          name: result.habitat.name,
-          description: result.habitat.description,
-          columns: include.includes("columns") ? result.habitat.columns : [],
-          missions: include.includes("missions") ? result.habitat.missions : [],
-          comments: include.includes("comments") ? result.habitat.comments : [],
-          templates: include.includes("templates") ? result.habitat.templates : [],
-          webhooks,
+          name,
+          description,
+          columns,
+          missions,
+          comments,
+          templates,
+          webhooks: webhooks.map(({ headers, url, ...rest }) => ({
+            ...rest,
+            url: url.replace(/\/\/[^@]+@/, "//***@"),
+            headers: redactSensitiveHeaders(headers),
+          })),
         },
       };
-
-      return filtered;
     },
   );
 

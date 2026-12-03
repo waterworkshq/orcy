@@ -1,3 +1,4 @@
+import { taskIdForUrl } from "@orcy/shared";
 import { request } from "../transport.js";
 import type {
   CodeEvidenceCompletenessInfo,
@@ -6,20 +7,18 @@ import type {
 } from "../../types/index.js";
 
 /**
- * The ONE evidence-only persisted-ID adapter. Task evidence inputs that
+ * Task evidence inputs that
  * originate from a fetched Task row (`TaskDetailPanel` → `TaskCodeEvidence`
  * → this panel's API calls) are PERSISTED row ids, not admitted URL
- * spellings. Sending `feat-${persistedId}` lets the server's one-strip
- * resolver select exactly that row for every spelling — plain `X` and
- * literal `feat-X` alike (`feat-feat-X` strips once to `feat-X`). Without
- * this, a detail view of a literal `feat-X` Task would address Task `X`.
+ * spellings. The shared `taskIdForUrl` helper prefixes the stored ID with
+ * `feat-` and percent-encodes the resulting path segment. After URL decoding,
+ * the server strips one prefix: `X` and `feat-X` therefore address their
+ * respective rows as `feat-X` and `feat-feat-X`.
  *
- * Deliberately NOT applied to Mission ids (no strip grammar) or to generic
- * Task consumers outside the evidence surface.
+ * Mission ids do not use this grammar. Other callers may accept existing URL
+ * spellings instead of stored IDs, so must not apply this adapter blindly.
  */
-function persistedTaskEvidenceId(persistedTaskId: string): string {
-  return `feat-${persistedTaskId}`;
-}
+const persistedTaskEvidenceId = taskIdForUrl;
 
 export const codeEvidenceApi = {
   getTaskEvidence: (taskId: string, includeHistory?: boolean) => {

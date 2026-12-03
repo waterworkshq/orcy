@@ -1,6 +1,6 @@
 import { getDb } from "../db/index.js";
 import { taskComments, missionComments, tasks, missions } from "../db/schema/index.js";
-import { eq, and, desc, count, gt, gte, lte, sql } from "drizzle-orm";
+import { eq, and, desc, count, gt, gte, lte, sql, inArray } from "drizzle-orm";
 import { v4 as uuid } from "uuid";
 import * as commentMentionRepo from "./commentMention.js";
 import type { TaskCommentMention } from "../models/index.js";
@@ -123,6 +123,17 @@ export function getAllCommentsByTaskId(taskId: string): Comment[] {
     .from(taskComments)
     .where(eq(taskComments.taskId, taskId))
     .orderBy(desc(taskComments.createdAt), desc(sql`rowid`))
+    .all() as Comment[];
+}
+
+/** Reads complete histories for a bounded batch in the same per-Task order as the single-Task exporter. */
+export function getAllCommentsByTaskIds(taskIds: string[]): Comment[] {
+  if (taskIds.length === 0) return [];
+  return getDb()
+    .select()
+    .from(taskComments)
+    .where(inArray(taskComments.taskId, taskIds))
+    .orderBy(taskComments.taskId, desc(taskComments.createdAt), desc(sql`rowid`))
     .all() as Comment[];
 }
 

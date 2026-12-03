@@ -875,6 +875,29 @@ describe("board_delete_task", () => {
 });
 
 describe("audit bundle dispatch actions", () => {
+  it.each([TASK_DISPATCH_TOOL, MISSION_DISPATCH_TOOL])(
+    "describes scoped health snapshot selection for $name",
+    (tool) => {
+      const option = tool.inputSchema.properties!.includeHealthSnapshots as {
+        type: string;
+        description: string;
+      };
+      expect(option.type).toBe("boolean");
+      expect(option.description).toContain("Habitat-level snapshots are outside");
+      expect(option.description).toContain("not returned");
+    },
+  );
+
+  it.each([true, false])("passes the snapshot option %s through both bundle actions", async (includeHealthSnapshots) => {
+    const client = createMockClient();
+    client.getTaskAuditBundle.mockResolvedValue({});
+    client.getMissionAuditBundle.mockResolvedValue({});
+    await TASK_DISPATCH_HANDLER(client, { action: "get-audit-bundle", taskId: "task-1", includeHealthSnapshots });
+    await MISSION_DISPATCH_HANDLER(client, { action: "get-audit-bundle", missionId: "mission-1", includeHealthSnapshots });
+    expect(client.getTaskAuditBundle).toHaveBeenCalledWith("task-1", { includeHealthSnapshots });
+    expect(client.getMissionAuditBundle).toHaveBeenCalledWith("mission-1", { includeHealthSnapshots });
+  });
+
   it("task dispatch exposes and calls get-audit-bundle", async () => {
     const client = createMockClient();
     client.getTaskAuditBundle.mockResolvedValue({ target: { id: "task-1" }, events: [] });
