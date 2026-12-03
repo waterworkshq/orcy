@@ -5,7 +5,7 @@ import {
   deriveMissionStatus,
   reconcileCommittedMissionTransition,
 } from "../missionService.js";
-import { runWithAuditActor } from "../auditProvenanceContext.js";
+import { runWithFallbackAuditActor } from "../auditProvenanceContext.js";
 import { logger } from "../../lib/logger.js";
 import { checkClaimability } from "../../repositories/taskQueries.js";
 import { claimTask } from "../../repositories/taskStateMachine.js";
@@ -193,8 +193,11 @@ export function batchOperateTasks(
 
   for (const effect of affectedMissions.values()) {
     try {
-      runWithAuditActor("agent", effect.triggeringClaimantId, () => {
-        reconcileCommittedMissionTransition(effect.missionId, effect.statusTransition);
+      runWithFallbackAuditActor(actorType, actorId, () => {
+        reconcileCommittedMissionTransition(effect.missionId, effect.statusTransition, {
+          actorType: "agent",
+          actorId: effect.triggeringClaimantId,
+        });
       });
     } catch (err) {
       logger.error({ err, missionId: effect.missionId }, "Batch mission reconciliation failed");

@@ -9,7 +9,7 @@ import {
   guardCorrectiveMissionArchive,
   guardMissionGateEdit,
 } from "./findingTriageHistoryGuards.js";
-import type { Mission, MissionStatus, Task, TaskPriority } from "../models/index.js";
+import type { ActorType, Mission, MissionStatus, Task, TaskPriority } from "../models/index.js";
 import { sql } from "drizzle-orm";
 import { getDb } from "../db/index.js";
 import { retireMissionCustodyWithClient } from "./governanceCustody.js";
@@ -122,6 +122,7 @@ export function resolveTargetColumn(habitatId: string, status: MissionStatus): s
 export function autoAdvanceMissionColumn(
   mission: Mission,
   newStatus: MissionStatus,
+  extraMetadata?: Record<string, unknown>,
 ):
   | { mission: Mission; columnChanged: boolean }
   | { staleVersion: true; currentVersion: number }
@@ -150,7 +151,7 @@ export function autoAdvanceMissionColumn(
     action: "moved",
     fromColumnId,
     toColumnId: targetColumnId,
-    metadata: { reason: "auto_advance", derivedStatus: newStatus },
+    metadata: { reason: "auto_advance", derivedStatus: newStatus, ...extraMetadata },
   });
 
   sseBroadcaster.publish(mission.habitatId, {
@@ -165,6 +166,7 @@ function applyMissionTransitionEffects(
   mission: Mission,
   newStatus: MissionStatus,
   statusTransition: { fromStatus: MissionStatus; toStatus: MissionStatus } | null,
+  eventMetadata?: Record<string, unknown>,
 ): { mission: Mission; statusChanged: boolean; columnChanged: boolean } {
   const statusChanged = statusTransition !== null;
   let columnChanged = false;
@@ -177,7 +179,7 @@ function applyMissionTransitionEffects(
       action: "status_changed",
       fromStatus: statusTransition.fromStatus,
       toStatus: statusTransition.toStatus,
-      metadata: { reason: "task_state_change" },
+      metadata: { reason: "task_state_change", ...eventMetadata },
     });
 
     sseBroadcaster.publish(mission.habitatId, {
@@ -190,7 +192,7 @@ function applyMissionTransitionEffects(
     });
   }
 
-  const advanceResult = autoAdvanceMissionColumn(mission, newStatus);
+  const advanceResult = autoAdvanceMissionColumn(mission, newStatus, eventMetadata);
   if (advanceResult && "columnChanged" in advanceResult && advanceResult.columnChanged) {
     columnChanged = true;
   }
@@ -208,19 +210,28 @@ function applyMissionTransitionEffects(
 }
 
 /**
- * Publishes post-commit Mission transition effects for an already-persisted
- * status change, applies automatic column advancement via
+ * Publishes post-commit Mission effects for the persisted Mission. Records the
+ * optional status transition, applies automatic column advancement via
  * {@link autoAdvanceMissionColumn}, and broadcasts one `mission.progress`
  * update for the affected Mission.
  */
 export function reconcileCommittedMissionTransition(
   missionId: string,
   statusTransition?: { fromStatus: MissionStatus; toStatus: MissionStatus } | null,
+  claimant?: { actorType: ActorType; actorId: string },
 ): { mission: Mission; statusChanged: boolean; columnChanged: boolean } | null {
   const mission = missionRepo.getMissionById(missionId);
   if (!mission) return null;
 
-  return applyMissionTransitionEffects(mission, mission.status, statusTransition ?? null);
+  const eventMetadata = claimant
+    ? { claimantType: claimant.actorType, claimantId: claimant.actorId }
+    : undefined;
+  return applyMissionTransitionEffects(
+    mission,
+    mission.status,
+    statusTransition ?? null,
+    eventMetadata,
+  );
 }
 
 /** Recalculates a mission's {@link MissionStatus} from its tasks and auto-advances its column when the derived status changes; side effects: persists status updates, emits `status_changed` and SSE `mission.status_changed` / `mission.progress` broadcasts, and may move the column via {@link autoAdvanceMissionColumn}. */

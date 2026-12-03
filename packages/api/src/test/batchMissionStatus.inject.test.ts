@@ -495,12 +495,19 @@ describe("batch assignment Mission status", () => {
           toColumnId: e.toColumnId,
           reason: e.metadata?.reason,
           derivedStatus: e.metadata?.derivedStatus,
+          claimantType: e.metadata?.claimantType,
+          claimantId: e.metadata?.claimantId,
           auditActorType: (e.metadata?.audit as Record<string, unknown> | undefined)?.actorType,
           auditActorId: (e.metadata?.audit as Record<string, unknown> | undefined)?.actorId,
         }))
         .sort((a, b) => a.action.localeCompare(b.action));
 
-    const expectedSummary = [
+    const expectedSummary = (opts: {
+      auditActorType: string;
+      auditActorId: string;
+      claimantType?: string;
+      claimantId?: string;
+    }) => [
       {
         action: "moved",
         actorType: "system",
@@ -511,8 +518,10 @@ describe("batch assignment Mission status", () => {
         toColumnId: inProgressCol.id,
         reason: "auto_advance",
         derivedStatus: "in_progress",
-        auditActorType: "agent",
-        auditActorId: agent.id,
+        claimantType: opts.claimantType,
+        claimantId: opts.claimantId,
+        auditActorType: opts.auditActorType,
+        auditActorId: opts.auditActorId,
       },
       {
         action: "status_changed",
@@ -524,21 +533,39 @@ describe("batch assignment Mission status", () => {
         toColumnId: null,
         reason: "task_state_change",
         derivedStatus: undefined,
-        auditActorType: "agent",
-        auditActorId: agent.id,
+        claimantType: opts.claimantType,
+        claimantId: opts.claimantId,
+        auditActorType: opts.auditActorType,
+        auditActorId: opts.auditActorId,
       },
     ];
 
-    expect(summarizeEvents(ordinaryDetails.events)).toEqual(expectedSummary);
-    expect(summarizeEvents(batchMultiDetails.events)).toEqual(expectedSummary);
-    expect(summarizeEvents(batchSecondDetails.events)).toEqual(expectedSummary);
+    expect(summarizeEvents(ordinaryDetails.events)).toEqual(
+      expectedSummary({ auditActorType: "agent", auditActorId: agent.id }),
+    );
+    expect(summarizeEvents(batchMultiDetails.events)).toEqual(
+      expectedSummary({
+        auditActorType: "human",
+        auditActorId: admin.id,
+        claimantType: "agent",
+        claimantId: agent.id,
+      }),
+    );
+    expect(summarizeEvents(batchSecondDetails.events)).toEqual(
+      expectedSummary({
+        auditActorType: "human",
+        auditActorId: admin.id,
+        claimantType: "agent",
+        claimantId: agent.id,
+      }),
+    );
 
     for (const unaffected of [failedDomain, rejectedGate, noopMission, rollbackMission]) {
       const details = await readMissionDetails(unaffected.mission.id);
       expect(details.events).toEqual([]);
     }
 
-    // 5. Audit endpoint readback confirms claimant attribution (agent, not batch admin)
+    // 5. Audit endpoint readback preserves initiating operator AND records triggering claimant
     const auditRes = await fetch(
       `${baseUrl}/api/v1/habitats/${habitat.id}/audit/events?missionId=${batchMulti.mission.id}`,
       { headers: { authorization: `Bearer ${adminToken}` } },
@@ -549,15 +576,21 @@ describe("batch assignment Mission status", () => {
         action: string;
         actor: { type: string; id: string };
         completeness: { status: string };
-        metadata: { audit?: { actorType?: string; actorId?: string } };
+        metadata: {
+          claimantType?: string;
+          claimantId?: string;
+          audit?: { actorType?: string; actorId?: string };
+        };
       }>;
     };
     expect(auditBody.events.map((e) => e.action).sort()).toEqual(["moved", "status_changed"]);
     for (const ev of auditBody.events) {
       expect(ev.actor).toEqual({ type: "system", id: "system:status-engine" });
       expect(ev.completeness.status).toBe("complete");
-      expect(ev.metadata.audit?.actorType).toBe("agent");
-      expect(ev.metadata.audit?.actorId).toBe(agent.id);
+      expect(ev.metadata.claimantType).toBe("agent");
+      expect(ev.metadata.claimantId).toBe(agent.id);
+      expect(ev.metadata.audit?.actorType).toBe("human");
+      expect(ev.metadata.audit?.actorId).toBe(admin.id);
     }
   });
 
@@ -674,7 +707,9 @@ describe("batch assignment Mission status", () => {
       metadata: {
         reason: "auto_advance",
         derivedStatus: "in_progress",
-        audit: { actorType: "agent", actorId: agent.id },
+        claimantType: "agent",
+        claimantId: agent.id,
+        audit: { actorType: "human", actorId: admin.id },
       },
     });
     expect(missionRepo.getMissionById(misplaced.id)?.columnId).toBe(inProgressCol.id);

@@ -42,24 +42,23 @@ export function runWithAuditProvenance<T>(context: AuditProvenanceContext, callb
 }
 
 /**
- * Runs `callback` with the active provenance actor overridden to
- * `(actorType, actorId)` while preserving request/source metadata, or
- * establishing a minimal `"system"` scope when no provenance context is active.
+ * Ensures an audit provenance context is active during `callback`. When a
+ * request provenance context with an actor already exists (preserving the
+ * authenticated initiating caller), runs directly in that context; otherwise
+ * establishes a `"system"` scope (or enriches the active scope) with
+ * `(actorType, actorId)`.
  */
-export function runWithAuditActor<T>(
+export function runWithFallbackAuditActor<T>(
   actorType: ActorType | AuditActorRef["type"],
   actorId: string,
   callback: () => T,
 ): T {
   const current = storage.getStore();
-  return storage.run(
-    {
-      ...(current ?? { source: "system" }),
-      actorType,
-      actorId,
-    },
-    callback,
-  );
+  if (current) {
+    if (current.actorType && current.actorId) return callback();
+    return storage.run({ ...current, actorType, actorId }, callback);
+  }
+  return storage.run({ source: "system", actorType, actorId }, callback);
 }
 
 /** Patches the active provenance context in place; no-op when no scope is active. */

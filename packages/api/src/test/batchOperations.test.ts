@@ -270,11 +270,13 @@ describe("batchOperateTasks", () => {
       1,
       "feat-1",
       null,
+      { actorType: "agent", actorId: "agent-1" },
     );
     expect(missionService.reconcileCommittedMissionTransition).toHaveBeenNthCalledWith(
       2,
       "feat-2",
       null,
+      { actorType: "agent", actorId: "agent-1" },
     );
   });
 
