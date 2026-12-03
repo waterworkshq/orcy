@@ -1,3 +1,4 @@
+import { storedSprintEpochMs } from "../lib/storedSprint.js";
 import type { TaskPriority, TaskStatus } from "../models/index.js";
 import * as predictionRepo from "../repositories/prediction.js";
 import { MS_PER_DAY, utcDateKey } from "./analyticsDate.js";
@@ -624,29 +625,23 @@ export function getBurndown(
 ): BurndownResponse {
   const now = new Date();
 
-  let startDate: Date;
-  let effectiveDays: number;
-  let sprintRow: predictionRepo.SprintDateRange | undefined;
+  let startDate = new Date(now.getTime() - days * MS_PER_DAY);
+  let endDate = now;
+  let effectiveDays = days;
 
   if (options?.sprintId) {
-    sprintRow = predictionRepo.getSprintDateRange(options.sprintId);
-    if (sprintRow) {
-      startDate = new Date(sprintRow.startDate);
-      const sprintEnd = new Date(sprintRow.endDate);
-      effectiveDays = Math.max(
-        1,
-        Math.ceil((sprintEnd.getTime() - startDate.getTime()) / MS_PER_DAY),
-      );
-    } else {
-      startDate = new Date(now.getTime() - days * MS_PER_DAY);
-      effectiveDays = days;
+    const sprint = predictionRepo.getSprintDateRange(options.sprintId);
+    if (sprint) {
+      const startMs = storedSprintEpochMs(sprint.startDate);
+      const endMs = storedSprintEpochMs(sprint.endDate);
+      // An unreadable range uses the rolling window while keeping Sprint task scope.
+      if (startMs !== null && endMs !== null) {
+        startDate = new Date(startMs);
+        endDate = new Date(endMs);
+        effectiveDays = Math.max(1, Math.ceil((endMs - startMs) / MS_PER_DAY));
+      }
     }
-  } else {
-    startDate = new Date(now.getTime() - days * MS_PER_DAY);
-    effectiveDays = days;
   }
-
-  const endDate = options?.sprintId && sprintRow ? new Date(sprintRow.endDate) : now;
 
   const { totalTasks, completedTasks } = predictionRepo.getBurndownTaskCounts(habitatId, options);
 

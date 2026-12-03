@@ -1,3 +1,5 @@
+import { storedSprintEpochMs } from "../lib/storedSprint.js";
+
 /** Milliseconds in one UTC day, used for day-based date arithmetic across analytics utilities. */
 export const MS_PER_DAY = 86_400_000;
 
@@ -16,18 +18,18 @@ export function utcNowISO(): string {
   return new Date().toISOString();
 }
 
-/** Returns the number of whole days between two ISO dates, clamped to a minimum of 1. */
+/** Returns the number of whole days between two stored Sprint dates, clamped to a minimum of 1. */
 export function diffDays(startDate: string, endDate: string): number {
-  const start = new Date(startDate).getTime();
-  const end = new Date(endDate).getTime();
-  if (!Number.isFinite(start) || !Number.isFinite(end)) return 1;
+  const start = storedSprintEpochMs(startDate);
+  const end = storedSprintEpochMs(endDate);
+  if (start === null || end === null) return 1;
   return Math.max(1, Math.ceil((end - start) / MS_PER_DAY));
 }
 
-/** Returns whole days remaining until a future ISO date, clamped to a minimum of 0. */
+/** Returns whole days remaining until a stored Sprint date, clamped to a minimum of 0. */
 export function daysUntil(date: string, now: Date = new Date()): number {
-  const timestamp = new Date(date).getTime();
-  if (!Number.isFinite(timestamp)) return 0;
+  const timestamp = storedSprintEpochMs(date);
+  if (timestamp === null) return 0;
   return Math.max(0, Math.ceil((timestamp - now.getTime()) / MS_PER_DAY));
 }
 

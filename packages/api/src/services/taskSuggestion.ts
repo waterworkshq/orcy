@@ -1,3 +1,4 @@
+import { storedDeadlineEpochMs } from "../lib/storedDeadline.js";
 import {
   scoreTask,
   computeSlaUrgencyWeight,
@@ -140,9 +141,10 @@ function scoreWithFactors(
 
   const slaDeadline = mission?.slaDeadlineAt ?? null;
   const slaWeight = computeSlaUrgencyWeight(slaDeadline);
-  if (slaWeight > 0) {
+  const slaDeadlineMs = slaDeadline ? storedDeadlineEpochMs(slaDeadline) : null;
+  if (slaWeight > 0 && slaDeadlineMs !== null) {
     factors.slaUrgencyWeight = slaWeight;
-    const ms = slaDeadline ? new Date(slaDeadline).getTime() - Date.now() : 0;
+    const ms = slaDeadlineMs - Date.now();
     if (ms < 0) {
       reasons.push("SLA breached");
     } else if (ms < MS_PER_DAY) {

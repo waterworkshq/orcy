@@ -1,4 +1,5 @@
 import { and, eq, inArray, notInArray, sql } from "drizzle-orm";
+import { storedSprintEpochMs } from "../lib/storedSprint.js";
 import { getDb } from "../db/index.js";
 import { habitats, missions, taskDependencies, taskEvents, tasks } from "../db/schema/index.js";
 import * as effortRepo from "../repositories/effortEntry.js";
@@ -151,8 +152,8 @@ export function getSprintMetrics(sprintId: string): SprintMetricsV2 | null {
       severity: "warning",
     });
   } else if (forecast.estimatedCompletionAt) {
-    isOnTrack =
-      new Date(forecast.estimatedCompletionAt).getTime() <= new Date(sprint.endDate).getTime();
+    const endMs = storedSprintEpochMs(sprint.endDate);
+    isOnTrack = endMs !== null && Date.parse(forecast.estimatedCompletionAt) <= endMs;
   }
 
   const carryOverCount = missionRows.filter(
