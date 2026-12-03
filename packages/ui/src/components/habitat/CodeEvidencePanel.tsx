@@ -211,7 +211,7 @@ function InlineEvidenceDialog({
   );
 }
 
-export function CodeEvidencePanel({ targetType, targetId }: CodeEvidencePanelProps) {
+export function CodeEvidencePanel({ targetType, targetId, readOnly = false }: CodeEvidencePanelProps & { readOnly?: boolean }) {
   const queryClient = useQueryClient();
   const [selection, setSelection] = useState<{ missionId: string; taskId: string } | null>(null);
 
@@ -578,8 +578,8 @@ export function CodeEvidencePanel({ targetType, targetId }: CodeEvidencePanelPro
         </CardTitle>
       </CardHeader>
       <CardContent className="p-3 pt-0">
-        {actionButtons}
-        {dialogs}
+        {!readOnly && actionButtons}
+        {!readOnly && dialogs}
 
         {isMission && evidence && "tasks" in evidence && evidence.tasks.length > 0 && (
           <div className="mb-4 space-y-2">
@@ -593,7 +593,7 @@ export function CodeEvidencePanel({ targetType, targetId }: CodeEvidencePanelPro
               ))}
             </div>
             {selection?.missionId === targetId && evidence.tasks.some((task) => task.taskId === selection.taskId) && (
-              <CodeEvidencePanel key={selection.taskId} targetType="task" targetId={selection.taskId} />
+              <CodeEvidencePanel key={selection.taskId} targetType="task" targetId={selection.taskId} readOnly />
             )}
           </div>
         )}
