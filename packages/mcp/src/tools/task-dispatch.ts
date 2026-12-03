@@ -170,7 +170,8 @@ const f = {
     description: "The UUID of the subtask (action=update, action=delete-subtask)",
   }),
   subtaskCompleted: field.boolean({
-    description: "Mark a subtask as completed (true) or reopen it (false) (action=update)",
+    description:
+      "Mark a subtask as completed (true) or reopen it (false) (action=update; requires subtaskId)",
   }),
   includeHistory: field.boolean({
     description: "Include historical links and resolved gaps (action=list-code-evidence)",

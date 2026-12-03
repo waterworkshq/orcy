@@ -504,7 +504,7 @@ describe("orcy_habitat_task — ListTools descriptor (firewall)", () => {
               "type": "string",
             },
             "subtaskCompleted": {
-              "description": "Mark a subtask as completed (true) or reopen it (false) (action=update)",
+              "description": "Mark a subtask as completed (true) or reopen it (false) (action=update; requires subtaskId)",
               "type": "boolean",
             },
             "subtaskId": {

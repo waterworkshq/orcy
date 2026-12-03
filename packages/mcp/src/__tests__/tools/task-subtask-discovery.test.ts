@@ -100,7 +100,7 @@ describe("real registered MCP tools/list — subtask completion discovery", () =
     expect(properties.subtaskCompleted).toEqual({
       type: "boolean",
       description:
-        "Mark a subtask as completed (true) or reopen it (false) (action=update)",
+        "Mark a subtask as completed (true) or reopen it (false) (action=update; requires subtaskId)",
     });
     // Optional: not part of the global required list, and no value constraint.
     expect(properties.subtaskCompleted).not.toHaveProperty("enum");
