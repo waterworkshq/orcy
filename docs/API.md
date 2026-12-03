@@ -7377,10 +7377,10 @@ Disposition contracts: a state race on either disposition returns **409 CONFLICT
 Rules created through authorized rule authoring can use these triggers immediately when enabled. Rules already stored at upgrade need explicit approval even if they are enabled. To approve one:
 
 1. As a human with access to the rule's Habitat, fetch `GET /automation-rules/:rid`. Review the returned trigger, condition, and actions. For these event triggers, the response includes `eventApproval` with `eventType`, `revisionId` (possibly `null` for legacy rules), and `approved`.
-2. Send `POST /automation-rules/:rid/approve-event` with a JSON body containing the reviewed `eventType` and `revisionId`. A changed trigger or revision returns `409`. Fetch and review the rule again before submitting a new approval.
+2. Send `POST /automation-rules/:rid/approve-event` with a JSON body containing the reviewed `eventType` and `revisionId`. A changed trigger or revision returns `409`. Fetch and review the rule again before submitting a new approval. Invalid request data or an invalid stored condition returns `400`. A caller without Habitat access receives `403`, and a missing rule returns `404`.
 3. If the rule is disabled, enable it with the usual bodyless `POST /automation-rules/:rid/enable`. Approval can be recorded while the rule is enabled or disabled.
 
-Updates involving a current or incoming affected trigger, approval requests, and enable requests for affected rules all require a human with access to the rule's Habitat. Changing the trigger clears its approval. Ordinary edits and bodyless enable requests never grant approval. The manual-run and simulate routes continue to follow their own authorization and execution policies.
+Updates involving a current or incoming affected trigger, approval requests, and enable requests for affected rules all require a human with access to the rule's Habitat. Changing the trigger clears its approval. Authorized edits that keep the trigger retain its existing approval state. Bodyless enable requests also retain that state. The manual-run and simulate routes continue to follow their own authorization and execution policies.
 
 ### Scan Types
 

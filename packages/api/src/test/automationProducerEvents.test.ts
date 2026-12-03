@@ -237,6 +237,12 @@ it("rejects stale approval and enforces Habitat access for affected writes and e
   const approved = await readRule(id);
   expect((await edit({ enabled: false, actions: [{ type: "create_signal", content: "Changed action" }] }, outsiderHeaders)).statusCode).toBe(403);
   expect(await readRule(id)).toEqual(approved);
+  expect((await edit({
+    condition: { type: "field", field: "raw.subject", operator: "equals", value: "Enabled with existing approval" },
+  })).statusCode).toBe(200);
+  const edited = await readRule(id);
+  expect(edited.eventApproval).toMatchObject({ eventType, approved: true });
+  expect(edited.eventApproval.revisionId).not.toBe(approved.eventApproval.revisionId);
 
   expect((await app.inject({ method: "POST", url: url + "/disable", headers })).statusCode).toBe(200);
   const disabled = await readRule(id);
@@ -249,7 +255,9 @@ it("rejects stale approval and enforces Habitat access for affected writes and e
   expect((await enable()).statusCode).toBe(200);
   expect((await readRule(id)).eventApproval.approved).toBe(true);
   const targetId = await postPulse(`/habitats/${habitatId}`, "Enabled with existing approval");
-  expect(await listRuns(id)).toEqual([expect.objectContaining({ status: "succeeded", targetId })]);
+  expect(await listRuns(id)).toEqual([expect.objectContaining({
+    status: "succeeded", targetId, conditionResult: expect.objectContaining({ conditionType: "field" }),
+  })]);
 
   expect((await edit(trigger("code_evidence.updated"))).statusCode).toBe(200);
   expect((await edit(trigger(eventType))).statusCode).toBe(200);

@@ -52,7 +52,10 @@ function withRuleWriteTransaction<T>(fn: () => T): T {
   }
 }
 
-const { approvedEvent, ...ruleFields } = getTableColumns(automationRules);
+function automationRuleFields() {
+  const { approvedEvent: _, ...fields } = getTableColumns(automationRules);
+  return fields;
+}
 
 function requireRuleHabitatAccess(habitatId: string, userId: string): void {
   if (!humanCanAccessHabitat(habitatId, userId)) {
@@ -105,7 +108,7 @@ export function createAutomationRule(
 
 export function getAutomationRuleById(id: string): AutomationRule | null {
   const db = getDb();
-  const row = db.select(ruleFields).from(automationRules).where(eq(automationRules.id, id)).get();
+  const row = db.select(automationRuleFields()).from(automationRules).where(eq(automationRules.id, id)).get();
   return row ? (row as unknown as AutomationRule) : null;
 }
 
@@ -119,8 +122,8 @@ export function getAutomationRuleForReview(id: string) {
     .orderBy(desc(automationRuleRevisions.revisionNumber))
     .limit(1);
   const row = db.select({
-    ...ruleFields,
-    approvedEvent,
+    ...automationRuleFields(),
+    approvedEvent: automationRules.approvedEvent,
     revisionId: sql<string | null>`(${latestRevisionId})`,
   }).from(automationRules).where(eq(automationRules.id, id)).get();
   if (!row) return null;
@@ -135,7 +138,7 @@ export function getAutomationRuleForReview(id: string) {
 export function listAutomationRulesByHabitat(habitatId: string): AutomationRule[] {
   const db = getDb();
   return db
-    .select(ruleFields)
+    .select(automationRuleFields())
     .from(automationRules)
     .where(eq(automationRules.habitatId, habitatId))
     .orderBy(asc(automationRules.priority))
@@ -145,7 +148,7 @@ export function listAutomationRulesByHabitat(habitatId: string): AutomationRule[
 export function getEnabledRulesByHabitat(habitatId: string): AutomationRule[] {
   const db = getDb();
   return db
-    .select(ruleFields)
+    .select(automationRuleFields())
     .from(automationRules)
     .where(and(eq(automationRules.habitatId, habitatId), eq(automationRules.enabled, true)))
     .orderBy(asc(automationRules.priority))
@@ -158,12 +161,12 @@ export function getEnabledRulesByHabitatAndTrigger(
 ): AutomationRule[] {
   const db = getDb();
   return db
-    .select(ruleFields)
+    .select(automationRuleFields())
     .from(automationRules)
     .where(and(
       eq(automationRules.habitatId, habitatId),
       eq(automationRules.enabled, true),
-      requiresEventApproval(triggerType) ? eq(approvedEvent, triggerType) : undefined,
+      requiresEventApproval(triggerType) ? eq(automationRules.approvedEvent, triggerType) : undefined,
     ))
     .orderBy(asc(automationRules.priority))
     .all()
@@ -273,7 +276,7 @@ export function approveAutomationEvent(input: {
       .update(automationRules)
       .set({ approvedEvent: input.eventType, updatedAt: new Date().toISOString() })
       .where(eq(automationRules.id, rule.id))
-      .returning(ruleFields)
+      .returning(automationRuleFields())
       .get() as unknown as AutomationRule;
     createRuleRevision(updated, input.author);
     return updated;
@@ -331,7 +334,7 @@ export function countRulesByHabitat(habitatId: string): number {
 export function listAllRulesForHabitatDescending(habitatId: string): AutomationRule[] {
   const db = getDb();
   return db
-    .select(ruleFields)
+    .select(automationRuleFields())
     .from(automationRules)
     .where(eq(automationRules.habitatId, habitatId))
     .orderBy(desc(automationRules.priority))
