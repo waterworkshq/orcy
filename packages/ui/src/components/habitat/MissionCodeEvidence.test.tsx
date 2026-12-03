@@ -35,6 +35,10 @@ it("opens the selected stored child through authenticated evidence requests and 
   view.rerender(<QueryClientProvider client={client}><MissionCodeEvidence missionId="mission-two" /></QueryClientProvider>);
   await screen.findByRole("button", { name: "Other mission" });
   await waitFor(() => expect(screen.queryByText("Prefixed evidence")).toBeNull());
+  view.rerender(<QueryClientProvider client={client}><MissionCodeEvidence missionId="mission-one" /></QueryClientProvider>);
+  await screen.findByRole("button", { name: "Prefixed" });
+  expect(screen.queryByText("Prefixed evidence")).toBeNull();
+  expect(screen.queryByText("Plain evidence")).toBeNull();
   view.rerender(<QueryClientProvider client={client}><TaskCodeEvidence taskId="x" /></QueryClientProvider>);
   await screen.findByText("Plain evidence");
   for (const name of ["Link Evidence", "Mark Not Applicable", "Report Gap", "Clear Not Applicable"]) {
