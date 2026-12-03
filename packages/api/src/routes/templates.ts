@@ -1,14 +1,14 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
-import { eq } from "drizzle-orm";
+import { and, eq, isNotNull } from "drizzle-orm";
 import type { AuditActorRef, AuditSource, CausalContext } from "@orcy/shared";
 import * as templateRepo from "../repositories/template.js";
 import * as missionRepo from "../repositories/mission.js";
-import { tasks, workflows, taskCreationEnvelopes, missionOnlyTemplateReceipts } from "../db/schema/index.js";
+import { tasks, workflows, taskCreationAttempts, taskCreationEnvelopes, missionOnlyTemplateReceipts } from "../db/schema/index.js";
 import { adminOnly } from "../middleware/rbac.js";
 import { requireMissionAccess } from "../middleware/team.js";
 import { checkHabitatAccess } from "../middleware/realtimeAuth.js";
 import { z } from "zod";
-import { badRequest, notFound, forbidden, unprocessableEntity, conflict } from "../errors.js";
+import { badRequest, notFound, forbidden, unprocessableEntity, conflict, conflictWithCode } from "../errors.js";
 import { getDb } from "../db/index.js";
 import { prepareTemplateAggregate } from "../services/templateAggregatePreparation.js";
 import { publishTemplateAggregateWithClient } from "../services/templateAggregatePublication.js";
@@ -319,12 +319,6 @@ export async function templateRoutes(fastify: FastifyInstance): Promise<void> {
         return;
       }
 
-      const requestFingerprint = computeTemplateApplicationFingerprint({
-        templateId: request.params.templateId,
-        missionId: request.params.missionId,
-        overrides: parsed.data,
-      });
-
       // Server-constructed provenance — untrusted body fields cannot assert
       // privileged identities. The `auditSource` enum is the ORIGIN CHANNEL
       // (REST API = `"rest_api"`); the human-vs-API surface lives in the
@@ -353,6 +347,68 @@ export async function templateRoutes(fastify: FastifyInstance): Promise<void> {
       }
 
       const aggregate = prepared.aggregate;
+      const { missionId: rawMissionId, templateId } = request.params;
+      const clientAttemptKey = parsed.data.attemptKey;
+      const sourceScopeId = clientAttemptKey ? existingMission.id : rawMissionId;
+      const fingerprintFor = (missionId: string) => computeTemplateApplicationFingerprint({
+        templateId,
+        missionId,
+        overrides: parsed.data,
+      });
+      const requestFingerprint = fingerprintFor(sourceScopeId);
+      const slotKey = (index: number, fingerprint: string, identity: "literal" | "resolved") => {
+        const prefix = identity === "resolved" ? "resolved:" : "";
+        const derivedKey = `${prefix}${templateId}-${index}-${fingerprint}`;
+        return clientAttemptKey ? `${derivedKey}-${clientAttemptKey}` : derivedKey;
+      };
+
+      const readCommittedAttempts = (scopeId: string, identity: "literal" | "resolved") => {
+        const fingerprint = fingerprintFor(scopeId);
+        return aggregate.tasks.flatMap((_, i) => {
+          const row = db.select({ id: taskCreationAttempts.id }).from(taskCreationAttempts)
+            .where(and(
+              eq(taskCreationAttempts.source, auditSource),
+              eq(taskCreationAttempts.sourceScopeKind, "mission"),
+              eq(taskCreationAttempts.sourceScopeId, scopeId),
+              eq(taskCreationAttempts.attemptKey, slotKey(i, fingerprint, identity)),
+              eq(taskCreationAttempts.requestFingerprint, fingerprint),
+              identity === "literal" ? eq(taskCreationAttempts.habitatId, existingMission.habitatId) : undefined,
+              isNotNull(taskCreationAttempts.committedMissionId),
+            )).get();
+          return row ? [row.id] : [];
+        });
+      };
+
+      // Older applications used the literal URL spelling in both parts of
+      // their identity. For a currently admitted bare alias, the prefixed
+      // spelling always resolved exactly, so its old receipt belongs to
+      // this context. A bare spelling could have previously selected a shadow.
+      let replayAttemptIds: string[] = [];
+      if (clientAttemptKey && aggregate.tasks.length > 0) {
+        replayAttemptIds = readCommittedAttempts(rawMissionId, "literal");
+        if (replayAttemptIds.length === 0 && rawMissionId !== sourceScopeId) {
+          replayAttemptIds = readCommittedAttempts(sourceScopeId, "literal");
+        }
+        if (replayAttemptIds.length === 0 && rawMissionId.startsWith("mission-")) {
+          const bareId = rawMissionId.slice("mission-".length);
+          if (
+            bareId &&
+            readCommittedAttempts(bareId, "literal").length > 0 &&
+            missionRepo.getMissionById(bareId)?.id === sourceScopeId
+          ) {
+            // The old bare receipt might have belonged to a deleted exact
+            // Mission. A committed resolved reservation still wins, and an
+            // unresolved request must stop before the first reservation write.
+            replayAttemptIds = readCommittedAttempts(sourceScopeId, "resolved");
+            if (replayAttemptIds.length === 0) {
+              throw conflictWithCode(
+                "TEMPLATE_APPLICATION_LEGACY_AMBIGUOUS",
+                "An older application used the bare Mission URL, and its original Mission cannot be verified. Use the original admitted URL spelling to retry.",
+              );
+            }
+          }
+        }
+      }
 
       // 2. RESERVE N attempts (one per prepared Task). The attemptKey is
       //    DERIVED from `(templateId, taskIndex, requestFingerprint)` so it
@@ -365,51 +421,47 @@ export async function templateRoutes(fastify: FastifyInstance): Promise<void> {
       //    the scheduled-occurrence path (which derives its attempt identity
       //    from the occurrence + schedule).
       const attemptIds: string[] = [];
-      const replayAttemptIds: string[] = [];
-      // When the client supplies an attemptKey, append it to the derived key
-      // so a deliberate re-application with the same overrides but a different
-      // client identity creates a fresh publication (v0.32-D4-4 fix). When
-      // absent, the derived fingerprint key is used (transport-retry safe).
-      const clientAttemptKey = parsed.data.attemptKey;
-      for (let i = 0; i < aggregate.tasks.length; i++) {
-        const attemptKey = clientAttemptKey
-          ? `${request.params.templateId}-${i}-${requestFingerprint}-${clientAttemptKey}`
-          : `${request.params.templateId}-${i}-${requestFingerprint}`;
-        const reservation = reserveAttemptWithClient(db, {
-          source: auditSource,
-          sourceScopeKind: "mission",
-          sourceScopeId: request.params.missionId,
-          attemptKey,
-          requestFingerprint,
-          publicationKind: "create",
-          habitatId: existingMission.habitatId,
-          actorType: "human",
-          actorId,
-          causalContext,
-        });
+      if (replayAttemptIds.length === 0) {
+        for (let i = 0; i < aggregate.tasks.length; i++) {
+          // Keep resolved identities distinct from historical literal keys,
+          // even when the literal spelling equals the persisted context ID.
+          const attemptKey = slotKey(i, requestFingerprint, clientAttemptKey ? "resolved" : "literal");
+          const reservation = reserveAttemptWithClient(db, {
+            source: auditSource,
+            sourceScopeKind: "mission",
+            sourceScopeId,
+            attemptKey,
+            requestFingerprint,
+            publicationKind: "create",
+            habitatId: existingMission.habitatId,
+            actorType: "human",
+            actorId,
+            causalContext,
+          });
 
-        // With deterministic keys embedding the fingerprint, a
-        // `rejected_fingerprint` is a hash-collision anomaly
-        // (astronomically unlikely with SHA-256). Surface as an internal
-        // error so the operator notices rather than masking it.
-        if (reservation.outcome === "rejected_fingerprint") {
-          throw new Error(
-            `templates route: deterministic attempt reservation rejected on fingerprint (templateId="${request.params.templateId}", missionId="${request.params.missionId}", taskIndex=${i})`,
-          );
-        }
+          // With deterministic keys embedding the fingerprint, a
+          // `rejected_fingerprint` is a hash-collision anomaly
+          // (astronomically unlikely with SHA-256). Surface as an internal
+          // error so the operator notices rather than masking it.
+          if (reservation.outcome === "rejected_fingerprint") {
+            throw new Error(
+              `templates route: deterministic attempt reservation rejected on fingerprint (templateId="${request.params.templateId}", missionId="${request.params.missionId}", taskIndex=${i})`,
+            );
+          }
 
-        const attempt = reservation.attempt;
+          const attempt = reservation.attempt;
 
-        if (attempt.state === "pending") {
-          // Fresh or pending-resume → collect for publication.
-          attemptIds.push(attempt.id);
-        } else {
-          // Non-pending: the aggregate already committed under this key
-          // set (response-loss retry). The kernel's per-Task checkpoint
-          // protocol forbids re-publishing a non-pending attempt, so
-          // collect the attemptId for envelope-based reconstruction
-          // instead of re-publishing.
-          replayAttemptIds.push(attempt.id);
+          if (attempt.state === "pending") {
+            // Fresh or pending-resume → collect for publication.
+            attemptIds.push(attempt.id);
+          } else {
+            // Non-pending: the aggregate already committed under this key
+            // set (response-loss retry). The kernel's per-Task checkpoint
+            // protocol forbids re-publishing a non-pending attempt, so
+            // collect the attemptId for envelope-based reconstruction
+            // instead of re-publishing.
+            replayAttemptIds.push(attempt.id);
+          }
         }
       }
 
