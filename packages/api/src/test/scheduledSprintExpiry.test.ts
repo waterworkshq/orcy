@@ -111,17 +111,25 @@ describe("scheduled Sprint completion", () => {
     expect(() => startSprint(successor.id)).toThrow("Habitat already has an active sprint");
   });
 
-  it("expires a date-only Sprint strictly after UTC midnight", () => {
-    const { sprint } = createSprints("2026-06-16");
+  it.each([
+    ["date only", "2026-06-16", "00:00:00"],
+    ["named terminal hour offset", "June 16 2026 10:00 GMT-5", "15:00:00"],
+    ["named terminal half-hour offset", "June 16 2026 10:00 GMT+5:30", "04:30:00"],
+    ["named interior offset", "10:00 GMT-5 06-16-2026", "15:00:00"],
+    ["bare interior offset", "10:00-0500 06-16-2026", "15:00:00"],
+  ])("expires a Sprint strictly after the stored instant (%s)", (_, endDate, utcTime) => {
+    const { sprint, successor } = createSprints(endDate);
     startSprint(sprint.id);
-    const midnight = Date.parse("2026-06-16T00:00:00Z");
-    vi.setSystemTime(midnight);
+    const cutoff = Date.parse(`2026-06-16T${utcTime}Z`);
+    vi.setSystemTime(cutoff);
     runRegisteredExpiryJob();
     expect(getById(sprint.id)?.status).toBe("active");
+    expect(() => startSprint(successor.id)).toThrow("Habitat already has an active sprint");
 
-    vi.setSystemTime(midnight + 1);
+    vi.setSystemTime(cutoff + 1);
     runRegisteredExpiryJob();
     expect(getById(sprint.id)?.status).toBe("completed");
+    expect(startSprint(successor.id).status).toBe("active");
   });
 
   it("can complete an expired Sprint without decoding future Sprint details", () => {
