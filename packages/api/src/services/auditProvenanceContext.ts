@@ -41,6 +41,26 @@ export function runWithAuditProvenance<T>(context: AuditProvenanceContext, callb
   return storage.run(context, callback);
 }
 
+/**
+ * Ensures an audit provenance context is active during `callback`. When a
+ * request provenance context with an actor already exists (preserving the
+ * authenticated initiating caller), runs directly in that context; otherwise
+ * establishes a `"system"` scope (or enriches the active scope) with
+ * `(actorType, actorId)`.
+ */
+export function runWithFallbackAuditActor<T>(
+  actorType: ActorType | AuditActorRef["type"],
+  actorId: string,
+  callback: () => T,
+): T {
+  const current = storage.getStore();
+  if (current) {
+    if (current.actorType && current.actorId) return callback();
+    return storage.run({ ...current, actorType, actorId }, callback);
+  }
+  return storage.run({ source: "system", actorType, actorId }, callback);
+}
+
 /** Patches the active provenance context in place; no-op when no scope is active. */
 export function updateAuditProvenance(patch: Partial<AuditProvenanceContext>): void {
   const current = storage.getStore();
