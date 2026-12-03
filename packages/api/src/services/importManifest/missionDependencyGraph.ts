@@ -4,6 +4,11 @@ interface MissionDependencyAliases {
   blocks: readonly string[];
 }
 
+interface MissionDependencyEdge {
+  dependent: string;
+  prerequisite: string;
+}
+
 /**
  * Builds the Mission graph for fresh-import edge normalization and cycle
  * validation. Fresh imports reverse each blocks reference so every edge
@@ -48,11 +53,11 @@ export function buildMissionDependencyGraph(
  * the same strongly connected component. Compare only edges missing from
  * the writable dependsOn graph so historical cycles retain their admission.
  */
-export function hasIntroducedMissionCycle(
+export function findIntroducedMissionCycleEdge(
   missions: readonly MissionDependencyAliases[],
   graph: ReadonlyMap<string, ReadonlySet<string>>,
-): boolean {
-  const addedEdges: Array<{ dependent: string; prerequisite: string }> = [];
+): MissionDependencyEdge | undefined {
+  const addedEdges: MissionDependencyEdge[] = [];
   for (const mission of missions) {
     const previous = new Set(mission.dependsOn);
     for (const prerequisite of graph.get(mission.id)!) {
@@ -61,7 +66,7 @@ export function hasIntroducedMissionCycle(
       }
     }
   }
-  if (addedEdges.length === 0) return false;
+  if (addedEdges.length === 0) return undefined;
 
   // Kosaraju's algorithm, with iterative traversal for long Mission chains.
   const reversed = new Map<string, string[]>();
@@ -104,7 +109,7 @@ export function hasIntroducedMissionCycle(
     }
   }
 
-  return addedEdges.some(({ dependent, prerequisite }) =>
+  return addedEdges.find(({ dependent, prerequisite }) =>
     component.get(dependent) === component.get(prerequisite),
   );
 }

@@ -132,14 +132,17 @@ async function expectIntroducedCycleRejection(payload: object) {
   const before = publicationCounts();
   const imported = await request("POST", "/habitats/import", payload);
   expect(imported.statusCode, imported.body).toBe(422);
-  expect(imported.json()).toMatchObject({
+  const body = imported.json<{ importAttemptId: string; errors: { message: string }[] }>();
+  expect(body).toMatchObject({
     outcome: "rejected_preflight",
+    importAttemptId: expect.any(String),
     errors: [expect.objectContaining({ field: "dependencies", code: "cycle_detected" })],
   });
   expect(publicationCounts()).toEqual(before);
   const attempt = getDb().select().from(importAttempts)
-    .where(eq(importAttempts.id, imported.json().importAttemptId)).get();
+    .where(eq(importAttempts.id, body.importAttemptId)).get();
   expect(attempt).toMatchObject({ state: "rejected", createdHabitatId: null });
+  return body.errors[0].message;
 }
 
 describe("portable Mission dependency graph", () => {
@@ -252,9 +255,24 @@ describe("portable Mission dependency graph", () => {
       prerequisite.blocksSourceIds = [dependent.sourceId];
       if (aliases === "mutual blocks") dependent.blocksSourceIds = [prerequisite.sourceId];
       else prerequisite.dependsOnSourceIds = [dependent.sourceId];
-      await expectIntroducedCycleRejection(manifest);
+      const message = await expectIntroducedCycleRejection(manifest);
+      expect(message).toContain(dependent.sourceId);
+      expect(message).toContain(prerequisite.sourceId);
     },
   );
+
+  it("bounds long source IDs in the envelope-free cycle response", async () => {
+    const { manifest, dependent, prerequisite } = v3MissionPair();
+    delete manifest.domains.dependencies;
+    dependent.sourceId = "long-dependent-" + "x".repeat(800) + "-end-marker";
+    prerequisite.blocksSourceIds = [dependent.sourceId];
+    dependent.blocksSourceIds = [prerequisite.sourceId];
+
+    const message = await expectIntroducedCycleRejection(manifest);
+    expect(message).toContain("long-dependent-");
+    expect(message).not.toContain("-end-marker");
+    expect(message.length).toBeLessThan(350);
+  });
 
   it("admits reciprocal aliases for an already writable v2 cycle", async () => {
     const { snapshot, dependent, prerequisite } = await v2MissionPair();

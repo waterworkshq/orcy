@@ -531,6 +531,13 @@ reach it inside the body limit.
 }
 ```
 
+**Response `422` — Mission dependency cycle.** The response includes
+`outcome: "rejected_preflight"`, `importAttemptId`, and an `errors` entry with
+field `dependencies` and code `cycle_detected`. For a cycle introduced by a
+`blocks` reference without a `dependencies` envelope, the error message identifies
+both ends of one cyclic edge. The import leaves a rejected attempt record.
+It writes no Habitat, Mission, or Mission dependency rows.
+
 **Response `400` — `AMBIGUOUS_LEGACY_TITLE`:** A legacy v1/v2 export
 contains a title-based reference that matches multiple Tasks or Missions,
 such as a comment referring to a duplicated Task title. The import is refused

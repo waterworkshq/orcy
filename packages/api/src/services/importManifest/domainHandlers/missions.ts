@@ -49,7 +49,7 @@ import {
   validationErr,
   validationOk,
 } from "../domainHandler.js";
-import { buildMissionDependencyGraph, hasIntroducedMissionCycle } from "../missionDependencyGraph.js";
+import { buildMissionDependencyGraph, findIntroducedMissionCycleEdge } from "../missionDependencyGraph.js";
 import { missionDependencies, missions } from "../../../db/schema/habitat.js";
 import type { TaskPublicationDbClient } from "../../../repositories/taskPublication.js";
 
@@ -464,6 +464,11 @@ export function resolveMissionsReferences(
   return resolutionOk({ missions: resolvedMissions });
 }
 
+function missionSourceIdPreview(sourceId: string): string {
+  const preview = sourceId.slice(0, 80).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ");
+  return sourceId.length > 80 ? `${preview}...` : preview;
+}
+
 /** Prepares the exact set of Mission edges that fresh-Habitat publication will write. */
 export function normalizeNewMissionDependencies(
   prepared: PreparedMissions,
@@ -480,11 +485,14 @@ export function normalizeNewMissionDependencies(
 
   // Declared dependencies already run strict cycle validation on the
   // manifest. Otherwise compare the writable graph to the historical edges.
-  if (!hasDependenciesEnvelope && hasIntroducedMissionCycle(aliases, graph)) {
+  const cycleEdge = hasDependenciesEnvelope ? undefined : findIntroducedMissionCycleEdge(aliases, graph);
+  if (cycleEdge) {
+    const dependent = prepared.missions.find(m => m.missionServerId === cycleEdge.dependent)!;
+    const prerequisite = prepared.missions.find(m => m.missionServerId === cycleEdge.prerequisite)!;
     return domainError(
       "dependencies",
       "cycle_detected",
-      "Mission blocks references introduce a dependency cycle. Remove a blocks reference in the cycle and retry.",
+      `Mission [${missionSourceIdPreview(dependent.sourceId)}] depends on Mission [${missionSourceIdPreview(prerequisite.sourceId)}] through a blocks reference that introduces a cycle. Remove that blocks reference and retry.`,
     );
   }
 
