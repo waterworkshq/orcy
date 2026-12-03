@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, lstatSync, writeFileSync, existsSync, renameSync, readdirSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, lstatSync, writeFileSync, existsSync, renameSync, readdirSync, chmodSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import jwt from "jsonwebtoken";
@@ -87,6 +87,25 @@ function archive(prefix: string) {
 function stored() { return JSON.parse(readFileSync(archivePath, "utf8")); }
 function oldDate() { vi.setSystemTime(new Date("2026-01-01T12:00:00Z")); }
 function archiveDate() { vi.setSystemTime(new Date("2026-06-04T12:00:00Z")); }
+
+it.skipIf(process.platform === "win32")("preserves existing archive permissions under a restrictive umask", async () => {
+  const previousUmask = process.umask(0o077);
+  try {
+    addEvent("claimed");
+    archiveDate();
+    expect((await archive("/api/v1")).statusCode).toBe(200);
+    expect(statSync(archivePath).mode & 0o777).toBe(0o600);
+    chmodSync(archivePath, 0o640);
+
+    oldDate();
+    addEvent("released");
+    archiveDate();
+    expect((await archive("/api/v1")).statusCode).toBe(200);
+    expect(statSync(archivePath).mode & 0o777).toBe(0o640);
+  } finally {
+    process.umask(previousUmask);
+  }
+});
 
 it.each(["malformed", "output"])("isolates %s failure and archives the later habitat", async (fault) => {
   const initial = addEvent("claimed");

@@ -1,5 +1,5 @@
 import { AUDIT_ENTITY_TYPES, AUDIT_SOURCES, type AuditCompletenessSummary, type AuditEvent } from "@orcy/shared/types";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "fs";
 import { daysAgoISO } from "./analyticsDate.js";
 import { dirname, join } from "path";
 import { isDeepStrictEqual } from "node:util";
@@ -110,6 +110,7 @@ function publishArchive(archivePath: string, contents: string, mode?: number): v
     stagingDir = mkdtempSync(join(dirname(archivePath), ".audit-archive-"));
     const replacement = join(stagingDir, "replacement");
     writeFileSync(replacement, contents, { mode });
+    if (mode !== undefined) chmodSync(replacement, mode);
     // Rename within the same filesystem makes the completed file visible in one step.
     renameSync(replacement, archivePath);
   } catch (err) {
