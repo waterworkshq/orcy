@@ -68,7 +68,9 @@ async function askApiConfig(
   return {
     port: parseInt(portStr as string, 10) || 3000,
     host: (host as string) || "127.0.0.1",
-    autostart: autostart as boolean,
+    // @clack/prompts returns a cancel symbol on Ctrl-C/Esc; require strict `true`
+    // instead of casting `as boolean` so cancellation never authorizes autostart.
+    autostart: autostart === true,
   };
 }
 
@@ -328,7 +330,7 @@ export async function wizard(opts: WizardOptions = {}): Promise<void> {
   await installPackages(ctx, components, { local });
   console.log("    Packages installed.");
 
-  if (components.includes("api") && apiConfig.autostart) {
+  if (components.includes("api") && apiConfig.autostart === true) {
     console.log("==> Installing service...");
     if (!installService(ctx)) {
       console.warn("    Packages are installed, but service startup failed. Re-run `orcy-install service install` after resolving the service error.");
