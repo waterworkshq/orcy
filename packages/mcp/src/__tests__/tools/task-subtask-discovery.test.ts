@@ -74,16 +74,84 @@ afterAll(async () => {
   await client?.close();
 });
 
-/** Every single-line `orcy_habitat_task({...})` example that names completion. */
-function subtaskCompletionExamples(markdown: string): string[] {
-  return [
-    ...markdown.matchAll(/orcy_habitat_task\(\{[^}\n]*subtaskCompleted[^}\n]*\}\)/g),
-  ].map((match) => match[0]);
+/** Index just past the quoted string starting at `start` (handles backslash escapes). */
+function skipString(text: string, start: number): number {
+  const quote = text[start]!;
+  for (let index = start + 1; index < text.length; index += 1) {
+    if (text[index] === "\\") {
+      index += 1;
+      continue;
+    }
+    if (text[index] === quote) return index + 1;
+  }
+  return text.length;
 }
 
-/** Object-literal keys (identifier before a colon) in one example. */
+/** Content of the balanced `{...}` starting at `open`, ignoring braces inside strings. */
+function objectBody(text: string, open: number): string | undefined {
+  let depth = 0;
+  for (let index = open; index < text.length; index += 1) {
+    const char = text[index];
+    if (char === '"' || char === "'" || char === "`") {
+      index = skipString(text, index) - 1;
+      continue;
+    }
+    if (char === "{") depth += 1;
+    else if (char === "}") {
+      depth -= 1;
+      if (depth === 0) return text.slice(open + 1, index);
+    }
+  }
+  return undefined;
+}
+
+/** Top-level object-literal keys, skipping nested brackets and quoted values. */
+function topLevelKeys(body: string): string[] {
+  const keys: string[] = [];
+  let entryStart = 0;
+  let depth = 0;
+  const take = (end: number): void => {
+    const match = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*:/.exec(body.slice(entryStart, end));
+    if (match) keys.push(match[1]!);
+    entryStart = end + 1;
+  };
+  for (let index = 0; index < body.length; index += 1) {
+    const char = body[index];
+    if (char === '"' || char === "'" || char === "`") {
+      index = skipString(body, index) - 1;
+      continue;
+    }
+    if (char === "{" || char === "[" || char === "(") depth += 1;
+    else if (char === "}" || char === "]" || char === ")") depth -= 1;
+    else if (char === "," && depth === 0) take(index);
+  }
+  take(body.length);
+  return keys;
+}
+
+/** Every `orcy_habitat_task({...})` call — single-line or multiline — whose top-level fields name completion. */
+function subtaskCompletionExamples(markdown: string): string[] {
+  const examples: string[] = [];
+  for (const match of markdown.matchAll(/\borcy_habitat_task\s*\(/g)) {
+    const openParen = match.index! + match[0].length - 1;
+    const openBrace = markdown.indexOf("{", openParen);
+    if (openBrace === -1) continue;
+    const body = objectBody(markdown, openBrace);
+    if (body === undefined || !topLevelKeys(body).includes("subtaskCompleted")) continue;
+    const closeBrace = openBrace + body.length + 1;
+    const closeParen = markdown.indexOf(")", closeBrace);
+    if (closeParen === -1) continue;
+    examples.push(markdown.slice(match.index, closeParen + 1));
+  }
+  return examples;
+}
+
+/** Top-level object-literal keys (identifier before a colon) in one example. */
 function exampleKeys(block: string): string[] {
-  return [...block.matchAll(/([A-Za-z_][A-Za-z0-9_]*)\s*:/g)].map((match) => match[1]!);
+  const open = block.indexOf("{");
+  if (open === -1) return [];
+  const body = objectBody(block, open);
+  return body === undefined ? [] : topLevelKeys(body);
 }
 
 describe("real registered MCP tools/list — subtask completion discovery", () => {
@@ -106,12 +174,13 @@ describe("real registered MCP tools/list — subtask completion discovery", () =
     expect(properties.subtaskCompleted).not.toHaveProperty("enum");
   });
 
-  it("describes `subtaskId` for updating as well as deleting", async () => {
+  it("describes `subtaskId` for completion updates as well as deletion", async () => {
     const properties = await taskProperties();
 
     expect(properties.subtaskId).toEqual({
       type: "string",
-      description: "The UUID of the subtask (action=update, action=delete-subtask)",
+      description:
+        "The UUID of the subtask (action=update with subtaskCompleted, action=delete-subtask)",
     });
   });
 
@@ -141,6 +210,26 @@ describe("documented update-subtask examples match the served descriptor", () =>
         [],
       );
     }
+  });
+
+  it("accepts a multiline example and ignores colons inside quoted or nested values", async () => {
+    const multiline = `orcy_habitat_task({
+  action: "update",
+  taskId: "task:1",
+  subtaskId: "sub-1",
+  subtaskCompleted: false,
+  artifacts: [{ type: "pr", url: "https://example.com/a:b", description: "see: note" }],
+})`;
+
+    const examples = subtaskCompletionExamples(multiline);
+    expect(examples).toHaveLength(1);
+    const keys = exampleKeys(examples[0]!);
+    expect(keys).toEqual(["action", "taskId", "subtaskId", "subtaskCompleted", "artifacts"]);
+
+    const { tools } = await client.listTools();
+    const served = (tools.find((tool) => tool.name === "orcy_habitat_task")!
+      .inputSchema.properties ?? {}) as Record<string, unknown>;
+    expect(keys.filter((key) => !Object.hasOwn(served, key))).toEqual([]);
   });
 
   it("discriminates: a documented field missing from the served descriptor fails the guard", async () => {

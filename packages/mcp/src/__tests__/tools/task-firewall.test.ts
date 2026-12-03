@@ -508,7 +508,7 @@ describe("orcy_habitat_task — ListTools descriptor (firewall)", () => {
               "type": "boolean",
             },
             "subtaskId": {
-              "description": "The UUID of the subtask (action=update, action=delete-subtask)",
+              "description": "The UUID of the subtask (action=update with subtaskCompleted, action=delete-subtask)",
               "type": "string",
             },
             "taskId": {

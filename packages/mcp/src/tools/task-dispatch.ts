@@ -167,7 +167,8 @@ const f = {
     },
   ),
   subtaskId: field.string({
-    description: "The UUID of the subtask (action=update, action=delete-subtask)",
+    description:
+      "The UUID of the subtask (action=update with subtaskCompleted, action=delete-subtask)",
   }),
   subtaskCompleted: field.boolean({
     description:
