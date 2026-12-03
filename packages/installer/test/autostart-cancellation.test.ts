@@ -153,8 +153,10 @@ vi.mock("../src/skill-installer.js", () => ({
 
 const savedArgv = process.argv;
 const savedHome = process.env.HOME;
+const savedExitCode = process.exitCode;
 const ttyDescriptor = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
 let log: ReturnType<typeof vi.spyOn>;
+let errorLog: ReturnType<typeof vi.spyOn>;
 
 beforeEach(() => {
   vi.resetModules();
@@ -163,6 +165,7 @@ beforeEach(() => {
   fs.rmSync(path.join(state.tempHome, ".claude"), { recursive: true, force: true });
   fs.mkdirSync(state.orcyHome, { recursive: true });
   process.env.HOME = state.tempHome;
+  process.exitCode = savedExitCode;
   state.autostartAnswer = "\r";
   state.finalAnswer = "\r";
   state.prompts = [];
@@ -171,10 +174,12 @@ beforeEach(() => {
   state.journalIntents = [];
   Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: true });
   log = vi.spyOn(console, "log").mockImplementation(() => {});
+  errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
 });
 
 afterEach(() => {
   process.argv = savedArgv;
+  process.exitCode = savedExitCode;
   if (savedHome === undefined) delete process.env.HOME;
   else process.env.HOME = savedHome;
   if (ttyDescriptor) Object.defineProperty(process.stdin, "isTTY", ttyDescriptor);
@@ -191,9 +196,13 @@ afterAll(() => {
 async function runCli(args: string[], terminalMessage: string) {
   process.argv = [process.execPath, "/disposable/orcy-install", ...args];
   await import("../src/index.js");
-  await vi.waitFor(() =>
-    expect(log.mock.calls.some((callArgs: unknown[]) => String(callArgs[0]).includes(terminalMessage))).toBe(true),
-  );
+  await vi.waitFor(() => {
+    if (errorLog.mock.calls.length > 0) {
+      const details = errorLog.mock.calls.map((c: unknown[]) => c.map(String).join(" ")).join("\n");
+      throw new Error(`CLI logged error instead of reaching "${terminalMessage}":\n${details}`);
+    }
+    expect(log.mock.calls.some((callArgs: unknown[]) => String(callArgs[0]).includes(terminalMessage))).toBe(true);
+  });
 }
 
 describe("API autostart prompt cancellation and service-manager double", () => {
