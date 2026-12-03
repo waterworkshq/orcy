@@ -55,6 +55,7 @@
  * lands in the inventory as a first-class route and shows up in any diff.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { tmpdir } from "node:os";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -295,7 +296,7 @@ const FIXTURE_PLUGIN_ID = "char-fixture";
 const FIXTURE_PLUGIN_ROUTE_ID = "status";
 
 async function writeFixturePluginDir(targetDir?: string): Promise<string> {
-  const dir = targetDir ?? (await mkdtemp(path.join("/tmp", "route-char-plugins-")));
+  const dir = targetDir ?? (await mkdtemp(path.join(tmpdir(), "route-char-plugins-")));
   await mkdir(dir, { recursive: true });
   await writeFile(
     path.join(dir, "char-fixture.mjs"),
@@ -337,7 +338,7 @@ describe("production route surface characterization", () => {
 
     // API-only mode: production conditional observes a missing UI directory.
     priorUiPath = process.env.ORCY_UI_PATH;
-    noUiDir = await mkdtemp(path.join("/tmp", "route-char-noui-"));
+    noUiDir = await mkdtemp(path.join(tmpdir(), "route-char-noui-"));
     await rm(noUiDir, { recursive: true, force: true }); // existsSync must be false
     process.env.ORCY_UI_PATH = noUiDir;
 
@@ -345,7 +346,7 @@ describe("production route surface characterization", () => {
     apiOnly = await buildObservedApp({});
 
     // UI-installed mode: same seam, UI directory present.
-    uiDir = await mkdtemp(path.join("/tmp", "route-char-ui-"));
+    uiDir = await mkdtemp(path.join(tmpdir(), "route-char-ui-"));
     await writeFile(path.join(uiDir, "index.html"), "<html>char-ui</html>", "utf8");
     await writeFile(path.join(uiDir, "asset.txt"), "asset", "utf8");
     process.env.ORCY_UI_PATH = uiDir;

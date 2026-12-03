@@ -12,6 +12,8 @@
  * common v0.22.0 deployment shape.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { closeDb, initTestDb } from "../db/index.js";
 import * as boardRepo from "../repositories/habitat.js";
 import * as columnRepo from "../repositories/column.js";
@@ -78,9 +80,8 @@ function createTestDelivery(habitatId: string, eventId: string, channels: string
 }
 
 async function writePlugin(name: string, moduleBody: string): Promise<string> {
-  const tmpDir = `/tmp/test-channel-registry-${name}-${Date.now()}`;
-  const { mkdir, writeFile } = await import("node:fs/promises");
-  await mkdir(tmpDir, { recursive: true });
+  const { mkdtemp, writeFile } = await import("node:fs/promises");
+  const tmpDir = await mkdtemp(join(tmpdir(), `test-channel-registry-${name}-`));
   await writeFile(`${tmpDir}/${name}.mjs`, `export default ${moduleBody};`);
   pluginManager.setPluginDirectory(tmpDir);
   await pluginManager.loadPlugins();

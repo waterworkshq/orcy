@@ -33,7 +33,9 @@
  * (covered in `taskAssignmentAttemptRoute.test.ts`). This file exercises
  * the route transport only.
  */
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi, onTestFinished } from "vitest";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import Fastify, { type FastifyInstance } from "fastify";
 import jwt from "jsonwebtoken";
 import {
@@ -119,9 +121,9 @@ function freshKey(label = "k"): string {
 
 /** Writes + loads a temp plugin; mirrors `taskCreationPublication.test.ts`. */
 async function writePlugin(name: string, moduleBody: string): Promise<void> {
-  const { mkdir, writeFile } = await import("node:fs/promises");
-  const tmpDir = `/tmp/test-t6p2-${name}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  await mkdir(tmpDir, { recursive: true });
+  const { mkdtemp, writeFile, rm } = await import("node:fs/promises");
+  const tmpDir = await mkdtemp(join(tmpdir(), `test-t6p2-${name}-`));
+  onTestFinished(() => rm(tmpDir, { recursive: true, force: true }));
   await writeFile(`${tmpDir}/${name}.mjs`, `export default ${moduleBody};`);
   pluginManager.setPluginDirectory(tmpDir);
   await pluginManager.loadPlugins();

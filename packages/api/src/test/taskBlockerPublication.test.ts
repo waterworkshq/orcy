@@ -24,7 +24,9 @@
  *   - Legacy `createBlockerClearanceTask` retired: the adapter replaced it at
  *     T11 (v0.32.0).
  */
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi, onTestFinished } from "vitest";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import { closeDb, getDb, initTestDb } from "../db/index.js";
 import {
@@ -158,9 +160,9 @@ function totalTaskCount(): number {
 }
 
 async function writePlugin(name: string, moduleBody: string): Promise<void> {
-  const { mkdir, writeFile } = await import("node:fs/promises");
-  const tmpDir = `/tmp/test-t8a-blocker-${name}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  await mkdir(tmpDir, { recursive: true });
+  const { mkdtemp, writeFile, rm } = await import("node:fs/promises");
+  const tmpDir = await mkdtemp(join(tmpdir(), `test-t8a-blocker-${name}-`));
+  onTestFinished(() => rm(tmpDir, { recursive: true, force: true }));
   await writeFile(`${tmpDir}/${name}.mjs`, `export default ${moduleBody};`);
   pluginManager.setPluginDirectory(tmpDir);
   await pluginManager.loadPlugins();

@@ -1,4 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import * as pluginManager from "../plugins/pluginManager.js";
 
 async function cleanup(tmpDir: string): Promise<void> {
@@ -7,9 +9,8 @@ async function cleanup(tmpDir: string): Promise<void> {
 }
 
 async function writePlugin(name: string, moduleBody: string): Promise<string> {
-  const tmpDir = `/tmp/test-plugins-${name}-${Date.now()}`;
-  const { mkdir, writeFile } = await import("node:fs/promises");
-  await mkdir(tmpDir, { recursive: true });
+  const { mkdtemp, writeFile } = await import("node:fs/promises");
+  const tmpDir = await mkdtemp(join(tmpdir(), `test-plugins-${name}-`));
   const code = `export default ${moduleBody};`;
   await writeFile(`${tmpDir}/${name}.mjs`, code);
   pluginManager.setPluginDirectory(tmpDir);
@@ -147,9 +148,8 @@ describe("Plugin Manager (v0.22 manifest contract)", () => {
 
   describe("id collision refusal", () => {
     it("refuses a channelId already registered by another plugin", async () => {
-      const tmpDir = `/tmp/test-plugins-collide-${Date.now()}`;
-      const { mkdir, writeFile } = await import("node:fs/promises");
-      await mkdir(tmpDir, { recursive: true });
+      const { mkdtemp, writeFile } = await import("node:fs/promises");
+      const tmpDir = await mkdtemp(join(tmpdir(), "test-plugins-collide-"));
       const mk = (id: string) =>
         `export default { manifest: { id: '${id}', version: '1.0.0', description: 'x', contributions: [{ kind: 'notificationChannel', scope: 'system', channelId: 'shared-ch', label: 'l', requires: [] }] }, channels: { 'shared-ch': async () => ({ success: true }) } };`;
       await writeFile(`${tmpDir}/plugin-a.mjs`, mk("plugin-a"));

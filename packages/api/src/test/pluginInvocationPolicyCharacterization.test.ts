@@ -21,7 +21,9 @@
  * pluginDispatchContractCharacterization.test.ts (T1.4 annotations).
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { mkdir, writeFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { closeDb, initTestDb, getDb } from "../db/index.js";
 import { pulses } from "../db/schema/index.js";
 import * as pluginManager from "../plugins/pluginManager.js";
@@ -79,8 +81,7 @@ function enroll(
 }
 
 async function writePlugin(name: string, moduleBody: string): Promise<string> {
-  const tmpDir = `/tmp/test-t1policy-${name}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  await mkdir(tmpDir, { recursive: true });
+  const tmpDir = await mkdtemp(join(tmpdir(), `test-t1policy-${name}-`));
   await writeFile(`${tmpDir}/${name}.mjs`, `export default ${moduleBody};`);
   pluginManager.setPluginDirectory(tmpDir);
   await pluginManager.loadPlugins();

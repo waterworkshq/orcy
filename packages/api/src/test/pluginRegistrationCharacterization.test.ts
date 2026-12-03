@@ -30,7 +30,9 @@
  * module — full dispatch behavior characterization is deferred to T2.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { mkdir, writeFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { mkdir, mkdtemp, writeFile, rm } from "node:fs/promises";
 import { closeDb, initTestDb } from "../db/index.js";
 import * as pluginManager from "../plugins/pluginManager.js";
 
@@ -56,8 +58,7 @@ vi.mock("../services/tasks/task-lifecycle.js", () => ({ onTaskEvent: vi.fn() }))
 vi.mock("../services/commentService.js", () => ({ onCommentCreated: vi.fn() }));
 
 async function writePlugin(name: string, moduleBody: string): Promise<string> {
-  const tmpDir = `/tmp/test-char-${name}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  await mkdir(tmpDir, { recursive: true });
+  const tmpDir = await mkdtemp(join(tmpdir(), `test-char-${name}-`));
   await writeFile(`${tmpDir}/${name}.mjs`, `export default ${moduleBody};`);
   pluginManager.setPluginDirectory(tmpDir);
   await pluginManager.loadPlugins();
@@ -591,8 +592,7 @@ describe("v0.28-T1: detectIdCollisions (within + cross-plugin)", () => {
   });
 
   it("notificationChannel: cross-plugin duplicate channelId → second plugin fails with exact 'already registered' string", async () => {
-    const tmpDir = `/tmp/test-char-col-ch-cross-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    await mkdir(tmpDir, { recursive: true });
+    const tmpDir = await mkdtemp(join(tmpdir(), "test-char-col-ch-cross-"));
     const mk = (id: string) =>
       `export default { manifest: { id: '${id}', version: '1.0.0', description: 'x', contributions: [{ kind: 'notificationChannel', scope: 'system', channelId: 'shared-ch', label: 'l', requires: [] }] }, channels: { 'shared-ch': async () => ({ success: true }) } };`;
     // Filenames 'aa'/'bb' match manifest ids; assertions are order-independent
@@ -627,8 +627,7 @@ describe("v0.28-T1: detectIdCollisions (within + cross-plugin)", () => {
     // plugin files with the same detectorId but different manifest.ids cannot
     // collide, by design. This pins the namespacing behavior — the second
     // plugin does NOT receive a 'already registered' error.
-    const tmpDir = `/tmp/test-char-col-det-cross-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    await mkdir(tmpDir, { recursive: true });
+    const tmpDir = await mkdtemp(join(tmpdir(), "test-char-col-det-cross-"));
     const mk = (id: string) =>
       `export default { manifest: { id: '${id}', version: '1.0.0', description: 'x', contributions: [{ kind: 'signalDetector', scope: 'habitat', detectorId: 'shared-det', label: 'l', detects: 'pulseCreated', rateLimitDefaults: { maxDetectionsPerMinute: 1, maxSignalsPerHour: 1 }, requires: [] }] }, detectors: { 'shared-det': async () => [] } };`;
     await writeFile(`${tmpDir}/aa.mjs`, mk("aa"));
@@ -675,8 +674,7 @@ describe("v0.28-T1: detectIdCollisions (within + cross-plugin)", () => {
   });
 
   it("lifecycleInterceptor: cross-plugin same (id,phase,event) → NO cross-plugin check (allowed)", async () => {
-    const tmpDir = `/tmp/test-char-col-int-cross-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    await mkdir(tmpDir, { recursive: true });
+    const tmpDir = await mkdtemp(join(tmpdir(), "test-char-col-int-cross-"));
     const mk = (id: string) =>
       `export default { manifest: { id: '${id}', version: '1.0.0', description: 'x', contributions: [{ kind: 'lifecycleInterceptor', scope: 'habitat', interceptorId: 'i', phase: 'post', event: 'taskCreated', priority: 0, requires: [] }] }, interceptors: { 'i': async () => ({ signals: [] }) } };`;
     await writeFile(`${tmpDir}/aa.mjs`, mk("aa"));
@@ -710,8 +708,7 @@ describe("v0.28-T1: detectIdCollisions (within + cross-plugin)", () => {
   });
 
   it("webhookFormatter: cross-plugin duplicate formatId → exact 'already registered by another plugin' string", async () => {
-    const tmpDir = `/tmp/test-char-col-fmt-cross-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    await mkdir(tmpDir, { recursive: true });
+    const tmpDir = await mkdtemp(join(tmpdir(), "test-char-col-fmt-cross-"));
     const mk = (id: string) =>
       `export default { manifest: { id: '${id}', version: '1.0.0', description: 'x', contributions: [{ kind: 'webhookFormatter', scope: 'system', formatId: 'shared-fmt', label: 'l', requires: [] }] }, formatters: { 'shared-fmt': () => ({}) } };`;
     await writeFile(`${tmpDir}/aa.mjs`, mk("aa"));
@@ -739,8 +736,7 @@ describe("v0.28-T1: detectIdCollisions (within + cross-plugin)", () => {
   });
 
   it("automationCondition: cross-plugin duplicate conditionId → exact 'already registered by another plugin' string", async () => {
-    const tmpDir = `/tmp/test-char-col-cond-cross-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    await mkdir(tmpDir, { recursive: true });
+    const tmpDir = await mkdtemp(join(tmpdir(), "test-char-col-cond-cross-"));
     const mk = (id: string) =>
       `export default { manifest: { id: '${id}', version: '1.0.0', description: 'x', contributions: [{ kind: 'automationCondition', scope: 'system', conditionId: 'shared-cond', label: 'l', description: 'd', requires: [] }] }, conditions: { 'shared-cond': () => ({ matched: true, reason: 'x' }) } };`;
     await writeFile(`${tmpDir}/aa.mjs`, mk("aa"));
@@ -768,8 +764,7 @@ describe("v0.28-T1: detectIdCollisions (within + cross-plugin)", () => {
   });
 
   it("automationAction: cross-plugin duplicate actionId → exact 'already registered by another plugin' string", async () => {
-    const tmpDir = `/tmp/test-char-col-act-cross-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    await mkdir(tmpDir, { recursive: true });
+    const tmpDir = await mkdtemp(join(tmpdir(), "test-char-col-act-cross-"));
     const mk = (id: string) =>
       `export default { manifest: { id: '${id}', version: '1.0.0', description: 'x', contributions: [{ kind: 'automationAction', scope: 'system', actionId: 'shared-act', label: 'l', description: 'd', requires: [] }] }, actions: { 'shared-act': async () => ({ status: 'succeeded' }) } };`;
     await writeFile(`${tmpDir}/aa.mjs`, mk("aa"));
@@ -797,8 +792,7 @@ describe("v0.28-T1: detectIdCollisions (within + cross-plugin)", () => {
   });
 
   it("integrationProvider: cross-plugin duplicate provider → exact 'already registered by another plugin' string", async () => {
-    const tmpDir = `/tmp/test-char-col-prov-cross-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    await mkdir(tmpDir, { recursive: true });
+    const tmpDir = await mkdtemp(join(tmpdir(), "test-char-col-prov-cross-"));
     const mk = (id: string, provider: string) =>
       `export default { manifest: { id: '${id}', version: '1.0.0', description: 'x', contributions: [{ kind: 'integrationProvider', scope: 'system', provider: '${provider}', label: 'l', authMethods: ['pat'], requires: [] }] }, providers: { '${provider}': { listIssues: async () => [], getIssue: async () => null } } };`;
     await writeFile(`${tmpDir}/aa.mjs`, mk("aa", "github"));
@@ -899,8 +893,7 @@ describe("v0.28-T1: detectIdCollisions (within + cross-plugin)", () => {
     // mounts inside its own namespace (`/api/v1|api/plugins/:pluginId/*`), so
     // identical relative paths across plugins are distinct URLs by
     // construction. Both plugins load and both reach the catalog.
-    const tmpDir = `/tmp/test-char-col-route-cross-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    await mkdir(tmpDir, { recursive: true });
+    const tmpDir = await mkdtemp(join(tmpdir(), "test-char-col-route-cross-"));
     const mk = (id: string) =>
       `export default { manifest: { id: '${id}', version: '1.0.0', description: 'x', contributions: [{ kind: 'customHttpRoute', scope: 'system', routeId: 'shared', method: 'GET', path: '/shared-route', requires: [] }] }, httpHandlers: { shared: async () => ({ status: 200 }) } };`;
     await writeFile(`${tmpDir}/aa.mjs`, mk("aa"));
@@ -1067,8 +1060,7 @@ describe("v0.28-T1: validatePlugin check order (multi-violation)", () => {
 // ---------------------------------------------------------------------------
 describe("v0.28-F1: malformed customHttpRoute does not abort the scan", () => {
   it("malformed plugin followed by a valid plugin → malformed rejected, valid still loads", async () => {
-    const tmpDir = `/tmp/test-char-f1-scan-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    await mkdir(tmpDir, { recursive: true });
+    const tmpDir = await mkdtemp(join(tmpdir(), "test-char-f1-scan-"));
     // Malformed: method is a number — pre-fix this threw during collision-key
     // construction and rejected the entire loadPlugins() promise.
     await writeFile(
@@ -1107,8 +1099,7 @@ describe("v0.28-F1: malformed customHttpRoute does not abort the scan", () => {
     // that follows it in readdir order still loads. Mirrors the F1 pin above
     // for the new membership-check rejection path — one bad plugin must not
     // prevent discovery of later ones (ADR-0041 per-plugin isolation).
-    const tmpDir = `/tmp/test-char-f1b-scan-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    await mkdir(tmpDir, { recursive: true });
+    const tmpDir = await mkdtemp(join(tmpdir(), "test-char-f1b-scan-"));
     // Unsupported method — orphanCheck rejects via the membership check.
     await writeFile(
       `${tmpDir}/aa-bad.mjs`,
@@ -1436,8 +1427,7 @@ async function writePluginsToDir(
   tag: string,
   bodies: { file: string; body: string }[],
 ): Promise<string> {
-  const tmpDir = `/tmp/test-char-plg9-${tag}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  await mkdir(tmpDir, { recursive: true });
+  const tmpDir = await mkdtemp(join(tmpdir(), `test-char-plg9-${tag}-`));
   for (const { file, body } of bodies) {
     await writeFile(`${tmpDir}/${file}.mjs`, `export default ${body};`);
   }

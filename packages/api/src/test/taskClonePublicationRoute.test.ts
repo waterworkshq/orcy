@@ -40,7 +40,9 @@
  * `taskClonePreparation.test.ts`); MCP/UI (P3, deferred to T11);
  * cutover wiring (T11).
  */
-import { describe, it, expect, beforeAll, beforeEach, afterEach, afterAll, vi } from "vitest";
+import { describe, it, expect, beforeAll, beforeEach, afterEach, afterAll, vi, onTestFinished } from "vitest";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import Fastify, { type FastifyInstance } from "fastify";
 import jwt from "jsonwebtoken";
 import { randomUUID } from "node:crypto";
@@ -131,9 +133,9 @@ function freshKey(label = "k"): string {
 
 /** Writes + loads a temp plugin; mirrors `taskPublicationRoute.test.ts`. */
 async function writePlugin(name: string, moduleBody: string): Promise<void> {
-  const { mkdir, writeFile } = await import("node:fs/promises");
-  const tmpDir = `/tmp/test-t7p2-${name}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  await mkdir(tmpDir, { recursive: true });
+  const { mkdtemp, writeFile, rm } = await import("node:fs/promises");
+  const tmpDir = await mkdtemp(join(tmpdir(), `test-t7p2-${name}-`));
+  onTestFinished(() => rm(tmpDir, { recursive: true, force: true }));
   await writeFile(`${tmpDir}/${name}.mjs`, `export default ${moduleBody};`);
   pluginManager.setPluginDirectory(tmpDir);
   await pluginManager.loadPlugins();

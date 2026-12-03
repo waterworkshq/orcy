@@ -5,6 +5,8 @@
  * repo conventions, plus the remote-release sibling).
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createHmac } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { closeDb, getDb, initTestDb } from "../db/index.js";
@@ -92,9 +94,8 @@ describe("fixup-4 blocker 1: the approval reservation owns the production pre-ve
     void req;
 
     // Enroll a REAL vetoing pre-interceptor through the production runtime.
-    const { mkdir, writeFile, rm } = await import("node:fs/promises");
-    const dir = `/tmp/f4-veto-${Date.now()}`;
-    await mkdir(dir, { recursive: true });
+    const { mkdtemp, writeFile, rm } = await import("node:fs/promises");
+    const dir = await mkdtemp(join(tmpdir(), "f4-veto-"));
     await writeFile(
       `${dir}/f4-veto.mjs`,
       `export default {
