@@ -161,6 +161,68 @@ export function autoAdvanceMissionColumn(
   return { mission: updated, columnChanged: true };
 }
 
+function applyMissionTransitionEffects(
+  mission: Mission,
+  newStatus: MissionStatus,
+  statusTransition: { fromStatus: MissionStatus; toStatus: MissionStatus } | null,
+): { mission: Mission; statusChanged: boolean; columnChanged: boolean } {
+  const statusChanged = statusTransition !== null;
+  let columnChanged = false;
+
+  if (statusTransition) {
+    eventRepo.createMissionEvent({
+      missionId: mission.id,
+      actorType: "system",
+      actorId: "status-engine",
+      action: "status_changed",
+      fromStatus: statusTransition.fromStatus,
+      toStatus: statusTransition.toStatus,
+      metadata: { reason: "task_state_change" },
+    });
+
+    sseBroadcaster.publish(mission.habitatId, {
+      type: "mission.status_changed",
+      data: {
+        missionId: mission.id,
+        fromStatus: statusTransition.fromStatus,
+        toStatus: statusTransition.toStatus,
+      },
+    });
+  }
+
+  const advanceResult = autoAdvanceMissionColumn(mission, newStatus);
+  if (advanceResult && "columnChanged" in advanceResult && advanceResult.columnChanged) {
+    columnChanged = true;
+  }
+
+  const finalMission = missionRepo.getMissionById(mission.id)!;
+
+  const tasks = taskRepo.getTasksByMissionId(mission.id);
+  const doneCount = tasks.filter((t) => ["done", "approved"].includes(t.status)).length;
+  sseBroadcaster.publish(mission.habitatId, {
+    type: "mission.progress",
+    data: { missionId: mission.id, completed: doneCount, total: tasks.length },
+  });
+
+  return { mission: finalMission, statusChanged, columnChanged };
+}
+
+/**
+ * Publishes post-commit Mission transition effects for an already-persisted
+ * status change, applies automatic column advancement via
+ * {@link autoAdvanceMissionColumn}, and broadcasts one `mission.progress`
+ * update for the affected Mission.
+ */
+export function reconcileCommittedMissionTransition(
+  missionId: string,
+  statusTransition?: { fromStatus: MissionStatus; toStatus: MissionStatus } | null,
+): { mission: Mission; statusChanged: boolean; columnChanged: boolean } | null {
+  const mission = missionRepo.getMissionById(missionId);
+  if (!mission) return null;
+
+  return applyMissionTransitionEffects(mission, mission.status, statusTransition ?? null);
+}
+
 /** Recalculates a mission's {@link MissionStatus} from its tasks and auto-advances its column when the derived status changes; side effects: persists status updates, emits `status_changed` and SSE `mission.status_changed` / `mission.progress` broadcasts, and may move the column via {@link autoAdvanceMissionColumn}. */
 export function recalculateMissionStatus(
   missionId: string,
@@ -170,46 +232,15 @@ export function recalculateMissionStatus(
 
   const oldStatus = mission.status;
   const newStatus = deriveMissionStatus(missionId);
+  let statusTransition: { fromStatus: MissionStatus; toStatus: MissionStatus } | null = null;
 
-  let statusChanged = oldStatus !== newStatus;
-  let columnChanged = false;
-
-  if (statusChanged) {
+  if (oldStatus !== newStatus) {
     missionRepo.updateMission(missionId, { status: newStatus });
-
-    eventRepo.createMissionEvent({
-      missionId,
-      actorType: "system",
-      actorId: "status-engine",
-      action: "status_changed",
-      fromStatus: oldStatus,
-      toStatus: newStatus,
-      metadata: { reason: "task_state_change" },
-    });
-
-    sseBroadcaster.publish(mission.habitatId, {
-      type: "mission.status_changed",
-      data: { missionId, fromStatus: oldStatus, toStatus: newStatus },
-    });
+    statusTransition = { fromStatus: oldStatus, toStatus: newStatus };
   }
 
   const updatedMission = missionRepo.getMissionById(missionId)!;
-
-  const advanceResult = autoAdvanceMissionColumn(updatedMission, newStatus);
-  if (advanceResult && "columnChanged" in advanceResult && advanceResult.columnChanged) {
-    columnChanged = true;
-  }
-
-  const finalMission = missionRepo.getMissionById(missionId)!;
-
-  const tasks = taskRepo.getTasksByMissionId(missionId);
-  const doneCount = tasks.filter((t) => ["done", "approved"].includes(t.status)).length;
-  sseBroadcaster.publish(mission.habitatId, {
-    type: "mission.progress",
-    data: { missionId, completed: doneCount, total: tasks.length },
-  });
-
-  return { mission: finalMission, statusChanged, columnChanged };
+  return applyMissionTransitionEffects(updatedMission, newStatus, statusTransition);
 }
 
 /** Creates a mission from a {@link CreateMissionInput} and persists it; side effects: emits a `created` mission event and broadcasts a `mission.created` SSE event to the habitat. */
