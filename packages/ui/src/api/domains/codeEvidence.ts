@@ -10,10 +10,10 @@ import type {
  * Task evidence inputs that
  * originate from a fetched Task row (`TaskDetailPanel` → `TaskCodeEvidence`
  * → this panel's API calls) are PERSISTED row ids, not admitted URL
- * spellings. Sending `feat-${persistedId}` lets the server's one-strip
- * resolver select exactly that row for every spelling — plain `X` and
- * literal `feat-X` alike (`feat-feat-X` strips once to `feat-X`). Without
- * this, a detail view of a literal `feat-X` Task would address Task `X`.
+ * spellings. The shared `taskIdForUrl` helper prefixes the stored ID with
+ * `feat-` and percent-encodes the resulting path segment. After URL decoding,
+ * the server strips one prefix: `X` and `feat-X` therefore address their
+ * respective rows as `feat-X` and `feat-feat-X`.
  *
  * Mission ids do not use this grammar. Other callers may accept existing URL
  * spellings instead of stored IDs, so must not apply this adapter blindly.
