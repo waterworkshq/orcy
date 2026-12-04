@@ -7243,7 +7243,7 @@ Everything else is suppressed, including **Task and Mission deletion** (`task.de
 | `code_evidence.updated` | `{ targetType, targetId, evidenceLinkId, changeKind }` | Code evidence link created, corrected, or gap reported |
 | `effort.updated` | `{ taskId, entryId, actorType, actorId, source, minutes }` | Effort entry logged or corrected |
 
-**`task.overdue` fields.** `taskId` is the overdue Task and `habitatId` is its Habitat, which is also the stream the event is published on. `detectedAt` is an ISO 8601 UTC timestamp (`YYYY-MM-DDTHH:mm:ss.sssZ`) recording when the periodic scan detected the condition — not the deadline that made the Task overdue. The scan runs about once per minute, so `detectedAt` is the first scan tick that observed the Task overdue.
+**`task.overdue` fields.** `taskId` is the overdue Task and `habitatId` is its Habitat, which is also the stream the event is published on. `detectedAt` is an ISO 8601 UTC timestamp (`YYYY-MM-DDTHH:mm:ss.sssZ`) recording when the periodic scan detected the condition for this published occurrence — not the deadline that made the Task overdue. The scan runs about once per minute, so while the process keeps running and the Task remains continuously overdue, `detectedAt` is the tick that first observed it. A process restart, or the Task leaving the overdue set and later re-entering it, republishes the event with a new `detectedAt`; the original detection time is not preserved.
 
 ### Reconnection
 
