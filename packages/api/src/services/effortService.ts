@@ -1,4 +1,5 @@
 import * as effortRepo from "../repositories/effortEntry.js";
+import * as missionRepo from "../repositories/mission.js";
 import * as taskRepo from "../repositories/task.js";
 import { sseBroadcaster } from "../sse/broadcaster.js";
 import { getHabitatIdForTask } from "../repositories/task.js";
@@ -202,10 +203,26 @@ export function getTaskEffortReport(taskId: string): EffortReport | null {
   };
 }
 
-/** Build a {@link MissionEffortReport} by aggregating per-task effort totals across all tasks in a mission. */
+/**
+ * Build a {@link MissionEffortReport} by aggregating per-task effort totals across all tasks in a mission.
+ *
+ * Returns `null` only when the Mission does not exist. An existing Mission always yields a report —
+ * one without Tasks returns the documented empty aggregate (null planned estimate, zero totals, and
+ * empty `tasks`/`byActor`/`warnings` arrays) rather than `null`.
+ */
 export function getMissionEffortReport(missionId: string): MissionEffortReport | null {
-  const missionTasks = taskRepo.getTasksByMissionId(missionId);
-  if (!missionTasks || missionTasks.length === 0) return null;
+  const mission = missionRepo.getMissionById(missionId);
+  return mission ? buildMissionEffortReport(mission) : null;
+}
+
+/** Aggregate effort for one resolved Mission, using only its exact Task foreign key. */
+export function buildMissionEffortReport(mission: { id: string }): MissionEffortReport {
+  // Tasks are FK-bound to exactly one Mission id. Aggregate only rows whose FK
+  // is this resolved Mission: the alias-expanding lookup used by Mission
+  // listing/status would also match a distinct Mission literally named
+  // `miss-<id>` and leak its work into this report.
+  const canonicalMissionId = mission.id;
+  const missionTasks = taskRepo.getTasksByExactMissionId(canonicalMissionId);
 
   const taskReports: MissionEffortReport["tasks"] = [];
   let totalLogged = 0;
@@ -259,7 +276,7 @@ export function getMissionEffortReport(missionId: string): MissionEffortReport |
   const plannedMinutes = missionTasks.reduce((s, t) => s + (t.estimatedMinutes ?? 0), 0);
 
   return {
-    target: { type: "mission", id: missionId },
+    target: { type: "mission", id: canonicalMissionId },
     estimate: { plannedMinutes: plannedMinutes > 0 ? plannedMinutes : null },
     totals: {
       loggedEffortMinutes: totalLogged,

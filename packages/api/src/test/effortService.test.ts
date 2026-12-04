@@ -1,5 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { initTestDb, closeDb } from "../db/index.js";
+import { randomUUID } from "node:crypto";
+import { initTestDb, closeDb, getDb } from "../db/index.js";
+import { missions } from "../db/schema/index.js";
 import * as taskRepo from "../repositories/task.js";
 import * as missionRepo from "../repositories/mission.js";
 import * as habitatService from "../services/habitatService.js";
@@ -445,7 +447,7 @@ describe("getTaskEffortReport", () => {
 });
 
 describe("getMissionEffortReport", () => {
-  it("returns null for mission with no tasks", () => {
+  it("returns the empty report for an existing mission with no tasks", () => {
     const mission = missionRepo.createMission({
       habitatId,
       columnId,
@@ -453,7 +455,188 @@ describe("getMissionEffortReport", () => {
       createdBy: "test-user",
     });
     const report = effortService.getMissionEffortReport(mission.id);
-    expect(report).toBeNull();
+    expect(report).not.toBeNull();
+    expect(report!.target).toEqual({ type: "mission", id: mission.id });
+    expect(report!.estimate.plannedMinutes).toBeNull();
+    expect(report!.totals).toEqual({
+      loggedEffortMinutes: 0,
+      inferredPresenceMinutes: 0,
+      correctionAdjustmentMinutes: 0,
+      totalAccountedMinutes: 0,
+    });
+    expect(report!.tasks).toEqual([]);
+    expect(report!.byActor).toEqual([]);
+    expect(report!.warnings).toEqual([]);
+  });
+
+  it("returns null for a missing mission", () => {
+    expect(effortService.getMissionEffortReport("missing-mission-id")).toBeNull();
+  });
+
+  it("returns the same report for both admitted spellings of one stored Mission", () => {
+    // Historical resolver fixture: the schema accepts a `mission-`-prefixed
+    // Mission row and getMissionById resolves it from its bare UUID too. Tasks
+    // are FK-bound to exactly this row, so no split-storage is assumed.
+    const addition = randomUUID();
+    const storedId = `mission-${addition}`;
+    getDb()
+      .insert(missions)
+      .values({
+        id: storedId,
+        habitatId,
+        columnId,
+        title: "Prefixed stored mission",
+        createdBy: "test-user",
+      })
+      .run();
+    const task = taskRepo.createTask({
+      missionId: storedId,
+      title: "Prefixed-stored task",
+      createdBy: "test-user",
+    });
+    effortRepo.createEffortEntry({
+      taskId: task.id,
+      actorType: "human",
+      minutes: 15,
+      source: "human_manual",
+    });
+
+    const byExact = effortService.getMissionEffortReport(storedId);
+    const byBare = effortService.getMissionEffortReport(addition);
+
+    expect(byExact).not.toBeNull();
+    expect(byBare).toEqual(byExact);
+    expect(byExact!.target.id).toBe(storedId);
+    expect(byExact!.tasks).toHaveLength(1);
+    expect(byExact!.totals.loggedEffortMinutes).toBe(15);
+  });
+
+  it("excludes Tasks owned by a distinct Mission named miss-<id>", () => {
+    const shadowId = `miss-${missionId}`;
+    getDb()
+      .insert(missions)
+      .values({
+        id: shadowId,
+        habitatId,
+        columnId,
+        title: "Alias shadow mission",
+        createdBy: "test-user",
+      })
+      .run();
+    const ownTask = taskRepo.createTask({ missionId, title: "Own task", createdBy: "test-user" });
+    const shadowTask = taskRepo.createTask({
+      missionId: shadowId,
+      title: "Shadow task",
+      createdBy: "test-user",
+    });
+    effortRepo.createEffortEntry({
+      taskId: ownTask.id,
+      actorType: "human",
+      minutes: 10,
+      source: "human_manual",
+    });
+    effortRepo.createEffortEntry({
+      taskId: shadowTask.id,
+      actorType: "human",
+      minutes: 40,
+      source: "human_manual",
+    });
+
+    const report = effortService.getMissionEffortReport(missionId);
+
+    expect(report!.target.id).toBe(missionId);
+    expect(report!.tasks.map((task) => task.taskId)).toEqual([ownTask.id]);
+    expect(report!.totals.loggedEffortMinutes).toBe(10);
+  });
+
+  it("excludes a distinct miss-mission-<id> Mission for a stored mission-prefixed id", () => {
+    const addition = randomUUID();
+    const storedId = `mission-${addition}`;
+    const shadowId = `miss-${storedId}`;
+    for (const id of [storedId, shadowId]) {
+      getDb()
+        .insert(missions)
+        .values({
+          id,
+          habitatId,
+          columnId,
+          title: `Stored ${id}`,
+          createdBy: "test-user",
+        })
+        .run();
+    }
+    const ownTask = taskRepo.createTask({
+      missionId: storedId,
+      title: "Prefixed own task",
+      createdBy: "test-user",
+    });
+    const shadowTask = taskRepo.createTask({
+      missionId: shadowId,
+      title: "Prefixed shadow task",
+      createdBy: "test-user",
+    });
+    effortRepo.createEffortEntry({
+      taskId: ownTask.id,
+      actorType: "human",
+      minutes: 15,
+      source: "human_manual",
+    });
+    effortRepo.createEffortEntry({
+      taskId: shadowTask.id,
+      actorType: "human",
+      minutes: 25,
+      source: "human_manual",
+    });
+
+    const byExact = effortService.getMissionEffortReport(storedId);
+    const byBare = effortService.getMissionEffortReport(addition);
+
+    for (const report of [byExact, byBare]) {
+      expect(report!.target.id).toBe(storedId);
+      expect(report!.tasks.map((task) => task.taskId)).toEqual([ownTask.id]);
+      expect(report!.totals.loggedEffortMinutes).toBe(15);
+    }
+  });
+
+  it("keeps distinct Missions' aggregates separate", () => {
+    const otherMission = missionRepo.createMission({
+      habitatId,
+      columnId,
+      title: "Distinct mission",
+      createdBy: "test-user",
+    });
+    const ownTask = taskRepo.createTask({
+      missionId,
+      title: "Own task",
+      createdBy: "test-user",
+    });
+    const otherTask = taskRepo.createTask({
+      missionId: otherMission.id,
+      title: "Other task",
+      createdBy: "test-user",
+    });
+    effortRepo.createEffortEntry({
+      taskId: ownTask.id,
+      actorType: "human",
+      minutes: 10,
+      source: "human_manual",
+    });
+    effortRepo.createEffortEntry({
+      taskId: otherTask.id,
+      actorType: "human",
+      minutes: 40,
+      source: "human_manual",
+    });
+
+    const ownReport = effortService.getMissionEffortReport(missionId);
+    const otherReport = effortService.getMissionEffortReport(otherMission.id);
+
+    expect(ownReport!.target.id).toBe(missionId);
+    expect(ownReport!.tasks.map((task) => task.taskId)).toEqual([ownTask.id]);
+    expect(ownReport!.totals.loggedEffortMinutes).toBe(10);
+    expect(otherReport!.target.id).toBe(otherMission.id);
+    expect(otherReport!.tasks.map((task) => task.taskId)).toEqual([otherTask.id]);
+    expect(otherReport!.totals.loggedEffortMinutes).toBe(40);
   });
 
   it("aggregates task totals into mission totals", () => {

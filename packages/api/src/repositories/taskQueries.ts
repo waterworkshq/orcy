@@ -51,13 +51,11 @@ export interface TaskListFilters {
   hasUnmetWorkflowGates?: boolean;
 }
 
-export function getTasksByMissionId(
-  missionId: string,
+function selectTasksByMissionIds(
+  ids: string[],
   filters?: { status?: TaskStatus; priority?: TaskPriority; limit?: number; offset?: number },
 ): Task[] {
   const db = getDb();
-
-  const ids = missionId.startsWith("miss-") ? [missionId] : [missionId, `miss-${missionId}`];
 
   const conditions = [inArray(tasks.missionId, ids)];
   if (filters?.status) conditions.push(eq(tasks.status, filters.status));
@@ -76,6 +74,28 @@ export function getTasksByMissionId(
         .offset(filters?.offset ?? 0)
         .all()
     : query.all();
+}
+
+export function getTasksByMissionId(
+  missionId: string,
+  filters?: { status?: TaskStatus; priority?: TaskPriority; limit?: number; offset?: number },
+): Task[] {
+  const ids = missionId.startsWith("miss-") ? [missionId] : [missionId, `miss-${missionId}`];
+  return selectTasksByMissionIds(ids, filters);
+}
+
+/**
+ * Tasks whose Mission FK is exactly {@link missionId} — no `miss-` alias
+ * expansion. Callers that must not absorb work owned by a distinct Mission
+ * (for example a per-Mission aggregate report) use this instead of
+ * {@link getTasksByMissionId}; Mission listing/status paths keep the legacy
+ * alias behavior.
+ */
+export function getTasksByExactMissionId(
+  missionId: string,
+  filters?: { status?: TaskStatus; priority?: TaskPriority; limit?: number; offset?: number },
+): Task[] {
+  return selectTasksByMissionIds([missionId], filters);
 }
 
 export function getTasksByMissionIds(missionIds: string[]): Task[] {
