@@ -190,4 +190,191 @@ describe("Dialog — focus management on open", () => {
       });
     });
   });
+
+  it("restores focus to the triggering control when a single Dialog closes on Escape", () => {
+    function SingleHarness() {
+      const [open, setOpen] = React.useState(false);
+      return (
+        <>
+          <button data-testid="opener" onClick={() => setOpen(true)}>
+            Open
+          </button>
+          <Dialog open={open} onClose={() => setOpen(false)}>
+            <DialogTitle>Single</DialogTitle>
+            <button data-testid="inside">Inside</button>
+          </Dialog>
+        </>
+      );
+    }
+
+    render(<SingleHarness />);
+    const opener = screen.getByTestId("opener");
+    opener.focus();
+    fireEvent.click(opener);
+    expect(screen.getByRole("dialog")).toBeTruthy();
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it("closes only the nested Dialog on Escape, restores outer Dialog focus, then closes outer Dialog on next Escape", () => {
+    function NestedDialogHarness() {
+      const [outerOpen, setOuterOpen] = React.useState(false);
+      const [innerOpen, setInnerOpen] = React.useState(false);
+      return (
+        <>
+          <button data-testid="page-trigger" onClick={() => setOuterOpen(true)}>
+            Open Outer
+          </button>
+          <Dialog open={outerOpen} onClose={() => setOuterOpen(false)}>
+            <DialogTitle>Outer Dialog</DialogTitle>
+            <button data-testid="inner-trigger" onClick={() => setInnerOpen(true)}>
+              Open Inner
+            </button>
+            <Dialog open={innerOpen} onClose={() => setInnerOpen(false)}>
+              <DialogTitle>Inner Dialog</DialogTitle>
+              <button data-testid="inner-action">Inner Action</button>
+            </Dialog>
+          </Dialog>
+        </>
+      );
+    }
+
+    render(<NestedDialogHarness />);
+    const pageTrigger = screen.getByTestId("page-trigger");
+    pageTrigger.focus();
+    fireEvent.click(pageTrigger);
+
+    const innerTrigger = screen.getByTestId("inner-trigger");
+    innerTrigger.focus();
+    fireEvent.click(innerTrigger);
+    expect(screen.getByText("Inner Dialog")).toBeTruthy();
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByText("Inner Dialog")).toBeNull();
+    expect(screen.getByText("Outer Dialog")).toBeTruthy();
+    expect(document.activeElement).toBe(innerTrigger);
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByText("Outer Dialog")).toBeNull();
+    expect(document.activeElement).toBe(pageTrigger);
+  });
+
+  it("keeps initially-open nested Dialog topmost over its parent Dialog", () => {
+    function InitiallyOpenNestedHarness() {
+      const [outerOpen, setOuterOpen] = React.useState(true);
+      const [innerOpen, setInnerOpen] = React.useState(true);
+      return (
+        <Dialog open={outerOpen} onClose={() => setOuterOpen(false)}>
+          <DialogTitle>Outer Initial</DialogTitle>
+          <button data-testid="outer-btn">Outer Button</button>
+          <Dialog open={innerOpen} onClose={() => setInnerOpen(false)}>
+            <DialogTitle>Inner Initial</DialogTitle>
+            <button data-testid="inner-btn">Inner Button</button>
+          </Dialog>
+        </Dialog>
+      );
+    }
+
+    render(<InitiallyOpenNestedHarness />);
+    expect(screen.getByText("Inner Initial")).toBeTruthy();
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByText("Inner Initial")).toBeNull();
+    expect(screen.getByText("Outer Initial")).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByTestId("outer-btn"));
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByText("Outer Initial")).toBeNull();
+  });
+
+  it("wraps Shift+Tab to the last focusable when the dialog panel itself has focus", () => {
+    render(
+      <Dialog open onClose={vi.fn()}>
+        <DialogTitle>Panel Focus</DialogTitle>
+        <button data-testid="first">First</button>
+        <button data-testid="last">Last</button>
+      </Dialog>,
+    );
+
+    const dialog = screen.getByRole("dialog");
+    dialog.focus();
+    expect(document.activeElement).toBe(dialog);
+
+    fireEvent.keyDown(dialog, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(screen.getByTestId("last"));
+  });
+
+  it("falls back inside parent Dialog when a nested Dialog and its trigger unmount in the same commit", () => {
+    function SameCommitTriggerUnmountHarness() {
+      const [outerOpen, setOuterOpen] = React.useState(true);
+      const [innerOpen, setInnerOpen] = React.useState(false);
+      const [showTrigger, setShowTrigger] = React.useState(true);
+      return (
+        <Dialog open={outerOpen} onClose={() => setOuterOpen(false)}>
+          <DialogTitle>Outer</DialogTitle>
+          <button data-testid="outer-fallback">Fallback</button>
+          {showTrigger && (
+            <button data-testid="dynamic-trigger" onClick={() => setInnerOpen(true)}>
+              Open Dynamic
+            </button>
+          )}
+          <Dialog
+            open={innerOpen}
+            onClose={() => {
+              setShowTrigger(false);
+              setInnerOpen(false);
+            }}
+          >
+            <DialogTitle>Inner</DialogTitle>
+            <button data-testid="inner-close">Inside</button>
+          </Dialog>
+        </Dialog>
+      );
+    }
+
+    render(<SameCommitTriggerUnmountHarness />);
+    const trigger = screen.getByTestId("dynamic-trigger");
+    trigger.focus();
+    fireEvent.click(trigger);
+    expect(screen.getByText("Inner")).toBeTruthy();
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByText("Inner")).toBeNull();
+    expect(screen.queryByTestId("dynamic-trigger")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByTestId("outer-fallback"));
+  });
+
+  it("does not steal focus from a foreground Dialog when a background Dialog closes programmatically", () => {
+    function BackgroundCloseHarness() {
+      const [bgOpen, setBgOpen] = React.useState(true);
+      const [fgOpen, setFgOpen] = React.useState(true);
+      return (
+        <>
+          <button data-testid="page-btn">Page</button>
+          <Dialog open={bgOpen} onClose={() => setBgOpen(false)}>
+            <DialogTitle>Background</DialogTitle>
+            <button data-testid="bg-btn">BG</button>
+          </Dialog>
+          <Dialog open={fgOpen} onClose={() => setFgOpen(false)}>
+            <DialogTitle>Foreground</DialogTitle>
+            <button data-testid="fg-first">FG First</button>
+            <button data-testid="fg-active" onClick={() => setBgOpen(false)}>
+              Close BG
+            </button>
+          </Dialog>
+        </>
+      );
+    }
+
+    render(<BackgroundCloseHarness />);
+    const fgActive = screen.getByTestId("fg-active");
+    fgActive.focus();
+    fireEvent.click(fgActive);
+
+    expect(screen.queryByText("Background")).toBeNull();
+    expect(screen.getByText("Foreground")).toBeTruthy();
+    expect(document.activeElement).toBe(fgActive);
+  });
 });
