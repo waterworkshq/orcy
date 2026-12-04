@@ -1352,24 +1352,37 @@ AI-powered decomposition of a mission into tasks. The mission must have a descri
 
 ### POST /missions/:id/apply-template/:templateId
 
-Apply a mission template to an existing mission. Creates child tasks from the template's `tasksTemplate` array.
+Apply a mission template in the existing Mission's Habitat. Creates a Mission, the Tasks from the template's `tasksTemplate` array, and a Workflow if the template defines one.
 
 **Auth:** JWT required (human), then the **target Mission's** derived-habitat membership check: the Mission's Habitat is resolved server-side (a missing Mission or parent Habitat is `404`); personal habitats admit any authenticated human, and on team habitats a human must be a team member — nonmembers, including global admins, receive `403` with nothing applied. As with the other guarded surfaces, the `403`/`404` distinction can reveal whether a Mission exists, and admission is evaluated at request time only. The template-side habitat check (template `habitatId` vs the Mission's Habitat) still applies after admission.
 
-**Response `200`:**
+The optional JSON body field `attemptKey` (1–100 characters) identifies a deliberate application. For new keyed applications, reuse the same `attemptKey`, template, and overrides against the same resolved Mission to replay the committed result. The retry can use an equivalent admitted URL spelling. A different key identifies a new application. A spelling that resolves to a different exact Mission identifies a separate context.
+
+For older Task-bearing applications made with `attemptKey`, retry using the original admitted spelling in the recorded Habitat. An old keyed result recorded under an exact `mission-` ID can also replay through a bare alias that currently resolves to that ID. If both spellings already have results, each literal retry returns its own. For Task-bearing applications without `attemptKey`, reuse the original URL spelling. An equivalent alias has a separate replay identity.
+
+**Response `409` with code `TEMPLATE_APPLICATION_LEGACY_AMBIGUOUS`.** When a keyed request to the prefixed URL has no matching committed result of its own and the matching older result is recorded only under a currently equivalent bare alias in the same Habitat, the server cannot verify which stored Mission the older request used. The conflict leaves all publication data and template usage intact. Retry an older application using its original admitted URL spelling.
+
+**Response `201`** for a new publication or **`200`** on replay:
 
 ```json
 {
   "mission": { "id": "mission-uuid", "title": "Security Audit", "..." : "..." },
-  "createdTasks": [
+  "tasks": [
     { "id": "task-uuid-1", "title": "Run vulnerability scan", "order": 0 },
     { "id": "task-uuid-2", "title": "Review dependencies", "order": 1 }
   ],
-  "message": "Applied template and created 2 tasks"
+  "workflow": null
 }
 ```
 
-**Response `404`:** Template not found.
+The route also returns these errors:
+
+- `400` for request validation failure.
+- `401` when human authentication fails.
+- `403` for denied access, a template from another Habitat, a publication veto, or governance denial.
+- `404` when the Mission, its Habitat, or the template cannot be found.
+- `409 CONFLICT` for a publication guard mismatch.
+- `422 TEMPLATE_PREPARATION_REJECTED` when template preparation fails.
 
 ---
 
