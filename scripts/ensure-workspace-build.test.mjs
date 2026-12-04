@@ -117,6 +117,18 @@ test("rebuilds shared when the main entry exists but the types subpath is missin
   });
 });
 
+test("rebuilds API and Daemon output when only the main entries exist", () => {
+  inRepo((root) => {
+    markBuilt(root, "api");
+    markBuilt(root, "daemon");
+    withFakeCorepack(root, () => ensureWorkspaceBuild(root, "daemon", "api"));
+    assert.deepEqual(buildsRequested(root), [
+      `${root}|pnpm --filter @orcy/daemon build --noEmitOnError`,
+      `${root}|pnpm --filter @orcy/api build --noEmitOnError`,
+    ]);
+  });
+});
+
 test("a failed build throws and stops before the next package", () => {
   inRepo((root) => {
     withFakeCorepack(

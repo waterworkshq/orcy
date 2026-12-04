@@ -5,8 +5,8 @@
  * files, so on a fresh checkout (dependencies installed, nothing compiled) a
  * test run fails before its first test: "Failed to resolve entry for package
  * @orcy/shared". CI builds ahead of every test step; this is the same step for
- * the local entry points. Complete output is left untouched — after editing
- * sources, rebuilding stays an explicit `pnpm --filter <pkg> build`.
+ * the local entry points. When the required entry files already exist,
+ * rebuilding stays an explicit `pnpm --filter <pkg> build`.
  *
  * Used three ways:
  *  - as the vitest `globalSetup` of a package whose tests need only
@@ -20,7 +20,34 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const REPO_ROOT = fileURLToPath(new URL("..", import.meta.url));
-const SHARED_DIST_ENTRIES = ["index.js", "index.d.ts", "types/index.js", "types/index.d.ts"];
+const REQUIRED_DIST_ENTRIES = new Map([
+  ["shared", ["index.js", "index.d.ts", "types/index.js", "types/index.d.ts"]],
+  ["daemon", ["index.js", "index.d.ts"]],
+  // Files opened directly by mergeApprovalConcurrency and the attachment
+  // delete boundary worker. The private compiled API coordinator has its own build.
+  ["api", [
+    "index.js",
+    "db/index.js",
+    "db/schema/index.js",
+    "middleware/rateLimit.js",
+    "repositories/agent.js",
+    "repositories/attachment.js",
+    "repositories/column.js",
+    "repositories/event.js",
+    "repositories/habitat.js",
+    "repositories/mission.js",
+    "repositories/organization.js",
+    "repositories/pullRequest.js",
+    "repositories/task.js",
+    "repositories/taskCrud.js",
+    "repositories/taskStateMachine.js",
+    "repositories/team.js",
+    "repositories/teamMember.js",
+    "repositories/user.js",
+    "services/fileStorage.js",
+    "services/githubWebhook.js",
+  ]],
+]);
 
 /**
  * @param {string} repoRoot
@@ -32,7 +59,7 @@ const SHARED_DIST_ENTRIES = ["index.js", "index.d.ts", "types/index.js", "types/
 export function ensureWorkspaceBuild(repoRoot, ...packages) {
   for (const name of packages.length ? packages : ["shared"]) {
     const distDir = resolve(repoRoot, "packages", name, "dist");
-    const entries = name === "shared" ? SHARED_DIST_ENTRIES : ["index.js"];
+    const entries = REQUIRED_DIST_ENTRIES.get(name) ?? ["index.js"];
     if (entries.every((entry) => existsSync(resolve(distDir, entry)))) continue;
     console.log(`[test-build] packages/${name}/dist is missing required output — building @orcy/${name}`);
     // --noEmitOnError: a failed build doesn't emit missing files, so the next run
