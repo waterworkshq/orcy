@@ -6,7 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,16 +18,20 @@ const SHARED_BUILD = (root) => `${root}|pnpm --filter @orcy/shared build --noEmi
 
 /** A throwaway repository root carrying the fake `corepack`. */
 function makeRepo() {
-  const root = mkdtempSync(join(tmpdir(), "orcy-ensure-workspace-build-"));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "orcy-ensure-workspace-build-")));
   mkdirSync(join(root, "bin"));
   writeFileSync(
     join(root, "bin", "corepack"),
     [
       "#!/bin/sh",
-      `echo "$PWD|$*" >> ${join(root, "calls.log")}`,
+      'echo "$PWD|$*" >> "$PWD/calls.log"',
       'name="${3#@orcy/}"',
       '[ "${FAKE_BUILD_FAIL:-}" != "$name" ] || exit 1',
-      'mkdir -p "packages/$name/dist" && echo built > "packages/$name/dist/index.js"',
+      'mkdir -p "packages/$name/dist" && echo built > "packages/$name/dist/index.js" || exit 1',
+      'if [ "$name" = "shared" ]; then',
+      '  mkdir -p "packages/$name/dist/types" || exit 1',
+      '  touch "packages/$name/dist/index.d.ts" "packages/$name/dist/types/index.js" "packages/$name/dist/types/index.d.ts"',
+      'fi',
       "",
     ].join("\n"),
   );
@@ -65,6 +69,13 @@ const buildsRequested = (root) => {
 function markBuilt(root, name) {
   mkdirSync(join(root, "packages", name, "dist"), { recursive: true });
   writeFileSync(join(root, "packages", name, "dist", "index.js"), "export {};\n");
+  if (name === "shared") {
+    const dist = join(root, "packages", name, "dist");
+    mkdirSync(join(dist, "types"));
+    for (const entry of ["index.d.ts", "types/index.js", "types/index.d.ts"]) {
+      writeFileSync(join(dist, entry), "export {};\n");
+    }
+  }
 }
 
 function inRepo(run) {
@@ -92,6 +103,17 @@ test("builds nothing when every dist entry already exists", () => {
     markBuilt(root, "shared");
     withFakeCorepack(root, () => ensureWorkspaceBuild(root, "shared"));
     assert.deepEqual(buildsRequested(root), []);
+  });
+});
+
+test("rebuilds shared when the main entry exists but the types subpath is missing", () => {
+  inRepo((root) => {
+    markBuilt(root, "shared");
+    const missingEntry = join(root, "packages/shared/dist/types/index.js");
+    unlinkSync(missingEntry);
+    withFakeCorepack(root, () => ensureWorkspaceBuild(root));
+    assert.deepEqual(buildsRequested(root), [SHARED_BUILD(root)]);
+    assert.doesNotThrow(() => readFileSync(missingEntry));
   });
 });
 

@@ -1,11 +1,11 @@
 /**
- * Builds a workspace package's `dist/` when it is absent, for test entry points.
+ * Builds a workspace package when its test entry points are missing from `dist/`.
  *
  * A `workspace:*` import resolves through the package `exports` map to BUILT
  * files, so on a fresh checkout (dependencies installed, nothing compiled) a
  * test run fails before its first test: "Failed to resolve entry for package
  * @orcy/shared". CI builds ahead of every test step; this is the same step for
- * the local entry points. Output that exists is left untouched — after editing
+ * the local entry points. Complete output is left untouched — after editing
  * sources, rebuilding stays an explicit `pnpm --filter <pkg> build`.
  *
  * Used three ways:
@@ -20,6 +20,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const REPO_ROOT = fileURLToPath(new URL("..", import.meta.url));
+const SHARED_DIST_ENTRIES = ["index.js", "index.d.ts", "types/index.js", "types/index.d.ts"];
 
 /**
  * @param {string} repoRoot
@@ -30,9 +31,11 @@ const REPO_ROOT = fileURLToPath(new URL("..", import.meta.url));
  */
 export function ensureWorkspaceBuild(repoRoot, ...packages) {
   for (const name of packages.length ? packages : ["shared"]) {
-    if (existsSync(resolve(repoRoot, "packages", name, "dist", "index.js"))) continue;
-    console.log(`[test-build] packages/${name}/dist is absent — building @orcy/${name}`);
-    // --noEmitOnError: a failed build leaves the output absent, so the next run
+    const distDir = resolve(repoRoot, "packages", name, "dist");
+    const entries = name === "shared" ? SHARED_DIST_ENTRIES : ["index.js"];
+    if (entries.every((entry) => existsSync(resolve(distDir, entry)))) continue;
+    console.log(`[test-build] packages/${name}/dist is missing required output — building @orcy/${name}`);
+    // --noEmitOnError: a failed build doesn't emit missing files, so the next run
     // retries and reports the compiler errors again instead of running tests
     // against files a failed compile happened to emit.
     // ponytail: builds in place through the package's own build script; two runs
