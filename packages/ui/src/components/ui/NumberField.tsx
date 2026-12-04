@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import { clsx } from 'clsx';
 
 export interface NumberFieldProps {
@@ -31,7 +32,8 @@ export function NumberField({
   disabled,
   className,
 }: NumberFieldProps) {
-  const errorId = error && id ? `${id}-error` : undefined;
+  const fallbackId = useId();
+  const errorId = error ? `${id ?? fallbackId}-error` : undefined;
 
   return (
     <div className={clsx('', className)}>

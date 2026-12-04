@@ -90,6 +90,14 @@ function validateNumericDraft(value: string, spec: NumericFieldSpec): number | u
     : undefined;
 }
 
+function numericFieldBounds(key: AnomalyNumericFieldKey): { min: number; max?: number } {
+  const spec = ANOMALY_NUMERIC_SPECS[key];
+  return {
+    min: spec.min,
+    max: Number.isFinite(spec.max) ? spec.max : undefined,
+  };
+}
+
 export const AnomalyDetectionTab = forwardRef<AnomalyDetectionTabHandle, AnomalyDetectionTabProps>(function AnomalyDetectionTab({
   habitatId,
   boardAnomalySettings,
@@ -260,8 +268,7 @@ export const AnomalyDetectionTab = forwardRef<AnomalyDetectionTabHandle, Anomaly
               label="Scan Interval (min)"
               value={anomalyScanInterval}
               onChange={handleFieldChange('scanIntervalMinutes', setAnomalyScanInterval)}
-              min={1}
-              max={60}
+              {...numericFieldBounds('scanIntervalMinutes')}
               id="anomaly-scan-interval"
               error={fieldErrors.scanIntervalMinutes}
             />
@@ -269,7 +276,7 @@ export const AnomalyDetectionTab = forwardRef<AnomalyDetectionTabHandle, Anomaly
               label="Stale In-Progress (min)"
               value={anomalyStaleMinutes}
               onChange={handleFieldChange('staleInProgressMinutes', setAnomalyStaleMinutes)}
-              min={10}
+              {...numericFieldBounds('staleInProgressMinutes')}
               id="anomaly-stale"
               error={fieldErrors.staleInProgressMinutes}
             />
@@ -279,8 +286,7 @@ export const AnomalyDetectionTab = forwardRef<AnomalyDetectionTabHandle, Anomaly
               label="Rejection Rate (%)"
               value={anomalyRejectionRate}
               onChange={handleFieldChange('rejectionRatePercent', setAnomalyRejectionRate)}
-              min={1}
-              max={100}
+              {...numericFieldBounds('rejectionRatePercent')}
               id="anomaly-rej-rate"
               error={fieldErrors.rejectionRatePercent}
             />
@@ -288,8 +294,7 @@ export const AnomalyDetectionTab = forwardRef<AnomalyDetectionTabHandle, Anomaly
               label="Rejection Window (tasks)"
               value={anomalyRejectionWindow}
               onChange={handleFieldChange('rejectionWindowTasks', setAnomalyRejectionWindow)}
-              min={3}
-              max={100}
+              {...numericFieldBounds('rejectionWindowTasks')}
               id="anomaly-rej-window"
               error={fieldErrors.rejectionWindowTasks}
             />
@@ -299,8 +304,7 @@ export const AnomalyDetectionTab = forwardRef<AnomalyDetectionTabHandle, Anomaly
               label="Cycle Time Increase (%)"
               value={anomalyCycleTimeIncrease}
               onChange={handleFieldChange('cycleTimeIncreasePercent', setAnomalyCycleTimeIncrease)}
-              min={10}
-              max={500}
+              {...numericFieldBounds('cycleTimeIncreasePercent')}
               id="anomaly-cycle"
               error={fieldErrors.cycleTimeIncreasePercent}
             />
@@ -308,8 +312,7 @@ export const AnomalyDetectionTab = forwardRef<AnomalyDetectionTabHandle, Anomaly
               label="Backlog-to-Agent Ratio"
               value={anomalyBacklogRatio}
               onChange={handleFieldChange('backlogToAgentRatio', setAnomalyBacklogRatio)}
-              min={1}
-              max={20}
+              {...numericFieldBounds('backlogToAgentRatio')}
               step={0.5}
               id="anomaly-backlog"
               error={fieldErrors.backlogToAgentRatio}
@@ -320,8 +323,7 @@ export const AnomalyDetectionTab = forwardRef<AnomalyDetectionTabHandle, Anomaly
               label="Agent Offline (min)"
               value={anomalyOfflineMinutes}
               onChange={handleFieldChange('agentOfflineMinutes', setAnomalyOfflineMinutes)}
-              min={1}
-              max={120}
+              {...numericFieldBounds('agentOfflineMinutes')}
               id="anomaly-offline"
               error={fieldErrors.agentOfflineMinutes}
             />
