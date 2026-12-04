@@ -15,9 +15,8 @@
  *    zero totals, and empty `tasks` / `byActor` / `warnings` arrays.
  *  - Existing nonempty Mission → aggregates retained (base regression).
  *  - Missing Mission → `404` on every prefix (base regression).
- *  - Anonymous and invalid-credential requests → `401`. This route carries the
- *    `local_actor` policy and has no habitat-membership admission, so credential
- *    refusal is its only denial path.
+ *  - Anonymous and invalid credentials → `401`; team nonmember humans → `403`.
+ *  - Team members and local agents retain access through either Mission URL spelling.
  *  - The wire body is checked against the shared `MissionEffortReport` type that
  *    the UI (`effortApi.getMissionReport`) and MCP clients project, and against
  *    the documented field set.
@@ -39,6 +38,9 @@ import * as missionRepo from "../repositories/mission.js";
 import * as taskRepo from "../repositories/task.js";
 import * as agentRepo from "../repositories/agent.js";
 import * as effortRepo from "../repositories/effortEntry.js";
+import * as organizationRepo from "../repositories/organization.js";
+import * as teamRepo from "../repositories/team.js";
+import * as teamMemberRepo from "../repositories/teamMember.js";
 import { getJwtSecret } from "../middleware/jwt-verification.js";
 
 const PREFIXES = ["/api/v1", "/api"] as const;
@@ -59,6 +61,9 @@ let emptyMissionId: string;
 let populatedMissionId: string;
 let shadowControlMissionId: string;
 let shadowControlOwnTaskId: string;
+const TEAM_MISSION_ALIAS = "merw-team-effort";
+const TEAM_MISSION_ID = `mission-${TEAM_MISSION_ALIAS}`;
+let teamMemberToken: string;
 let humanToken: string;
 let agentApiKey: string;
 
@@ -132,6 +137,36 @@ beforeAll(async () => {
     domain: "fullstack",
     capabilities: [],
   }).plainApiKey;
+
+  const organization = organizationRepo.createOrganization({
+    name: "merw-organization",
+    slug: "merw-organization",
+  });
+  const team = teamRepo.createTeam({
+    organizationId: organization.id,
+    name: "merw-team",
+    slug: "merw-team",
+  });
+  teamMemberRepo.addMember({ teamId: team.id, userId: "merw-team-member", role: "member" });
+  teamMemberToken = jwt.sign(
+    { sub: "merw-team-member", username: "merw-team-member", role: "viewer" },
+    getJwtSecret(),
+    { expiresIn: "1h", issuer: "orcy" },
+  );
+  const teamHabitat = habitatRepo.createHabitat({ name: "merw-team-habitat", teamId: team.id });
+  const teamColumn = columnRepo.createColumn({ habitatId: teamHabitat.id, name: "merw-team-column" });
+  getDb().insert(missions).values({
+    id: TEAM_MISSION_ID,
+    habitatId: teamHabitat.id,
+    columnId: teamColumn.id,
+    title: "merw team mission",
+    createdBy: "merw-seed",
+  }).run();
+  taskRepo.createTask({
+    missionId: TEAM_MISSION_ID,
+    title: "merw team task",
+    createdBy: "merw-seed",
+  });
 
   emptyMissionId = makeMission("merw-empty");
   expect(taskRepo.getTasksByMissionId(emptyMissionId)).toEqual([]);
@@ -276,6 +311,26 @@ describe.each(PREFIXES)("Mission effort report at %s", (prefix) => {
     expect(report.tasks.map((task) => task.taskId)).toEqual([shadowControlOwnTaskId]);
     expect(report.totals.loggedEffortMinutes).toBe(10);
   });
+
+  it.each([TEAM_MISSION_ID, TEAM_MISSION_ALIAS])(
+    "checks access to the resolved Mission for %s",
+    async (missionId) => {
+      const denied = await wire(prefix, missionId, { token: humanToken });
+      expect(denied.status).toBe(403);
+      expect(denied.body).toMatchObject({ code: "BOARD_ACCESS_DENIED" });
+      expect(denied.body).not.toHaveProperty("tasks");
+
+      const member = await wire(prefix, missionId, { token: teamMemberToken });
+      const agent = await wire(prefix, missionId, { agentKey: agentApiKey });
+      expect(member.status).toBe(200);
+      expect(member.body).toMatchObject({
+        target: { type: "mission", id: TEAM_MISSION_ID },
+        tasks: [{ taskTitle: "merw team task" }],
+      });
+      expect(agent.status).toBe(200);
+      expect(agent.body).toEqual(member.body);
+    },
+  );
 
   it("refuses anonymous and invalid credentials with 401", async () => {
     const anonymous = await wire(prefix, emptyMissionId);

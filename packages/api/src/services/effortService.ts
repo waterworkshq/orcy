@@ -212,8 +212,11 @@ export function getTaskEffortReport(taskId: string): EffortReport | null {
  */
 export function getMissionEffortReport(missionId: string): MissionEffortReport | null {
   const mission = missionRepo.getMissionById(missionId);
-  if (!mission) return null;
+  return mission ? buildMissionEffortReport(mission) : null;
+}
 
+/** Aggregate effort for one resolved Mission, using only its exact Task foreign key. */
+export function buildMissionEffortReport(mission: { id: string }): MissionEffortReport {
   // Tasks are FK-bound to exactly one Mission id. Aggregate only rows whose FK
   // is this resolved Mission: the alias-expanding lookup used by Mission
   // listing/status would also match a distinct Mission literally named

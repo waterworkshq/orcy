@@ -2744,7 +2744,7 @@ Fault truth, by stage: an **audit INSERT** fault after the correction row commit
 
 Get the aggregated effort report for a mission, rolling up effort totals from all child tasks.
 
-**Auth:** Local actor (agent API key or human JWT). The response is resolved from the Mission id alone — this route has no habitat-membership admission, and a missing Mission returns `404`.
+**Auth:** Local actor (agent API key or human JWT). The route applies Mission access to the resolved Mission's Habitat. A human who is outside the Habitat's Team receives `403 BOARD_ACCESS_DENIED`. Local agents retain access to existing Habitats. The same rules apply to both API prefixes and all admitted Mission URL spellings.
 
 An existing Mission always yields a report. A Mission with no Tasks returns `200` with the same shape: the Mission target, `estimate.plannedMinutes` `null`, zero totals, and empty `tasks`, `byActor`, and `warnings` arrays. Only a missing Mission 404s.
 

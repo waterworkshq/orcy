@@ -2,10 +2,11 @@ import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
 import * as effortService from "../services/effortService.js";
+import { getMissionById } from "../repositories/mission.js";
 import { notFound } from "../errors.js";
 import type { CodeEvidenceActorType } from "@orcy/shared";
 import { applyDeclaredAuthPolicies } from "../authPolicy.js";
-import { authorizeTaskAccess } from "../middleware/realtimeAuth.js";
+import { authorizeTaskAccess, checkHabitatAccess } from "../middleware/realtimeAuth.js";
 
 const taskIdParamsSchema = z.object({ id: z.string() });
 const entryIdParamsSchema = z.object({ id: z.string(), entryId: z.string() });
@@ -147,12 +148,13 @@ export async function effortRoutes(fastify: FastifyInstance): Promise<void> {
       config: { authPolicy: "local_actor" },
     },
     async (request) => {
-      const report = effortService.getMissionEffortReport(request.params.id);
-      if (!report) {
+      const mission = getMissionById(request.params.id);
+      if (!mission) {
         throw notFound("Mission not found");
       }
 
-      return report;
+      await checkHabitatAccess(request, mission.habitatId);
+      return effortService.buildMissionEffortReport(mission);
     },
   );
 }
