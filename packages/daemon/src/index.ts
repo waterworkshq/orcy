@@ -22,7 +22,7 @@ export { getAdapter, getAllAdapters } from "./session/adapters.js";
 export { spawnCli, terminateProcess } from "./session/spawner.js";
 export { SessionManager } from "./session/manager.js";
 export { PollLoop } from "./poll-loop.js";
-export { recoverSessions } from "./recovery.js";
+export { recoverSessions, recoverStartupSessions } from "./recovery.js";
 export type { RecoveredSession } from "./recovery.js";
 export type {
   DaemonConfig,

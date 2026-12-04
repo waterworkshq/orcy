@@ -25,7 +25,9 @@
  * R2 (review): executionToken IS an additive field on serialized Task payloads
  * (read-only identity, not a credential; PATCH-input remains rejected).
  */
-import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, afterAll, vi, onTestFinished } from "vitest";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import * as taskService from "../services/tasks/index.js";
 import { updateTaskFixtureForTests } from "./helpers/taskFixtures.js";
 
@@ -616,9 +618,9 @@ describe("T1 acceptance 11 — every clear path yields NULL token", () => {
 
 /** Writes a REAL veto plugin file (real enrollment, real runtime — no spies). */
 async function enrollTaskClaimedVeto(habitatIdToEnroll: string, pluginName: string): Promise<void> {
-  const { mkdir, writeFile } = await import("node:fs/promises");
-  const dir = `/tmp/t1-veto-${pluginName}-${Date.now()}`;
-  await mkdir(dir, { recursive: true });
+  const { mkdtemp, writeFile, rm } = await import("node:fs/promises");
+  const dir = await mkdtemp(join(tmpdir(), `t1-veto-${pluginName}-`));
+  onTestFinished(() => rm(dir, { recursive: true, force: true }));
   await writeFile(
     `${dir}/${pluginName}.mjs`,
     `export default {

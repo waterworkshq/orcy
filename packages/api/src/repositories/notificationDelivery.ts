@@ -233,6 +233,28 @@ export function getActiveInbox(
   return { deliveries: rows as unknown as NotificationDelivery[], total };
 }
 
+/** Check startup eligibility across the recipient's full digestible inbox. */
+export function hasDigestibleDeliveryAt(
+  habitatId: string,
+  recipientType: NotificationRecipientType,
+  recipientId: string,
+  dueAt: string,
+): boolean {
+  const row = getDb()
+    .select({ id: notificationDeliveries.id })
+    .from(notificationDeliveries)
+    .where(and(
+      eq(notificationDeliveries.habitatId, habitatId),
+      eq(notificationDeliveries.recipientType, recipientType),
+      eq(notificationDeliveries.recipientId, recipientId),
+      inArray(notificationDeliveries.status, ["pending", "delivered"]),
+      sql`julianday(${notificationDeliveries.createdAt}) <= julianday(${dueAt})`,
+    ))
+    .limit(1)
+    .get();
+  return row !== undefined;
+}
+
 export function getDeliveryHistory(
   habitatId: string,
   recipientType: NotificationRecipientType,
@@ -300,6 +322,7 @@ function acknowledgeDeliveryInTx(
       .set({
         status: "acknowledged",
         acknowledgedAt: now,
+        clearAfter: now,
         updatedAt: now,
       })
       .where(liveDeliveryPredicate(deliveryId))
@@ -432,7 +455,10 @@ export function clearDelivery(deliveryId: string): NotificationDelivery | null {
  * non-terminal channel units: the admin path's channel-unit policy is
  * unresolved and stays outside this transition.
  */
-export function transitionDeliveryToCleared(deliveryId: string): boolean {
+export function transitionDeliveryToCleared(
+  deliveryId: string,
+  expectedAcknowledgement?: { clearAfter: string },
+): boolean {
   const db = getDb();
   const now = new Date().toISOString();
 
@@ -443,7 +469,9 @@ export function transitionDeliveryToCleared(deliveryId: string): boolean {
         clearedAt: now,
         updatedAt: now,
       })
-      .where(liveDeliveryPredicate(deliveryId))
+      .where(expectedAcknowledgement
+        ? and(liveDeliveryPredicate(deliveryId), eq(notificationDeliveries.status, "acknowledged"), eq(notificationDeliveries.clearAfter, expectedAcknowledgement.clearAfter))
+        : liveDeliveryPredicate(deliveryId))
       .returning({ id: notificationDeliveries.id })
       .all();
     return applied.length > 0;

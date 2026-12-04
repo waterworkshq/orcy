@@ -1,4 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import * as pluginManager from "../plugins/pluginManager.js";
 
 async function cleanup(tmpDir: string): Promise<void> {
@@ -7,9 +9,8 @@ async function cleanup(tmpDir: string): Promise<void> {
 }
 
 async function writePlugin(name: string, moduleBody: string): Promise<string> {
-  const tmpDir = `/tmp/test-provider-${name}-${Date.now()}`;
-  const { mkdir, writeFile } = await import("node:fs/promises");
-  await mkdir(tmpDir, { recursive: true });
+  const { mkdtemp, writeFile } = await import("node:fs/promises");
+  const tmpDir = await mkdtemp(join(tmpdir(), `test-provider-${name}-`));
   const code = `export default ${moduleBody};`;
   await writeFile(`${tmpDir}/${name}.mjs`, code);
   pluginManager.setPluginDirectory(tmpDir);
@@ -98,8 +99,8 @@ describe("Integration Provider Plugin (ADR-0028)", () => {
 
   describe("loadPlugins — collision detection", () => {
     it("refuses duplicate provider across two plugins", async () => {
-      const tmpDir = `/tmp/test-provider-dup-${Date.now()}`;
-      const { mkdir, writeFile } = await import("node:fs/promises");
+      const { mkdir, mkdtemp, writeFile } = await import("node:fs/promises");
+      const tmpDir = await mkdtemp(join(tmpdir(), "test-provider-dup-"));
       await mkdir(`${tmpDir}/plugin-a`, { recursive: true });
       await mkdir(`${tmpDir}/plugin-b`, { recursive: true });
       await writeFile(
@@ -121,8 +122,8 @@ describe("Integration Provider Plugin (ADR-0028)", () => {
     });
 
     it("allows different providers in separate plugins", async () => {
-      const tmpDir = `/tmp/test-provider-multi-${Date.now()}`;
-      const { mkdir, writeFile } = await import("node:fs/promises");
+      const { mkdir, mkdtemp, writeFile } = await import("node:fs/promises");
+      const tmpDir = await mkdtemp(join(tmpdir(), "test-provider-multi-"));
       await mkdir(`${tmpDir}/gh`, { recursive: true });
       await mkdir(`${tmpDir}/jira`, { recursive: true });
       await writeFile(

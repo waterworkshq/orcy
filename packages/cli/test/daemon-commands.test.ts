@@ -14,7 +14,7 @@ const mockPollLoopStop = vi.hoisted(() => vi.fn());
 const mockSessionManagerStartTimeout = vi.hoisted(() => vi.fn());
 const mockSessionManagerStopTimeout = vi.hoisted(() => vi.fn());
 const mockSessionManagerShutdown = vi.hoisted(() => vi.fn());
-const mockRecoverSessions = vi.hoisted(() => vi.fn(() => []));
+const mockRecoverStartupSessions = vi.hoisted(() => vi.fn());
 const mockSetDaemonToken = vi.hoisted(() => vi.fn());
 const mockSpawn = vi.hoisted(() => vi.fn());
 const mockPollLoopConfigs = vi.hoisted(() => [] as any[]);
@@ -52,7 +52,7 @@ vi.mock("@orcy/daemon", () => ({
     this.activeCount = 0;
     this.activeSessions = [];
   }),
-  recoverSessions: mockRecoverSessions,
+  recoverStartupSessions: mockRecoverStartupSessions,
 }));
 
 vi.mock("@orcy/shared", async (importOriginal) => {
@@ -222,7 +222,7 @@ describe("daemon start", () => {
       agents: [{ id: "agent-1", name: "test-agent", type: "claude-code", apiKey: "key-1" }],
       registeredAt: "2026-01-01T00:00:00Z",
     });
-    mockRecoverSessions.mockResolvedValue([]);
+    mockRecoverStartupSessions.mockResolvedValue({ registeredLimit: 4, recoveryResults: [] });
 
     const logs: string[] = [];
     const origLog = console.log;

@@ -12,6 +12,7 @@ export const automationRules = sqliteTable(
     name: text("name").notNull(),
     description: text("description").notNull().default(""),
     enabled: integer("enabled", { mode: "boolean" }).notNull().default(false),
+    approvedEvent: text("approved_event"),
     priority: integer("priority").notNull().default(0),
     trigger: text("trigger", { mode: "json" }).$type<Record<string, unknown>>().notNull(),
     condition: text("condition", { mode: "json" })

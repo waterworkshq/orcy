@@ -1,8 +1,16 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup, fireEvent, act } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { render as renderComponent, screen, cleanup, fireEvent, act } from '@testing-library/react';
 import { PrioritizationTab } from './PrioritizationTab.js';
 import type { PrioritizationSettings } from '../../../types/index.js';
+
+function render(children: React.ReactNode) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return renderComponent(children, {
+    wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+  });
+}
 
 const mockUpdate = vi.fn();
 const mockNotifySuccess = vi.fn();
@@ -13,7 +21,7 @@ let capturedOnDragEnd: ((event: any) => void) | null = null;
 vi.mock('../../../api/index.js', () => ({
   api: {
     habitats: {
-      update: (...args: unknown[]) => mockUpdate(...args),
+      updatePrioritizationRules: (...args: unknown[]) => mockUpdate(...args),
     },
   },
 }));
@@ -139,7 +147,7 @@ const compositeSettings: PrioritizationSettings = {
 };
 
 describe('PrioritizationTab', () => {
-  const mockOnUpdate = vi.fn();
+  const mockOnSaved = vi.fn();
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -154,8 +162,8 @@ describe('PrioritizationTab', () => {
     render(
       <PrioritizationTab
         habitatId="b1"
-        boardPrioritizationSettings={null}
-        onUpdate={mockOnUpdate}
+        boardPrioritizationSettings={{ ...defaultSettings, enabled: false }}
+        onSaved={mockOnSaved}
       />
     );
     expect(screen.getByText('Enable Prioritization Engine')).toBeTruthy();
@@ -167,7 +175,7 @@ describe('PrioritizationTab', () => {
       <PrioritizationTab
         habitatId="b1"
         boardPrioritizationSettings={defaultSettings}
-        onUpdate={mockOnUpdate}
+        onSaved={mockOnSaved}
       />
     );
     expect(screen.getByText('Rules')).toBeTruthy();
@@ -176,8 +184,8 @@ describe('PrioritizationTab', () => {
     rerender(
       <PrioritizationTab
         habitatId="b1"
-        boardPrioritizationSettings={null}
-        onUpdate={mockOnUpdate}
+        boardPrioritizationSettings={{ ...defaultSettings, enabled: false }}
+        onSaved={mockOnSaved}
       />
     );
     expect(screen.queryByText('Rules')).toBeNull();
@@ -188,11 +196,48 @@ describe('PrioritizationTab', () => {
       <PrioritizationTab
         habitatId="b1"
         boardPrioritizationSettings={defaultSettings}
-        onUpdate={mockOnUpdate}
+        onSaved={mockOnSaved}
       />
     );
     const intervalInput = screen.getByLabelText('Evaluate Interval (min)') as HTMLInputElement;
     expect(intervalInput.value).toBe('5');
+  });
+
+  it('preserves a draft across equivalent persisted settings and applies changed settings', () => {
+    const { rerender } = render(
+      <PrioritizationTab
+        habitatId="b1"
+        boardPrioritizationSettings={defaultSettings}
+        onSaved={mockOnSaved}
+      />
+    );
+    const interval = screen.getByLabelText('Evaluate Interval (min)');
+    fireEvent.change(interval, { target: { value: '12' } });
+    fireEvent.click(screen.getByText('Advanced Mode (JSON)'));
+    const editor = screen.getByTestId('prio-rules-editor');
+    const draft = JSON.stringify([{ ...defaultSettings.rules[0], name: 'Unsubmitted rule' }]);
+    fireEvent.change(editor, { target: { value: draft } });
+
+    rerender(
+      <PrioritizationTab
+        habitatId="b1"
+        boardPrioritizationSettings={structuredClone(defaultSettings)}
+        onSaved={mockOnSaved}
+      />
+    );
+    expect(interval).toHaveProperty('value', '12');
+    expect(editor).toHaveProperty('value', draft);
+
+    const changed = { ...defaultSettings, evaluateIntervalMinutes: 18, rules: [] };
+    rerender(
+      <PrioritizationTab
+        habitatId="b1"
+        boardPrioritizationSettings={changed}
+        onSaved={mockOnSaved}
+      />
+    );
+    expect(interval).toHaveProperty('value', '18');
+    expect(editor).toHaveProperty('value', '[]');
   });
 
   it('renders rule cards from settings', () => {
@@ -200,7 +245,7 @@ describe('PrioritizationTab', () => {
       <PrioritizationTab
         habitatId="b1"
         boardPrioritizationSettings={multiRuleSettings}
-        onUpdate={mockOnUpdate}
+        onSaved={mockOnSaved}
       />
     );
     expect(screen.getByText('Overdue tasks')).toBeTruthy();
@@ -219,7 +264,7 @@ describe('PrioritizationTab', () => {
       <PrioritizationTab
         habitatId="b1"
         boardPrioritizationSettings={emptySettings}
-        onUpdate={mockOnUpdate}
+        onSaved={mockOnSaved}
       />
     );
     expect(screen.getByText('No rules configured. Add a rule to start auto-prioritizing tasks.')).toBeTruthy();
@@ -230,7 +275,7 @@ describe('PrioritizationTab', () => {
       <PrioritizationTab
         habitatId="b1"
         boardPrioritizationSettings={defaultSettings}
-        onUpdate={mockOnUpdate}
+        onSaved={mockOnSaved}
       />
     );
     expect(screen.getByText(/overdue by 1d/)).toBeTruthy();
@@ -242,7 +287,7 @@ describe('PrioritizationTab', () => {
       <PrioritizationTab
         habitatId="b1"
         boardPrioritizationSettings={defaultSettings}
-        onUpdate={mockOnUpdate}
+        onSaved={mockOnSaved}
       />
     );
     const addBtn = screen.getByText('Add Rule');
@@ -256,7 +301,7 @@ describe('PrioritizationTab', () => {
       <PrioritizationTab
         habitatId="b1"
         boardPrioritizationSettings={defaultSettings}
-        onUpdate={mockOnUpdate}
+        onSaved={mockOnSaved}
       />
     );
     fireEvent.click(screen.getByText('Edit'));
@@ -274,7 +319,7 @@ describe('PrioritizationTab', () => {
       <PrioritizationTab
         habitatId="b1"
         boardPrioritizationSettings={multiRuleSettings}
-        onUpdate={mockOnUpdate}
+        onSaved={mockOnSaved}
       />
     );
     expect(screen.getByText('Overdue tasks')).toBeTruthy();
@@ -289,7 +334,7 @@ describe('PrioritizationTab', () => {
       <PrioritizationTab
         habitatId="b1"
         boardPrioritizationSettings={defaultSettings}
-        onUpdate={mockOnUpdate}
+        onSaved={mockOnSaved}
       />
     );
     const toggles = screen.getAllByTestId(/toggle-/);
@@ -302,7 +347,7 @@ describe('PrioritizationTab', () => {
       <PrioritizationTab
         habitatId="b1"
         boardPrioritizationSettings={compositeSettings}
-        onUpdate={mockOnUpdate}
+        onSaved={mockOnSaved}
       />
     );
     fireEvent.click(screen.getByText('Edit'));
@@ -315,7 +360,7 @@ describe('PrioritizationTab', () => {
       <PrioritizationTab
         habitatId="b1"
         boardPrioritizationSettings={defaultSettings}
-        onUpdate={mockOnUpdate}
+        onSaved={mockOnSaved}
       />
     );
     fireEvent.click(screen.getByText('Advanced Mode (JSON)'));
@@ -332,7 +377,7 @@ describe('PrioritizationTab', () => {
         ref={ref}
         habitatId="b1"
         boardPrioritizationSettings={defaultSettings}
-        onUpdate={mockOnUpdate}
+        onSaved={mockOnSaved}
       />
     );
     fireEvent.click(screen.getByText('Advanced Mode (JSON)'));
@@ -356,7 +401,7 @@ describe('PrioritizationTab', () => {
         ref={ref}
         habitatId="b1"
         boardPrioritizationSettings={defaultSettings}
-        onUpdate={mockOnUpdate}
+        onSaved={mockOnSaved}
       />
     );
     fireEvent.click(screen.getByText('Advanced Mode (JSON)'));
@@ -373,9 +418,7 @@ describe('PrioritizationTab', () => {
   });
 
   it('save via ref calls API with visual state', async () => {
-    mockUpdate.mockResolvedValue({
-      board: { ...defaultSettings, id: 'b1', name: 'Test', description: '' },
-    });
+    mockUpdate.mockResolvedValue({ rules: defaultSettings });
 
     const ref = React.createRef<{ save: () => Promise<void> }>();
     render(
@@ -383,7 +426,7 @@ describe('PrioritizationTab', () => {
         ref={ref}
         habitatId="b1"
         boardPrioritizationSettings={defaultSettings}
-        onUpdate={mockOnUpdate}
+        onSaved={mockOnSaved}
       />
     );
 
@@ -394,19 +437,64 @@ describe('PrioritizationTab', () => {
     expect(mockUpdate).toHaveBeenCalledWith(
       'b1',
       expect.objectContaining({
-        prioritizationSettings: expect.objectContaining({
-          enabled: true,
-          rules: expect.any(Array),
-        }),
+        enabled: true,
+        rules: expect.any(Array),
       })
     );
     expect(mockNotifySuccess).toHaveBeenCalledWith('Prioritization rules saved');
   });
 
+  it('reports a persisted save even if the parent update fails', async () => {
+    mockUpdate.mockResolvedValueOnce({ rules: defaultSettings });
+    const ref = React.createRef<{ save: () => Promise<void> }>();
+    render(
+      <PrioritizationTab
+        ref={ref}
+        habitatId="b1"
+        boardPrioritizationSettings={defaultSettings}
+        onSaved={() => { throw new Error('Parent update failed'); }}
+      />
+    );
+
+    await act(async () => {
+      await expect(ref.current!.save()).rejects.toThrow('Parent update failed');
+    });
+    expect(mockNotifySuccess).toHaveBeenCalledWith('Prioritization rules saved');
+    expect(mockNotifyError).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('clears validation for a draft replaced by an in-flight save response', async () => {
+    let finishSave!: (response: { rules: PrioritizationSettings }) => void;
+    mockUpdate.mockReturnValueOnce(new Promise((resolve) => { finishSave = resolve; }));
+    const ref = React.createRef<{ save: () => Promise<void> }>();
+    render(
+      <PrioritizationTab
+        ref={ref}
+        habitatId="b1"
+        boardPrioritizationSettings={defaultSettings}
+        onSaved={mockOnSaved}
+      />
+    );
+
+    fireEvent.click(screen.getByText('Advanced Mode (JSON)'));
+    const editor = screen.getByTestId('prio-rules-editor');
+    const saving = ref.current!.save();
+    fireEvent.change(editor, { target: { value: '{' } });
+    expect(screen.getByRole('alert').textContent).toContain('Invalid JSON');
+
+    await act(async () => {
+      finishSave({ rules: defaultSettings });
+      await saving;
+    });
+
+    expect(editor).toHaveProperty('value', JSON.stringify(defaultSettings.rules, null, 2));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(mockNotifySuccess).toHaveBeenCalledWith('Prioritization rules saved');
+  });
+
   it('save with advanced open validates JSON first', async () => {
-    mockUpdate.mockResolvedValue({
-        habitat: { id: 'b1', name: 'Test', description: '' },
-      });
+    mockUpdate.mockResolvedValue({ rules: defaultSettings });
 
     const ref = React.createRef<{ save: () => Promise<void> }>();
     render(
@@ -414,7 +502,7 @@ describe('PrioritizationTab', () => {
         ref={ref}
         habitatId="b1"
         boardPrioritizationSettings={defaultSettings}
-        onUpdate={mockOnUpdate}
+        onSaved={mockOnSaved}
       />
     );
 
@@ -433,9 +521,7 @@ describe('PrioritizationTab', () => {
   });
 
   it('reorders rules on drag end', async () => {
-    mockUpdate.mockResolvedValue({
-        habitat: { id: 'b1', name: 'Test', description: '' },
-      });
+    mockUpdate.mockResolvedValue({ rules: defaultSettings });
 
     const ref = React.createRef<{ save: () => Promise<void> }>();
     render(
@@ -443,7 +529,7 @@ describe('PrioritizationTab', () => {
         ref={ref}
         habitatId="b1"
         boardPrioritizationSettings={multiRuleSettings}
-        onUpdate={mockOnUpdate}
+        onSaved={mockOnSaved}
       />
     );
 
@@ -458,12 +544,10 @@ describe('PrioritizationTab', () => {
     expect(mockUpdate).toHaveBeenCalledWith(
       'b1',
       expect.objectContaining({
-        prioritizationSettings: expect.objectContaining({
-          rules: expect.arrayContaining([
-            expect.objectContaining({ id: 'rule-2', priority: 0 }),
-            expect.objectContaining({ id: 'rule-1', priority: 1 }),
-          ]),
-        }),
+        rules: expect.arrayContaining([
+          expect.objectContaining({ id: 'rule-2', priority: 0 }),
+          expect.objectContaining({ id: 'rule-1', priority: 1 }),
+        ]),
       })
     );
   });

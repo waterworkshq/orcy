@@ -26,8 +26,10 @@
  *      remain byte-identical as outer dispatchers; this section still guards
  *      the inline-aggregate publication contract.
  */
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { mkdir, writeFile, rm } from "node:fs/promises";
+import { describe, it, expect, beforeEach, afterEach, vi, onTestFinished } from "vitest";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { eq, sql } from "drizzle-orm";
 import { closeDb, getDb, initTestDb } from "../db/index.js";
 import {
@@ -210,8 +212,8 @@ function countRows() {
 
 /** Write + load a temp plugin; returns the tmp dir for cleanup. */
 async function writePlugin(name: string, moduleBody: string): Promise<string> {
-  const tmpDir = `/tmp/test-t9a10m1-${name}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  await mkdir(tmpDir, { recursive: true });
+  const tmpDir = await mkdtemp(join(tmpdir(), `test-t9a10m1-${name}-`));
+  onTestFinished(() => rm(tmpDir, { recursive: true, force: true }));
   await writeFile(`${tmpDir}/${name}.mjs`, `export default ${moduleBody};`);
   pluginManager.setPluginDirectory(tmpDir);
   await pluginManager.loadPlugins();

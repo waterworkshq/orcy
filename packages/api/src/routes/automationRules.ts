@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
+import { APPROVAL_GATED_EVENTS } from "../models/automationEventApproval.js";
 import * as ruleRepo from "../repositories/automationRule.js";
 import * as runRepo from "../repositories/automationRuleRun.js";
 import * as deliveryRepo from "../repositories/automationRuleDelivery.js";
@@ -148,7 +149,7 @@ export async function automationRoutes(fastify: FastifyInstance): Promise<void> 
         cooldownSeconds: parsed.data.cooldownSeconds,
         maxRunsPerHour: parsed.data.maxRunsPerHour,
         createdBy: request.user!.id,
-      });
+      }, { approveEvent: true });
     },
   );
 
@@ -157,7 +158,9 @@ export async function automationRoutes(fastify: FastifyInstance): Promise<void> 
     "/automation-rules/:ruleId",
     { config: { authPolicy: "local_actor" } },
     async (request, _reply) => {
-      const rule = ruleRepo.getAutomationRuleById(request.params.ruleId);
+      const rule = request.agent
+        ? ruleRepo.getAutomationRuleById(request.params.ruleId)
+        : ruleRepo.getAutomationRuleForReview(request.params.ruleId);
       if (!rule) throw notFound("Rule not found");
       await authorizeRuleAccess(request, rule);
       if (request.agent) return projectRuleForAgent(rule);
@@ -201,6 +204,31 @@ export async function automationRoutes(fastify: FastifyInstance): Promise<void> 
     },
   );
 
+  const eventApprovalSchema = z.object({
+    eventType: z.enum(APPROVAL_GATED_EVENTS),
+    revisionId: z.uuid().nullable(),
+  }).strict();
+
+  fastify.post<{ Params: { ruleId: string } }>(
+    "/automation-rules/:ruleId/approve-event",
+    { config: { authPolicy: "human" } },
+    async (request) => {
+      const parsed = eventApprovalSchema.safeParse(request.body);
+      if (!parsed.success) {
+        throw badRequest("Validation failed", parsed.error.flatten());
+      }
+      const rule = ruleRepo.getAutomationRuleById(request.params.ruleId);
+      if (!rule) throw notFound("Rule not found");
+      await checkHabitatAccess(request, rule.habitatId);
+      return ruleRepo.approveAutomationEvent({
+        ruleId: rule.id,
+        habitatId: rule.habitatId,
+        ...parsed.data,
+        author: { type: "human", id: request.user!.id },
+      });
+    },
+  );
+
   // Enable/Disable — CS-56 T2: an enable request also re-validates the
   // rule's persisted condition tree. Rules whose condition JSON predates
   // the schema (or was authored outside the route surface) and is now
@@ -212,14 +240,7 @@ export async function automationRoutes(fastify: FastifyInstance): Promise<void> 
     async (request, _reply) => {
       const existing = ruleRepo.getAutomationRuleById(request.params.ruleId);
       if (!existing) throw notFound("Rule not found");
-      const outcome = validatePersistedCondition(existing.condition);
-      if (!outcome.valid) {
-        throw badRequest(
-          "Stored condition is invalid and must be repaired before the rule can be enabled",
-          { issues: outcome.issues, diagnostic: outcome.diagnostic },
-        );
-      }
-      return ruleRepo.setRuleEnabled(request.params.ruleId, true);
+      return ruleRepo.setRuleEnabled(request.params.ruleId, true, request.user!.id);
     },
   );
 

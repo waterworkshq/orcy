@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useCallback, useImperativeHandle, forwardRef } from "react";
+import React, { useState, useRef, useLayoutEffect, useCallback, useImperativeHandle, forwardRef } from "react";
+import { replaceEqualDeep, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   DndContext,
   type DragEndEvent,
@@ -13,9 +14,11 @@ import { CSS } from "@dnd-kit/utilities";
 import { GripVertical, Trash2, Plus, ChevronDown, ChevronRight, AlertTriangle } from "lucide-react";
 import { ToggleSwitch } from "../../ui/ToggleSwitch.js";
 import { Button } from "../../ui/Button.js";
-import { useHabitatSettingsSaver } from "../../../hooks/useHabitatSettingsSaver.js";
+import { api } from "../../../api/index.js";
+import { queryKeys } from "../../../lib/queryKeys.js";
+import { notify } from "../../../lib/toast.js";
+import { useSessionLiveness } from "../../../lib/sessionState.js";
 import type {
-  PublicHabitat,
   PrioritizationSettings,
   PrioritizationRule,
   PrioritizationRuleCondition,
@@ -24,9 +27,10 @@ import type {
 
 interface PrioritizationTabProps {
   habitatId: string;
+  isActive?: boolean;
   boardPrioritizationSettings: PrioritizationSettings | null;
-  onUpdate: (habitat: PublicHabitat) => void;
-  onSavingChange?: (saving: boolean) => void;
+  onSaved: (settings: PrioritizationSettings) => void;
+  onSaveAvailabilityChange?: (available: boolean) => void;
 }
 
 export interface PrioritizationTabHandle {
@@ -558,7 +562,7 @@ function SortableRuleCard({
 
 export const PrioritizationTab = forwardRef<PrioritizationTabHandle, PrioritizationTabProps>(
   function PrioritizationTab(
-    { habitatId, boardPrioritizationSettings, onUpdate, onSavingChange },
+    { habitatId, isActive = true, boardPrioritizationSettings, onSaved, onSaveAvailabilityChange },
     ref,
   ) {
     const [enabled, setEnabled] = useState(true);
@@ -569,28 +573,46 @@ export const PrioritizationTab = forwardRef<PrioritizationTabHandle, Prioritizat
     const [advancedOpen, setAdvancedOpen] = useState(false);
     const [advancedText, setAdvancedText] = useState("");
     const [validationError, setValidationError] = useState<string | null>(null);
+    const lastRead = useRef<{ habitatId: string; settings: PrioritizationSettings } | null>(null);
 
-    const { saving, saveSettings } = useHabitatSettingsSaver({ habitatId, onUpdate });
+    const isSessionActive = useSessionLiveness();
 
-    useEffect(() => {
-      onSavingChange?.(saving);
-    }, [saving, onSavingChange]);
+    const queryClient = useQueryClient();
+    const rulesQuery = useQuery({
+      queryKey: queryKeys.habitats.prioritizationRules(habitatId),
+      queryFn: async ({ signal }) =>
+        (await api.habitats.getPrioritizationRules(habitatId, signal)).rules,
+      enabled: isActive && boardPrioritizationSettings === null,
+      refetchOnWindowFocus: false,
+      staleTime: 0,
+    });
+    const initialSettings = boardPrioritizationSettings ?? rulesQuery.data;
+    const rulesLoadFailed = boardPrioritizationSettings === null && rulesQuery.isError;
+    const rulesLoading = boardPrioritizationSettings === null && rulesQuery.isFetching;
+    const canSave = Boolean(initialSettings) && !rulesLoadFailed && !rulesLoading;
 
-    useEffect(() => {
-      if (boardPrioritizationSettings) {
-        setEnabled(boardPrioritizationSettings.enabled);
-        setFallbackToManual(boardPrioritizationSettings.fallbackToManual);
-        setEvaluateInterval(boardPrioritizationSettings.evaluateIntervalMinutes.toString());
-        setRules(boardPrioritizationSettings.rules);
-      } else {
-        setEnabled(false);
-        setFallbackToManual(true);
-        setEvaluateInterval("5");
-        setRules([]);
+    useLayoutEffect(() => {
+      onSaveAvailabilityChange?.(canSave);
+    }, [canSave, onSaveAvailabilityChange]);
+
+    useLayoutEffect(() => {
+      if (!initialSettings) return;
+      const previous = lastRead.current;
+      if (
+        previous?.habitatId === habitatId &&
+        replaceEqualDeep(previous.settings, initialSettings) === previous.settings
+      ) {
+        return;
       }
+      lastRead.current = { habitatId, settings: initialSettings };
+      setEnabled(initialSettings.enabled);
+      setFallbackToManual(initialSettings.fallbackToManual);
+      setEvaluateInterval(String(initialSettings.evaluateIntervalMinutes));
+      setRules(initialSettings.rules);
+      setAdvancedText(JSON.stringify(initialSettings.rules, null, 2));
       setValidationError(null);
       setExpandedId(null);
-    }, [boardPrioritizationSettings]);
+    }, [habitatId, initialSettings]);
 
     const sensors = useSensors(
       useSensor(PointerSensor, { activationConstraint: { distance: 8 } }),
@@ -654,6 +676,7 @@ export const PrioritizationTab = forwardRef<PrioritizationTabHandle, Prioritizat
     }
 
     const handleSave = useCallback(async () => {
+      if (!canSave) return;
       setValidationError(null);
 
       let rulesToSave = rules;
@@ -681,23 +704,53 @@ export const PrioritizationTab = forwardRef<PrioritizationTabHandle, Prioritizat
             return;
           }
           rulesToSave = parsed;
-          setRules(parsed);
         } catch (e) {
           setValidationError(`Invalid JSON: ${(e as Error).message}`);
           return;
         }
       }
 
+      const interval = Number(evaluateInterval);
+      if (!Number.isSafeInteger(interval) || interval < 1) {
+        setValidationError("Enter a positive whole number for the evaluation interval.");
+        return;
+      }
+
       const settings: PrioritizationSettings = {
         enabled,
-        evaluateIntervalMinutes: parseInt(evaluateInterval, 10) || 5,
+        evaluateIntervalMinutes: interval,
         rules: rulesToSave,
         fallbackToManual,
       };
 
-      await saveSettings({ prioritizationSettings: settings }, "Prioritization rules saved");
+      let saved: PrioritizationSettings;
+      try {
+        ({ rules: saved } = await api.habitats.updatePrioritizationRules(habitatId, settings));
+        if (!saved) throw new Error("The server did not return saved prioritization rules");
+      } catch (err) {
+        if (!isSessionActive()) return;
+        const message =
+          err instanceof Error && err.message ? err.message : "Failed to save prioritization rules";
+        setValidationError(message);
+        notify.error(message);
+        return;
+      }
+      if (!isSessionActive()) return;
+      setEnabled(saved.enabled);
+      setFallbackToManual(saved.fallbackToManual);
+      setEvaluateInterval(String(saved.evaluateIntervalMinutes));
+      setRules(saved.rules);
+      setAdvancedText(JSON.stringify(saved.rules, null, 2));
+      setValidationError(null);
+      queryClient.setQueryData(queryKeys.habitats.prioritizationRules(habitatId), saved);
+      notify.success("Prioritization rules saved");
+      onSaved(saved);
     }, [
-      saveSettings,
+      canSave,
+      habitatId,
+      isSessionActive,
+      onSaved,
+      queryClient,
       enabled,
       evaluateInterval,
       rules,
@@ -708,6 +761,19 @@ export const PrioritizationTab = forwardRef<PrioritizationTabHandle, Prioritizat
 
     useImperativeHandle(ref, () => ({ save: handleSave }), [handleSave]);
 
+    if (!canSave) {
+      return rulesLoadFailed ? (
+        <div className="space-y-2">
+          <p role="alert" className="text-sm text-destructive">Failed to load prioritization rules.</p>
+          <Button loading={rulesQuery.isFetching} onClick={() => void rulesQuery.refetch()}>
+            Retry
+          </Button>
+        </div>
+      ) : (
+        <p role="status" className="text-sm text-muted-foreground">Loading prioritization rules…</p>
+      );
+    }
+
     return (
       <div className="space-y-4">
         <div className="flex items-center justify-between">
@@ -717,7 +783,11 @@ export const PrioritizationTab = forwardRef<PrioritizationTabHandle, Prioritizat
               Automatically adjust task priorities based on configurable rules
             </p>
           </div>
-          <ToggleSwitch checked={enabled} onChange={(val) => setEnabled(val)} />
+          <ToggleSwitch
+            checked={enabled}
+            onChange={setEnabled}
+            aria-label="Enable Prioritization Engine"
+          />
         </div>
 
         {enabled && (
@@ -731,7 +801,6 @@ export const PrioritizationTab = forwardRef<PrioritizationTabHandle, Prioritizat
                   id="prio-eval-interval"
                   type="number"
                   min={1}
-                  max={60}
                   value={evaluateInterval}
                   onChange={(e) => setEvaluateInterval(e.target.value)}
                   className="mt-1 block w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm"
@@ -811,11 +880,6 @@ export const PrioritizationTab = forwardRef<PrioritizationTabHandle, Prioritizat
                     className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm font-mono"
                     spellCheck={false}
                   />
-                  {validationError && (
-                    <p data-testid="prio-validation-error" className="text-sm text-destructive">
-                      {validationError}
-                    </p>
-                  )}
                   <p className="text-xs text-muted-foreground">
                     Condition types: overdue, sla_approaching, due_soon, pending_duration,
                     dependency_count, rejection_count, mission_status, agent_idle, label_match,
@@ -828,6 +892,11 @@ export const PrioritizationTab = forwardRef<PrioritizationTabHandle, Prioritizat
               )}
             </div>
           </div>
+        )}
+        {validationError && (
+          <p data-testid="prio-validation-error" role="alert" className="text-sm text-destructive">
+            {validationError}
+          </p>
         )}
       </div>
     );

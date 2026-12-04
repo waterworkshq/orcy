@@ -14,7 +14,7 @@ import {
   Store,
   PollLoop,
   SessionManager,
-  recoverSessions,
+  recoverStartupSessions,
 } from "@orcy/daemon";
 
 const PID_FILE = path.join(ORCY_PATHS.run, "daemon.pid");
@@ -389,9 +389,20 @@ export function registerDaemonCommands(program: any) {
 
           console.log(`Daemon ${creds.daemonId} starting...`);
           console.log(`Agents: ${creds.agents.map((a) => a.name).join(", ")}`);
-          console.log(`Max concurrent: ${config.maxConcurrent}`);
-
-          const recoveryResults = await recoverSessions(apiClient, creds.agents);
+          const { registeredLimit, recoveryResults } = await recoverStartupSessions(apiClient, creds.agents);
+          // Match the existing poll behavior: NaN and nonpositive values issue no claims.
+          const localLimit = Math.max(0, config.maxConcurrent || 0);
+          if (Number.isNaN(config.maxConcurrent)) {
+            console.warn("Warning: --max-concurrent did not parse as a number. The daemon will not claim work.");
+          }
+          // Claim admission stops when the whole active-session count reaches the stored quota.
+          const serverLimit = registeredLimit === undefined ? undefined : Math.max(0, Math.ceil(registeredLimit));
+          const effectiveLimit = serverLimit === undefined && localLimit > 0
+            ? "unknown"
+            : Math.min(localLimit, serverLimit ?? localLimit);
+          console.log(
+            `Effective polling cap: ${effectiveLimit} (local: ${localLimit}, registered: ${registeredLimit ?? "unavailable"})`,
+          );
           if (recoveryResults.length > 0) {
             console.log(`Recovered ${recoveryResults.length} session(s):`);
             for (const r of recoveryResults) {

@@ -179,7 +179,7 @@ export const MISSION_DISPATCH_TOOL: Tool = createDispatchTool({
     },
     includeHealthSnapshots: {
       type: "boolean",
-      description: "Include habitat health snapshots in audit evidence bundles",
+      description: "Opt in to the habitat health-snapshot source for audit projection. Habitat-level snapshots are outside the target scope and are not returned in the bundle.",
     },
   },
 });

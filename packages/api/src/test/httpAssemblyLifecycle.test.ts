@@ -17,6 +17,7 @@
  * behavior is pinned by the characterization and policy suites.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { tmpdir } from "node:os";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import {
@@ -32,7 +33,7 @@ let priorUiPath: string | undefined;
 
 beforeAll(async () => {
   priorUiPath = process.env.ORCY_UI_PATH;
-  noUiDir = await mkdtemp(path.join("/tmp", "assembly-lifecycle-noui-"));
+  noUiDir = await mkdtemp(path.join(tmpdir(), "assembly-lifecycle-noui-"));
   await rm(noUiDir, { recursive: true, force: true }); // existsSync must be false
   process.env.ORCY_UI_PATH = noUiDir;
 });

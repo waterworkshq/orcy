@@ -454,10 +454,10 @@ Export a versioned snapshot of a Habitat. The portable document uses the
 canonical Habitat/Mission vocabulary (`habitat.columns`,
 `habitat.missions`, `habitat.comments`, `habitat.templates`,
 `habitat.webhooks`) so the same export shape round-trips through
-import. Secret-bearing webhook fields are redacted (`url`, `headers`)
-before the response leaves the server. The export carries every accepted
-mission's progress at export time — re-import may regenerate progress on
-the next calculate.
+import. The response masks embedded userinfo in webhook URLs and redacts
+sensitive webhook headers. Unselected sections are empty arrays.
+Selecting `comments` includes the full Task comment history even when
+`missions` is omitted.
 
 **Auth:** Human JWT required.
 
@@ -465,7 +465,7 @@ the next calculate.
 
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
-| `include` | csv | `columns,missions,comments,templates` | Comma-separated list of export sections. Including `webhooks` adds redacted webhook entries |
+| `include` | csv | `columns,missions,comments,templates,webhooks` | Comma-separated list of export sections |
 
 **Response `200`:**
 
@@ -491,14 +491,23 @@ the next calculate.
 
 ### POST /habitats/import
 
-Create a new Habitat from an export document (versions 1 and 2 are
-supported). Returns the canonical `{ habitat, columns, imported,
-warnings }` shape. Import deduplicates existing missions by title and
-emits `habitat.created` after commit.
+Create a new Habitat from an export document or import manifest.
 
 **Auth:** Human JWT required.
 
-**Request:** `HabitatExportData` payload (see `GET /habitats/:id/export`).
+**Request:** A legacy `HabitatExportData` payload (see `GET /habitats/:id/export`)
+or a v3 manifest with `mode: "new"`.
+
+For a new Habitat, a `blocks` reference to another Mission and that Mission's
+reciprocal `dependsOn` reference describe one edge. Either declaration is
+sufficient. Legacy exports refer to Missions by title, while v3 manifests use
+`blocksSourceIds` and `dependsOnSourceIds`. When a v3 manifest includes a
+`dependencies` envelope, preflight rejects cycles in the normalized Mission
+graph. Without that envelope, a fresh import returns HTTP 422 with
+`outcome: "rejected_preflight"` and error code `cycle_detected` if a new edge
+from a `blocks` reference belongs to a cycle. An edge already declared by
+`dependsOn` counts once. Cycles made entirely of `dependsOn`
+declarations remain admissible without the envelope.
 
 This route raises the request collection cap to 16,384 elements or keys per
 collection (see [Request Collection Cap](#request-collection-cap)), so that a
@@ -510,17 +519,30 @@ reach it inside the body limit.
 
 ```json
 {
-  "habitat": { "id": "...", "name": "...", "...": "..." },
-  "columns": [ { "id": "...", "name": "...", "...": "..." } ],
-  "imported": {
+  "outcome": "published",
+  "importAttempt": { "id": "...", "state": "published" },
+  "habitatId": "...",
+  "importedCounts": {
     "missions": 12,
     "tasks": 84,
     "comments": 0,
     "templates": 2
-  },
-  "warnings": []
+  }
 }
 ```
+
+**Response `422` — Mission dependency cycle.** The response includes
+`outcome: "rejected_preflight"`, `importAttemptId`, and an `errors` entry with
+field `dependencies` and code `cycle_detected`. For a cycle introduced by a
+`blocks` reference without a `dependencies` envelope, the message names the
+blocking Mission first. Each Mission is identified by its one-based position
+in the manifest's Mission list after legacy adaptation and a source ID preview
+limited to 80 UTF-16 code units before any ellipsis. Control and format
+characters and line and paragraph separators appear as spaces in the preview.
+The blocking Mission's `blocks` or `blocksSourceIds` list contains the
+reference to remove.
+The import leaves a rejected attempt record. It writes no Habitat, Mission,
+or Mission dependency rows.
 
 **Response `400` — `AMBIGUOUS_LEGACY_TITLE`:** A legacy v1/v2 export
 contains a title-based reference that matches multiple Tasks or Missions,
@@ -1359,33 +1381,97 @@ Configurable rules engine that automatically recalculates task priorities based 
 
 ### GET /habitats/:id/rules
 
-Get the current prioritization rules for a habitat.
+Get the current prioritization settings for a habitat. When no configuration is stored, this endpoint returns the built-in defaults.
 
 **Auth:** Agent API key OR JWT
 
-**Response `200`:**
+**Response `200` (built-in defaults):**
 
 ```json
 {
-  "enabled": true,
-  "evaluateIntervalMinutes": 15,
-  "fallbackToManual": true,
-  "rules": [
-    {
-      "id": "overdue-critical",
-      "name": "Bump overdue tasks to critical",
-      "enabled": true,
-      "condition": { "type": "overdue" },
-      "action": { "type": "set_priority", "value": "critical" },
-      "priority": 1
-    }
-  ]
+  "rules": {
+    "enabled": true,
+    "evaluateIntervalMinutes": 5,
+    "rules": [
+      {
+        "id": "default-overdue",
+        "name": "Overdue tasks → critical",
+        "enabled": true,
+        "condition": {
+          "type": "overdue"
+        },
+        "action": {
+          "type": "set_priority",
+          "value": "critical"
+        },
+        "priority": 1
+      },
+      {
+        "id": "default-sla-approaching",
+        "name": "SLA approaching → high",
+        "enabled": true,
+        "condition": {
+          "type": "sla_approaching",
+          "withinHours": 4
+        },
+        "action": {
+          "type": "set_priority",
+          "value": "high"
+        },
+        "priority": 2
+      },
+      {
+        "id": "default-due-soon",
+        "name": "Due within 1 day → high",
+        "enabled": true,
+        "condition": {
+          "type": "due_soon",
+          "withinDays": 1
+        },
+        "action": {
+          "type": "set_priority",
+          "value": "high"
+        },
+        "priority": 3
+      },
+      {
+        "id": "default-pending-age",
+        "name": "Pending >72h → bump priority",
+        "enabled": true,
+        "condition": {
+          "type": "pending_duration",
+          "greaterThanHours": 72
+        },
+        "action": {
+          "type": "bump_priority",
+          "value": 1
+        },
+        "priority": 4
+      },
+      {
+        "id": "default-blocking-many",
+        "name": "Blocking 3+ tasks → score bonus",
+        "enabled": true,
+        "condition": {
+          "type": "dependency_count",
+          "greaterThan": 3,
+          "direction": "blocking"
+        },
+        "action": {
+          "type": "set_score_bonus",
+          "value": 15
+        },
+        "priority": 5
+      }
+    ],
+    "fallbackToManual": true
+  }
 }
 ```
 
 ### PUT /habitats/:id/rules
 
-Update prioritization rules.
+Update prioritization settings while preserving other Habitat settings. Habitat Settings uses this endpoint to save the Prioritization tab and reads persisted `prioritizationSettings` from the Habitat detail response when reopened. When the detail response has no stored settings, the editor loads the current rules through GET before allowing a save.
 
 **Auth:** JWT required (human)
 
@@ -1400,7 +1486,7 @@ Update prioritization rules.
 }
 ```
 
-**Response `200`:** Updated rules object.
+**Response `200`:** The persisted settings under the `rules` key, using the same envelope as GET. Invalid settings return `400`.
 
 ### POST /habitats/:id/rules/evaluate
 
@@ -3575,10 +3661,12 @@ If the intent write itself fails, interactive Stop returns an error and leaves t
 | Method | Path | Auth | Purpose |
 |--------|------|------|---------|
 | `POST` | `/daemon/register` | Registration token | Register daemon instance and daemon-owned agents |
-| `GET` | `/daemon/sessions` | `X-Daemon-Token` | List active sessions for this daemon |
+| `GET` | `/daemon/sessions` | `X-Daemon-Token` | List active sessions and the registered concurrency quota for this daemon |
 | `POST` | `/daemon/heartbeat` | `X-Daemon-Token` | Update daemon, agent, and session progress state |
 | `POST` | `/daemon/tasks/claim-next` | `X-Daemon-Token` | Claim next suggested task for an owned agent |
 | `PATCH` | `/daemon/sessions/:id` | `X-Daemon-Token` | Update daemon session status/progress |
+
+`GET /daemon/sessions` returns `{ sessions, maxConcurrent }`. The quota comes from the authenticated daemon's persisted registration and applies to server-side claims. Older servers may return only `sessions`.
 
 `claim-next` returns a `daemonSessionId` alongside task/worktree data. The daemon passes that ID to the session manager so process exit, timeout, and shutdown updates are written back to `daemon_sessions`. The claimed `task` object also carries `executionToken` — the claim-epoch token minted by this very claim (never re-fetched). The daemon embeds it in the spawned CLI's prompt (never in `.mcp.json` or any workdir file): the task arrives pre-claimed, and the CLI presents the token as `executionToken` on `start`/`submit`/`fail`/`release`.
 
@@ -5587,7 +5675,7 @@ CSV quotes fields containing carriage returns and prefixes an apostrophe to fiel
 Get a scoped audit evidence bundle for a task.
 
 **Auth:** Agent or Human
-**Query:** `includeHealthSnapshots` — `true` or `false`. `true` opts the habitat health-snapshot source into the audit projection; `false` (or omission) leaves it out. Habitat-level snapshot events are outside the task entity scope, so they are not returned here.
+**Query:** `includeHealthSnapshots` — `true` or `false`. `true` opts the habitat health-snapshot source into the audit projection; `false` (or omission) leaves it out. Repeated identical boolean values have the same effect as one value; conflicting `true` and `false` values return HTTP 400. Habitat-level snapshot events are outside the task entity scope, so they are not returned here.
 **Response `200`:** task target, canonical evidence events, warnings, and completeness summary.
 
 ### GET /missions/:missionId/audit/bundle
@@ -5595,7 +5683,7 @@ Get a scoped audit evidence bundle for a task.
 Get a scoped audit evidence bundle for a mission.
 
 **Auth:** Agent or Human
-**Query:** `includeHealthSnapshots` — `true` or `false`. `true` opts the habitat health-snapshot source into the audit projection; `false` (or omission) leaves it out. Habitat-level snapshot events are outside the mission entity scope, so they are not returned here.
+**Query:** `includeHealthSnapshots` — `true` or `false`. `true` opts the habitat health-snapshot source into the audit projection; `false` (or omission) leaves it out. Repeated identical boolean values have the same effect as one value; conflicting `true` and `false` values return HTTP 400. Habitat-level snapshot events are outside the mission entity scope, so they are not returned here.
 **Response `200`:** mission target, direct mission evidence, rolled-up task evidence, warnings, and completeness summary.
 
 ### GET /habitats/:id/audit/summary
@@ -6555,9 +6643,12 @@ rows. The top-level history and compatibility remain Mission-only. These
 additive Task fields are served by the API; clients must read them to detect
 child truncation and legacy evidence.
 
-Each `tasks[].taskId` is the exact persisted Task ID. Task URLs strip one
-leading `feat-`, so a stored ID that itself starts with `feat-` requires one
-additional `feat-` in the URL to address that row. Per-Task collection caps
+Each `tasks[].taskId` is the exact persisted Task ID. Use `taskIdForUrl` from
+`@orcy/shared` when putting that stored ID in a direct Task API path. The helper
+adds the prefix consumed by the route and encodes the path segment: stored
+`abc` becomes `feat-abc`, while stored `feat-abc` becomes `feat-feat-abc`.
+Use it once on a stored ID, not on an existing URL spelling. Existing route
+spellings remain supported. Per-Task collection caps
 do not bound the aggregate Mission response size; it grows with the number of
 authorized child Tasks and their materialized evidence.
 
@@ -7213,7 +7304,7 @@ Everything else is suppressed, including **Task and Mission deletion** (`task.de
 | `task.deleted` | `{ taskId }` | Task deleted |
 | `task.delegated` | `{ taskId, toAgentId }` | Task delegated to another agent |
 | `task.cloned` | `{ taskId, clonedTaskId }` | Task cloned |
-| `task.overdue` | `{ taskId }` | Task passed its due date |
+| `task.overdue` | `{ taskId, habitatId, detectedAt }` | Task's Mission deadline or SLA deadline passed, as detected by the periodic overdue scan |
 | `task.retry_scheduled` | `{ taskId }` | Retry scheduled for failed task |
 | `task.retry_executed` | `{ taskId }` | Retry executed |
 | `task.escalated` | `{ taskId, reason }` | Task escalated |
@@ -7243,6 +7334,8 @@ Everything else is suppressed, including **Task and Mission deletion** (`task.de
 | `column.wip_limit_reached` | `{ columnId, limit }` | WIP limit exceeded |
 | `code_evidence.updated` | `{ targetType, targetId, evidenceLinkId, changeKind }` | Code evidence link created, corrected, or gap reported |
 | `effort.updated` | `{ taskId, entryId, actorType, actorId, source, minutes }` | Effort entry logged or corrected |
+
+**`task.overdue` fields.** `taskId` is the overdue Task and `habitatId` is its Habitat, which is also the stream the event is published on. `detectedAt` is an ISO 8601 UTC timestamp (`YYYY-MM-DDTHH:mm:ss.sssZ`) recording when the periodic scan detected the condition for this published occurrence — not the deadline that made the Task overdue. The scan runs about once per minute, so while the process keeps running and the Task remains continuously overdue, `detectedAt` is the tick that first observed it. A process restart, or the Task leaving the overdue set and later re-entering it, republishes the event with a new `detectedAt`; the original detection time is not preserved.
 
 ### Reconnection
 
@@ -7280,6 +7373,8 @@ Remote participants are not admitted on recipient routes (`local_actor` accepts 
 
 Recipient actions are state transitions on a live delivery. **Cleared is the terminal state**: once a recipient clears a delivery, any further recipient action on it is rejected `409` at the route and by the writer's own statement-time predicate (a late action from a stale tab or a racing request cannot resurrect a dismissed delivery into the active inbox). All other transitions — including acknowledge → clear and snooze → acknowledge — remain allowed.
 
+New acknowledgements record the time from which the Habitat's configured `acknowledgedClearAfterDays` is measured. A scheduled sweep can clear an acknowledged delivery once that interval has elapsed; zero disables this clearance. A later acknowledgement resets the timestamp. Existing rows without a clearance timestamp are not retroactively changed.
+
 ### Admin Routes
 
 | Method | Route | Purpose |
@@ -7294,6 +7389,10 @@ Recipient actions are state transitions on a live delivery. **Cleared is the ter
 | POST | `/habitats/:hid/notifications/admin/migrate-legacy` | Migrate legacy prefs |
 | GET | `/habitats/:hid/notifications/admin/delivery-monitor` | Channel attempt monitor |
 
+**Digest schedule** — Hourly digests run every hour from API startup. Daily and weekly digests use the subscription's `localSendTime` (`HH:mm`) and `timezone` (an IANA zone, default UTC). Weekly digests run on Monday in that calendar. Midnight UTC applies when the matching recipient subscription has no send time or when the group comes solely from deliveries with a persisted daily or weekly cadence. The UTC weekly default runs on Monday. Invalid configured times or zones suspend calendar processing for that group. A repeated wall time uses its first instant. A skipped wall time uses the first valid instant after the gap.
+
+On startup, the scheduler considers only the latest due daily or weekly occurrence until the next local occurrence. Catch-up requires a pending or delivered item in the first 200 active inbox rows and a pending or delivered item that was already present at the due time. The item present at the due time can be outside the 200-row grouping window. Daily and weekly digests created by the calendar scheduler are deduplicated across restarts by Habitat, recipient, cadence, and local occurrence date. Earlier digest records lack an occurrence key, so the first startup after upgrading can create one additional digest for the same occurrence.
+
 **Subscription PUT/DELETE authority:** both `/api` and `/api/v1` require a human JWT and URL-Habitat access. These two writes recheck current Habitat existence and Team membership in the same immediate transaction as the target lookup and mutation; PUT also reads its updated row inside that transaction. Any current Team member (including a viewer) may use them on that Team's Habitat; authenticated humans may use them on personal Habitats. Target lookup and final mutation bind subscription ID **and** URL Habitat. PUT also binds its result read to both keys; DELETE returns a boolean derived from its scoped delete count. After the applicable validation and authorization checks pass, a foreign or absent subscription returns generic `404` `Subscription not found` for PUT, or `200 {"deleted":false}` for DELETE, with no subscription fields. Missing PUT deliberately changes from the previous repository-error `500` to `404`. An inaccessible URL Habitat remains `403`; a missing Habitat is `404`.
 
 PUT retains body-validation-before-target-lookup ordering and requires the authenticated user's `admin` role for an explicitly supplied `required` field (including `false`). This does not add a stored-required-row policy: same-Habitat callers retain the existing ability to disable a required row or delete it without editing its `required` flag. The trusted legacy preference migration continues to use its existing internal updater.
@@ -7305,6 +7404,8 @@ A clearance reads the event first, then commits the delivery's `cleared` transit
 A cleared delivery does not necessarily carry a history summary. The summary is written only when the event row was found, and it can fail after the transition is committed — in that case the delivery is left cleared with no summary recorded for it. The receipt reports the failure but does not roll the transition back.
 
 **History summary retention:** The scheduled clearance sweep expires only the cached event history summary when its latest successfully recorded `clearedAt` reaches the configured `historySummaryRetentionDays` age. Null or zero is unbounded; a summary without a valid ISO timestamp with an explicit timezone is retained. A later successful summary write resets its age. Event, delivery, and attempt records are retained independently; ordinary delivery clearance rules are unchanged.
+
+**Scheduled clearance reporting:** The daily clearance sweep handles each Habitat on its own. A Habitat with errors — an unreadable retention policy, a failed summary-expiry page, or a failed step for one delivery — is logged at error level with its Habitat ID, the deliveries it did clear, and its error strings, including when the run clears nothing. The run then logs one summary line with the count of failed Habitats beside the deliveries that cleared across every Habitat; a failed Habitat's own transitions stay in that count. A run without errors logs its summary line only when something cleared. A failure that aborts the whole sweep, such as an unreadable Habitat list, is logged as the sweep's error instead, with no per-Habitat line and no summary line. A per-Habitat line holds only the Habitat ID, that count, and the error strings.
 
 **Delivery monitor:** requires a human admin JWT and access to the requested Habitat (including current membership for a team-owned Habitat). Returns `{ attempts: NotificationDeliveryAttempt[] }` across all recipient types and IDs in that Habitat only. Attempts are ordered globally by `createdAt` descending, then `id` descending for ties; the limit applies to attempts, including multiple attempts for a single delivery. An empty Habitat or unmatched channel returns `{ attempts: [] }`.
 
@@ -7335,6 +7436,7 @@ Workflow automation engine — event-driven and scheduled rules with conditions,
 | PUT | `/automation-rules/:rid` | Update rule |
 | DELETE | `/automation-rules/:rid` | Delete rule + runs |
 | POST | `/automation-rules/:rid/enable` | Enable rule |
+| POST | `/automation-rules/:rid/approve-event` | Approve automatic execution for the reviewed event trigger |
 | POST | `/automation-rules/:rid/disable` | Disable rule |
 | POST | `/automation-rules/:rid/simulate` | Simulate (agent path: the restricted contract above — constrained read-only simulation; human simulation validates the effective condition—reporting an invalid stored tree as `conditionType: "invalid"` / `validation.valid: false` without evaluation and supporting valid `overrideCondition`—while retaining full response details and registered plugin-condition evaluation) |
 | POST | `/automation-rules/:rid/run` | Manual run |
@@ -7365,6 +7467,18 @@ Disposition contracts: a state race on either disposition returns **409 CONFLICT
 ### Event Types
 
 `task.rejected`, `task.overdue`, `task.priority_changed`, `task.review_assigned`, `task.review_completed`, `mission.status_changed`, `mission.progress`, `pulse.signal_posted`, `scheduled_task.failed`, `code_evidence.updated`, `anomaly.detected`, `sprint.started`, `sprint.completed`
+
+#### Approval for newly forwarded events
+
+`scheduled_task.failed`, `pulse.signal_posted`, and `code_evidence.updated` use the live Automation event lifecycle. Only ordinary local human or agent Habitat and Mission Pulse posts qualify. Targeted posts and replies in targeted threads, remote shared posts, and system or Automation signals are excluded. Scheduled Task failures forward from the initial execution, and Code Evidence events match against the affected Task or Mission. Approval applies to future qualifying events.
+
+Rules created through authorized rule authoring can use these triggers immediately when enabled. Rules already stored at upgrade need explicit approval even if they are enabled. To approve one:
+
+1. As a human with access to the rule's Habitat, fetch `GET /automation-rules/:rid`. Review the returned trigger, condition, and actions. For these event triggers, the response includes `eventApproval` with `eventType`, `revisionId` (possibly `null` for legacy rules), and `approved`.
+2. Send `POST /automation-rules/:rid/approve-event` with a JSON body containing the reviewed `eventType` and `revisionId`. A changed trigger or revision returns `409`. Fetch and review the rule again before submitting a new approval. Invalid request data or an invalid stored condition returns `400`. A caller without Habitat access receives `403`, and a missing rule returns `404`.
+3. If the rule is disabled, enable it with the usual bodyless `POST /automation-rules/:rid/enable`. Approval can be recorded while the rule is enabled or disabled.
+
+Updates involving a current or incoming affected trigger, approval requests, and enable requests for affected rules all require a human with access to the rule's Habitat. Changing the trigger clears its approval. Authorized edits that keep the trigger retain its existing approval state. Bodyless enable requests also retain that state. The manual-run and simulate routes continue to follow their own authorization and execution policies.
 
 ### Scan Types
 

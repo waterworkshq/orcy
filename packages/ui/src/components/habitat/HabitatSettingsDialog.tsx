@@ -110,6 +110,7 @@ export function HabitatSettingsDialog({
   const [exportOpen, setExportOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [tabSaving, setTabSaving] = useState(false);
+  const [canSavePrioritization, setCanSavePrioritization] = useState(false);
   // Fence close actions and failed-draft tracking to the dialog open/habitat instance.
   const instance = useMemo(
     () => ({ alive: open, hasFailedGeneralSave: false }),
@@ -300,9 +301,12 @@ export function HabitatSettingsDialog({
             <PrioritizationTab
               ref={prioritizationRef}
               habitatId={habitat.id}
+              isActive={open && activeTab === "prioritization"}
               boardPrioritizationSettings={habitat.prioritizationSettings}
-              onUpdate={handleOtherTabUpdate}
-              onSavingChange={handleTabSavingChange}
+              onSaveAvailabilityChange={setCanSavePrioritization}
+              onSaved={(prioritizationSettings) =>
+                handleOtherTabUpdate({ ...habitat, prioritizationSettings })
+              }
             />
           </div>
           <div className={activeTab !== "scheduled_tasks" ? "hidden" : ""}>
@@ -369,7 +373,11 @@ export function HabitatSettingsDialog({
             Cancel
           </Button>
           {hasSaveButton && (
-            <Button onClick={handleTabSave} loading={tabSaving}>
+            <Button
+              onClick={handleTabSave}
+              loading={tabSaving}
+              disabled={activeTab === "prioritization" && !canSavePrioritization}
+            >
               {SAVE_LABELS[activeTab]}
             </Button>
           )}

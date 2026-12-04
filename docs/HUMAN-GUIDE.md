@@ -35,6 +35,12 @@ When reviewers are assigned, their approvals are required for completion; review
 6. **Configure MCP** — Add the Orcy MCP server to your project's `.mcp.json`
 7. **Monitor and review** — Watch real-time updates, approve or reject submissions with feedback
 
+To change a Habitat's name, description, or automation settings, open **Habitat Settings** in the UI while signed in as a human with access to that Habitat. The CLI can read settings with `orcy habitat get-settings <habitatId>`; it does not provide a settings write command.
+
+## Using the Dashboard
+
+**Pod Base** opens the Dashboard for all Habitats. On a Dashboard link scoped to one Habitat, **Predictive Analytics** loads predictions and burndown alongside the main stats. If either request fails, choose **Retry predictive analytics** in that section. The main stats remain available when they have loaded successfully.
+
 ## Switching accounts
 
 Choose **Logout** from the user menu to return to sign-in. Logout immediately removes the local credential and clears cached account data, selections, notifications and the open task modal, even if the server logout request fails. Signing in or creating an account starts a fresh account view in the same tab; your theme preference is retained. Pending exports and attachment downloads from the retired account will not start a browser download, and its pending settings deletion will not redirect the new account. Completion and error notices from Habitat creation/deletion, Task creation/cloning/assignment/recovery, preference saves, integration changes and attachment/export actions are emitted only while their originating session remains active; later notices are suppressed after logout or account replacement. An action the server already accepted may still complete after logout.
@@ -661,6 +667,8 @@ orcy daemon stop            # Graceful shutdown
 
 Check `~/.orcy/logs/daemon.log` for session output. The daemon logs session completions and failures to the console.
 
+Standalone startup reports the effective polling cap alongside the local polling bound from `--max-concurrent` (default 4) and the quota read from the server. Look in the daemon log for detached starts. The reported cap is the lower of the local bound and the number of sessions the registered quota permits at startup. A quota of zero or less permits no claims. If a positive stored quota is fractional, the server lets the active session count reach the next whole number. Actual work also depends on available agents and active sessions. Overlapping polls can each count the same free local slots. If the server quota is unavailable, the daemon marks the combined cap unknown when local polling can claim work.
+
 The UI **Daemons** section shows registered daemons, online/offline/unknown state, managed agent count, active session count, host, and start/stop controls for the in-process engine. **Unknown** means an intent was recorded but its completion was not; it can remain after an API restart. Use **Retry Stop** to retry a failed final write while the API process that drained it is still running. For a supported, verifiable owner, **Recover** can mark the original record offline after the owner has exited and all of its active sessions are resolved. Recovery refuses when the owner cannot be verified or sessions are active or have unrecognized states; allow normal session recovery to finish and refresh before trying again. It never kills a process or releases a Task.
 
 A new heartbeat or a successful start clears the uncertainty. In-process agent credentials are retained only in memory; if unavailable after an API restart, register a new UI daemon or use the standalone CLI daemon. A replacement has a different record and does not clear the old one. Recoverable Stop ownership is recorded for UI registrations made by the current API process when the host supports verification. Other Stops, including a later Stop of a zero-agent row without a current registration, can leave ownerless intents that remain Unknown. Legacy intents and intents from unsupported or unobservable environments also stay Unknown. If Stop reports that database migrations are pending, resolve the migration blocker and restart the API before trying again; an interactive Stop leaves the daemon running until it can record its intent. API shutdown still attempts a bounded best-effort drain.
@@ -701,16 +709,51 @@ Drafts live only in the current editor. Opening another page or Habitat, switchi
 
 ## Plugin Enrollment
 
-Habitat admins can enroll habitat-scoped plugin contributions (detectors, lifecycle interceptors) via Habitat Settings → Plugins tab. Server operators control which detectors can be enrolled via the `ORCY_DETECTOR_ALLOWLIST` environment variable.
+A plugin can contribute behavior that belongs to a single habitat: signal detectors and lifecycle interceptors. Those two kinds are **habitat-scoped**; every other contribution kind is system-scoped and cannot be enrolled. An enrollment records one habitat-scoped contribution for one habitat. Enrollments are independent per habitat, while the plugin itself is loaded once for the whole API process. Creating an enrollment starts nothing by itself: new rows are stored **disabled**, and the plugin runtime dispatches only to enabled enrollments.
 
-To enable a detector:
+**Creation is API-only.** Habitat Settings → Plugins has no enrollment form; its empty state points you at the API and plugin manager. The tab is where loaded plugins, existing enrollments, and recent runs are meant to be reviewed — its current display defects are described below.
 
-1. Ensure the plugin is loaded (add to `PLUGINS_ENABLED` env and restart the API)
-2. Ensure the plugin ID is in `ORCY_DETECTOR_ALLOWLIST` (or set to `*` for open mode)
-3. Navigate to Habitat Settings → Plugins → enroll the contribution
-4. Toggle enabled
+The enrollment routes use the `local_actor` policy, so either local credential works — a human JWT (`Authorization: Bearer <jwt>`) or an agent API key (`X-Agent-API-Key`). Only the human credential is checked against habitat membership: a personal habitat admits any signed-in human, and a team habitat admits its members. An authenticated agent key is admitted for any existing habitat; agent credentials are not habitat-scoped on these routes. For a human, the membership check is the only habitat-level gate — there is no separate habitat-admin role requirement. Route list and policy: [API-ROUTES.md](API-ROUTES.md); credential details: [API.md § Authentication](API.md#authentication); storage and contract decisions: [ADR-0016](adr/0016-plugin-storage-enrollments-runs-quarantine-allowlist.md).
 
-Plugin run history (status, signals emitted, errors) is visible in the same tab. A contribution (detector, action, or pre-interceptor) that exceeds `ORCY_PLUGIN_QUARANTINE_THRESHOLD` runtime faults within a 60-second window is auto-quarantined and skipped on dispatch until a habitat admin re-enables it (ADR-0039).
+### Before you create an enrollment
+
+1. **The plugin must be loaded** by the API process that serves the habitat. Loading happens at boot: `PLUGINS_ENABLED` selects plugin directory names under `PLUGINS_DIR` (comma-separated; when unset, every discovered plugin loads), and changing it needs an API restart. `GET /api/v1/plugins` lists the loaded plugin ids with their versions, descriptions, and any load errors — it does not list contribution ids.
+2. **The contribution must be habitat-scoped** and belong to that loaded plugin. Detectors and lifecycle interceptors qualify. A system-scoped contribution is refused with `400 VALIDATION_ERROR` "Cannot enroll system-scoped contributions", and an unknown plugin or contribution id is refused with `400` naming the contribution and the plugin.
+3. **Detectors need server-operator approval.** `ORCY_DETECTOR_ALLOWLIST` gates signal detectors only; lifecycle interceptors are not gated. Unset or empty means no detector can be enrolled — the request answers `403 FORBIDDEN` with `Plugin '<pluginId>' not allowed by ORCY_DETECTOR_ALLOWLIST`. `*` allows every loaded detector; otherwise it is a comma-separated list of plugin ids (the manifest `id`, not the contribution id), whitespace-trimmed. Set it on the API server and restart so the process starts with the value. Field reference: [CONFIGURATION.md](CONFIGURATION.md).
+4. **Configuration is validated when you submit it.** `config` is optional. When the contribution declares a configuration schema in its manifest, the object is validated against it and a mismatch answers `400 VALIDATION_ERROR` "Config validation failed". When it declares none, the object is stored as sent; no reference plugin declares one today.
+
+### Create the enrollment
+
+```bash
+curl -X POST http://localhost:4000/api/v1/habitats/<habitatId>/plugins/enrollments \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer <jwt>" \
+  -d '{
+    "pluginId": "detector-regex-frustration",
+    "contributionId": "regex-frustration"
+  }'
+```
+
+The example uses the installer's default port (`4000`); a dev server defaults to `3000`. Substitute your API's host and port if you configured `PORT` differently.
+
+- `pluginId` — the loaded plugin's manifest `id` (`detector-regex-frustration` above).
+- `contributionId` — the contribution's own id exactly as the manifest declares it: `detectorId` for a detector, `interceptorId` for an interceptor (`regex-frustration` above). Read it from the plugin's manifest; neither the Settings tab nor the plugin catalog lists contribution ids.
+- `config` — optional object, validated as described above.
+
+The response is the stored row: `{ id, habitatId, pluginId, contributionId, contributionKind, enabled: 0, config, enrolledBy, enrolledAt, updatedAt, disabledAt, lastScannedAt }`. `id` is the enrollment id used by later calls. Only one enrollment exists per habitat, plugin, and contribution, so repeating the POST for the same trio fails instead of creating a second row.
+
+Refusals: `401 UNAUTHORIZED` without a local credential; `404 NOT_FOUND` when the habitat does not exist; `403 BOARD_ACCESS_DENIED` when a human cannot access a team habitat; `403` when the allowlist blocks a detector; and `400 VALIDATION_ERROR` for a malformed body, an unloaded plugin, an unknown or system-scoped contribution, or invalid config.
+
+### New enrollments are disabled, and enabling is currently blocked
+
+Creation always stores `enabled: 0`. Enabling, config updates, and removal are separate operations on the row (`PATCH` and `DELETE` on `.../enrollments/<enrollmentId>`), and the Settings tab's toggle and remove controls call the same routes. Two current defects block that follow-up:
+
+- **Enable and remove fail on an authorization-check defect.** `PATCH` and `DELETE` run the habitat access check with the enrollment id in the habitat position, so the check is evaluated against the wrong identifier and the call answers `404 NOT_FOUND` "Habitat not found" ([#266](https://github.com/waterworkshq/orcy/issues/266)). That holds for the Settings toggle and for direct API calls, so an enrollment cannot currently be enabled or removed through either surface.
+- **The Settings tab does not show enrollment state.** The served lists are bare arrays of rows with integer `enabled` and an `enrolledAt` field, while the tab reads wrapped objects and boolean/`createdAt` fields, so the enrollment and run sections stay empty even when rows exist ([#264](https://github.com/waterworkshq/orcy/issues/264)). Its plugin rows show version and description but not the plugin id or name.
+
+Until those are fixed, a created enrollment stays staged: it is readable from `GET /api/v1/habitats/<habitatId>/plugins/enrollments` (a bare array) and never dispatches, because dispatch requires an enabled row. Plan for the contribution to stay inactive.
+
+A contribution that reaches `ORCY_PLUGIN_QUARANTINE_THRESHOLD` runtime faults within a 60-second window is auto-quarantined and skipped on dispatch until its quarantine is cleared — `DELETE /api/v1/habitats/<habitatId>/plugins/<pluginKey>/quarantine`, using the `contributionKey` carried by the `plugin.quarantined` event (ADR-0039). Toggling the enrollment does not clear a quarantine.
 
 ## Triage (v0.23)
 
@@ -741,6 +784,10 @@ When agents repeatedly struggle with the same type of problem, Orcy's triage sys
 ### Habitat notification settings
 
 Open **Habitat Settings → Notifications** to edit the account email or notification preferences. **Save Notifications** updates the email only after you change it. To remove a saved address, clear the loaded field and save. If a read fails, use the retry button to reload those settings while keeping your edits. **Save Notifications** saves edits in the current preference scope. Switch back to the other scope to save its pending edits. When a save reports that only part of it succeeded, save again to retry the outstanding changes in the current scope or the account email.
+
+### Re-approve an existing Automation event rule
+
+Existing rules for Scheduled Task failures, ordinary Pulse posts, and Code Evidence updates need approval before those events can run their actions. A human with access to the rule's Habitat can review the stored condition and actions and approve that revision using the [Automation approval API](API.md#approval-for-newly-forwarded-events). Use the regular enable action separately if the rule is disabled.
 
 ### Automation notify authoring
 

@@ -627,7 +627,7 @@ Authority: `correct-code-evidence-link` and `resolve-gap` resolve the task's Mis
 
 ### Get Audit Evidence Bundle
 
-Scoped audit evidence bundle for the task (lifecycle, effort, evidence, and pipeline sources; optional habitat health snapshots).
+Scoped audit evidence bundle for the task (lifecycle, effort, evidence, and pipeline sources). The health snapshot option selects the habitat source, but habitat-level snapshots are outside Task and Mission bundle scopes and are not returned.
 
 ```
 orcy_habitat_task({ action: "get-audit-bundle", taskId: "uuid", includeHealthSnapshots: false })
@@ -871,19 +871,22 @@ orcy_review({ action: "remove_reviewer", taskId: "uuid", reviewerId: "user-uuid"
 
 Authored, versioned habitat knowledge pages. Query the signal surface before starting work in a domain. For authoring guidance, call `orcy_wiki_instructions()`.
 
+`get_authoring_context` takes a page-specific `pageId` for edit deltas, or a `from` + `to` date window for primitives in a new page's range.
+
 ```
-orcy_wiki({ action: "search", habitatId: "uuid", query: "auth" })
-orcy_wiki({ action: "get_page", pageId: "uuid" })
+orcy_wiki({ action: "search", habitatId: "uuid", query: "auth", limit: 10, offset: 0 })
+orcy_wiki({ action: "get_page", habitatId: "uuid", pageId: "uuid" })
 orcy_wiki({ action: "list_pages", habitatId: "uuid" })
-orcy_wiki({ action: "get_authoring_context", habitatId: "uuid" })
+orcy_wiki({ action: "get_authoring_context", habitatId: "uuid", pageId: "uuid" })
+orcy_wiki({ action: "get_authoring_context", habitatId: "uuid", from: "2026-01-01T00:00:00.000Z", to: "2026-01-08T00:00:00.000Z" })
 orcy_wiki({ action: "create_page", habitatId: "uuid", title: "...", content: "...", parentId: null, tags: [...] })
-orcy_wiki({ action: "save_version", pageId: "uuid", content: "...", editSummary: "..." })
-orcy_wiki({ action: "restore_version", pageId: "uuid", versionNumber: 3 })
-orcy_wiki({ action: "update_metadata", pageId: "uuid", parentId: null, tags: [...] })
-orcy_wiki({ action: "add_link", pageId: "uuid", targetType: "mission", targetId: "uuid", note: "..." })
-orcy_wiki({ action: "remove_link", pageId: "uuid", linkId: "link-uuid" })
-orcy_wiki({ action: "mark_no_update_needed", pageId: "uuid" })
-orcy_wiki({ action: "trigger_refresh", pageId: "uuid" })
+orcy_wiki({ action: "save_version", habitatId: "uuid", pageId: "uuid", title: "...", content: "...", editSummary: "..." })
+orcy_wiki({ action: "restore_version", habitatId: "uuid", pageId: "uuid", versionNumber: 3 })
+orcy_wiki({ action: "update_metadata", habitatId: "uuid", pageId: "uuid", parentId: null, tags: [...] })
+orcy_wiki({ action: "add_link", habitatId: "uuid", pageId: "uuid", targetType: "mission", targetId: "uuid", note: "..." })
+orcy_wiki({ action: "remove_link", habitatId: "uuid", pageId: "uuid", linkId: "link-uuid" })
+orcy_wiki({ action: "mark_no_update_needed", habitatId: "uuid", from: "2026-01-01T00:00:00.000Z", to: "2026-01-08T00:00:00.000Z" })
+orcy_wiki({ action: "trigger_refresh", habitatId: "uuid" })
 orcy_wiki({ action: "get_signal_surface", habitatId: "uuid" })
 ```
 

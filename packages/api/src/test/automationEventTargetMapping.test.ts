@@ -95,7 +95,7 @@ function createAlwaysRule(
     condition: overrides?.condition ?? ({ type: "always" } as AutomationCondition),
     actions: [{ type: "create_signal", content: "Mapping fired" }],
     createdBy: "test",
-  });
+  }, { approveEvent: true });
 }
 
 // ---------------------------------------------------------------------------

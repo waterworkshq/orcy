@@ -11710,6 +11710,18 @@
     },
     {
       "method": "POST",
+      "path": "/api/automation-rules/:ruleId/approve-event",
+      "surface": "api-deprecated",
+      "guards": [
+        "humanAuth"
+      ],
+      "authKind": "human",
+      "rawBodyEligible": false,
+      "source": "core",
+      "generatedTwin": false
+    },
+    {
+      "method": "POST",
       "path": "/api/automation-rules/:ruleId/disable",
       "surface": "api-deprecated",
       "guards": [
@@ -14058,6 +14070,18 @@
     {
       "method": "POST",
       "path": "/api/v1/automation-deliveries/:deliveryId/waive",
+      "surface": "api-v1",
+      "guards": [
+        "humanAuth"
+      ],
+      "authKind": "human",
+      "rawBodyEligible": false,
+      "source": "core",
+      "generatedTwin": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/automation-rules/:ruleId/approve-event",
       "surface": "api-v1",
       "guards": [
         "humanAuth"

@@ -5,5 +5,5 @@ interface MissionCodeEvidenceProps {
 }
 
 export function MissionCodeEvidence({ missionId }: MissionCodeEvidenceProps) {
-  return <CodeEvidencePanel targetType="mission" targetId={missionId} />;
+  return <CodeEvidencePanel key={missionId} targetType="mission" targetId={missionId} />;
 }

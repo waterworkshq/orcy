@@ -23,6 +23,7 @@
  *     and not one past it, and a real board export round trip passes.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { tmpdir } from "node:os";
 import { mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -463,7 +464,7 @@ describe("request collection cap in the production assembly", () => {
 
   beforeAll(async () => {
     priorUiPath = process.env.ORCY_UI_PATH;
-    noUiDir = await mkdtemp(path.join("/tmp", "collection-cap-noui-"));
+    noUiDir = await mkdtemp(path.join(tmpdir(), "collection-cap-noui-"));
     await rm(noUiDir, { recursive: true, force: true }); // existsSync must be false
     process.env.ORCY_UI_PATH = noUiDir;
 

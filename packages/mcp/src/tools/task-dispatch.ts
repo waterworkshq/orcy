@@ -166,7 +166,14 @@ const f = {
         "Array of task UUIDs (action=batch-assign, action=batch-set-priority, action=batch-delete)",
     },
   ),
-  subtaskId: field.string({ description: "The UUID of the subtask (action=delete-subtask)" }),
+  subtaskId: field.string({
+    description:
+      "The UUID of the subtask (action=update with subtaskCompleted, action=delete-subtask)",
+  }),
+  subtaskCompleted: field.boolean({
+    description:
+      "Mark a subtask as completed (true) or reopen it (false) (action=update; requires subtaskId)",
+  }),
   includeHistory: field.boolean({
     description: "Include historical links and resolved gaps (action=list-code-evidence)",
   }),
@@ -237,7 +244,7 @@ const f = {
     description: "Include correction records in listing (action=list-effort)",
   }),
   includeHealthSnapshots: field.boolean({
-    description: "Include habitat health snapshots in audit evidence bundles",
+    description: "Opt in to the habitat health-snapshot source for audit projection. Habitat-level snapshots are outside the target scope and are not returned in the bundle.",
   }),
 };
 
