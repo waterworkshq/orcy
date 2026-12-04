@@ -190,4 +190,74 @@ describe("Dialog — focus management on open", () => {
       });
     });
   });
+
+  it("restores focus to the triggering control when a single Dialog closes on Escape", () => {
+    function SingleHarness() {
+      const [open, setOpen] = React.useState(false);
+      return (
+        <>
+          <button data-testid="opener" onClick={() => setOpen(true)}>
+            Open
+          </button>
+          <Dialog open={open} onClose={() => setOpen(false)}>
+            <DialogTitle>Single</DialogTitle>
+            <button data-testid="inside">Inside</button>
+          </Dialog>
+        </>
+      );
+    }
+
+    render(<SingleHarness />);
+    const opener = screen.getByTestId("opener");
+    opener.focus();
+    fireEvent.click(opener);
+    expect(screen.getByRole("dialog")).toBeTruthy();
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it("closes only the nested Dialog on Escape, restores outer Dialog focus, then closes outer Dialog on next Escape", () => {
+    function NestedDialogHarness() {
+      const [outerOpen, setOuterOpen] = React.useState(false);
+      const [innerOpen, setInnerOpen] = React.useState(false);
+      return (
+        <>
+          <button data-testid="page-trigger" onClick={() => setOuterOpen(true)}>
+            Open Outer
+          </button>
+          <Dialog open={outerOpen} onClose={() => setOuterOpen(false)}>
+            <DialogTitle>Outer Dialog</DialogTitle>
+            <button data-testid="inner-trigger" onClick={() => setInnerOpen(true)}>
+              Open Inner
+            </button>
+            <Dialog open={innerOpen} onClose={() => setInnerOpen(false)}>
+              <DialogTitle>Inner Dialog</DialogTitle>
+              <button data-testid="inner-action">Inner Action</button>
+            </Dialog>
+          </Dialog>
+        </>
+      );
+    }
+
+    render(<NestedDialogHarness />);
+    const pageTrigger = screen.getByTestId("page-trigger");
+    pageTrigger.focus();
+    fireEvent.click(pageTrigger);
+
+    const innerTrigger = screen.getByTestId("inner-trigger");
+    innerTrigger.focus();
+    fireEvent.click(innerTrigger);
+    expect(screen.getByText("Inner Dialog")).toBeTruthy();
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByText("Inner Dialog")).toBeNull();
+    expect(screen.getByText("Outer Dialog")).toBeTruthy();
+    expect(document.activeElement).toBe(innerTrigger);
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByText("Outer Dialog")).toBeNull();
+    expect(document.activeElement).toBe(pageTrigger);
+  });
 });
