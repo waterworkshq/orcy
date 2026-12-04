@@ -39,14 +39,34 @@ interface UseModalOverlayOptions {
  */
 export function useModalOverlay({ open, onClose, panelRef }: UseModalOverlayOptions): void {
   const onCloseRef = React.useRef(onClose);
-  onCloseRef.current = onClose;
+  React.useLayoutEffect(() => {
+    onCloseRef.current = onClose;
+  });
   const previouslyFocusedRef = React.useRef<HTMLElement | null>(null);
 
   React.useEffect(() => {
     if (!open) return;
 
     const overlayId = Symbol("modal-overlay");
-    overlayStack.push({ id: overlayId, panelRef });
+    const mountedPanel = panelRef.current;
+    // React mounts child effects before parent effects; when nested overlays
+    // mount open in the same commit, insert the ancestor before its descendants
+    // so the innermost overlay remains topmost.
+    const descendantIdx = mountedPanel
+      ? overlayStack.findIndex((entry) => {
+          const existingPanel = entry.panelRef.current;
+          return (
+            existingPanel !== null &&
+            existingPanel !== mountedPanel &&
+            mountedPanel.contains(existingPanel)
+          );
+        })
+      : -1;
+    if (descendantIdx !== -1) {
+      overlayStack.splice(descendantIdx, 0, { id: overlayId, panelRef });
+    } else {
+      overlayStack.push({ id: overlayId, panelRef });
+    }
     previouslyFocusedRef.current = document.activeElement as HTMLElement | null;
 
     // Defer focus until after the panel mounts so focusable children are present.
@@ -80,7 +100,7 @@ export function useModalOverlay({ open, onClose, panelRef }: UseModalOverlayOpti
       const last = focusable[focusable.length - 1];
       const active = document.activeElement as HTMLElement | null;
 
-      if (e.shiftKey && (active === first || !panel.contains(active))) {
+      if (e.shiftKey && (active === first || active === panel || !panel.contains(active))) {
         e.preventDefault();
         last.focus();
       } else if (!e.shiftKey && (active === last || !panel.contains(active))) {

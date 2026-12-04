@@ -260,4 +260,49 @@ describe("Dialog — focus management on open", () => {
     expect(screen.queryByText("Outer Dialog")).toBeNull();
     expect(document.activeElement).toBe(pageTrigger);
   });
+
+  it("keeps initially-open nested Dialog topmost over its parent Dialog", () => {
+    function InitiallyOpenNestedHarness() {
+      const [outerOpen, setOuterOpen] = React.useState(true);
+      const [innerOpen, setInnerOpen] = React.useState(true);
+      return (
+        <Dialog open={outerOpen} onClose={() => setOuterOpen(false)}>
+          <DialogTitle>Outer Initial</DialogTitle>
+          <button data-testid="outer-btn">Outer Button</button>
+          <Dialog open={innerOpen} onClose={() => setInnerOpen(false)}>
+            <DialogTitle>Inner Initial</DialogTitle>
+            <button data-testid="inner-btn">Inner Button</button>
+          </Dialog>
+        </Dialog>
+      );
+    }
+
+    render(<InitiallyOpenNestedHarness />);
+    expect(screen.getByText("Inner Initial")).toBeTruthy();
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByText("Inner Initial")).toBeNull();
+    expect(screen.getByText("Outer Initial")).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByTestId("outer-btn"));
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByText("Outer Initial")).toBeNull();
+  });
+
+  it("wraps Shift+Tab to the last focusable when the dialog panel itself has focus", () => {
+    render(
+      <Dialog open onClose={vi.fn()}>
+        <DialogTitle>Panel Focus</DialogTitle>
+        <button data-testid="first">First</button>
+        <button data-testid="last">Last</button>
+      </Dialog>,
+    );
+
+    const dialog = screen.getByRole("dialog");
+    dialog.focus();
+    expect(document.activeElement).toBe(dialog);
+
+    fireEvent.keyDown(dialog, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(screen.getByTestId("last"));
+  });
 });
