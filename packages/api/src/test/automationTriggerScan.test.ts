@@ -89,7 +89,7 @@ function createEnabledRule(
       (overrides?.actions as never) ??
       ([{ type: "notify", recipients: [{ type: "assignee" }], template: "Test" }] as never),
     createdBy: "system:test",
-  });
+  }, { approveEvent: true });
 }
 
 /** Create a blocked Mission fixture (one blocker + one blocked source). */

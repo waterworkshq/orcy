@@ -26,7 +26,7 @@ class SSEBroadcaster {
     };
   }
 
-  publish(habitatId: string, event: SSEEvent): void {
+  publish(habitatId: string, event: SSEEvent, options?: { forwardPulseToAutomation: boolean }): void {
     const handlers = this.habitatStreams.get(habitatId);
     if (handlers) {
       for (const handler of handlers) {
@@ -34,14 +34,14 @@ class SSEBroadcaster {
       }
     }
 
-    if (
+    const legacyFanOut =
       event.type.startsWith("task.") ||
       event.type.startsWith("column.") ||
       event.type.startsWith("agent.") ||
       event.type.startsWith("anomaly.") ||
       event.type.startsWith("mission.") ||
-      event.type.startsWith("sprint.")
-    ) {
+      event.type.startsWith("sprint.");
+    if (legacyFanOut) {
       dispatchWebhooks(habitatId, event).catch((err) => {
         logger.error({ err }, "Webhook dispatch error");
       });
@@ -50,6 +50,14 @@ class SSEBroadcaster {
           logger.error({ err }, "Chat push error");
         },
       );
+    }
+
+    if (
+      legacyFanOut ||
+      event.type === "scheduled_task.failed" ||
+      event.type === "code_evidence.updated" ||
+      (event.type === "pulse.signal_posted" && options?.forwardPulseToAutomation)
+    ) {
       // Non-blocking automation event ingestion — decoupled from SSE delivery latency
       Promise.resolve()
         .then(() =>

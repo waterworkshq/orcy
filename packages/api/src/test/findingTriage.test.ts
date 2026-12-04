@@ -87,7 +87,7 @@ describe("findingTriage", () => {
       maxRunsPerHour: 100,
       actions: [{ type: "notify", recipients: [{ type: "assignee" }], template: "T" }],
       createdBy: "system:test",
-    });
+    }, { approveEvent: true });
 
     // Post a critical, work-blocking finding then emit the signal_posted event.
     const finding = seedFinding({
