@@ -28,7 +28,7 @@ This document covers the testing strategy, how to run tests, and how to write ne
 
 ## Running Tests
 
-No build step is needed on a fresh checkout: each test entry point builds the workspace output its tests load from `dist/` (`@orcy/shared`; the API suite also `@orcy/daemon` and the API package itself) when it is absent. Existing output is used as is — after editing `@orcy/shared` or `@orcy/daemon`, rebuild it (`corepack pnpm --filter @orcy/shared build`) before running tests in a package that consumes it.
+No build step is needed on a fresh checkout: each test entry point builds the workspace output its tests load from `dist/` (`@orcy/shared`; the API suite also `@orcy/daemon` and the API package itself) when it is absent. Existing output is used as is — after editing `@orcy/shared` or `@orcy/daemon`, rebuild it (`corepack pnpm --filter @orcy/shared build`, likewise for `@orcy/daemon`) before running tests in a package that consumes it.
 
 ### All tests
 
