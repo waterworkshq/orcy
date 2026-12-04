@@ -1356,7 +1356,7 @@ Apply a mission template in the existing Mission's Habitat. Creates a Mission, t
 
 **Auth:** JWT required (human), then the **target Mission's** derived-habitat membership check: the Mission's Habitat is resolved server-side (a missing Mission or parent Habitat is `404`); personal habitats admit any authenticated human, and on team habitats a human must be a team member — nonmembers, including global admins, receive `403` with nothing applied. As with the other guarded surfaces, the `403`/`404` distinction can reveal whether a Mission exists, and admission is evaluated at request time only. The template-side habitat check (template `habitatId` vs the Mission's Habitat) still applies after admission.
 
-The optional JSON body field `attemptKey` (1–100 characters) identifies a deliberate application. For new keyed applications, retrying with the same template, overrides, and resolved Mission returns the committed result, including when the retry uses an equivalent admitted URL spelling. A spelling that resolves to a different exact Mission identifies a separate context.
+The optional JSON body field `attemptKey` (1–100 characters) identifies a deliberate application. For new keyed applications, reuse the same `attemptKey`, template, and overrides against the same resolved Mission to replay the committed result. The retry can use an equivalent admitted URL spelling. A different key identifies a new application. A spelling that resolves to a different exact Mission identifies a separate context.
 
 For older Task-bearing applications, retry using the original admitted spelling in the recorded Habitat. An old result recorded under an exact `mission-` ID can also replay through a bare alias that currently resolves to that ID. If both spellings already have results, each literal retry returns its own.
 
@@ -1375,7 +1375,14 @@ For older Task-bearing applications, retry using the original admitted spelling 
 }
 ```
 
-**Response `404`:** Mission or template not found.
+The route also returns these errors:
+
+- `400` for request validation failure.
+- `401` when human authentication fails.
+- `403` for denied access, a template from another Habitat, a publication veto, or governance denial.
+- `404` when the Mission, its Habitat, or the template cannot be found.
+- `409 CONFLICT` for a publication guard mismatch.
+- `422 TEMPLATE_PREPARATION_REJECTED` when template preparation fails.
 
 ---
 
