@@ -51,15 +51,18 @@ describe("Anomaly Detection settings", () => {
     expect(disabled.scanIntervalMinutes).toBe(enabled.scanIntervalMinutes);
     expect(disabled.thresholds.rejectionRatePercent).toBe(enabled.thresholds.rejectionRatePercent);
   });
-  it("does not truncate a fractional integer draft on an enabled save", async () => {
-    const fetcher = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({ error: "Invalid settings" }), { status: 400 }));
+  it("blocks a fractional integer draft on an enabled save with field-level feedback and preserves the draft", async () => {
+    const fetcher = vi.spyOn(globalThis, "fetch");
     const ref = createRef<AnomalyDetectionTabHandle>();
     const onUpdate = vi.fn();
     render(<AnomalyDetectionTab ref={ref} habitatId="h1" boardAnomalySettings={settings} onUpdate={onUpdate} />);
-    fireEvent.change(screen.getByLabelText("Scan Interval (min)"), { target: { value: "5.5" } });
+    const scanInput = screen.getByLabelText("Scan Interval (min)") as HTMLInputElement;
+    fireEvent.change(scanInput, { target: { value: "5.5" } });
     await act(async () => { await ref.current!.save(); });
-    expect(JSON.parse(String(fetcher.mock.calls[0][1]!.body)).anomalySettings.scanIntervalMinutes).toBe(5.5);
-    expect(notify.error).toHaveBeenCalledWith("Invalid settings");
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(scanInput.value).toBe("5.5");
+    expect(scanInput.getAttribute("aria-invalid")).toBe("true");
+    expect(screen.getByText("Enter a whole number between 1 and 60.")).toBeTruthy();
     expect(onUpdate).not.toHaveBeenCalled();
   });
   it("preserves valid edits while disabling with an invalid draft", async () => {
@@ -166,6 +169,98 @@ describe("Anomaly Detection settings", () => {
     await waitFor(() => expect(notify.error).toHaveBeenCalledWith("Save failed"));
     expect(notify.success).not.toHaveBeenCalled();
     expect(onUpdate).not.toHaveBeenCalled();
+  });
+
+  it("shows field constraints on invalid enabled save in mounted dialog, preserves draft, and saves after correction", async () => {
+    const initial = { id: "h1", name: "Fixture", description: "", anomalySettings: settings } as PublicHabitat;
+    const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+      if (init?.method === "PATCH") {
+        return new Response(JSON.stringify({ habitat: { ...initial, anomalySettings: { ...settings, ...JSON.parse(String(init.body)).anomalySettings } } }), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+    function Fixture() {
+      const [habitat, setHabitat] = useState(initial);
+      const [open, setOpen] = useState(true);
+      return <HabitatSettingsDialog habitat={habitat} open={open} onClose={() => setOpen(false)} onUpdate={(updated) => { setHabitat(updated); setOpen(false); }} onDelete={() => {}} />;
+    }
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<QueryClientProvider client={client}><Fixture /></QueryClientProvider>);
+    fireEvent.click(screen.getByText("Anomaly Detection"));
+
+    const scanInput = screen.getByLabelText("Scan Interval (min)") as HTMLInputElement;
+    const staleInput = screen.getByLabelText("Stale In-Progress (min)") as HTMLInputElement;
+    const rejRateInput = screen.getByLabelText("Rejection Rate (%)") as HTMLInputElement;
+    const backlogInput = screen.getByLabelText("Backlog-to-Agent Ratio") as HTMLInputElement;
+
+    fireEvent.change(scanInput, { target: { value: "5.5" } });
+    fireEvent.change(staleInput, { target: { value: "9007199254740992" } });
+    fireEvent.change(rejRateInput, { target: { value: "101" } });
+    fireEvent.change(backlogInput, { target: { value: "2.5" } });
+
+    await act(async () => {
+      fireEvent.click(screen.getByText("Save Anomaly Settings"));
+    });
+
+    expect(fetcher.mock.calls.filter(([, init]) => init?.method === "PATCH")).toHaveLength(0);
+    expect(screen.getByText("Save Anomaly Settings")).toBeTruthy();
+    expect(scanInput.value).toBe("5.5");
+    expect(staleInput.value).toBe("9007199254740992");
+    expect(rejRateInput.value).toBe("101");
+    expect(backlogInput.value).toBe("2.5");
+    expect(screen.getByText("Enter a whole number between 1 and 60.")).toBeTruthy();
+    expect(screen.getByText("Enter a safe whole number of at least 10.")).toBeTruthy();
+    expect(screen.getByText("Enter a number between 1 and 100.")).toBeTruthy();
+
+    fireEvent.change(scanInput, { target: { value: "15" } });
+    fireEvent.change(staleInput, { target: { value: "180" } });
+    fireEvent.change(rejRateInput, { target: { value: "35.5" } });
+    fireEvent.click(screen.getByText("Save Anomaly Settings"));
+
+    await waitFor(() => expect(screen.queryByText("Save Anomaly Settings")).toBeNull());
+    const patchCalls = fetcher.mock.calls.filter(([, init]) => init?.method === "PATCH");
+    expect(patchCalls).toHaveLength(1);
+    const saved = JSON.parse(String(patchCalls[0][1]!.body)).anomalySettings;
+    expect(saved.scanIntervalMinutes).toBe(15);
+    expect(saved.thresholds.staleInProgressMinutes).toBe(180);
+    expect(saved.thresholds.rejectionRatePercent).toBe(35.5);
+    expect(saved.thresholds.backlogToAgentRatio).toBe(2.5);
+  });
+
+  it("recovers from a transport error in mounted dialog without losing the draft", async () => {
+    const initial = { id: "h1", name: "Fixture", description: "", anomalySettings: settings } as PublicHabitat;
+    let attempt = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+      if (init?.method === "PATCH") {
+        attempt += 1;
+        if (attempt === 1) {
+          return new Response(JSON.stringify({ error: "Service unavailable" }), { status: 503 });
+        }
+        return new Response(JSON.stringify({ habitat: { ...initial, anomalySettings: { ...settings, ...JSON.parse(String(init.body)).anomalySettings } } }), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+    function Fixture() {
+      const [habitat, setHabitat] = useState(initial);
+      const [open, setOpen] = useState(true);
+      return <HabitatSettingsDialog habitat={habitat} open={open} onClose={() => setOpen(false)} onUpdate={(updated) => { setHabitat(updated); setOpen(false); }} onDelete={() => {}} />;
+    }
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<QueryClientProvider client={client}><Fixture /></QueryClientProvider>);
+    fireEvent.click(screen.getByText("Anomaly Detection"));
+
+    const rejRateInput = screen.getByLabelText("Rejection Rate (%)") as HTMLInputElement;
+    fireEvent.change(rejRateInput, { target: { value: "42.5" } });
+    fireEvent.click(screen.getByText("Save Anomaly Settings"));
+
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Service unavailable"));
+    expect(notify.error).toHaveBeenCalledWith("Service unavailable");
+    expect(rejRateInput.value).toBe("42.5");
+    expect(screen.getByText("Save Anomaly Settings")).toBeTruthy();
+
+    fireEvent.click(screen.getByText("Save Anomaly Settings"));
+    await waitFor(() => expect(screen.queryByText("Save Anomaly Settings")).toBeNull());
+    expect(notify.success).toHaveBeenCalledWith("Anomaly detection settings saved");
   });
 
   it("saves an ordinary enable after starting with inherited defaults", async () => {
