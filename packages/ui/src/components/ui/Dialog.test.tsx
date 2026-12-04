@@ -305,4 +305,76 @@ describe("Dialog — focus management on open", () => {
     fireEvent.keyDown(dialog, { key: "Tab", shiftKey: true });
     expect(document.activeElement).toBe(screen.getByTestId("last"));
   });
+
+  it("falls back inside parent Dialog when a nested Dialog and its trigger unmount in the same commit", () => {
+    function SameCommitTriggerUnmountHarness() {
+      const [outerOpen, setOuterOpen] = React.useState(true);
+      const [innerOpen, setInnerOpen] = React.useState(false);
+      const [showTrigger, setShowTrigger] = React.useState(true);
+      return (
+        <Dialog open={outerOpen} onClose={() => setOuterOpen(false)}>
+          <DialogTitle>Outer</DialogTitle>
+          <button data-testid="outer-fallback">Fallback</button>
+          {showTrigger && (
+            <button data-testid="dynamic-trigger" onClick={() => setInnerOpen(true)}>
+              Open Dynamic
+            </button>
+          )}
+          <Dialog
+            open={innerOpen}
+            onClose={() => {
+              setShowTrigger(false);
+              setInnerOpen(false);
+            }}
+          >
+            <DialogTitle>Inner</DialogTitle>
+            <button data-testid="inner-close">Inside</button>
+          </Dialog>
+        </Dialog>
+      );
+    }
+
+    render(<SameCommitTriggerUnmountHarness />);
+    const trigger = screen.getByTestId("dynamic-trigger");
+    trigger.focus();
+    fireEvent.click(trigger);
+    expect(screen.getByText("Inner")).toBeTruthy();
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByText("Inner")).toBeNull();
+    expect(screen.queryByTestId("dynamic-trigger")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByTestId("outer-fallback"));
+  });
+
+  it("does not steal focus from a foreground Dialog when a background Dialog closes programmatically", () => {
+    function BackgroundCloseHarness() {
+      const [bgOpen, setBgOpen] = React.useState(true);
+      const [fgOpen, setFgOpen] = React.useState(true);
+      return (
+        <>
+          <button data-testid="page-btn">Page</button>
+          <Dialog open={bgOpen} onClose={() => setBgOpen(false)}>
+            <DialogTitle>Background</DialogTitle>
+            <button data-testid="bg-btn">BG</button>
+          </Dialog>
+          <Dialog open={fgOpen} onClose={() => setFgOpen(false)}>
+            <DialogTitle>Foreground</DialogTitle>
+            <button data-testid="fg-first">FG First</button>
+            <button data-testid="fg-active" onClick={() => setBgOpen(false)}>
+              Close BG
+            </button>
+          </Dialog>
+        </>
+      );
+    }
+
+    render(<BackgroundCloseHarness />);
+    const fgActive = screen.getByTestId("fg-active");
+    fgActive.focus();
+    fireEvent.click(fgActive);
+
+    expect(screen.queryByText("Background")).toBeNull();
+    expect(screen.getByText("Foreground")).toBeTruthy();
+    expect(document.activeElement).toBe(fgActive);
+  });
 });

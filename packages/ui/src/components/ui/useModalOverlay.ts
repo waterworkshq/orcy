@@ -41,13 +41,17 @@ export function useModalOverlay({ open, onClose, panelRef }: UseModalOverlayOpti
   const onCloseRef = React.useRef(onClose);
   React.useLayoutEffect(() => {
     onCloseRef.current = onClose;
-  });
+  }, [onClose]);
   const previouslyFocusedRef = React.useRef<HTMLElement | null>(null);
+  const overlayIdRef = React.useRef<symbol | null>(null);
+  const coveringOverlayIdRef = React.useRef<symbol | null>(null);
 
   React.useLayoutEffect(() => {
     if (!open) return;
 
     const overlayId = Symbol("modal-overlay");
+    overlayIdRef.current = overlayId;
+    coveringOverlayIdRef.current = null;
     const mountedPanel = panelRef.current;
     // React mounts child effects before parent effects; when nested overlays
     // mount open in the same commit, insert the ancestor before its descendants
@@ -68,14 +72,6 @@ export function useModalOverlay({ open, onClose, panelRef }: UseModalOverlayOpti
       overlayStack.push({ id: overlayId, panelRef });
     }
     previouslyFocusedRef.current = document.activeElement as HTMLElement | null;
-
-    // Defer focus until after the panel mounts so focusable children are present.
-    const raf = requestAnimationFrame(() => {
-      if (!isTopmostOverlay(overlayId)) return;
-      const panel = panelRef.current;
-      if (!panel) return;
-      focusPanelOrFirst(panel);
-    });
 
     const handleKey = (e: KeyboardEvent) => {
       // Only the topmost active overlay owns Escape and Tab trapping.
@@ -112,19 +108,45 @@ export function useModalOverlay({ open, onClose, panelRef }: UseModalOverlayOpti
     document.addEventListener("keydown", handleKey);
 
     return () => {
-      cancelAnimationFrame(raf);
       document.removeEventListener("keydown", handleKey);
 
       const idx = overlayStack.findIndex((entry) => entry.id === overlayId);
+      const hadOverlayAbove = idx !== -1 && idx < overlayStack.length - 1;
       if (idx !== -1) {
         overlayStack.splice(idx, 1);
       }
+      coveringOverlayIdRef.current = hadOverlayAbove
+        ? (getTopmostOverlay()?.id ?? null)
+        : null;
+    };
+  }, [open, panelRef]);
 
+  React.useEffect(() => {
+    if (!open) return;
+
+    const overlayId = overlayIdRef.current;
+    // Defer focus until after the panel mounts so focusable children are present.
+    const raf = requestAnimationFrame(() => {
+      if (!overlayId || !isTopmostOverlay(overlayId)) return;
+      const panel = panelRef.current;
+      if (!panel) return;
+      focusPanelOrFirst(panel);
+    });
+
+    return () => {
+      cancelAnimationFrame(raf);
+
+      // If an overlay above us is still open, do not steal focus away from it.
+      const coveringId = coveringOverlayIdRef.current;
+      if (coveringId && overlayStack.some((entry) => entry.id === coveringId)) {
+        return;
+      }
+
+      // Runs in passive effect cleanup after DOM removals so detached triggers
+      // fall back to the remaining parent overlay instead of losing focus to body.
       const previous = previouslyFocusedRef.current;
       const parentPanel = getTopmostOverlay()?.panelRef.current ?? null;
       if (parentPanel && document.contains(parentPanel)) {
-        // When an underlying overlay remains open, keep restored focus inside it
-        // (falling back to the parent panel if the original trigger unmounted).
         if (
           previous &&
           typeof previous.focus === "function" &&
