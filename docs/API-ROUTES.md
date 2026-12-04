@@ -64,6 +64,7 @@
 | DELETE | `/automation-rules/:param` | `human` | current + deprecated twin |
 | GET | `/automation-rules/:param` | `local_actor` | current + deprecated twin |
 | PUT | `/automation-rules/:param` | `human` | current + deprecated twin |
+| POST | `/automation-rules/:param/approve-event` | `human` | current + deprecated twin |
 | POST | `/automation-rules/:param/disable` | `human` | current + deprecated twin |
 | POST | `/automation-rules/:param/enable` | `human` | current + deprecated twin |
 | POST | `/automation-rules/:param/run` | `human` | current + deprecated twin |
@@ -694,4 +695,4 @@
 
 ---
 
-Total operations (generated HEAD and framework preflight excluded; twins deduplicated): 488 across 40 families.
+Total operations (generated HEAD and framework preflight excluded; twins deduplicated): 489 across 40 families.
