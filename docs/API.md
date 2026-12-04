@@ -1358,9 +1358,9 @@ Apply a mission template in the existing Mission's Habitat. Creates a Mission, t
 
 The optional JSON body field `attemptKey` (1–100 characters) identifies a deliberate application. For new keyed applications, reuse the same `attemptKey`, template, and overrides against the same resolved Mission to replay the committed result. The retry can use an equivalent admitted URL spelling. A different key identifies a new application. A spelling that resolves to a different exact Mission identifies a separate context.
 
-For older Task-bearing applications, retry using the original admitted spelling in the recorded Habitat. An old result recorded under an exact `mission-` ID can also replay through a bare alias that currently resolves to that ID. If both spellings already have results, each literal retry returns its own.
+For older Task-bearing applications made with `attemptKey`, retry using the original admitted spelling in the recorded Habitat. An old keyed result recorded under an exact `mission-` ID can also replay through a bare alias that currently resolves to that ID. If both spellings already have results, each literal retry returns its own. For Task-bearing applications without `attemptKey`, reuse the original URL spelling. An equivalent alias has a separate replay identity.
 
-**Response `409` with code `TEMPLATE_APPLICATION_LEGACY_AMBIGUOUS`.** When the prefixed URL has no matching committed result of its own and the matching older result is recorded only under a currently equivalent bare alias in the same Habitat, the server cannot verify which stored Mission the older request used. The conflict leaves all publication data and template usage intact. Retry an older application using its original admitted URL spelling.
+**Response `409` with code `TEMPLATE_APPLICATION_LEGACY_AMBIGUOUS`.** When a keyed request to the prefixed URL has no matching committed result of its own and the matching older result is recorded only under a currently equivalent bare alias in the same Habitat, the server cannot verify which stored Mission the older request used. The conflict leaves all publication data and template usage intact. Retry an older application using its original admitted URL spelling.
 
 **Response `201`** for a new publication or **`200`** on replay:
 
