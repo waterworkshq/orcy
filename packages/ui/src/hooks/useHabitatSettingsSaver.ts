@@ -13,6 +13,7 @@ export function useHabitatSettingsSaver({ habitatId, onUpdate }: UseHabitatSetti
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const isSessionActive = useSessionLiveness();
+  const clearError = useCallback(() => setError(null), []);
 
   const saveSettings = useCallback(
     async (
@@ -51,5 +52,5 @@ export function useHabitatSettingsSaver({ habitatId, onUpdate }: UseHabitatSetti
     [habitatId, onUpdate, isSessionActive],
   );
 
-  return { saving, error, saveSettings };
+  return { saving, error, clearError, saveSettings };
 }

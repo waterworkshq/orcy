@@ -80,4 +80,40 @@ describe('NumberField', () => {
     );
     expect(container.querySelector('div')?.className.includes('custom-class')).toBe(true);
   });
+
+  it('renders error text and marks input invalid when error is provided', () => {
+    const { container } = render(
+      <NumberField
+        label="Scan Interval (min)"
+        id="scan-interval"
+        value="5.5"
+        onChange={vi.fn()}
+        error="Enter a whole number between 1 and 60."
+      />
+    );
+    const input = container.querySelector('input');
+    expect(input?.getAttribute('aria-invalid')).toBe('true');
+    expect(input?.getAttribute('aria-describedby')).toBe('scan-interval-error');
+    expect(container.querySelector('#scan-interval-error')?.textContent).toBe(
+      'Enter a whole number between 1 and 60.'
+    );
+  });
+
+  it('associates error text with input via fallback id when id prop is omitted', () => {
+    const { container } = render(
+      <NumberField
+        label="Scan Interval (min)"
+        value="5.5"
+        onChange={vi.fn()}
+        error="Enter a whole number between 1 and 60."
+      />
+    );
+    const input = container.querySelector('input');
+    const errorId = input?.getAttribute('aria-describedby');
+    expect(input?.getAttribute('aria-invalid')).toBe('true');
+    expect(errorId).toBeTruthy();
+    expect(container.querySelector(`[id="${errorId}"]`)?.textContent).toBe(
+      'Enter a whole number between 1 and 60.'
+    );
+  });
 });

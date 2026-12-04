@@ -15,6 +15,89 @@ export interface AnomalyDetectionTabHandle {
   save: () => Promise<void>;
 }
 
+type AnomalyNumericFieldKey =
+  | 'scanIntervalMinutes'
+  | 'staleInProgressMinutes'
+  | 'rejectionRatePercent'
+  | 'rejectionWindowTasks'
+  | 'cycleTimeIncreasePercent'
+  | 'backlogToAgentRatio'
+  | 'agentOfflineMinutes';
+
+interface NumericFieldSpec {
+  min: number;
+  max: number;
+  integer: boolean;
+  constraint: string;
+}
+
+const ANOMALY_NUMERIC_SPECS: Record<AnomalyNumericFieldKey, NumericFieldSpec> = {
+  scanIntervalMinutes: {
+    min: 1,
+    max: 60,
+    integer: true,
+    constraint: 'Enter a whole number between 1 and 60.',
+  },
+  staleInProgressMinutes: {
+    min: 10,
+    max: Infinity,
+    integer: true,
+    constraint: 'Enter a safe whole number of at least 10.',
+  },
+  rejectionRatePercent: {
+    min: 1,
+    max: 100,
+    integer: false,
+    constraint: 'Enter a number between 1 and 100.',
+  },
+  rejectionWindowTasks: {
+    min: 3,
+    max: 100,
+    integer: true,
+    constraint: 'Enter a whole number between 3 and 100.',
+  },
+  cycleTimeIncreasePercent: {
+    min: 10,
+    max: 500,
+    integer: false,
+    constraint: 'Enter a number between 10 and 500.',
+  },
+  backlogToAgentRatio: {
+    min: 1,
+    max: 20,
+    integer: false,
+    constraint: 'Enter a number between 1 and 20.',
+  },
+  agentOfflineMinutes: {
+    min: 1,
+    max: 120,
+    integer: true,
+    constraint: 'Enter a whole number between 1 and 120.',
+  },
+};
+
+function parseNumericDraft(value: string): number {
+  return value.trim() === '' ? NaN : Number(value);
+}
+
+function validateNumericDraft(value: string, spec: NumericFieldSpec): number | undefined {
+  const parsed = parseNumericDraft(value);
+  return Number.isFinite(parsed) &&
+    parsed >= spec.min &&
+    parsed <= spec.max &&
+    (!spec.integer || Number.isSafeInteger(parsed))
+    ? parsed
+    : undefined;
+}
+
+function numericFieldBounds(key: AnomalyNumericFieldKey): { min: number; max?: number } {
+  const spec = ANOMALY_NUMERIC_SPECS[key];
+  return {
+    min: spec.min,
+    max: Number.isFinite(spec.max) ? spec.max : undefined,
+  };
+}
+
 export const AnomalyDetectionTab = forwardRef<AnomalyDetectionTabHandle, AnomalyDetectionTabProps>(function AnomalyDetectionTab({
   habitatId,
   boardAnomalySettings,
@@ -32,8 +115,9 @@ export const AnomalyDetectionTab = forwardRef<AnomalyDetectionTabHandle, Anomaly
   const [anomalyNotifyEmail, setAnomalyNotifyEmail] = useState(true);
   const [anomalyNotifySse, setAnomalyNotifySse] = useState(true);
   const [anomalyNotifyChat, setAnomalyNotifyChat] = useState(true);
+  const [fieldErrors, setFieldErrors] = useState<Partial<Record<AnomalyNumericFieldKey, string>>>({});
 
-  const { saving, saveSettings } = useHabitatSettingsSaver({ habitatId: habitatId, onUpdate });
+  const { saving, error, clearError, saveSettings } = useHabitatSettingsSaver({ habitatId: habitatId, onUpdate });
 
   useEffect(() => {
     onSavingChange?.(saving);
@@ -55,53 +139,120 @@ export const AnomalyDetectionTab = forwardRef<AnomalyDetectionTabHandle, Anomaly
     } else {
       setAnomalyEnabled(true);
     }
+    setFieldErrors({});
   }, [boardAnomalySettings]);
 
-  const handleSave = useCallback(async () => {
-    const parseNumber = (value: string) => value.trim() === '' ? NaN : Number(value);
-    const validNumber = (value: string, min: number, max: number, integer = false) => {
-      const parsed = parseNumber(value);
-      return Number.isFinite(parsed) && parsed >= min && parsed <= max && (!integer || Number.isSafeInteger(parsed)) ? parsed : undefined;
-    };
-    const disabledSettings = {
-      enabled: false as const,
-      scanIntervalMinutes: validNumber(anomalyScanInterval, 1, 60, true),
-      thresholds: {
-        staleInProgressMinutes: validNumber(anomalyStaleMinutes, 10, Infinity, true),
-        rejectionRatePercent: validNumber(anomalyRejectionRate, 1, 100),
-        rejectionWindowTasks: validNumber(anomalyRejectionWindow, 3, 100, true),
-        cycleTimeIncreasePercent: validNumber(anomalyCycleTimeIncrease, 10, 500),
-        backlogToAgentRatio: validNumber(anomalyBacklogRatio, 1, 20),
-        agentOfflineMinutes: validNumber(anomalyOfflineMinutes, 1, 120, true),
+  const handleFieldChange = useCallback(
+    (key: AnomalyNumericFieldKey, setter: React.Dispatch<React.SetStateAction<string>>) =>
+      (value: string) => {
+        setter(value);
+        setFieldErrors((prev) => {
+          if (!prev[key]) return prev;
+          const spec = ANOMALY_NUMERIC_SPECS[key];
+          if (validateNumericDraft(value, spec) === undefined) {
+            return { ...prev, [key]: spec.constraint };
+          }
+          const next = { ...prev };
+          delete next[key];
+          return next;
+        });
       },
-      notifications: { email: anomalyNotifyEmail, sse: anomalyNotifySse, chat: anomalyNotifyChat },
+    [],
+  );
+
+  const handleSave = useCallback(async () => {
+    const drafts: Record<AnomalyNumericFieldKey, string> = {
+      scanIntervalMinutes: anomalyScanInterval,
+      staleInProgressMinutes: anomalyStaleMinutes,
+      rejectionRatePercent: anomalyRejectionRate,
+      rejectionWindowTasks: anomalyRejectionWindow,
+      cycleTimeIncreasePercent: anomalyCycleTimeIncrease,
+      backlogToAgentRatio: anomalyBacklogRatio,
+      agentOfflineMinutes: anomalyOfflineMinutes,
     };
-    const hasInvalidDraft = disabledSettings.scanIntervalMinutes === undefined || Object.values(disabledSettings.thresholds).some(value => value === undefined);
-    await saveSettings({
-      anomalySettings: anomalyEnabled ? {
-        enabled: true,
-        scanIntervalMinutes: parseNumber(anomalyScanInterval),
-        thresholds: {
-          staleInProgressMinutes: parseNumber(anomalyStaleMinutes),
-          rejectionRatePercent: parseNumber(anomalyRejectionRate),
-          rejectionWindowTasks: parseNumber(anomalyRejectionWindow),
-          cycleTimeIncreasePercent: parseNumber(anomalyCycleTimeIncrease),
-          backlogToAgentRatio: parseNumber(anomalyBacklogRatio),
-          agentOfflineMinutes: parseNumber(anomalyOfflineMinutes),
+
+    const parsedValues = {} as Record<AnomalyNumericFieldKey, number | undefined>;
+    const validationErrors: Partial<Record<AnomalyNumericFieldKey, string>> = {};
+
+    for (const key of Object.keys(ANOMALY_NUMERIC_SPECS) as AnomalyNumericFieldKey[]) {
+      const spec = ANOMALY_NUMERIC_SPECS[key];
+      const valid = validateNumericDraft(drafts[key], spec);
+      parsedValues[key] = valid;
+      if (valid === undefined) {
+        validationErrors[key] = spec.constraint;
+      }
+    }
+
+    const hasInvalidDraft = Object.keys(validationErrors).length > 0;
+    if (anomalyEnabled && hasInvalidDraft) {
+      clearError();
+      setFieldErrors(validationErrors);
+      return;
+    }
+
+    setFieldErrors({});
+    const notifications = {
+      email: anomalyNotifyEmail,
+      sse: anomalyNotifySse,
+      chat: anomalyNotifyChat,
+    };
+
+    if (anomalyEnabled) {
+      await saveSettings(
+        {
+          anomalySettings: {
+            enabled: true,
+            scanIntervalMinutes: parsedValues.scanIntervalMinutes!,
+            thresholds: {
+              staleInProgressMinutes: parsedValues.staleInProgressMinutes!,
+              rejectionRatePercent: parsedValues.rejectionRatePercent!,
+              rejectionWindowTasks: parsedValues.rejectionWindowTasks!,
+              cycleTimeIncreasePercent: parsedValues.cycleTimeIncreasePercent!,
+              backlogToAgentRatio: parsedValues.backlogToAgentRatio!,
+              agentOfflineMinutes: parsedValues.agentOfflineMinutes!,
+            },
+            notifications,
+          },
         },
-        notifications: {
-          email: anomalyNotifyEmail,
-          sse: anomalyNotifySse,
-          chat: anomalyNotifyChat,
+        'Anomaly detection settings saved',
+      );
+      return;
+    }
+
+    await saveSettings(
+      {
+        anomalySettings: {
+          enabled: false,
+          scanIntervalMinutes: parsedValues.scanIntervalMinutes,
+          thresholds: {
+            staleInProgressMinutes: parsedValues.staleInProgressMinutes,
+            rejectionRatePercent: parsedValues.rejectionRatePercent,
+            rejectionWindowTasks: parsedValues.rejectionWindowTasks,
+            cycleTimeIncreasePercent: parsedValues.cycleTimeIncreasePercent,
+            backlogToAgentRatio: parsedValues.backlogToAgentRatio,
+            agentOfflineMinutes: parsedValues.agentOfflineMinutes,
+          },
+          notifications,
         },
-      } : disabledSettings,
-    }, !anomalyEnabled && hasInvalidDraft ? 'Anomaly detection disabled; invalid numeric edits were not saved' : 'Anomaly detection settings saved');
-  }, [saveSettings, anomalyEnabled, anomalyScanInterval, anomalyStaleMinutes, anomalyRejectionRate, anomalyRejectionWindow, anomalyCycleTimeIncrease, anomalyBacklogRatio, anomalyOfflineMinutes, anomalyNotifyEmail, anomalyNotifySse, anomalyNotifyChat]);
+      },
+      hasInvalidDraft
+        ? 'Anomaly detection disabled; invalid numeric edits were not saved'
+        : 'Anomaly detection settings saved',
+    );
+  }, [saveSettings, clearError, anomalyEnabled, anomalyScanInterval, anomalyStaleMinutes, anomalyRejectionRate, anomalyRejectionWindow, anomalyCycleTimeIncrease, anomalyBacklogRatio, anomalyOfflineMinutes, anomalyNotifyEmail, anomalyNotifySse, anomalyNotifyChat]);
 
   useImperativeHandle(ref, () => ({ save: handleSave }), [handleSave]);
 
   return (
     <div className="space-y-4">
+      {error && (
+        <div
+          role="alert"
+          className="rounded border border-destructive/20 bg-destructive/10 p-3 text-sm text-destructive"
+        >
+          {error}
+        </div>
+      )}
       <div className="flex items-center justify-between">
         <div>
           <p className="text-sm font-medium">Enable Anomaly Detection</p>
@@ -109,7 +260,10 @@ export const AnomalyDetectionTab = forwardRef<AnomalyDetectionTabHandle, Anomaly
         </div>
         <ToggleSwitch
           checked={anomalyEnabled}
-          onChange={(val) => setAnomalyEnabled(val)}
+          onChange={(val) => {
+            setAnomalyEnabled(val);
+            if (!val) setFieldErrors({});
+          }}
         />
       </div>
       {anomalyEnabled && (
@@ -118,64 +272,65 @@ export const AnomalyDetectionTab = forwardRef<AnomalyDetectionTabHandle, Anomaly
             <NumberField
               label="Scan Interval (min)"
               value={anomalyScanInterval}
-              onChange={setAnomalyScanInterval}
-              min={1}
-              max={60}
+              onChange={handleFieldChange('scanIntervalMinutes', setAnomalyScanInterval)}
+              {...numericFieldBounds('scanIntervalMinutes')}
               id="anomaly-scan-interval"
+              error={fieldErrors.scanIntervalMinutes}
             />
             <NumberField
               label="Stale In-Progress (min)"
               value={anomalyStaleMinutes}
-              onChange={setAnomalyStaleMinutes}
-              min={10}
+              onChange={handleFieldChange('staleInProgressMinutes', setAnomalyStaleMinutes)}
+              {...numericFieldBounds('staleInProgressMinutes')}
               id="anomaly-stale"
+              error={fieldErrors.staleInProgressMinutes}
             />
           </div>
           <div className="grid grid-cols-2 gap-3">
             <NumberField
               label="Rejection Rate (%)"
               value={anomalyRejectionRate}
-              onChange={setAnomalyRejectionRate}
-              min={1}
-              max={100}
+              onChange={handleFieldChange('rejectionRatePercent', setAnomalyRejectionRate)}
+              {...numericFieldBounds('rejectionRatePercent')}
               id="anomaly-rej-rate"
+              error={fieldErrors.rejectionRatePercent}
             />
             <NumberField
               label="Rejection Window (tasks)"
               value={anomalyRejectionWindow}
-              onChange={setAnomalyRejectionWindow}
-              min={3}
-              max={100}
+              onChange={handleFieldChange('rejectionWindowTasks', setAnomalyRejectionWindow)}
+              {...numericFieldBounds('rejectionWindowTasks')}
               id="anomaly-rej-window"
+              error={fieldErrors.rejectionWindowTasks}
             />
           </div>
           <div className="grid grid-cols-2 gap-3">
             <NumberField
               label="Cycle Time Increase (%)"
               value={anomalyCycleTimeIncrease}
-              onChange={setAnomalyCycleTimeIncrease}
-              min={10}
-              max={500}
+              onChange={handleFieldChange('cycleTimeIncreasePercent', setAnomalyCycleTimeIncrease)}
+              {...numericFieldBounds('cycleTimeIncreasePercent')}
               id="anomaly-cycle"
+              error={fieldErrors.cycleTimeIncreasePercent}
             />
             <NumberField
               label="Backlog-to-Agent Ratio"
               value={anomalyBacklogRatio}
-              onChange={setAnomalyBacklogRatio}
-              min={1}
-              max={20}
+              onChange={handleFieldChange('backlogToAgentRatio', setAnomalyBacklogRatio)}
+              {...numericFieldBounds('backlogToAgentRatio')}
               step={0.5}
               id="anomaly-backlog"
+              error={fieldErrors.backlogToAgentRatio}
             />
           </div>
           <div className="grid grid-cols-2 gap-3">
             <NumberField
               label="Agent Offline (min)"
               value={anomalyOfflineMinutes}
-              onChange={setAnomalyOfflineMinutes}
-              min={1}
-              max={120}
+              onChange={handleFieldChange('agentOfflineMinutes', setAnomalyOfflineMinutes)}
+              {...numericFieldBounds('agentOfflineMinutes')}
               id="anomaly-offline"
+              error={fieldErrors.agentOfflineMinutes}
             />
           </div>
           <div className="pt-2 border-t border-border">
