@@ -3,8 +3,11 @@
  *
  * These tests lock the agent-visible behavior of the task-dispatch tool EXACTLY
  * as it is today on `main`. They are the safety net the descriptor spike (next
- * ticket) must not break: any PR that requires editing the captured snapshots or
- * equality assertions has failed the firewall gate.
+ * ticket) must not break: any UNRELATED PR that requires editing the captured
+ * snapshots or equality assertions has failed the firewall gate. An authorized
+ * additive schema change updates only the affected captured entries and ships a
+ * focused discovery/behavior test alongside them (#447 exposed the documented
+ * `subtaskCompleted` input this way).
  *
  * Everything here is captured from LIVE current behavior — never hand-derived
  * from a descriptor/schema, never regenerated from the new code under test.
@@ -141,6 +144,7 @@ describe("orcy_habitat_task — ListTools descriptor (firewall)", () => {
         "assigneeId",
         "taskIds",
         "subtaskId",
+        "subtaskCompleted",
         "includeHistory",
         "linkId",
         "linkStatus",
@@ -499,8 +503,12 @@ describe("orcy_habitat_task — ListTools descriptor (firewall)", () => {
               "description": "Filter by mission status (action=list-in-mission)",
               "type": "string",
             },
+            "subtaskCompleted": {
+              "description": "Mark a subtask as completed (true) or reopen it (false) (action=update; requires subtaskId)",
+              "type": "boolean",
+            },
             "subtaskId": {
-              "description": "The UUID of the subtask (action=delete-subtask)",
+              "description": "The UUID of the subtask (action=update with subtaskCompleted, action=delete-subtask)",
               "type": "string",
             },
             "taskId": {
