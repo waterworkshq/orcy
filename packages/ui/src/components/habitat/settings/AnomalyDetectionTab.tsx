@@ -117,7 +117,7 @@ export const AnomalyDetectionTab = forwardRef<AnomalyDetectionTabHandle, Anomaly
   const [anomalyNotifyChat, setAnomalyNotifyChat] = useState(true);
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<AnomalyNumericFieldKey, string>>>({});
 
-  const { saving, error, saveSettings } = useHabitatSettingsSaver({ habitatId: habitatId, onUpdate });
+  const { saving, error, clearError, saveSettings } = useHabitatSettingsSaver({ habitatId: habitatId, onUpdate });
 
   useEffect(() => {
     onSavingChange?.(saving);
@@ -146,14 +146,19 @@ export const AnomalyDetectionTab = forwardRef<AnomalyDetectionTabHandle, Anomaly
     (key: AnomalyNumericFieldKey, setter: React.Dispatch<React.SetStateAction<string>>) =>
       (value: string) => {
         setter(value);
+        clearError();
         setFieldErrors((prev) => {
           if (!prev[key]) return prev;
+          const spec = ANOMALY_NUMERIC_SPECS[key];
+          if (validateNumericDraft(value, spec) === undefined) {
+            return { ...prev, [key]: spec.constraint };
+          }
           const next = { ...prev };
           delete next[key];
           return next;
         });
       },
-    [],
+    [clearError],
   );
 
   const handleSave = useCallback(async () => {
@@ -181,6 +186,7 @@ export const AnomalyDetectionTab = forwardRef<AnomalyDetectionTabHandle, Anomaly
 
     const hasInvalidDraft = Object.keys(validationErrors).length > 0;
     if (anomalyEnabled && hasInvalidDraft) {
+      clearError();
       setFieldErrors(validationErrors);
       return;
     }
@@ -234,7 +240,7 @@ export const AnomalyDetectionTab = forwardRef<AnomalyDetectionTabHandle, Anomaly
         ? 'Anomaly detection disabled; invalid numeric edits were not saved'
         : 'Anomaly detection settings saved',
     );
-  }, [saveSettings, anomalyEnabled, anomalyScanInterval, anomalyStaleMinutes, anomalyRejectionRate, anomalyRejectionWindow, anomalyCycleTimeIncrease, anomalyBacklogRatio, anomalyOfflineMinutes, anomalyNotifyEmail, anomalyNotifySse, anomalyNotifyChat]);
+  }, [saveSettings, clearError, anomalyEnabled, anomalyScanInterval, anomalyStaleMinutes, anomalyRejectionRate, anomalyRejectionWindow, anomalyCycleTimeIncrease, anomalyBacklogRatio, anomalyOfflineMinutes, anomalyNotifyEmail, anomalyNotifySse, anomalyNotifyChat]);
 
   useImperativeHandle(ref, () => ({ save: handleSave }), [handleSave]);
 

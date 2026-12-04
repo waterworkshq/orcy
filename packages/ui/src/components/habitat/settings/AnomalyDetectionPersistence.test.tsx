@@ -212,7 +212,11 @@ describe("Anomaly Detection settings", () => {
     expect(screen.getByText("Enter a safe whole number of at least 10.")).toBeTruthy();
     expect(screen.getByText("Enter a number between 1 and 100.")).toBeTruthy();
 
+    fireEvent.change(scanInput, { target: { value: "5.6" } });
+    expect(screen.getByText("Enter a whole number between 1 and 60.")).toBeTruthy();
+
     fireEvent.change(scanInput, { target: { value: "15" } });
+    expect(screen.queryByText("Enter a whole number between 1 and 60.")).toBeNull();
     fireEvent.change(staleInput, { target: { value: "180" } });
     fireEvent.change(rejRateInput, { target: { value: "35.5" } });
     fireEvent.click(screen.getByText("Save Anomaly Settings"));
@@ -258,6 +262,14 @@ describe("Anomaly Detection settings", () => {
     expect(rejRateInput.value).toBe("42.5");
     expect(screen.getByText("Save Anomaly Settings")).toBeTruthy();
 
+    fireEvent.change(rejRateInput, { target: { value: "101" } });
+    await act(async () => {
+      fireEvent.click(screen.getByText("Save Anomaly Settings"));
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText("Enter a number between 1 and 100.")).toBeTruthy();
+
+    fireEvent.change(rejRateInput, { target: { value: "42.5" } });
     fireEvent.click(screen.getByText("Save Anomaly Settings"));
     await waitFor(() => expect(screen.queryByText("Save Anomaly Settings")).toBeNull());
     expect(notify.success).toHaveBeenCalledWith("Anomaly detection settings saved");
