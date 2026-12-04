@@ -15,39 +15,27 @@
  *  - as `node scripts/ensure-workspace-build.mjs` ahead of `test:scripts`.
  */
 import { execSync } from "node:child_process";
-import { existsSync, realpathSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, readdirSync, realpathSync } from "node:fs";
+import { relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const REPO_ROOT = fileURLToPath(new URL("..", import.meta.url));
-const REQUIRED_DIST_ENTRIES = new Map([
-  ["shared", ["index.js", "index.d.ts", "types/index.js", "types/index.d.ts"]],
-  ["daemon", ["index.js", "index.d.ts"]],
-  // Files opened directly by mergeApprovalConcurrency and the attachment
-  // delete boundary worker. The private compiled API coordinator has its own build.
-  ["api", [
-    "index.js",
-    "db/index.js",
-    "db/schema/index.js",
-    "middleware/rateLimit.js",
-    "repositories/agent.js",
-    "repositories/attachment.js",
-    "repositories/column.js",
-    "repositories/event.js",
-    "repositories/habitat.js",
-    "repositories/mission.js",
-    "repositories/organization.js",
-    "repositories/pullRequest.js",
-    "repositories/task.js",
-    "repositories/taskCrud.js",
-    "repositories/taskStateMachine.js",
-    "repositories/team.js",
-    "repositories/teamMember.js",
-    "repositories/user.js",
-    "services/fileStorage.js",
-    "services/githubWebhook.js",
-  ]],
-]);
+const REQUIRES_SOURCE_OUTPUT = new Set(["shared", "daemon", "api"]);
+const SHARED_EXPORTS = ["index.js", "index.d.ts", "types/index.js", "types/index.d.ts"];
+
+function hasSourceOutput(sourceDir, distDir) {
+  return readdirSync(sourceDir, { recursive: true, withFileTypes: true }).every((entry) => {
+    if (!entry.isFile() || !entry.name.endsWith(".ts")) return true;
+    if (entry.name.endsWith(".test.ts") || entry.name.endsWith(".d.ts")) return true;
+
+    const source = relative(sourceDir, resolve(entry.parentPath, entry.name));
+    if (source.startsWith(`test${sep}`) || source.startsWith(`__tests__${sep}`)) return true;
+
+    // These packages emit JS and declarations under dist using src as rootDir.
+    const stem = resolve(distDir, source.slice(0, -3));
+    return existsSync(`${stem}.js`) && existsSync(`${stem}.d.ts`);
+  });
+}
 
 /**
  * @param {string} repoRoot
@@ -58,9 +46,13 @@ const REQUIRED_DIST_ENTRIES = new Map([
  */
 export function ensureWorkspaceBuild(repoRoot, ...packages) {
   for (const name of packages.length ? packages : ["shared"]) {
-    const distDir = resolve(repoRoot, "packages", name, "dist");
-    const entries = REQUIRED_DIST_ENTRIES.get(name) ?? ["index.js"];
-    if (entries.every((entry) => existsSync(resolve(distDir, entry)))) continue;
+    const packageDir = resolve(repoRoot, "packages", name);
+    const distDir = resolve(packageDir, "dist");
+    const entries = name === "shared" ? SHARED_EXPORTS : ["index.js"];
+    if (
+      entries.every((entry) => existsSync(resolve(distDir, entry))) &&
+      (!REQUIRES_SOURCE_OUTPUT.has(name) || hasSourceOutput(resolve(packageDir, "src"), distDir))
+    ) continue;
     console.log(`[test-build] packages/${name}/dist is missing required output — building @orcy/${name}`);
     // --noEmitOnError: a failed build doesn't emit missing files, so the next run
     // retries and reports the compiler errors again instead of running tests

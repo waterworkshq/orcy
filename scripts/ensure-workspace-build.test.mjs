@@ -67,6 +67,9 @@ const buildsRequested = (root) => {
 };
 
 function markBuilt(root, name) {
+  const source = join(root, "packages", name, "src");
+  mkdirSync(source, { recursive: true });
+  writeFileSync(join(source, "index.ts"), "export {};\n");
   mkdirSync(join(root, "packages", name, "dist"), { recursive: true });
   writeFileSync(join(root, "packages", name, "dist", "index.js"), "export {};\n");
   if (name === "shared") {
@@ -124,6 +127,32 @@ test("rebuilds API and Daemon output when only the main entries exist", () => {
     withFakeCorepack(root, () => ensureWorkspaceBuild(root, "daemon", "api"));
     assert.deepEqual(buildsRequested(root), [
       `${root}|pnpm --filter @orcy/daemon build --noEmitOnError`,
+      `${root}|pnpm --filter @orcy/api build --noEmitOnError`,
+    ]);
+  });
+});
+
+test("reuses emitted API modules and rebuilds when a transitive module is missing", () => {
+  inRepo((root) => {
+    markBuilt(root, "api");
+    const api = join(root, "packages/api");
+    const source = join(api, "src");
+    const dist = join(api, "dist");
+    mkdirSync(join(source, "services"));
+    mkdirSync(join(source, "test"));
+    mkdirSync(join(dist, "services"));
+    for (const entry of ["services/runtime.ts", "service.test.ts", "ambient.d.ts", "test/helper.ts"]) {
+      writeFileSync(join(source, entry), "export {};\n");
+    }
+    for (const entry of ["index.d.ts", "services/runtime.d.ts", "services/runtime.js"]) {
+      writeFileSync(join(dist, entry), "export {};\n");
+    }
+
+    withFakeCorepack(root, () => ensureWorkspaceBuild(root, "api"));
+    assert.deepEqual(buildsRequested(root), []);
+    unlinkSync(join(dist, "services/runtime.js"));
+    withFakeCorepack(root, () => ensureWorkspaceBuild(root, "api"));
+    assert.deepEqual(buildsRequested(root), [
       `${root}|pnpm --filter @orcy/api build --noEmitOnError`,
     ]);
   });

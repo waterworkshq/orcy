@@ -8,7 +8,7 @@
  * (`pnpm --filter '@orcy/api...' build`). Listed in build order: each package's
  * build resolves the ones before it through their output.
  *
- * The helper skips builds when the required entry files exist. The run-scoped
+ * The helper skips builds when the expected compiled output exists. The run-scoped
  * compiled artifact (`compiledApiGlobalSetup.ts`) is a separate API build.
  */
 import { resolve } from "node:path";
