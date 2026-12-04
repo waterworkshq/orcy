@@ -146,7 +146,6 @@ export const AnomalyDetectionTab = forwardRef<AnomalyDetectionTabHandle, Anomaly
     (key: AnomalyNumericFieldKey, setter: React.Dispatch<React.SetStateAction<string>>) =>
       (value: string) => {
         setter(value);
-        clearError();
         setFieldErrors((prev) => {
           if (!prev[key]) return prev;
           const spec = ANOMALY_NUMERIC_SPECS[key];
@@ -158,7 +157,7 @@ export const AnomalyDetectionTab = forwardRef<AnomalyDetectionTabHandle, Anomaly
           return next;
         });
       },
-    [clearError],
+    [],
   );
 
   const handleSave = useCallback(async () => {

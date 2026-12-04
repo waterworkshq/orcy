@@ -33,15 +33,16 @@ export function NumberField({
   className,
 }: NumberFieldProps) {
   const fallbackId = useId();
-  const errorId = error ? `${id ?? fallbackId}-error` : undefined;
+  const inputId = id ?? fallbackId;
+  const errorId = error ? `${inputId}-error` : undefined;
 
   return (
     <div className={clsx('', className)}>
-      <label className="mb-1 block text-xs text-muted-foreground" htmlFor={id}>
+      <label className="mb-1 block text-xs text-muted-foreground" htmlFor={inputId}>
         {label}
       </label>
       <input
-        id={id}
+        id={inputId}
         type="number"
         min={min}
         max={max}
