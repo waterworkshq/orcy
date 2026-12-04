@@ -6,6 +6,7 @@ import { DashboardPage } from '../pages/DashboardPage.js';
 import type { AtRiskTask } from '../types/index.js';
 
 const data = vi.hoisted(() => ({ risks: [] as unknown[] }));
+const scopedDashboard = ['/dashboard?habitatId=11111111-1111-4111-8111-111111111111'];
 // Replace the data-fetching boundary; mount the actual Dashboard and prediction components.
 vi.mock('../lib/useHabitatData.js', () => ({
   useDashboardStats: () => ({ data: null, isLoading: false, error: null }),
@@ -22,7 +23,7 @@ it('counts a Task once while displaying each of its risk reasons', () => {
     { ...common, reason: 'past_due', severity: 'critical', details: 'Task is past due' },
     { ...common, reason: 'no_activity', severity: 'high', details: 'Task is stale' },
   ] satisfies AtRiskTask[];
-  render(<MemoryRouter><DashboardPage /></MemoryRouter>);
+  render(<MemoryRouter initialEntries={scopedDashboard}><DashboardPage /></MemoryRouter>);
   const label = screen.getAllByText('At-Risk Tasks')[0];
   const card = label.parentElement!;
   expect(within(card).getByText('1')).toBeInTheDocument();
@@ -34,14 +35,14 @@ it('counts a Task once while displaying each of its risk reasons', () => {
 
 it('handles no risks and the same reason on three different Tasks', () => {
   data.risks = [];
-  const view = render(<MemoryRouter><DashboardPage /></MemoryRouter>);
+  const view = render(<MemoryRouter initialEntries={scopedDashboard}><DashboardPage /></MemoryRouter>);
   let card = screen.getAllByText('At-Risk Tasks')[0].parentElement!;
   expect(within(card).getByText('0')).toBeInTheDocument();
   expect(within(card).getByText('0 critical')).toBeInTheDocument();
   expect(screen.getByText('No at-risk tasks detected')).toBeInTheDocument();
 
   data.risks = ['a', 'b', 'c'].map(taskId => ({ taskId, taskTitle: taskId, reason: 'past_due', severity: 'critical', details: `Late ${taskId}`, assignedAgentId: null, dueAt: null, lastActivityAt: null })) satisfies AtRiskTask[];
-  view.rerender(<MemoryRouter><DashboardPage /></MemoryRouter>);
+  view.rerender(<MemoryRouter initialEntries={scopedDashboard}><DashboardPage /></MemoryRouter>);
   card = screen.getAllByText('At-Risk Tasks')[0].parentElement!;
   expect(within(card).getByText('3')).toBeInTheDocument();
   expect(within(card).getByText('3 critical')).toBeInTheDocument();

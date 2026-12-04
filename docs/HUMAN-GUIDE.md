@@ -37,6 +37,10 @@ When reviewers are assigned, their approvals are required for completion; review
 
 To change a Habitat's name, description, or automation settings, open **Habitat Settings** in the UI while signed in as a human with access to that Habitat. The CLI can read settings with `orcy habitat get-settings <habitatId>`; it does not provide a settings write command.
 
+## Using the Dashboard
+
+**Pod Base** opens the Dashboard for all Habitats. On a Dashboard link scoped to one Habitat, **Predictive Analytics** loads predictions and burndown alongside the main stats. If either request fails, choose **Retry predictive analytics** in that section. The main stats remain available when they have loaded successfully.
+
 ## Switching accounts
 
 Choose **Logout** from the user menu to return to sign-in. Logout immediately removes the local credential and clears cached account data, selections, notifications and the open task modal, even if the server logout request fails. Signing in or creating an account starts a fresh account view in the same tab; your theme preference is retained. Pending exports and attachment downloads from the retired account will not start a browser download, and its pending settings deletion will not redirect the new account. Completion and error notices from Habitat creation/deletion, Task creation/cloning/assignment/recovery, preference saves, integration changes and attachment/export actions are emitted only while their originating session remains active; later notices are suppressed after logout or account replacement. An action the server already accepted may still complete after logout.

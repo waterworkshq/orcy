@@ -3,7 +3,7 @@ import { useSearchParams, Link } from 'react-router-dom';
 import { DashboardCharts } from '../components/dashboard/DashboardCharts.js';
 import { PredictionSection } from '../components/dashboard/PredictionSection.js';
 import { Button } from '../components/ui/Button.js';
-import { Card, CardContent } from '../components/ui/Card.js';
+import { Card, CardContent, CardHeader } from '../components/ui/Card.js';
 import { LayoutGrid, ArrowLeft, Loader2 } from 'lucide-react';
 import { useDashboardStats, useHabitatPredictions, useHabitatBurndown } from '../lib/useHabitatData.js';
 import { z } from 'zod';
@@ -41,8 +41,16 @@ function ScopedDashboardPage() {
   const habitatId = searchParams.get('habitatId') || undefined;
 
   const { data: stats, isLoading: loading, error: statsError } = useDashboardStats(habitatId, period);
-  const { data: predictions } = useHabitatPredictions(habitatId);
-  const { data: burndown } = useHabitatBurndown(habitatId, period === '7d' ? 7 : period === '90d' ? 90 : 30);
+  const predictionsQuery = useHabitatPredictions(habitatId);
+  const burndownQuery = useHabitatBurndown(habitatId, period === '7d' ? 7 : period === '90d' ? 90 : 30);
+  const { data: predictions } = predictionsQuery;
+  const { data: burndown } = burndownQuery;
+  const failedPredictiveQueries = [predictionsQuery, burndownQuery].filter((query) => query.isError);
+  const retryablePredictiveQueries = failedPredictiveQueries.filter((query) => !query.isFetching);
+
+  const retryPredictiveAnalytics = () => {
+    for (const query of retryablePredictiveQueries) void query.refetch();
+  };
 
   const error = statsError ? (statsError as Error).message : null;
 
@@ -108,9 +116,32 @@ function ScopedDashboardPage() {
           <DashboardCharts stats={stats} period={period} habitatId={habitatId} />
         )}
 
-        {!loading && !error && predictions && burndown && (
+        {!loading && !error && habitatId && (
           <div className="mt-8">
-            <PredictionSection predictions={predictions} burndown={burndown} />
+            {predictions && burndown && failedPredictiveQueries.length === 0 ? (
+              <PredictionSection predictions={predictions} burndown={burndown} />
+            ) : (
+              <Card>
+                <CardHeader>
+                  <h2 className="text-lg font-semibold text-on-surface">Predictive Analytics</h2>
+                </CardHeader>
+                <CardContent>
+                  {retryablePredictiveQueries.length > 0 ? (
+                    <div className="space-y-3">
+                      <p role="alert" className="text-sm text-error">Could not load predictive analytics.</p>
+                      <Button type="button" variant="outline" size="sm" onClick={retryPredictiveAnalytics}>
+                        Retry predictive analytics
+                      </Button>
+                    </div>
+                  ) : (
+                    <p role="status" className="flex items-center gap-2 text-sm text-on-surface-variant">
+                      <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
+                      Loading predictive analytics...
+                    </p>
+                  )}
+                </CardContent>
+              </Card>
+            )}
           </div>
         )}
 
