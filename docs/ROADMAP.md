@@ -1,6 +1,6 @@
 # Orcy — Product Roadmap
 
-> **Latest release:** v0.50.1 | **Updated:** 2026-11-30
+> **Latest release:** v0.50.2 | **Updated:** 2026-12-04
 
 Each minor release tells a story — a coherent set of changes with a clear "why."
 Release boundaries are risk management decisions: breaking changes, fragile features, and big refactors never ship together.
@@ -130,6 +130,7 @@ Release boundaries are risk management decisions: breaking changes, fragile feat
 | v0.49.0 | **Shipped.** "Zod 4 Validation, Request Collection Caps, Dependency Majors, Install Alignment" — request validation migrates to Zod 4 (`4.6.7`) and `fastify-type-provider-zod` 5 with RFC 4122/9562 UUID and ISO datetime-with-seconds enforcement, narrow read-compatibility for legacy stored minute-precision `remote_grants.expires_at` deadlines, and a read-only pre-upgrade stored-data audit script (`scripts/audit-zod4-stored-data.mjs`); a root `preValidation` hook bounds parsed bodies and query strings ahead of declared-schema validation, auth, and rate limiting (2,048 items/keys and depth 64 default; 16,384 on import/workflow routes; 32,768 on code-evidence routes); major dependency upgrades land (`better-sqlite3` 13, `@tanstack/react-table` 9, `@fastify/static` 10, `fastify-raw-body` 6, `@clack/prompts` 1.9, plus a 20-package minor/patch group); and `install.sh` plus the public install/deployment docs align on Node 24 (LTS) and 26 (Current) with offline preflight tests. No schema migrations; pre-upgrade stored-data audit recommended for existing instances. See [operator notes](releases/v0.49.0.md). |
 | v0.50.0 | **Shipped.** Reliable installation and operations. The bootstrap installs a standalone runtime, Habitat CLI reads reach the served API, and daemon Stop gains durable intent and verified admin recovery. Overdue Automation re-evaluates rules once their thresholds are due, Activity reconciles after reconnect, and live notifications survive event-buffer rotation. CI/CD webhooks bind to a uniquely authenticated Habitat. SQLite migration 0091 adds daemon Stop intent. See [release notes](releases/v0.50.0.md). |
 | v0.50.1 | **Shipped.** Readiness and reliability fixes. The API exposes readiness separately from liveness and starts in recovery-only mode when Finding Triage enforcement is deferred. The patch preserves Mission and MCP receipts across retries, reports incomplete provider syncs, and protects audit archives and cached notification history. Migration 0092 records explicitly keyed Mission-only template receipts. See [release notes](releases/v0.50.1.md). |
+| v0.50.2 | **Shipped.** Reliable Automation, notifications, and Mission operations. Previously dormant event families use explicit rule approval. Digests follow their calendar, keyed Task template retries share the resolved Mission identity, and portable Habitat exports preserve complete Task comments. See [release notes](releases/v0.50.2.md). |
 
 ---
 

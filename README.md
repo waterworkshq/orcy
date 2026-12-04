@@ -229,6 +229,7 @@ Orcy pulls external tracker issues into habitat intake, where humans/orcys revie
 | Shipped: v0.49.0 | Zod 4 request validation with a read-only pre-upgrade stored-data audit script, root `preValidation` request collection and depth caps, major dependency upgrades (`better-sqlite3` 13, TanStack Table 9, `@fastify/static` 10, `fastify-raw-body` 6, `@clack/prompts` 1.9), and Node 24/26 install preflight and docs alignment. See [release notes](docs/releases/v0.49.0.md). |
 | Shipped: v0.50.0 | Reliable installation and operations, with working clean installs and Habitat CLI reads, durable daemon Stop and recovery, overdue Automation thresholds, Activity reconnect, live notifications, and Habitat-scoped CI/CD webhooks. See [release notes](docs/releases/v0.50.0.md). |
 | Shipped: v0.50.1 | Readiness and recovery-only startup, live Mission updates, reliable template and MCP receipts, and fixes for audit, notification retention, and capped integration syncs. See [release notes](docs/releases/v0.50.1.md). |
+| Shipped: v0.50.2 | Reliable Automation event approval, calendar-based notification digests, keyed Mission template replay, complete Habitat export comments, and settings validation. See [release notes](docs/releases/v0.50.2.md). |
 | Unscheduled | No next release is scheduled. Integration provider expansion remains demand-gated, and npm distribution has no scheduled release. See the [roadmap](docs/ROADMAP.md#upcoming). |
 
 Full plan: **[docs/ROADMAP.md](docs/ROADMAP.md#upcoming)**

@@ -193,7 +193,7 @@ Status here reflects the registered code path for the contribution kind, not tha
 
 | Capability | What it does | Learn more |
 |---|---|---|
-| **Automation Rules** | Server-side event-driven and scheduled rules with trigger, condition, and ordered actions. A `task.overdue` rule whose `overdue_by` threshold is unmet when the event arrives is evaluated again once the threshold is reached. | [API.md](API.md) |
+| **Automation Rules** | Server-side event-driven and scheduled rules with trigger, condition, and ordered actions. A `task.overdue` rule whose `overdue_by` threshold is unmet when the event arrives is evaluated again once the threshold is reached. Scheduled Task failures, ordinary Habitat and Mission Pulse posts, and Code Evidence updates reach the Automation lifecycle. Existing rules for these events require explicit approval of their current revision. | [API.md](API.md#approval-for-newly-forwarded-events) |
 | **Condition evaluation** | A 14-variant condition union — the AND/OR/NOT boolean combinators plus leaf predicates (field comparison, priority thresholds, status membership, assignment, unassigned, overdue, label, domain, plugin) — nestable into trees. | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | **Action execution** | 10 action types (notify, create_signal, create_task, change_priority, assign, release_assignment, request_review, call_webhook, mark_risk, plugin). Notify authoring rejects `mission_owner`/`channel` recipients and per-notify channel overrides; stored revisions still replay (unsupported forms fail the action with zero writes). | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | **Simulation** | Preview what a rule would do without side effects — condition tree + action previews. | [API.md](API.md) |
