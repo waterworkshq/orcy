@@ -64,7 +64,6 @@ export const habitatsApi = {
       anomalySettings?: AnomalySettingsUpdate | null;
       autoAssignSettings?: AutoAssignSettings | null;
       automationSettings?: AutomationSettings | null;
-      prioritizationSettings?: PrioritizationSettings | null;
       gitWorktreeSettings?: import("../../types/index.js").GitWorktreeSettings | null;
       triageSettings?: TriageSettings | null;
       roadmapSettings?: RoadmapSettings | null;
@@ -140,8 +139,8 @@ export const habitatsApi = {
     }>(`/habitats/${habitatId}/import`, { method: "POST", body: JSON.stringify(data) }),
   anomalies: (habitatId: string) =>
     request<{ anomalies: Anomaly[] }>(`/habitats/${habitatId}/anomalies`),
-  getPrioritizationRules: (habitatId: string) =>
-    request<{ rules: PrioritizationSettings }>(`/habitats/${habitatId}/rules`),
+  getPrioritizationRules: (habitatId: string, signal?: AbortSignal) =>
+    request<{ rules: PrioritizationSettings }>(`/habitats/${habitatId}/rules`, { signal }),
   updatePrioritizationRules: (
     habitatId: string,
     data: {

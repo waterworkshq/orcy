@@ -16,6 +16,8 @@ export const queryKeys = {
       [...queryKeys.habitats.all, "bottlenecks", habitatId] as const,
     agentQuality: (habitatId: string) =>
       [...queryKeys.habitats.all, "agentQuality", habitatId] as const,
+    prioritizationRules: (habitatId: string) =>
+      [...queryKeys.habitats.all, "prioritizationRules", habitatId] as const,
     anomalies: (habitatId: string) => [...queryKeys.habitats.all, "anomalies", habitatId] as const,
     capacity: (habitatId: string) => [...queryKeys.habitats.all, "capacity", habitatId] as const,
     metrics: (habitatId: string) => [...queryKeys.habitats.all, "metrics", habitatId] as const,

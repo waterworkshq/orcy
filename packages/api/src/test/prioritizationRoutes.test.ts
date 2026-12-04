@@ -58,7 +58,11 @@ vi.mock('../repositories/habitat.js', () => ({
     name: 'Test Habitat',
     prioritizationSettings: null,
   })),
-  updateHabitat: vi.fn(),
+  updateHabitat: vi.fn((id, input) => ({ id, ...input })),
+}));
+
+vi.mock('../services/habitatService.js', () => ({
+  publishHabitatUpdate: vi.fn(),
 }));
 
 vi.mock('../repositories/task.js', () => ({
@@ -198,6 +202,17 @@ describe('PUT /habitats/:habitatId/rules handler', () => {
     const reply: any = { status: vi.fn(() => reply), send: vi.fn(() => reply) };
     await putRules!.handler({ params: { habitatId: 'habitat-1' }, body: newRules } as any, reply);
     expect(updateHabitat).toHaveBeenCalledWith('habitat-1', { prioritizationSettings: expect.objectContaining(newRules) });
+  });
+
+  it('refuses success if the Habitat disappears before the write', async () => {
+    const putRules = capturePrioritizationRoutes().find(r => r.method === 'PUT');
+    const { updateHabitat } = await import('../repositories/habitat.js');
+    const { publishHabitatUpdate } = await import('../services/habitatService.js');
+    vi.mocked(updateHabitat).mockReturnValueOnce(null);
+
+    await expect(putRules!.handler({ params: { habitatId: 'habitat-1' }, body: { enabled: true } }))
+      .rejects.toThrow('Habitat not found');
+    expect(publishHabitatUpdate).not.toHaveBeenCalled();
   });
 
   it('returns 400 for invalid payload', async () => {
