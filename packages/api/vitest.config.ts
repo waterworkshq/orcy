@@ -20,10 +20,15 @@ export default defineConfig({
       },
     },
     include: ["src/test/**/*.test.ts"],
-    // Run-scoped coordinator: compiles the api package ONCE per run and
-    // publishes it atomically for every compiled consumer. A run that selects
-    // no compiled consumer does not build at all.
-    globalSetup: ["src/test/compiledApiGlobalSetup.ts"],
+    // First: on a fresh checkout, build the output API tests load from dist/
+    // (shared, daemon, this package) when it is absent.
+    // Then the run-scoped coordinator: compiles the api package ONCE per run and
+    // publishes it atomically for every compiled consumer. The coordinator
+    // skips its compilation when the run selects no compiled consumers.
+    globalSetup: [
+      "src/test/ensureApiTestBuildGlobalSetup.ts",
+      "src/test/compiledApiGlobalSetup.ts",
+    ],
     coverage: {
       provider: "v8",
       reporter: ["text", "json", "html"],

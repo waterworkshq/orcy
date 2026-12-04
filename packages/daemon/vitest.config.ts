@@ -6,5 +6,7 @@ export default defineConfig({
     globals: true,
     include: ["test/**/*.test.ts"],
     fileParallelism: false,
+    // Fresh checkout: tests resolve @orcy/shared through its built dist/.
+    globalSetup: ["../../scripts/ensure-workspace-build.mjs"],
   },
 });

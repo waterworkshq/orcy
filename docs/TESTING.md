@@ -28,6 +28,8 @@ This document covers the testing strategy, how to run tests, and how to write ne
 
 ## Running Tests
 
+On a fresh checkout, the root test scripts and the CLI, UI, Daemon, MCP, and API test entry points build missing Shared output. The API suite also checks the Daemon and API builds. The helper checks compiled JavaScript and declarations for production TypeScript sources before reusing output. After editing `@orcy/shared` or `@orcy/daemon`, rebuild it (`corepack pnpm --filter @orcy/shared build`, likewise for `@orcy/daemon`) before running tests in a package that consumes it.
+
 ### All tests
 
 ```bash
