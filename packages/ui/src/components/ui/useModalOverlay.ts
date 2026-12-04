@@ -44,7 +44,7 @@ export function useModalOverlay({ open, onClose, panelRef }: UseModalOverlayOpti
   });
   const previouslyFocusedRef = React.useRef<HTMLElement | null>(null);
 
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     if (!open) return;
 
     const overlayId = Symbol("modal-overlay");
