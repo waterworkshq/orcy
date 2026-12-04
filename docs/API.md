@@ -7300,7 +7300,7 @@ Everything else is suppressed, including **Task and Mission deletion** (`task.de
 | `task.deleted` | `{ taskId }` | Task deleted |
 | `task.delegated` | `{ taskId, toAgentId }` | Task delegated to another agent |
 | `task.cloned` | `{ taskId, clonedTaskId }` | Task cloned |
-| `task.overdue` | `{ taskId }` | Task passed its due date |
+| `task.overdue` | `{ taskId, habitatId, detectedAt }` | Task's Mission deadline or SLA deadline passed, as detected by the periodic overdue scan |
 | `task.retry_scheduled` | `{ taskId }` | Retry scheduled for failed task |
 | `task.retry_executed` | `{ taskId }` | Retry executed |
 | `task.escalated` | `{ taskId, reason }` | Task escalated |
@@ -7330,6 +7330,8 @@ Everything else is suppressed, including **Task and Mission deletion** (`task.de
 | `column.wip_limit_reached` | `{ columnId, limit }` | WIP limit exceeded |
 | `code_evidence.updated` | `{ targetType, targetId, evidenceLinkId, changeKind }` | Code evidence link created, corrected, or gap reported |
 | `effort.updated` | `{ taskId, entryId, actorType, actorId, source, minutes }` | Effort entry logged or corrected |
+
+**`task.overdue` fields.** `taskId` is the overdue Task and `habitatId` is its Habitat, which is also the stream the event is published on. `detectedAt` is an ISO 8601 UTC timestamp (`YYYY-MM-DDTHH:mm:ss.sssZ`) recording when the periodic scan detected the condition for this published occurrence — not the deadline that made the Task overdue. The scan runs about once per minute, so while the process keeps running and the Task remains continuously overdue, `detectedAt` is the tick that first observed it. A process restart, or the Task leaving the overdue set and later re-entering it, republishes the event with a new `detectedAt`; the original detection time is not preserved.
 
 ### Reconnection
 
