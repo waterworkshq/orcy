@@ -9,7 +9,13 @@ import { startScheduledTaskProcessor as startScheduledTaskPoller } from "./sched
 import { autoCompleteSprints } from "./sprintService.js";
 import { nudgeAllDaemons } from "./daemonNudgeService.js";
 import { generateAllDigests as generateAllHabitatDigests } from "./habitatDigestService.js";
-import { generateAllDigests as generateAllNotificationDigests } from "./notificationDigestService.js";
+import {
+  generateDailyDigests,
+  generateHourlyDigests,
+  generateWeeklyDigests,
+  type DigestGroupResult,
+} from "./notificationDigestService.js";
+import type { DigestCalendarScan } from "./notificationDigestCalendar.js";
 import { regenerateAllSkills } from "./habitatSkillService.js";
 import { runAllScans } from "./automationScanService.js";
 import {
@@ -21,7 +27,7 @@ import {
   getStalePluginRunThresholdMinutes,
   scanStalePluginRuns,
 } from "./pluginEnrollmentService.js";
-import { getDb } from "../db/index.js";
+import { getDb, isDatabaseInitialized } from "../db/index.js";
 import { tasks, missions } from "../db/schema/index.js";
 import { and, or, sql, notInArray, eq } from "drizzle-orm";
 import type { Column } from "drizzle-orm";
@@ -265,22 +271,60 @@ export function startAllSchedulers(log: FastifyBaseLogger): { stop: () => void }
     }, 5 * 60_000),
   );
 
-  intervals.push(
-    setInterval(() => {
-      try {
-        const digestResults = generateAllNotificationDigests();
-        const grouped = digestResults.reduce((sum, r) => sum + r.deliveriesGrouped, 0);
-        if (grouped > 0) {
-          log.info(
-            { results: digestResults.length, grouped },
-            "Notification digests generated",
-          );
-        }
-      } catch (err) {
-        log.error({ err }, "Error generating notification digests");
+  function runNotificationDigests(generate: () => DigestGroupResult[]): DigestGroupResult[] | null {
+    try {
+      const results = generate();
+      const grouped = results.reduce((sum, r) => sum + r.deliveriesGrouped, 0);
+      if (grouped > 0) {
+        log.info({ results: results.length, grouped }, "Notification digests generated");
       }
-    }, 60 * 60_000),
-  );
+      const failures = results.filter((result) => result.errors.length > 0);
+      if (failures.length > 0) {
+        log.error({ failures }, "Error generating notification digests");
+      }
+      return failures;
+    } catch (err) {
+      log.error({ err }, "Error generating notification digests");
+      return null;
+    }
+  }
+
+  intervals.push(setInterval(() => runNotificationDigests(generateHourlyDigests), 60 * 60_000));
+
+  function calendarDigestJob(generate: typeof generateDailyDigests) {
+    let retry: { scan: DigestCalendarScan; keys?: Set<string> } | null = null;
+
+    return (scan: DigestCalendarScan) => {
+      const previousRetry = retry;
+      const failures = runNotificationDigests(() => generate(scan));
+      if (failures === null) {
+        // Discovery failed before it could identify individual occurrences.
+        retry = { scan };
+      } else {
+        const keys = new Set(failures.flatMap(({ failedOccurrenceKey }) => failedOccurrenceKey ? [failedOccurrenceKey] : []));
+        retry = keys.size > 0 ? { scan, keys } : null;
+      }
+
+      // Retry the failed window once on the next tick within five minutes.
+      // Resolve against the current clock so newer occurrences supersede it.
+      if (previousRetry && scan.now >= previousRetry.scan.now && scan.now - previousRetry.scan.now <= 5 * 60_000) {
+        const retryScan = { now: scan.now, after: previousRetry.scan.after, through: previousRetry.scan.now };
+        runNotificationDigests(() => generate(retryScan, previousRetry.keys));
+      }
+    };
+  }
+
+  const runDailyDigests = calendarDigestJob(generateDailyDigests);
+  const runWeeklyDigests = calendarDigestJob(generateWeeklyDigests);
+  let lastCalendarScan: number | null = null;
+  function runCalendarDigests() {
+    const scan = { now: Date.now(), after: lastCalendarScan };
+    lastCalendarScan = scan.now;
+    runDailyDigests(scan);
+    runWeeklyDigests(scan);
+  }
+  if (isDatabaseInitialized()) runCalendarDigests();
+  intervals.push(setInterval(runCalendarDigests, 60_000));
 
   intervals.push(
     setInterval(

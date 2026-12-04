@@ -1,6 +1,6 @@
 import { getDb } from "../db/index.js";
-import { notificationSubscriptions } from "../db/schema/index.js";
-import { eq, and } from "drizzle-orm";
+import { habitats, notificationSubscriptions } from "../db/schema/index.js";
+import { eq, and, sql } from "drizzle-orm";
 import { v4 as uuid } from "uuid";
 import {
   repositoryCreateError,
@@ -198,6 +198,21 @@ export function getAllSubscriptionsByHabitat(habitatId: string): NotificationSub
     .from(notificationSubscriptions)
     .where(eq(notificationSubscriptions.habitatId, habitatId))
     .all() as unknown as NotificationSubscription[];
+}
+
+/** Match the recipient index's insertion order for multiple subscriptions in a group. */
+export function listEnabledDigestSubscriptions(cadence: NotificationCadence): NotificationSubscription[] {
+  return getDb()
+    .select({ subscription: notificationSubscriptions })
+    .from(notificationSubscriptions)
+    .innerJoin(habitats, eq(notificationSubscriptions.habitatId, habitats.id))
+    .where(and(
+      eq(notificationSubscriptions.cadence, cadence),
+      eq(notificationSubscriptions.enabled, true),
+    ))
+    .orderBy(sql`${notificationSubscriptions}.rowid`)
+    .all()
+    .map(({ subscription }) => subscription as NotificationSubscription);
 }
 
 /** Scoped primitives participate in the administration service's reservation. */

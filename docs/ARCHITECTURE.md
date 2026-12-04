@@ -1260,7 +1260,7 @@ Notification V2 replaces the legacy email-only `notification_preferences` with a
 | `notificationChannelState.ts` (repo) | The per-(delivery, channel, destination) unit state machine: freeze-at-creation, single three-shape scan, claim/fence/budget CAS, fenced outcomes, aggregate completion |
 | `notificationDeliveryWorker.ts` | Boot-owned worker (60 s tick) — the sole delivery/attempt persistence authority; invokes pure senders under fences |
 | `notificationDeliveryService.ts` | Pure dispatch seam — plugin-first on the BASE channel, then in-tree senders; zero repository writes |
-| `notificationDigestService.ts` | Groups non-immediate deliveries into digest.ready events |
+| `notificationDigestService.ts` | Groups eligible recipients’ inbox items into `digest.ready` events |
 | `notificationClearanceService.ts` | Clears acknowledged/failed deliveries past retention windows |
 | `notification-channels/` | Per-channel PURE senders (in-app, webhook, Slack, Discord) — no attempt writes, redaction retained at the boundary |
 
@@ -1271,6 +1271,12 @@ Migration `0085` adds three nonunique indexes for this path. A fresh schema meta
 ### Recipient-intent enqueue
 
 Notification producers declare their audience as closed intent kinds (`exact`, `habitat_members`, `habitat_operators`, `task_assignee`, `task_reviewers`, `task_creator`, `remote_visible`) via `enqueueNotificationWithIntents` (`services/notificationIntentCommand.ts`). The module resolves identities, populations, typed task provenance, remote-grant eligibility and subscription policy — including required-default precedence over personal disable/mute/empty-channel overrides — inside ONE short transaction/savepoint scope that also commits the Event and its complete Delivery set; any failure rolls back all enqueue writes with zero partial audiences. Physical dispatch remains downstream and asynchronous. The legacy remote-augmenting wrappers are deprecated, test-only, and forbidden in production source by a guard test.
+
+### Notification digest scheduling
+
+The API scheduler checks daily and weekly occurrences at startup and every minute. It resolves the local calendar before reading the inbox. A running scan can pick up the latest boundary crossed since the previous scan. On the next tick within five minutes, the scheduler retries failed occurrence keys once. If recipient discovery failed, it retries that cadence’s scan window once. In either case an occurrence must have been due by the failed scan and still be the latest due. Regular scans advance independently. The hourly job retains its separate startup-relative interval. See [Digest schedule](API.md#notification-system-v2-v018) for timing and restart eligibility.
+
+Recipient groups come from enabled recipient subscriptions and persisted digest-cadence deliveries. Each group uses the first 200 rows of its active-inbox query and includes pending and delivered rows across cadences. Startup catch-up requires at least one of those rows to be groupable. An older pending or delivered item outside the window can establish that the group had an item when the occurrence was due. Calendar digests store a stable source key derived from the Habitat, recipient type and ID, cadence, and local date. A SQLite immediate transaction checks the retained event key and commits the digest event with all its item links. The scheduler writes these records for the existing digest projection. Physical channel dispatch is owned by the delivery worker.
 
 ### Data Model
 

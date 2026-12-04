@@ -233,6 +233,28 @@ export function getActiveInbox(
   return { deliveries: rows as unknown as NotificationDelivery[], total };
 }
 
+/** Check startup eligibility across the recipient's full digestible inbox. */
+export function hasDigestibleDeliveryAt(
+  habitatId: string,
+  recipientType: NotificationRecipientType,
+  recipientId: string,
+  dueAt: string,
+): boolean {
+  const row = getDb()
+    .select({ id: notificationDeliveries.id })
+    .from(notificationDeliveries)
+    .where(and(
+      eq(notificationDeliveries.habitatId, habitatId),
+      eq(notificationDeliveries.recipientType, recipientType),
+      eq(notificationDeliveries.recipientId, recipientId),
+      inArray(notificationDeliveries.status, ["pending", "delivered"]),
+      sql`julianday(${notificationDeliveries.createdAt}) <= julianday(${dueAt})`,
+    ))
+    .limit(1)
+    .get();
+  return row !== undefined;
+}
+
 export function getDeliveryHistory(
   habitatId: string,
   recipientType: NotificationRecipientType,
