@@ -13,7 +13,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import type { FastifyRequest } from "fastify";
 import Fastify from "fastify";
 import jwt from "jsonwebtoken";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 
 // SMTP env must be set before emailService.ts loads (it reads env at module
 // scope); the transport itself is stubbed below so nothing is ever sent.
@@ -243,6 +243,22 @@ describe("legacy email preference inheritance", () => {
       details: { entity: "notificationPreference", operation: "create" },
     });
     expect(storedOverride("missing")).toBeUndefined();
+  });
+
+  it("omits an unconfirmed row ID when a Habitat override update fails", async () => {
+    const { habitatId } = seedTeamHabitatWorld();
+    const path = `habitats/${habitatId}/notification-preferences`;
+    const original = await saved("PUT", path, { taskMentioned: false });
+    getDb().run(sql`
+      CREATE TEMP TRIGGER reject_override_update BEFORE UPDATE ON notification_preferences
+      BEGIN SELECT RAISE(ABORT, 'synthetic override update failure'); END
+    `);
+
+    const response = await settings("PUT", path, { taskMentioned: true });
+    expect(response.statusCode).toBe(500);
+    expect(response.json()).toMatchObject({ code: "REPOSITORY_ERROR", details: { entity: "notificationPreference" } });
+    expect(response.json().details).not.toHaveProperty("entityId");
+    expect(await saved("GET", path)).toEqual(original);
   });
 
   it("sends an inherited default-off approval only to an admitted account with an email", async () => {
