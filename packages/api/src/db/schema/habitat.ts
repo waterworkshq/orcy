@@ -454,6 +454,8 @@ export const auditExportSchedules = sqliteTable(
       .$defaultFn(() => ({})),
     enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
     lastRunAt: text("last_run_at"),
+    lastScheduledFor: text("last_scheduled_for"),
+    lastExportPath: text("last_export_path"),
     nextRunAt: text("next_run_at").notNull(),
     createdBy: text("created_by").notNull(),
     createdAt: text("created_at")

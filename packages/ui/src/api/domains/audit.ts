@@ -25,6 +25,8 @@ export const auditApi = {
           schedule: string;
           enabled: boolean;
           lastRunAt: string | null;
+          lastScheduledFor?: string | null;
+          lastExportPath?: string | null;
           nextRunAt: string;
         }>;
       }>(`/habitats/${habitatId}/audit/schedules`),

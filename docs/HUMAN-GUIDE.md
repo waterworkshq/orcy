@@ -55,6 +55,10 @@ If a response is lost or work remains pending, use **Retry Run** to check the sa
 
 If an older schedule is malformed, the processor logs its schedule ID and a bounded error while continuing other due tasks and audit exports. A failure before occurrence reservation leaves that row enabled and due; it is retried on later polls. Disable it through the schedule's disable action while investigating, then repair the configuration. A task-scan failure is reported separately from failed-row counts and still allows the audit-export stage to run. Work already reserved remains under the existing occurrence and lease-recovery rules.
 
+## Scheduled audit exports
+
+Recurring audit export schedules (`POST /habitats/:id/audit/schedule`) require a valid UTC cron expression and are rejected with `400` before persistence if invalid. Valid schedules start eligible for immediate execution on the next scheduler pass. If a pre-existing legacy audit export schedule has an invalid cron expression, the due processor rejects it before creating directories or writing files, leaves pre-existing artifacts and timestamps untouched, logs the `scheduleId` and diagnostic error, and continues processing other valid audit schedules. Each successful execution writes atomically to `exports/<sanitizedHabitatId>/audit-<habitatPrefix>-<scheduleId>-<utcDueOccurrence>.<format>` (preserving outputs across distinct schedules and distinct same-day occurrences, while same-occurrence retries safely replace only that occurrence's own artifact). Operators can locate artifacts via `lastScheduledFor` and `lastExportPath` on `GET /habitats/:id/audit/schedules` as well as the structured execution logs (`scheduleId`, `scheduledFor`, `artifactPath`, `filePath`).
+
 ## Resolving Review Requirements (operators)
 
 Tasks migrated from earlier versions carry a `legacy_unknown` review

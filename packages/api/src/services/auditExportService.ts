@@ -1,4 +1,5 @@
 import type { FastifyReply } from "fastify";
+import { createHash } from "node:crypto";
 import type {
   AuditCompletenessSummary,
   AuditEntityType,
@@ -18,6 +19,9 @@ import {
   type AuditQueryInput,
 } from "./auditQueryService.js";
 import * as auditExportRepo from "../repositories/auditExport.js";
+import { badRequest } from "../errors.js";
+import { sanitizeFilename } from "./fileStorage.js";
+import { validateUtcCronExpression } from "./scheduledTaskConfiguration.js";
 
 /** Query parameters for an audit export: the serialization format plus an optional time window, CSV-style filters, presets, and structured-field inclusion flags. */
 export interface AuditExportQuery {
@@ -287,6 +291,43 @@ export function getExportFilename(habitatId: string, format: string): string {
   return `audit-${habitatId.slice(0, 8)}-${date}.${format}`;
 }
 
+/**
+ * Returns a deterministic, filesystem-safe artifact filename for a scheduled
+ * audit export occurrence, keyed by habitat prefix, schedule ID, and the stored
+ * UTC due occurrence so distinct schedules and distinct due runs never collide
+ * while same-occurrence retries map to the same artifact path.
+ */
+export function getScheduledExportFilename(
+  habitatId: string,
+  scheduleId: string,
+  scheduledFor: string,
+  format: string,
+): string {
+  const safeHabitatPrefix = sanitizeFilename(habitatId).slice(0, 8) || "habitat";
+  const safeScheduleId = sanitizeFilename(scheduleId) || "schedule";
+  const parsedDue = new Date(scheduledFor);
+  const isCanonicalDate = scheduledFor.trim().length > 0 && Number.isFinite(parsedDue.getTime());
+  const occurrenceToken = isCanonicalDate
+    ? parsedDue.toISOString().replace(/:/g, "-")
+    : sanitizeFilename(scheduledFor) || "occurrence";
+  const needsCollisionHash = safeScheduleId !== scheduleId || !isCanonicalDate;
+  const suffix = needsCollisionHash
+    ? `-${createHash("sha256").update(`${scheduleId}\0${scheduledFor}`).digest("hex").slice(0, 8)}`
+    : "";
+  return `audit-${safeHabitatPrefix}-${safeScheduleId}-${occurrenceToken}${suffix}.${format}`;
+}
+
+/** Returns the relative `exports/<sanitizedHabitatId>/<filename>` path for a scheduled audit export occurrence. */
+export function getScheduledExportRelativePath(
+  habitatId: string,
+  scheduleId: string,
+  scheduledFor: string,
+  format: string,
+): string {
+  const safeHabitatDir = sanitizeFilename(habitatId) || "habitat";
+  return `exports/${safeHabitatDir}/${getScheduledExportFilename(habitatId, scheduleId, scheduledFor, format)}`;
+}
+
 /** Returns the HTTP `Content-Type` header value for the given export format, falling back to `application/octet-stream` when the format is unknown. */
 export function getExportContentType(format: string): string {
   switch (format) {
@@ -392,12 +433,14 @@ export interface AuditExportSchedule {
   destinationConfig: Record<string, unknown>;
   enabled: boolean;
   lastRunAt: string | null;
+  lastScheduledFor: string | null;
+  lastExportPath: string | null;
   nextRunAt: string;
   createdBy: string;
   createdAt: string;
 }
 
-/** Persists and returns a new {@link AuditExportSchedule} for the given habitat using the supplied name, format, filters, and cron expression; side effect: inserts a schedule row via the repository. */
+/** Persists and returns a new {@link AuditExportSchedule} for the given habitat using the supplied name, format, filters, and cron expression; side effect: validates the UTC cron expression and inserts a schedule row via the repository. */
 export function createSchedule(
   habitatId: string,
   input: {
@@ -407,6 +450,10 @@ export function createSchedule(
     schedule: string;
   },
 ): AuditExportSchedule {
+  const scheduleError = validateUtcCronExpression(input.schedule);
+  if (scheduleError) {
+    throw badRequest("Invalid schedule configuration", scheduleError);
+  }
   return auditExportRepo.createScheduleRecord(habitatId, input);
 }
 

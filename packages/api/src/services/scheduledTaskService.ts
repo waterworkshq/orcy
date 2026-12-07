@@ -10,7 +10,8 @@ import type { ScheduledTask } from "../models/index.js";
 import { getMissionById } from "../repositories/mission.js";
 import type { ScheduledTaskRunResult } from "@orcy/shared";
 import type { AuditExportQuery } from "./auditExportService.js";
-import { writeFileSync, mkdirSync } from "fs";
+import { randomUUID } from "node:crypto";
+import { writeFileSync, mkdirSync, renameSync, unlinkSync } from "fs";
 import { join } from "path";
 import { sanitizeFilename } from "./fileStorage.js";
 import { reserveScheduledOccurrence, reserveScheduledOccurrenceWithClient, ScheduledOccurrenceAdvanceLostRace } from "../repositories/scheduledOccurrenceReservation.js";
@@ -42,7 +43,7 @@ export {
 } from "../repositories/scheduledHandlerRegistry.js";
 import { getOnceEntitlementWithClient } from "../repositories/scheduledTaskEntitlement.js";
 import { getOccurrenceByScheduleAndDueWithClient, getOccurrenceWithClient, type ScheduledOccurrenceRow } from "../repositories/scheduledOccurrences.js";
-import { parseScheduledAt, validateScheduleConfiguration } from "./scheduledTaskConfiguration.js";
+import { calculateNextUtcCronRun, parseScheduledAt, validateScheduleConfiguration } from "./scheduledTaskConfiguration.js";
 import { notFound, conflictWithCode, AppError, isAppError, internalError } from "../errors.js";
 import { substituteTokens } from "@orcy/shared";
 export { substituteTokens };
@@ -339,10 +340,26 @@ export function processDueTasks(): { executed: number; failed: number } {
   return { executed, failed };
 }
 
+function writeFileAtomically(exportDir: string, filePath: string, content: string): void {
+  const tempPath = join(exportDir, `.tmp-${randomUUID()}`);
+  try {
+    writeFileSync(tempPath, content, "utf-8");
+    renameSync(tempPath, filePath);
+  } catch (error) {
+    try {
+      unlinkSync(tempPath);
+    } catch {
+      // Best-effort cleanup when staging file could not be renamed.
+    }
+    throw error;
+  }
+}
+
 /** Generates and writes audit export files for every due audit export schedule, debounced to at most once per minute per schedule. */
 export function processDueAuditExports(): { executed: number; failed: number } {
   const db = getDb();
-  const now = new Date().toISOString();
+  const nowDate = new Date();
+  const now = nowDate.toISOString();
 
   const dueSchedules = db
     .select()
@@ -354,38 +371,67 @@ export function processDueAuditExports(): { executed: number; failed: number } {
   let failed = 0;
 
   for (const schedule of dueSchedules) {
+    const habitatId = schedule.habitat_id ?? schedule.habitatId;
+    const scheduledFor = schedule.next_run_at ?? schedule.nextRunAt;
     try {
-      if (schedule.lastRunAt || schedule.last_run_at) {
-        const lastRun = new Date(schedule.last_run_at ?? schedule.lastRunAt).getTime();
-        const oneMinuteAgo = Date.now() - 60_000;
-        if (lastRun > oneMinuteAgo) {
+      const rawLastRunAt = schedule.lastRunAt ?? schedule.last_run_at;
+      if (rawLastRunAt) {
+        const lastRun = new Date(rawLastRunAt).getTime();
+        const oneMinuteAgo = nowDate.getTime() - 60_000;
+        if (Number.isFinite(lastRun) && lastRun > oneMinuteAgo) {
           continue;
         }
       }
 
-      const habitatId = schedule.habitat_id ?? schedule.habitatId;
+      if (typeof habitatId !== "string" || !habitatId.trim()) {
+        throw new Error("Audit export schedule has missing habitatId");
+      }
+      if (typeof scheduledFor !== "string" || !scheduledFor.trim()) {
+        throw new Error("Audit export schedule has missing nextRunAt due occurrence");
+      }
+
       const format = schedule.format;
-      const filters =
+      if (format !== "csv" && format !== "json" && format !== "jsonl") {
+        throw new Error(`Unsupported audit export format: ${String(format)}`);
+      }
+
+      const cronExpression = typeof schedule.schedule === "string" ? schedule.schedule : "";
+      // Validate and resolve the next UTC occurrence before generating or touching any export files.
+      const nextRunAt = calculateNextUtcCronRun(cronExpression, nowDate);
+
+      const rawFilters =
         typeof schedule.filters === "string"
           ? JSON.parse(schedule.filters)
           : (schedule.filters ?? {});
+      if (rawFilters !== null && (typeof rawFilters !== "object" || Array.isArray(rawFilters))) {
+        throw new Error("Audit export schedule filters must be an object");
+      }
+      const filters = (rawFilters ?? {}) as Record<string, unknown>;
 
-      const since = new Date(Date.now() - 24 * 60 * 60_000).toISOString();
-      const query = buildAuditExportQuery(format, since, filters || {});
+      const since = new Date(nowDate.getTime() - 24 * 60 * 60_000).toISOString();
+      const query = buildAuditExportQuery(format, since, filters);
 
-      const filename = auditExportService.getExportFilename(habitatId, format);
-      const safeHabitatDir = sanitizeFilename(habitatId);
+      const safeHabitatDir = sanitizeFilename(habitatId) || "habitat";
+      const filename = auditExportService.getScheduledExportFilename(
+        habitatId,
+        schedule.id,
+        scheduledFor,
+        format,
+      );
+      const artifactPath = `exports/${safeHabitatDir}/${filename}`;
       const exportDir = join(process.cwd(), "exports", safeHabitatDir);
-      mkdirSync(exportDir, { recursive: true });
       const filePath = join(exportDir, filename);
 
       const { content, warnings } = auditExportService.generateAuditExport(habitatId, query);
-      writeFileSync(filePath, content, "utf-8");
 
-      const nextRunAt = calculateNextRun("cron", schedule.schedule, null);
+      mkdirSync(exportDir, { recursive: true });
+      writeFileAtomically(exportDir, filePath, content);
+
       db.update(auditExportSchedules)
         .set({
           lastRunAt: now,
+          lastScheduledFor: scheduledFor,
+          lastExportPath: artifactPath,
           nextRunAt,
         })
         .where(eq(auditExportSchedules.id, schedule.id))
@@ -393,7 +439,15 @@ export function processDueAuditExports(): { executed: number; failed: number } {
 
       executed++;
       const warningSummary = auditExportService.summarizeExportWarnings(warnings);
-      const details = { scheduleId: schedule.id, filePath, ...warningSummary };
+      const details = {
+        scheduleId: schedule.id,
+        habitatId,
+        scheduledFor,
+        filename,
+        artifactPath,
+        filePath,
+        ...warningSummary,
+      };
       if (warningSummary.truncated || warningSummary.partial) {
         logger.warn(details, "Audit export schedule executed with incomplete results");
       } else {
@@ -401,7 +455,16 @@ export function processDueAuditExports(): { executed: number; failed: number } {
       }
     } catch (err) {
       failed++;
-      logger.error({ err, scheduleId: schedule.id }, "Error executing audit export schedule");
+      logger.error(
+        {
+          err,
+          scheduleId: schedule.id,
+          ...(typeof habitatId === "string" ? { habitatId } : {}),
+          ...(typeof scheduledFor === "string" ? { scheduledFor } : {}),
+          error: schedulerErrorMessage(err),
+        },
+        "Error executing audit export schedule",
+      );
     }
   }
 

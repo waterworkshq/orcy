@@ -15,7 +15,10 @@ import {
   deleteSchedule,
   generateAuditExportContent,
   getAuditSummary,
+  getExportFilename,
   getScheduleById,
+  getScheduledExportFilename,
+  getScheduledExportRelativePath,
   listSchedules,
 } from "../services/auditExportService.js";
 import {
@@ -224,6 +227,37 @@ describe("auditExportService", () => {
 
     expect(deleteSchedule(schedule.id)).toBe(true);
     expect(getScheduleById(schedule.id)).toBeNull();
+  });
+
+  it("rejects invalid cron in createSchedule and derives collision-safe scheduled filenames while preserving ad hoc naming", () => {
+    const fixture = createFixture();
+    expect(() =>
+      createSchedule(fixture.habitat.id, {
+        name: "Invalid",
+        format: "json",
+        schedule: "0 0 31 2 *",
+      }),
+    ).toThrow(/Invalid schedule configuration/);
+
+    expect(getExportFilename("12345678-aaaa", "csv")).toMatch(/^audit-12345678-\d{4}-\d{2}-\d{2}\.csv$/);
+
+    const sameDayA = getScheduledExportFilename(fixture.habitat.id, "sched-a", "2026-06-04T08:00:00.000Z", "json");
+    const sameDayB = getScheduledExportFilename(fixture.habitat.id, "sched-b", "2026-06-04T08:00:00.000Z", "json");
+    const secondRunA = getScheduledExportFilename(fixture.habitat.id, "sched-a", "2026-06-04T16:00:00.000Z", "json");
+    const equivalentIso = getScheduledExportFilename(fixture.habitat.id, "sched-a", "2026-06-04T08:00:00Z", "json");
+
+    expect(sameDayA).not.toBe(sameDayB);
+    expect(sameDayA).not.toBe(secondRunA);
+    expect(sameDayA).toBe(equivalentIso);
+    expect(getScheduledExportRelativePath(fixture.habitat.id, "sched-a", "2026-06-04T08:00:00.000Z", "json")).toBe(
+      `exports/${fixture.habitat.id}/${sameDayA}`,
+    );
+
+    const lossy1 = getScheduledExportFilename(fixture.habitat.id, "a/b", "not-a-date", "json");
+    const lossy2 = getScheduledExportFilename(fixture.habitat.id, "a_b", "not-a-date", "json");
+    expect(lossy1).not.toBe(lossy2);
+    expect(lossy1).not.toContain("/");
+    expect(lossy1).not.toContain("..");
   });
 
   it("getAuditSummary aggregates through canonical projection with warnings and completeness", () => {

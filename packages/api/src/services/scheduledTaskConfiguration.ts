@@ -45,10 +45,40 @@ export function validateScheduleConfiguration(schedule: ScheduleConfiguration): 
   if (schedule.scheduleType === 'cron') {
     if (!schedule.cronExpression?.trim()) return 'cronExpression is required for cron schedules';
     try {
-      CronExpressionParser.parse(schedule.cronExpression, { tz: schedule.timezone ?? 'UTC' }).next();
+      const next = CronExpressionParser.parse(schedule.cronExpression, { tz: schedule.timezone ?? 'UTC' }).next();
+      const nextIso = next.toISOString();
+      if (!nextIso || !Number.isFinite(Date.parse(nextIso))) {
+        return 'Invalid cronExpression or timezone';
+      }
     } catch {
       return 'Invalid cronExpression or timezone';
     }
   }
   return null;
+}
+
+/** Validate a UTC cron expression with the same next-occurrence semantics used by audit export scheduling. */
+export function validateUtcCronExpression(cronExpression: string): string | null {
+  return validateScheduleConfiguration({
+    scheduleType: 'cron',
+    cronExpression,
+    timezone: 'UTC',
+  });
+}
+
+/** Compute the next UTC ISO run timestamp for a cron expression, throwing before side effects if invalid or unrepresentable. */
+export function calculateNextUtcCronRun(cronExpression: string, referenceDate?: Date): string {
+  const error = validateUtcCronExpression(cronExpression);
+  if (error) {
+    throw new Error(error);
+  }
+  const interval = CronExpressionParser.parse(cronExpression, {
+    tz: 'UTC',
+    ...(referenceDate ? { currentDate: referenceDate } : {}),
+  });
+  const nextIso = interval.next().toISOString();
+  if (!nextIso || !Number.isFinite(Date.parse(nextIso))) {
+    throw new Error('Invalid cronExpression or timezone');
+  }
+  return nextIso;
 }

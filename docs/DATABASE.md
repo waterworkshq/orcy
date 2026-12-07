@@ -3112,6 +3112,7 @@ entries are:
 | `0091` | `0091_daemon_stop_intent.sql` | Adds nullable `daemon_instances.stop_intent` for durable in-process stop ordering. If an earlier enforcement migration is deferred, this migration remains pending; Stop refuses until the blocker is repaired. |
 | `0092` | `0092_mission_only_template_receipts.sql` | Adds committed identities for explicitly keyed zero-Task template applications. Receipt insertion shares the aggregate publication transaction. Existing rows are not backfilled. A receipt survives deletion of the published Mission so the same key cannot publish another aggregate. |
 | `0093` | `0093_automation_event_approval.sql` | Adds nullable `automation_rules.approved_event` for the current affected trigger. Existing rows start with `NULL` and need explicit approval before newly forwarded events can run their actions. |
+| `0094` | `0094_audit_export_artifact_identity.sql` | Adds nullable `audit_export_schedules.last_scheduled_for` and `audit_export_schedules.last_export_path` to record the executed due occurrence and relative artifact path of the latest scheduled export run without rewriting existing rows. |
 
 The gap `0003`–`0026` is **intentional**. Those migrations were consolidated
 into `0000_schema.sql` at the boundary commit and are deliberately NOT in the

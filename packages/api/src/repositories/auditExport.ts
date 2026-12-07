@@ -21,6 +21,8 @@ export interface AuditExportSchedule {
   destinationConfig: Record<string, unknown>;
   enabled: boolean;
   lastRunAt: string | null;
+  lastScheduledFor: string | null;
+  lastExportPath: string | null;
   nextRunAt: string;
   createdBy: string;
   createdAt: string;
@@ -86,6 +88,8 @@ function mapScheduleRow(row: typeof auditExportSchedules.$inferSelect): AuditExp
     destinationConfig: row.destinationConfig,
     enabled: row.enabled,
     lastRunAt: row.lastRunAt,
+    lastScheduledFor: row.lastScheduledFor ?? null,
+    lastExportPath: row.lastExportPath ?? null,
     nextRunAt: row.nextRunAt,
     createdBy: row.createdBy,
     createdAt: row.createdAt,
