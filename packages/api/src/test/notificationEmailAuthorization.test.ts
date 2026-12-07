@@ -202,6 +202,49 @@ describe("legacy email preference inheritance", () => {
     expect(storedOverride(habitatId)).toBeUndefined();
   });
 
+  it("uses the global mention preference across a fresh Habitat settings read", async () => {
+    const { habitatId, taskId } = seedTeamHabitatWorld();
+    const path = `habitats/${habitatId}/notification-preferences`;
+    const globalPath = "users/me/notification-preferences";
+    const mention = (mentionedUserId: string) =>
+      processEvent("comment.mentioned", habitatId, { taskId, mentionedUserId, actorId: "proof-actor" });
+
+    await saved("PUT", globalPath, { taskMentioned: false });
+    await mention("proof-member-admin");
+    expect(sentEnvelopes).toEqual([]);
+    expect(await saved("GET", path)).toEqual({ preferences: null });
+    await mention("proof-member-admin");
+    expect(sentEnvelopes).toEqual([]);
+
+    await saved("PUT", globalPath, { taskMentioned: true });
+    await mention("proof-member-admin");
+    await mention("proof-admin-ext");
+    expect(sentEnvelopes.map(({ to }) => to)).toEqual([MEMBER_ADMIN_EMAIL]);
+    expect(storedOverride(habitatId)).toBeUndefined();
+  });
+
+  it("reports the invalid preference field in a Habitat update", async () => {
+    const { habitatId } = seedTeamHabitatWorld();
+    const response = await settings("PUT", `habitats/${habitatId}/notification-preferences`, { taskMentioned: "no" });
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toMatchObject({
+      code: "VALIDATION_ERROR",
+      details: { formErrors: [], fieldErrors: { taskMentioned: [expect.any(String)] } },
+    });
+    expect(storedOverride(habitatId)).toBeUndefined();
+  });
+
+  it("preserves the repository error when a Habitat override insert fails", async () => {
+    seedTeamHabitatWorld();
+    const response = await settings("PUT", "habitats/missing/notification-preferences", { taskMentioned: true });
+    expect(response.statusCode).toBe(500);
+    expect(response.json()).toMatchObject({
+      code: "REPOSITORY_ERROR",
+      details: { entity: "notificationPreference", operation: "create" },
+    });
+    expect(storedOverride("missing")).toBeUndefined();
+  });
+
   it("sends an inherited default-off approval only to an admitted account with an email", async () => {
     const { habitatId, taskId } = seedTeamHabitatWorld();
     const realGetTask = taskRepo.getTaskById;

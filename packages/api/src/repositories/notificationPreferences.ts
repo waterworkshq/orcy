@@ -119,15 +119,19 @@ export function upsertPreferences(
   // A new override starts with the effective global values. For an existing
   // override, apply only the submitted fields in the same SQLite statement.
   const global = findStoredPreferences(userId, null) ?? DEFAULT_PREFS;
-  const [row] = db.insert(notificationPreferences)
-    .values({
-      ...global, ...changes, id: uuidv4(), userId, habitatId, createdAt: now, updatedAt: now,
-    })
-    .onConflictDoUpdate({
-      target: [notificationPreferences.userId, notificationPreferences.habitatId],
-      set: { ...changes, updatedAt: now },
-    })
-    .returning()
-    .all();
+  const id = uuidv4();
+  let row: StoredPreferences;
+  try {
+    [row] = db.insert(notificationPreferences)
+      .values({ ...global, ...changes, id, userId, habitatId, createdAt: now, updatedAt: now })
+      .onConflictDoUpdate({
+        target: [notificationPreferences.userId, notificationPreferences.habitatId],
+        set: { ...changes, updatedAt: now },
+      })
+      .returning()
+      .all();
+  } catch (err) {
+    throw repositoryCreateError("notificationPreference", err as Error, id);
+  }
   return toPreferences(row);
 }

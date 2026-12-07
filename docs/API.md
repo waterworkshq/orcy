@@ -5335,9 +5335,13 @@ Manage notification preferences for users and habitats.
 
 Get the authenticated human's global legacy email preferences and current account email. The response contains `preferences` with the fields below and `email` with the current email address or `null`.
 
+**Auth:** JWT required (human)
+
 ### PUT /users/me/notification-preferences
 
 Update the authenticated human's global legacy email preferences. Supply any subset of the boolean fields. Omitted fields keep their current values.
+
+**Auth:** JWT required (human)
 
 ```json
 {"taskMentioned":false,"taskApproved":true}
@@ -5372,6 +5376,8 @@ Update current user's email address.
 
 Get the authenticated human's legacy email override for this Habitat. If an override is saved, `preferences` holds the complete preferences object with this Habitat's ID. Every existing Habitat row counts as a saved override, including rows matching former defaults.
 
+**Auth:** JWT required (human)
+
 An inheriting Habitat returns this response.
 
 ```json
@@ -5381,6 +5387,8 @@ An inheriting Habitat returns this response.
 ### PUT /habitats/:habitatId/notification-preferences
 
 Update the authenticated human's override for this Habitat. Supply any subset of the notification booleans to save an override. The first save fills omitted fields with current global values. Subsequent saves keep the override's omitted fields. The response contains the complete saved override under `preferences`. An empty update returns the current override or `null`.
+
+**Auth:** JWT required (human)
 
 ```json
 {"taskMentioned":true}
