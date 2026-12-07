@@ -12,8 +12,7 @@ import type { ScheduledTaskRunResult } from "@orcy/shared";
 import type { AuditExportQuery } from "./auditExportService.js";
 import { randomUUID } from "node:crypto";
 import { writeFileSync, mkdirSync, renameSync, unlinkSync } from "fs";
-import { join } from "path";
-import { sanitizeFilename } from "./fileStorage.js";
+import { basename, dirname, join } from "path";
 import { reserveScheduledOccurrence, reserveScheduledOccurrenceWithClient, ScheduledOccurrenceAdvanceLostRace } from "../repositories/scheduledOccurrenceReservation.js";
 import { publishReservedOccurrence } from "./scheduledOccurrenceExecution.js";
 
@@ -411,16 +410,15 @@ export function processDueAuditExports(): { executed: number; failed: number } {
       const since = new Date(nowDate.getTime() - 24 * 60 * 60_000).toISOString();
       const query = buildAuditExportQuery(format, since, filters);
 
-      const safeHabitatDir = sanitizeFilename(habitatId) || "habitat";
-      const filename = auditExportService.getScheduledExportFilename(
+      const artifactPath = auditExportService.getScheduledExportRelativePath(
         habitatId,
         schedule.id,
         scheduledFor,
         format,
       );
-      const artifactPath = `exports/${safeHabitatDir}/${filename}`;
-      const exportDir = join(process.cwd(), "exports", safeHabitatDir);
-      const filePath = join(exportDir, filename);
+      const filename = basename(artifactPath);
+      const filePath = join(process.cwd(), artifactPath);
+      const exportDir = dirname(filePath);
 
       const { content, warnings } = auditExportService.generateAuditExport(habitatId, query);
 

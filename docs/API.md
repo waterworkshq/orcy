@@ -5718,7 +5718,7 @@ Schedule recurring audit export.
 **Response `201`:** `{ "schedule": AuditExportSchedule }`
 **Response `400`:** Invalid payload or invalid/non-UTC-representable `schedule` cron expression (`VALIDATION_ERROR`); nothing is persisted.
 
-Valid new schedules initialize `nextRunAt` to the creation timestamp so they are immediately eligible on the next scheduler pass, with `lastRunAt`, `lastScheduledFor`, and `lastExportPath` initially `null`. Each scheduled run writes atomically to `exports/<sanitizedHabitatId>/audit-<habitatPrefix>-<scheduleId>-<utcDueOccurrence>.<format>` (with a short deterministic hash suffix when schedule ID sanitization is lossy or the stored due token is not an exact canonical UTC ISO timestamp), preserving outputs across schedules and distinct same-day occurrences while making same-occurrence retries replace only that occurrence's own artifact.
+Valid new schedules initialize `nextRunAt` to the creation timestamp so they are immediately eligible on the next scheduler pass, with `lastRunAt`, `lastScheduledFor`, and `lastExportPath` initially `null`. Each scheduled run writes atomically to `exports/<sanitizedHabitatId>/audit-<habitatPrefix>-<scheduleId>-<utcDueOccurrence>.<format>` (with a short deterministic hash suffix when schedule ID sanitization is lossy or the stored due token is not an exact canonical UTC ISO timestamp), preserving outputs across schedules and distinct same-day occurrences while making same-occurrence retries replace only that occurrence's own artifact. Scheduled artifacts are retained on disk (including after schedule deletion) and are not automatically pruned, so operators own directory retention and cleanup.
 
 ### GET /habitats/:id/audit/schedules
 
