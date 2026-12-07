@@ -168,8 +168,8 @@ describe("legacy email preference inheritance", () => {
     closeDb();
   });
 
-  async function settings(method: "GET" | "PUT" | "POST", path: string, payload?: object) {
-    const token = jwt.sign({ sub: "proof-member-admin", username: "proof-member-admin", role: "admin" },
+  async function settings(method: "GET" | "PUT" | "POST", path: string, payload?: object, userId = "proof-member-admin") {
+    const token = jwt.sign({ sub: userId, username: userId, role: "admin" },
       getJwtSecret(), { issuer: "orcy" });
     return app.inject({ method, url: `/api/${path}`, headers: { authorization: `Bearer ${token}` }, payload });
   }
@@ -180,12 +180,63 @@ describe("legacy email preference inheritance", () => {
     return response.json();
   }
 
-  function storedOverride(habitatId: string) {
+  function storedOverride(habitatId: string, userId = "proof-member-admin") {
     return getDb().select().from(notificationPreferences).where(and(
-      eq(notificationPreferences.userId, "proof-member-admin"),
+      eq(notificationPreferences.userId, userId),
       eq(notificationPreferences.habitatId, habitatId),
     )).get();
   }
+
+  it.each([
+    ["GET", undefined],
+    ["PUT", { taskMentioned: false }],
+    ["PUT", { inherit: true }],
+  ] as const)("denies a private Habitat preference request from a nonmember (%s %j)", async (method, payload) => {
+    const { habitatId } = seedTeamHabitatWorld();
+    const path = `habitats/${habitatId}/notification-preferences`;
+    const nonmember = "proof-admin-ext";
+    prefRepo.upsertPreferences(nonmember, habitatId, { taskMentioned: true });
+    const before = storedOverride(habitatId, nonmember);
+    expect(before?.taskMentioned).toBe(1);
+
+    const response = await settings(method, path, payload, nonmember);
+    expect(response.statusCode).toBe(403);
+    expect(response.json()).toMatchObject({ code: "BOARD_ACCESS_DENIED" });
+    expect(storedOverride(habitatId, nonmember)).toEqual(before);
+  });
+
+  it("scopes admitted preference writes to the signed-in member", async () => {
+    const { habitatId, teamId } = seedTeamHabitatWorld();
+    const path = `habitats/${habitatId}/notification-preferences`;
+    const otherMember = "proof-admin-ext";
+    teamMemberRepo.addMember({ teamId, userId: otherMember, role: "member" });
+    prefRepo.upsertPreferences(otherMember, habitatId, { taskMentioned: true });
+    const otherOverride = storedOverride(habitatId, otherMember);
+    expect(otherOverride?.taskMentioned).toBe(1);
+    expect(await saved("GET", path)).toEqual({ preferences: null });
+    expect((await saved("PUT", path, { taskMentioned: false })).preferences).toMatchObject({
+      userId: "proof-member-admin", taskMentioned: false,
+    });
+    expect(await saved("PUT", path, { inherit: true })).toEqual({ preferences: null });
+    expect(await saved("GET", path)).toEqual({ preferences: null });
+    expect(storedOverride(habitatId, otherMember)).toEqual(otherOverride);
+  });
+
+  it("lets a nonmember manage their own account-level notification settings", async () => {
+    seedTeamHabitatWorld();
+    const nonmember = "proof-admin-ext";
+    const path = "users/me/notification-preferences";
+    const update = await settings("PUT", path, { taskMentioned: false }, nonmember);
+    expect(update.statusCode).toBe(200);
+    const email = await settings("PUT", "users/me/email", { email: "updated@example.invalid" }, nonmember);
+    expect(email.statusCode).toBe(200);
+    const read = await settings("GET", path, undefined, nonmember);
+    expect(read.statusCode).toBe(200);
+    expect(read.json()).toMatchObject({
+      email: "updated@example.invalid",
+      preferences: { userId: nonmember, habitatId: null, taskMentioned: false },
+    });
+  });
 
   it("honors a global opt-out before and after a fresh Habitat settings read", async () => {
     const { habitatId, taskId } = seedTeamHabitatWorld();
@@ -235,14 +286,18 @@ describe("legacy email preference inheritance", () => {
   });
 
   it("preserves the repository error when a Habitat override insert fails", async () => {
-    seedTeamHabitatWorld();
-    const response = await settings("PUT", "habitats/missing/notification-preferences", { taskMentioned: true });
+    const { habitatId } = seedTeamHabitatWorld();
+    getDb().run(sql`
+      CREATE TEMP TRIGGER reject_override_insert BEFORE INSERT ON notification_preferences
+      BEGIN SELECT RAISE(ABORT, 'synthetic override insert failure'); END
+    `);
+    const response = await settings("PUT", `habitats/${habitatId}/notification-preferences`, { taskMentioned: true });
     expect(response.statusCode).toBe(500);
     expect(response.json()).toMatchObject({
       code: "REPOSITORY_ERROR",
       details: { entity: "notificationPreference", operation: "create" },
     });
-    expect(storedOverride("missing")).toBeUndefined();
+    expect(storedOverride(habitatId)).toBeUndefined();
   });
 
   it("omits an unconfirmed row ID when a Habitat override update fails", async () => {

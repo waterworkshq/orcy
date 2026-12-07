@@ -5376,7 +5376,7 @@ Update current user's email address.
 
 Get the authenticated human's legacy email override for this Habitat. If an override is saved, `preferences` holds the complete preferences object with this Habitat's ID. Every existing Habitat row counts as a saved override, including rows matching former defaults.
 
-**Auth:** JWT required (human)
+**Auth:** Human JWT and access to the addressed Habitat. Team Habitats require current team membership.
 
 An inheriting Habitat returns this response.
 
@@ -5388,7 +5388,7 @@ An inheriting Habitat returns this response.
 
 Update the authenticated human's override for this Habitat. Supply any subset of the notification booleans to save an override. The first save fills omitted fields with current global values. Subsequent saves keep the override's omitted fields. The response contains the complete saved override under `preferences`. An empty update returns the current override or `null`.
 
-**Auth:** JWT required (human)
+**Auth:** Human JWT and access to the addressed Habitat. Team Habitats require current team membership.
 
 ```json
 {"taskMentioned":true}

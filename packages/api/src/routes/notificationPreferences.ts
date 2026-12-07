@@ -4,6 +4,7 @@ import * as userRepo from '../repositories/user.js';
 import { badRequest } from '../errors.js';
 import { z } from 'zod';
 import { applyDeclaredAuthPolicies } from "../authPolicy.js";
+import { requireHabitatAccess } from "../middleware/team.js";
 
 const preferencesSchema = z.object({
   taskAssigned: z.boolean().optional(),
@@ -70,7 +71,7 @@ export async function notificationPrefRoutes(fastify: FastifyInstance): Promise<
 
   fastify.get<{ Params: { habitatId: string } }>(
     '/habitats/:habitatId/notification-preferences',
-    { config: { authPolicy: "human" } },
+    { preHandler: [requireHabitatAccess], config: { authPolicy: "human" } },
     async (request: FastifyRequest<{ Params: { habitatId: string } }>, _reply: FastifyReply) => {
       const userId = request.user!.id;
       const prefs = prefRepo.getHabitatOverride(userId, request.params.habitatId);
@@ -80,7 +81,7 @@ export async function notificationPrefRoutes(fastify: FastifyInstance): Promise<
 
   fastify.put<{ Params: { habitatId: string } }>(
     '/habitats/:habitatId/notification-preferences',
-    { config: { authPolicy: "human" } },
+    { preHandler: [requireHabitatAccess], config: { authPolicy: "human" } },
     async (request: FastifyRequest<{ Params: { habitatId: string } }>, _reply: FastifyReply) => {
       const userId = request.user!.id;
       const { habitatId } = request.params;

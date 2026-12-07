@@ -785,7 +785,7 @@ When agents repeatedly struggle with the same type of problem, Orcy's triage sys
 
 Open **Habitat Settings → Notifications** to edit the account email or notification preferences. **Save Notifications** updates the email only after you change it. To remove a saved address, clear the loaded field and save. If a read fails, use the retry button to reload those settings while keeping your edits. **Save Notifications** saves edits in the current preference scope. Switch back to the other scope to save its pending edits. When a save reports that only part of it succeeded, save again to retry the outstanding changes in the current scope or the account email.
 
-Legacy task and comment emails follow your global preferences until you save a Habitat override. Turn on **Per-Habitat Settings**, edit the preferences, and choose **Save Notifications** to save an override. Previously saved Habitat settings continue to take precedence, including those that match the old defaults. Choose **Use global preferences** to remove the saved override and discard any pending Habitat preference edits. The change takes effect as soon as it succeeds.
+Legacy task and comment emails follow your global preferences until you save a Habitat override. Turn on **Per-Habitat Settings**, edit the preferences, and choose **Save Notifications** to save an override. On a team Habitat, you must be a current team member to view, save, or remove your override. Previously saved Habitat settings continue to take precedence, including those that match the old defaults. Choose **Use global preferences** to remove the saved override and discard any pending Habitat preference edits. The change takes effect as soon as it succeeds.
 
 ### Re-approve an existing Automation event rule
 
