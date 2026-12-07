@@ -27,7 +27,11 @@ export async function recoverSessions(
   return recoveryResults;
 }
 
-/** Reconciles sessions and reads quota from one snapshot before the daemon starts polling. */
+/**
+ * Reconciles sessions and reads the registered quota from one startup snapshot.
+ * Throws if the snapshot cannot be listed. Returns acknowledged session IDs
+ * and any unacknowledged IDs, including updates the deadline prevented.
+ */
 export async function recoverStartupSessions(apiClient: DaemonApiClient, agents: RegisteredAgent[]) {
   const signal = AbortSignal.timeout(STARTUP_RECOVERY_TIMEOUT_MS);
   const snapshot = await apiClient.getSessionSnapshot(signal).catch(() => {
