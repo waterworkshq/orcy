@@ -33,6 +33,15 @@ function refusedPublication(err: unknown): Record<string, unknown> | null {
   }
 }
 
+/**
+ * Whether a failed request may still have been published: its answer was lost
+ * (connection failure, timeout) or the server failed after receiving it. A 4xx
+ * answer other than a timeout refuses the request before any Task is committed.
+ */
+function outcomeUnknown(err: unknown): boolean {
+  return err instanceof ApiClientError && (err.status < 400 || err.status === 408 || err.status >= 500);
+}
+
 /** Registers the `orcy task` subcommands (list, create, claim, submit, quality gates) on the given {@link Command}. */
 export function registerTaskCommands(program: any) {
   const task = program.command("task").description("Task operations");
@@ -77,7 +86,7 @@ export function registerTaskCommands(program: any) {
         if (options.domain) body.requiredDomain = options.domain;
         if (options.capabilities)
           body.requiredCapabilities = options.capabilities.split(",").map((s: string) => s.trim());
-        if (options.estimatedMinutes) {
+        if (options.estimatedMinutes !== undefined) {
           const minutes = Number(options.estimatedMinutes);
           // The route accepts a null estimate, so an unparsable value would
           // otherwise create the Task without one.
@@ -91,7 +100,16 @@ export function registerTaskCommands(program: any) {
           publication = await api.post<any>(`/api/missions/${missionId}/task-publications`, body);
         } catch (err) {
           const refused = refusedPublication(err);
-          throw refused ? refusalError(refused, attemptKey) : err;
+          if (refused) throw refusalError(refused, attemptKey);
+          // The Task may already exist. Only this key resumes the attempt; a
+          // rerun under a new one would publish it a second time.
+          if (outcomeUnknown(err)) {
+            console.error(
+              `The request failed before its outcome was known. Rerun the same command with --attempt-key ${attemptKey} ` +
+                "to resume it; a new key can create a second Task.",
+            );
+          }
+          throw err;
         }
         // A replayed refusal is served as HTTP 200 with the stored veto or
         // errors and no Task; only a Task id marks a publication as successful.
@@ -100,7 +118,7 @@ export function registerTaskCommands(program: any) {
         if (publication.recovering) {
           console.error(
             `Task committed and still settling (${publication.recoveringState}). ` +
-              `Rerun with --attempt-key ${attemptKey} to read the settled outcome.`,
+              `Rerun the same command with --attempt-key ${attemptKey} to read the settled outcome.`,
           );
         }
       }),

@@ -80,6 +80,27 @@ function cli(args: string[], options: { key?: string; url?: string } = {}): Prom
   });
 }
 
+/** Relays requests to the live API and drops every answer, as a lost response would. */
+async function dropAnswers(): Promise<{ url: string; requests: () => number; close: () => Promise<void> }> {
+  let requests = 0;
+  const server = net.createServer((client) => {
+    client.on("error", () => {});
+    requests += 1;
+    const upstream = net.connect(Number(new URL(baseUrl).port), "127.0.0.1");
+    upstream.on("error", () => client.destroy());
+    client.pipe(upstream);
+    // The API answered; the answer never reaches the caller.
+    upstream.on("data", () => client.destroy());
+    client.on("close", () => upstream.destroy());
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return {
+    url: `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`,
+    requests: () => requests,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
+}
+
 /** What the served route answers the same agent for one publication. */
 async function publish(mission: string, body: Record<string, unknown>): Promise<{ status: number; body: any }> {
   const response = await fetch(`${baseUrl}/api/missions/${mission}/task-publications`, {
@@ -311,6 +332,7 @@ describe("orcy task create-in-mission through the served publication route", () 
       [["--attempt-key", ""], "--attempt-key must not be blank"],
       [["--attempt-key", "  "], "--attempt-key must not be blank"],
       [["--estimated-minutes", "abc"], "--estimated-minutes must be a positive whole number"],
+      [["--estimated-minutes", ""], "--estimated-minutes must be a positive whole number"],
     ];
     for (const [flags, message] of refusals) {
       const result = await cli([...target, ...flags], { key: apiKey, url: unreachable });
@@ -324,6 +346,30 @@ describe("orcy task create-in-mission through the served publication route", () 
     const control = await cli(target, { key: apiKey, url: unreachable });
     expect(control.code).toBe(1);
     expect(control.stderr).toContain("Cannot connect to the Orcy API");
+  }, 60_000);
+
+  it("names the key that resumes a publication whose answer was lost, without a second Task", async () => {
+    // Every request below reaches the API; every answer is dropped on the way back.
+    const lost = await dropAnswers();
+    const args = ["task", "create-in-mission", missionId, "Lost answer"];
+    const failed = await cli(args, { key: apiKey, url: lost.url });
+    await lost.close();
+    expect(failed.code).toBe(1);
+    expect(failed.stdout).toBe("");
+    expect(failed.stderr).toContain("Cannot connect to the Orcy API");
+
+    // The publication committed unseen, and the caller's own retries under the
+    // same key published nothing more.
+    const committed = tasksOf(missionId).filter((task) => task.title === "Lost answer");
+    expect(lost.requests()).toBeGreaterThan(0);
+    expect(committed).toHaveLength(1);
+    const key = /--attempt-key ([\da-f-]{36}) to resume/.exec(failed.stderr)?.[1] ?? "";
+    expect(key).not.toBe("");
+
+    const resumed = await cli([...args, "--attempt-key", key], { key: apiKey });
+    expect(resumed.code, resumed.stderr).toBe(0);
+    expect(JSON.parse(resumed.stdout)).toMatchObject({ outcome: "created", taskId: committed[0].id });
+    expect(tasksOf(missionId).filter((task) => task.title === "Lost answer")).toHaveLength(1);
   }, 60_000);
 
   // Control: none of these reaches publication handling. They keep the shared
@@ -350,6 +396,7 @@ describe("orcy task create-in-mission through the served publication route", () 
     expect(archived.stderr).toContain("Permission denied.");
     for (const result of [anonymous, forged, missing, archived]) {
       expect(result.stderr).not.toContain("Task publication");
+      expect(result.stderr).not.toContain("--attempt-key");
     }
     expect(tasksOf(archivedMissionId)).toEqual([]);
   }, 60_000);

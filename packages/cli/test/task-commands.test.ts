@@ -274,6 +274,8 @@ describe("orcy task create-in-mission — publication payload and outcome report
     ["--attempt-key", "  "],
     ["--estimated-minutes", "abc"],
     ["--estimated-minutes", "0"],
+    ["--estimated-minutes", "1.5"],
+    ["--estimated-minutes", ""],
   ])("refuses %s %s before any request", async (flag, value) => {
     const result = await run(flag, value);
     expect(result.exited).toBe(true);
@@ -333,5 +335,24 @@ describe("orcy task create-in-mission — publication payload and outcome report
     const result = await run();
     expect(result.exited).toBe(true);
     expect(result.stderr).toEqual(["Permission denied."]);
+  });
+
+  it.each([
+    [0, "fetch failed", "Cannot connect to the Orcy API. Is the server running?"],
+    [
+      408,
+      "Request to /api/missions/mission-1/task-publications timed out after 30000ms",
+      "Client error: Request to /api/missions/mission-1/task-publications timed out after 30000ms",
+    ],
+    [500, "Internal Server Error", "Server error. Check the Orcy server logs."],
+  ])("names the attempt key when a %i failure leaves the outcome unknown", async (status, message, reported) => {
+    mockPost.mockRejectedValue(new ApiClientError(status, message));
+    const result = await run("--attempt-key", "resume-1");
+    expect(result.exited).toBe(true);
+    expect(result.stderr).toEqual([
+      "The request failed before its outcome was known. Rerun the same command with --attempt-key " +
+        "resume-1 to resume it; a new key can create a second Task.",
+      reported,
+    ]);
   });
 });

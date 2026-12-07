@@ -162,17 +162,25 @@ orcy task create-in-mission <missionId> "Add login endpoint" \
   --capabilities "typescript,postgresql" \
   --estimated-minutes 120
 
-# Resend the same input (same Mission and options) without creating a second Task
+# Resend the same input (same Mission and options) without creating a second Task.
+# <attemptKey> is the key an earlier invocation of this command printed on stderr.
 orcy task create-in-mission <missionId> "Add login endpoint" \
-  --attempt-key "6f1a0c2e-5b3d-4e7f-9a8b-1c2d3e4f5a6b"
+  --description "POST /api/login" \
+  --priority high \
+  --domain backend \
+  --capabilities "typescript,postgresql" \
+  --estimated-minutes 120 \
+  --attempt-key "<attemptKey>"
 ```
 
 The command prints the served publication result as JSON and exits 0 only when a Task is committed:
 
-- `"outcome": "created"` with `"recovering": true`: the Task is committed and still settling. stderr names the attempt key; rerun with it to read the settled outcome.
+- `"outcome": "created"` with `"recovering": true`: the Task is committed and still settling. stderr names the attempt key; rerun the same command with it to read the settled outcome.
 - `"outcome": "replayed"` with a `taskId`: this key already published the same input; nothing new was created.
 
-A refusal — `vetoed`, `rejected_validation`, `rejected_fingerprint`, `guard_mismatch` or `governance_denied`, including a replay of an earlier refusal — prints the served refusal and the retry to make on stderr, then exits 1 without a Task. An empty `--attempt-key` or an estimate that is not a positive whole number is refused before any request. Other failures (authentication, access, a missing Mission) keep their usual CLI messages.
+A key identifies one input in one Mission for every caller: a resend under it repeats every option, different input under the same key is refused with `rejected_fingerprint`, and a new Task needs a new key (an invocation without `--attempt-key` gets one).
+
+A refusal — `vetoed`, `rejected_validation`, `rejected_fingerprint`, `guard_mismatch` or `governance_denied`, including a replay of an earlier refusal — prints the served refusal and the retry to make on stderr, then exits 1 without a Task. An empty `--attempt-key` or an estimate that is not a positive whole number is refused before any request. Other failures (authentication, access, a missing Mission) keep their usual CLI messages. When a request fails before its outcome is known (connection lost, timeout, server error), stderr names the attempt key: rerun the same command with it to resume, because a new key can create a second Task.
 
 ### Claim Task
 
