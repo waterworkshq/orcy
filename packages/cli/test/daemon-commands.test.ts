@@ -222,7 +222,9 @@ describe("daemon start", () => {
       agents: [{ id: "agent-1", name: "test-agent", type: "claude-code", apiKey: "key-1" }],
       registeredAt: "2026-01-01T00:00:00Z",
     });
-    mockRecoverStartupSessions.mockResolvedValue({ registeredLimit: 4, recoveryResults: [] });
+    mockRecoverStartupSessions.mockResolvedValue({
+      registeredLimit: 4, acknowledgedSessionIds: [], unacknowledgedSessionIds: [], timedOut: false,
+    });
 
     const logs: string[] = [];
     const origLog = console.log;

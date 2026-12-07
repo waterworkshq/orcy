@@ -389,7 +389,19 @@ export function registerDaemonCommands(program: any) {
 
           console.log(`Daemon ${creds.daemonId} starting...`);
           console.log(`Agents: ${creds.agents.map((a) => a.name).join(", ")}`);
-          const { registeredLimit, recoveryResults } = await recoverStartupSessions(apiClient, creds.agents);
+          const { registeredLimit, acknowledgedSessionIds, unacknowledgedSessionIds, timedOut } =
+            await recoverStartupSessions(apiClient, creds.agents);
+          if (acknowledgedSessionIds.length > 0) {
+            console.log(`Acknowledged recovery updates for ${acknowledgedSessionIds.length} session(s):`);
+            // First terminal status wins on the API. A 2xx acknowledges the
+            // update even if a different terminal status already won.
+            for (const sessionId of acknowledgedSessionIds) console.log(`  ${sessionId}: acknowledged`);
+          }
+          if (unacknowledgedSessionIds.length > 0) {
+            const detail = timedOut ? "recovery deadline expired" : "session updates were not acknowledged";
+            throw new Error(`Daemon startup recovery failed: ${detail} (${unacknowledgedSessionIds.join(", ")}). Check the Orcy API and daemon credentials, then restart the daemon.`);
+          }
+          if (acknowledgedSessionIds.length === 0) console.log("No prior sessions to recover.");
           // Match the existing poll behavior: NaN and nonpositive values issue no claims.
           const localLimit = Math.max(0, config.maxConcurrent || 0);
           if (Number.isNaN(config.maxConcurrent)) {
@@ -403,12 +415,6 @@ export function registerDaemonCommands(program: any) {
           console.log(
             `Effective polling cap: ${effectiveLimit} (local: ${localLimit}, registered: ${registeredLimit ?? "unavailable"})`,
           );
-          if (recoveryResults.length > 0) {
-            console.log(`Recovered ${recoveryResults.length} session(s):`);
-            for (const r of recoveryResults) {
-              console.log(`  ${r.sessionId} → ${r.action} (${r.reason})`);
-            }
-          }
 
           sessionManager.startTimeoutCheck();
 

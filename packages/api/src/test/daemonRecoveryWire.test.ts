@@ -10,6 +10,14 @@
  */
 import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll } from "vitest";
 import net from "node:net";
+import { spawn } from "node:child_process";
+import { createServer, request } from "node:http";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { Store } from "@orcy/daemon";
+import { ensureWorkspaceBuild } from "../../../../scripts/ensure-workspace-build.mjs";
 import { eq, and } from "drizzle-orm";
 import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
 import { initTestDb, closeDb, getDb } from "../db/index.js";
@@ -134,7 +142,6 @@ beforeEach(async () => {
   });
   daemonId = reg.daemonId;
   daemonToken = reg.daemonToken;
-  void daemonInstanceRepo;
 });
 
 afterEach(async () => {
@@ -218,6 +225,195 @@ it("reports the persisted quota and preserves active sessions and claim admissio
   });
   expect(release.status).toBe(200);
   expect((await claim(registration.agents[1]!.id)).status).toBe(200);
+});
+
+describe("standalone CLI startup recovery", () => {
+  const root = fileURLToPath(new URL("../../../..", import.meta.url));
+  const cli = join(root, "packages/cli/dist/index.js");
+
+  beforeAll(() => ensureWorkspaceBuild(root, "cli"), 60_000);
+
+  it.each(["GET", "PATCH"] as const)("exits on the first rejected recovery %s, then recovers on restart", async (fault) => {
+    const registration = daemonEngine.registerHttpDaemon({
+      name: "cli-recovery-daemon",
+      hostname: "test",
+      maxConcurrent: fault === "PATCH" ? 2 : 1,
+      daemonVersion: "test",
+      habitatIds: [habitatId],
+      detectedClis: [
+        { type: "claude-code", path: "/fixture/claude" },
+        { type: "codex", path: "/fixture/codex" },
+      ],
+    });
+    const sessionsPath = "/api/v1/daemon/sessions";
+    const claimPath = "/api/v1/daemon/tasks/claim-next";
+    const auth = { "X-Daemon-Token": registration.daemonToken };
+    const currentHeartbeat = () => daemonInstanceRepo.getDaemonById(registration.daemonId)?.lastHeartbeatAt;
+    const initialHeartbeat = currentHeartbeat();
+    const claim = (id: string) => fetch(baseUrl + claimPath, {
+      method: "POST",
+      headers: { ...auth, "Content-Type": "application/json" },
+      body: JSON.stringify({ agentId: id, habitatId }),
+    });
+    const patch = (id: string, body: object, headers = auth) => fetch(`${baseUrl}${sessionsPath}/${id}`, {
+      method: "PATCH",
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const prior = [];
+    for (const agent of registration.agents.slice(0, fault === "PATCH" ? 2 : 1)) {
+      const taskId = seedTask(`prior ${agent.type} task`);
+      const claimed = await claim(agent.id);
+      expect(claimed.status).toBe(200);
+      const { daemonSessionId: sessionId, task } = await claimed.json() as {
+        daemonSessionId: string;
+        task: { id: string; executionToken: string };
+      };
+      expect(task.id).toBe(taskId);
+      expect(taskStateMachine.startTask(taskId, agent.id)?.status).toBe("in_progress");
+      const running = await patch(sessionId, { status: "running", workdir: "/fixture/workdir" });
+      expect(running.status).toBe(200);
+      prior.push({ taskId, sessionId, agentId: agent.id, token: task.executionToken });
+    }
+    if (fault === "PATCH") {
+      const foreign = await patch(prior[0]!.sessionId, { status: "failed" }, { "X-Daemon-Token": daemonToken });
+      expect(foreign.status).toBe(403);
+    }
+
+    const home = mkdtempSync(join(tmpdir(), "orcy-cli-recovery-"));
+    const dataDir = join(home, "data");
+    const runDir = join(home, ".orcy/run");
+    const pidPath = join(runDir, "daemon.pid");
+    const logPath = join(home, ".orcy/logs/daemon.log");
+    const received: string[] = [];
+    const heartbeatPath = "/api/v1/daemon/heartbeat";
+    const privateBody = "synthetic private response body";
+    let rejectedPath: string | undefined;
+    let competingSessionId: string | undefined;
+    let competingStatus: number | undefined;
+    // Inject once before the request reaches the production routes. Everything
+    // else (including the daemon token) goes through the real HTTP assembly.
+    const proxy = createServer(async (incoming, outgoing) => {
+      received.push(`${incoming.method} ${incoming.url}`);
+      if (!rejectedPath && incoming.method === fault) {
+        rejectedPath = incoming.url;
+        incoming.resume();
+        outgoing.writeHead(503).end(privateBody);
+        return;
+      }
+      if (fault === "PATCH" && !competingSessionId && incoming.method === "PATCH" && incoming.url?.startsWith(`${sessionsPath}/`)) {
+        // Another recovery path can win after the list but before the PATCH.
+        competingSessionId = incoming.url.slice(sessionsPath.length + 1);
+        try {
+          const competing = await patch(competingSessionId, { status: "lost" });
+          competingStatus = competing.status;
+          await competing.arrayBuffer();
+        } catch {
+          outgoing.destroy();
+          return;
+        }
+      }
+      const upstream = request(baseUrl + incoming.url, { method: incoming.method, headers: incoming.headers }, (response) => {
+        outgoing.writeHead(response.statusCode!, response.headers);
+        response.pipe(outgoing);
+      });
+      upstream.on("error", () => outgoing.destroy());
+      incoming.pipe(upstream);
+    });
+    const run = (args: string[]) => new Promise<{ code: number | null; output: string }>((resolve, reject) => {
+      const child = spawn(process.execPath, [cli, "daemon", ...args], {
+        env: { ...process.env, HOME: home, ORCY_DAEMON_DIR: dataDir, ORCY_HABITAT_IDS: habitatId },
+        signal: AbortSignal.timeout(18_000),
+      });
+      let output = "";
+      child.stdout.on("data", (chunk) => { output += chunk; });
+      child.stderr.on("data", (chunk) => { output += chunk; });
+      child.once("error", reject);
+      child.once("close", (code) => resolve({ code, output }));
+    });
+    const sessionStatus = (id: string) => getDb().select().from(daemonSessions).where(eq(daemonSessions.id, id)).get()?.status;
+    // The first claim poll runs immediately. Keep repeated polls out of the
+    // heartbeat observation window to avoid exhausting the fixture's IP quota.
+    const start = ["start", "--detach", "--poll-interval", "60"];
+    try {
+      await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+      new Store(dataDir).saveCredentials({
+        ...registration,
+        apiUrl: `http://127.0.0.1:${(proxy.address() as net.AddressInfo).port}`,
+        habitatIds: [habitatId],
+        registeredAt: new Date().toISOString(),
+      });
+      const first = await run(start);
+      const firstLog = readFileSync(logPath, "utf8");
+      expect(first, firstLog).toMatchObject({ code: 1 });
+      expect(first.output).toContain("exited during startup (code 1)");
+      expect(firstLog).toContain("Daemon startup recovery failed");
+      expect(firstLog).toContain("restart the daemon");
+      expect(firstLog + first.output).not.toContain(privateBody);
+      expect(firstLog).not.toContain("Daemon running");
+      expect(firstLog).not.toContain("No prior sessions to recover");
+      expect(received).not.toContain(`POST ${heartbeatPath}`);
+      expect(received).not.toContain(`POST ${claimPath}`);
+      expect(currentHeartbeat()).toBe(initialHeartbeat);
+      expect(received.filter((entry) => entry === `GET ${sessionsPath}`)).toHaveLength(1);
+      expect(existsSync(pidPath)).toBe(false);
+      expect(existsSync(join(runDir, "daemon.starting"))).toBe(false);
+      expect(existsSync(join(runDir, "daemon.start.lock"))).toBe(false);
+      expect((await run(["status"])).output).toContain("stopped");
+
+      const unreconciled = prior.filter(({ sessionId }) => fault === "GET" || rejectedPath === `${sessionsPath}/${sessionId}`);
+      expect(unreconciled).toHaveLength(1);
+      for (const { taskId, sessionId, agentId, token } of unreconciled) {
+        expect(sessionStatus(sessionId)).toBe("running");
+        expect(taskRepo.getTaskById(taskId)).toMatchObject({ status: "in_progress", assignedAgentId: agentId, executionToken: token });
+      }
+      if (fault === "PATCH") {
+        const acknowledged = prior.find((item) => item !== unreconciled[0])!;
+        expect(firstLog).toContain(`  ${acknowledged.sessionId}: acknowledged`);
+        expect(firstLog).not.toContain(`  ${unreconciled[0]!.sessionId}: acknowledged`);
+        expect(firstLog).not.toContain(`${acknowledged.sessionId} → failed`);
+        expect(competingSessionId).toBe(acknowledged.sessionId);
+        expect(competingStatus).toBe(200);
+        expect(sessionStatus(acknowledged.sessionId)).toBe("lost");
+        expect(taskRepo.getTaskById(acknowledged.taskId)?.status).toBe("failed");
+      }
+
+      const healthy = await run(start);
+      expect(healthy.code).toBe(0);
+      expect(healthy.output).toContain("Daemon started");
+      const healthyLog = readFileSync(logPath, "utf8").slice(firstLog.length);
+      expect(healthyLog).toContain(`  ${unreconciled[0]!.sessionId}: acknowledged`);
+      expect(healthyLog).not.toContain(`${unreconciled[0]!.sessionId} → failed`);
+      await expect.poll(() => received.includes(`POST ${claimPath}`)).toBe(true);
+      for (const { taskId, sessionId } of prior) {
+        expect(sessionStatus(sessionId)).toBe(sessionId === competingSessionId ? "lost" : "failed");
+        expect(taskRepo.getTaskById(taskId)).toMatchObject({ status: "failed", executionToken: null });
+      }
+      if (fault === "GET") {
+        // The production standalone loop sends its first heartbeat after 30 seconds.
+        await expect.poll(() => Date.parse(currentHeartbeat() ?? ""), { timeout: 35_000 })
+          .toBeGreaterThan(Date.parse(initialHeartbeat!));
+        expect(received).toContain(`POST ${heartbeatPath}`);
+      }
+      expect((await run(["stop"])).output).toContain("Stopped daemon");
+      await expect.poll(() => existsSync(pidPath)).toBe(false);
+      const available = seedTask("capacity after restart recovery");
+      const admitted = await claim(unreconciled[0]!.agentId);
+      expect(admitted.status).toBe(200);
+      expect(await admitted.json()).toMatchObject({ task: { id: available } });
+    } finally {
+      try {
+        if (existsSync(pidPath)) {
+          await run(["stop"]);
+          await expect.poll(() => existsSync(pidPath)).toBe(false);
+        }
+      } finally {
+        proxy.closeAllConnections();
+        await new Promise<void>((resolve) => proxy.close(() => resolve()));
+        rmSync(home, { recursive: true, force: true });
+      }
+    }
+  }, 45_000);
 });
 
 describe("acceptance 1 — standalone transport: daemon-auth terminal PATCH drives the fail bundle", () => {

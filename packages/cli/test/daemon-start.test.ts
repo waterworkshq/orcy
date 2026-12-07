@@ -1,5 +1,5 @@
 import { beforeAll, test } from 'vitest';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer, type ServerResponse } from 'node:http';
+import { promisify } from 'node:util';
 
 const cli = fileURLToPath(new URL('../dist/index.js', import.meta.url));
 const preload = fileURLToPath(new URL('./fixtures/daemon-spawn.mjs', import.meta.url));
@@ -18,6 +19,25 @@ const withHome = async (fn: (home: string) => void | Promise<void>) => {
   const home = mkdtempSync(join(tmpdir(), 'orcy-daemon-test-'));
   try { await fn(home); } finally { rmSync(home, { recursive: true, force: true }); }
 };
+const withEmptySnapshot = (fn: (home: string) => Promise<void>) => withHome(async (home) => {
+  const server = createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ sessions: [] }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  mkdirSync(join(home, 'data'));
+  writeFileSync(join(home, 'data/credentials.json'), JSON.stringify({
+    daemonId: 'synthetic', daemonToken: 'synthetic', apiUrl: `http://127.0.0.1:${address.port}`,
+    habitatIds: [], agents: [], registeredAt: 'test',
+  }));
+  try {
+    await fn(home);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
 const synthetic = (mode: string) => ({ NODE_OPTIONS: `--import=${preload}`, ORCY_TEST_SPAWN: mode });
 const recordedChild = (home: string) => join(home, 'spawned-child.pid');
 const launcherEnv = (home: string) => ({ ...process.env, HOME: home, ORCY_DAEMON_DIR: join(home, 'data'), NODE_OPTIONS: `--import=${preload}`, ORCY_TEST_RECORD_CHILD: recordedChild(home) });
@@ -169,15 +189,15 @@ test('concurrent start and timeout preserve a tracked recovering child', () => w
   }
 }), 25000);
 
-test('ready daemon remains manageable and an existing live PID is preserved', () => withHome((home) => {
-  mkdirSync(join(home, 'data'), { recursive: true });
-  writeFileSync(join(home, 'data/credentials.json'), JSON.stringify({ daemonId: 'synthetic', daemonToken: 'synthetic', apiUrl: 'http://127.0.0.1:1', habitatIds: [], agents: [], registeredAt: 'test' }));
-  const result = run(home, ['start', '--detach']);
-  assert.equal(result.status, 0, result.stderr);
+test('ready daemon remains manageable and an existing live PID is preserved', () => withEmptySnapshot(async (home) => {
+  const result = await promisify(execFile)(process.execPath, [cli, 'daemon', 'start', '--detach'], {
+    env: { ...process.env, HOME: home, ORCY_DAEMON_DIR: join(home, 'data') }, timeout: 22000,
+  });
   assert.match(result.stdout, /Daemon started/);
   const pid = Number(readFileSync(pidFile(home), 'utf8'));
   let stopped = false;
   try {
+    assert.match(readFileSync(join(home, '.orcy/logs/daemon.log'), 'utf8'), /No prior sessions to recover/);
     assert.match(run(home, ['status']).stdout, /running/);
     const alreadyRunning = run(home, ['start', '--detach']);
     assert.equal(alreadyRunning.status, 0);
@@ -188,9 +208,7 @@ test('ready daemon remains manageable and an existing live PID is preserved', ()
   } finally { if (!stopped) { try { process.kill(pid, 'SIGKILL'); } catch {} } }
 }));
 
-test('foreground daemon starts and handles SIGTERM', () => withHome(async (home) => {
-  mkdirSync(join(home, 'data'), { recursive: true });
-  writeFileSync(join(home, 'data/credentials.json'), JSON.stringify({ daemonId: 'synthetic', daemonToken: 'synthetic', apiUrl: 'http://127.0.0.1:1', habitatIds: [], agents: [], registeredAt: 'test' }));
+test('foreground daemon starts and handles SIGTERM', () => withEmptySnapshot(async (home) => {
   const child = spawn(process.execPath, [cli, 'daemon', 'start'], {
     env: { ...process.env, HOME: home, ORCY_DAEMON_DIR: join(home, 'data') },
   });
@@ -240,14 +258,12 @@ test('interrupting the launcher leaves the recovering child tracked and stoppabl
   }
 }));
 
-test('a dead owner is replaced and old cleanup preserves a newer owner', () => withHome(async (home) => {
+test('a dead owner is replaced and old cleanup preserves a newer owner', () => withEmptySnapshot(async (home) => {
   const dead = spawnSync(process.execPath, ['-e', '']);
   assert.equal(dead.status, 0);
   mkdirSync(join(home, '.orcy/run'), { recursive: true });
   writeFileSync(pidFile(home), String(dead.pid));
   writeFileSync(join(home, '.orcy/run/daemon.starting'), String(dead.pid));
-  mkdirSync(join(home, 'data'), { recursive: true });
-  writeFileSync(join(home, 'data/credentials.json'), JSON.stringify({ daemonId: 'synthetic', daemonToken: 'synthetic', apiUrl: 'http://127.0.0.1:1', habitatIds: [], agents: [], registeredAt: 'test' }));
   const old = spawn(process.execPath, [cli, 'daemon', 'start'], {
     env: { ...process.env, HOME: home, ORCY_DAEMON_DIR: join(home, 'data'), ORCY_DAEMON_DETACHED_START: '1' },
   });
@@ -305,6 +321,60 @@ test('foreground startup rejects an existing owner before contacting recovery', 
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 }));
+
+test.concurrent.each(['GET', 'PATCH'])('stalled recovery %s exits before foreground readiness', (fault) => withHome(async (home) => {
+  let reachedStall!: () => void;
+  const stalled = new Promise<void>((resolve) => { reachedStall = resolve; });
+  const requests: string[] = [];
+  const snapshot = {
+    sessions: [{ id: 'old-session', agentId: 'old-agent', taskId: 'task', habitatId: 'habitat', status: 'running', workdir: '/fixture', pid: null }],
+  };
+  const server = createServer((req, res) => {
+    const method = req.method!;
+    requests.push(method);
+    req.resume();
+    if (method === fault) {
+      // The GET stalls after headers inside JSON parsing. The PATCH stalls
+      // before headers, so the client cannot know whether the write landed.
+      if (method === 'GET') res.writeHead(200, { 'content-type': 'application/json' }).write('{"sessions":');
+      reachedStall();
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(snapshot));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  mkdirSync(join(home, 'data'));
+  writeFileSync(join(home, 'data/credentials.json'), JSON.stringify({
+    daemonId: 'synthetic', daemonToken: 'synthetic', apiUrl: `http://127.0.0.1:${address.port}`,
+    habitatIds: ['habitat'], agents: [{ id: 'fixture-agent', name: 'fixture', type: 'claude-code' }], registeredAt: 'test',
+  }));
+  const child = spawn(process.execPath, [cli, 'daemon', 'start', '--poll-interval', '1'], {
+    env: { ...process.env, HOME: home, ORCY_DAEMON_DIR: join(home, 'data') },
+  });
+  let output = '';
+  child.stdout.on('data', (chunk) => { output += chunk; });
+  child.stderr.on('data', (chunk) => { output += chunk; });
+  const closed = new Promise<number | null>((resolve) => child.once('close', resolve));
+  const watchdog = setTimeout(() => child.kill('SIGKILL'), 26_000);
+  try {
+    await requestDeadline(stalled);
+    assert.match(run(home, ['status']).stdout, /starting/);
+    assert.equal(await closed, 1, output);
+    assert.match(output, /Daemon startup recovery failed/);
+    assert.match(output, fault === 'GET' ? /timed out listing prior sessions/ : /recovery deadline expired \(old-session\)/);
+    assert.doesNotMatch(output, /Daemon running|No prior sessions to recover|old-session: acknowledged/);
+    assert.deepEqual(requests, fault === 'GET' ? ['GET'] : ['GET', 'PATCH']);
+    assert.deepEqual(readdirSync(join(home, '.orcy/run')), []);
+  } finally {
+    clearTimeout(watchdog);
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await closed;
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}), 30_000);
 
 test.each([
   { local: '2', registered: 4, report: '2 (local: 2, registered: 4)' },
@@ -366,7 +436,7 @@ test.each([
     assert.ok(stdout.includes(`Effective polling cap: ${report}\n`), stdout);
     const expectedRequests = [{ method: 'GET', url: '/api/v1/daemon/sessions', token: 'synthetic' }];
     if (!malformedSessions) {
-      assert.match(stdout, /orphan-session → released/);
+      assert.match(stdout, /orphan-session: acknowledged/);
       expectedRequests.push({ method: 'PATCH', url: '/api/v1/daemon/sessions/orphan-session', token: 'synthetic' });
     }
     assert.deepEqual(requests, expectedRequests);
