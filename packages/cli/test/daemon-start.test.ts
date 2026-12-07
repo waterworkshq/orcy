@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer, type ServerResponse } from 'node:http';
 import { promisify } from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const cli = fileURLToPath(new URL('../dist/index.js', import.meta.url));
 const preload = fileURLToPath(new URL('./fixtures/daemon-spawn.mjs', import.meta.url));
@@ -375,6 +376,65 @@ test.concurrent.each(['GET', 'PATCH'])('stalled recovery %s exits before foregro
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 }), 30_000);
+
+test.concurrent.each([
+  { count: 4, responseMs: 5_500 },
+  { count: 64, responseMs: 350 },
+])('startup recovers $count responsive sessions before readiness', ({ count, responseMs }) => withHome(async (home) => {
+  const sessions = Array.from({ length: count }, (_, i) => ({
+    id: `prior-${i}`, agentId: 'old-agent', taskId: `task-${i}`, habitatId: 'habitat',
+    status: 'running', workdir: '/fixture', pid: null,
+  }));
+  const acknowledged = new Set<string>();
+  const server = createServer(async (req, res) => {
+    if (req.method === 'PATCH') {
+      req.resume();
+      await delay(responseMs);
+      if (res.destroyed) return;
+      acknowledged.add(req.url!);
+      res.writeHead(204).end();
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ sessions, maxConcurrent: count }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  mkdirSync(join(home, 'data'));
+  writeFileSync(join(home, 'data/credentials.json'), JSON.stringify({
+    daemonId: 'synthetic', daemonToken: 'synthetic', apiUrl: `http://127.0.0.1:${address.port}`,
+    habitatIds: [], agents: [], registeredAt: 'test',
+  }));
+  const child = spawn(process.execPath, [cli, 'daemon', 'start'], {
+    env: { ...process.env, HOME: home, ORCY_DAEMON_DIR: join(home, 'data') },
+  });
+  const closed = new Promise<number | null>((resolve) => child.once('close', resolve));
+  let output = '';
+  child.stderr.on('data', (chunk) => { output += chunk; });
+  const ready = new Promise<boolean>((resolve, reject) => {
+    child.once('error', reject);
+    child.stdout.on('data', (chunk) => {
+      output += chunk;
+      if (output.includes('Daemon running')) resolve(true);
+    });
+    void closed.then(() => resolve(false));
+  });
+  const watchdog = setTimeout(() => child.kill('SIGKILL'), 34_000);
+  try {
+    assert.equal(await ready, true, `${acknowledged.size} acknowledged\n${output}`);
+    assert.deepEqual(acknowledged, new Set(sessions.map(({ id }) => `/api/v1/daemon/sessions/${id}`)));
+    assert.ok(output.includes(`Acknowledged recovery updates for ${count} session(s)`), output);
+    child.kill('SIGTERM');
+    assert.equal(await closed, 0);
+    assert.equal(existsSync(pidFile(home)), false);
+  } finally {
+    clearTimeout(watchdog);
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await closed;
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}), 38_000);
 
 test.each([
   { local: '2', registered: 4, report: '2 (local: 2, registered: 4)' },

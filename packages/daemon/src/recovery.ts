@@ -1,9 +1,10 @@
 import type { ActiveDaemonSession, DaemonApiClient } from "./api-client.js";
 import type { RegisteredAgent } from "./types.js";
 
-// One budget for the list (including its response body) and all subsequent
-// writes. This permits the 15-second detached launcher to report pending.
-const STARTUP_RECOVERY_TIMEOUT_MS = 20_000;
+// Serial writes get individual request deadlines, with a ceiling on the full
+// recovery pass. The detached launcher can report pending after 15 seconds.
+const STARTUP_REQUEST_TIMEOUT_MS = 20_000;
+const STARTUP_RECOVERY_TIMEOUT_MS = 60_000;
 
 /** One session that {@link recoverSessions} acted on at startup, with the action taken and the reason. */
 export interface RecoveredSession {
@@ -33,17 +34,19 @@ export async function recoverSessions(
  * and any unacknowledged IDs, including updates the deadline prevented.
  */
 export async function recoverStartupSessions(apiClient: DaemonApiClient, agents: RegisteredAgent[]) {
-  const signal = AbortSignal.timeout(STARTUP_RECOVERY_TIMEOUT_MS);
-  const snapshot = await apiClient.getSessionSnapshot(signal).catch(() => {
-    const detail = signal.aborted ? "timed out listing prior sessions" : "could not list prior sessions";
+  const recoveryDeadline = AbortSignal.timeout(STARTUP_RECOVERY_TIMEOUT_MS);
+  const listDeadline = AbortSignal.timeout(STARTUP_REQUEST_TIMEOUT_MS);
+  const snapshot = await apiClient.getSessionSnapshot(listDeadline).catch(() => {
+    const detail = listDeadline.aborted ? "timed out listing prior sessions" : "could not list prior sessions";
     throw new Error(`Daemon startup recovery failed: ${detail}. Check the Orcy API and daemon credentials, then restart the daemon.`);
   });
-  const { recoveryResults, unacknowledgedSessionIds } = await reconcileSessions(apiClient, agents, snapshot.sessions, signal);
+  const { recoveryResults, unacknowledgedSessionIds, timedOut } =
+    await reconcileSessions(apiClient, agents, snapshot.sessions, recoveryDeadline);
   return {
     registeredLimit: snapshot.registeredLimit,
     acknowledgedSessionIds: recoveryResults.map(({ sessionId }) => sessionId),
     unacknowledgedSessionIds,
-    timedOut: signal.aborted,
+    timedOut,
   };
 }
 
@@ -51,11 +54,12 @@ async function reconcileSessions(
   apiClient: DaemonApiClient,
   agents: RegisteredAgent[],
   activeSessions: ActiveDaemonSession[],
-  signal?: AbortSignal,
+  recoveryDeadline?: AbortSignal,
 ) {
   const recoveryResults: RecoveredSession[] = [];
   const unacknowledgedSessionIds: string[] = [];
   const agentIds = new Set(agents.map((agent) => agent.id));
+  let timedOut = false;
 
   for (const session of activeSessions) {
     let action: RecoveredSession["action"];
@@ -75,17 +79,24 @@ async function reconcileSessions(
       lastProgress = "Recovered: daemon restarted mid-session";
     }
 
+    const requestSignal = recoveryDeadline && AbortSignal.any([
+      recoveryDeadline,
+      AbortSignal.timeout(STARTUP_REQUEST_TIMEOUT_MS),
+    ]);
     try {
       const update = { status: action, lastProgress };
-      if (signal) await apiClient.updateSession(session.id, update, signal);
+      if (requestSignal) await apiClient.updateSession(session.id, update, requestSignal);
       else await apiClient.updateSession(session.id, update);
     } catch {
-      unacknowledgedSessionIds.push(session.id);
       // The older recoverSessions export reports attempted actions.
-      if (signal) continue;
+      if (requestSignal) {
+        unacknowledgedSessionIds.push(session.id);
+        timedOut ||= requestSignal.aborted;
+        continue;
+      }
     }
     recoveryResults.push({ sessionId: session.id, action, reason });
   }
 
-  return { recoveryResults, unacknowledgedSessionIds };
+  return { recoveryResults, unacknowledgedSessionIds, timedOut };
 }
