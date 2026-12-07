@@ -237,6 +237,7 @@ describe("orcy task create-in-mission — publication payload and outcome report
 
   const served = (status: number, body: Record<string, unknown>) =>
     mockPost.mockRejectedValue(new ApiClientError(status, JSON.stringify(body)));
+  const rateLimited = { error: "Too many requests", code: "RATE_LIMITED" };
 
   it("maps the supported options onto the publication body under a new attempt key per invocation", async () => {
     mockPost.mockResolvedValue({ outcome: "created", attemptId: "attempt-1", taskId: "task-1" });
@@ -267,6 +268,17 @@ describe("orcy task create-in-mission — publication payload and outcome report
 
     await run("--attempt-key", "resume-1");
     expect(mockPost.mock.calls[2][1].attemptKey).toBe("resume-1");
+  });
+
+  it("trims a supplied --attempt-key, so a padded copy names the same attempt", async () => {
+    // The server matches the key verbatim: an untrimmed copy would publish again.
+    mockPost.mockRejectedValue(new ApiClientError(0, "fetch failed"));
+    const result = await run("--attempt-key", "  resume-1\t");
+    expect(mockPost.mock.calls[0][1].attemptKey).toBe("resume-1");
+    expect(result.stderr).toEqual([
+      outcomeUnknown,
+      "Cannot connect to the Orcy API. Is the server running?",
+    ]);
   });
 
   it.each([
@@ -330,12 +342,12 @@ describe("orcy task create-in-mission — publication payload and outcome report
     expect(result.stderr.join("\n")).toContain("omit --attempt-key");
   });
 
-  it("leaves an access refusal that is not a publication outcome on the shared error path", async () => {
-    served(403, { error: "Forbidden", code: "FORBIDDEN", details: undefined });
-    const result = await run();
-    expect(result.exited).toBe(true);
-    expect(result.stderr).toEqual(["Permission denied."]);
-  });
+  const outcomeUnknown =
+    "The request failed before its outcome was known. Rerun the same command with --attempt-key " +
+    "resume-1 to resume it; a new key can create a second Task.";
+  const answeredWithRefusal =
+    "To resend this exact input without creating a second Task, rerun the same command with " +
+    "--attempt-key resume-1.";
 
   it.each([
     [0, "fetch failed", "Cannot connect to the Orcy API. Is the server running?"],
@@ -349,10 +361,31 @@ describe("orcy task create-in-mission — publication payload and outcome report
     mockPost.mockRejectedValue(new ApiClientError(status, message));
     const result = await run("--attempt-key", "resume-1");
     expect(result.exited).toBe(true);
+    expect(result.stderr).toEqual([outcomeUnknown, reported]);
+  });
+
+  it("names the attempt key when a success body cannot be read", async () => {
+    // The shared client rejects with the raw decode error, outside its own error type.
+    mockPost.mockRejectedValue(new SyntaxError('Unexpected token "o", "not json" is not valid JSON'));
+    const result = await run("--attempt-key", "resume-1");
+    expect(result.exited).toBe(true);
     expect(result.stderr).toEqual([
-      "The request failed before its outcome was known. Rerun the same command with --attempt-key " +
-        "resume-1 to resume it; a new key can create a second Task.",
-      reported,
+      outcomeUnknown,
+      'Unexpected token "o", "not json" is not valid JSON',
     ]);
+  });
+
+  // The client reports only its last attempt, so a 4xx cannot show that an
+  // earlier attempt published nothing. The message stays, and no claim is made.
+  it.each([
+    [401, { error: "Unauthorized", code: "UNAUTHORIZED" }, "Authentication failed. Check that ORCY_API_KEY is set correctly."],
+    [403, { error: "Forbidden", code: "FORBIDDEN" }, "Permission denied."],
+    [404, { error: "Not found", code: "NOT_FOUND" }, "Resource not found. Check the IDs you provided."],
+    [429, rateLimited, `Client error: ${JSON.stringify(rateLimited)}`],
+  ])("keeps the ordinary %i message and the attempt key", async (status, body, reported) => {
+    served(status, body);
+    const result = await run("--attempt-key", "resume-1");
+    expect(result.exited).toBe(true);
+    expect(result.stderr).toEqual([answeredWithRefusal, reported]);
   });
 });

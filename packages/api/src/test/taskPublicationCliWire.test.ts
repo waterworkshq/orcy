@@ -80,18 +80,37 @@ function cli(args: string[], options: { key?: string; url?: string } = {}): Prom
   });
 }
 
-/** Relays requests to the live API and drops every answer, as a lost response would. */
-async function dropAnswers(): Promise<{ url: string; requests: () => number; close: () => Promise<void> }> {
+type Answer = "pass" | "drop" | "corrupt";
+
+/**
+ * Relays requests to the live API. `answerFor` runs when the API answers each
+ * request (counted from 1) and decides what the caller gets back: the answer,
+ * nothing (a lost response), or a 200 whose body is not JSON.
+ */
+async function relayRequests(answerFor: (request: number) => Answer): Promise<{
+  url: string;
+  requests: () => number;
+  close: () => Promise<void>;
+}> {
   let requests = 0;
   const server = net.createServer((client) => {
     client.on("error", () => {});
-    requests += 1;
+    const request = ++requests;
     const upstream = net.connect(Number(new URL(baseUrl).port), "127.0.0.1");
     upstream.on("error", () => client.destroy());
     client.pipe(upstream);
-    // The API answered; the answer never reaches the caller.
-    upstream.on("data", () => client.destroy());
     client.on("close", () => upstream.destroy());
+    let answer: Answer | undefined;
+    upstream.on("data", (chunk) => {
+      answer ??= answerFor(request);
+      if (answer === "pass") {
+        client.write(chunk);
+        return;
+      }
+      upstream.destroy();
+      if (answer === "drop") client.destroy();
+      else client.end("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 8\r\nConnection: close\r\n\r\nnot json");
+    });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   return {
@@ -264,6 +283,14 @@ describe("orcy task create-in-mission through the served publication route", () 
     expect(JSON.parse(settled.stdout)).toEqual(
       (await publish(missionId, { attemptKey: key, title: "Resume this input" })).body,
     );
+
+    // A copy of the key with stray padding still names the same attempt.
+    const padded = await cli(
+      ["task", "create-in-mission", missionId, "Resume this input", "--attempt-key", ` ${key} `],
+      { key: apiKey },
+    );
+    expect(padded.code, padded.stderr).toBe(0);
+    expect(JSON.parse(padded.stdout)).toMatchObject({ outcome: "replayed", taskId: recovering.taskId });
     expect(tasksOf(missionId).filter((task) => task.title === "Resume this input")).toHaveLength(1);
   }, 60_000);
 
@@ -350,7 +377,7 @@ describe("orcy task create-in-mission through the served publication route", () 
 
   it("names the key that resumes a publication whose answer was lost, without a second Task", async () => {
     // Every request below reaches the API; every answer is dropped on the way back.
-    const lost = await dropAnswers();
+    const lost = await relayRequests(() => "drop");
     const args = ["task", "create-in-mission", missionId, "Lost answer"];
     const failed = await cli(args, { key: apiKey, url: lost.url });
     await lost.close();
@@ -372,8 +399,61 @@ describe("orcy task create-in-mission through the served publication route", () 
     expect(tasksOf(missionId).filter((task) => task.title === "Lost answer")).toHaveLength(1);
   }, 60_000);
 
-  // Control: none of these reaches publication handling. They keep the shared
-  // CLI messages, so an access refusal (also a 403) is never read as a veto.
+  // The shared client reports only its last attempt. A 4xx answer therefore
+  // cannot show that nothing was published by an earlier one.
+  it("keeps the key when a retry is refused after an earlier attempt published", async () => {
+    const revoked = agentRepo.createAgent({
+      name: "revoked-mid-request",
+      type: "claude-code",
+      domain: "fullstack",
+      capabilities: [],
+    });
+    // The first request is published and its answer is lost; the credential is
+    // revoked before the retry, which the API then answers 401.
+    const relay = await relayRequests((request) => {
+      if (request !== 1) return "pass";
+      agentRepo.deleteAgent(revoked.agent.id);
+      return "drop";
+    });
+    const args = ["task", "create-in-mission", missionId, "Refused retry"];
+    const failed = await cli(args, { key: revoked.plainApiKey, url: relay.url });
+    await relay.close();
+    expect(failed.code).toBe(1);
+    expect(failed.stdout).toBe("");
+    expect(relay.requests()).toBeGreaterThan(1);
+    expect(failed.stderr).toContain("Authentication failed. Check that ORCY_API_KEY is set correctly.");
+    const key = /--attempt-key ([\da-f-]{36})\./.exec(failed.stderr)?.[1] ?? "";
+    expect(key).not.toBe("");
+    const published = tasksOf(missionId).filter((task) => task.title === "Refused retry");
+    expect(published).toHaveLength(1);
+
+    const resumed = await cli([...args, "--attempt-key", key], { key: apiKey });
+    expect(resumed.code, resumed.stderr).toBe(0);
+    expect(JSON.parse(resumed.stdout)).toMatchObject({ outcome: "created", taskId: published[0].id });
+    expect(tasksOf(missionId).filter((task) => task.title === "Refused retry")).toHaveLength(1);
+  }, 60_000);
+
+  it("keeps the key when a published request's answer cannot be read", async () => {
+    const relay = await relayRequests(() => "corrupt");
+    const args = ["task", "create-in-mission", missionId, "Unreadable answer"];
+    const failed = await cli(args, { key: apiKey, url: relay.url });
+    await relay.close();
+    expect(failed.code).toBe(1);
+    expect(failed.stdout).toBe("");
+    expect(failed.stderr).toContain("is not valid JSON");
+    const key = /--attempt-key ([\da-f-]{36}) to resume/.exec(failed.stderr)?.[1] ?? "";
+    expect(key).not.toBe("");
+    const published = tasksOf(missionId).filter((task) => task.title === "Unreadable answer");
+    expect(published).toHaveLength(1);
+
+    const resumed = await cli([...args, "--attempt-key", key], { key: apiKey });
+    expect(resumed.code, resumed.stderr).toBe(0);
+    expect(JSON.parse(resumed.stdout)).toMatchObject({ outcome: "created", taskId: published[0].id });
+    expect(tasksOf(missionId).filter((task) => task.title === "Unreadable answer")).toHaveLength(1);
+  }, 60_000);
+
+  // Control: none of these reaches publication handling. Each keeps its shared
+  // CLI message, so an access refusal (also a 403) is never read as a veto.
   it("keeps the ordinary authentication, not-found and access errors", async () => {
     const authentication = "Authentication failed. Check that ORCY_API_KEY is set correctly.";
     const create = (mission: string, title: string, key?: string) =>
@@ -394,9 +474,12 @@ describe("orcy task create-in-mission through the served publication route", () 
     expect(archived.code).toBe(1);
     expect(archived.stdout).toBe("");
     expect(archived.stderr).toContain("Permission denied.");
+    // The usual message stays, and so does the key to resend under. A refusal
+    // the API answered is not reported as an unknown outcome.
     for (const result of [anonymous, forged, missing, archived]) {
       expect(result.stderr).not.toContain("Task publication");
-      expect(result.stderr).not.toContain("--attempt-key");
+      expect(result.stderr).not.toContain("outcome was known");
+      expect(result.stderr).toMatch(/without creating a second Task, rerun the same command with --attempt-key [\da-f-]{36}\./);
     }
     expect(tasksOf(archivedMissionId)).toEqual([]);
   }, 60_000);

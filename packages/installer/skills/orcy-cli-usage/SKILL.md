@@ -180,7 +180,7 @@ The command prints the served publication result as JSON and exits 0 only when a
 
 A key identifies one input in one Mission for every caller: a resend under it repeats every option, different input under the same key is refused with `rejected_fingerprint`, and a new Task needs a new key (an invocation without `--attempt-key` gets one).
 
-A refusal — `vetoed`, `rejected_validation`, `rejected_fingerprint`, `guard_mismatch` or `governance_denied`, including a replay of an earlier refusal — prints the served refusal and the retry to make on stderr, then exits 1 without a Task. An empty `--attempt-key` or an estimate that is not a positive whole number is refused before any request. Other failures (authentication, access, a missing Mission) keep their usual CLI messages. When a request fails before its outcome is known (connection lost, timeout, server error), stderr names the attempt key: rerun the same command with it to resume, because a new key can create a second Task.
+A refusal — `vetoed`, `rejected_validation`, `rejected_fingerprint`, `guard_mismatch` or `governance_denied`, including a replay of an earlier refusal — prints the served refusal and the retry to make on stderr, then exits 1 without a Task. An empty `--attempt-key` (surrounding whitespace is trimmed) or an estimate that is not a positive whole number is refused before any request. Any other failure keeps its usual CLI message and also names the attempt key on stderr: after fixing the cause, rerun the same command with it rather than under a new key, because a Task may already exist whenever a request fails without a served refusal (a lost connection, a timeout, a server error, or a refusal that followed a retry).
 
 ### Claim Task
 

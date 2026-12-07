@@ -34,12 +34,14 @@ function refusedPublication(err: unknown): Record<string, unknown> | null {
 }
 
 /**
- * Whether a failed request may still have been published: its answer was lost
- * (connection failure, timeout) or the server failed after receiving it. A 4xx
- * answer other than a timeout refuses the request before any Task is committed.
+ * Whether the server's last answer refused the request itself (a 4xx other
+ * than a timeout). The shared client reports only its last attempt, which says
+ * nothing about an earlier one. Any other failure — a lost answer, a timeout,
+ * a server error, a success body that cannot be read — leaves the outcome
+ * unknown.
  */
-function outcomeUnknown(err: unknown): boolean {
-  return err instanceof ApiClientError && (err.status < 400 || err.status === 408 || err.status >= 500);
+function answeredWithRefusal(err: unknown): boolean {
+  return err instanceof ApiClientError && err.status >= 400 && err.status < 500 && err.status !== 408;
 }
 
 /** Registers the `orcy task` subcommands (list, create, claim, submit, quality gates) on the given {@link Command}. */
@@ -78,8 +80,10 @@ export function registerTaskCommands(program: any) {
       withErrorHandling(async (missionId: string, title: string, options: any) => {
         // One key per invocation: the shared client's own retries resend this
         // body, and the route resumes the attempt instead of publishing twice.
-        const attemptKey = options.attemptKey ?? randomUUID();
-        if (attemptKey.trim() === "") throw new Error("--attempt-key must not be blank.");
+        // Trimmed once: the server matches the key verbatim, so a padded copy
+        // of a printed key would name a new attempt and publish a second Task.
+        const attemptKey = (options.attemptKey ?? randomUUID()).trim();
+        if (attemptKey === "") throw new Error("--attempt-key must not be blank.");
         const body: Record<string, any> = { attemptKey, title };
         if (options.description) body.description = options.description;
         if (options.priority) body.priority = options.priority;
@@ -101,14 +105,14 @@ export function registerTaskCommands(program: any) {
         } catch (err) {
           const refused = refusedPublication(err);
           if (refused) throw refusalError(refused, attemptKey);
-          // The Task may already exist. Only this key resumes the attempt; a
-          // rerun under a new one would publish it a second time.
-          if (outcomeUnknown(err)) {
-            console.error(
-              `The request failed before its outcome was known. Rerun the same command with --attempt-key ${attemptKey} ` +
-                "to resume it; a new key can create a second Task.",
-            );
-          }
+          // The client reports only its last attempt, so a refusal cannot show
+          // that an earlier attempt published nothing. Either way this key
+          // resends the same input without publishing it twice.
+          console.error(
+            answeredWithRefusal(err)
+              ? `To resend this exact input without creating a second Task, rerun the same command with --attempt-key ${attemptKey}.`
+              : `The request failed before its outcome was known. Rerun the same command with --attempt-key ${attemptKey} to resume it; a new key can create a second Task.`,
+          );
           throw err;
         }
         // A replayed refusal is served as HTTP 200 with the stored veto or
