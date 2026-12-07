@@ -2,7 +2,7 @@ import { getDb } from "../db/index.js";
 import { notificationPreferences } from "../db/schema/index.js";
 import { eq, isNull, and } from "drizzle-orm";
 import { v4 as uuidv4 } from "uuid";
-import { repositoryCreateError } from "../errors/repository.js";
+import { repositoryCreateError, repositoryUpsertError } from "../errors/repository.js";
 
 export interface NotificationPreferences {
   id: string;
@@ -131,7 +131,7 @@ export function upsertPreferences(
       .all();
   } catch (err) {
     // A failed upsert may have targeted an existing row with a different ID.
-    throw repositoryCreateError("notificationPreference", err as Error);
+    throw repositoryUpsertError("notificationPreference", err as Error);
   }
   return toPreferences(row);
 }

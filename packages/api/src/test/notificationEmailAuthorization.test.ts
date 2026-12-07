@@ -285,7 +285,7 @@ describe("legacy email preference inheritance", () => {
     expect(storedOverride(habitatId)).toBeUndefined();
   });
 
-  it("preserves the repository error when a Habitat override insert fails", async () => {
+  it("reports an upsert error when a Habitat override insert fails", async () => {
     const { habitatId } = seedTeamHabitatWorld();
     getDb().run(sql`
       CREATE TEMP TRIGGER reject_override_insert BEFORE INSERT ON notification_preferences
@@ -295,8 +295,9 @@ describe("legacy email preference inheritance", () => {
     expect(response.statusCode).toBe(500);
     expect(response.json()).toMatchObject({
       code: "REPOSITORY_ERROR",
-      details: { entity: "notificationPreference", operation: "create" },
+      details: { entity: "notificationPreference", operation: "upsert" },
     });
+    expect(response.json().details).not.toHaveProperty("entityId");
     expect(storedOverride(habitatId)).toBeUndefined();
   });
 
@@ -311,7 +312,10 @@ describe("legacy email preference inheritance", () => {
 
     const response = await settings("PUT", path, { taskMentioned: true });
     expect(response.statusCode).toBe(500);
-    expect(response.json()).toMatchObject({ code: "REPOSITORY_ERROR", details: { entity: "notificationPreference" } });
+    expect(response.json()).toMatchObject({
+      code: "REPOSITORY_ERROR",
+      details: { entity: "notificationPreference", operation: "upsert" },
+    });
     expect(response.json().details).not.toHaveProperty("entityId");
     expect(await saved("GET", path)).toEqual(original);
   });
