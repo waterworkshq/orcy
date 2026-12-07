@@ -152,6 +152,8 @@ orcy task list-in-mission <missionId>
 
 ### Create Task
 
+Each invocation publishes under one attempt key: the key given with `--attempt-key`, otherwise a new one.
+
 ```bash
 orcy task create-in-mission <missionId> "Add login endpoint" \
   --description "POST /api/login" \
@@ -159,7 +161,18 @@ orcy task create-in-mission <missionId> "Add login endpoint" \
   --domain backend \
   --capabilities "typescript,postgresql" \
   --estimated-minutes 120
+
+# Resend the same input (same Mission and options) without creating a second Task
+orcy task create-in-mission <missionId> "Add login endpoint" \
+  --attempt-key "6f1a0c2e-5b3d-4e7f-9a8b-1c2d3e4f5a6b"
 ```
+
+The command prints the served publication result as JSON and exits 0 only when a Task is committed:
+
+- `"outcome": "created"` with `"recovering": true`: the Task is committed and still settling. stderr names the attempt key; rerun with it to read the settled outcome.
+- `"outcome": "replayed"` with a `taskId`: this key already published the same input; nothing new was created.
+
+A refusal — `vetoed`, `rejected_validation`, `rejected_fingerprint`, `guard_mismatch` or `governance_denied`, including a replay of an earlier refusal — prints the served refusal and the retry to make on stderr, then exits 1 without a Task. An empty `--attempt-key` or an estimate that is not a positive whole number is refused before any request. Other failures (authentication, access, a missing Mission) keep their usual CLI messages.
 
 ### Claim Task
 

@@ -1,6 +1,37 @@
+import { randomUUID } from "node:crypto";
 import { api } from "../client.js";
-import { normalizeTaskId } from "@orcy/shared";
+import { ApiClientError, normalizeTaskId } from "@orcy/shared";
 import { withErrorHandling } from "../error-handler.js";
+
+/** Publication refusals that the SAME attempt key resumes; every other refusal is terminal. */
+const RESUMABLE_OUTCOMES = new Set(["guard_mismatch", "governance_denied"]);
+
+/**
+ * The CLI failure for a refusal served by `POST /missions/:missionId/task-publications`.
+ * The served body is kept verbatim so its veto, errors or reasons stay readable.
+ */
+function refusalError(body: Record<string, unknown>, attemptKey: string): Error {
+  const retry = RESUMABLE_OUTCOMES.has(String(body.outcome))
+    ? `Retry with --attempt-key ${attemptKey}.`
+    : "Send corrected input under a new key: omit --attempt-key.";
+  return new Error(
+    `Task publication refused (${body.outcome}); this request created no Task. ${retry}\n${JSON.stringify(body)}`,
+  );
+}
+
+/**
+ * The publication body a non-2xx error carried, or `null` when the error is an
+ * ordinary API failure (authentication, access, transport) that keeps its CLI message.
+ */
+function refusedPublication(err: unknown): Record<string, unknown> | null {
+  if (!(err instanceof ApiClientError)) return null;
+  try {
+    const body = JSON.parse(err.message.replace(/^API \d+: /, ""));
+    return typeof body?.outcome === "string" && typeof body?.attemptId === "string" ? body : null;
+  } catch {
+    return null;
+  }
+}
 
 /** Registers the `orcy task` subcommands (list, create, claim, submit, quality gates) on the given {@link Command}. */
 export function registerTaskCommands(program: any) {
@@ -30,17 +61,48 @@ export function registerTaskCommands(program: any) {
     )
     .option("--capabilities <caps>", "Comma-separated required capabilities")
     .option("--estimated-minutes <n>", "Estimated time in minutes")
+    .option(
+      "--attempt-key <key>",
+      "Key of an earlier identical request to resend (default: a new key per invocation)",
+    )
     .action(
       withErrorHandling(async (missionId: string, title: string, options: any) => {
-        const body: Record<string, any> = { title };
+        // One key per invocation: the shared client's own retries resend this
+        // body, and the route resumes the attempt instead of publishing twice.
+        const attemptKey = options.attemptKey ?? randomUUID();
+        if (attemptKey.trim() === "") throw new Error("--attempt-key must not be blank.");
+        const body: Record<string, any> = { attemptKey, title };
         if (options.description) body.description = options.description;
         if (options.priority) body.priority = options.priority;
         if (options.domain) body.requiredDomain = options.domain;
         if (options.capabilities)
           body.requiredCapabilities = options.capabilities.split(",").map((s: string) => s.trim());
-        if (options.estimatedMinutes) body.estimatedMinutes = Number(options.estimatedMinutes);
-        const result = await api.post<any>(`/api/missions/${missionId}/tasks`, body);
-        console.log(JSON.stringify(result, null, 2));
+        if (options.estimatedMinutes) {
+          const minutes = Number(options.estimatedMinutes);
+          // The route accepts a null estimate, so an unparsable value would
+          // otherwise create the Task without one.
+          if (!Number.isInteger(minutes) || minutes <= 0) {
+            throw new Error("--estimated-minutes must be a positive whole number of minutes.");
+          }
+          body.estimatedMinutes = minutes;
+        }
+        let publication: any;
+        try {
+          publication = await api.post<any>(`/api/missions/${missionId}/task-publications`, body);
+        } catch (err) {
+          const refused = refusedPublication(err);
+          throw refused ? refusalError(refused, attemptKey) : err;
+        }
+        // A replayed refusal is served as HTTP 200 with the stored veto or
+        // errors and no Task; only a Task id marks a publication as successful.
+        if (typeof publication.taskId !== "string") throw refusalError(publication, attemptKey);
+        console.log(JSON.stringify(publication, null, 2));
+        if (publication.recovering) {
+          console.error(
+            `Task committed and still settling (${publication.recoveringState}). ` +
+              `Rerun with --attempt-key ${attemptKey} to read the settled outcome.`,
+          );
+        }
       }),
     );
 

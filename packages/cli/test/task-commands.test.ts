@@ -10,8 +10,9 @@
  *     tokened tasks (surfaced as the CLI's API error), never a silent pass
  *   - no other body fields are disturbed
  */
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { afterEach, describe, it, expect, vi, beforeEach } from "vitest";
 import { Command } from "commander";
+import { ApiClientError } from "@orcy/shared";
 
 const mockPost = vi.hoisted(() => vi.fn());
 
@@ -189,5 +190,148 @@ describe("orcy task reject — review decision command", () => {
     expect(path).toBe("/api/tasks/task-1/reject");
     expect(body).toEqual({ reason: "Tests are failing" });
     expect("reviewerId" in body).toBe(false);
+  });
+});
+
+/**
+ * `create-in-mission` publishes through `POST /missions/:id/task-publications`
+ * (#237). The served contract answers 202 for a settling Task and answers 200
+ * both for a replayed Task and for a replayed refusal, so the CLI classifies
+ * each answer itself. The real route is exercised by the API package's
+ * `taskPublicationCliWire.test.ts`; these pin the payload and the branches a
+ * live server cannot be talked into (the resumable 503s).
+ */
+describe("orcy task create-in-mission — publication payload and outcome reporting", () => {
+  class Exited extends Error {}
+
+  // Restores the process/console spies even when a test fails midway.
+  afterEach(() => vi.restoreAllMocks());
+
+  /** Runs one invocation to completion. The CLI exits on failure, so the exit is captured as a marker. */
+  async function run(...args: string[]) {
+    let exited = false;
+    // Collected per invocation: a second run re-spies the same console method.
+    const stdout: unknown[] = [];
+    const stderr: unknown[] = [];
+    vi.spyOn(process, "exit").mockImplementation((() => {
+      exited = true;
+      throw new Exited();
+    }) as never);
+    vi.spyOn(console, "log").mockImplementation((...lines: unknown[]) => { stdout.push(...lines); });
+    vi.spyOn(console, "error").mockImplementation((...lines: unknown[]) => { stderr.push(...lines); });
+    try {
+      await createProgram().parseAsync([
+        "node",
+        "orcy",
+        "task",
+        "create-in-mission",
+        "mission-1",
+        "A task",
+        ...args,
+      ]);
+    } catch (err) {
+      if (!(err instanceof Exited)) throw err;
+    }
+    return { exited, stdout, stderr };
+  }
+
+  const served = (status: number, body: Record<string, unknown>) =>
+    mockPost.mockRejectedValue(new ApiClientError(status, JSON.stringify(body)));
+
+  it("maps the supported options onto the publication body under a new attempt key per invocation", async () => {
+    mockPost.mockResolvedValue({ outcome: "created", attemptId: "attempt-1", taskId: "task-1" });
+    const options = [
+      "--description", "d",
+      "--priority", "high",
+      "--domain", "backend",
+      "--capabilities", "a, b",
+      "--estimated-minutes", "90",
+    ];
+    await run(...options);
+    await run(...options);
+
+    const bodies = mockPost.mock.calls.map(([path, body]) => {
+      expect(path).toBe("/api/missions/mission-1/task-publications");
+      return body;
+    });
+    const [{ attemptKey: firstKey, ...input }, second] = bodies;
+    expect(input).toEqual({
+      title: "A task",
+      description: "d",
+      priority: "high",
+      requiredDomain: "backend",
+      requiredCapabilities: ["a", "b"],
+      estimatedMinutes: 90,
+    });
+    expect(second.attemptKey).not.toBe(firstKey);
+
+    await run("--attempt-key", "resume-1");
+    expect(mockPost.mock.calls[2][1].attemptKey).toBe("resume-1");
+  });
+
+  it.each([
+    ["--attempt-key", ""],
+    ["--attempt-key", "  "],
+    ["--estimated-minutes", "abc"],
+    ["--estimated-minutes", "0"],
+  ])("refuses %s %s before any request", async (flag, value) => {
+    const result = await run(flag, value);
+    expect(result.exited).toBe(true);
+    expect(mockPost).not.toHaveBeenCalled();
+    expect(result.stderr.join("\n")).toContain(flag === "--attempt-key" ? "must not be blank" : "must be a positive whole number");
+  });
+
+  it("prints a created or replayed Task; a settling one names the key that resumes it", async () => {
+    const recovering = {
+      outcome: "created",
+      attemptId: "attempt-1",
+      taskId: "task-1",
+      recovering: true,
+      recoveringState: "published_pending_observation",
+    };
+    mockPost.mockResolvedValue(recovering);
+    const settling = await run("--attempt-key", "resume-1");
+    expect(settling.exited).toBe(false);
+    expect(JSON.parse(settling.stdout.join("\n"))).toEqual(recovering);
+    expect(settling.stderr.join("\n")).toContain("--attempt-key resume-1");
+
+    const replayed = { outcome: "replayed", attemptId: "attempt-1", taskId: "task-1" };
+    mockPost.mockResolvedValue(replayed);
+    const settled = await run();
+    expect(settled.exited).toBe(false);
+    expect(JSON.parse(settled.stdout.join("\n"))).toEqual(replayed);
+    expect(settled.stderr).toEqual([]);
+  });
+
+  it.each([
+    [403, { outcome: "vetoed", attemptId: "attempt-1", veto: { reason: "governance" } }, "Send corrected input under a new key: omit --attempt-key."],
+    [422, { outcome: "rejected_validation", attemptId: "attempt-1", errors: [{ code: "x" }] }, "Send corrected input under a new key: omit --attempt-key."],
+    [409, { outcome: "rejected_fingerprint", attemptId: "attempt-1", message: "m" }, "Send corrected input under a new key: omit --attempt-key."],
+    // Resumable: the adapter re-prepares under the SAME key.
+    [503, { outcome: "guard_mismatch", attemptId: "attempt-1", reasons: ["r"] }, "Retry with --attempt-key resume-1."],
+    [503, { outcome: "governance_denied", attemptId: "attempt-1", kind: "k", reason: "r" }, "Retry with --attempt-key resume-1."],
+  ])("reports the %i %s refusal with the key to reuse or replace", async (status, body, retry) => {
+    served(status, body);
+    const result = await run("--attempt-key", "resume-1");
+    expect(result.exited).toBe(true);
+    expect(result.stdout).toEqual([]);
+    expect(result.stderr.join("\n")).toContain(JSON.stringify(body));
+    expect(result.stderr.join("\n")).toContain(`created no Task. ${retry}`);
+  });
+
+  it("reports a replayed refusal, served as 200 without a Task, as a failure", async () => {
+    mockPost.mockResolvedValue({ outcome: "replayed", attemptId: "attempt-1", veto: { reason: "governance" } });
+    const result = await run("--attempt-key", "resume-1");
+    expect(result.exited).toBe(true);
+    expect(result.stdout).toEqual([]);
+    expect(result.stderr.join("\n")).toContain('"reason":"governance"');
+    expect(result.stderr.join("\n")).toContain("omit --attempt-key");
+  });
+
+  it("leaves an access refusal that is not a publication outcome on the shared error path", async () => {
+    served(403, { error: "Forbidden", code: "FORBIDDEN", details: undefined });
+    const result = await run();
+    expect(result.exited).toBe(true);
+    expect(result.stderr).toEqual(["Permission denied."]);
   });
 });
