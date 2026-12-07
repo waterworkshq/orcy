@@ -306,11 +306,12 @@ export function getScheduledExportFilename(
   const safeHabitatPrefix = sanitizeFilename(habitatId).slice(0, 8) || "habitat";
   const safeScheduleId = sanitizeFilename(scheduleId) || "schedule";
   const parsedDue = new Date(scheduledFor);
-  const isCanonicalDate = scheduledFor.trim().length > 0 && Number.isFinite(parsedDue.getTime());
-  const occurrenceToken = isCanonicalDate
-    ? parsedDue.toISOString().replace(/:/g, "-")
+  const isExactCanonicalUtc =
+    Number.isFinite(parsedDue.getTime()) && parsedDue.toISOString() === scheduledFor;
+  const occurrenceToken = isExactCanonicalUtc
+    ? scheduledFor.replace(/:/g, "-")
     : sanitizeFilename(scheduledFor) || "occurrence";
-  const needsCollisionHash = safeScheduleId !== scheduleId || !isCanonicalDate;
+  const needsCollisionHash = safeScheduleId !== scheduleId || !isExactCanonicalUtc;
   const suffix = needsCollisionHash
     ? `-${createHash("sha256").update(`${scheduleId}\0${scheduledFor}`).digest("hex").slice(0, 8)}`
     : "";

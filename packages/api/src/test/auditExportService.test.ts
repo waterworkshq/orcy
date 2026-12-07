@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeDb, getDb, initTestDb } from "../db/index.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as columnRepo from "../repositories/column.js";
@@ -244,20 +244,33 @@ describe("auditExportService", () => {
     const sameDayA = getScheduledExportFilename(fixture.habitat.id, "sched-a", "2026-06-04T08:00:00.000Z", "json");
     const sameDayB = getScheduledExportFilename(fixture.habitat.id, "sched-b", "2026-06-04T08:00:00.000Z", "json");
     const secondRunA = getScheduledExportFilename(fixture.habitat.id, "sched-a", "2026-06-04T16:00:00.000Z", "json");
-    const equivalentIso = getScheduledExportFilename(fixture.habitat.id, "sched-a", "2026-06-04T08:00:00Z", "json");
 
     expect(sameDayA).not.toBe(sameDayB);
     expect(sameDayA).not.toBe(secondRunA);
-    expect(sameDayA).toBe(equivalentIso);
+    expect(sameDayA).toBe(`audit-${fixture.habitat.id.slice(0, 8)}-sched-a-2026-06-04T08-00-00.000Z.json`);
+    expect(secondRunA).toBe(`audit-${fixture.habitat.id.slice(0, 8)}-sched-a-2026-06-04T16-00-00.000Z.json`);
     expect(getScheduledExportRelativePath(fixture.habitat.id, "sched-a", "2026-06-04T08:00:00.000Z", "json")).toBe(
       `exports/${fixture.habitat.id}/${sameDayA}`,
     );
 
     const lossy1 = getScheduledExportFilename(fixture.habitat.id, "a/b", "not-a-date", "json");
     const lossy2 = getScheduledExportFilename(fixture.habitat.id, "a_b", "not-a-date", "json");
+    const nonIsoLegacy = getScheduledExportFilename(fixture.habitat.id, "sched-a", "Jun 4 2026 08:00 UTC", "json");
     expect(lossy1).not.toBe(lossy2);
+    expect(nonIsoLegacy).not.toBe(sameDayA);
+    expect(nonIsoLegacy).toMatch(/-[0-9a-f]{8}\.json$/);
     expect(lossy1).not.toContain("/");
     expect(lossy1).not.toContain("..");
+
+    // Preservation control: repeating a timezone-less legacy token stays deterministic across TZ changes.
+    vi.stubEnv("TZ", "America/New_York");
+    const nyRepeat = getScheduledExportFilename(fixture.habitat.id, "sched-a", "2026-06-04T08:00:00", "json");
+    vi.stubEnv("TZ", "Asia/Kolkata");
+    const istRepeat = getScheduledExportFilename(fixture.habitat.id, "sched-a", "2026-06-04T08:00:00", "json");
+    vi.unstubAllEnvs();
+    expect(nyRepeat).toBe(istRepeat);
+    expect(nyRepeat).toMatch(/-[0-9a-f]{8}\.json$/);
+    expect(nyRepeat).not.toBe(sameDayA);
   });
 
   it("getAuditSummary aggregates through canonical projection with warnings and completeness", () => {
