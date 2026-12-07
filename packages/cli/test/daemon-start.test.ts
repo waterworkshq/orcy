@@ -364,7 +364,7 @@ test.concurrent.each(['GET', 'PATCH'])('stalled recovery %s exits before foregro
     assert.match(run(home, ['status']).stdout, /starting/);
     assert.equal(await closed, 1, output);
     assert.match(output, /Daemon startup recovery failed/);
-    assert.match(output, fault === 'GET' ? /timed out listing prior sessions/ : /recovery deadline expired \(old-session\)/);
+    assert.match(output, fault === 'GET' ? /timed out listing prior sessions/ : /session update request timed out \(old-session\)/);
     assert.doesNotMatch(output, /Daemon running|No prior sessions to recover|old-session: acknowledged/);
     assert.deepEqual(requests, fault === 'GET' ? ['GET'] : ['GET', 'PATCH']);
     assert.deepEqual(readdirSync(join(home, '.orcy/run')), []);

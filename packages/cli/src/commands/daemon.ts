@@ -389,7 +389,7 @@ export function registerDaemonCommands(program: any) {
 
           console.log(`Daemon ${creds.daemonId} starting...`);
           console.log(`Agents: ${creds.agents.map((a) => a.name).join(", ")}`);
-          const { registeredLimit, acknowledgedSessionIds, unacknowledgedSessionIds, timedOut } =
+          const { registeredLimit, acknowledgedSessionIds, unacknowledgedSessionIds, timeout } =
             await recoverStartupSessions(apiClient, creds.agents);
           if (acknowledgedSessionIds.length > 0) {
             console.log(`Acknowledged recovery updates for ${acknowledgedSessionIds.length} session(s):`);
@@ -398,7 +398,9 @@ export function registerDaemonCommands(program: any) {
             for (const sessionId of acknowledgedSessionIds) console.log(`  ${sessionId}: acknowledged`);
           }
           if (unacknowledgedSessionIds.length > 0) {
-            const detail = timedOut ? "recovery deadline expired" : "session updates were not acknowledged";
+            const detail = timeout === "pass" ? "recovery pass deadline expired"
+              : timeout === "request" ? "a session update request timed out"
+              : "session updates were not acknowledged";
             throw new Error(`Daemon startup recovery failed: ${detail} (${unacknowledgedSessionIds.join(", ")}). Check the Orcy API and daemon credentials, then restart the daemon.`);
           }
           if (acknowledgedSessionIds.length === 0) console.log("No prior sessions to recover.");

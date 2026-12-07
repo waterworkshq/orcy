@@ -223,7 +223,7 @@ describe("daemon start", () => {
       registeredAt: "2026-01-01T00:00:00Z",
     });
     mockRecoverStartupSessions.mockResolvedValue({
-      registeredLimit: 4, acknowledgedSessionIds: [], unacknowledgedSessionIds: [], timedOut: false,
+      registeredLimit: 4, acknowledgedSessionIds: [], unacknowledgedSessionIds: [], timeout: undefined,
     });
 
     const logs: string[] = [];

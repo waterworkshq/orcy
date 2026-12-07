@@ -32,6 +32,7 @@ export async function recoverSessions(
  * Reconciles sessions and reads the registered quota from one startup snapshot.
  * Throws if the snapshot cannot be listed. Returns acknowledged session IDs
  * and any unacknowledged IDs, including updates the deadline prevented.
+ * The timeout classification identifies which deadline expired.
  */
 export async function recoverStartupSessions(apiClient: DaemonApiClient, agents: RegisteredAgent[]) {
   const recoveryDeadline = AbortSignal.timeout(STARTUP_RECOVERY_TIMEOUT_MS);
@@ -40,13 +41,13 @@ export async function recoverStartupSessions(apiClient: DaemonApiClient, agents:
     const detail = listDeadline.aborted ? "timed out listing prior sessions" : "could not list prior sessions";
     throw new Error(`Daemon startup recovery failed: ${detail}. Check the Orcy API and daemon credentials, then restart the daemon.`);
   });
-  const { recoveryResults, unacknowledgedSessionIds, timedOut } =
+  const { recoveryResults, unacknowledgedSessionIds, timeout } =
     await reconcileSessions(apiClient, agents, snapshot.sessions, recoveryDeadline);
   return {
     registeredLimit: snapshot.registeredLimit,
     acknowledgedSessionIds: recoveryResults.map(({ sessionId }) => sessionId),
     unacknowledgedSessionIds,
-    timedOut,
+    timeout,
   };
 }
 
@@ -59,7 +60,7 @@ async function reconcileSessions(
   const recoveryResults: RecoveredSession[] = [];
   const unacknowledgedSessionIds: string[] = [];
   const agentIds = new Set(agents.map((agent) => agent.id));
-  let timedOut = false;
+  let timeout: "request" | "pass" | undefined;
 
   for (const session of activeSessions) {
     let action: RecoveredSession["action"];
@@ -91,12 +92,12 @@ async function reconcileSessions(
       // The older recoverSessions export reports attempted actions.
       if (requestSignal) {
         unacknowledgedSessionIds.push(session.id);
-        timedOut ||= requestSignal.aborted;
+        if (requestSignal.aborted) timeout = recoveryDeadline?.aborted ? "pass" : "request";
         continue;
       }
     }
     recoveryResults.push({ sessionId: session.id, action, reason });
   }
 
-  return { recoveryResults, unacknowledgedSessionIds, timedOut };
+  return { recoveryResults, unacknowledgedSessionIds, timeout };
 }
