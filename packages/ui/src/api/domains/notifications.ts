@@ -13,18 +13,23 @@ export const notificationsApi = {
       body: JSON.stringify(data),
     }),
   getHabitatPrefs: (habitatId: string, signal?: AbortSignal) =>
-    request<{ preferences: NotificationPreferences }>(
+    request<{ preferences: NotificationPreferences | null }>(
       `/habitats/${habitatId}/notification-preferences`,
       { signal },
     ),
   updateHabitatPrefs: (habitatId: string, data: Partial<NotificationPreferences>) =>
-    request<{ preferences: NotificationPreferences }>(
+    request<{ preferences: NotificationPreferences | null }>(
       `/habitats/${habitatId}/notification-preferences`,
       {
         method: "PUT",
         body: JSON.stringify(data),
       },
     ),
+  restoreHabitatInheritance: (habitatId: string) =>
+    request<{ preferences: null }>(`/habitats/${habitatId}/notification-preferences`, {
+      method: "PUT",
+      body: JSON.stringify({ inherit: true }),
+    }),
   updateEmail: (email: string | null) =>
     request<{ success: boolean; email: string | null }>("/users/me/email", {
       method: "PUT",

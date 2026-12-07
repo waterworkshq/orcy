@@ -577,6 +577,8 @@ Within-mission sibling task dependencies only. Cross-mission dependencies use `m
 
 #### `notification_preferences`
 
+For legacy email, a row with a Habitat ID is a complete override. A user with no row for that Habitat follows their global preferences. Restoring inheritance deletes that user's Habitat row. Rows created before inheritance was introduced keep their stored values.
+
 | Column | Type | Constraints | Description |
 |--------|------|-------------|-------------|
 | `id` | TEXT | PK | Preference identifier (UUID) |

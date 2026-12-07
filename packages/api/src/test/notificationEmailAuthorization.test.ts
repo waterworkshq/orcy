@@ -11,6 +11,9 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import type { FastifyRequest } from "fastify";
+import Fastify from "fastify";
+import jwt from "jsonwebtoken";
+import { and, eq } from "drizzle-orm";
 
 // SMTP env must be set before emailService.ts loads (it reads env at module
 // scope); the transport itself is stubbed below so nothing is ever sent.
@@ -52,6 +55,12 @@ import * as prefRepo from "../repositories/notificationPreferences.js";
 import * as columnRepo from "../repositories/column.js";
 import { processEvent, type NotificationEventType } from "../services/notificationService.js";
 import { checkHabitatAccess } from "../middleware/realtimeAuth.js";
+import { getJwtSecret } from "../middleware/jwt-verification.js";
+import { notificationPreferences } from "../db/schema/index.js";
+import { registerErrorHandler } from "../errors/plugin.js";
+import { notificationPrefRoutes } from "../routes/notificationPreferences.js";
+import { notificationRoutes } from "../routes/notifications.js";
+import * as subscriptionRepo from "../repositories/notificationSubscription.js";
 
 const TASK_TITLE = "Proof Secret Title Alpha";
 const TEAM_HABITAT_NAME = "Proof Private Team Habitat";
@@ -141,6 +150,152 @@ function fireEvent(eventType: NotificationEventType, habitatId: string, taskId: 
     newPriority: eventType === "task.priority_changed" ? "critical" : undefined,
   });
 }
+
+describe("legacy email preference inheritance", () => {
+  let app: ReturnType<typeof Fastify>;
+
+  beforeEach(async () => {
+    await initTestDb();
+    sentEnvelopes.length = 0;
+    app = Fastify({ logger: false });
+    await registerErrorHandler(app);
+    await app.register(notificationPrefRoutes, { prefix: "/api" });
+    await app.register(notificationRoutes, { prefix: "/api" });
+  });
+
+  afterEach(async () => {
+    await app.close();
+    closeDb();
+  });
+
+  async function settings(method: "GET" | "PUT" | "POST", path: string, payload?: object) {
+    const token = jwt.sign({ sub: "proof-member-admin", username: "proof-member-admin", role: "admin" },
+      getJwtSecret(), { issuer: "orcy" });
+    return app.inject({ method, url: `/api/${path}`, headers: { authorization: `Bearer ${token}` }, payload });
+  }
+
+  async function saved(method: "GET" | "PUT" | "POST", path: string, payload?: object) {
+    const response = await settings(method, path, payload);
+    expect(response.statusCode, response.body).toBe(200);
+    return response.json();
+  }
+
+  function storedOverride(habitatId: string) {
+    return getDb().select().from(notificationPreferences).where(and(
+      eq(notificationPreferences.userId, "proof-member-admin"),
+      eq(notificationPreferences.habitatId, habitatId),
+    )).get();
+  }
+
+  it("honors a global opt-out before and after a fresh Habitat settings read", async () => {
+    const { habitatId, taskId } = seedTeamHabitatWorld();
+    const path = `habitats/${habitatId}/notification-preferences`;
+    await saved("PUT", "users/me/notification-preferences", { taskSubmitted: false });
+
+    await fireEvent("task.submitted", habitatId, taskId);
+    expect(sentEnvelopes).toEqual([]);
+    expect(storedOverride(habitatId)).toBeUndefined();
+    expect(await saved("GET", path)).toEqual({ preferences: null });
+    expect(storedOverride(habitatId)).toBeUndefined();
+    await fireEvent("task.submitted", habitatId, taskId);
+    expect(sentEnvelopes).toEqual([]);
+    expect(storedOverride(habitatId)).toBeUndefined();
+  });
+
+  it("sends an inherited default-off approval only to an admitted account with an email", async () => {
+    const { habitatId, taskId } = seedTeamHabitatWorld();
+    const realGetTask = taskRepo.getTaskById;
+    let assignee = "proof-member-admin";
+    // Legacy approvals reuse assignedAgentId as a human recipient ID. The
+    // tasks FK targets agents, so override only that field on the real task.
+    const taskLookup = vi.spyOn(taskRepo, "getTaskById").mockImplementation((id) => {
+      const task = realGetTask(id);
+      return task && { ...task, assignedAgentId: assignee };
+    });
+    try {
+      await saved("PUT", "users/me/notification-preferences", { taskApproved: true });
+      prefRepo.upsertPreferences("proof-admin-ext", null, { taskApproved: true });
+      await fireEvent("task.approved", habitatId, taskId);
+      assignee = "proof-admin-ext";
+      await fireEvent("task.approved", habitatId, taskId);
+      expect(sentEnvelopes.map(({ to }) => to)).toEqual([MEMBER_ADMIN_EMAIL]);
+      expect(storedOverride(habitatId)).toBeUndefined();
+
+      await saved("PUT", "users/me/email", { email: null });
+      assignee = "proof-member-admin";
+      await fireEvent("task.approved", habitatId, taskId);
+      expect(sentEnvelopes.map(({ to }) => to)).toEqual([MEMBER_ADMIN_EMAIL]);
+    } finally {
+      taskLookup.mockRestore();
+    }
+  });
+
+  it("saves both override directions, preserves partial updates, and restores inheritance", async () => {
+    const { habitatId, taskId } = seedTeamHabitatWorld();
+    const path = `habitats/${habitatId}/notification-preferences`;
+    const globalPath = "users/me/notification-preferences";
+    await saved("PUT", globalPath, { taskSubmitted: false, taskAssigned: false });
+    expect(await saved("PUT", path, {})).toEqual({ preferences: null });
+    const first = await saved("PUT", path, { taskSubmitted: true });
+    expect(first.preferences).toMatchObject({ taskAssigned: false, taskSubmitted: true });
+    await fireEvent("task.submitted", habitatId, taskId);
+    expect(sentEnvelopes.map(({ to }) => to)).toEqual([MEMBER_ADMIN_EMAIL]);
+    sentEnvelopes.length = 0;
+
+    await saved("PUT", globalPath, { taskSubmitted: true, taskAssigned: true });
+    const second = await saved("PUT", path, { taskSubmitted: false });
+    expect(second.preferences).toMatchObject({ id: first.preferences.id, taskAssigned: false, taskSubmitted: false });
+    await fireEvent("task.submitted", habitatId, taskId);
+    expect(sentEnvelopes).toEqual([]);
+
+    expect((await settings("PUT", path, { inherit: true, taskSubmitted: true })).statusCode).toBe(400);
+    expect(await saved("GET", path)).toEqual(second);
+    expect(await saved("PUT", path, { inherit: true })).toEqual({ preferences: null });
+    expect(await saved("PUT", path, { inherit: true })).toEqual({ preferences: null });
+    expect(await saved("GET", path)).toEqual({ preferences: null });
+    expect(storedOverride(habitatId)).toBeUndefined();
+    await fireEvent("task.submitted", habitatId, taskId);
+    expect(sentEnvelopes.map(({ to }) => to)).toEqual([MEMBER_ADMIN_EMAIL]);
+    expect(storedOverride(habitatId)).toBeUndefined();
+  });
+
+  it.each([true, false])("preserves a historical row through reads and sends (former defaults: %s)", async (defaults) => {
+    const { habitatId, taskId } = seedTeamHabitatWorld();
+    // At the previous revision the implicit insert provided the same nine
+    // booleans as these schema defaults, plus identity and timestamps.
+    getDb().insert(notificationPreferences).values({
+      id: "historical-override", userId: "proof-member-admin", habitatId,
+      ...(defaults ? {} : { taskSubmitted: 0, taskApproved: 1 }),
+      createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
+    }).run();
+    const original = storedOverride(habitatId);
+    await saved("PUT", "users/me/notification-preferences", { taskSubmitted: !defaults });
+    const prefs = (await saved("GET", `habitats/${habitatId}/notification-preferences`)).preferences;
+    expect(prefs).toMatchObject({ id: original?.id, taskSubmitted: defaults, taskApproved: !defaults });
+    await fireEvent("task.submitted", habitatId, taskId);
+    expect(sentEnvelopes.map(({ to }) => to)).toEqual(defaults ? [MEMBER_ADMIN_EMAIL] : []);
+    expect(storedOverride(habitatId)).toEqual(original);
+  });
+
+  it("retains V2 migration defaults and subscriptions without persisting a legacy override", async () => {
+    const { habitatId } = seedTeamHabitatWorld();
+    const migration = `habitats/${habitatId}/notifications/admin/migrate-legacy`;
+    const preferences = `habitats/${habitatId}/notification-preferences`;
+    await saved("PUT", "users/me/notification-preferences", { taskAssigned: false, taskReviewAssigned: false });
+    expect(await saved("GET", `${migration}/status`)).toEqual({ complete: false });
+    expect(storedOverride(habitatId)).toBeUndefined();
+    expect(await saved("POST", migration)).toMatchObject({ created: 2, errors: [] });
+    expect(await saved("GET", `${migration}/status`)).toEqual({ complete: true });
+    expect(storedOverride(habitatId)).toBeUndefined();
+    const subscriptions = () => subscriptionRepo.getRecipientOverrides(habitatId, "human", "proof-member-admin");
+    const original = subscriptions();
+    expect(original).toHaveLength(2);
+    expect(original.every((entry) => entry.enabled && entry.channels.includes("in_app"))).toBe(true);
+    await saved("PUT", preferences, { taskAssigned: true });
+    await saved("PUT", preferences, { inherit: true });
+    expect(subscriptions()).toEqual(original);
+  });
+});
 
 describe("task email recipient authorization (issue #139)", () => {
   beforeEach(async () => {

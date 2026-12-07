@@ -125,16 +125,11 @@ async function sendIfEnabled(
   eventType: EventType,
   buildEmail: () => emailService.EmailPayload,
 ): Promise<void> {
-  const habitatPrefs = prefRepo.getPreferences(userId, habitatId);
-  const globalPrefs = prefRepo.getPreferences(userId, null);
-
   const prefField = eventTypeToField(eventType);
   if (!prefField) return;
 
-  const enabled =
-    getPreferenceValue(habitatPrefs, prefField) ??
-    getPreferenceValue(globalPrefs, prefField) ??
-    false;
+  const prefs = prefRepo.getHabitatOverride(userId, habitatId) ?? prefRepo.getPreferences(userId);
+  const enabled = getPreferenceValue(prefs, prefField) ?? false;
   if (!enabled) return;
 
   const email = userRepo.getUserEmail(userId);

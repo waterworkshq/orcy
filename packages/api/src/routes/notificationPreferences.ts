@@ -21,6 +21,11 @@ const updateEmailSchema = z.object({
   email: z.string().email().nullable().optional(),
 });
 
+const habitatPreferencesSchema = z.union([
+  z.strictObject({ inherit: z.literal(true) }),
+  preferencesSchema.extend({ inherit: z.never().optional() }),
+]);
+
 export async function notificationPrefRoutes(fastify: FastifyInstance): Promise<void> {
   applyDeclaredAuthPolicies(fastify);
 
@@ -70,7 +75,7 @@ export async function notificationPrefRoutes(fastify: FastifyInstance): Promise<
     { config: { authPolicy: "human" } },
     async (request: FastifyRequest<{ Params: { habitatId: string } }>, _reply: FastifyReply) => {
       const userId = request.user!.id;
-      const prefs = prefRepo.getPreferences(userId, request.params.habitatId);
+      const prefs = prefRepo.getHabitatOverride(userId, request.params.habitatId);
       return { preferences: prefs };
     }
   );
@@ -79,13 +84,18 @@ export async function notificationPrefRoutes(fastify: FastifyInstance): Promise<
     '/habitats/:habitatId/notification-preferences',
     { config: { authPolicy: "human" } },
     async (request: FastifyRequest<{ Params: { habitatId: string } }>, _reply: FastifyReply) => {
-      const parsed = preferencesSchema.safeParse(request.body);
+      const parsed = habitatPreferencesSchema.safeParse(request.body);
       if (!parsed.success) {
         throw badRequest('Validation failed', parsed.error.flatten());
       }
 
       const userId = request.user!.id;
-      const prefs = prefRepo.upsertPreferences(userId, request.params.habitatId, parsed.data);
+      const { habitatId } = request.params;
+      if (parsed.data.inherit) {
+        prefRepo.clearHabitatOverride(userId, habitatId);
+        return { preferences: null };
+      }
+      const prefs = prefRepo.upsertPreferences(userId, habitatId, parsed.data);
       return { preferences: prefs };
     }
   );

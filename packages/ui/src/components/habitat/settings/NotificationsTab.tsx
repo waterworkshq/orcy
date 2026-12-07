@@ -100,9 +100,11 @@ export const NotificationsTab = forwardRef<NotificationsTabHandle, Notifications
   const [boardDraft, setBoardDraft] = useState<Partial<NotificationPreferences>>();
   const [emailEdit, setEmailEdit] = useState<AcknowledgedEdit<string>>();
   const [globalEdit, setGlobalEdit] = useState<AcknowledgedEdit<Partial<NotificationPreferences>>>();
-  const [boardEdit, setBoardEdit] = useState<AcknowledgedEdit<Partial<NotificationPreferences>>>();
+  const [boardEdit, setBoardEdit] = useState<AcknowledgedEdit<Partial<NotificationPreferences> | null>>();
   const [useBoardPrefs, setUseBoardPrefs] = useState(false);
-  const [prefsSaving, setPrefsSaving] = useState(false);
+  const [pendingAction, setPendingAction] = useState<'save' | 'restore'>();
+  const prefsSaving = pendingAction !== undefined;
+  const restoring = pendingAction === 'restore';
   const saveInFlight = useRef(false);
 
   const globalKey = queryKeys.notificationPrefs.global;
@@ -112,11 +114,14 @@ export const NotificationsTab = forwardRef<NotificationsTabHandle, Notifications
   const pendingGlobalPrefs = editAwaitingRefresh(globalEdit, accountRevision);
   const pendingBoardPrefs = editAwaitingRefresh(boardEdit, qc.getQueryState(boardKey)?.dataUpdateCount);
   const savedEmail = pendingEmail ?? (global.data ? global.data.email ?? '' : confirmedEmail);
-  const activeQuery = useBoardPrefs ? board : global;
+  const hasBoardOverride = pendingBoardPrefs === undefined
+    ? board.data && board.data.preferences !== null
+    : pendingBoardPrefs !== null;
+  const activeQuery = useBoardPrefs && hasBoardOverride !== false ? board : global;
   const activeDraft = useBoardPrefs ? boardDraft : globalDraft;
   const setActiveDraft = useBoardPrefs ? setBoardDraft : setGlobalDraft;
-  const activePrefs = activeQuery.data?.preferences;
-  const pendingPrefs = useBoardPrefs ? pendingBoardPrefs : pendingGlobalPrefs;
+  const activePrefs = activeQuery.data?.preferences ?? (activeQuery === board ? pendingBoardPrefs : undefined);
+  const pendingPrefs = activeQuery === board ? pendingBoardPrefs : pendingGlobalPrefs;
   const scopeName = useBoardPrefs ? 'Habitat' : 'global';
   const inactiveDraft = useBoardPrefs ? globalDraft : boardDraft;
   const inactiveDraftHint = useBoardPrefs
@@ -146,7 +151,7 @@ export const NotificationsTab = forwardRef<NotificationsTabHandle, Notifications
       return;
     }
     saveInFlight.current = true;
-    setPrefsSaving(true);
+    setPendingAction('save');
     const saved: string[] = [];
     const failures: string[] = [];
 
@@ -186,19 +191,32 @@ export const NotificationsTab = forwardRef<NotificationsTabHandle, Notifications
               ? api.notifications.updateHabitatPrefs(habitatId, activeDraft)
               : api.notifications.updateGlobalPrefs(activeDraft),
             (result, refreshRevision) => {
-              const setAcknowledgedEdit = useBoardPrefs ? setBoardEdit : setGlobalEdit;
               if (refreshRevision !== undefined) {
-                setAcknowledgedEdit((previous) => ({
-                  value: { ...editAwaitingRefresh(previous, refreshRevision), ...activeDraft },
-                  refreshRevision,
-                }));
+                if (useBoardPrefs) {
+                  setBoardEdit((previous) => ({
+                    value: hasBoardOverride && board.data?.preferences
+                      ? { ...editAwaitingRefresh(previous, refreshRevision), ...activeDraft }
+                      : result.preferences,
+                    refreshRevision,
+                  }));
+                } else {
+                  setGlobalEdit((previous) => ({
+                    value: { ...editAwaitingRefresh(previous, refreshRevision), ...activeDraft },
+                    refreshRevision,
+                  }));
+                }
                 return false;
               }
-              setAcknowledgedEdit(undefined);
-              if (useBoardPrefs) return !!qc.setQueryData(key, result);
+              if (useBoardPrefs) {
+                setBoardEdit(undefined);
+                return !!qc.setQueryData(key, result);
+              }
+              setGlobalEdit(undefined);
               // A long write can outlive a closed dialog and its cached read.
+              if (!result.preferences) return false;
+              const preferences = result.preferences;
               return !!qc.setQueryData<typeof global.data>(key, (current) =>
-                current && { ...current, preferences: result.preferences }
+                current && { ...current, preferences }
               );
             },
           );
@@ -219,7 +237,34 @@ export const NotificationsTab = forwardRef<NotificationsTabHandle, Notifications
       }
     } finally {
       saveInFlight.current = false;
-      if (isSessionActive()) setPrefsSaving(false);
+      if (isSessionActive()) setPendingAction(undefined);
+    }
+  }
+
+  async function restoreInheritance() {
+    if (saveInFlight.current || !isSessionActive()) return;
+    saveInFlight.current = true;
+    setPendingAction('restore');
+    try {
+      await saveNotificationWrite(qc, boardKey, isSessionActive,
+        () => api.notifications.restoreHabitatInheritance(habitatId),
+        (result, refreshRevision) => {
+          if (refreshRevision !== undefined) {
+            setBoardEdit({ value: null, refreshRevision });
+            return false;
+          }
+          setBoardEdit(undefined);
+          return !!qc.setQueryData(boardKey, result);
+        },
+      );
+      if (!isSessionActive()) return;
+      setBoardDraft(undefined);
+      notify.success('Habitat now uses global preferences');
+    } catch (error) {
+      if (isSessionActive()) notify.error(`Could not restore global preferences. ${(error as Error).message}`);
+    } finally {
+      saveInFlight.current = false;
+      if (isSessionActive()) setPendingAction(undefined);
     }
   }
 
@@ -261,7 +306,7 @@ export const NotificationsTab = forwardRef<NotificationsTabHandle, Notifications
       <div className="flex items-center justify-between border-b border-border pb-3">
         <div>
           <p className="text-sm font-medium">Per-Habitat Settings</p>
-          <p className="text-xs text-muted-foreground">Override global settings for this habitat</p>
+          <p className="text-xs text-muted-foreground">Edit email preferences for this Habitat</p>
         </div>
         <ToggleSwitch
           aria-label="Per-Habitat Settings"
@@ -271,9 +316,23 @@ export const NotificationsTab = forwardRef<NotificationsTabHandle, Notifications
         />
       </div>
 
+      {useBoardPrefs && (hasBoardOverride !== undefined || restoring) && (
+        <div className="flex items-center justify-between gap-2 text-sm">
+          <p className="text-muted-foreground">
+            {hasBoardOverride ? 'Using a saved Habitat override' : 'Using global preferences'}
+          </p>
+          {(hasBoardOverride || restoring) && (
+            <Button type="button" size="sm" variant="outline" disabled={prefsSaving}
+              onClick={() => void restoreInheritance()}>
+              {restoring ? 'Restoring…' : 'Use global preferences'}
+            </Button>
+          )}
+        </div>
+      )}
+
       {inactiveDraft && <p role="status" className="text-sm text-muted-foreground">{inactiveDraftHint}</p>}
 
-      {useBoardPrefs && pendingBoardPrefs && (
+      {useBoardPrefs && pendingBoardPrefs !== undefined && (
         <p role="status" className="text-sm text-muted-foreground">
           {board.isFetching ? 'Refreshing Habitat preferences. Showing your saved edits.' : 'Showing your saved edits until Habitat preferences reload.'}
         </p>
