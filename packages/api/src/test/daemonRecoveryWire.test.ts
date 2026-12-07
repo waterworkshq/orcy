@@ -16,7 +16,6 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Store } from "@orcy/daemon";
 import { ensureWorkspaceBuild } from "../../../../scripts/ensure-workspace-build.mjs";
 import { eq, and } from "drizzle-orm";
 import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
@@ -337,6 +336,10 @@ describe("standalone CLI startup recovery", () => {
     const start = ["start", "--detach", "--poll-interval", "60"];
     try {
       await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+      // Match daemon-wiring's lazy import. The production migration workflow
+      // typechecks the API before building @orcy/daemon.
+      const daemonModule = "@orcy/daemon";
+      const { Store } = await import(daemonModule);
       new Store(dataDir).saveCredentials({
         ...registration,
         apiUrl: `http://127.0.0.1:${(proxy.address() as net.AddressInfo).port}`,
