@@ -6,7 +6,7 @@ import { habitatSubscribe, habitatUnsubscribe } from "./subscription.js";
 export const SUBSCRIPTION_DISPATCH_TOOL: Tool = createDispatchTool({
   name: "orcy_habitat_subscription",
   description:
-    "Subscription operations: subscribe to real-time board events via MCP notifications, or unsubscribe to stop receiving events",
+    "Subscribe to live Habitat events via local MCP notifications, check connection status by subscribing again, or unsubscribe to stop delivery",
   actions: ["subscribe", "unsubscribe"],
   sharedParams: {
     habitatId: {

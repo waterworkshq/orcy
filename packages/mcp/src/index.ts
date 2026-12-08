@@ -164,8 +164,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 async function main() {
   const transport = new StdioServerTransport();
 
-  setNotificationSender((notification) => {
-    server.notification(notification);
+  setNotificationSender((notification) => server.notification(notification));
+  // oxlint-disable-next-line unicorn/prefer-add-event-listener -- MCP exposes a close callback, not EventTarget.
+  server.onclose = cleanupSubscriptions;
+  // The SDK's stdio transport does not close itself when the client ends stdin.
+  process.stdin.once("end", () => {
+    void server.close().catch((err) => logger.error("MCP stdio close failed", { err }));
   });
 
   await server.connect(transport);

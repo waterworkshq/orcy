@@ -1236,7 +1236,9 @@ Agents spawned by the daemon still use the same Orcy workflow: inspect habitat/m
 
 #### Subscribe / Unsubscribe
 
-Subscribe to real-time habitat events via MCP notifications.
+Subscribe to live Habitat events over local MCP stdio. The tool returns `success: true` when it registers the subscription, with `status: "connecting"` while the authenticated event stream opens. Call `subscribe` again with the same Habitat ID to read the current status without opening a second stream. The status is `connected` while the stream is open and `disconnected` after an admission failure, network failure, or stream close. The MCP server logs connection failures and disconnections to stderr.
+
+The server retries disconnected subscriptions on a 30-second interval without replaying missed events. It forwards live events as `notifications/event` with `params.type` and `params.data`. Unsubscribe or close the stdio session to stop delivery and retries.
 
 ```
 # Subscribe
