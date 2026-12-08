@@ -123,7 +123,7 @@ export class DaemonApiClient {
     return (await res.json()) as ClaimResult;
   }
 
-  async updateSession(sessionId: string, updates: Record<string, unknown>): Promise<void> {
+  async updateSession(sessionId: string, updates: Record<string, unknown>, signal?: AbortSignal): Promise<void> {
     this.requireToken();
     const res = await fetch(`${this.baseUrl}/api/v1/daemon/sessions/${sessionId}`, {
       method: "PATCH",
@@ -132,6 +132,7 @@ export class DaemonApiClient {
         "X-Daemon-Token": this.daemonToken!,
       },
       body: JSON.stringify(updates),
+      signal,
     });
 
     if (!res.ok) {
@@ -144,7 +145,7 @@ export class DaemonApiClient {
     return (await this.getSessionSnapshot()).sessions;
   }
 
-  async getSessionSnapshot(): Promise<DaemonSessionSnapshot> {
+  async getSessionSnapshot(signal?: AbortSignal): Promise<DaemonSessionSnapshot> {
     this.requireToken();
     const res = await fetch(`${this.baseUrl}/api/v1/daemon/sessions`, {
       method: "GET",
@@ -152,6 +153,7 @@ export class DaemonApiClient {
         "Content-Type": "application/json",
         "X-Daemon-Token": this.daemonToken!,
       },
+      signal,
     });
 
     if (!res.ok) {
