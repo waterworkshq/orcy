@@ -62,6 +62,9 @@ export function normalizeCountPeriods(periods: readonly EventCountPeriod[]): Eve
 }
 
 export function periodRangeBounds(periods: readonly EventCountPeriod[]): { minFrom: string; maxTo: string } {
+  if (periods.length === 0) {
+    throw new Error("periodRangeBounds requires at least one period");
+  }
   let minFrom = periods[0].from;
   let maxTo = periods[0].to;
   for (let i = 1; i < periods.length; i++) {
@@ -75,6 +78,9 @@ export function buildPeriodCaseSql(
   normalizedTimestampExpr: SQL<string | null>,
   periods: readonly EventCountPeriod[],
 ): SQL<number | null> {
+  if (periods.length === 0) {
+    throw new Error("buildPeriodCaseSql requires at least one period");
+  }
   const cases = periods.map(
     (period, index) =>
       sql`WHEN ${normalizedTimestampExpr} >= ${period.from} AND ${normalizedTimestampExpr} < ${period.to} THEN ${index}`,

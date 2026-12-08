@@ -10,6 +10,7 @@ import {
   getHabitatStats,
   getTaskEventCountsByPeriods,
 } from "../repositories/events/event-habitat.js";
+import { periodRangeBounds } from "../repositories/events/stats-helpers.js";
 import { agents, columns, habitats, missions, taskEvents, tasks } from "../db/schema/index.js";
 
 function minutesAgo(minutes: number): string {
@@ -301,6 +302,12 @@ describe("event-board repository", () => {
       const counts = getTaskEventCountsByPeriods(target.habitat.id, periods);
       expect(counts.get("recent")).toEqual({ tasksCompleted: 0, tasksCreated: 1, tasksRejected: 0 });
       expect(counts.get("older")).toEqual({ tasksCompleted: 1, tasksCreated: 0, tasksRejected: 0 });
+    });
+
+    it("guards empty period lists in periodRangeBounds and aggregate queries", () => {
+      const target = createHabitatFixture("Empty Periods");
+      expect(() => periodRangeBounds([])).toThrow("periodRangeBounds requires at least one period");
+      expect(getTaskEventCountsByPeriods(target.habitat.id, []).size).toBe(0);
     });
   });
 
