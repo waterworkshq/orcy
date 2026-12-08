@@ -9,7 +9,7 @@ import { readManifest, writeManifest, hashFile, hashDir, type ManifestEntry } fr
 import { journalExists, toManifestEntry, type Journal } from "./journal.js";
 import { removeShims, SENTINEL_START, SENTINEL_END } from "./path-shim.js";
 import { generateMcpServerBlock, readCredentials } from "./credentials.js";
-import { stopService, installService, uninstallService } from "./service-installer.js";
+import { stopService, installService, uninstallManagedService, uninstallService } from "./service-installer.js";
 import { generateEnvFile } from "./env-bootstrap.js";
 import { installSkills, determineSkillsToInstall } from "./skill-installer.js";
 
@@ -366,12 +366,12 @@ function reverseEntry(ctx: InstallContext, entry: ManifestEntry): void {
 
 /**
  * Structured uninstall outcome (F3): what the remote agent-deactivation step
- * actually did, plus whether any removal failed. The CLI maps a typed
+ * actually did, plus whether service teardown or later cleanup failed. The CLI maps a typed
  * deletion blocker (admin cleanup required) or a truthful failure to a
  * NONZERO exit code.
  */
 export interface UninstallOutcome {
-  /** True when some manifest/sweep entry could not be removed (manifest kept for retry). */
+  /** True when teardown or cleanup failed and the manifest was kept for retry. */
   hadFailure: boolean;
   /**
    * The remote agent self-deactivation result:
@@ -406,18 +406,15 @@ export async function uninstallAll(
 
   console.log("==> Uninstalling orcy...");
 
-  // B1: Stop + disable + bootout the running service BEFORE removing any files.
-  // Without this the manifest loop deletes the unit/plist while the process is
-  // still alive (launchd respawns via KeepAlive on macOS).
-  try {
-    stopLegacyService(ctx);
-  } catch {}
-  try {
-    stopService(ctx);
-  } catch {}
-  try {
-    uninstallService(ctx);
-  } catch {}
+  // Legacy paths can still be in a migrated manifest. Confirm both services
+  // are down before touching any recorded files or the runtime.
+  if (
+    (ctx.platform === "linux" || ctx.platform === "darwin") &&
+    !uninstallManagedService(ctx, manifest.files)
+  ) {
+    console.error("Uninstall stopped before runtime cleanup. Resolve the service error and retry uninstall.");
+    return { hadFailure: true, agentDeletion: "not_attempted" };
+  }
 
   // Reverse order
   let hadFailure = false;
