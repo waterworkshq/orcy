@@ -25,14 +25,7 @@ export function TaskTableView({ habitatId, filters = noFilters }: TaskTableViewP
   const mobileScrollRef = React.useRef<HTMLDivElement>(null);
 
   const [sorting, setSorting] = React.useState<SortingState>([]);
-  const [rowSelection, setRowSelection] = React.useState<RowSelectionState>(() => {
-    const ids = useHabitatStore.getState().selectedTaskIds;
-    const mapping: RowSelectionState = {};
-    ids.forEach((id) => {
-      mapping[id] = true;
-    });
-    return mapping;
-  });
+  const [rowSelection, setRowSelection] = React.useState<RowSelectionState>({});
   // A changed predicate starts a new selection before the new results render.
   const filterKey = JSON.stringify(filters);
   const [selectionFilterKey, setSelectionFilterKey] = React.useState(filterKey);
@@ -44,6 +37,7 @@ export function TaskTableView({ habitatId, filters = noFilters }: TaskTableViewP
   const selectedTaskIds = useHabitatStore((s) => s.selectedTaskIds);
   const activeSelection = selectedTaskIds.filter((id) => rowSelection[id]);
   const selectTaskIds = useHabitatStore((s) => s.selectTaskIds);
+  const clearTaskSelection = useHabitatStore((s) => s.clearTaskSelection);
 
   const query: HabitatTasksFilters = {
     ...filters,
@@ -62,6 +56,8 @@ export function TaskTableView({ habitatId, filters = noFilters }: TaskTableViewP
     const ids = Object.keys(rowSelection).filter((k) => rowSelection[k]);
     selectTaskIds(ids);
   }, [rowSelection, selectTaskIds]);
+
+  React.useEffect(() => clearTaskSelection, [clearTaskSelection]);
 
   function handleRowSelectionChange(updaterOrValue: React.SetStateAction<RowSelectionState>) {
     const next =

@@ -185,9 +185,9 @@ vi.mock("./TaskCardList.js", () => ({
 
 describe("TaskTableView", () => {
   beforeEach(() => {
+    cleanup();
     vi.clearAllMocks();
     mockUseIsMobile.mockReturnValue(false);
-    cleanup();
     currentStore = { ...defaultStore, selectedTaskIds: [] };
     mockUseBoardTasks.mockReturnValue({
       data: { tasks: mockTasks, total: mockTasks.length },
@@ -306,22 +306,19 @@ describe("TaskTableView", () => {
     expect(screen.getByText("No tasks found")).toBeInTheDocument();
   });
 
-  it("shows bulk action bar when tasks are selected", () => {
+  it("does not restore row selections from a previous Table", () => {
     currentStore = { ...defaultStore, selectedTaskIds: ["task-1"], isTaskBulkSelectMode: true };
     render(<TaskTableView habitatId="board-1" />);
-    expect(screen.getByText("1 task selected")).toBeInTheDocument();
+    expect(screen.getByTestId("select-task-1")).not.toBeChecked();
+    expect(screen.queryByText("1 task selected")).not.toBeInTheDocument();
   });
 
-  it("syncs rowSelection from store selectedTaskIds on mount", () => {
-    currentStore = {
-      ...defaultStore,
-      selectedTaskIds: ["task-1", "task-2"],
-      isTaskBulkSelectMode: true,
-    };
-    render(<TaskTableView habitatId="board-1" />);
-    expect(screen.getByTestId("select-task-1")).toBeChecked();
-    expect(screen.getByTestId("select-task-2")).toBeChecked();
-    expect(screen.getByTestId("select-task-3")).not.toBeChecked();
+  it("clears the bulk-action selection when Table unmounts", () => {
+    const { unmount } = render(<TaskTableView habitatId="board-1" />);
+    fireEvent.click(screen.getByTestId("select-task-1"));
+    expect(mockSelectTaskIds).toHaveBeenLastCalledWith(["task-1"]);
+    unmount();
+    expect(mockClearTaskSelection).toHaveBeenCalledOnce();
   });
 
   describe("mobile view", () => {

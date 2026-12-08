@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { DrawerBridgeProvider } from "../layout/DrawerBridgeContext.js";
 import { HabitatPage } from "./HabitatPage.js";
 
@@ -99,7 +99,12 @@ function mount(search = "", { allowTasks = true } = {}) {
       <DrawerBridgeProvider>
         <MemoryRouter initialEntries={["/previous", `/habitats/${habitatId}${search}`]}>
           <Routes>
-            <Route path="/previous" element={<h1>Previous page</h1>} />
+            <Route path="/previous" element={
+              <>
+                <h1>Previous page</h1>
+                <Link to={`/habitats/${habitatId}?view=table&status=done`}>Open completed Tasks</Link>
+              </>
+            } />
             <Route path="/habitats/:habitatId" element={<><HabitatPage /><CurrentLocation /></>} />
           </Routes>
         </MemoryRouter>
@@ -218,6 +223,22 @@ describe("Habitat view filters", () => {
     fireEvent.change(screen.getByRole("combobox", { name: "Task status" }), { target: { value: "done" } });
     await waitFor(() => expect(screen.queryByText("Ready Task")).not.toBeInTheDocument());
     expect(await screen.findByText("Finished Task")).toBeInTheDocument();
+    expect(screen.queryByText("1 task selected")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    expect(await screen.findByTestId("select-t2")).not.toBeChecked();
+  });
+
+  it("does not carry a Table selection into a remounted filtered view", async () => {
+    mount("?view=table");
+    await screen.findByText("Ready Task");
+    fireEvent.click(screen.getByTestId("select-t2"));
+    expect(screen.getByText("1 task selected")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Go back" }));
+    fireEvent.click(await screen.findByRole("link", { name: "Open completed Tasks" }));
+    expect(await screen.findByText("Finished Task")).toBeInTheDocument();
+    expect(screen.queryByText("Ready Task")).not.toBeInTheDocument();
     expect(screen.queryByText("1 task selected")).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Clear" }));
