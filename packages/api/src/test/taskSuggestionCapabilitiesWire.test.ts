@@ -7,7 +7,6 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { eq } from "drizzle-orm";
-import { ensureWorkspaceBuild } from "../../../../scripts/ensure-workspace-build.mjs";
 import { closeDb, getDb, initTestDb } from "../db/index.js";
 import { daemonSessions, tasks, taskWorkflowGates, workflows } from "../db/schema/index.js";
 import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
@@ -214,8 +213,6 @@ describe("capability eligibility in bounded Task recommendations", () => {
 });
 
 describe("standalone daemon capability eligibility", () => {
-  beforeAll(() => ensureWorkspaceBuild(root, "daemon", "cli"), 60_000);
-
   it("allows the standalone daemon to claim the Task at the same bounded limit", async () => {
     const { habitatId, compatible, incompatible } = seedBoundedQueue("Daemon", []);
     const home = mkdtempSync(join(tmpdir(), "orcy-suggestion-daemon-"));
