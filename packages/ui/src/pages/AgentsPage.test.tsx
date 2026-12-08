@@ -1,6 +1,6 @@
 import React from "react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, cleanup, waitFor, fireEvent } from "@testing-library/react";
+import { render, screen, cleanup, waitFor, fireEvent, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AgentsPage } from "./AgentsPage.js";
@@ -437,6 +437,21 @@ describe("AgentsPage", () => {
 
     expect(screen.getByText("—")).toBeTruthy();
   });
+
+  it.each([[null, "—"], [0, "0%"]] as const)(
+    "renders rejection rate %s as %s",
+    (rejectionRate, display) => {
+      setListWithTasks(toListWithTasks([makeAgent({ id: "a1" })]));
+      const quality = { ...makeStats().quality, rejectionRate };
+      setStats("a1", makeStats({ agentId: "a1", quality }));
+      renderPage();
+
+      fireEvent.click(screen.getByTestId("metrics-toggle-a1"));
+
+      const row = screen.getByText("Rejection rate:").parentElement!;
+      expect(within(row).getByText(display)).toBeTruthy();
+    },
+  );
 
   it("Back button navigates to workspace", () => {
     setListWithTasks([]);

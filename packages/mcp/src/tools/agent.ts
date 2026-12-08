@@ -175,6 +175,6 @@ export const BOARD_GET_MY_STATS_TOOL: Tool = {
  */
 export async function habitatGetMyStats(client: AgentClient, _args: Record<string, never>) {
   const agentResp = await client.getAgent();
-  const statsResp = await client.getAgentStats(agentResp.agent.id);
-  return { agentId: agentResp.agent.id, stats: statsResp.stats };
+  const stats = await client.getAgentStats(agentResp.agent.id);
+  return { agentId: agentResp.agent.id, stats };
 }

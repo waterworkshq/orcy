@@ -750,8 +750,10 @@ Output: { "success": true, "agentStatus": "working", "nextCheckIn": 300, "taskSt
 
 ```
 orcy_habitat_agent({ action: "get-stats" })
-Output: { "agentId": "agent-uuid", "stats": { "completed": 12, "failed": 1, "avgCycleTime": 180, ... } }
+Output: { "agentId": "agent-uuid", "stats": { "tasks": { "completed": 12, ... }, "quality": { "approvalRate": 0.8, "rejectionRate": 0.1, ... }, ... } }
 ```
+
+The nested `quality` rates are `null` when this Agent has no identifiable submission attempts.
 
 ---
 

@@ -11,6 +11,7 @@ import {
 import { eq, and, isNotNull, sql, desc, asc, inArray } from "drizzle-orm";
 import { cycleTimeMinutes } from "../../db/dialect-helpers.js";
 import { habitatFilter, resolveDateWindow } from "./stats-helpers.js";
+import { queryReviewRates, reviewRates } from "./event-review-rates.js";
 import type { DashboardStats } from "../../models/index.js";
 
 function queryThroughput(
@@ -118,6 +119,7 @@ function queryAgentLeaderboard(
   db: ReturnType<typeof getDb>,
   habitatId: string | undefined,
   startDate: string,
+  ratesByAgent: ReturnType<typeof queryReviewRates>["byAgent"],
 ): DashboardStats["agentLeaderboard"] {
   const leaderboardRows = db
     .select({
@@ -141,42 +143,15 @@ function queryAgentLeaderboard(
     .limit(10)
     .all();
 
-  const agentIds = leaderboardRows.map((r) => r.agentId);
-
-  const approvalMap = new Map<string, { submissions: number; approvals: number }>();
-  if (agentIds.length > 0) {
-    const approvalRows = db
-      .select({
-        actorId: taskEvents.actorId,
-        submissions: sql<number>`COUNT(CASE WHEN ${taskEvents.action} = 'submitted' THEN 1 END)`,
-        approvals: sql<number>`COUNT(CASE WHEN ${taskEvents.action} = 'approved' THEN 1 END)`,
-      })
-      .from(taskEvents)
-      .where(
-        and(
-          eq(taskEvents.actorType, "agent"),
-          inArray(taskEvents.actorId, agentIds),
-          inArray(taskEvents.action, ["submitted", "approved"]),
-        ),
-      )
-      .groupBy(taskEvents.actorId)
-      .all();
-    for (const row of approvalRows) {
-      approvalMap.set(row.actorId, { submissions: row.submissions, approvals: row.approvals });
-    }
-  }
-
   const leaderboard: DashboardStats["agentLeaderboard"] = [];
   for (const row of leaderboardRows) {
-    const approval = approvalMap.get(row.agentId);
-    const submissions = approval?.submissions || 1;
     leaderboard.push({
       agentId: row.agentId,
       agentName: row.agentName,
       completed: row.completed || 0,
       failed: row.failed || 0,
       avgCycleMinutes: Math.round(row.avgCycle || 0),
-      approvalRate: Math.round(((approval?.approvals || 0) / submissions) * 100) / 100,
+      approvalRate: reviewRates(ratesByAgent.get(row.agentId)).approvalRate,
     });
   }
   return leaderboard;
@@ -362,12 +337,13 @@ export function getDashboardStats(
   period: "7d" | "30d" | "90d" = "30d",
 ): DashboardStats {
   const db = getDb();
-  const { startDate } = resolveDateWindow(period);
+  const { startDate, endDate } = resolveDateWindow(period);
 
   const throughput = queryThroughput(db, habitatId, startDate);
   const cycleTime = queryCycleTime(db, habitatId, startDate);
   const rejectionRate = queryRejectionRate(db, habitatId, startDate);
-  const agentLeaderboard = queryAgentLeaderboard(db, habitatId, startDate);
+  const { byAgent, unresolvedReviewDecisions } = queryReviewRates(db, { habitatId, startDate, endDate });
+  const agentLeaderboard = queryAgentLeaderboard(db, habitatId, startDate, byAgent);
   const taskByPriority = queryTaskByPriority(db, habitatId);
   const taskByStatus = queryTaskByStatus(db, habitatId);
   const wipHealth = queryWipHealth(db, habitatId);
@@ -380,6 +356,7 @@ export function getDashboardStats(
     cycleTime,
     rejectionRate,
     agentLeaderboard,
+    unresolvedReviewDecisions,
     taskByPriority,
     taskByStatus,
     wipHealth,
