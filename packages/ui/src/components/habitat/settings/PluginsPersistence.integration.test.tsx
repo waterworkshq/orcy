@@ -232,16 +232,43 @@ describe("Habitat PluginsTab persistence and real transport", () => {
     );
 
     // Clicking the enabled row's switch proposes disable ({ enabled: false }).
-    // On unmodified #266 server routes, PATCH returns 404 "Habitat not found"; UI must surface the error with no false success.
+    // The served route persists it: success is reported, the array is
+    // refetched, and the switch follows the served row.
     fireEvent.click(alphaSwitch);
-    expect(await screen.findByText("Habitat not found")).toBeTruthy();
-    expect(screen.queryByText("Enrollment updated")).toBeNull();
-    expect(alphaSwitch.getAttribute("aria-checked")).toBe("true");
+    expect(await screen.findByText("Enrollment updated")).toBeTruthy();
+    await waitFor(() => {
+      expect(alphaSwitch.getAttribute("aria-checked")).toBe("false");
+    });
     expect(requests).toContainEqual({
       method: "PATCH",
       url: `/api/habitats/${habitatId}/plugins/enrollments/${enabledEnrollment.id}`,
       body: JSON.stringify({ enabled: false }),
-      status: 404,
+      status: 200,
+    });
+  });
+
+  it("keeps the enrollment and surfaces the refusal when a member who is not an administrator removes it", async () => {
+    // Removal is administrator-only on the served route; this session is a
+    // team member without the admin role.
+    mountPluginsTab();
+
+    const enrolledSection = screen
+      .getByRole("heading", { name: /Enrolled Plugins/i })
+      .closest("section") as HTMLElement;
+    const betaRow = (await within(enrolledSection).findByText("interceptor-beta")).closest(
+      "div.rounded-md",
+    ) as HTMLElement;
+    fireEvent.click(within(betaRow).getByLabelText("Remove enrollment"));
+    fireEvent.click(await within(betaRow).findByRole("button", { name: "Confirm" }));
+
+    expect(await screen.findByText("Insufficient permissions")).toBeTruthy();
+    expect(screen.queryByText("Enrollment removed")).toBeNull();
+    expect(within(enrolledSection).getByText("interceptor-beta")).toBeTruthy();
+    expect(within(enrolledSection).getByText("beta-guard")).toBeTruthy();
+    expect(requests).toContainEqual({
+      method: "DELETE",
+      url: `/api/habitats/${habitatId}/plugins/enrollments/${disabledEnrollment.id}`,
+      status: 403,
     });
   });
 

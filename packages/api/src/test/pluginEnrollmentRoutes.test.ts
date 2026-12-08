@@ -634,7 +634,7 @@ describe("pluginEnrollmentService", () => {
 });
 
 describe("pluginRoutes", () => {
-  it("registers 9 routes: local_actor policy everywhere, one habitat-authorization preHandler on scoped routes", async () => {
+  it("registers 9 routes: a declared policy everywhere, authorization preHandlers on scoped routes", async () => {
     const { pluginRoutes } = await import("../routes/plugins.js");
     const { agentOrHumanAuth } = await import("../middleware/auth.js");
 
@@ -689,12 +689,19 @@ describe("pluginRoutes", () => {
         // policy registry), no habitat scope and no route-level preHandler.
         expect(r.authPolicy).toBe("local_actor");
         expect(r.preHandler).toHaveLength(0);
+      } else if (r.method === "DELETE" && r.path === "/habitats/:habitatId/plugins/enrollments/:id") {
+        // Enrollment removal is administrator-only: human policy (guard
+        // installed by the policy registry), then the admin-role check, then
+        // the habitat-authorization preHandler bound to `habitatId`.
+        expect(r.authPolicy).toBe("human");
+        expect(r.preHandler).toHaveLength(2);
       } else {
-        // Habitat-scoped routes: local_actor policy (guard installed by the
-        // policy registry) plus one habitat-authorization preHandler — the
+        // Other habitat-scoped routes: local_actor policy (guard installed by
+        // the policy registry) plus one habitat-authorization preHandler — the
         // shared guard, or one bound to `habitatId` where `:id` is not the
-        // Habitat (enrollment mutations, mark-run-lost). Which one a route
-        // gets is proven on the wire by pluginEnrollmentMutationWire.test.ts.
+        // Habitat (enrollment update, mark-run-lost). Which one a route gets,
+        // and what each guard admits, is proven on the wire by
+        // pluginEnrollmentMutationWire.test.ts.
         expect(r.authPolicy).toBe("local_actor");
         expect(r.preHandler).toHaveLength(1);
         expect(typeof r.preHandler[0]).toBe("function");

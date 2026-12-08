@@ -2,6 +2,7 @@ import { applyDeclaredAuthPolicies } from "../authPolicy.js";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { requireHabitatAccess, checkHabitatAccess } from "../middleware/team.js";
+import { adminOnly } from "../middleware/rbac.js";
 import * as service from "../services/pluginEnrollmentService.js";
 import * as pluginManager from "../plugins/pluginManager.js";
 import { badRequest, unauthorized } from "../errors.js";
@@ -44,7 +45,8 @@ const staleRunsQuery = z.object({
  * Plugin enrollment + run REST surface (ADR-0016). Habitat-scoped routes for
  * enrolling habitat-scoped contributions (signalDetector, lifecycleInterceptor),
  * toggling enabled state, updating config, listing runs, and un-enrolling.
- * All routes require agentOrHumanAuth + a valid habitat id.
+ * All routes require agentOrHumanAuth + a valid habitat id, except enrollment
+ * removal, which is for human administrators only.
  */
 export async function pluginRoutes(fastify: FastifyInstance): Promise<void> {
   // Heterogeneous module: routes declare policy individually; this applier
@@ -87,7 +89,11 @@ export async function pluginRoutes(fastify: FastifyInstance): Promise<void> {
 
   fastify.delete<{ Params: { habitatId: string; id: string } }>(
     "/habitats/:habitatId/plugins/enrollments/:id",
-    { preHandler: [requireHabitatIdAccess], config: { authPolicy: "local_actor" } },
+    // Administrator-only (ADR-0016). humanAuth refuses agent keys; the role
+    // check runs before the Habitat check, so a non-administrator learns
+    // nothing about a Habitat or an enrollment, and an administrator who is
+    // not a member of the Habitat's Team is still refused.
+    { preHandler: [adminOnly, requireHabitatIdAccess], config: { authPolicy: "human" } },
     async (request, _reply) => {
       const deleted = service.deleteEnrollment(request.params.habitatId, request.params.id);
       return { deleted };
