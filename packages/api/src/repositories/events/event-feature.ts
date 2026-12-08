@@ -1,8 +1,9 @@
 import { getDb } from "../../db/index.js";
 import { missionEvents, missions } from "../../db/schema/index.js";
-import { eq, and, count, desc, inArray, sql } from "drizzle-orm";
+import { eq, and, count, desc, sql } from "drizzle-orm";
 import {
-  buildPeriodCaseSql,
+  buildCoarseTimestampPredicates,
+  buildPeriodAggregateSql,
   buildSargableTimestampPredicates,
   normalizeCountPeriods,
   normalizedTimestampSql,
@@ -211,28 +212,26 @@ export function getMissionEventCountsByPeriods(
   const normalizedPeriods = normalizeCountPeriods(periods);
   const { minFrom, maxTo } = periodRangeBounds(normalizedPeriods);
   const normalizedTimestamp = normalizedTimestampSql(missionEvents.timestamp);
-  const bucketCase = buildPeriodCaseSql(normalizedTimestamp, normalizedPeriods);
+  const coarsePredicates = buildCoarseTimestampPredicates(missionEvents.timestamp, {
+    since: minFrom,
+    until: maxTo,
+  });
 
-  const rows = db
-    .select({
-      periodIndex: bucketCase.as("period_index"),
-      action: missionEvents.action,
-      total: count(),
-    })
-    .from(missionEvents)
-    .innerJoin(missions, eq(missionEvents.missionId, missions.id))
-    .where(
-      and(
-        eq(missions.habitatId, habitatId),
-        inArray(missionEvents.action, ["completed", "created"]),
-        ...buildSargableTimestampPredicates(missionEvents.timestamp, normalizedTimestamp, {
-          since: minFrom,
-          until: maxTo,
-        }),
-      ),
-    )
-    .groupBy(sql`"period_index"`, missionEvents.action)
-    .all();
+  const rows = db.all(
+    buildPeriodAggregateSql(
+      sql`
+        SELECT
+          ${missionEvents.action} AS action,
+          ${normalizedTimestamp} AS ts
+        FROM ${missionEvents}
+        INNER JOIN ${missions} ON ${missionEvents.missionId} = ${missions.id}
+        WHERE ${missions.habitatId} = ${habitatId}
+          AND ${missionEvents.action} IN ('completed', 'created')
+          ${coarsePredicates.length > 0 ? sql`AND ${sql.join(coarsePredicates, sql` AND `)}` : sql``}
+      `,
+      normalizedPeriods,
+    ),
+  ) as Array<{ periodIndex: number | null; action: string; total: number }>;
 
   for (const row of rows) {
     if (row.periodIndex === null || row.periodIndex === undefined) continue;

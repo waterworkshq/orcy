@@ -3,7 +3,8 @@ import { taskEvents, tasks, missions, agents, columns } from "../../db/schema/in
 import { alias } from "drizzle-orm/sqlite-core";
 import { eq, and, sql, count, desc, inArray } from "drizzle-orm";
 import {
-  buildPeriodCaseSql,
+  buildCoarseTimestampPredicates,
+  buildPeriodAggregateSql,
   buildSargableTimestampPredicates,
   computeCycleTimeStats,
   computeHabitatThroughput,
@@ -180,29 +181,27 @@ export function getTaskEventCountsByPeriods(
   const normalizedPeriods = normalizeCountPeriods(periods);
   const { minFrom, maxTo } = periodRangeBounds(normalizedPeriods);
   const normalizedTimestamp = normalizedTimestampSql(taskEvents.timestamp);
-  const bucketCase = buildPeriodCaseSql(normalizedTimestamp, normalizedPeriods);
+  const coarsePredicates = buildCoarseTimestampPredicates(taskEvents.timestamp, {
+    since: minFrom,
+    until: maxTo,
+  });
 
-  const rows = db
-    .select({
-      periodIndex: bucketCase.as("period_index"),
-      action: taskEvents.action,
-      total: count(),
-    })
-    .from(taskEvents)
-    .innerJoin(tasks, eq(taskEvents.taskId, tasks.id))
-    .innerJoin(missions, eq(tasks.missionId, missions.id))
-    .where(
-      and(
-        eq(missions.habitatId, habitatId),
-        inArray(taskEvents.action, ["completed", "approved", "created", "rejected"]),
-        ...buildSargableTimestampPredicates(taskEvents.timestamp, normalizedTimestamp, {
-          since: minFrom,
-          until: maxTo,
-        }),
-      ),
-    )
-    .groupBy(sql`"period_index"`, taskEvents.action)
-    .all();
+  const rows = db.all(
+    buildPeriodAggregateSql(
+      sql`
+        SELECT
+          ${taskEvents.action} AS action,
+          ${normalizedTimestamp} AS ts
+        FROM ${taskEvents}
+        INNER JOIN ${tasks} ON ${taskEvents.taskId} = ${tasks.id}
+        INNER JOIN ${missions} ON ${tasks.missionId} = ${missions.id}
+        WHERE ${missions.habitatId} = ${habitatId}
+          AND ${taskEvents.action} IN ('completed', 'approved', 'created', 'rejected')
+          ${coarsePredicates.length > 0 ? sql`AND ${sql.join(coarsePredicates, sql` AND `)}` : sql``}
+      `,
+      normalizedPeriods,
+    ),
+  ) as Array<{ periodIndex: number | null; action: string; total: number }>;
 
   for (const row of rows) {
     if (row.periodIndex === null || row.periodIndex === undefined) continue;
