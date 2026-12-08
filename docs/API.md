@@ -8389,7 +8389,48 @@ with no write. Every update increments the row's `version` via native SQL
 Optional query `?expectedVersion=N` for empty-body clients (same 409
 contract). Deletion never carries a version bump. Response `204`.
 
-## Plugin Runs
+## Plugin Enrollments & Runs
+
+### GET /habitats/:habitatId/plugins/enrollments
+
+Lists all plugin enrollments for `:habitatId` using `local_actor` authentication
+and habitat access checks.
+
+Response `200`: a bare JSON array of enrollment rows (`PluginEnrollmentRow[]`),
+not a wrapped object. Each row uses SQLite integer `enabled` (`0` or `1`) and
+`enrolledAt` (ISO 8601 timestamp), along with `id`, `habitatId`, `pluginId`,
+`contributionId`, `contributionKind`, `config`, `enrolledBy`, `updatedAt`,
+`disabledAt`, and `lastScannedAt`.
+
+### POST /habitats/:habitatId/plugins/enrollments
+
+Creates a disabled (`enabled: 0`) enrollment for a habitat-scoped contribution.
+Response `200`: the unwrapped enrollment row.
+
+### PATCH /habitats/:habitatId/plugins/enrollments/:id
+
+Updates `enabled` (`boolean`) and/or `config` on an enrollment. Response `200`:
+the unwrapped updated enrollment row.
+
+### DELETE /habitats/:habitatId/plugins/enrollments/:id
+
+Removes an enrollment. Response `200`: `{ deleted: boolean }`.
+
+### GET /habitats/:habitatId/plugins/runs
+
+Lists plugin run telemetry rows for `:habitatId` (optional query params
+`pluginId`, `status`, `since`, `limit` up to `500`), newest first.
+
+Response `200`: a bare JSON array of run rows (`PluginRunRow[]`), not a wrapped
+object. Each row includes `id`, `habitatId`, `pluginId`, `contributionId`,
+`contributionKind`, `triggerEventId`, `triggerType`, `status`, `fingerprint`,
+`signalsEmitted`, `error`, `startedAt`, and `finishedAt`.
+
+### GET /plugins
+
+Global loaded-plugin catalog (`local_actor` authentication). Response `200`:
+`{ plugins: PluginManifestView[] }` (`id`, `version`, `description`, optional
+`error`).
 
 ### POST /habitats/:habitatId/plugins/runs/:id/lost
 
