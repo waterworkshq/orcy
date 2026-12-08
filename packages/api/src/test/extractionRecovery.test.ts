@@ -261,6 +261,9 @@ describe("Learning Loop boot recovery", () => {
     const db = getDb();
     const work = makeWorkItem(db);
     const parent = makeRunningAttempt(db, work.id, { leaseExpiresAt: "2020-01-01T00:00:00Z" });
+    vi.spyOn(db, "get").mockImplementationOnce(() => { throw new Error("interrupted after failure write"); });
+    expect(() => runExtractionReconciliationPass()).toThrow("interrupted after failure write");
+
     const transaction = db.transaction.bind(db);
     vi.spyOn(db, "transaction").mockImplementationOnce((callback, config) => {
       const update = vi.spyOn(db, "update").mockImplementationOnce(() => { throw new Error("child interrupted"); });
@@ -270,7 +273,9 @@ describe("Learning Loop boot recovery", () => {
       return transaction(callback, config);
     });
 
-    expect(runExtractionReconciliationPass().childAttemptsCreated).toBe(0);
+    expect(runExtractionReconciliationPass()).toMatchObject({
+      staleAttempts: 0, childAttemptsCreated: 0, deduplicatedRecoveries: 1, failedRecoveries: 0,
+    });
     expect(getLatestAttemptWithClient(db, work.id)).toMatchObject({
       parentAttemptId: parent.id, attemptNo: 2, status: "running",
     });
@@ -290,6 +295,20 @@ describe("Learning Loop boot recovery", () => {
     expect(runExtractionReconciliationPass().childAttemptsCreated).toBe(0);
     expect(getLatestAttemptWithClient(db, work.id)).toMatchObject({ id: parent.id, attemptNo: 1 });
     expect(getWorkItemByIdWithClient(db, work.id)?.status).toBe("skipped");
+  });
+
+  it("closes an expired attempt on settled work without creating a child", () => {
+    const db = getDb();
+    const work = makeWorkItem(db);
+    const parent = makeRunningAttempt(db, work.id, { leaseExpiresAt: "2020-01-01T00:00:00Z" });
+    db.update(extractionWorkItems).set({ status: "succeeded", completedByAttemptId: parent.id })
+      .where(eq(extractionWorkItems.id, work.id)).run();
+
+    expect(runExtractionReconciliationPass()).toMatchObject({
+      staleAttempts: 1, failedAttempts: 1, childAttemptsCreated: 0, repairedWorkItems: 0,
+    });
+    expect(getLatestAttemptWithClient(db, work.id)).toMatchObject({ id: parent.id, status: "failed" });
+    expect(getWorkItemByIdWithClient(db, work.id)).toMatchObject({ status: "succeeded", completedByAttemptId: parent.id });
   });
 
   it.each(["confidence", "sample size"])("uses the frozen %s floor, sources, window, token and config", (floor) => {
@@ -351,7 +370,7 @@ describe("Learning Loop boot recovery", () => {
       .toMatchObject({ kind: "executed", candidates: { validated: 1, persisted: 1 } });
   });
 
-  it.each(["manual", "changed_config", "missing_policy"])("fails closed on legacy work with %s", (reason) => {
+  it.each(["manual", "changed_config", "missing_policy", "invalid_window"])("fails closed on legacy work with %s", (reason) => {
     const db = getDb();
     const work = makeWorkItem(db, {
       ...(reason === "manual" ? { deliveryMode: "manual" } : {}),
@@ -361,9 +380,15 @@ describe("Learning Loop boot recovery", () => {
     if (reason === "changed_config") {
       updatePolicyWithClient(db, { policyId: work.policyId!, expectedVersion: work.policyVersion, config: { revised: true } });
     }
+    if (reason === "invalid_window") {
+      db.update(extractionWorkItems).set({ policySnapshot: { ...work.policySnapshot, windowSeconds: 0 } })
+        .where(eq(extractionWorkItems.id, work.id)).run();
+    }
     const parent = makeRunningAttempt(db, work.id, { leaseExpiresAt: "2020-01-01T00:00:00Z" });
     const collect = vi.spyOn(getAdapter("task_lifecycle_audit"), "collect");
-    expect(runExtractionReconciliationPass()).toMatchObject({ childAttemptsCreated: 0, unreplayableRecoveries: 1 });
+    expect(runExtractionReconciliationPass()).toMatchObject({
+      childAttemptsCreated: 0, unreplayableRecoveries: 1, skippedRecoveries: 0,
+    });
     expect(collect).not.toHaveBeenCalled();
     expect(getWorkItemByIdWithClient(db, work.id)).toMatchObject({ status: "failed", completedByAttemptId: parent.id });
   });

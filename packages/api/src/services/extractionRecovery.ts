@@ -25,6 +25,7 @@ export interface ExtractionRecoverySummary {
   repairedWorkItems: number;
   skippedRecoveries: number;
   unreplayableRecoveries: number;
+  deduplicatedRecoveries: number;
   failedRecoveries: number;
 }
 
@@ -36,15 +37,9 @@ const activeWork = and(
 function findStaleRunningAttempts(db: ExtractionDbClient, now: string) {
   return db.select({ id: extractionAttempts.id })
     .from(extractionAttempts)
-    .innerJoin(extractionWorkItems, eq(extractionAttempts.workItemId, extractionWorkItems.id))
     .where(and(
-      activeWork,
       eq(extractionAttempts.status, "running"),
       lt(extractionAttempts.leaseExpiresAt, now),
-      sql`${extractionAttempts.attemptNo} = (
-        SELECT MAX(candidate.attempt_no) FROM ${extractionAttempts} AS candidate
-        WHERE candidate.work_item_id = ${extractionWorkItems.id}
-      )`,
     ))
     .all();
 }
@@ -126,11 +121,12 @@ export function runExtractionReconciliationPass(): ExtractionRecoverySummary {
     repairedWorkItems: 0,
     skippedRecoveries: 0,
     unreplayableRecoveries: 0,
+    deduplicatedRecoveries: 0,
     failedRecoveries: 0,
   };
 
-  // The failure marker is also the durable handoff. A later pass can consume
-  // it even if this process stops immediately after the UPDATE commits.
+  // Close expired attempts even on settled work. For the latest attempt on
+  // active work, the failure marker also makes the handoff durable.
   for (const { id } of stale) {
     if (markAttemptFailed(db, id, now)) summary.failedAttempts++;
   }
@@ -202,7 +198,20 @@ export function runExtractionReconciliationPass(): ExtractionRecoverySummary {
           onChildCreated: () => { summary.childAttemptsCreated++; },
         },
       });
-      if (result.kind === "skipped" && settle("skipped")) summary.skippedRecoveries++;
+      if (result.kind === "skipped") {
+        if (result.reason === "window_invalid") {
+          if (settle("failed")) {
+            summary.unreplayableRecoveries++;
+            logger.warn({ workItemId: work.id, attemptId: latest.id }, "Invalid frozen extraction window or sources");
+          }
+        } else if (settle("skipped")) {
+          summary.skippedRecoveries++;
+        }
+      }
+      if (result.kind === "deduplicated") {
+        summary.deduplicatedRecoveries++;
+        logger.debug({ workItemId: work.id, parentAttemptId: latest.id }, "Boot recovery claim superseded");
+      }
       if (result.kind === "failed") summary.failedRecoveries++;
     } catch (err) {
       // A transient failure before claiming the child leaves the handoff open.
@@ -212,7 +221,8 @@ export function runExtractionReconciliationPass(): ExtractionRecoverySummary {
   }
 
   if (summary.staleAttempts || summary.childAttemptsCreated || summary.repairedWorkItems ||
-      summary.skippedRecoveries || summary.unreplayableRecoveries || summary.failedRecoveries) {
+      summary.skippedRecoveries || summary.unreplayableRecoveries || summary.deduplicatedRecoveries ||
+      summary.failedRecoveries) {
     logger.info(summary, "Extraction boot recovery reconciliation completed");
   }
   return summary;
