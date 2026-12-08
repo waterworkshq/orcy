@@ -1,10 +1,13 @@
+import { sql } from "drizzle-orm";
 import * as connectionRepo from "../../repositories/integrationConnection.js";
 import * as linkRepo from "../../repositories/externalIssueLink.js";
 import * as syncRunRepo from "../../repositories/integrationSyncRun.js";
 import * as candidateRepo from "../../repositories/externalIntakeCandidate.js";
 import * as missionRepo from "../../repositories/mission.js";
 import * as taskRepo from "../../repositories/task.js";
+import { getDb } from "../../db/index.js";
 import { resolveImportColumn } from "../../repositories/column.js";
+import { createMissionEventWithClient } from "../../repositories/events/event-feature.js";
 import { githubIssueOrdering } from "./githubIssueOrdering.js";
 import { admitWorkSourceMission } from "./missionAdmission.js";
 import { emitMissionAuditEvent } from "../auditEventEmitter.js";
@@ -19,6 +22,14 @@ import { logger } from "../../lib/logger.js";
 import { badRequest, notFound } from "../../errors.js";
 
 const TERMINAL_TASK_STATUSES = ["done", "approved", "failed"];
+
+type LinkedSnapshotStore = {
+  getLink: typeof linkRepo.getById;
+  getMission: typeof missionRepo.getMissionById;
+  updateMission: typeof missionRepo.updateMission;
+  updateLink: typeof linkRepo.update;
+  audit: typeof emitMissionAuditEvent;
+};
 
 /**
  * Runs a full pull sync for an integration connection, importing or updating linked
@@ -177,7 +188,15 @@ export function syncExternalIssue(
     throw badRequest(`No non-terminal column found for habitat ${connection.habitatId}`);
   }
 
-  const admitted = admitWorkSourceMission({ kind: "automatic", connection, issue, columnId: col.columnId });
+  const admitted = admitWorkSourceMission({
+    kind: "automatic",
+    connection,
+    issue,
+    columnId: col.columnId,
+    auditMetadata: integrationAuditMetadata(connection, issue, syncRunId, {
+      changedFields: ["title", "description", "labels"],
+    }),
+  });
   if (admitted.kind === "stale") {
     return { action: "skipped", missionId: "", linkId: "" };
   }
@@ -185,18 +204,6 @@ export function syncExternalIssue(
     return updateLinkedMission(connection, issue, admitted.link.missionId, admitted.link.id, syncRunId);
   }
   const { mission, link } = admitted;
-
-  emitMissionAuditEvent({
-    missionId: mission.id,
-    actorType: "system",
-    actorId: "system:integration-sync",
-    action: "created",
-    metadata: integrationAuditMetadata(connection, issue, syncRunId, {
-      externalIssueLinkId: link.id,
-      changedFields: ["title", "description", "labels"],
-    }),
-  });
-
   return { action: "created", missionId: mission.id, linkId: link.id };
 }
 
@@ -273,13 +280,55 @@ function updateLinkedMission(
   linkId: string,
   syncRunId?: string,
 ): ExternalIssueSyncResult {
-  const existingLink = linkRepo.getById(linkId);
+  if (connection.provider !== "github" || issue.provider !== "github") {
+    return applyLinkedSnapshot(connection, issue, missionId, linkId, {
+      getLink: linkRepo.getById,
+      getMission: missionRepo.getMissionById,
+      updateMission: missionRepo.updateMission,
+      updateLink: linkRepo.update,
+      audit: emitMissionAuditEvent,
+    }, syncRunId);
+  }
+
+  const db = getDb();
+  // The same SQLite connection owns the Mission, audit, and watermark writes.
+  return db.transaction(
+    () => applyLinkedSnapshot(connection, issue, missionId, linkId, {
+      getLink: (id) => linkRepo.getById(id, db),
+      getMission: (id) => missionRepo.getMissionByIdWithClient(db, id),
+      updateMission: (id, input) => {
+        const result = missionRepo.updateMissionWithClient(db, id, input);
+        if (!result.success) throw notFound("Linked mission update failed");
+        return result;
+      },
+      updateLink: (id, input) => {
+        const link = linkRepo.update(id, input, db);
+        if (!link || db.get<{ n: number }>(sql`SELECT changes() AS n`)?.n !== 1) {
+          throw new Error("External issue link update did not persist");
+        }
+        return link;
+      },
+      audit: (input) => createMissionEventWithClient(db, input),
+    }, syncRunId),
+    { behavior: "immediate" },
+  );
+}
+
+function applyLinkedSnapshot(
+  connection: IntegrationConnection,
+  issue: ExternalIssue,
+  missionId: string,
+  linkId: string,
+  store: LinkedSnapshotStore,
+  syncRunId?: string,
+): ExternalIssueSyncResult {
+  const existingLink = store.getLink(linkId);
   if (!existingLink) throw notFound("External issue link not found");
 
   const { stale, watermark } = orderIssueSnapshot(issue, existingLink);
   if (stale) return { action: "skipped", missionId, linkId };
 
-  const mission = missionRepo.getMissionById(missionId);
+  const mission = store.getMission(missionId);
   const currentLabels = mission?.labels ?? [];
   const previousProviderLabels = existingLink.providerLabels ?? [];
   const state = issue.rawProviderPayload?.state;
@@ -303,13 +352,13 @@ function updateLinkedMission(
     !sameLabelSet(currentLabels, newLabels);
 
   if (!guardedClose || missionFieldsChanged) {
-    missionRepo.updateMission(missionId, {
+    store.updateMission(missionId, {
       title: issue.title,
       description: nextDescription,
       labels: newLabels,
     });
 
-    emitMissionAuditEvent({
+    store.audit({
       missionId,
       actorType: "system",
       actorId: "system:integration-sync",
@@ -330,11 +379,12 @@ function updateLinkedMission(
       missionFieldsChanged,
       allTerminal,
       canceledLinear,
+      store,
       syncRunId,
     );
   }
 
-  linkRepo.update(linkId, {
+  store.updateLink(linkId, {
     externalStatus: issue.status,
     externalUpdatedAt: watermark,
     providerLabels: issue.labels,
@@ -354,13 +404,14 @@ function handleExternalClose(
   missionFieldsChanged: boolean,
   allTerminal: boolean,
   canceledLinear: boolean,
+  store: LinkedSnapshotStore,
   syncRunId?: string,
 ): ExternalIssueSyncResult {
   const { missionId, id: linkId } = existingLink;
   if (allTerminal && !canceledLinear) {
-    missionRepo.updateMission(missionId, { status: "done" });
+    store.updateMission(missionId, { status: "done" });
 
-    emitMissionAuditEvent({
+    store.audit({
       missionId,
       actorType: "system",
       actorId: "system:integration-sync",
@@ -372,7 +423,7 @@ function handleExternalClose(
       }),
     });
 
-    linkRepo.update(linkId, {
+    store.updateLink(linkId, {
       externalStatus: "closed",
       externalUpdatedAt: watermark,
       syncStatus: "synced",
@@ -386,11 +437,11 @@ function handleExternalClose(
   const warning = canceledLinear
     ? "Linear issue canceled; Orcy mission status was preserved"
     : "External issue closed while Orcy mission has active tasks";
-  const currentLabels = missionRepo.getMissionById(missionId)?.labels ?? [];
+  const currentLabels = store.getMission(missionId)?.labels ?? [];
   const addedClosedLabel = !canceledLinear && !currentLabels.includes("external-closed");
   if (addedClosedLabel) {
-    missionRepo.updateMission(missionId, { labels: [...currentLabels, "external-closed"] });
-    emitMissionAuditEvent({
+    store.updateMission(missionId, { labels: [...currentLabels, "external-closed"] });
+    store.audit({
       missionId,
       actorType: "system",
       actorId: "system:integration-sync",
@@ -415,7 +466,7 @@ function handleExternalClose(
     return { action: "skipped", missionId, linkId };
   }
 
-  linkRepo.update(linkId, {
+  store.updateLink(linkId, {
     externalStatus: "closed",
     externalUpdatedAt: watermark,
     providerLabels: issue.labels,

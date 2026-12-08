@@ -1,12 +1,14 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { getDb, closeDb, initTestDb } from "../db/index.js";
+import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as columnRepo from "../repositories/column.js";
 import * as connectionRepo from "../repositories/integrationConnection.js";
 import * as missionRepo from "../repositories/mission.js";
 import * as candidateRepo from "../repositories/externalIntakeCandidate.js";
 import * as linkRepo from "../repositories/externalIssueLink.js";
+import * as syncRunRepo from "../repositories/integrationSyncRun.js";
 import * as taskRepo from "../repositories/task.js";
 import { githubAdapter } from "../services/integrations/githubAdapter.js";
 import { promoteIntakeCandidate, syncConnection } from "../services/integrations/syncService.js";
@@ -537,6 +539,159 @@ describe("GitHub issue snapshot ordering", () => {
 
     expect(readLinkedState(connection.id)).toEqual(before);
     expect(missionRepo.getMissionsByHabitatId(habitatId).missions).toHaveLength(1);
+  });
+
+  describe("served GitHub issues route", () => {
+    let app: HttpRuntimeHandle;
+
+    beforeEach(async () => {
+      app = await createHttpApplication({ logger: false });
+      await app.installPluginRoutes([]);
+      await app.finalize();
+    });
+
+    afterEach(async () => {
+      await app.close();
+    });
+
+    async function send(action: string, issue: Partial<NonNullable<GitHubWebhookPayload["issue"]>>) {
+      const payload = makePayload({ action });
+      const body = JSON.stringify({ ...payload, issue: { ...payload.issue, ...issue } });
+      const response = await app.inject({
+        method: "POST",
+        url: "/api/v1/webhooks/github/issues",
+        headers: {
+          "content-type": "application/json",
+          "x-github-event": "issues",
+          "x-hub-signature-256": signPayload(body, secret),
+        },
+        payload: body,
+      });
+      expect(response.statusCode).toBe(200);
+      expect(response.body).toBe("OK");
+    }
+
+    it.each([
+      {
+        fault: "status audit",
+        trigger: sql`CREATE TEMP TRIGGER reject_issue_write BEFORE INSERT ON mission_events
+                      WHEN NEW.action = 'status_changed' BEGIN SELECT RAISE(ABORT, 'test issue audit failure'); END`,
+      },
+      {
+        fault: "link update",
+        trigger: sql`CREATE TEMP TRIGGER reject_issue_write BEFORE UPDATE ON external_issue_links
+                      BEGIN SELECT RAISE(ABORT, 'test issue link failure'); END`,
+      },
+      {
+        fault: "silently ignored link update",
+        trigger: sql`CREATE TEMP TRIGGER reject_issue_write BEFORE UPDATE ON external_issue_links
+                      BEGIN SELECT RAISE(IGNORE); END`,
+      },
+    ])("rolls back the linked Mission snapshot after a $fault fault", async ({ trigger }) => {
+      const connection = connect(true);
+      await send("opened", { updated_at: olderTime });
+      const before = readLinkedState(connection.id);
+      const db = getDb();
+      db.run(trigger);
+      const close = {
+        updated_at: newerTime, title: "Current close", state: "closed" as const, labels: [{ name: "current" }],
+      };
+      try {
+        await send("closed", close);
+        expect(readLinkedState(connection.id)).toEqual(before);
+      } finally {
+        db.run(sql`DROP TRIGGER reject_issue_write`);
+      }
+
+      await send("closed", close);
+      const closed = readLinkedState(connection.id);
+      expect(closed.mission).toMatchObject({ title: "Current close", status: "done", labels: ["external:github", "current"] });
+      expect(closed.link).toMatchObject({ externalStatus: "closed", externalUpdatedAt: newerTime });
+      expect(closed.audit.map((event) => event.action).toSorted()).toEqual(["created", "status_changed", "updated"]);
+
+      await send("edited", { updated_at: olderTime, title: "Delayed open" });
+      expect(readLinkedState(connection.id)).toEqual(closed);
+    });
+
+    it("rolls back automatic admission when SQLite rejects the creation audit", async () => {
+      const connection = connect(false);
+      await send("opened", { updated_at: newerTime });
+      const candidate = candidateRepo.findByConnectionAndExternalId(connection.id, externalId)!;
+      connectionRepo.update(connection.id, { autoImport: true });
+      const db = getDb();
+      db.run(sql`CREATE TEMP TRIGGER reject_issue_creation BEFORE INSERT ON mission_events
+                 WHEN NEW.action = 'created' BEGIN SELECT RAISE(ABORT, 'test issue creation audit failure'); END`);
+      try {
+        await send("edited", { updated_at: undefined, title: "Admitted edit" });
+        expect(linkRepo.findByConnectionAndExternalId(connection.id, externalId)).toBeNull();
+        expect(missionRepo.getMissionsByHabitatId(habitatId).missions).toEqual([]);
+        expect(getDb().select().from(missionEvents).all()).toEqual([]);
+        expect(candidateRepo.getById(candidate.id)).toEqual(candidate);
+      } finally {
+        db.run(sql`DROP TRIGGER reject_issue_creation`);
+      }
+
+      await send("edited", { updated_at: olderTime, title: "Delayed open" });
+      expect(linkRepo.findByConnectionAndExternalId(connection.id, externalId)).toBeNull();
+      await send("edited", { updated_at: undefined, title: "Admitted edit" });
+      const admitted = readLinkedState(connection.id);
+      expect(admitted.mission?.title).toBe("Admitted edit");
+      expect(admitted.link.externalUpdatedAt).toBe(newerTime);
+      expect(admitted.audit.map((event) => event.action)).toEqual(["created"]);
+      expect(candidateRepo.getById(candidate.id)).toEqual(candidate);
+    });
+
+    it("records a failed pull issue when the linked snapshot cannot commit", async () => {
+      const connection = connect(true);
+      await send("opened", { updated_at: olderTime });
+      const before = readLinkedState(connection.id);
+      const db = getDb();
+      db.run(sql`CREATE TEMP TRIGGER reject_pull_update BEFORE UPDATE ON external_issue_links
+                 BEGIN SELECT RAISE(ABORT, 'test pull link failure'); END`);
+      const issue = { ...makePayload().issue, updated_at: newerTime, title: "Failed pull edit" };
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json([issue])));
+      try {
+        const receipt = await syncConnection(connection.id, "manual", githubAdapter);
+        const failed = { status: "failed", createdCount: 0, updatedCount: 0, skippedCount: 0, failedCount: 1 };
+        expect(receipt).toMatchObject(failed);
+        expect(syncRunRepo.getById(receipt.syncRunId)).toMatchObject(failed);
+        expect(readLinkedState(connection.id)).toEqual(before);
+      } finally {
+        vi.unstubAllGlobals();
+        db.run(sql`DROP TRIGGER reject_pull_update`);
+      }
+    });
+
+    it.each([true, false])("skips an older pull after a signed webhook lands during the fetch (autoImport=%s)", async (autoImport) => {
+      const connection = connect(autoImport);
+      await send("opened", { updated_at: "2026-01-01T00:00:00Z" });
+      const fetched = Promise.withResolvers<Response>();
+      const fetchStarted = Promise.withResolvers<void>();
+      vi.stubGlobal("fetch", vi.fn(() => {
+        fetchStarted.resolve();
+        return fetched.promise;
+      }));
+      const pull = syncConnection(connection.id, "manual", githubAdapter);
+      const oldIssue = { ...makePayload().issue, updated_at: olderTime, title: "Delayed pull" };
+      try {
+        await fetchStarted.promise;
+        await send("reopened", { updated_at: newerTime, title: "Newer webhook" });
+        const read = () => autoImport
+          ? readLinkedState(connection.id)
+          : candidateRepo.findByConnectionAndExternalId(connection.id, externalId);
+        const newer = read();
+        expect(newer).toMatchObject(autoImport
+          ? { link: { externalUpdatedAt: newerTime }, mission: { title: "Newer webhook" } }
+          : { externalUpdatedAt: newerTime, sourceTitle: "Newer webhook" });
+        fetched.resolve(Response.json([oldIssue]));
+        expect(await pull).toMatchObject({ status: "success", skippedCount: 1, updatedCount: 0 });
+        expect(read()).toEqual(newer);
+      } finally {
+        fetched.resolve(Response.json([oldIssue]));
+        await pull;
+        vi.unstubAllGlobals();
+      }
+    });
   });
 });
 

@@ -6,10 +6,11 @@ import { resolveImportColumn } from "../../repositories/column.js";
 import * as candidateRepo from "../../repositories/externalIntakeCandidate.js";
 import * as linkRepo from "../../repositories/externalIssueLink.js";
 import * as missionRepo from "../../repositories/mission.js";
+import { createMissionEventWithClient } from "../../repositories/events/event-feature.js";
 import { githubIssueOrdering } from "./githubIssueOrdering.js";
 
 type Input =
-  | { kind: "automatic"; connection: IntegrationConnection; issue: ExternalIssue; columnId: string }
+  | { kind: "automatic"; connection: IntegrationConnection; issue: ExternalIssue; columnId: string; auditMetadata: Record<string, unknown> }
   | { kind: "promotion"; candidateId: string; createdBy: string; verifyAccess: (habitatId: string) => void };
 
 type Result =
@@ -101,6 +102,15 @@ export function admitWorkSourceMission(input: Input): Result {
       // Only this link INSERT can translate its actual identity conflicts.
       if (linkIdentityConflict(error)) throw conflict("External issue is already linked");
       throw error;
+    }
+    if (input.kind === "automatic") {
+      createMissionEventWithClient(client, {
+        missionId: mission.id,
+        actorType: "system",
+        actorId: "system:integration-sync",
+        action: "created",
+        metadata: { ...input.auditMetadata, externalIssueLinkId: link.id },
+      });
     }
     let candidate: ReturnType<typeof candidateRepo.getById> = null;
     if (candidateId) {
