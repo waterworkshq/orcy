@@ -679,11 +679,11 @@ describe("Habitat summary complete period counts", () => {
       //   earlier_this_week:[2026-06-08T12:00:00.000Z, 2026-06-14T00:00:00.000Z)
       // 2026-06-14T24:00:00.000Z has raw prefix 2026-06-14 (yesterday), but rolls over to 2026-06-15T00:00:00.000Z (today).
       // 2026-06-13T24:00:00.000Z has raw prefix 2026-06-13 (earlier_this_week), but rolls over to 2026-06-14T00:00:00.000Z (yesterday).
-      // 2026-06-15T12:08:99.000Z has invalid seconds -> NULL (ignored).
+      // 2026-06-15T11:08:99.000Z is inside today's [00:00, 12:00) window, with invalid seconds -> NULL (ignored).
       insertTaskEventsBatch([
         { taskId: task.id, action: "created", timestamp: "2026-06-14T24:00:00.000Z", actorId: agentId },
         { taskId: task.id, action: "completed", timestamp: "2026-06-13T24:00:00.000Z", actorId: agentId },
-        { taskId: task.id, action: "rejected", timestamp: "2026-06-15T12:08:99.000Z", actorId: agentId },
+        { taskId: task.id, action: "rejected", timestamp: "2026-06-15T11:08:99.000Z", actorId: agentId },
         { taskId: task.id, action: "approved", timestamp: "2026-06-15T06:00:00.000Z", actorId: agentId },
       ]);
 
