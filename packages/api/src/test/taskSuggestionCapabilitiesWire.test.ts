@@ -211,9 +211,12 @@ describe("capability eligibility in bounded Task recommendations", () => {
     expect(getTaskById(stale.id)).toMatchObject({ status: "pending", assignedAgentId: null });
     expect((await suggestHttp(habitatId, 10)).suggestions).toEqual([]);
   });
+});
+
+describe("standalone daemon capability eligibility", () => {
+  beforeAll(() => ensureWorkspaceBuild(root, "daemon", "cli"), 60_000);
 
   it("allows the standalone daemon to claim the Task at the same bounded limit", async () => {
-    ensureWorkspaceBuild(root, "daemon", "cli");
     const { habitatId, compatible, incompatible } = seedBoundedQueue("Daemon", []);
     const home = mkdtempSync(join(tmpdir(), "orcy-suggestion-daemon-"));
     const repoPath = join(home, "repo");
@@ -262,5 +265,5 @@ describe("capability eligibility in bounded Task recommendations", () => {
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
-  }, 60_000);
+  }, 15_000);
 });
