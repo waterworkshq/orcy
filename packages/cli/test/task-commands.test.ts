@@ -380,8 +380,9 @@ describe("orcy task create-in-mission — publication payload and outcome report
   // database constraint refused the request. Neither is blamed on the caller's
   // input, and neither line suggests an exact resend as the remedy.
   it.each([
-    [400, validation],
+    ["schema", 400, validation],
     [
+      "database constraint",
       400,
       {
         error: "Referenced resource does not exist",
@@ -389,7 +390,7 @@ describe("orcy task create-in-mission — publication payload and outcome report
         details: { sqliteCode: "SQLITE_CONSTRAINT_FOREIGNKEY" },
       },
     ],
-  ])("points at the reported problem when the API rejects a request (%i)", async (status, body) => {
+  ])("points at the reported problem when the API rejects a request (%s, %i)", async (_refusal, status, body) => {
     served(status, body);
     const result = await run("--attempt-key", "resume-1");
     expect(result.exited).toBe(true);
