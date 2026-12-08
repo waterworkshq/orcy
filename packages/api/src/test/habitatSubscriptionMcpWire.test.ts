@@ -24,6 +24,8 @@ let proxyUrl: string;
 let agent: { id: string; apiKey: string };
 let unavailablePath: string | undefined;
 let stallNextPath: string | undefined;
+let malformedPreludePath: string | undefined;
+const malformedPayload = "{invalid-synthetic-event";
 const requests: { path: string; status?: number; downstream: ServerResponse }[] = [];
 const children: ReturnType<typeof startMcp>[] = [];
 
@@ -153,6 +155,9 @@ beforeAll(async () => {
     const upstream = request({ host, port, path: entry.path, headers: incoming.headers }, (response) => {
       entry.status = response.statusCode;
       downstream.writeHead(response.statusCode!, response.headers);
+      if (entry.path === malformedPreludePath && response.statusCode === 200) {
+        downstream.write(`data: \n\ndata: ${malformedPayload}\n\n`);
+      }
       response.pipe(downstream);
       response.on("aborted", () => downstream.destroy());
     });
@@ -171,6 +176,7 @@ afterEach(async () => {
   requests.length = 0;
   unavailablePath = undefined;
   stallNextPath = undefined;
+  malformedPreludePath = undefined;
 });
 
 afterAll(async () => {
@@ -193,12 +199,13 @@ it("serves live events to a single local MCP subscription per Habitat, including
   const { id: stalledId } = createHabitat({ name: "Stalled handshake" });
   const mcp = await connectMcp();
 
+  malformedPreludePath = streamPath(id);
   const receipt = await mcp.subscription("subscribe", id);
   await expect.poll(() => requests.map(({ path, status }) => ({ path, status })), wireOptions)
     .toEqual([{ path: streamPath(id), status: 200 }]);
   expect(receipt).toMatchObject({ success: true, status: "connecting" });
   await expect.poll(() => sseBroadcaster.getSubscriberCount(id), wireOptions).toBe(1);
-  expect(await mcp.subscription("subscribe", id)).toMatchObject({ success: true, status: "connected" });
+  await expect.poll(async () => (await mcp.subscription("subscribe", id)).status, wireOptions).toBe("connected");
 
   expect(await mcp.subscription("subscribe", unrelatedId)).toMatchObject({ success: true, status: "connecting" });
   await expect.poll(() => sseBroadcaster.getSubscriberCount(unrelatedId), wireOptions).toBe(1);
@@ -220,6 +227,11 @@ it("serves live events to a single local MCP subscription per Habitat, including
   await postPulse(unrelatedId, "Out of scope");
   const first = await postPulse(id, "First");
   await expect.poll(() => mcp.events, wireOptions).toEqual([first]);
+  const parseWarnings = () => mcp.logs.filter(({ msg }) => msg === "sse_parse_error");
+  await expect.poll(parseWarnings, wireOptions).toEqual([expect.objectContaining({
+    habitatId: id, agentId: agent.id, payloadLength: malformedPayload.length,
+  })]);
+  expect(JSON.stringify(parseWarnings())).not.toContain(malformedPayload);
 
   // Drop the later stream so the healthy stream's first retry tick has
   // already elapsed by the time the dropped stream reconnects.

@@ -8,7 +8,6 @@ interface Subscription {
   habitatId: string;
   agentId: string;
   status: ConnectionStatus;
-  lastEventSeq: number;
   abortController: AbortController;
   retryTimer: ReturnType<typeof setInterval>;
 }
@@ -62,7 +61,6 @@ export function subscribe(
     habitatId,
     agentId,
     status: 'disconnected',
-    lastEventSeq: 0,
     abortController: new AbortController(),
     retryTimer: setInterval(connect, RECONNECT_INTERVAL_MS),
   };
@@ -164,13 +162,15 @@ async function streamEvents(
           // A read can complete, or a notification send can settle, after cancellation.
           if (signal.aborted) return;
           if (!line.startsWith('data: ')) continue;
+          const payload = line.slice(6).trim();
+          if (!payload) continue;
 
           let event: MCPNotification['params'];
           try {
-            event = JSON.parse(line.slice(6));
+            event = JSON.parse(payload);
             if (typeof event?.type !== 'string') throw new Error('Missing event type');
           } catch {
-            logger.warn('sse_parse_error', context);
+            logger.warn('sse_parse_error', { ...context, payloadLength: payload.length });
             continue;
           }
           if (event.type === 'connected') continue;
@@ -180,7 +180,6 @@ async function streamEvents(
               method: 'notifications/event',
               params: { type: event.type, data: event.data },
             });
-            subscription.lastEventSeq++;
           } catch (err) {
             if (!signal.aborted) {
               logger.warn('sse_notification_failed', { ...context, error: (err as Error).message });
