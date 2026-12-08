@@ -23,6 +23,7 @@ let apiUrl: string;
 let proxyUrl: string;
 let agent: { id: string; apiKey: string };
 let unavailablePath: string | undefined;
+let stallNextPath: string | undefined;
 const requests: { path: string; status?: number; downstream: ServerResponse }[] = [];
 const children: ReturnType<typeof startMcp>[] = [];
 
@@ -141,6 +142,10 @@ beforeAll(async () => {
   proxy = createServer((incoming, downstream) => {
     const entry: (typeof requests)[number] = { path: incoming.url!, downstream };
     requests.push(entry);
+    if (entry.path === stallNextPath) {
+      stallNextPath = undefined;
+      return;
+    }
     if (entry.path === unavailablePath) {
       downstream.destroy();
       return;
@@ -165,6 +170,7 @@ afterEach(async () => {
   await Promise.all(children.splice(0).map(({ closed }) => closed));
   requests.length = 0;
   unavailablePath = undefined;
+  stallNextPath = undefined;
 });
 
 afterAll(async () => {
@@ -184,6 +190,7 @@ it("serves live events to a single local MCP subscription per Habitat, including
   const now = new Date().toISOString();
   getDb().insert(habitats).values({ id: otherId, name: "Encoded", createdAt: now, updatedAt: now }).run();
   const { id: unrelatedId } = createHabitat({ name: "Unrelated" });
+  const { id: stalledId } = createHabitat({ name: "Stalled handshake" });
   const mcp = await connectMcp();
 
   const receipt = await mcp.subscription("subscribe", id);
@@ -203,6 +210,13 @@ it("serves live events to a single local MCP subscription per Habitat, including
   expect(requests[2]?.path).toBe(streamPath(otherId));
   await expect.poll(() => sseBroadcaster.getSubscriberCount(otherId), wireOptions).toBe(1);
 
+  stallNextPath = streamPath(stalledId);
+  expect(await mcp.subscription("subscribe", stalledId)).toMatchObject({ success: true, status: "connecting" });
+  await expect.poll(() => requests[3]?.path, wireOptions).toBe(streamPath(stalledId));
+  const stalledRequest = requests[3]!;
+  expect(stalledRequest.status).toBeUndefined();
+  expect(await mcp.subscription("subscribe", stalledId)).toMatchObject({ success: true, status: "connecting" });
+
   await postPulse(unrelatedId, "Out of scope");
   const first = await postPulse(id, "First");
   await expect.poll(() => mcp.events, wireOptions).toEqual([first]);
@@ -217,6 +231,15 @@ it("serves live events to a single local MCP subscription per Habitat, including
   expect(await mcp.subscription("subscribe", otherId)).toMatchObject({ success: true, status: "disconnected" });
   await postPulse(otherId, "During disconnect");
 
+  // The proxy accepts the first request and never sends headers. The MCP
+  // client must close that request itself and report failure before retrying.
+  await expect.poll(() => mcp.logs, { timeout: 18_000, interval: 50 }).toContainEqual(expect.objectContaining({
+    msg: "sse_connect_failed", habitatId: stalledId, error: "Timed out waiting for SSE response headers",
+  }));
+  await expect.poll(() => stalledRequest.downstream.destroyed, wireOptions).toBe(true);
+  expect(sseBroadcaster.getSubscriberCount(stalledId)).toBe(0);
+  expect(await mcp.subscription("subscribe", stalledId)).toMatchObject({ success: true, status: "disconnected" });
+
   // Exercise the production 30-second tick. Events missed are live-only.
   await expect.poll(() => requests.filter(({ path, status }) => path === streamPath(otherId) && status === 200).length,
     { timeout: 37_000, interval: 50 }).toBe(2);
@@ -225,24 +248,29 @@ it("serves live events to a single local MCP subscription per Habitat, including
   expect(requests.filter(({ path }) => path === streamPath(id))).toHaveLength(1);
   expect(sseBroadcaster.getSubscriberCount(id)).toBe(1);
   expect(requests.filter(({ path }) => path === streamPath(unrelatedId))).toHaveLength(1);
+  await expect.poll(() => requests.filter(({ path }) => path === streamPath(stalledId)).map(({ status }) => status),
+    wireOptions).toEqual([undefined, 200]);
+  expect(sseBroadcaster.getSubscriberCount(stalledId)).toBe(1);
+  const afterTimeout = await postPulse(stalledId, "After timed-out handshake");
+  await expect.poll(() => mcp.events, wireOptions).toEqual([first, restored, afterTimeout]);
 
   expect(await mcp.subscription("unsubscribe", otherId)).toMatchObject({ success: true });
   await expect.poll(() => sseBroadcaster.getSubscriberCount(otherId), wireOptions).toBe(0);
   await postPulse(otherId, "After unsubscribe");
   const stillActive = await postPulse(id, "Still active");
-  await expect.poll(() => mcp.events, wireOptions).toEqual([first, restored, stillActive]);
+  await expect.poll(() => mcp.events, wireOptions).toEqual([first, restored, afterTimeout, stillActive]);
 
   expect(await mcp.subscription("subscribe", otherId)).toMatchObject({ success: true, status: "connecting" });
   await expect.poll(() => sseBroadcaster.getSubscriberCount(otherId), wireOptions).toBe(1);
   const restarted = await postPulse(otherId, "After resubscribe");
-  await expect.poll(() => mcp.events, wireOptions).toEqual([first, restored, stillActive, restarted]);
+  await expect.poll(() => mcp.events, wireOptions).toEqual([first, restored, afterTimeout, stillActive, restarted]);
 
   mcp.child.stdin.end();
   await expect.poll(() => mcp.child.exitCode, wireOptions).toBe(0);
-  await expect.poll(() => [sseBroadcaster.getSubscriberCount(id), sseBroadcaster.getSubscriberCount(otherId)],
-    wireOptions).toEqual([0, 0]);
+  await expect.poll(() => [id, otherId, stalledId].map((habitatId) => sseBroadcaster.getSubscriberCount(habitatId)),
+    wireOptions).toEqual([0, 0, 0]);
   await postPulse(otherId, "After stdio EOF");
-  expect(mcp.events).toEqual([first, restored, stillActive, restarted]);
+  expect(mcp.events).toEqual([first, restored, afterTimeout, stillActive, restarted]);
 }, 60_000);
 
 it("reports authenticated SSE denial without claiming an active connection", async () => {
@@ -271,5 +299,19 @@ it("reports a network failure before SSE admission", async () => {
   }));
   expect(await mcp.subscription("subscribe", id)).toMatchObject({ success: true, status: "disconnected" });
   expect(requests.map(({ path, status }) => ({ path, status }))).toEqual([{ path: streamPath(id), status: undefined }]);
+  expect(sseBroadcaster.getSubscriberCount(id)).toBe(0);
+});
+
+it("cancels a pending handshake on unsubscribe", async () => {
+  const { id } = createHabitat({ name: "Cancel stalled handshake" });
+  stallNextPath = streamPath(id);
+  const mcp = await connectMcp();
+  expect(await mcp.subscription("subscribe", id)).toMatchObject({ success: true, status: "connecting" });
+  await expect.poll(() => requests[0]?.path, wireOptions).toBe(streamPath(id));
+  expect(requests[0]!.downstream.destroyed).toBe(false);
+
+  expect(await mcp.subscription("unsubscribe", id)).toMatchObject({ success: true });
+  await expect.poll(() => requests[0]!.downstream.destroyed, wireOptions).toBe(true);
+  expect(mcp.logs).not.toContainEqual(expect.objectContaining({ msg: "sse_connect_failed" }));
   expect(sseBroadcaster.getSubscriberCount(id)).toBe(0);
 });

@@ -806,7 +806,7 @@ Output: { "messages": [...], "total": 3, "unreadCount": 1 }
 
 Subscribe to live Habitat events over local MCP stdio. The tool returns `success: true` when it registers the subscription, with `status: "connecting"` while the authenticated event stream opens. Call `subscribe` again with the same Habitat ID to read the current status without opening a second stream. The status is `connected` while the stream is open and `disconnected` after an admission failure, network failure, or stream close. The MCP server logs connection failures and disconnections to stderr.
 
-The server retries disconnected subscriptions on a 30-second interval without replaying missed events. It forwards live events as `notifications/event` with `params.type` and `params.data`. Unsubscribe or close the stdio session to stop delivery and retries.
+Each connection attempt allows up to 10 seconds for response headers. Once the stream opens, it stays open until either side closes the connection. The server retries disconnected subscriptions on a 30-second interval without replaying missed events. It forwards live events as `notifications/event` with `params.type` and `params.data`. Unsubscribe or close the stdio session to stop delivery and retries.
 
 ```
 orcy_habitat_subscription({ action: "subscribe", habitatId: "uuid" })

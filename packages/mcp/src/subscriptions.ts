@@ -24,6 +24,7 @@ interface MCPNotification {
 type NotificationSender = (notification: MCPNotification) => Promise<void>;
 
 const RECONNECT_INTERVAL_MS = 30_000;
+const HANDSHAKE_TIMEOUT_MS = 10_000;
 const subscriptions = new Map<string, Subscription>();
 
 let notificationSender: NotificationSender | null = null;
@@ -124,13 +125,17 @@ async function streamEvents(
   try {
     const url = `${client.getBaseUrl()}/sse/habitats/${encodeURIComponent(habitatId)}/stream`;
     const { apiKey } = getOrcyConfig();
+    const handshake = new AbortController();
+    const handshakeTimer = setTimeout(() => {
+      handshake.abort(new Error('Timed out waiting for SSE response headers'));
+    }, HANDSHAKE_TIMEOUT_MS);
     const response = await fetch(url, {
       headers: {
         Accept: 'text/event-stream',
         ...(apiKey ? { 'X-Agent-API-Key': apiKey } : {}),
       },
-      signal,
-    });
+      signal: AbortSignal.any([signal, handshake.signal]),
+    }).finally(() => clearTimeout(handshakeTimer));
     if (signal.aborted) return;
 
     const mediaType = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
