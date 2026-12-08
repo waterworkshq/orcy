@@ -7,9 +7,11 @@ import { atomicWriteJson } from "./atomic-write.js";
 
 const MANIFEST_PATH = path.join(ORCY_PATHS.home, "install-manifest.json");
 
+export const MANIFEST_ACTIONS = ["created", "appended", "fenced", "merged-json", "copied"] as const;
+
 export interface ManifestEntry {
   path: string;
-  action: "created" | "appended" | "fenced" | "merged-json" | "copied";
+  action: (typeof MANIFEST_ACTIONS)[number];
   marker?: string;
   keys?: string[];
   backup?: string;
@@ -36,6 +38,8 @@ export interface InstallIntent {
 export interface Manifest {
   version: number;
   installedAt: string;
+  /** Identifies the journal whose commit published this manifest. */
+  committedJournalId?: string;
   components: string[];
   files: ManifestEntry[];
   intent?: InstallIntent;
