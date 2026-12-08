@@ -1959,7 +1959,7 @@ All extraction runs through one fenced seam (`extractionRunLifecycle.ts`):
 1. **Scheduled + manual `ensure`** — replay-safe: the `logical_work_key` excludes delivery mode, so a scheduled and manual run for the same window converge on one work item.
 2. **Human-only `fresh_rerun`** — requires a reason; creates a new `rerun_generation` and a new logical key linked to the prior work.
 3. **`dry_run`** — resolves sources and candidates without persisting findings.
-4. **Boot recovery** — reconciles committed findings without duplicating them; stale lease-fenced attempts are closed as losing.
+4. **Boot recovery** closes stale attempts with a durable failure marker. A later boot can finish the handoff by claiming one child against the latest failed attempt on active work. The child uses the stored window, source boundaries, policy inputs, and dry-run intent. Both live kill switches must permit the claim. Recovery repairs work with committed findings without replaying it. Older scheduled work can reuse config from the same live policy version. Work whose original inputs or write intent cannot be established is settled without replay.
 
 Physical attempts are separate rows with monotonic `attempt_no`. Lease generation fencing ensures only the attempt holding `(lease_owner, lease_generation)` may write or complete. Completion belongs only to the successful owned `running → terminal` transition.
 
