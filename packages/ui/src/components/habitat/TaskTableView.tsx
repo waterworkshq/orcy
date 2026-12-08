@@ -8,7 +8,6 @@ import { getTaskTableColumns } from "./TaskTableColumns.js";
 import { TaskBulkActionBar } from "./TaskBulkActionBar.js";
 import { useHabitatStore } from "../../store/habitatStore.js";
 import { useHabitatTasks, type HabitatTasksFilters } from "../../lib/useHabitatData.js";
-import { useDebounce } from "../../hooks/useDebounce.js";
 import { useIsMobile } from "../../hooks/useMediaQuery.js";
 import { TaskCardList } from "./TaskCardList.js";
 import { unassignedAgent, type HabitatFilters } from "./habitatFilters.js";
@@ -24,7 +23,6 @@ export function TaskTableView({ habitatId, filters = noFilters }: TaskTableViewP
   const isMobile = useIsMobile();
   const columns = React.useMemo(() => getTaskTableColumns(), []);
   const mobileScrollRef = React.useRef<HTMLDivElement>(null);
-  const criteria = useDebounce(filters);
 
   const [sorting, setSorting] = React.useState<SortingState>([]);
   const [rowSelection, setRowSelection] = React.useState<RowSelectionState>(() => {
@@ -35,13 +33,22 @@ export function TaskTableView({ habitatId, filters = noFilters }: TaskTableViewP
     });
     return mapping;
   });
+  // A changed predicate starts a new selection before the new results render.
+  const filterKey = JSON.stringify(filters);
+  const [selectionFilterKey, setSelectionFilterKey] = React.useState(filterKey);
+  if (selectionFilterKey !== filterKey) {
+    setSelectionFilterKey(filterKey);
+    setRowSelection({});
+  }
+
   const selectedTaskIds = useHabitatStore((s) => s.selectedTaskIds);
+  const activeSelection = selectedTaskIds.filter((id) => rowSelection[id]);
   const selectTaskIds = useHabitatStore((s) => s.selectTaskIds);
 
   const query: HabitatTasksFilters = {
-    ...criteria,
+    ...filters,
     // The Habitat Tasks route interprets an explicit empty value as unassigned.
-    assignedAgentId: criteria.assignedAgentId === unassignedAgent ? "" : criteria.assignedAgentId,
+    assignedAgentId: filters.assignedAgentId === unassignedAgent ? "" : filters.assignedAgentId,
   };
   if (sorting.length > 0) {
     query.sortBy = sorting[0].id;
@@ -88,7 +95,7 @@ export function TaskTableView({ habitatId, filters = noFilters }: TaskTableViewP
           >
             <TaskCardList
               tasks={tasks}
-              selectedIds={selectedTaskIds}
+              selectedIds={activeSelection}
               onSelectionChange={(ids) => {
                 const mapping: RowSelectionState = {};
                 ids.forEach((id) => {
@@ -115,7 +122,7 @@ export function TaskTableView({ habitatId, filters = noFilters }: TaskTableViewP
         />
       )}
 
-      {selectedTaskIds.length > 0 && <TaskBulkActionBar habitatId={habitatId} />}
+      {activeSelection.length > 0 && <TaskBulkActionBar habitatId={habitatId} />}
     </div>
   );
 }

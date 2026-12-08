@@ -1,9 +1,9 @@
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { DrawerBridgeProvider } from "../layout/DrawerBridgeContext.js";
 import { HabitatPage } from "./HabitatPage.js";
 
@@ -47,7 +47,13 @@ const savedFilters = [
 ];
 
 function CurrentLocation() {
-  return <output aria-label="Current URL">{useLocation().search}</output>;
+  const navigate = useNavigate();
+  return (
+    <>
+      <output aria-label="Current URL">{useLocation().search}</output>
+      <button type="button" onClick={() => navigate(-1)}>Go back</button>
+    </>
+  );
 }
 
 function mount(search = "", { allowTasks = true } = {}) {
@@ -91,8 +97,9 @@ function mount(search = "", { allowTasks = true } = {}) {
   render(
     <QueryClientProvider client={client}>
       <DrawerBridgeProvider>
-        <MemoryRouter initialEntries={[`/habitats/${habitatId}${search}`]}>
+        <MemoryRouter initialEntries={["/previous", `/habitats/${habitatId}${search}`]}>
           <Routes>
+            <Route path="/previous" element={<h1>Previous page</h1>} />
             <Route path="/habitats/:habitatId" element={<><HabitatPage /><CurrentLocation /></>} />
           </Routes>
         </MemoryRouter>
@@ -118,6 +125,7 @@ async function applySavedView(name: string) {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
   localStorage.removeItem("orcy_token");
 });
 
@@ -173,6 +181,47 @@ describe("Habitat view filters", () => {
     expect(await screen.findByText("Ready Task")).toBeInTheDocument();
     expect(currentParams().get("tab")).toBe("activity");
     expect(currentParams().get("view")).toBe("table");
+  });
+
+  it("replaces typing history and leaves Back available for navigation", async () => {
+    mount("?view=table&tab=activity");
+    await screen.findByText("Ready Task");
+    const search = screen.getByPlaceholderText("Search tasks...");
+    fireEvent.change(search, { target: { value: "G" } });
+    fireEvent.change(search, { target: { value: "Gated" } });
+    await waitFor(() => expect(currentParams().get("search")).toBe("Gated"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Go back" }));
+    expect(await screen.findByRole("heading", { name: "Previous page" })).toBeInTheDocument();
+  });
+
+  it("sends a discrete filter immediately with the pending search text", async () => {
+    const { taskQueries } = mount("?view=table");
+    await screen.findByText("Ready Task");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    fireEvent.change(screen.getByPlaceholderText("Search tasks..."), { target: { value: "Ready" } });
+    fireEvent.change(screen.getByRole("combobox", { name: "Task status" }), { target: { value: "pending" } });
+    await act(async () => {});
+
+    expect(taskQueries().map((params) => Object.fromEntries(params))).toEqual([
+      {}, { search: "Ready", status: "pending" },
+    ]);
+  });
+
+  it("clears selections from the previous result set when Table criteria change", async () => {
+    mount("?view=table");
+    await screen.findByText("Ready Task");
+    fireEvent.click(screen.getByTestId("select-t2"));
+    expect(screen.getByText("1 task selected")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByRole("combobox", { name: "Task status" }), { target: { value: "done" } });
+    await waitFor(() => expect(screen.queryByText("Ready Task")).not.toBeInTheDocument());
+    expect(await screen.findByText("Finished Task")).toBeInTheDocument();
+    expect(screen.queryByText("1 task selected")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    expect(await screen.findByTestId("select-t2")).not.toBeChecked();
   });
 
   it("applies the built-in workflow predicate when switching from Board to Table", async () => {

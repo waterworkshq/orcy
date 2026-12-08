@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState, useCallback } from "react";
-import { useSearchParams } from "react-router-dom";
+import React, { useEffect, useMemo, useRef, useState, useCallback } from "react";
+import { useLocation, useSearchParams } from "react-router-dom";
 import {
   X,
   Bookmark,
@@ -64,7 +64,18 @@ export const FilterBar = React.memo(function FilterBar({
 }) {
   const [searchParams, setSearchParams] = useSearchParams();
   const view = getHabitatView(searchParams);
-  const filters = readHabitatFilters(searchParams, view);
+  const { key: locationKey } = useLocation();
+  const [searchDraft, setSearchDraft] = useState<{ locationKey: string; value: string } | null>(null);
+  if (searchDraft && searchDraft.locationKey !== locationKey) setSearchDraft(null);
+  const pendingSearch = searchDraft && searchDraft.locationKey === locationKey ? searchDraft.value : undefined;
+  const editableParams = useMemo(() => {
+    if (pendingSearch === undefined) return searchParams;
+    const next = new URLSearchParams(searchParams);
+    if (pendingSearch) next.set("search", pendingSearch);
+    else next.delete("search");
+    return next;
+  }, [pendingSearch, searchParams]);
+  const filters = readHabitatFilters(editableParams, view);
   const activeKeys = Object.keys(filters);
   const hasFilters = activeKeys.length > 0;
   const { data: boardData } = useHabitat(habitatId);
@@ -108,20 +119,35 @@ export const FilterBar = React.memo(function FilterBar({
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
+  useEffect(() => {
+    if (pendingSearch === undefined) return;
+    const timer = window.setTimeout(() => {
+      setSearchDraft(null);
+      setSearchParams(editableParams, { replace: true });
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [pendingSearch, editableParams, setSearchParams]);
+
   function updateFilter(key: string, value: string | null) {
     setPresetNotice(false);
-    const next = new URLSearchParams(searchParams);
+    if (key === "search" && view === "table") {
+      setSearchDraft({ locationKey, value: value ?? "" });
+      return;
+    }
+    const next = new URLSearchParams(editableParams);
     if (value === null || value === "") {
       next.delete(key);
     } else {
       next.set(key, value);
     }
-    setSearchParams(next);
+    setSearchDraft(null);
+    setSearchParams(next, { replace: key === "search" });
   }
 
   function clearFilters() {
-    const next = new URLSearchParams(searchParams);
+    const next = new URLSearchParams(editableParams);
     for (const key of activeKeys) next.delete(key);
+    setSearchDraft(null);
     setPresetNotice(false);
     setSearchParams(next);
   }
@@ -131,6 +157,7 @@ export const FilterBar = React.memo(function FilterBar({
     const applied = readHabitatFilters(next, view);
     setPresetNotice(Object.entries(filter.filterConfig).some(([key, value]) =>
       Boolean(value) && !Object.hasOwn(applied, key)));
+    setSearchDraft(null);
     setSearchParams(next);
     setViewsOpen(false);
   }
@@ -188,7 +215,7 @@ export const FilterBar = React.memo(function FilterBar({
           <input
             ref={searchRef}
             type="text"
-            value={searchParams.getAll("search").length === 1 ? searchParams.get("search")! : ""}
+            value={editableParams.getAll("search").length === 1 ? editableParams.get("search")! : ""}
             onChange={(e) => updateFilter("search", e.target.value)}
             placeholder={view === "table" ? "Search tasks..." : "Search features..."}
             className="h-9 flex-1 min-w-[200px] rounded-md border border-outline-variant bg-surface-container px-3 py-2 text-sm text-on-surface placeholder:text-on-surface-variant focus:outline-none focus:ring-2 focus:ring-primary/40 mobile-full-width"
