@@ -2,7 +2,6 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -39,15 +38,26 @@ beforeAll(async () => {
   agentId = registered.agent.id;
   apiKey = registered.plainApiKey;
 
-  const listener = createServer().listen(0, "127.0.0.1");
-  await once(listener, "listening");
-  const { port } = listener.address() as AddressInfo;
-  await new Promise<void>((resolve) => listener.close(() => resolve()));
-  app = await createHttpApplication({ logger: false });
+  // The assembly does not expose the raw server. Capture Fastify's bound
+  // address so the OS can allocate the port directly to this application.
+  const listeningPrefix = "Server listening at ";
+  let address: string | undefined;
+  app = await createHttpApplication({
+    logger: {
+      level: "info",
+      stream: {
+        write(line: string) {
+          const { msg } = JSON.parse(line) as { msg?: string };
+          if (msg?.startsWith(listeningPrefix)) address = msg.slice(listeningPrefix.length);
+        },
+      },
+    },
+  });
   await app.installPluginRoutes(getPluginRouteCatalog());
   await app.finalize();
-  await app.listen({ host: "127.0.0.1", port });
-  baseUrl = `http://127.0.0.1:${port}`;
+  await app.listen({ host: "127.0.0.1", port: 0 });
+  if (!address) throw new Error("Fastify did not report its listening address");
+  baseUrl = address;
 });
 
 afterAll(async () => {
