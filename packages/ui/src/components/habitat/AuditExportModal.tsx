@@ -16,9 +16,15 @@ export function AuditExportModal({ habitatId, open, onClose }: AuditExportModalP
   const isSessionActive = useSessionLiveness();
   const fieldId = useId();
   const mounted = useRef(false);
+  const activeRequest = useRef<AbortController | null>(null);
   useLayoutEffect(() => {
     mounted.current = true;
-    return () => { mounted.current = false; };
+    return () => {
+      mounted.current = false;
+      const request = activeRequest.current;
+      activeRequest.current = null;
+      request?.abort();
+    };
   }, []);
   const [format, setFormat] = useState<"csv" | "json" | "jsonl">("csv");
   const [since, setSince] = useState("");
@@ -26,8 +32,36 @@ export function AuditExportModal({ habitatId, open, onClose }: AuditExportModalP
   const [actions, setActions] = useState("");
   const [actorType, setActorType] = useState("");
   const [exporting, setExporting] = useState(false);
+  const previousOpen = useRef(open);
+  const resetFilters = () => {
+    setFormat("csv");
+    setSince("");
+    setUntil("");
+    setActions("");
+    setActorType("");
+  };
+
+  useLayoutEffect(() => {
+    if (open && !previousOpen.current && !activeRequest.current) resetFilters();
+    previousOpen.current = open;
+  }, [open]);
+
+  const closeDialog = () => {
+    if (!activeRequest.current) resetFilters();
+    onClose();
+  };
+
+  const cancelExport = () => {
+    const request = activeRequest.current;
+    activeRequest.current = null;
+    request?.abort();
+    setExporting(false);
+  };
 
   const handleExport = async () => {
+    if (activeRequest.current) return;
+    const request = new AbortController();
+    activeRequest.current = request;
     setExporting(true);
     try {
       const params: Record<string, string> = { format };
@@ -36,8 +70,8 @@ export function AuditExportModal({ habitatId, open, onClose }: AuditExportModalP
       if (actions) params.actions = actions;
       if (actorType) params.actorType = actorType;
 
-      const { blob, headers } = await api.audit.export(habitatId, params);
-      if (!mounted.current || !isSessionActive()) return;
+      const { blob, headers } = await api.audit.export(habitatId, params, request.signal);
+      if (!mounted.current || activeRequest.current !== request || !isSessionActive()) return;
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
@@ -59,17 +93,21 @@ export function AuditExportModal({ habitatId, open, onClose }: AuditExportModalP
       } else {
         notify.warning("Audit export completeness could not be determined.");
       }
+      resetFilters();
       onClose();
     } catch (err) {
-      if (!mounted.current || !isSessionActive()) return;
+      if (!mounted.current || activeRequest.current !== request || !isSessionActive()) return;
       notify.error((err as Error).message);
     } finally {
-      if (mounted.current) setExporting(false);
+      if (mounted.current && activeRequest.current === request) {
+        activeRequest.current = null;
+        setExporting(false);
+      }
     }
   };
 
   return (
-    <Dialog open={open} onClose={onClose}>
+    <Dialog open={open} onClose={closeDialog}>
       <DialogHeader>
         <DialogTitle>Export Audit Log</DialogTitle>
       </DialogHeader>
@@ -139,9 +177,11 @@ export function AuditExportModal({ habitatId, open, onClose }: AuditExportModalP
         </div>
       </DialogContent>
       <DialogFooter>
-        <Button variant="ghost" onClick={onClose} disabled={exporting}>
-          Cancel
-        </Button>
+        {exporting ? (
+          <Button variant="ghost" onClick={cancelExport}>Cancel export</Button>
+        ) : (
+          <Button variant="ghost" onClick={closeDialog}>Cancel</Button>
+        )}
         <Button variant="default" onClick={handleExport} disabled={exporting}>
           <Download className="h-3.5 w-3.5 mr-1.5" />
           {exporting ? "Exporting..." : "Export"}

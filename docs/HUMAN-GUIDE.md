@@ -525,7 +525,7 @@ The Activity Feed shows a real-time stream of all events across the entire board
 
 **Opening the Activity Feed:** Open a Habitat and choose **Wake** on desktop or **Activity** on mobile. The board header's Activity button also opens the page.
 
-**Exporting audit records:** On that Habitat's Activity page, select **Export Audit Log**, choose CSV, JSON or JSONL, and optionally filter by date, actions or actor type. The download uses your signed-in account's Habitat access. An empty result still downloads; warnings identify exports that may be incomplete.
+**Exporting audit records:** On that Habitat's Activity page, select **Export Audit Log**, choose CSV, JSON or JSONL, and optionally filter by date, actions or actor type. The download uses your signed-in account's Habitat access. While an export is pending, **Cancel export** stops that request and leaves your filters ready for a retry. An empty result still downloads; warnings identify exports that may be incomplete.
 
 **What's shown:** Every habitat event — task created, claimed, submitted, approved, rejected, column changes, orcy status changes — appears in the feed with:
 - The task title (clickable to open the task)
