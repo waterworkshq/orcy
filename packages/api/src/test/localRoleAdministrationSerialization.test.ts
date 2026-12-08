@@ -52,6 +52,7 @@ import { createCustomDefinition } from "../services/localRoleAdministration.js";
 import { listRevisionsForDefinitionWithClient } from "../repositories/roleFoundation.js";
 
 const WORKER = join(import.meta.dirname, "fixtures", "role-admin-race-worker.ts");
+const EXIT_WORKER = join(import.meta.dirname, "fixtures", "role-admin-exit-worker.mjs");
 
 interface WorkerMsg {
   type?: string;
@@ -76,9 +77,9 @@ interface OwnedWorker {
   dispose: () => Promise<void>;
 }
 
-function forkWorker(dbPath: string, args: string[]): OwnedWorker {
-  const child = fork(WORKER, [dbPath, ...args], {
-    execArgv: ["--import", "tsx"],
+function forkOwnedWorker(entrypoint: string, args: string[], execArgv: string[] = []): OwnedWorker {
+  const child = fork(entrypoint, args, {
+    execArgv,
     stdio: ["pipe", "pipe", "pipe", "ipc"],
   });
   const queue: WorkerMsg[] = [];
@@ -154,6 +155,10 @@ function forkWorker(dbPath: string, args: string[]): OwnedWorker {
       await exitedPromise;
     },
   };
+}
+
+function forkWorker(dbPath: string, args: string[]): OwnedWorker {
+  return forkOwnedWorker(WORKER, [dbPath, ...args], ["--import", "tsx"]);
 }
 
 async function waitForMarker(worker: OwnedWorker, marker: string, timeoutMs = 30_000): Promise<void> {
@@ -260,7 +265,9 @@ describe("R1 — cross-connection serialization of REAL governance commands", ()
     ["exit-code", /code 17.*forced worker failure/s],
     ["exit-signal", /SIGTERM.*forced worker failure/s],
   ])("reports %s promptly while waiting for a marker and reaps the worker", async (mode, message) => {
-    const worker = forkWorker(dbPath, [mode as string]);
+    // This test exercises the IPC and cleanup harness. The race fixture's
+    // TypeScript startup and database setup can exhaust its deadline before GO.
+    const worker = forkOwnedWorker(EXIT_WORKER, [mode as string]);
     const pid = worker.child.pid!;
     try {
       await worker.ready;

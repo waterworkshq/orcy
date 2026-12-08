@@ -4,7 +4,7 @@ import { Command } from "commander";
 import { getContext } from "./context.js";
 import { doctor } from "./doctor.js";
 import { updateInstall, uninstallAll, listInstall, serviceStatus } from "./lifecycle.js";
-import { installService, stopService, uninstallService } from "./service-installer.js";
+import { installService, stopService, uninstallManagedService } from "./service-installer.js";
 import { verify } from "./verify.js";
 import { shellQuote } from "./shell-quote.js";
 
@@ -44,13 +44,9 @@ program
   });
 
 /**
- * The `uninstall` command's action body (exported for command-boundary
- * tests). Runs the FULL cleanup, then maps the structured outcome to a
- * truthful exit code: a typed agent-deletion blocker (admin cleanup
- * required) or any removal failure exits 1; a normal uninstall — including
- * the existing unreachable-API policy — exits 0. Uses `process.exitCode`
- * (the `verify` command's pattern), never `process.exit`, so cleanup always
- * completes.
+ * Run the full uninstall action and map its outcome to the process exit code.
+ * Service teardown failures, removal failures, and agent-deletion blockers
+ * exit 1. Successful uninstall, including the unreachable-API case, exits 0.
  */
 export async function runUninstallCommand(opts: { yes?: boolean; purge?: boolean }): Promise<void> {
   const ctx = getContext();
@@ -143,7 +139,11 @@ service
   .description("Remove the service")
   .action(() => {
     const ctx = getContext();
-    uninstallService(ctx);
+    if (!uninstallManagedService(ctx)) {
+      console.error("Resolve the service error and retry `orcy-install service uninstall`.");
+      process.exitCode = 1;
+      return;
+    }
     console.log("Service removed.");
   });
 

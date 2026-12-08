@@ -179,7 +179,7 @@ test('concurrent start and timeout preserve a tracked recovering child', () => w
       };
       check();
     });
-    assert.match(run(home, ['stop']).stdout, /Stopped daemon/);
+    assert.match(run(home, ['stop']).stdout, /Sent stop signal to daemon/);
     pid = 0;
   } finally {
     if (!pid && launcher.exitCode === null && launcher.signalCode === null && existsSync(recordedChild(home))) pid = Number(readFileSync(recordedChild(home), 'utf8'));
@@ -204,7 +204,7 @@ test('ready daemon remains manageable and an existing live PID is preserved', ()
     assert.equal(alreadyRunning.status, 0);
     assert.match(alreadyRunning.stdout, /already running/);
     assert.equal(Number(readFileSync(pidFile(home), 'utf8')), pid);
-    assert.match(run(home, ['stop']).stdout, /Stopped daemon/);
+    assert.match(run(home, ['stop']).stdout, /Sent stop signal to daemon/);
     stopped = true;
   } finally { if (!stopped) { try { process.kill(pid, 'SIGKILL'); } catch {} } }
 }));
@@ -248,7 +248,7 @@ test('interrupting the launcher leaves the recovering child tracked and stoppabl
     assert.equal(await exited, 'SIGTERM');
     assert.match(run(home, ['status']).stdout, /starting/);
     assert.doesNotThrow(() => process.kill(pid, 0));
-    assert.match(run(home, ['stop']).stdout, /Stopped daemon/);
+    assert.match(run(home, ['stop']).stdout, /Sent stop signal to daemon/);
     pid = 0;
   } finally {
     if (!pid && launcher.exitCode === null && launcher.signalCode === null && existsSync(recordedChild(home))) pid = Number(readFileSync(recordedChild(home), 'utf8'));

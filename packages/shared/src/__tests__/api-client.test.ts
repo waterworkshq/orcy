@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { createApiClient, ApiClientError } from '../api-client.js';
+import { createApiClient, ApiClientError, type RequestOptions } from '../api-client.js';
 
 const BASE_URL = 'http://localhost:9999';
 
@@ -162,6 +162,100 @@ describe('createApiClient', () => {
       await client.get('/tasks');
       const callArgs = mockFetch.mock.calls[0][1] as Record<string, unknown>;
       expect(callArgs.headers).toEqual({});
+    });
+  });
+
+  describe('replay policy', () => {
+    const config = { baseUrl: BASE_URL, maxRetries: 1, baseDelay: 1 };
+
+    function connectionError(code: string) {
+      return Object.assign(new Error(code), { code });
+    }
+
+    it.each([
+      { cause: connectionError('UND_ERR_CONNECT_TIMEOUT'), uncertain: false },
+      { cause: new AggregateError([connectionError('ECONNREFUSED'), connectionError('EHOSTUNREACH')]), uncertain: false },
+      { cause: new AggregateError([connectionError('ECONNREFUSED'), connectionError('UND_ERR_SOCKET')]), uncertain: true },
+      { cause: new AggregateError([]), uncertain: true },
+      { cause: new Error('unknown cause'), uncertain: true },
+    ])('classifies a fetch failure on an unsafe write (uncertain=$uncertain)', async ({ cause, uncertain }) => {
+      const fetchError = new TypeError('fetch failed', { cause });
+      const mockFetch = vi.spyOn(globalThis, 'fetch').mockRejectedValue(fetchError);
+      const client = createApiClient({ ...config, replayPolicy: 'safe-methods' });
+      const result = await client.post('/write', {}).catch((error: unknown) => error);
+      expect(result).toMatchObject({ status: 0, cause: fetchError });
+      expect((result as ApiClientError).outcomeUncertain).toBe(uncertain ? true : undefined);
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps a served HTTP 408 distinct from a client deadline', async () => {
+      const mockFetch = vi.spyOn(globalThis, 'fetch')
+        .mockResolvedValue(new Response('Request Timeout', { status: 408 }));
+      const client = createApiClient({ ...config, replayPolicy: 'safe-methods' });
+      const result = await client.post('/write', {}).catch((error: unknown) => error);
+      expect(result).toMatchObject({ status: 408, message: 'API 408: Request Timeout' });
+      expect(result).not.toHaveProperty('outcomeUncertain');
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not mark a serialization abort as a dispatched write', async () => {
+      const mockFetch = vi.spyOn(globalThis, 'fetch');
+      const client = createApiClient({ ...config, replayPolicy: 'safe-methods' });
+      const result = await client.post('/write', {
+        toJSON() { throw new DOMException('serialization aborted', 'AbortError'); },
+      }).catch((error: unknown) => error);
+      expect(result).toBeInstanceOf(ApiClientError);
+      expect(result).not.toHaveProperty('outcomeUncertain');
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
+    it('preserves the legacy retry contract when policy is omitted', async () => {
+      const mockFetch = vi.spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(new Response('Unavailable', { status: 503 }))
+        .mockResolvedValueOnce(new Response(null, { status: 204 }));
+      await expect(createApiClient(config).post('/write')).resolves.toBeUndefined();
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(['POST', 'PUT', 'PATCH', 'DELETE'])('does not infer replay safety for %s from a header', async (method) => {
+      const mockFetch = vi.spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(new Response('Unavailable', { status: 503 }));
+      const client = createApiClient({ ...config, replayPolicy: 'safe-methods' });
+      await expect(client.request(method, '/write', {
+        headers: { 'Idempotency-Key': 'ignored-by-destination' },
+      })).rejects.toMatchObject({ status: 503, outcomeUncertain: true });
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('sends no request when the body of a replay-safe write fails to serialize', async () => {
+      const mockFetch = vi.spyOn(globalThis, 'fetch')
+        .mockResolvedValue(new Response(null, { status: 204 }));
+      const cause = new TypeError('Cannot serialize this body');
+      const client = createApiClient({ ...config, replayPolicy: 'safe-methods' });
+      const result = await client.request('POST', '/write', {
+        body: { toJSON() { throw cause; } },
+        replayPolicy: 'replay-safe',
+      }).then(() => undefined, (error: unknown) => error);
+      expect(mockFetch).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ status: 0, cause });
+    });
+
+    it('retains the first body and key throughout an explicit replay', async () => {
+      const body = { title: 'original' };
+      const headers = { 'Idempotency-Key': 'original' };
+      const options: RequestOptions = { body, headers, replayPolicy: 'replay-safe' };
+      const mockFetch = vi.spyOn(globalThis, 'fetch').mockImplementationOnce(async () => {
+        body.title = 'modified';
+        options.body = undefined;
+        headers['Idempotency-Key'] = 'modified';
+        return new Response('Unavailable', { status: 503 });
+      }).mockResolvedValueOnce(new Response(null, { status: 204 }));
+      const client = createApiClient({ ...config, replayPolicy: 'safe-methods' });
+      await expect(client.request('POST', '/write', options)).resolves.toBeUndefined();
+      expect(mockFetch).toHaveBeenNthCalledWith(2, `${BASE_URL}/write`, expect.objectContaining({
+        body: '{"title":"original"}',
+        headers: expect.objectContaining({ 'Idempotency-Key': 'original', 'Content-Type': 'application/json' }),
+      }));
     });
   });
 });

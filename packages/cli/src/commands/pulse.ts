@@ -1,5 +1,6 @@
 import { api } from "../client.js";
 import { SIGNAL_TYPES } from "@orcy/shared";
+import { reportUncertainWrite } from "../error-handler.js";
 
 /** Alias of {@link SIGNAL_TYPES} typed as a readonly string array for CLI validation use. */
 const VALID_SIGNAL_TYPES: readonly string[] = SIGNAL_TYPES;
@@ -46,6 +47,7 @@ export function registerPulseCommands(program: any) {
           process.exit(1);
         }
       } catch (err: any) {
+        if (reportUncertainWrite(err)) return;
         console.error(`Failed to post signal: ${err.message}`);
         process.exit(1);
       }
@@ -158,6 +160,7 @@ export function registerPulseCommands(program: any) {
         const result = await api.post<any>(`/api/habitats/${options.board}/insights`, body);
         console.log(JSON.stringify(result, null, 2));
       } catch (err: any) {
+        if (reportUncertainWrite(err)) return;
         console.error(`Failed to promote insight: ${err.message}`);
         process.exit(1);
       }
@@ -175,6 +178,7 @@ export function registerPulseCommands(program: any) {
         );
         console.log(JSON.stringify(result, null, 2));
       } catch (err: any) {
+        if (reportUncertainWrite(err)) return;
         console.error(`Failed to deactivate insight: ${err.message}`);
         process.exit(1);
       }

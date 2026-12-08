@@ -5,7 +5,12 @@ import * as columnRepo from "../repositories/column.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as missionRepo from "../repositories/mission.js";
 import * as taskRepo from "../repositories/task.js";
-import { getEventsByHabitatId, getHabitatStats } from "../repositories/events/event-habitat.js";
+import {
+  getEventsByHabitatId,
+  getHabitatStats,
+  getTaskEventCountsByPeriods,
+} from "../repositories/events/event-habitat.js";
+import { periodRangeBounds } from "../repositories/events/stats-helpers.js";
 import { agents, columns, habitats, missions, taskEvents, tasks } from "../db/schema/index.js";
 
 function minutesAgo(minutes: number): string {
@@ -47,7 +52,7 @@ function insertEvent(input: {
   taskId: string;
   actorType?: "human" | "agent" | "system";
   actorId?: string;
-  action: "created" | "claimed" | "started" | "completed" | "moved" | "updated";
+  action: "created" | "claimed" | "started" | "approved" | "rejected" | "completed" | "moved" | "updated";
   timestamp: string;
   fromColumnId?: string | null;
   toColumnId?: string | null;
@@ -223,6 +228,140 @@ describe("event-board repository", () => {
 
       expect(result.total).toBe(1);
       expect(result.events.map((event) => event.id)).toEqual(["new-event"]);
+    });
+
+    it("applies the end-exclusive until filter", () => {
+      const fixture = createHabitatFixture("Until");
+      insertEvent({
+        id: "in-window",
+        taskId: fixture.task.id,
+        action: "created",
+        timestamp: "2026-01-01T12:00:00.000Z",
+      });
+      insertEvent({
+        id: "at-boundary",
+        taskId: fixture.task.id,
+        action: "updated",
+        timestamp: "2026-01-02T00:00:00.000Z",
+      });
+
+      const result = getEventsByHabitatId(fixture.habitat.id, 10, 0, {
+        since: "2026-01-01T00:00:00.000Z",
+        until: "2026-01-02T00:00:00.000Z",
+      });
+
+      expect(result.total).toBe(1);
+      expect(result.events.map((event) => event.id)).toEqual(["in-window"]);
+    });
+
+    it("skips the total count query when includeTotal is false while preserving page order and default totals", () => {
+      const fixture = createHabitatFixture("Skip Total");
+      insertEvent({ id: "e1", taskId: fixture.task.id, action: "created", timestamp: "2026-01-01T00:00:00.000Z" });
+      insertEvent({ id: "e2", taskId: fixture.task.id, action: "claimed", timestamp: "2026-01-02T00:00:00.000Z" });
+      insertEvent({ id: "e3", taskId: fixture.task.id, action: "completed", timestamp: "2026-01-03T00:00:00.000Z" });
+
+      const selectSpy = vi.spyOn(getDb(), "select");
+      const withTotal = getEventsByHabitatId(fixture.habitat.id, 2, 0);
+      const callsWithTotal = selectSpy.mock.calls.length;
+      selectSpy.mockClear();
+
+      const withoutTotal = getEventsByHabitatId(fixture.habitat.id, 2, 0, { includeTotal: false });
+      const callsWithoutTotal = selectSpy.mock.calls.length;
+      selectSpy.mockRestore();
+
+      expect(withTotal.total).toBe(3);
+      expect(withTotal.events.map((e) => e.id)).toEqual(["e3", "e2"]);
+      expect(withoutTotal.total).toBe(0);
+      expect(withoutTotal.events.map((e) => e.id)).toEqual(["e3", "e2"]);
+      expect(callsWithoutTotal).toBe(callsWithTotal - 1);
+    });
+  });
+
+  describe("getTaskEventCountsByPeriods", () => {
+    it("short-circuits to zero counts when the habitat has no missions", () => {
+      const habitat = habitatRepo.createHabitat({ name: "No Missions" });
+      const counts = getTaskEventCountsByPeriods(habitat.id, [
+        { period: "p1", from: "2026-01-01T00:00:00.000Z", to: "2026-01-08T00:00:00.000Z" },
+      ]);
+
+      expect(counts.get("p1")).toEqual({ tasksCompleted: 0, tasksCreated: 0, tasksRejected: 0 });
+    });
+
+    it("counts completed, approved, created, and rejected actions per end-exclusive period within the habitat", () => {
+      const target = createHabitatFixture("Target Counts");
+      const other = createHabitatFixture("Other Counts");
+      const periods = [
+        { period: "recent", from: "2026-01-08T00:00:00.000Z", to: "2026-01-15T00:00:00.000Z" },
+        { period: "older", from: "2026-01-01T00:00:00.000Z", to: "2026-01-08T00:00:00.000Z" },
+      ];
+
+      insertEvent({ id: "t-before", taskId: target.task.id, action: "completed", timestamp: "2025-12-31T23:59:59.999Z" });
+      insertEvent({ id: "t-old-approved", taskId: target.task.id, action: "approved", timestamp: "2026-01-01T00:00:00.000Z" });
+      insertEvent({ id: "t-old-rejected", taskId: target.task.id, action: "rejected", timestamp: "2026-01-07T23:59:59.999Z" });
+      insertEvent({ id: "t-old-claimed", taskId: target.task.id, action: "claimed", timestamp: "2026-01-05T00:00:00.000Z" });
+      insertEvent({ id: "t-recent-created", taskId: target.task.id, action: "created", timestamp: "2026-01-08T00:00:00.000Z" });
+      insertEvent({ id: "t-recent-completed", taskId: target.task.id, action: "completed", timestamp: "2026-01-10T00:00:00.000Z" });
+      insertEvent({ id: "t-at-end", taskId: target.task.id, action: "completed", timestamp: "2026-01-15T00:00:00.000Z" });
+      insertEvent({ id: "t-other", taskId: other.task.id, action: "completed", timestamp: "2026-01-10T00:00:00.000Z" });
+
+      const counts = getTaskEventCountsByPeriods(target.habitat.id, periods);
+
+      expect(counts.get("recent")).toEqual({ tasksCompleted: 1, tasksCreated: 1, tasksRejected: 0 });
+      expect(counts.get("older")).toEqual({ tasksCompleted: 1, tasksCreated: 0, tasksRejected: 1 });
+    });
+
+    it("normalizes space-separated datetime('now') and offset task timestamps against ISO period bounds", () => {
+      const target = createHabitatFixture("Normalized Task Format");
+      const periods = [
+        { period: "recent", from: "2026-01-08T00:00:00.000Z", to: "2026-01-15T00:00:00.000Z" },
+        { period: "older", from: "2026-01-01T00:00:00.000Z", to: "2026-01-08T00:00:00.000Z" },
+      ];
+
+      insertEvent({ id: "space-at-start", taskId: target.task.id, action: "created", timestamp: "2026-01-08 00:00:00" });
+      insertEvent({ id: "offset-in-older", taskId: target.task.id, action: "approved", timestamp: "2026-01-08T05:29:59+05:30" });
+      insertEvent({ id: "space-at-end", taskId: target.task.id, action: "completed", timestamp: "2026-01-15 00:00:00" });
+
+      const counts = getTaskEventCountsByPeriods(target.habitat.id, periods);
+      expect(counts.get("recent")).toEqual({ tasksCompleted: 0, tasksCreated: 1, tasksRejected: 0 });
+      expect(counts.get("older")).toEqual({ tasksCompleted: 1, tasksCreated: 0, tasksRejected: 0 });
+    });
+
+    it("guards empty period lists in periodRangeBounds and aggregate queries", () => {
+      const target = createHabitatFixture("Empty Periods");
+      expect(() => periodRangeBounds([])).toThrow("periodRangeBounds requires at least one period");
+      expect(getTaskEventCountsByPeriods(target.habitat.id, []).size).toBe(0);
+    });
+
+    it("normalizes noncanonical stored ISO values equivalently to SQLite strftime", () => {
+      const target = createHabitatFixture("Noncanonical ISO Task");
+      const periods = [
+        { period: "older", from: "2025-12-07T00:00:00.000Z", to: "2025-12-08T00:00:00.000Z" },
+        { period: "newer", from: "2025-12-08T00:00:00.000Z", to: "2025-12-09T00:00:00.000Z" },
+        { period: "feb", from: "2025-02-28T00:00:00.000Z", to: "2025-03-01T00:00:00.000Z" },
+        { period: "mar", from: "2025-03-01T00:00:00.000Z", to: "2025-03-02T00:00:00.000Z" },
+      ];
+
+      insertEvent({ id: "t-24h", taskId: target.task.id, action: "created", timestamp: "2025-12-07T24:00:00.000Z" });
+      insertEvent({ id: "t-bad-sec", taskId: target.task.id, action: "created", timestamp: "2025-12-07T12:08:99.000Z" });
+      insertEvent({ id: "t-canon", taskId: target.task.id, action: "created", timestamp: "2025-12-08T12:08:00.000Z" });
+      insertEvent({ id: "t-nonleap", taskId: target.task.id, action: "completed", timestamp: "2025-02-29T12:00:00.000Z" });
+
+      const counts = getTaskEventCountsByPeriods(target.habitat.id, periods);
+      expect(counts.get("older")).toEqual({ tasksCompleted: 0, tasksCreated: 0, tasksRejected: 0 });
+      expect(counts.get("newer")).toEqual({ tasksCompleted: 0, tasksCreated: 2, tasksRejected: 0 });
+      expect(counts.get("feb")).toEqual({ tasksCompleted: 0, tasksCreated: 0, tasksRejected: 0 });
+      expect(counts.get("mar")).toEqual({ tasksCompleted: 1, tasksCreated: 0, tasksRejected: 0 });
+
+      const febPage = getEventsByHabitatId(target.habitat.id, 10, 0, {
+        since: "2025-02-28T00:00:00.000Z",
+        until: "2025-03-01T00:00:00.000Z",
+      });
+      expect(febPage.events).toEqual([]);
+      const marPage = getEventsByHabitatId(target.habitat.id, 10, 0, {
+        since: "2025-03-01T00:00:00.000Z",
+        until: "2025-03-02T00:00:00.000Z",
+      });
+      expect(marPage.events.map((e) => e.id)).toEqual(["t-nonleap"]);
     });
   });
 

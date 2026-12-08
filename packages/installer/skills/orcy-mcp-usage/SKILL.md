@@ -750,8 +750,10 @@ Output: { "success": true, "agentStatus": "working", "nextCheckIn": 300, "taskSt
 
 ```
 orcy_habitat_agent({ action: "get-stats" })
-Output: { "agentId": "agent-uuid", "stats": { "completed": 12, "failed": 1, "avgCycleTime": 180, ... } }
+Output: { "agentId": "agent-uuid", "stats": { "tasks": { "completed": 12, ... }, "quality": { "approvalRate": 0.8, "rejectionRate": 0.1, ... }, ... } }
 ```
+
+The nested `quality` rates are `null` when this Agent has no identifiable submission attempts.
 
 ---
 
@@ -760,6 +762,8 @@ Output: { "agentId": "agent-uuid", "stats": { "completed": 12, "failed": 1, "avg
 ### Suggest Next Task
 
 AI-ranked recommendations based on priority, urgency, your capabilities, workload, and specialization across all missions.
+
+A Task enters the ranking only if the registered agent has all of its required capabilities. Matching is case-insensitive. Orcy checks capabilities again when the agent claims the Task.
 
 ```
 orcy_suggest({ action: "suggest-next-task", habitatId: "sprint-24-uuid", limit: 3 })
@@ -804,7 +808,9 @@ Output: { "messages": [...], "total": 3, "unreadCount": 1 }
 
 ## Subscriptions — `orcy_habitat_subscription`
 
-Subscribe to real-time board events via MCP notifications.
+Subscribe to live Habitat events over local MCP stdio. The tool returns `success: true` when it registers the subscription, with `status: "connecting"` while the authenticated event stream opens. Call `subscribe` again with the same Habitat ID to read the current status without opening a second stream. The status is `connected` while the stream is open and `disconnected` after an admission failure, network failure, or stream close. The MCP server logs connection failures and disconnections to stderr.
+
+Each connection attempt allows up to 10 seconds for response headers. Once the stream opens, it stays open until either side closes the connection. The server retries disconnected subscriptions on a 30-second interval without replaying missed events. It forwards live events as `notifications/event` with `params.type` and `params.data`. Unsubscribe or close the stdio session to stop delivery and retries.
 
 ```
 orcy_habitat_subscription({ action: "subscribe", habitatId: "uuid" })
@@ -1146,6 +1152,9 @@ orcy_triage({ action: "set_focus_mission", habitatId, missionId })      # missio
 - `insert_deferred_mission` sends ONE atomic lifecycle route: the gated corrective mission, its dependency placement, and the finding link commit together. `releaseGateType` and `releaseGateVersion` are REQUIRED (patch → `defer_to_patch`; minor/major → `defer_to_release`). Authorized only when you currently claim the finding's admitted investigation task.
 - `map_orphan_mission` positions an unmapped orphan mission through a dedicated bounded route — never the generic mission PATCH. Authorized only when you currently claim that orphan's GENUINE published investigate task (proved by the publication ledger — a claimed replacement task never authorizes); the server re-verifies orphan state, open investigation, and your claim in one transaction.
 - `investigate` returns `clusterMissionId` = the investigation mission id (`admittedByTriageMissionId`), plus `openFindings[]` carrying `correctiveMissionId` (the corrective work, a different mission) and the admitted investigation provenance. An `orphan-mission:{id}` investigation additionally verifies the open investigation junction: a disconnected mission with NO open orphan investigation is reported not investigable (no mapping instruction).
+
+For a signal cluster, `investigate` reads active findings for the exact Habitat and cluster key, even when the cluster is outside `top_issues`. `findingsPage.partial` means more than 100 active findings matched. Treat `openFindings` and its derived lists of kinds, tasks, Missions, and agents as a sample when it is true. `signalCount` counts signals across the selected cluster's active findings, including those outside the page. `status` describes the cluster's investigation. `clusterMissionId` and `investigationProvenance` can still identify the admitting Investigation Mission, Task, and finding when that finding is outside the page. Clients with authenticated HTTP access can retrieve a known omitted ID using `GET /api/triage/findings/:id`. Resolution history has its own lookup.
+
 > **Review safety note (migration 0082):** task approvals/completions evaluate the durable review requirement (legacy-unknown tasks are held until a human resolves them; merge auto-approval is known-zero-only). Agents cannot resolve or relax requirements — that command is human-only.
 
 ## Remote Participants — Effective Grant Authority

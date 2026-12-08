@@ -24,7 +24,8 @@ import {
   projectReviewersWithClient,
 } from "../../repositories/reviewSafety.js";
 import { emitTransition, emitTransitionNonRequired } from "./transition-emitter.js";
-import { guardTransitionTop } from "./transitionBudget.js";
+import { createReviewAttemptEvent } from "../../repositories/events/review-attempt-event.js";
+import { guardTransitionTop, habitatIdForTaskWithClient } from "./transitionBudget.js";
 import { failTaskWithEffects } from "../effects/failureEffects.js";
 import { requestEffectDeliveryPass } from "../effects/effectDeliverer.js";
 
@@ -298,7 +299,27 @@ export function submitTask(
     };
   }
 
-  const task = taskRepo.submitTask(taskId, agentId, result, artifacts, expectedExecutionToken);
+  let eventId: string | undefined;
+  const task = taskRepo.submitTask(
+    taskId, agentId, result, artifacts, expectedExecutionToken,
+    (tx, submitted) => {
+      eventId = createReviewAttemptEvent(
+        tx,
+        {
+          taskId,
+          action: "submitted",
+          actorType: "agent",
+          actorId: agentId,
+          fromStatus: "in_progress",
+          toStatus: "submitted",
+          metadata: { result },
+        },
+        getRequirementWithClient(tx, taskId),
+        habitatIdForTaskWithClient(tx, taskId),
+        submitted.submittedAt,
+      ).id;
+    },
+  );
   if (!task) return { task: null };
 
   const habitatId = getHabitatId(task);
@@ -310,6 +331,7 @@ export function submitTask(
   }
 
   emitTransition(taskId, "submitted", habitatId, {
+    existingEventId: eventId,
     actorType: "agent",
     actorId: agentId,
     oldStatus: current.status,
@@ -550,6 +572,7 @@ export function approveTask(
   const habitatId = getHabitatId(task);
 
   emitTransition(taskId, "approved", habitatId, {
+    existingEventId: result.eventId,
     actorType: reviewerType,
     actorId: reviewerId,
     reviewerId,
@@ -632,6 +655,7 @@ export function rejectTask(
   // zero matched rows) is the terminal-loss signal.
   const db = getDb();
   let task: Task | null = null;
+  let eventId: string | undefined;
   db.run(sql`BEGIN IMMEDIATE`);
   try {
     const now = taskRepo.getTaskById(taskId);
@@ -692,6 +716,20 @@ export function rejectTask(
         provenance: chatProvenance ? { chat: chatProvenance } : null,
       });
     }
+    eventId = createReviewAttemptEvent(
+      db,
+      {
+        taskId,
+        action: "rejected",
+        actorType: reviewerType,
+        actorId: reviewerId,
+        fromStatus: "submitted",
+        toStatus: "rejected",
+        metadata: withChatProvenance({ reason }, chatProvenance),
+      },
+      rejectionRequirement,
+      habitatIdForTaskWithClient(db, taskId),
+    ).id;
     db.run(sql`COMMIT`);
   } catch (err) {
     try {
@@ -706,6 +744,7 @@ export function rejectTask(
   const habitatId = getHabitatId(task);
 
   emitTransition(taskId, "rejected", habitatId, {
+    existingEventId: eventId,
     actorType: reviewerType,
     actorId: reviewerId,
     reviewerId,

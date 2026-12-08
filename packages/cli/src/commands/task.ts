@@ -129,7 +129,11 @@ export function registerTaskCommands(program: any) {
         }
         let publication: any;
         try {
-          publication = await api.post<any>(`/api/missions/${missionId}/task-publications`, body);
+          publication = await api.post<any>(
+            `/api/missions/${encodeURIComponent(missionId)}/task-publications`,
+            body,
+            "replay-safe",
+          );
         } catch (err) {
           const refused = refusedPublication(err);
           if (refused) throw refusalError(refused, attemptKey);
@@ -538,7 +542,11 @@ export function registerTaskCommands(program: any) {
     .action(
       withErrorHandling(async (taskId: string) => {
         const normId = normalizeTaskId(taskId);
-        const result = await api.post<any>(`/api/tasks/${normId}/quality-checklist/validate`);
+        const result = await api.post<any>(
+          `/api/tasks/${encodeURIComponent(normId)}/quality-checklist/validate`,
+          undefined,
+          "replay-safe",
+        );
         console.log(JSON.stringify(result, null, 2));
       }),
     );

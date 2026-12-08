@@ -2,26 +2,28 @@ import { logger } from './logger.js';
 import type { KanbanApiClient } from './api.js';
 import { getOrcyConfig } from '@orcy/shared';
 
+type ConnectionStatus = 'connecting' | 'connected' | 'disconnected';
+
 interface Subscription {
-  boardId: string;
+  habitatId: string;
   agentId: string;
-  active: boolean;
-  lastEventSeq: number;
+  status: ConnectionStatus;
   abortController: AbortController;
-  pollTimer: ReturnType<typeof setInterval> | null;
+  retryTimer: ReturnType<typeof setInterval>;
 }
 
 interface MCPNotification {
-  jsonrpc: '2.0';
-  method: string;
+  method: 'notifications/event';
   params: {
     type: string;
     data: unknown;
   };
 }
 
-type NotificationSender = (notification: MCPNotification) => void;
+type NotificationSender = (notification: MCPNotification) => Promise<void>;
 
+const RECONNECT_INTERVAL_MS = 30_000;
+const HANDSHAKE_TIMEOUT_MS = 10_000;
 const subscriptions = new Map<string, Subscription>();
 
 let notificationSender: NotificationSender | null = null;
@@ -32,170 +34,169 @@ export function setNotificationSender(sender: NotificationSender): void {
 
 export function subscribe(
   client: KanbanApiClient,
-  boardId: string,
+  habitatId: string,
   agentId: string
-): { success: boolean; message: string } {
-  const key = `${agentId}:${boardId}`;
-
-  const existing = subscriptions.get(key);
-  if (existing) {
-    return { success: true, message: `Already subscribed to board ${boardId}` };
+): { success: boolean; message: string; status?: ConnectionStatus } {
+  const sendNotification = notificationSender;
+  if (!sendNotification) {
+    return { success: false, message: 'MCP connection is closed' };
   }
 
-  const abortController = new AbortController();
+  const key = `${agentId}:${habitatId}`;
+  const existing = subscriptions.get(key);
+  if (existing) {
+    return {
+      success: true,
+      message: `Already registered for events from Habitat ${habitatId}`,
+      status: existing.status,
+    };
+  }
 
+  const connect = () => {
+    if (subscription.status === 'disconnected' && !subscription.abortController.signal.aborted) {
+      void streamEvents(client, subscription, sendNotification);
+    }
+  };
   const subscription: Subscription = {
-    boardId,
+    habitatId,
     agentId,
-    active: true,
-    lastEventSeq: 0,
-    abortController,
-    pollTimer: null,
+    status: 'disconnected',
+    abortController: new AbortController(),
+    retryTimer: setInterval(connect, RECONNECT_INTERVAL_MS),
   };
 
   subscriptions.set(key, subscription);
+  connect();
 
-  startEventPolling(client, subscription);
-
-  logger.info('subscription_created', { boardId, agentId });
-  return { success: true, message: `Subscribed to events for board ${boardId}` };
+  logger.info('subscription_created', { habitatId, agentId });
+  return {
+    success: true,
+    message: `Registered for events from Habitat ${habitatId}`,
+    status: subscription.status,
+  };
 }
 
-export function unsubscribe(boardId: string, agentId: string): { success: boolean; message: string } {
-  const key = `${agentId}:${boardId}`;
+export function unsubscribe(habitatId: string, agentId: string): { success: boolean; message: string } {
+  const key = `${agentId}:${habitatId}`;
   const subscription = subscriptions.get(key);
 
   if (!subscription) {
-    return { success: false, message: `Not subscribed to board ${boardId}` };
+    return { success: false, message: `Not subscribed to Habitat ${habitatId}` };
   }
 
-  subscription.active = false;
-  subscription.abortController.abort();
-
-  if (subscription.pollTimer) {
-    clearInterval(subscription.pollTimer);
-  }
-
+  stop(subscription);
   subscriptions.delete(key);
-
-  logger.info('subscription_removed', { boardId, agentId });
-  return { success: true, message: `Unsubscribed from board ${boardId}` };
+  logger.info('subscription_removed', { habitatId, agentId });
+  return { success: true, message: `Unsubscribed from Habitat ${habitatId}` };
 }
 
-export function getSubscription(boardId: string, agentId: string): Subscription | undefined {
-  return subscriptions.get(`${agentId}:${boardId}`);
+export function getSubscription(habitatId: string, agentId: string): Subscription | undefined {
+  return subscriptions.get(`${agentId}:${habitatId}`);
 }
 
 export function getActiveSubscriptions(agentId: string): Subscription[] {
-  const result: Subscription[] = [];
-  for (const sub of subscriptions.values()) {
-    if (sub.agentId === agentId && sub.active) {
-      result.push(sub);
-    }
-  }
-  return result;
+  return [...subscriptions.values()].filter((sub) => sub.agentId === agentId);
 }
 
 export function cleanupAll(): void {
-  for (const [key, sub] of subscriptions) {
-    sub.active = false;
-    sub.abortController.abort();
-    if (sub.pollTimer) {
-      clearInterval(sub.pollTimer);
-    }
-    subscriptions.delete(key);
+  notificationSender = null;
+  for (const subscription of subscriptions.values()) {
+    stop(subscription);
   }
+  subscriptions.clear();
 }
 
-function startEventPolling(client: KanbanApiClient, subscription: Subscription): void {
-  const poll = async () => {
-    if (!subscription.active || !notificationSender) return;
+function stop(subscription: Subscription): void {
+  clearInterval(subscription.retryTimer);
+  subscription.abortController.abort();
+}
+
+async function streamEvents(
+  client: KanbanApiClient,
+  subscription: Subscription,
+  sendNotification: NotificationSender,
+): Promise<void> {
+  const { habitatId, agentId, abortController: { signal } } = subscription;
+  const context = { habitatId, agentId };
+  subscription.status = 'connecting';
+
+  try {
+    const url = `${client.getBaseUrl()}/sse/habitats/${encodeURIComponent(habitatId)}/stream`;
+    const { apiKey } = getOrcyConfig();
+    const handshake = new AbortController();
+    const handshakeTimer = setTimeout(() => {
+      handshake.abort(new Error('Timed out waiting for SSE response headers'));
+    }, HANDSHAKE_TIMEOUT_MS);
+    const response = await fetch(url, {
+      headers: {
+        Accept: 'text/event-stream',
+        ...(apiKey ? { 'X-Agent-API-Key': apiKey } : {}),
+      },
+      signal: AbortSignal.any([signal, handshake.signal]),
+    }).finally(() => clearTimeout(handshakeTimer));
+    if (signal.aborted) return;
+
+    const mediaType = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
+    if (!response.ok || mediaType !== 'text/event-stream' || !response.body) {
+      logger.warn('sse_connect_failed', { ...context, status: response.status, mediaType });
+      await response.body?.cancel();
+      return;
+    }
+
+    subscription.status = 'connected';
+    logger.info('sse_connected', context);
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
 
     try {
-      const sseUrl = `${client.getBaseUrl()}/sse/boards/${subscription.boardId}/stream`;
-      const { apiKey } = getCredentials();
-
-      const response = await fetch(sseUrl, {
-        headers: {
-          'Accept': 'text/event-stream',
-          ...(apiKey ? { 'X-Agent-API-Key': apiKey } : {}),
-        },
-        signal: subscription.abortController.signal,
-      });
-
-      if (!response.ok) {
-        logger.warn('sse_connect_failed', {
-          boardId: subscription.boardId,
-          status: response.status,
-        });
-        return;
-      }
-
-      const reader = response.body?.getReader();
-      if (!reader) return;
-
-      const decoder = new TextDecoder();
-      let buffer = '';
-
-      while (subscription.active) {
+      while (!signal.aborted) {
         const { done, value } = await reader.read();
         if (done) break;
 
         buffer += decoder.decode(value, { stream: true });
-
         const lines = buffer.split('\n');
         buffer = lines.pop() ?? '';
 
         for (const line of lines) {
-          if (line.startsWith('data: ')) {
-            const jsonStr = line.slice(6).trim();
-            if (!jsonStr) continue;
+          // A read can complete, or a notification send can settle, after cancellation.
+          if (signal.aborted) return;
+          if (!line.startsWith('data: ')) continue;
+          const payload = line.slice(6).trim();
+          if (!payload) continue;
 
-            try {
-              const event = JSON.parse(jsonStr);
+          let event: MCPNotification['params'];
+          try {
+            event = JSON.parse(payload);
+            if (typeof event?.type !== 'string') throw new Error('Missing event type');
+          } catch {
+            logger.warn('sse_parse_error', { ...context, payloadLength: payload.length });
+            continue;
+          }
+          if (event.type === 'connected') continue;
 
-              if (event.type === 'connected') continue;
-
-              notificationSender!({
-                jsonrpc: '2.0',
-                method: 'notifications/event',
-                params: {
-                  type: event.type,
-                  data: event.data,
-                },
-              });
-
-              subscription.lastEventSeq++;
-            } catch {
-              logger.warn('sse_parse_error', { line: jsonStr.slice(0, 100) });
+          try {
+            await sendNotification({
+              method: 'notifications/event',
+              params: { type: event.type, data: event.data },
+            });
+          } catch (err) {
+            if (!signal.aborted) {
+              logger.warn('sse_notification_failed', { ...context, error: (err as Error).message });
             }
           }
         }
       }
-
+    } finally {
       reader.releaseLock();
-    } catch (err) {
-      if ((err as Error).name === 'AbortError') return;
-      logger.error('sse_poll_error', {
-        boardId: subscription.boardId,
-        error: (err as Error).message,
-      });
     }
-  };
-
-  poll();
-
-  subscription.pollTimer = setInterval(() => {
-    if (subscription.active) {
-      poll();
+    if (!signal.aborted) logger.warn('sse_disconnected', context);
+  } catch (err) {
+    if (!signal.aborted) {
+      const message = subscription.status === 'connected' ? 'sse_disconnected' : 'sse_connect_failed';
+      logger.warn(message, { ...context, error: (err as Error).message });
     }
-  }, 30_000);
-}
-
-function getCredentials(): { apiKey: string; agentId: string } {
-  const config = getOrcyConfig();
-  return {
-    apiKey: config.apiKey,
-    agentId: config.agentId,
-  };
+  } finally {
+    subscription.status = 'disconnected';
+  }
 }

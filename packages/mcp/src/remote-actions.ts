@@ -47,6 +47,8 @@ export type RemoteMcpAction =
  */
 export interface RemoteActionDescriptor {
   method: "GET" | "POST";
+  /** Explicit opt-in for writes using idempotentRemoteWrite on the server. */
+  replayPolicy?: "replay-safe";
   path: (params: Record<string, string>) => string;
   bodyFrom?: (params: Record<string, unknown>) => unknown;
   /**
@@ -134,49 +136,57 @@ export const REMOTE_MCP_ACTIONS: Record<RemoteMcpAction, RemoteActionDescriptor>
   },
   "tasks.addComment": {
     method: "POST",
-    path: (p) => `/api/shared/tasks/${p.taskId}/comments`,
+    replayPolicy: "replay-safe",
+    path: (p) => `/api/shared/tasks/${encodeURIComponent(p.taskId)}/comments`,
     bodyFrom: (p) => ({ content: p.content, parentId: p.parentId }),
     requiredScope: "comment",
   },
   "missions.addComment": {
     method: "POST",
-    path: (p) => `/api/shared/missions/${p.missionId}/comments`,
+    replayPolicy: "replay-safe",
+    path: (p) => `/api/shared/missions/${encodeURIComponent(p.missionId)}/comments`,
     bodyFrom: (p) => ({ content: p.content, parentId: p.parentId }),
     requiredScope: "comment",
   },
   "tasks.claim": {
     method: "POST",
-    path: (p) => `/api/shared/tasks/${p.taskId}/claim`,
+    replayPolicy: "replay-safe",
+    path: (p) => `/api/shared/tasks/${encodeURIComponent(p.taskId)}/claim`,
     bodyFrom: () => ({}),
     requiredScope: "claim",
   },
   "tasks.heartbeat": {
     method: "POST",
-    path: (p) => `/api/shared/tasks/${p.taskId}/heartbeat`,
+    replayPolicy: "replay-safe",
+    path: (p) => `/api/shared/tasks/${encodeURIComponent(p.taskId)}/heartbeat`,
     bodyFrom: (p) => ({ progress: p.progress }),
     requiredScope: "heartbeat",
   },
   "tasks.submit": {
     method: "POST",
-    path: (p) => `/api/shared/tasks/${p.taskId}/submit`,
+    replayPolicy: "replay-safe",
+    path: (p) => `/api/shared/tasks/${encodeURIComponent(p.taskId)}/submit`,
     bodyFrom: (p) => ({ result: p.result, artifacts: p.artifacts ?? [] }),
     requiredScope: "submit",
   },
   "tasks.release": {
     method: "POST",
-    path: (p) => `/api/shared/tasks/${p.taskId}/release`,
+    replayPolicy: "replay-safe",
+    path: (p) => `/api/shared/tasks/${encodeURIComponent(p.taskId)}/release`,
     bodyFrom: (p) => ({ reason: p.reason }),
     requiredScope: "release",
   },
   "tasks.addEvidenceLink": {
     method: "POST",
-    path: (p) => `/api/shared/tasks/${p.taskId}/evidence-links`,
+    replayPolicy: "replay-safe",
+    path: (p) => `/api/shared/tasks/${encodeURIComponent(p.taskId)}/evidence-links`,
     bodyFrom: (p) => ({ url: p.url, metadata: p.metadata ?? {} }),
     requiredScope: "evidence_link",
   },
   "missions.postPulse": {
     method: "POST",
-    path: (p) => `/api/shared/missions/${p.missionId}/pulse`,
+    replayPolicy: "replay-safe",
+    path: (p) => `/api/shared/missions/${encodeURIComponent(p.missionId)}/pulse`,
     bodyFrom: (p) => ({
       signalType: p.signalType,
       subject: p.subject,
@@ -188,13 +198,15 @@ export const REMOTE_MCP_ACTIONS: Record<RemoteMcpAction, RemoteActionDescriptor>
   },
   "notifications.ack": {
     method: "POST",
-    path: (p) => `/api/shared/notifications/deliveries/${p.deliveryId}/ack`,
+    replayPolicy: "replay-safe",
+    path: (p) => `/api/shared/notifications/deliveries/${encodeURIComponent(p.deliveryId)}/ack`,
     bodyFrom: () => ({}),
     requiredScope: "notification.write",
   },
   "notifications.snooze": {
     method: "POST",
-    path: (p) => `/api/shared/notifications/deliveries/${p.deliveryId}/snooze`,
+    replayPolicy: "replay-safe",
+    path: (p) => `/api/shared/notifications/deliveries/${encodeURIComponent(p.deliveryId)}/snooze`,
     bodyFrom: (p) => ({ snoozedUntil: p.snoozedUntil }),
     requiredScope: "notification.write",
   },

@@ -301,25 +301,20 @@ describe('agent dispatch get-stats', () => {
       },
     });
     const mockStats = {
-      completed: 42,
-      failed: 3,
-      avgCycleTime: 15.5,
-      rejectionRate: 0.05,
-      throughput: 8.2,
-      streak: 12,
+      agentId: 'agent-1',
+      agentName: 'coding-agent',
+      tasks: { completed: 42, failed: 3, inProgress: 1, rejected: 2, totalAssigned: 46 },
+      cycleTime: { averageMinutes: 16, medianMinutes: 15, count: 42 },
+      throughput: { today: 1, last7d: 8, last30d: 24 },
+      quality: { rejectionRate: 0.05, approvalRate: 0.95, currentStreak: 12, totalRejections: 2 },
+      artifacts: { total: 0, byType: {} },
     };
-    client.getAgentStats.mockResolvedValue({ stats: mockStats });
+    client.getAgentStats.mockResolvedValue(mockStats);
 
     const raw = await AGENT_DISPATCH_HANDLER(client, { action: 'get-stats' });
     const result = JSON.parse(raw.content[0].text);
 
-    expect(result.agentId).toBe('agent-1');
-    expect(result.stats.completed).toBe(42);
-    expect(result.stats.failed).toBe(3);
-    expect(result.stats.avgCycleTime).toBe(15.5);
-    expect(result.stats.rejectionRate).toBe(0.05);
-    expect(result.stats.throughput).toBe(8.2);
-    expect(result.stats.streak).toBe(12);
+    expect(result).toEqual({ agentId: 'agent-1', stats: mockStats });
     expect(client.getAgent).toHaveBeenCalled();
     expect(client.getAgentStats).toHaveBeenCalledWith('agent-1');
   });

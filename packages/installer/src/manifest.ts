@@ -7,9 +7,11 @@ import { atomicWriteJson } from "./atomic-write.js";
 
 const MANIFEST_PATH = path.join(ORCY_PATHS.home, "install-manifest.json");
 
+export const MANIFEST_ACTIONS = ["created", "appended", "fenced", "merged-json", "copied"] as const;
+
 export interface ManifestEntry {
   path: string;
-  action: "created" | "appended" | "fenced" | "merged-json" | "copied";
+  action: (typeof MANIFEST_ACTIONS)[number];
   marker?: string;
   keys?: string[];
   backup?: string;
@@ -19,8 +21,10 @@ export interface ManifestEntry {
    * time; a mismatch means the user modified the artifact, so it is preserved
    * instead of removed (P3.2 G4/G6 data-loss prevention). Optional so existing
    * manifest entries and callers that don't need the guard are unaffected.
+   * For the runtime package.json, null explicitly relinquishes the installer's
+   * removal claim. Unlike an omitted field, null replaces an earlier hash.
    */
-  hash?: string;
+  hash?: string | null;
 }
 
 export interface InstallIntent {
@@ -34,6 +38,8 @@ export interface InstallIntent {
 export interface Manifest {
   version: number;
   installedAt: string;
+  /** Identifies the journal whose commit published this manifest. */
+  committedJournalId?: string;
   components: string[];
   files: ManifestEntry[];
   intent?: InstallIntent;
@@ -53,8 +59,8 @@ export function writeManifest(m: Manifest): void {
 
 export function record(entry: ManifestEntry): void {
   // Journal-aware seam (P1.4): when an in-flight journal exists, redirect to
-  // the journal instead of the manifest. The manifest is written ONLY at
-  // commitJournal() — the manifest path never holds in-flight state (G1).
+  // the journal instead of persisting the in-flight entry. commitJournal()
+  // transfers completed entries to the manifest.
   if (journalExists()) {
     recordStep(entry);
     return;

@@ -1,3 +1,31 @@
+import { ApiClientError } from "@orcy/shared";
+
+function formatUncertainWrite(err: unknown): string | undefined {
+  if (!(err instanceof ApiClientError) || !err.outcomeUncertain) return undefined;
+
+  const guidance = "The write outcome is uncertain. Check Orcy for the result before retrying.";
+  if (err.status === 408) {
+    return `Client error: ${err.message.slice("API 408: ".length)}\n${guidance}`;
+  }
+  if (err.status >= 500) {
+    return `Server error (HTTP ${err.status}). Check the Orcy server logs.\n${guidance}`;
+  }
+  const transport = err.message === "API 0: fetch failed"
+    ? "No response headers were received from the Orcy API."
+    : "The Orcy API response body could not be read.";
+  return `${transport}\n${guidance}`;
+}
+
+/** Reports an uncertain write and lets Node flush stderr before exiting. */
+export function reportUncertainWrite(err: unknown): boolean {
+  const message = formatUncertainWrite(err);
+  if (message === undefined) return false;
+
+  console.error(message);
+  process.exitCode = 1;
+  return true;
+}
+
 function formatError(err: unknown): string {
   if (!(err instanceof Error)) return String(err);
 
@@ -39,6 +67,7 @@ export function withErrorHandling<T extends AsyncActionHandler>(fn: T): T {
     try {
       await fn(...args);
     } catch (err) {
+      if (reportUncertainWrite(err)) return;
       console.error(formatError(err));
       process.exit(1);
     }

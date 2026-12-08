@@ -1,4 +1,5 @@
 import { storedDeadlineEpochMs } from "../lib/storedDeadline.js";
+import { validateAgentCapabilities } from "./tasks/helpers.js";
 import {
   scoreTask,
   computeSlaUrgencyWeight,
@@ -77,7 +78,10 @@ export function getSuggestionsForAgent(
 
   const availableTasks = taskRepo.getAvailableTasksForAgent(habitatId, agent.domain, {
     status: "pending",
-  });
+  }).filter(
+    (task) =>
+      validateAgentCapabilities(agent.capabilities ?? [], task.requiredCapabilities ?? []).length === 0,
+  );
 
   const { claimed, inProgress } = getAgentWorkload(agentId);
   // ONE chunked batched read serves mission titles, SLA deadlines, and the

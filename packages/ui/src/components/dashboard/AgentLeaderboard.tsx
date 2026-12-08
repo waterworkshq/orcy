@@ -16,7 +16,7 @@ interface AgentLeaderboardProps {
     completed: number;
     failed: number;
     avgCycleMinutes: number;
-    approvalRate: number;
+    approvalRate: number | null;
   }>;
 }
 
@@ -34,7 +34,6 @@ export function AgentLeaderboard({ data }: AgentLeaderboardProps) {
     completed: agent.completed,
     failed: agent.failed,
     avgCycle: agent.avgCycleMinutes,
-    approvalRate: agent.approvalRate * 100,
   }));
 
   return (

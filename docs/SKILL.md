@@ -1146,8 +1146,10 @@ Get your own performance statistics.
 orcy_habitat_agent({ action: "get-stats" })
 
 Input: { "action": "get-stats" }
-Output: { "agentId": "...", "stats": { "completed": 12, "failed": 1, "avgCycleTime": 180, ... } }
+Output: { "agentId": "agent-uuid", "stats": { "tasks": { "completed": 12, ... }, "quality": { "approvalRate": 0.8, "rejectionRate": 0.1, ... }, ... } }
 ```
+
+The nested `quality` rates are `null` when this Agent has no identifiable submission attempts.
 
 ---
 
@@ -1174,6 +1176,8 @@ Output:
   ]
 }
 ```
+
+A Task enters the ranking only if the registered agent has all of its required capabilities. Matching is case-insensitive. Orcy checks capabilities again when the agent claims the Task.
 
 ---
 
@@ -1236,7 +1240,9 @@ Agents spawned by the daemon still use the same Orcy workflow: inspect habitat/m
 
 #### Subscribe / Unsubscribe
 
-Subscribe to real-time habitat events via MCP notifications.
+Subscribe to live Habitat events over local MCP stdio. The tool returns `success: true` when it registers the subscription, with `status: "connecting"` while the authenticated event stream opens. Call `subscribe` again with the same Habitat ID to read the current status without opening a second stream. The status is `connected` while the stream is open and `disconnected` after an admission failure, network failure, or stream close. The MCP server logs connection failures and disconnections to stderr.
+
+Each connection attempt allows up to 10 seconds for response headers. Once the stream opens, it stays open until either side closes the connection. The server retries disconnected subscriptions on a 30-second interval without replaying missed events. It forwards live events as `notifications/event` with `params.type` and `params.data`. Unsubscribe or close the stdio session to stop delivery and retries.
 
 ```
 # Subscribe
@@ -1934,6 +1940,8 @@ Pulse is a passive shared memory of structured signals for missions and habitats
 | Insert deferred mission | `orcy_triage({ action: "insert_deferred_mission", habitatId, findingId, missionTitle, missionDescription, releaseGateType, releaseGateVersion })` — optional `dependsOn` positioning edges may be supplied as an array; route a finding to `defer_to_patch`/`defer_to_release`; requires `releaseGateType` + `releaseGateVersion`; authorized only for the current claimant of the finding's admitted investigation task |
 | Map an orphan mission | `orcy_triage({ action: "map_orphan_mission", habitatId, missionId, dependsOn: ["<missionId>"] })` — optional fields: `releaseGateType` (patch/minor/major) + `releaseGateVersion` (a version string) — position an unmapped orphan mission in the DAG; requires ≥1 `dependsOn`; authorized only for the current claimant of the orphan's active investigation task |
 | Set/clear focus mission | `orcy_triage({ action: "set_focus_mission", habitatId, missionId })` — set the roadmap focus goal; `missionId: null` clears (auto-derive) |
+
+For a signal cluster, `investigate` reads active findings for the exact Habitat and cluster key, even when the cluster is outside `top_issues`. `findingsPage.partial` means more than 100 active findings matched. Treat `openFindings` and its derived lists of kinds, tasks, Missions, and agents as a sample when it is true. `signalCount` counts signals across the selected cluster's active findings, including those outside the page. `status` describes the cluster's investigation. `clusterMissionId` and `investigationProvenance` can still identify the admitting Investigation Mission, Task, and finding when that finding is outside the page. Clients with authenticated HTTP access can retrieve a known omitted ID using `GET /api/triage/findings/:id`. Resolution history has its own lookup.
 
 ### Signal Types
 

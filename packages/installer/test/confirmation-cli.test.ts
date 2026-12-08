@@ -1,5 +1,8 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { PassThrough, Writable } from "node:stream";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // Keep the real Commander registration and Clack prompts. Only their terminal
 // streams and the install/uninstall effect boundaries are substituted.
@@ -30,7 +33,9 @@ vi.mock("@clack/prompts", async (original) => {
     text: (opts: any) => run(clack.text, opts),
   };
 });
-vi.mock("../src/context.js", () => ({ getContext: () => ({ orcyHome: "/disposable/orcy", platform: "linux" }) }));
+const homeDir = mkdtempSync(path.join(tmpdir(), "orcy-confirmation-"));
+afterAll(() => rmSync(homeDir, { recursive: true, force: true }));
+vi.mock("../src/context.js", () => ({ getContext: () => ({ homeDir, orcyHome: "/disposable/orcy", platform: "linux" }) }));
 vi.mock("../src/doctor.js", () => ({ doctor: vi.fn() }));
 vi.mock("../src/verify.js", () => ({ verify: vi.fn() }));
 vi.mock("../src/lifecycle.js", () => ({

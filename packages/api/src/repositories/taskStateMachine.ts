@@ -422,6 +422,7 @@ export function submitTask(
   result: string,
   artifacts: Artifact[],
   expectedExecutionToken?: string | null,
+  onSubmitted?: (tx: ReturnType<typeof getDb>, task: Task) => void,
 ): Task | null {
   const db = getDb();
   const now = new Date().toISOString();
@@ -463,7 +464,9 @@ export function submitTask(
         | TaskRow
         | undefined;
       if (!updated || updated.status !== "submitted") return null;
-      return updated as unknown as Task;
+      const submitted = updated as unknown as Task;
+      onSubmitted?.(tx, submitted);
+      return submitted;
     },
     { behavior: "immediate" },
   );

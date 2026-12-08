@@ -1,7 +1,9 @@
+import { useId, useRef } from "react";
 import type { MissionStatus } from "../../types/index.js";
 import { Card, CardContent, CardHeader, CardTitle } from "../ui/Card.js";
 import { Button } from "../ui/Button.js";
 import { StatCard } from "../ui/StatCard.js";
+import { useModalOverlay } from "../ui/useModalOverlay.js";
 import {
   X,
   Clock,
@@ -69,6 +71,10 @@ function MissionStatusBar({
 }
 
 export function StatsModal({ habitatId, onClose }: StatsModalProps) {
+  const titleId = useId();
+  const panelRef = useRef<HTMLDivElement>(null);
+  useModalOverlay({ open: true, onClose, panelRef });
+
   const { data: stats, isLoading: statsLoading } = useHabitatStats(habitatId);
   const { data: timeMetrics } = useHabitatTimeMetrics(habitatId);
 
@@ -81,11 +87,19 @@ export function StatsModal({ habitatId, onClose }: StatsModalProps) {
   const inProgressMissions = missionSummary?.byStatus.in_progress ?? 0;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-black/50">
-      <div className="w-full max-w-lg rounded-t-xl md:rounded-xl bg-surface-container/85 backdrop-blur-2xl p-4 md:p-6 shadow-xl animate-fade-in max-h-[85vh] md:max-h-none overflow-y-auto mobile-dialog-full border border-outline-variant/15">
+    <div className="fixed inset-0 z-50 flex items-end md:items-center justify-center">
+      <div className="fixed inset-0 bg-black/50" onClick={onClose} aria-hidden="true" />
+      <div
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        className="relative z-50 w-full max-w-lg rounded-t-xl md:rounded-xl bg-surface-container/85 backdrop-blur-2xl p-4 md:p-6 shadow-xl animate-fade-in max-h-[85vh] md:max-h-none overflow-y-auto mobile-dialog-full border border-outline-variant/15 outline-none"
+      >
         <div className="mb-4 flex items-center justify-between">
-          <h2 className="text-lg font-semibold">Habitat Statistics</h2>
-          <Button variant="ghost" size="icon" onClick={onClose}>
+          <h2 id={titleId} className="text-lg font-semibold">Habitat Statistics</h2>
+          <Button variant="ghost" size="icon" onClick={onClose} aria-label="Close statistics">
             <X className="h-4 w-4" />
           </Button>
         </div>

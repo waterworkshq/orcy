@@ -1,7 +1,8 @@
 import os from "node:os";
 import path from "node:path";
 import fs from "node:fs";
-import { getContext } from "./context.js";
+import { getContext, type InstallContext } from "./context.js";
+import { withInstallTransaction } from "./install-transaction.js";
 import { installPackages } from "./install-packages.js";
 import { generateEnvFile } from "./env-bootstrap.js";
 import { registerAgent, generateMcpServerBlock } from "./credentials.js";
@@ -9,14 +10,16 @@ import { ALL_WRITERS, writeMcpConfig } from "./writers/index.js";
 import { injectIntoFile } from "./markdown-injector.js";
 import { installSkills, determineSkillsToInstall } from "./skill-installer.js";
 import { installService } from "./service-installer.js";
-import { addComponent } from "./manifest.js";
+import { addComponent, type ManifestEntry } from "./manifest.js";
 import {
   journalExists,
   readJournal,
   createJournal,
   commitJournal,
   discardJournal,
+  findRuntimeManifestStep,
   journalPath,
+  toManifestEntry,
 } from "./journal.js";
 import {
   rollbackJournal,
@@ -135,6 +138,11 @@ async function askSkillRoots(interactive: boolean): Promise<string[]> {
 }
 
 export async function wizard(opts: WizardOptions = {}): Promise<void> {
+  const ctx = getContext();
+  await withInstallTransaction(ctx.homeDir, () => runWizard(ctx, opts));
+}
+
+async function runWizard(ctx: InstallContext, opts: WizardOptions): Promise<void> {
   const {
     components: initComponents,
     mcpClients: initMcpClients,
@@ -145,7 +153,7 @@ export async function wizard(opts: WizardOptions = {}): Promise<void> {
     recover = false,
   } = opts;
 
-  const ctx = getContext();
+  let runtimeManifest: ManifestEntry | undefined;
 
   // G2.2: stale-journal detection with viability-aware recovery.
   // Interactive: offer resume / rollback / abort based on viability.
@@ -157,13 +165,14 @@ export async function wizard(opts: WizardOptions = {}): Promise<void> {
     // (the manifest already contains the journal's done steps) but the journal
     // unlink was interrupted. Finalize silently instead of offering recovery,
     // which could roll back legitimately-committed artifacts.
-    if (stale && isJournalCommitted(stale)) {
+    if (stale && isJournalCommitted(ctx, stale)) {
       console.log(
         "A previous install committed successfully but left a stale journal; clearing it.",
       );
       discardJournal();
     } else {
       const viable = stale ? isJournalViable(stale) : false;
+      const runtimeStep = findRuntimeManifestStep(stale, ctx.orcyHome);
       // G2H.2: surface orphaned remote agents (a registerAgent POST that succeeded
       // but whose local credential write did not). The installer can't self-delete
       // them (the apiKey was never stored), so warn the user to clean them up.
@@ -228,13 +237,14 @@ export async function wizard(opts: WizardOptions = {}): Promise<void> {
           }
           discardJournal();
         } else {
-          // resume — discard journal and re-run; G8 idempotency makes done steps converge.
-          discardJournal();
+          if (runtimeStep) runtimeManifest = toManifestEntry(runtimeStep);
+          else discardJournal();
         }
       } else if (recover) {
         if (viable) {
           console.log("Stale journal detected — resuming (viable).");
-          discardJournal();
+          if (runtimeStep) runtimeManifest = toManifestEntry(runtimeStep);
+          else discardJournal();
         } else {
           console.log("Stale journal detected — rolling back (not viable), then starting fresh.");
           if (stale) {
@@ -312,7 +322,7 @@ export async function wizard(opts: WizardOptions = {}): Promise<void> {
   // builds the manifest from done entries and deletes the journal. If the
   // wizard throws mid-install, commitJournal is never reached → the journal
   // stays on disk → the next run detects it as stale (G2).
-  createJournal({ intent: { components, mcpClients, patchFiles, skillRoots, apiConfig } });
+  createJournal({ intent: { components, mcpClients, patchFiles, skillRoots, apiConfig }, runtimeManifest });
 
   console.log("\n==> Installing...\n");
 
