@@ -85,12 +85,18 @@ describe("Dialog — escape closes", () => {
       <Dialog open onClose={onClose}>
         <DialogTitle>IME Escape</DialogTitle>
         <input data-testid="ime-input" />
+        <button data-testid="ime-next">Next</button>
       </Dialog>,
     );
     const input = screen.getByTestId("ime-input");
+    const next = screen.getByTestId("ime-next");
     input.focus();
     fireEvent.keyDown(input, { key: "Escape", isComposing: true });
     expect(onClose).not.toHaveBeenCalled();
+
+    next.focus();
+    fireEvent.keyDown(next, { key: "Tab", isComposing: true });
+    expect(document.activeElement).toBe(input);
 
     fireEvent.keyDown(input, { key: "Escape", isComposing: false });
     expect(onClose).toHaveBeenCalledTimes(1);

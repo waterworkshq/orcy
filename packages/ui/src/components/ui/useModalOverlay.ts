@@ -78,7 +78,7 @@ export function useModalOverlay({ open, onClose, panelRef }: UseModalOverlayOpti
     previouslyFocusedRef.current = document.activeElement as HTMLElement | null;
 
     const handleKey = (e: KeyboardEvent) => {
-      if (e.isComposing) return;
+      if (e.isComposing && e.key === "Escape") return;
       // Only the topmost active overlay owns Escape and Tab trapping.
       if (!isTopmostOverlay(overlayId)) return;
       if (e.key === "Escape") {
