@@ -1,0 +1,80 @@
+{
+  "$recorded": "Responses of GET /api/habitats/:habitatId/audit/export served by the real auditExportRoutes (Fastify + test database) at 444cff5071849b9464d52a07606459abde5ea3b6, recorded 2026-12-09. twoEvents: a Habitat holding exactly two Task events (ids export-0001/export-0002, timestamps 2026-01-02T03:04:05.000Z and 2026-01-02T03:04:06.000Z, titles with commas, double quotes and a non-ASCII character). noEvents: the same request with actions=never. unauthenticated: no Authorization header. Bodies are the served bytes, undecoded.",
+  "twoEvents": {
+    "csv": {
+      "status": 200,
+      "headers": {
+        "content-type": "text/csv; charset=utf-8",
+        "content-disposition": "attachment; filename=\"audit-551f9550-2026-12-08.csv\"",
+        "x-audit-result-truncated": "false",
+        "x-audit-result-partial": "false",
+        "access-control-expose-headers": "X-Audit-Result-Truncated, X-Audit-Result-Partial"
+      },
+      "body": "id,occurredAt,habitatId,entityType,entityId,action,actorType,actorId,source,summary,completenessStatus\ntask_event:export-0001,2026-01-02T03:04:05.000Z,551f9550-3216-4d42-a5c1-72444a211d9a,task,e6fd8ea5-d566-47d7-bfb4-14f5cf5da287,created,human,export-user,unknown,\"Task created: Task, with \"\"quotes\"\" and café\",legacy_partial\ntask_event:export-0002,2026-01-02T03:04:06.000Z,551f9550-3216-4d42-a5c1-72444a211d9a,task,e6fd8ea5-d566-47d7-bfb4-14f5cf5da287,updated,human,export-user,unknown,\"Task updated: Task, with \"\"quotes\"\" and café\",legacy_partial\n"
+    },
+    "json": {
+      "status": 200,
+      "headers": {
+        "content-type": "application/json; charset=utf-8",
+        "content-disposition": "attachment; filename=\"audit-551f9550-2026-12-08.json\"",
+        "x-audit-result-truncated": "false",
+        "x-audit-result-partial": "false",
+        "access-control-expose-headers": "X-Audit-Result-Truncated, X-Audit-Result-Partial"
+      },
+      "body": "[{\"id\":\"task_event:export-0001\",\"habitatId\":\"551f9550-3216-4d42-a5c1-72444a211d9a\",\"occurredAt\":\"2026-01-02T03:04:05.000Z\",\"entity\":{\"type\":\"task\",\"id\":\"e6fd8ea5-d566-47d7-bfb4-14f5cf5da287\",\"title\":\"Task, with \\\"quotes\\\" and café\"},\"action\":\"created\",\"actor\":{\"type\":\"human\",\"id\":\"export-user\",\"name\":\"Scratch User\"},\"source\":\"unknown\",\"provenance\":{},\"linkedEntities\":[{\"type\":\"mission\",\"id\":\"ac61d9f3-cf37-4180-837b-8df3b8efff2d\",\"title\":\"Mission \\\"one\\\", café\"}],\"summary\":\"Task created: Task, with \\\"quotes\\\" and café\",\"metadata\":{},\"completeness\":{\"status\":\"legacy_partial\",\"caveats\":[\"Source/provenance metadata was not captured for this historical event.\"]}},{\"id\":\"task_event:export-0002\",\"habitatId\":\"551f9550-3216-4d42-a5c1-72444a211d9a\",\"occurredAt\":\"2026-01-02T03:04:06.000Z\",\"entity\":{\"type\":\"task\",\"id\":\"e6fd8ea5-d566-47d7-bfb4-14f5cf5da287\",\"title\":\"Task, with \\\"quotes\\\" and café\"},\"action\":\"updated\",\"actor\":{\"type\":\"human\",\"id\":\"export-user\",\"name\":\"Scratch User\"},\"source\":\"unknown\",\"provenance\":{},\"linkedEntities\":[{\"type\":\"mission\",\"id\":\"ac61d9f3-cf37-4180-837b-8df3b8efff2d\",\"title\":\"Mission \\\"one\\\", café\"}],\"summary\":\"Task updated: Task, with \\\"quotes\\\" and café\",\"metadata\":{\"note\":\"=SUM(A1)\"},\"completeness\":{\"status\":\"legacy_partial\",\"caveats\":[\"Source/provenance metadata was not captured for this historical event.\"]}}]"
+    },
+    "jsonl": {
+      "status": 200,
+      "headers": {
+        "content-type": "application/x-ndjson; charset=utf-8",
+        "content-disposition": "attachment; filename=\"audit-551f9550-2026-12-08.jsonl\"",
+        "x-audit-result-truncated": "false",
+        "x-audit-result-partial": "false",
+        "access-control-expose-headers": "X-Audit-Result-Truncated, X-Audit-Result-Partial"
+      },
+      "body": "{\"id\":\"task_event:export-0001\",\"habitatId\":\"551f9550-3216-4d42-a5c1-72444a211d9a\",\"occurredAt\":\"2026-01-02T03:04:05.000Z\",\"entity\":{\"type\":\"task\",\"id\":\"e6fd8ea5-d566-47d7-bfb4-14f5cf5da287\",\"title\":\"Task, with \\\"quotes\\\" and café\"},\"action\":\"created\",\"actor\":{\"type\":\"human\",\"id\":\"export-user\",\"name\":\"Scratch User\"},\"source\":\"unknown\",\"provenance\":{},\"linkedEntities\":[{\"type\":\"mission\",\"id\":\"ac61d9f3-cf37-4180-837b-8df3b8efff2d\",\"title\":\"Mission \\\"one\\\", café\"}],\"summary\":\"Task created: Task, with \\\"quotes\\\" and café\",\"metadata\":{},\"completeness\":{\"status\":\"legacy_partial\",\"caveats\":[\"Source/provenance metadata was not captured for this historical event.\"]}}\n{\"id\":\"task_event:export-0002\",\"habitatId\":\"551f9550-3216-4d42-a5c1-72444a211d9a\",\"occurredAt\":\"2026-01-02T03:04:06.000Z\",\"entity\":{\"type\":\"task\",\"id\":\"e6fd8ea5-d566-47d7-bfb4-14f5cf5da287\",\"title\":\"Task, with \\\"quotes\\\" and café\"},\"action\":\"updated\",\"actor\":{\"type\":\"human\",\"id\":\"export-user\",\"name\":\"Scratch User\"},\"source\":\"unknown\",\"provenance\":{},\"linkedEntities\":[{\"type\":\"mission\",\"id\":\"ac61d9f3-cf37-4180-837b-8df3b8efff2d\",\"title\":\"Mission \\\"one\\\", café\"}],\"summary\":\"Task updated: Task, with \\\"quotes\\\" and café\",\"metadata\":{\"note\":\"=SUM(A1)\"},\"completeness\":{\"status\":\"legacy_partial\",\"caveats\":[\"Source/provenance metadata was not captured for this historical event.\"]}}\n"
+    }
+  },
+  "noEvents": {
+    "csv": {
+      "status": 200,
+      "headers": {
+        "content-type": "text/csv; charset=utf-8",
+        "content-disposition": "attachment; filename=\"audit-551f9550-2026-12-08.csv\"",
+        "x-audit-result-truncated": "false",
+        "x-audit-result-partial": "false",
+        "access-control-expose-headers": "X-Audit-Result-Truncated, X-Audit-Result-Partial"
+      },
+      "body": "id,occurredAt,habitatId,entityType,entityId,action,actorType,actorId,source,summary,completenessStatus\n"
+    },
+    "json": {
+      "status": 200,
+      "headers": {
+        "content-type": "application/json; charset=utf-8",
+        "content-disposition": "attachment; filename=\"audit-551f9550-2026-12-08.json\"",
+        "x-audit-result-truncated": "false",
+        "x-audit-result-partial": "false",
+        "access-control-expose-headers": "X-Audit-Result-Truncated, X-Audit-Result-Partial"
+      },
+      "body": "[]"
+    },
+    "jsonl": {
+      "status": 200,
+      "headers": {
+        "content-type": "application/x-ndjson; charset=utf-8",
+        "content-disposition": "attachment; filename=\"audit-551f9550-2026-12-08.jsonl\"",
+        "x-audit-result-truncated": "false",
+        "x-audit-result-partial": "false",
+        "access-control-expose-headers": "X-Audit-Result-Truncated, X-Audit-Result-Partial"
+      },
+      "body": ""
+    }
+  },
+  "unauthenticated": {
+    "status": 401,
+    "headers": {
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": "{\"error\":\"Missing authentication token\",\"code\":\"UNAUTHORIZED\"}"
+  }
+}
