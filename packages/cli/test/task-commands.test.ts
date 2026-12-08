@@ -238,6 +238,7 @@ describe("orcy task create-in-mission — publication payload and outcome report
   const served = (status: number, body: Record<string, unknown>) =>
     mockPost.mockRejectedValue(new ApiClientError(status, JSON.stringify(body)));
   const rateLimited = { error: "Too many requests", code: "RATE_LIMITED" };
+  const validation = { error: "Validation failed", code: "VALIDATION_ERROR", details: { priority: "Invalid option" } };
 
   it("maps the supported options onto the publication body under a new attempt key per invocation", async () => {
     mockPost.mockResolvedValue({ outcome: "created", attemptId: "attempt-1", taskId: "task-1" });
@@ -372,6 +373,17 @@ describe("orcy task create-in-mission — publication payload and outcome report
     expect(result.stderr).toEqual([
       outcomeUnknown,
       'Unexpected token "o", "not json" is not valid JSON',
+    ]);
+  });
+
+  it("points at the input when the API rejects it, and still names the key", async () => {
+    served(400, validation);
+    const result = await run("--attempt-key", "resume-1");
+    expect(result.exited).toBe(true);
+    expect(result.stderr).toEqual([
+      "The API rejected this input; correct it before rerunning. To resend it exactly as given, rerun " +
+        "the same command with --attempt-key resume-1.",
+      `Client error: ${JSON.stringify(validation)}`,
     ]);
   });
 

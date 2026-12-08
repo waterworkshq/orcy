@@ -19,18 +19,42 @@ function refusalError(body: Record<string, unknown>, attemptKey: string): Error 
   );
 }
 
-/**
- * The publication body a non-2xx error carried, or `null` when the error is an
- * ordinary API failure (authentication, access, transport) that keeps its CLI message.
- */
-function refusedPublication(err: unknown): Record<string, unknown> | null {
+/** The JSON body an API error carried, or `null` when it is not JSON. */
+function errorBody(err: unknown): Record<string, unknown> | null {
   if (!(err instanceof ApiClientError)) return null;
   try {
     const body = JSON.parse(err.message.replace(/^API \d+: /, ""));
-    return typeof body?.outcome === "string" && typeof body?.attemptId === "string" ? body : null;
+    return body !== null && typeof body === "object" ? body : null;
   } catch {
     return null;
   }
+}
+
+/** The publication body a non-2xx error carried, or `null` for any other failure. */
+function refusedPublication(err: unknown): Record<string, unknown> | null {
+  const body = errorBody(err);
+  return typeof body?.outcome === "string" && typeof body?.attemptId === "string" ? body : null;
+}
+
+/** Whether the API's own validation refused the input, as for an unknown priority. */
+function inputRejected(err: unknown): boolean {
+  return errorBody(err)?.code === "VALIDATION_ERROR";
+}
+
+/**
+ * What to print after the request failed without a publication refusal. The
+ * client reports only its last attempt, so a refusal cannot show that an
+ * earlier attempt published nothing. Either way the key resends the same
+ * input without publishing it twice.
+ */
+function failureNote(err: unknown, attemptKey: string): string {
+  const resend = `rerun the same command with --attempt-key ${attemptKey}.`;
+  if (inputRejected(err)) {
+    return `The API rejected this input; correct it before rerunning. To resend it exactly as given, ${resend}`;
+  }
+  return answeredWithRefusal(err)
+    ? `To resend this exact input without creating a second Task, ${resend}`
+    : `The request failed before its outcome was known. Rerun the same command with --attempt-key ${attemptKey} to resume it; a new key can create a second Task.`;
 }
 
 /**
@@ -105,14 +129,7 @@ export function registerTaskCommands(program: any) {
         } catch (err) {
           const refused = refusedPublication(err);
           if (refused) throw refusalError(refused, attemptKey);
-          // The client reports only its last attempt, so a refusal cannot show
-          // that an earlier attempt published nothing. Either way this key
-          // resends the same input without publishing it twice.
-          console.error(
-            answeredWithRefusal(err)
-              ? `To resend this exact input without creating a second Task, rerun the same command with --attempt-key ${attemptKey}.`
-              : `The request failed before its outcome was known. Rerun the same command with --attempt-key ${attemptKey} to resume it; a new key can create a second Task.`,
-          );
+          console.error(failureNote(err, attemptKey));
           throw err;
         }
         // A replayed refusal is served as HTTP 200 with the stored veto or
