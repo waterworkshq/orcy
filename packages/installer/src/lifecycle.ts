@@ -367,19 +367,14 @@ export async function updateInstall(ctx: InstallContext): Promise<void> {
 }
 
 /**
- * P3.2 hash-guard: returns `true` if the on-disk artifact has been modified
- * since install (recorded hash ≠ current hash). When `true`, the caller
- * preserves the artifact instead of removing it (G4/G6 data-loss prevention).
- * Returns `false` when there is no recorded hash or the artifact is unchanged.
+ * Preserve artifacts with a changed hash. Copied artifacts and the runtime
+ * package.json also require a recorded hash to establish ownership.
  */
-function isModifiedSinceInstall(entry: ManifestEntry): boolean {
+function shouldPreserveArtifact(ctx: InstallContext, entry: ManifestEntry): boolean {
   if (!fs.existsSync(entry.path)) return false;
-  // No recorded hash (legacy entry predating P3.2): for user-data-bearing
-  // 'copied' artifacts (skills) we can't verify the content is unchanged, so
-  // conservatively treat as modified → preserve (T2.3: otherwise a legacy
-  // user-edited skill would be recursively deleted = data loss). For 'created'
-  // artifacts (installer-owned shims/units) no hash → no guard → remove.
-  if (!entry.hash) return entry.action === "copied";
+  if (!entry.hash) {
+    return entry.action === "copied" || entry.path === path.join(ctx.orcyHome, "package.json");
+  }
   const currentHash = fs.statSync(entry.path).isDirectory()
     ? hashDir(entry.path)
     : hashFile(entry.path);
@@ -401,9 +396,10 @@ export interface UninstallOptions {
 function reverseEntry(ctx: InstallContext, entry: ManifestEntry): void {
   switch (entry.action) {
     case "created":
+    case "copied":
       if (fs.existsSync(entry.path)) {
-        if (isModifiedSinceInstall(entry)) {
-          console.warn(`    ${entry.path} changed since install — preserved, not removed`);
+        if (shouldPreserveArtifact(ctx, entry)) {
+          console.warn(`    ${entry.path} changed since install or installer ownership unverified — preserved`);
           break;
         }
         if (fs.statSync(entry.path).isDirectory()) {
@@ -437,19 +433,6 @@ function reverseEntry(ctx: InstallContext, entry: ManifestEntry): void {
       if (writer) removeMcpConfig(writer);
       break;
     }
-    case "copied":
-      if (fs.existsSync(entry.path)) {
-        if (isModifiedSinceInstall(entry)) {
-          console.warn(`    ${entry.path} changed since install — preserved, not removed`);
-          break;
-        }
-        if (fs.statSync(entry.path).isDirectory()) {
-          fs.rmSync(entry.path, { recursive: true });
-        } else {
-          fs.unlinkSync(entry.path);
-        }
-      }
-      break;
   }
 }
 
@@ -780,14 +763,19 @@ export function orphanedAgentIds(journal: Journal): string[] {
  * legitimately-committed artifacts). Returns false when there is no manifest or
  * the journal has done work not yet reflected in the manifest.
  */
-export function isJournalCommitted(journal: Journal): boolean {
+export function isJournalCommitted(ctx: InstallContext, journal: Journal): boolean {
   const manifest = readManifest();
   if (!manifest) return false;
   const doneSteps = journal.steps.filter((s) => s.status === "done");
   if (doneSteps.length === 0) return false;
-  return doneSteps.every((s) =>
-    manifest.files.some((m) => m.path === s.path && m.action === s.action),
-  );
+  const runtimeManifestPath = path.join(ctx.orcyHome, "package.json");
+  return doneSteps.every((s) => {
+    // A resumed runtime entry may have a newer hash than its committed entry.
+    const runtimeManifest = s.path === runtimeManifestPath && s.action === "created";
+    return manifest.files.some(
+      (m) => m.path === s.path && m.action === s.action && (!runtimeManifest || m.hash === s.hash),
+    );
+  });
 }
 
 export function listInstall(_ctx: InstallContext): void {

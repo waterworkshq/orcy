@@ -58,6 +58,7 @@ export class RemoteMcpClient {
     return this.client.requestRemote<T>(descriptor.method, path, {
       body,
       action: descriptor.requiredScope,
+      replayPolicy: descriptor.replayPolicy,
     });
   }
 

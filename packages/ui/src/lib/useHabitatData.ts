@@ -326,6 +326,7 @@ export interface HabitatTasksFilters {
   priority?: string;
   search?: string;
   assignedAgentId?: string;
+  hasUnmetWorkflowGates?: boolean;
   isArchived?: boolean;
   limit?: number;
   offset?: number;

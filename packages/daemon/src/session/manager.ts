@@ -196,7 +196,10 @@ export class SessionManager implements ISessionManager {
     return terminateProcess(child);
   }
 
-  async releaseSession(sessionId: string): Promise<void> {
+  async releaseSession(
+    sessionId: string,
+    release = (id: string) => this.sessionUpdater.updateSession(id, { status: "released" }),
+  ): Promise<void> {
     const session = this.sessions.get(sessionId);
     if (!session) return;
 
@@ -205,14 +208,12 @@ export class SessionManager implements ISessionManager {
     this.children.delete(sessionId);
 
     try {
-      await this.sessionUpdater.updateSession(session.daemonSessionId ?? sessionId, {
-        status: "released",
-      });
+      await release(session.daemonSessionId ?? sessionId);
     } catch {}
     this.sessions.delete(sessionId);
   }
 
-  async shutdownAll(): Promise<void> {
+  async shutdownAll(release?: (sessionId: string) => Promise<void>): Promise<void> {
     this.stopTimeoutCheck();
 
     const activeIds = [...this.sessions.keys()].filter((id) => {
@@ -226,6 +227,12 @@ export class SessionManager implements ISessionManager {
     // terminal `released` write's convergence seam (server-side drive:
     // on_fail gates, FailureContext, spawn) with NO retry-budget burn, and
     // restart recovery is unaffected (it reads active rows only).
+    if (release) {
+      // Standalone stop shares one HTTP deadline. Signal all owned children
+      // before waiting for any of their release requests.
+      await Promise.all(activeIds.map((id) => this.releaseSession(id, release)));
+      return;
+    }
     for (const id of activeIds) {
       await this.releaseSession(id);
     }

@@ -21,8 +21,10 @@ export interface ManifestEntry {
    * time; a mismatch means the user modified the artifact, so it is preserved
    * instead of removed (P3.2 G4/G6 data-loss prevention). Optional so existing
    * manifest entries and callers that don't need the guard are unaffected.
+   * For the runtime package.json, null explicitly relinquishes the installer's
+   * removal claim. Unlike an omitted field, null replaces an earlier hash.
    */
-  hash?: string;
+  hash?: string | null;
 }
 
 export interface InstallIntent {
@@ -57,8 +59,8 @@ export function writeManifest(m: Manifest): void {
 
 export function record(entry: ManifestEntry): void {
   // Journal-aware seam (P1.4): when an in-flight journal exists, redirect to
-  // the journal instead of the manifest. The manifest is written ONLY at
-  // commitJournal() — the manifest path never holds in-flight state (G1).
+  // the journal instead of persisting the in-flight entry. commitJournal()
+  // transfers completed entries to the manifest.
   if (journalExists()) {
     recordStep(entry);
     return;

@@ -18,8 +18,10 @@ import {
   getReviewsByFindingWithClient,
   getFindingByIdWithClient,
   getFindingsByHabitatWithClient,
+  listProposedFindingsPageWithClient,
   getCitationsByFindingWithClient,
   getScopeRefsByFindingWithClient,
+  type FindingKeyset,
   type ReviewCasInput,
 } from "../repositories/extraction/index.js";
 import { getAdapter, type ResolveRef, type ViewerContext } from "./extractionSourceCatalog/index.js";
@@ -52,28 +54,105 @@ export interface ReviewQueueEntry {
   occurrenceCount: number;
 }
 
+export interface ReviewQueuePage {
+  findings: ReviewQueueEntry[];
+  /** Token that continues the queue, or null when this page is the last one. */
+  nextCursor: string | null;
+}
+
 export interface ReviewQueueFilters {
   findingType?: ExtractionFindingType;
   limit?: number;
+  /** Position of the last entry served on the previous page. */
+  cursor?: FindingKeyset;
 }
 
-/** List proposed findings awaiting human review, most recent first. */
+/**
+ * The representation the queue issues for `lastSeenAt`: `Date#toISOString()`,
+ * an ISO-8601 UTC instant with milliseconds.
+ */
+const ISSUED_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+
+/**
+ * True only for text that `Date#toISOString()` writes. The shape alone is not
+ * enough: `Date.parse` accepts `2026-02-30` and `24:00:00` and silently moves
+ * them to the next valid instant.
+ */
+function isIssuedInstant(text: string): boolean {
+  if (!ISSUED_INSTANT.test(text)) return false;
+  const instant = new Date(text);
+  return Number.isFinite(instant.getTime()) && instant.toISOString() === text;
+}
+
+/**
+ * Parse a continuation token into the position it continues from, or null
+ * unless the token has exactly the form this service emits: canonical
+ * base64url of `[lastSeenAt, id]` with an instant as the queue issues it.
+ *
+ * This checks the token's form and structure, not whether it was ever issued:
+ * a token built in that form is a position, and what it returns is decided by
+ * the caller's Habitat admission and the request's filters.
+ */
+export function parseReviewQueueCursor(raw: string): FindingKeyset | null {
+  try {
+    const parts: unknown = JSON.parse(Buffer.from(raw, "base64url").toString("utf8"));
+    if (
+      Array.isArray(parts) &&
+      parts.length === 2 &&
+      parts.every((part) => typeof part === "string" && part.length > 0)
+    ) {
+      const [lastSeenAt, id] = parts as [string, string];
+      const position = { lastSeenAt, id };
+      // `lastSeenAt` must be an instant as the queue issues it. `id` stays an
+      // opaque tie-break key: the findings table does not constrain its text.
+      // Decoding is lenient and JSON has many spellings for one value, so the
+      // position is encoded again and must reproduce the token: "token!" and
+      // "token=" decode to the bytes of "token", and a padded, re-alphabeted or
+      // respelled token decodes to the same position.
+      return isIssuedInstant(lastSeenAt) && encodeReviewQueueCursor(position) === raw
+        ? position
+        : null;
+    }
+  } catch {
+    // Undecodable or not JSON.
+  }
+  return null;
+}
+
+function encodeReviewQueueCursor(position: FindingKeyset): string {
+  return Buffer.from(JSON.stringify([position.lastSeenAt, position.id])).toString("base64url");
+}
+
+/**
+ * One page of proposed findings awaiting human review, newest first.
+ *
+ * Order is lastSeenAt descending, then id descending. A cursor is the position
+ * of the last entry served, not a snapshot, and every call reads the queue
+ * live: a proposal decided after an earlier page is gone, and one seen again
+ * since then has moved ahead of the cursor onto a fresh first page. A traversal
+ * never skips a proposal still waiting past its cursor, and never repeats one.
+ */
 export function getReviewQueue(
   habitatId: string,
   filters?: ReviewQueueFilters,
-): ReviewQueueEntry[] {
-  const limit = Math.min(filters?.limit ?? 50, 100);
-  let findings = getFindingsByHabitatWithClient(getDb(), habitatId)
-    .filter((f) => f.status === "proposed");
+): ReviewQueuePage {
+  // The route schema bounds `limit` for HTTP; this bound covers other callers,
+  // so a page is always 1 to 100 entries and never reads past that.
+  const requested = filters?.limit ?? 50;
+  const limit = Number.isNaN(requested) ? 50 : Math.min(Math.max(Math.floor(requested), 1), 100);
+  // One row past the limit tells whether another page follows.
+  const rows = listProposedFindingsPageWithClient(getDb(), {
+    habitatId,
+    findingType: filters?.findingType,
+    after: filters?.cursor,
+    limit: limit + 1,
+  });
+  const hasMore = rows.length > limit;
+  const page = hasMore ? rows.slice(0, limit) : rows;
+  const anchor = page.at(-1);
 
-  if (filters?.findingType) {
-    findings = findings.filter((f) => f.findingType === filters.findingType);
-  }
-
-  return findings
-    .toSorted((a, b) => b.lastSeenAt.localeCompare(a.lastSeenAt))
-    .slice(0, limit)
-    .map((f) => ({
+  return {
+    findings: page.map((f) => ({
       id: f.id,
       findingType: f.findingType,
       subject: f.subject,
@@ -85,7 +164,9 @@ export function getReviewQueue(
       firstSeenAt: f.firstSeenAt,
       lastSeenAt: f.lastSeenAt,
       occurrenceCount: f.occurrenceCount,
-    }));
+    })),
+    nextCursor: hasMore && anchor ? encodeReviewQueueCursor(anchor) : null,
+  };
 }
 
 // ---------------------------------------------------------------------------

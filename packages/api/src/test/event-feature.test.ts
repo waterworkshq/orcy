@@ -6,6 +6,7 @@ import * as missionRepo from "../repositories/mission.js";
 import {
   createMissionEvent,
   getMissionEventById,
+  getMissionEventCountsByPeriods,
   getMissionEventsByHabitatId,
   getMissionEventsByMissionId,
 } from "../repositories/events/event-feature.js";
@@ -183,5 +184,97 @@ describe("mission event repository", () => {
     const habitat = habitatRepo.createHabitat({ name: "Empty Habitat" });
 
     expect(getMissionEventsByHabitatId(habitat.id)).toEqual({ events: [], total: 0 });
+    expect(
+      getMissionEventCountsByPeriods(habitat.id, [
+        { period: "p1", from: "2026-05-28T00:00:00.000Z", to: "2026-05-29T00:00:00.000Z" },
+      ]).get("p1"),
+    ).toEqual({ missionsCompleted: 0, missionsCreated: 0 });
+  });
+
+  it("filters habitat mission events by since/until and counts periods via SQL aggregation", () => {
+    const target = createMissionFixture("Aggregate Target");
+    const other = createMissionFixture("Aggregate Other");
+    const db = getDb();
+
+    const rows: Array<typeof missionEvents.$inferInsert> = [
+      { id: "m-before", missionId: target.mission.id, actorType: "agent", actorId: "a1", action: "completed", metadata: {}, timestamp: "2026-05-01T23:59:59.999Z" },
+      { id: "m-old-created", missionId: target.mission.id, actorType: "agent", actorId: "a1", action: "created", metadata: {}, timestamp: "2026-05-02T00:00:00.000Z" },
+      { id: "m-old-updated", missionId: target.mission.id, actorType: "agent", actorId: "a1", action: "updated", metadata: {}, timestamp: "2026-05-05T00:00:00.000Z" },
+      { id: "m-new-completed", missionId: target.mission.id, actorType: "agent", actorId: "a1", action: "completed", metadata: {}, timestamp: "2026-05-10T00:00:00.000Z" },
+      { id: "m-at-end", missionId: target.mission.id, actorType: "agent", actorId: "a1", action: "completed", metadata: {}, timestamp: "2026-05-20T00:00:00.000Z" },
+      { id: "m-other", missionId: other.mission.id, actorType: "agent", actorId: "a1", action: "completed", metadata: {}, timestamp: "2026-05-10T00:00:00.000Z" },
+      { id: "m-orphan", missionId: "missing-mission", actorType: "agent", actorId: "a1", action: "completed", metadata: {}, timestamp: "2026-05-10T00:00:00.000Z" },
+    ];
+    db.insert(missionEvents).values(rows).run();
+
+    const filtered = getMissionEventsByHabitatId(target.habitat.id, 10, 0, {
+      since: "2026-05-02T00:00:00.000Z",
+      until: "2026-05-20T00:00:00.000Z",
+    });
+    expect(filtered.total).toBe(3);
+    expect(filtered.events.map((e) => e.id)).toEqual(["m-new-completed", "m-old-updated", "m-old-created"]);
+
+    const selectSpy = vi.spyOn(getDb(), "select");
+    getMissionEventsByHabitatId(target.habitat.id, 2, 0, {
+      since: "2026-05-02T00:00:00.000Z",
+      until: "2026-05-20T00:00:00.000Z",
+    });
+    const callsWithTotal = selectSpy.mock.calls.length;
+    selectSpy.mockClear();
+
+    const withoutTotal = getMissionEventsByHabitatId(target.habitat.id, 2, 0, {
+      since: "2026-05-02T00:00:00.000Z",
+      until: "2026-05-20T00:00:00.000Z",
+      includeTotal: false,
+    });
+    const callsWithoutTotal = selectSpy.mock.calls.length;
+    selectSpy.mockRestore();
+
+    expect(withoutTotal.total).toBe(0);
+    expect(withoutTotal.events.map((e) => e.id)).toEqual(["m-new-completed", "m-old-updated"]);
+    expect(callsWithoutTotal).toBe(callsWithTotal - 1);
+
+    const counts = getMissionEventCountsByPeriods(target.habitat.id, [
+      { period: "recent", from: "2026-05-10T00:00:00.000Z", to: "2026-05-20T00:00:00.000Z" },
+      { period: "older", from: "2026-05-02T00:00:00.000Z", to: "2026-05-10T00:00:00.000Z" },
+    ]);
+    expect(counts.get("recent")).toEqual({ missionsCompleted: 1, missionsCreated: 0 });
+    expect(counts.get("older")).toEqual({ missionsCompleted: 0, missionsCreated: 1 });
+
+    // Also verify space-separated datetime('now') and offset timestamps normalize cleanly
+    db.insert(missionEvents)
+      .values([
+        { id: "m-space-start", missionId: target.mission.id, actorType: "agent", actorId: "a1", action: "created", metadata: {}, timestamp: "2026-05-10 00:00:00" },
+        { id: "m-offset-end", missionId: target.mission.id, actorType: "agent", actorId: "a1", action: "completed", metadata: {}, timestamp: "2026-05-20T05:30:00+05:30" },
+      ])
+      .run();
+
+    const normalizedCounts = getMissionEventCountsByPeriods(target.habitat.id, [
+      { period: "recent", from: "2026-05-10T00:00:00.000Z", to: "2026-05-20T00:00:00.000Z" },
+      { period: "older", from: "2026-05-02T00:00:00.000Z", to: "2026-05-10T00:00:00.000Z" },
+    ]);
+    expect(normalizedCounts.get("recent")).toEqual({ missionsCompleted: 1, missionsCreated: 1 });
+    expect(normalizedCounts.get("older")).toEqual({ missionsCompleted: 0, missionsCreated: 1 });
+
+    // Noncanonical stored ISO values (24:00 rollover, invalid seconds, non-leap Feb 29) match SQLite strftime semantics
+    db.insert(missionEvents)
+      .values([
+        { id: "m-24h", missionId: target.mission.id, actorType: "agent", actorId: "a1", action: "created", metadata: {}, timestamp: "2025-12-07T24:00:00.000Z" },
+        { id: "m-bad-sec", missionId: target.mission.id, actorType: "agent", actorId: "a1", action: "created", metadata: {}, timestamp: "2025-12-07T12:08:99.000Z" },
+        { id: "m-canon", missionId: target.mission.id, actorType: "agent", actorId: "a1", action: "created", metadata: {}, timestamp: "2025-12-08T12:08:00.000Z" },
+        { id: "m-nonleap", missionId: target.mission.id, actorType: "agent", actorId: "a1", action: "completed", metadata: {}, timestamp: "2025-02-29T12:00:00.000Z" },
+      ])
+      .run();
+
+    const noncanonicalCounts = getMissionEventCountsByPeriods(target.habitat.id, [
+      { period: "older", from: "2025-12-07T00:00:00.000Z", to: "2025-12-08T00:00:00.000Z" },
+      { period: "newer", from: "2025-12-08T00:00:00.000Z", to: "2025-12-09T00:00:00.000Z" },
+      { period: "feb", from: "2025-02-28T00:00:00.000Z", to: "2025-03-01T00:00:00.000Z" },
+      { period: "mar", from: "2025-03-01T00:00:00.000Z", to: "2025-03-02T00:00:00.000Z" },
+    ]);
+    expect(noncanonicalCounts.get("older")).toEqual({ missionsCompleted: 0, missionsCreated: 0 });
+    expect(noncanonicalCounts.get("newer")).toEqual({ missionsCompleted: 0, missionsCreated: 2 });
+    expect(noncanonicalCounts.get("feb")).toEqual({ missionsCompleted: 0, missionsCreated: 0 });
+    expect(noncanonicalCounts.get("mar")).toEqual({ missionsCompleted: 1, missionsCreated: 0 });
   });
 });

@@ -103,6 +103,8 @@ const KNOWN_UNBOUNDED_ARRAY_SITES: Readonly<Record<string, number>> = {
   "packages/api/src/routes/workflow.ts::gates": 1,
   "packages/api/src/routes/workflow.ts::requiredCapabilities": 2,
   "packages/api/src/routes/workflow.ts::variables": 1,
+  // Boot reads the already-persisted policy source list with its original cardinality.
+  "packages/api/src/services/extractionRecovery.ts::sourceTypes": 1,
   "packages/shared/src/types/settings.ts::githubRepositories": 1,
   "packages/shared/src/types/settings.ts::gitlabProjects": 1,
   "packages/shared/src/types/signal.ts::validateField": 1,

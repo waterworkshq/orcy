@@ -16,6 +16,7 @@ import { SortableContext, horizontalListSortingStrategy } from "@dnd-kit/sortabl
 import { useSearchParams, useNavigate } from "react-router-dom";
 import { useHabitatStore } from "../../store/habitatStore.js";
 import { Column } from "./Column.js";
+import { readHabitatFilters } from "./habitatFilters.js";
 import { MissionCard } from "./MissionCard.js";
 import { ColumnSwiper } from "./ColumnSwiper.js";
 import { useIsMobile } from "../../hooks/useMediaQuery.js";
@@ -93,15 +94,14 @@ export function Habitat({
   );
 
   const filteredMissions = useMemo(() => {
-    const search = searchParams.get("search")?.toLowerCase() ?? "";
-    const priority = searchParams.get("priority");
-    const status = searchParams.get("status");
+    const { search, priority, status } = readHabitatFilters(searchParams, "board");
+    const term = search?.toLowerCase();
 
     return missions.filter((f) => {
       if (
-        search &&
-        !f.title.toLowerCase().includes(search) &&
-        !f.description.toLowerCase().includes(search)
+        term &&
+        !f.title.toLowerCase().includes(term) &&
+        !f.description.toLowerCase().includes(term)
       )
         return false;
       if (priority && f.priority !== priority) return false;

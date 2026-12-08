@@ -53,7 +53,7 @@ Complete reference for the Orcy REST API.
 - [Learning Loop Extraction](#learning-loop-extraction)
 - [Local Role Administration](#local-role-administration)
 - [Review-Governance Commands](#review-governance-commands)
-- [Plugin Runs](#plugin-runs)
+- [Plugin Enrollments & Runs](#plugin-enrollments--runs)
 
 ---
 
@@ -7849,15 +7849,18 @@ Production lifecycle writes go through one lifecycle command kernel (`findingTri
 
 #### GET /triage/findings
 
-List finding triage records for a habitat.
+List finding triage records for a Habitat, with an optional exact-cluster investigation mode. Uses local actor authentication and Habitat access checks.
 
 | Query Param | Required | Description |
 |-------------|----------|-------------|
 | `habitatId` | Yes | Habitat UUID |
-| `status` | No | Filter by status: `open`, `triaged`, `in_progress`, `resolved`, `wontfix` |
-| `bucket` | No | Filter by routing bucket: `fix_now`, `defer_to_patch`, `defer_to_release`, `document_as_known_limitation`, `needs_investigation` |
+| `clusterKey` | No | Exact persisted cluster key. Selects investigation mode, which includes `open`, `triaged`, and `in_progress` findings. |
+| `status` | No | General mode filter: `open`, `triaged`, `in_progress`, `resolved`, `wontfix` |
+| `bucket` | No | General mode filter: `fix_now`, `defer_to_patch`, `defer_to_release`, `document_as_known_limitation`, `needs_investigation` |
 
-**Response:** `{ findings: FindingTriageView[] }`
+Both modes return `{ findings: FindingTriageView[], findingsPage: { limit: 100, partial: boolean } }`. The response contains up to 100 matching findings, ordered by creation time newest first, then by ID ascending. `partial` is true when additional matching findings exist. A general read can use `status` or `bucket` to narrow its result. Use the individual finding endpoint when you know the ID of an omitted finding. The list offers a single page.
+
+Investigation mode adds `signalCount`, `status`, and `investigationProvenance`. The count includes each active finding's source Pulse and its distinct additional corroborating Pulses, including findings outside the page. Status is `under_investigation` when an open cluster Investigation Mission junction exists in this Habitat, otherwise `awaiting_triage`. Provenance contains `{ findingId, admittedByTriageMissionId, admittedByInvestigationTaskId }` from the first eligible finding with an admitted Investigation Mission in the same ordering, even if that finding is outside the page. It is `null` when no eligible finding carries that Mission ID. `clusterKey` cannot be combined with `status` or `bucket` (400). Resolution history is retrieved separately through `GET /triage/resolutions`.
 
 #### GET /triage/findings/:id
 
@@ -8012,14 +8015,23 @@ Update an extraction policy. CAS-protected via `expectedVersion`.
 
 #### GET /habitats/:habitatId/extraction/review/queue
 
-List findings awaiting review (`proposed` status).
+List findings awaiting review (`proposed` status), one page at a time.
 
 | Query Param | Required | Description |
 |-------------|----------|-------------|
 | `findingType` | No | Filter by finding type |
-| `limit` | No | Max results (default varies, max 100) |
+| `limit` | No | Max findings per page (default 50, range 1–100) |
+| `cursor` | No | `nextCursor` of the previous page, passed back exactly as received |
 
-**Response:** `{ findings: ExtractedFindingView[] }`
+Numeric query values are parsed as plain decimal integers; a non-numeric, fractional, out-of-range or repeated value is a `400` validation error. A malformed or repeated `cursor` is a `400` validation error as well. The token is opaque: pass it back exactly as received. Validation covers form and field structure only — the token must be the canonical encoding of an instant in the form the queue writes and a non-empty `id` — not whether it was ever issued. A token built in that form is accepted as a position even if the queue never issued it; copies that are not in that form, such as padded, re-alphabeted, respelled or stray-character variants, are refused. None of this widens scope: the page is always drawn from the authorized Habitat in the URL under the request's current filters.
+
+**Ordering:** `lastSeenAt` descending, then `id` descending. The `id` tie-break makes the order total, so findings that share a timestamp split across page boundaries deterministically. The `proposed` status and `findingType` filters apply before the limit, so a page is full whenever enough matching findings exist.
+
+**Paging:** `nextCursor` continues the queue where the page ended and is `null` on the last page. An empty queue is `{ findings: [], nextCursor: null }`, and a cursor whose position nothing follows returns that same empty page. A page that exactly fills the limit with nothing after it also ends with `nextCursor: null`, so a non-null `nextCursor` always means more findings follow. `limit` may change between pages.
+
+The cursor is the position of the last finding served, not a snapshot, and every request reads the live queue. A finding decided after an earlier page is no longer returned, including the one the cursor came from; findings that remain proposed at or behind the cursor are not skipped or served twice. A finding seen again by an extraction run, or newly proposed, sorts ahead of any cursor issued before, so a traversal already under way no longer lists it — restart from the first page to review it there. A cursor is evaluated against the queue of the Habitat in the URL with the filters of the request; restart from the first page when `findingType` changes.
+
+**Response:** `{ findings: ReviewQueueEntry[], nextCursor: string | null }`. Each entry carries `id`, `findingType`, `subject`, `confidence`, `sampleSize`, `completeness`, `visibilityCeiling`, `decisionVersion`, `firstSeenAt`, `lastSeenAt` and `occurrenceCount`.
 
 #### GET /habitats/:habitatId/extraction/findings
 
@@ -8389,7 +8401,73 @@ with no write. Every update increments the row's `version` via native SQL
 Optional query `?expectedVersion=N` for empty-body clients (same 409
 contract). Deletion never carries a version bump. Response `204`.
 
-## Plugin Runs
+## Plugin Enrollments & Runs
+
+### GET /habitats/:habitatId/plugins/enrollments
+
+Lists all plugin enrollments for `:habitatId` using `local_actor` authentication
+and habitat access checks.
+
+Response `200`: a bare JSON array of enrollment rows (`PluginEnrollmentRow[]`),
+not a wrapped object. Each row uses SQLite integer `enabled` (`0` or `1`) and
+`enrolledAt` (ISO 8601 timestamp), along with `id`, `habitatId`, `pluginId`,
+`contributionId`, `contributionKind`, `config`, `enrolledBy`, `updatedAt`,
+`disabledAt`, and `lastScannedAt`.
+
+Refusals: `401 UNAUTHORIZED` without a local credential, `404 NOT_FOUND` when
+the habitat does not exist, and `403 BOARD_ACCESS_DENIED` when a human lacks
+access to a team habitat.
+
+### POST /habitats/:habitatId/plugins/enrollments
+
+Creates a disabled (`enabled: 0`) enrollment for a habitat-scoped contribution.
+Response `200`: the unwrapped enrollment row.
+
+Refusals: `401 UNAUTHORIZED`, `404 NOT_FOUND` (missing habitat), `403
+BOARD_ACCESS_DENIED` (human without team habitat access), `403 FORBIDDEN` when
+`ORCY_DETECTOR_ALLOWLIST` blocks a detector plugin, `400 VALIDATION_ERROR` for a
+malformed body, unloaded plugin/unknown contribution, system-scoped
+contribution (`signalDetector` and `lifecycleInterceptor` only), or invalid
+config, and `500 REPOSITORY_ERROR` when a duplicate enrollment reaches the repository.
+
+### PATCH /habitats/:habitatId/plugins/enrollments/:id
+
+Updates `enabled` (`boolean`) and/or `config` on an enrollment. Response `200`:
+the unwrapped updated enrollment row.
+
+Refusals: `401 UNAUTHORIZED`, `400 VALIDATION_ERROR` (malformed body or invalid
+config), `403 BOARD_ACCESS_DENIED` / `404 NOT_FOUND` (missing habitat, missing
+or cross-habitat enrollment; see `#266` for the pre-existing `requireHabitatAccess`
+parameter mismatch returning `404` "Habitat not found").
+
+### DELETE /habitats/:habitatId/plugins/enrollments/:id
+
+Removes an enrollment. Response `200`: `{ deleted: boolean }`.
+
+Refusals: `401 UNAUTHORIZED` and `403 BOARD_ACCESS_DENIED` / `404 NOT_FOUND`
+(missing habitat or missing/cross-habitat enrollment; see `#266` for the
+pre-existing `requireHabitatAccess` parameter mismatch returning `404` "Habitat
+not found").
+
+### GET /habitats/:habitatId/plugins/runs
+
+Lists plugin run telemetry rows for `:habitatId` (optional query params
+`pluginId`, `status`, `since`, `limit` up to `500`), newest first.
+
+Response `200`: a bare JSON array of run rows (`PluginRunRow[]`), not a wrapped
+object. Each row includes `id`, `habitatId`, `pluginId`, `contributionId`,
+`contributionKind`, `triggerEventId`, `triggerType`, `status`, `fingerprint`,
+`signalsEmitted`, `error`, `startedAt`, and `finishedAt`.
+
+Refusals: `401 UNAUTHORIZED`, `400 VALIDATION_ERROR` (invalid query params,
+including `limit` above `500` or non-positive), `404 NOT_FOUND` (missing
+habitat), and `403 BOARD_ACCESS_DENIED` (human without team habitat access).
+
+### GET /plugins
+
+Global loaded-plugin catalog (`local_actor` authentication). Response `200`:
+`{ plugins: PluginManifestView[] }` (`id`, `version`, `description`, optional
+`error`). Refusals: `401 UNAUTHORIZED` without a local credential.
 
 ### POST /habitats/:habitatId/plugins/runs/:id/lost
 

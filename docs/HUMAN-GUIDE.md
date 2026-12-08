@@ -41,6 +41,14 @@ To change a Habitat's name, description, or automation settings, open **Habitat 
 
 **Pod Base** opens the Dashboard for all Habitats. On a Dashboard link scoped to one Habitat, **Predictive Analytics** loads predictions and burndown alongside the main stats. If either request fails, choose **Retry predictive analytics** in that section. The main stats remain available when they have loaded successfully.
 
+## Filtering a Habitat
+
+- **Board** filters Missions by text, priority and Mission status.
+- **Table** filters Tasks by text, priority, Task status, assignee and unmet workflow gates. Choose **Blocked by Workflow** under **Views** to see pending Tasks with unmet workflow gates.
+- **Intake** filters external review candidates by provider and review status.
+
+Bookmarks and saved views preserve compatible Board and Table filters when you switch views. For example, a Task-only status stays in the URL when you switch to Board and applies again when you return to Table. Intake keeps provider and review status for the current visit.
+
 ## Switching accounts
 
 Choose **Logout** from the user menu to return to sign-in. Logout immediately removes the local credential and clears cached account data, selections, notifications and the open task modal, even if the server logout request fails. Signing in or creating an account starts a fresh account view in the same tab; your theme preference is retained. Pending exports and attachment downloads from the retired account will not start a browser download, and its pending settings deletion will not redirect the new account. Completion and error notices from Habitat creation/deletion, Task creation/cloning/assignment/recovery, preference saves, integration changes and attachment/export actions are emitted only while their originating session remains active; later notices are suppressed after logout or account replacement. An action the server already accepted may still complete after logout.
@@ -717,7 +725,7 @@ Drafts live only in the current editor. Opening another page or Habitat, switchi
 
 A plugin can contribute behavior that belongs to a single habitat: signal detectors and lifecycle interceptors. Those two kinds are **habitat-scoped**; every other contribution kind is system-scoped and cannot be enrolled. An enrollment records one habitat-scoped contribution for one habitat. Enrollments are independent per habitat, while the plugin itself is loaded once for the whole API process. Creating an enrollment starts nothing by itself: new rows are stored **disabled**, and the plugin runtime dispatches only to enabled enrollments.
 
-**Creation is API-only.** Habitat Settings → Plugins has no enrollment form; its empty state points you at the API and plugin manager. The tab is where loaded plugins, existing enrollments, and recent runs are meant to be reviewed — its current display defects are described below.
+**Creation is API-only.** Habitat Settings → Plugins has no enrollment form; its empty state points you at the API and plugin manager. The tab shows loaded plugins, existing enrollments (with their enabled state and enrollment timestamp), and recent runs (with status, signals emitted, error, and start time); the remaining catalog and mutation caveats are described below.
 
 The enrollment routes use the `local_actor` policy, so either local credential works — a human JWT (`Authorization: Bearer <jwt>`) or an agent API key (`X-Agent-API-Key`). Only the human credential is checked against habitat membership: a personal habitat admits any signed-in human, and a team habitat admits its members. An authenticated agent key is admitted for any existing habitat; agent credentials are not habitat-scoped on these routes. For a human, the membership check is the only habitat-level gate — there is no separate habitat-admin role requirement. Route list and policy: [API-ROUTES.md](API-ROUTES.md); credential details: [API.md § Authentication](API.md#authentication); storage and contract decisions: [ADR-0016](adr/0016-plugin-storage-enrollments-runs-quarantine-allowlist.md).
 
@@ -752,12 +760,12 @@ Refusals: `401 UNAUTHORIZED` without a local credential; `404 NOT_FOUND` when th
 
 ### New enrollments are disabled, and enabling is currently blocked
 
-Creation always stores `enabled: 0`. Enabling, config updates, and removal are separate operations on the row (`PATCH` and `DELETE` on `.../enrollments/<enrollmentId>`), and the Settings tab's toggle and remove controls call the same routes. Two current defects block that follow-up:
+Creation always stores `enabled: 0`. Enabling, config updates, and removal are separate operations on the row (`PATCH` and `DELETE` on `.../enrollments/<enrollmentId>`), and the Settings tab's toggle and remove controls call the same routes. Two current caveats apply:
 
-- **Enable and remove fail on an authorization-check defect.** `PATCH` and `DELETE` run the habitat access check with the enrollment id in the habitat position, so the check is evaluated against the wrong identifier and the call answers `404 NOT_FOUND` "Habitat not found" ([#266](https://github.com/waterworkshq/orcy/issues/266)). That holds for the Settings toggle and for direct API calls, so an enrollment cannot currently be enabled or removed through either surface.
-- **The Settings tab does not show enrollment state.** The served lists are bare arrays of rows with integer `enabled` and an `enrolledAt` field, while the tab reads wrapped objects and boolean/`createdAt` fields, so the enrollment and run sections stay empty even when rows exist ([#264](https://github.com/waterworkshq/orcy/issues/264)). Its plugin rows show version and description but not the plugin id or name.
+- **Enable, config updates, and removal fail on an authorization-check defect.** `PATCH` and `DELETE` run the habitat access check with the enrollment id in the habitat position, so the check is evaluated against the wrong identifier and the call answers `404 NOT_FOUND` "Habitat not found" ([#266](https://github.com/waterworkshq/orcy/issues/266)). That holds for the Settings toggle and for direct API calls, so an enrollment cannot currently be enabled, reconfigured, or removed through either surface; the Settings tab surfaces the server error without reporting success.
+- **Available Plugins catalog rows omit plugin identity and load errors.** Available Plugins rows show version and description but not the plugin id or name ([#265](https://github.com/waterworkshq/orcy/issues/265)).
 
-Until those are fixed, a created enrollment stays staged: it is readable from `GET /api/v1/habitats/<habitatId>/plugins/enrollments` (a bare array) and never dispatches, because dispatch requires an enabled row. Plan for the contribution to stay inactive.
+Existing enrollments and recent runs are readable from `GET /api/v1/habitats/<habitatId>/plugins/enrollments` and `GET /api/v1/habitats/<habitatId>/plugins/runs` (both bare arrays) and render in Habitat Settings → Plugins. Until [#266](https://github.com/waterworkshq/orcy/issues/266) is fixed, a newly created enrollment stays staged (`enabled: 0`) and never dispatches, because dispatch requires an enabled row. Plan for the contribution to stay inactive.
 
 A contribution that reaches `ORCY_PLUGIN_QUARANTINE_THRESHOLD` runtime faults within a 60-second window is auto-quarantined and skipped on dispatch until its quarantine is cleared — `DELETE /api/v1/habitats/<habitatId>/plugins/<pluginKey>/quarantine`, using the `contributionKey` carried by the `plugin.quarantined` event (ADR-0039). Toggling the enrollment does not clear a quarantine.
 
