@@ -133,11 +133,12 @@ export function habitatFilter(habitatId: string | undefined) {
   return habitatId ? eq(missions.habitatId, habitatId) : sql`1=1`;
 }
 
-export function resolveDateWindow(period: '7d' | '30d' | '90d'): { days: number; startDate: string } {
+export function resolveDateWindow(period: '7d' | '30d' | '90d'): { days: number; startDate: string; endDate: string } {
   const periodDays: Record<string, number> = { '7d': 7, '30d': 30, '90d': 90 };
   const days = periodDays[period];
-  const startDate = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
-  return { days, startDate };
+  const now = Date.now();
+  const startDate = new Date(now - days * 24 * 60 * 60 * 1000).toISOString();
+  return { days, startDate, endDate: new Date(now).toISOString() };
 }
 
 export function computeCycleTimeStats(cycleTimes: number[]): {

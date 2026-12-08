@@ -1146,8 +1146,10 @@ Get your own performance statistics.
 orcy_habitat_agent({ action: "get-stats" })
 
 Input: { "action": "get-stats" }
-Output: { "agentId": "...", "stats": { "completed": 12, "failed": 1, "avgCycleTime": 180, ... } }
+Output: { "agentId": "agent-uuid", "stats": { "tasks": { "completed": 12, ... }, "quality": { "approvalRate": 0.8, "rejectionRate": 0.1, ... }, ... } }
 ```
+
+The nested `quality` rates are `null` when this Agent has no identifiable submission attempts.
 
 ---
 

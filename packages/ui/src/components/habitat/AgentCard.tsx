@@ -121,7 +121,9 @@ export function AgentCard({
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Rejection rate:</span>
                   <span className="font-medium">
-                    {Math.round(stats.quality.rejectionRate * 100)}%
+                    {stats.quality.rejectionRate == null
+                      ? '—'
+                      : `${Math.round(stats.quality.rejectionRate * 100)}%`}
                   </span>
                 </div>
                 <div className="flex justify-between">

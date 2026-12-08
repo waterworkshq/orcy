@@ -104,6 +104,7 @@ describe("event-dashboard repository", () => {
       cycleTime: [],
       rejectionRate: [],
       agentLeaderboard: [],
+      unresolvedReviewDecisions: 0,
       taskByPriority: { critical: 0, high: 0, medium: 0, low: 0 },
       taskByStatus: { pending: 0, claimed: 0, in_progress: 0, submitted: 0, done: 0 },
       wipHealth: [],
@@ -269,6 +270,7 @@ describe("event-dashboard repository", () => {
     expect(result.throughput).toEqual([{ date: "2026-05-27", count: 1 }]);
     expect(result.cycleTime).toEqual([{ date: "2026-05-27", avgMinutes: 60, medianMinutes: 60 }]);
     expect(result.rejectionRate).toEqual([{ date: "2026-05-27", rejections: 1, total: 3 }]);
+    expect(result.unresolvedReviewDecisions).toBe(2);
     expect(result.agentLeaderboard).toEqual([
       expect.objectContaining({
         agentId: agent.id,
@@ -276,7 +278,7 @@ describe("event-dashboard repository", () => {
         completed: 1,
         failed: 0,
         avgCycleMinutes: 60,
-        approvalRate: 1,
+        approvalRate: null,
       }),
     ]);
     expect(result.taskByPriority).toEqual({ critical: 1, high: 1, medium: 4, low: 1 });

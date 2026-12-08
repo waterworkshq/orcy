@@ -19,6 +19,7 @@ const burndown: BurndownResponse = {
 const stats: DashboardStats = {
   throughput: [{ date: '2026-11-20', count: 7 }],
   cycleTime: [], rejectionRate: [], agentLeaderboard: [],
+  unresolvedReviewDecisions: 0,
   taskByPriority: { critical: 0, high: 0, medium: 0, low: 3 },
   taskByStatus: { pending: 0, claimed: 0, in_progress: 3, submitted: 0, done: 7 },
   wipHealth: [],

@@ -9,6 +9,7 @@ import {
   computeCurrentStreak,
   getDateThresholds,
 } from './stats-helpers.js';
+import { queryReviewRates, reviewRates } from './event-review-rates.js';
 import type { AgentStats, AllAgentStats, Artifact } from '../../models/index.js';
 
 export function getAgentStats(agentId: string): AgentStats | null {
@@ -72,21 +73,7 @@ export function getAgentStats(agentId: string): AgentStats | null {
     )
     .all();
 
-  const approvalRow = db
-    .select({
-      submissions: sql<number>`COUNT(CASE WHEN ${taskEvents.action} = 'submitted' THEN 1 END)`,
-      approvals: sql<number>`COUNT(CASE WHEN ${taskEvents.action} = 'approved' THEN 1 END)`,
-      rejections: sql<number>`COUNT(CASE WHEN ${taskEvents.action} = 'rejected' THEN 1 END)`,
-    })
-    .from(taskEvents)
-    .where(
-      and(
-        eq(taskEvents.actorType, 'agent'),
-        eq(taskEvents.actorId, agentId),
-        inArray(taskEvents.action, ['submitted', 'approved', 'rejected']),
-      ),
-    )
-    .get();
+  const { byAgent } = queryReviewRates(db, { agentId });
 
   const streakRows = db
     .select({ action: taskEvents.action })
@@ -128,9 +115,6 @@ export function getAgentStats(agentId: string): AgentStats | null {
     }
   }
 
-  const submissions = approvalRow?.submissions || 1;
-  const rejections = approvalRow?.rejections || 0;
-
   return {
     agentId,
     agentName,
@@ -144,9 +128,7 @@ export function getAgentStats(agentId: string): AgentStats | null {
     cycleTime: computeCycleTimeStats(cycleTimes),
     throughput: computeThroughput(throughputRows, todayStart, weekStart, monthStart),
     quality: {
-      rejectionRate: Math.round((rejections / submissions) * 100) / 100,
-      approvalRate:
-        Math.round(((approvalRow?.approvals || 0) / submissions) * 100) / 100,
+      ...reviewRates(byAgent.get(agentId)),
       currentStreak: computeCurrentStreak(streakRows),
       totalRejections: summaryRow?.totalRejections || 0,
     },
@@ -200,31 +182,7 @@ export function getAllAgentStats(): AllAgentStats {
     }
   }
 
-  const approvalMap = new Map<string, { submissions: number; approvals: number }>();
-  if (agentIds.length > 0) {
-    const approvalRows = db
-      .select({
-        actorId: taskEvents.actorId,
-        submissions: sql<number>`COUNT(CASE WHEN ${taskEvents.action} = 'submitted' THEN 1 END)`,
-        approvals: sql<number>`COUNT(CASE WHEN ${taskEvents.action} = 'approved' THEN 1 END)`,
-      })
-      .from(taskEvents)
-      .where(
-        and(
-          eq(taskEvents.actorType, 'agent'),
-          inArray(taskEvents.actorId, agentIds),
-          inArray(taskEvents.action, ['submitted', 'approved']),
-        ),
-      )
-      .groupBy(taskEvents.actorId)
-      .all();
-    for (const row of approvalRows) {
-      approvalMap.set(row.actorId, {
-        submissions: row.submissions,
-        approvals: row.approvals,
-      });
-    }
-  }
+  const { byAgent, unresolvedReviewDecisions } = queryReviewRates(db);
 
   const streakMap = new Map<string, number>();
   if (agentIds.length > 0) {
@@ -268,8 +226,6 @@ export function getAllAgentStats(): AllAgentStats {
     if (completed > 0) totalAgentsActive++;
 
     const avgCycle = cycleMap.get(row.agentId) || 0;
-    const approval = approvalMap.get(row.agentId);
-    const submissions = approval?.submissions || 1;
     const currentStreak = streakMap.get(row.agentId) || 0;
 
     agentsList.push({
@@ -281,8 +237,7 @@ export function getAllAgentStats(): AllAgentStats {
       failed,
       inProgress: row.inProgress || 0,
       avgCycleMinutes: Math.round(avgCycle),
-      approvalRate:
-        Math.round(((approval?.approvals || 0) / submissions) * 100) / 100,
+      approvalRate: reviewRates(byAgent.get(row.agentId)).approvalRate,
       currentStreak,
     });
 
@@ -292,6 +247,7 @@ export function getAllAgentStats(): AllAgentStats {
 
   return {
     agents: agentsList,
+    unresolvedReviewDecisions,
     summary: { totalTasksCompleted, totalTasksFailed, totalAgentsActive },
   };
 }

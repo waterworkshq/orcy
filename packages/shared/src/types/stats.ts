@@ -30,8 +30,9 @@ export interface DashboardStats {
     completed: number;
     failed: number;
     avgCycleMinutes: number;
-    approvalRate: number;
+    approvalRate: number | null;
   }>;
+  unresolvedReviewDecisions: number;
   taskByPriority: { critical: number; high: number; medium: number; low: number };
   taskByStatus: {
     pending: number;
