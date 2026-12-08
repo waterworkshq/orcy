@@ -1,5 +1,10 @@
+import { ApiClientError } from "@orcy/shared";
+
 function formatError(err: unknown): string {
   if (!(err instanceof Error)) return String(err);
+  if (err instanceof ApiClientError && err.outcomeUncertain) {
+    return "The write outcome is uncertain. Check Orcy for the result before retrying.";
+  }
 
   const msg = err.message;
 

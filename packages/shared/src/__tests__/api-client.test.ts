@@ -164,4 +164,44 @@ describe('createApiClient', () => {
       expect(callArgs.headers).toEqual({});
     });
   });
+
+  describe('replay policy', () => {
+    const config = { baseUrl: BASE_URL, maxRetries: 1, baseDelay: 1 };
+
+    it('preserves the legacy retry contract when policy is omitted', async () => {
+      const mockFetch = vi.spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(new Response('Unavailable', { status: 503 }))
+        .mockResolvedValueOnce(new Response(null, { status: 204 }));
+      await expect(createApiClient(config).post('/write')).resolves.toBeUndefined();
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(['POST', 'PUT', 'PATCH', 'DELETE'])('does not infer replay safety for %s from a header', async (method) => {
+      const mockFetch = vi.spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(new Response('Unavailable', { status: 503 }));
+      const client = createApiClient({ ...config, replayPolicy: 'safe-methods' });
+      await expect(client.request(method, '/write', {
+        headers: { 'Idempotency-Key': 'ignored-by-destination' },
+      })).rejects.toMatchObject({ status: 503, outcomeUncertain: true });
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('retains the first body and key throughout an explicit replay', async () => {
+      const body = { title: 'original' };
+      const headers = { 'Idempotency-Key': 'original' };
+      const mockFetch = vi.spyOn(globalThis, 'fetch').mockImplementationOnce(async () => {
+        body.title = 'modified';
+        headers['Idempotency-Key'] = 'modified';
+        return new Response('Unavailable', { status: 503 });
+      }).mockResolvedValueOnce(new Response(null, { status: 204 }));
+      const client = createApiClient({ ...config, replayPolicy: 'safe-methods' });
+      await expect(client.request('POST', '/write', {
+        body, headers, replayPolicy: 'replay-safe',
+      })).resolves.toBeUndefined();
+      expect(mockFetch).toHaveBeenNthCalledWith(2, `${BASE_URL}/write`, expect.objectContaining({
+        body: '{"title":"original"}',
+        headers: expect.objectContaining({ 'Idempotency-Key': 'original' }),
+      }));
+    });
+  });
 });

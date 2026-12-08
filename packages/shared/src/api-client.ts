@@ -1,3 +1,6 @@
+/** Limit retries to safe HTTP methods, or declare this operation safe to replay. */
+export type ReplayPolicy = "safe-methods" | "replay-safe";
+
 /** Connection and retry configuration consumed by {@link createApiClient}. */
 export interface ApiClientConfig {
   baseUrl: string;
@@ -5,10 +8,15 @@ export interface ApiClientConfig {
   maxRetries?: number;
   baseDelay?: number;
   maxDelay?: number;
+  /** Restrict automatic replay to safe methods by default. Omit for the legacy retry behavior. */
+  replayPolicy?: "safe-methods";
 }
 
 /** Error thrown by {@link createApiClient} for non-2xx responses, request timeouts, and network failures. The `status` field is the HTTP status, or `0` for non-HTTP errors. */
 export class ApiClientError extends Error {
+  /** The destination may have applied a write that the client did not replay. */
+  declare outcomeUncertain?: true;
+
   constructor(
     public status: number,
     message: string,
@@ -63,6 +71,8 @@ function getRetryDelay(
 export interface RequestOptions {
   body?: unknown;
   headers?: Record<string, string>;
+  /** Use `replay-safe` for verified reads or writes whose destination enforces keyed replay. */
+  replayPolicy?: ReplayPolicy;
 }
 
 /** HTTP client surface returned by {@link createApiClient}. Exposes typed convenience methods (get, post, put, patch, delete) that wrap a generic `request` call. */
@@ -75,7 +85,7 @@ export interface ApiClient {
   delete<T>(path: string, headers?: Record<string, string>): Promise<T>;
 }
 
-/** Builds an {@link ApiClient} backed by `fetch` with automatic timeout, exponential backoff with jitter, and retry on transient failures (429, 5xx, network errors). */
+/** Builds an {@link ApiClient} backed by `fetch` with an attempt deadline and policy-controlled retry on transient failures (429, 5xx, network errors). */
 export function createApiClient(config: ApiClientConfig): ApiClient {
   const {
     baseUrl,
@@ -83,17 +93,22 @@ export function createApiClient(config: ApiClientConfig): ApiClient {
     maxRetries = DEFAULT_MAX_RETRIES,
     baseDelay = DEFAULT_BASE_DELAY,
     maxDelay = DEFAULT_MAX_DELAY,
+    replayPolicy: defaultReplayPolicy,
   } = config;
 
   const base = baseUrl.replace(/\/$/, "");
 
   async function request<T>(method: string, path: string, options?: RequestOptions): Promise<T> {
     const url = `${base}${path}`;
+    const policy = options?.replayPolicy ?? defaultReplayPolicy;
+    const canReplay = policy !== "safe-methods" || /^(GET|HEAD|OPTIONS)$/i.test(method);
+    const replayHeaders = policy === "replay-safe" ? { ...options?.headers } : undefined;
+    let body: string | undefined;
     let lastError: unknown;
 
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       const headers: Record<string, string> = {
-        ...options?.headers,
+        ...(replayHeaders ?? options?.headers),
       };
       if (options?.body !== undefined) {
         headers["Content-Type"] = "application/json";
@@ -101,19 +116,25 @@ export function createApiClient(config: ApiClientConfig): ApiClient {
 
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+      let fetchStarted = false;
 
       try {
+        if (attempt === 0 || policy !== "replay-safe") {
+          body = options?.body !== undefined ? JSON.stringify(options.body) : undefined;
+        }
+        fetchStarted = true;
         const response = await fetch(url, {
           method,
           headers,
-          body: options?.body !== undefined ? JSON.stringify(options.body) : undefined,
+          body,
           signal: controller.signal,
         });
 
         if (!response.ok) {
           const errorText = await response.text().catch(() => "");
           const error = new ApiClientError(response.status, errorText || response.statusText);
-          if (attempt < maxRetries && isRetryable(error)) {
+          if (!canReplay && response.status >= 500) error.outcomeUncertain = true;
+          if (canReplay && attempt < maxRetries && isRetryable(error)) {
             const delay = getRetryDelay(attempt, baseDelay, maxDelay, response);
             clearTimeout(timeoutId);
             await new Promise((resolve) => setTimeout(resolve, delay));
@@ -138,23 +159,15 @@ export function createApiClient(config: ApiClientConfig): ApiClient {
         }
       } catch (err) {
         if (err instanceof DOMException && err.name === "AbortError") {
-          const timeoutError = new ApiClientError(
+          throw new ApiClientError(
             408,
             `Request to ${path} timed out after ${timeoutMs}ms`,
           );
-          if (attempt < maxRetries && isRetryable(timeoutError)) {
-            const delay = getRetryDelay(attempt, baseDelay, maxDelay);
-            clearTimeout(timeoutId);
-            await new Promise((resolve) => setTimeout(resolve, delay));
-            lastError = timeoutError;
-            continue;
-          }
-          throw timeoutError;
         }
         if (err instanceof ApiClientError) {
           throw err;
         }
-        if (attempt < maxRetries && isRetryable(err)) {
+        if (canReplay && attempt < maxRetries && isRetryable(err)) {
           const delay = getRetryDelay(attempt, baseDelay, maxDelay);
           clearTimeout(timeoutId);
           await new Promise((resolve) => setTimeout(resolve, delay));
@@ -164,6 +177,15 @@ export function createApiClient(config: ApiClientConfig): ApiClient {
         if (err instanceof Error) {
           const wrapped = new ApiClientError(0, err.message);
           wrapped.cause = err;
+          if (
+            !canReplay && fetchStarted && err instanceof TypeError && err.message === "fetch failed"
+          ) {
+            // These failures establish that the connection could not be made.
+            const code = (err.cause as NodeJS.ErrnoException | undefined)?.code;
+            if (code !== "ECONNREFUSED" && code !== "ENOTFOUND" && code !== "EAI_AGAIN") {
+              wrapped.outcomeUncertain = true;
+            }
+          }
           throw wrapped;
         }
         throw err;
