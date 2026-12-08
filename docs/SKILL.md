@@ -1157,7 +1157,7 @@ The nested `quality` rates are `null` when this Agent has no identifiable submis
 
 #### Suggest Next Task
 
-Get AI-ranked task suggestions based on priority, urgency, capabilities, workload, and specialization.
+Get ranked suggestions for eligible Tasks. Scoring includes priority, urgency, capabilities, workload, specialization, the roadmap contribution, and any signed score bonus from the winning Habitat prioritization rule. The response reports the rule contribution in `factors.prioritizationBonus` and identifies the rule in `reasons` for any nonzero bonus.
 
 ```
 orcy_suggest({ action: "suggest-next-task", habitatId: "sprint-24-uuid" })

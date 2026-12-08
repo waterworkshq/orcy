@@ -34,6 +34,7 @@ vi.mock("../db/index.js", () => ({
       from: () => ({
         where: () => ({
           get: () => ({ count: 0 }),
+          groupBy: () => ({ all: () => [] }),
           all: () => [],
         }),
       }),

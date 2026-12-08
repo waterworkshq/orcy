@@ -1,10 +1,13 @@
 import { describe, expect, it, beforeEach, afterEach } from "vitest";
 import { closeDb, getDb, initTestDb } from "../db/index.js";
 import {
+  agents,
   pulses,
+  tasks,
   releases as releasesTable,
   findingTriage as findingTriageTable,
 } from "../db/schema/index.js";
+import { eq } from "drizzle-orm";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as columnRepo from "../repositories/column.js";
 import * as missionRepo from "../repositories/mission.js";
@@ -278,6 +281,94 @@ describe("suggestion-pass mission reads (getSuggestionsForAgent)", () => {
   });
 });
 
+describe("prioritization query work during suggestions", () => {
+  it("skips grouped dependency counts and heartbeat reads for label-only scoring", () => {
+    const world = seedHabitatWorld("Label rules");
+    const mission = seedMission(world, "Mission");
+    const candidate = seedTask(mission.id, "Candidate");
+    getDb().update(tasks).set({ assignedAgentId: world.agentId, labels: ["boost"] })
+      .where(eq(tasks.id, candidate.id)).run();
+    habitatRepo.updateHabitat(world.habitatId, {
+      prioritizationSettings: {
+        enabled: true,
+        evaluateIntervalMinutes: 5,
+        fallbackToManual: true,
+        rules: [{
+          id: "label-boost",
+          name: "Boost label",
+          enabled: true,
+          priority: 1,
+          condition: { type: "label_match", labels: ["boost"] },
+          action: { type: "set_score_bonus", value: 15 },
+        }],
+      },
+    });
+
+    const statements = capturePreparedStatements(() => {
+      expect(getSuggestionsForAgent(world.habitatId, world.agentId).suggestions).toMatchObject([
+        { taskId: candidate.id, factors: { prioritizationBonus: 15 } },
+      ]);
+    });
+    const groupedDependencies = preparesFrom(statements, "task_dependencies").filter((sql) =>
+      sql.includes("group by"),
+    );
+    const heartbeatBatches = preparesFrom(statements, "agents").filter((sql) =>
+      sql.includes("last_heartbeat") && sql.includes(" in ("),
+    );
+    expect({ dependencyPrepares: groupedDependencies.length, heartbeatPrepares: heartbeatBatches.length })
+      .toEqual({ dependencyPrepares: 0, heartbeatPrepares: 0 });
+  });
+
+  it("hydrates the nested conditions of an earlier rule even when its action does not score", () => {
+    const world = seedHabitatWorld("Nested rules");
+    const mission = seedMission(world, "Mission");
+    const candidate = seedTask(mission.id, "Candidate");
+    const prerequisite = seedTask(mission.id, "Prerequisite");
+    getDb().update(tasks).set({ assignedAgentId: world.agentId })
+      .where(eq(tasks.id, candidate.id)).run();
+    getDb().update(tasks).set({ status: "done" }).where(eq(tasks.id, prerequisite.id)).run();
+    getDb().update(agents).set({ lastHeartbeat: "2000-01-01T00:00:00.000Z" })
+      .where(eq(agents.id, world.agentId)).run();
+    dependencyRepo.addTaskDependency(candidate.id, prerequisite.id);
+    habitatRepo.updateHabitat(world.habitatId, {
+      prioritizationSettings: {
+        enabled: true,
+        evaluateIntervalMinutes: 5,
+        fallbackToManual: true,
+        rules: [
+          {
+            id: "tag",
+            name: "Tag first",
+            enabled: true,
+            priority: 1,
+            condition: {
+              type: "and",
+              conditions: [
+                { type: "agent_idle", greaterThanMinutes: 1 },
+                { type: "dependency_count", direction: "blocked_by", greaterThan: 0 },
+              ],
+            },
+            action: { type: "add_label", value: "idle" },
+          },
+          {
+            id: "boost",
+            name: "Boost medium priority",
+            enabled: true,
+            priority: 2,
+            condition: { type: "priority_is", priority: "medium" },
+            action: { type: "set_score_bonus", value: 15 },
+          },
+        ],
+      },
+    });
+
+    expect(getSuggestionsForAgent(world.habitatId, world.agentId).suggestions).toMatchObject([
+      { taskId: candidate.id, factors: { prioritizationBonus: 0 } },
+    ]);
+    expect(taskRepo.getTaskById(candidate.id)?.labels).toEqual([]);
+  });
+});
+
 describe("chunked batched mission reads (getMissionsByIds)", () => {
   it(`chunks 501 distinct mission ids at ${MISSION_ID_CHUNK_SIZE} per statement and merges the map`, () => {
     const world = seedHabitatWorld("Chunk Habitat");
@@ -287,7 +378,12 @@ describe("chunked batched mission reads (getMissionsByIds)", () => {
     }
     // One candidate task per mission: the suggestion pass batches over the
     // CANDIDATE missions, so 501 tasks give 501 distinct ids -> 2 chunks.
-    for (const missionId of created) seedTask(missionId, `task-${missionId}`);
+    const candidates = created.map((missionId) => seedTask(missionId, `task-${missionId}`));
+    const blocker = candidates.at(-1)!;
+    for (let n = 0; n < 4; n++) {
+      const dependent = seedTask(blocker.missionId, `blocked-${n}`);
+      dependencyRepo.addTaskDependency(dependent.id, blocker.id);
+    }
 
     const map = getMissionsByIds(created);
     // Map merge across the chunk boundary: no id lost, no id duplicated.
@@ -316,7 +412,18 @@ describe("chunked batched mission reads (getMissionsByIds)", () => {
     // Total mission reads for the 501-mission pass stay bounded (habitat read
     // + 2 chunks), and the pass still returns scored suggestions.
     expect(suggestions).toHaveLength(5);
+    expect(suggestions[0]).toMatchObject({
+      taskId: blocker.id,
+      factors: { prioritizationBonus: 15, dependencyBonus: 20 },
+    });
     expect(suggestions.every((s) => s.missionTitle.startsWith("chunked-"))).toBe(true);
     expect(preparesFrom(statements, "missions").length).toBeLessThanOrEqual(6);
+    // The shipped rule needs only the blocking direction, once per chunk.
+    const groupedDependencies = preparesFrom(statements, "task_dependencies").filter((sql) =>
+      sql.includes("group by"),
+    );
+    expect(groupedDependencies).toHaveLength(4);
+    expect(groupedDependencies.every((sql) => /group by .*"depends_on_id"/.test(sql))).toBe(true);
+    expect(groupedDependencies.every((sql) => sql.split("?").length - 1 <= 500)).toBe(true);
   });
 });

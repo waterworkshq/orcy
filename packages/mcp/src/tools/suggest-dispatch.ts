@@ -6,7 +6,7 @@ import { habitatSuggestNextTask } from "./suggest.js";
 export const SUGGEST_DISPATCH_TOOL: Tool = createDispatchTool({
   name: "orcy_suggest",
   description:
-    "Suggest next task: recommend the next task for the calling agent based on skills, board state, and priority weighting",
+    "Suggest next task: rank eligible tasks for the calling agent using skills, board state, priority, roadmap scoring, and Habitat prioritization score bonuses",
   actions: ["suggest-next-task"],
   sharedParams: {
     habitatId: { type: "string", description: "The UUID of the Orcy habitat" },

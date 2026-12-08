@@ -88,6 +88,30 @@ describe('getDefaultPrioritizationSettings', () => {
     a.rules.push({ id: 'test', name: 'test', enabled: true, condition: { type: 'priority_is', priority: 'low' }, action: { type: 'set_score_bonus', value: 5 }, priority: 99 });
     expect(b.rules.length).toBeLessThan(a.rules.length);
   });
+
+  it('keeps mutations to a default blocker condition and action local to the returned settings', () => {
+    const blocker = getDefaultPrioritizationSettings().rules.find(
+      (rule) => rule.id === 'default-blocking-many',
+    )!;
+    const { condition, action } = blocker;
+    if (condition.type !== 'dependency_count' || action.type !== 'set_score_bonus') {
+      throw new Error('Expected a blocker score rule');
+    }
+    const { greaterThan } = condition;
+    const { value } = action;
+    try {
+      condition.greaterThan = greaterThan + 1;
+      action.value = value + 1;
+      expect(getPrioritizationRules(habitatId).rules).toContainEqual({
+        ...blocker,
+        condition: { ...condition, greaterThan },
+        action: { ...action, value },
+      });
+    } finally {
+      condition.greaterThan = greaterThan;
+      action.value = value;
+    }
+  });
 });
 
 describe('getPrioritizationRules', () => {
