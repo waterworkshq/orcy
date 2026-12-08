@@ -37,6 +37,42 @@ it("opens the audit export from the Habitat Activity route with named controls",
   expect(document.activeElement).toBe(trigger);
 });
 
+it.each(["escape", "backdrop"])("completes a pending export after %s dismissal without duplicate requests", async (dismissal) => {
+  let resolve!: (response: Response) => void;
+  const fetchMock = vi.fn(() => new Promise<Response>((done) => { resolve = done; }));
+  vi.stubGlobal("fetch", fetchMock);
+  vi.stubGlobal("URL", class extends URL { static createObjectURL = vi.fn(() => "blob:test"); static revokeObjectURL = vi.fn(); });
+  const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  render(<QueryClientProvider client={new QueryClient()}><MemoryRouter initialEntries={["/habitats/hab-1/activity"]}>
+    <Routes><Route path="/habitats/:habitatId/activity" element={<ActivityPage />} /></Routes>
+  </MemoryRouter></QueryClientProvider>);
+  fireEvent.click(screen.getByRole("button", { name: "Export Audit Log" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Export$/ }));
+  if (dismissal === "escape") fireEvent.keyDown(document, { key: "Escape" });
+  else fireEvent.click(screen.getByRole("dialog").previousElementSibling!);
+  expect(screen.queryByRole("dialog", { name: "Export Audit Log" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Export Audit Log" }));
+  expect((screen.getByRole("button", { name: "Exporting..." }) as HTMLButtonElement).disabled).toBe(true);
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  await act(async () => { resolve(new Response("id\n", { headers: { "X-Audit-Result-Truncated": "false", "X-Audit-Result-Partial": "false" } })); });
+  expect(click).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("dialog", { name: "Export Audit Log" })).toBeNull();
+});
+
+it("reports a failed export after the dialog is dismissed", async () => {
+  let resolve!: (response: Response) => void;
+  vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((done) => { resolve = done; })));
+  const error = vi.spyOn(toast, "error");
+  render(<QueryClientProvider client={new QueryClient()}><MemoryRouter initialEntries={["/habitats/hab-1/activity"]}>
+    <Routes><Route path="/habitats/:habitatId/activity" element={<ActivityPage />} /></Routes>
+  </MemoryRouter></QueryClientProvider>);
+  fireEvent.click(screen.getByRole("button", { name: "Export Audit Log" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Export$/ }));
+  fireEvent.keyDown(document, { key: "Escape" });
+  await act(async () => { resolve(new Response(JSON.stringify({ error: "Access denied" }), { status: 403 })); });
+  expect(error).toHaveBeenCalledWith("Access denied", expect.anything());
+});
+
 it("does not reopen an old dialog when navigating back to its Habitat", () => {
   render(<QueryClientProvider client={new QueryClient()}><MemoryRouter initialEntries={["/habitats/hab-1/activity"]}>
     <Navigation /><Routes><Route path="/habitats/:habitatId/activity" element={<ActivityPage />} /></Routes>

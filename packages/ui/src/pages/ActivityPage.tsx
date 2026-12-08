@@ -366,9 +366,7 @@ export function ActivityPage() {
           </div>
         )}
       </main>
-      {exportHabitatId === habitatId && (
-        <AuditExportModal habitatId={habitatId} open onClose={() => setExportHabitatId(null)} />
-      )}
+      <AuditExportModal key={habitatId} habitatId={habitatId} open={exportHabitatId === habitatId} onClose={() => setExportHabitatId(null)} />
     </div>
   );
 }
