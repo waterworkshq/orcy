@@ -15,9 +15,10 @@ interface EnrollmentRecord {
   id?: string;
   pluginId?: string;
   contributionId?: string;
+  contributionKind?: string;
   enabled?: boolean;
   config?: Record<string, unknown>;
-  createdAt?: string;
+  enrolledAt?: string;
 }
 
 interface LoadedPluginContribution {
@@ -46,15 +47,23 @@ interface PluginRunRecord {
   finishedAt?: string;
 }
 
+function parseEnabled(value: unknown): boolean | undefined {
+  if (typeof value === "boolean") return value;
+  if (value === 1) return true;
+  if (value === 0) return false;
+  return undefined;
+}
+
 function asEnrollment(r: Record<string, unknown>): EnrollmentRecord {
   return {
     id: typeof r.id === "string" ? r.id : undefined,
     pluginId: typeof r.pluginId === "string" ? r.pluginId : undefined,
     contributionId: typeof r.contributionId === "string" ? r.contributionId : undefined,
-    enabled: typeof r.enabled === "boolean" ? r.enabled : undefined,
+    contributionKind: typeof r.contributionKind === "string" ? r.contributionKind : undefined,
+    enabled: parseEnabled(r.enabled),
     config:
       r.config && typeof r.config === "object" ? (r.config as Record<string, unknown>) : undefined,
-    createdAt: typeof r.createdAt === "string" ? r.createdAt : undefined,
+    enrolledAt: typeof r.enrolledAt === "string" ? r.enrolledAt : undefined,
   };
 }
 
@@ -92,51 +101,77 @@ function asRun(r: Record<string, unknown>): PluginRunRecord {
 }
 
 function fmtTime(v: string | undefined): string {
-  return v ? new Date(v).toLocaleString() : "—";
+  if (!v) return "—";
+  const d = new Date(v);
+  return Number.isNaN(d.getTime()) ? "—" : d.toLocaleString();
+}
+
+function formatQueryError(prefix: string, error: unknown): string {
+  const detail = error instanceof Error && error.message.trim() ? error.message.trim() : "";
+  return detail ? `${prefix}: ${detail}` : `${prefix}.`;
+}
+
+function mapObjectRows<T>(rows: unknown, mapper: (r: Record<string, unknown>) => T, label: string): T[] {
+  if (!Array.isArray(rows)) {
+    throw new Error(`Invalid ${label} response`);
+  }
+  return rows.map((row) => {
+    if (typeof row !== "object" || row === null || Array.isArray(row)) {
+      throw new Error(`Invalid ${label} response`);
+    }
+    return mapper(row as Record<string, unknown>);
+  });
 }
 
 export function PluginsTab({ habitatId }: PluginsTabProps) {
   const qc = useQueryClient();
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [pendingToggleIds, setPendingToggleIds] = useState<Set<string>>(() => new Set());
 
   const enrollmentsQuery = useQuery({
     queryKey: queryKeys.plugins.enrollments(habitatId),
-    queryFn: async () => {
-      const res = await api.plugins.listEnrollments(habitatId);
-      return (res.enrollments ?? [])
-        .filter((r): r is Record<string, unknown> => typeof r === "object" && r !== null)
-        .map(asEnrollment);
+    queryFn: async ({ signal }) => {
+      const res = await api.plugins.listEnrollments(habitatId, signal);
+      return mapObjectRows(res, asEnrollment, "plugin enrollments");
     },
   });
 
   const loadedQuery = useQuery({
     queryKey: queryKeys.plugins.loaded(),
-    queryFn: async () => {
-      const res = await api.plugins.listLoaded();
-      return (res.plugins ?? [])
-        .filter((r): r is Record<string, unknown> => typeof r === "object" && r !== null)
-        .map(asLoadedPlugin);
+    queryFn: async ({ signal }) => {
+      const res = await api.plugins.listLoaded(signal);
+      return mapObjectRows(res?.plugins, asLoadedPlugin, "plugins catalog");
     },
   });
 
   const runsQuery = useQuery({
     queryKey: queryKeys.plugins.runs(habitatId),
-    queryFn: async () => {
-      const res = await api.plugins.listRuns(habitatId, { limit: 20 });
-      return (res.runs ?? [])
-        .filter((r): r is Record<string, unknown> => typeof r === "object" && r !== null)
-        .map(asRun);
+    queryFn: async ({ signal }) => {
+      const res = await api.plugins.listRuns(habitatId, { limit: 20 }, signal);
+      return mapObjectRows(res, asRun, "plugin runs");
     },
   });
 
   const toggleMut = useMutation({
     mutationFn: ({ id, enabled }: { id: string; enabled: boolean }) =>
       api.plugins.updateEnrollment(habitatId, id, { enabled }),
+    onMutate: ({ id }) => {
+      setPendingToggleIds((prev) => new Set(prev).add(id));
+    },
+    onSettled: (_data, _err, { id }) => {
+      setPendingToggleIds((prev) => {
+        if (!prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+    },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: queryKeys.plugins.enrollments(habitatId) });
       notify.success("Enrollment updated");
     },
-    onError: (err: Error) => notify.error(err.message),
+    onError: (err: unknown) =>
+      notify.error(err instanceof Error && err.message ? err.message : "Failed to update enrollment"),
   });
 
   const deleteMut = useMutation({
@@ -146,7 +181,8 @@ export function PluginsTab({ habitatId }: PluginsTabProps) {
       setConfirmDeleteId(null);
       notify.success("Enrollment removed");
     },
-    onError: (err: Error) => notify.error(err.message),
+    onError: (err: unknown) =>
+      notify.error(err instanceof Error && err.message ? err.message : "Failed to remove enrollment"),
   });
 
   const enrollments = enrollmentsQuery.data ?? [];
@@ -162,9 +198,10 @@ export function PluginsTab({ habitatId }: PluginsTabProps) {
         </h3>
         {loadedQuery.isLoading ? (
           <Loader2 className="h-4 w-4 animate-spin text-[var(--on-surface-variant)]" />
-        ) : loadedQuery.error ? (
+        ) : loadedQuery.isError ? (
           <div className="text-xs text-[var(--error)] flex items-center gap-1">
-            <AlertTriangle className="h-3 w-3" /> Failed to load plugins manifest.
+            <AlertTriangle className="h-3 w-3" />{" "}
+            {formatQueryError("Failed to load plugins manifest", loadedQuery.error)}
           </div>
         ) : loaded.length === 0 ? (
           <p className="text-xs text-[var(--on-surface-variant)]">No plugins loaded.</p>
@@ -212,9 +249,10 @@ export function PluginsTab({ habitatId }: PluginsTabProps) {
         <h3 className="text-sm font-semibold mb-2">Enrolled Plugins</h3>
         {enrollmentsQuery.isLoading ? (
           <Loader2 className="h-4 w-4 animate-spin text-[var(--on-surface-variant)]" />
-        ) : enrollmentsQuery.error ? (
+        ) : enrollmentsQuery.isError ? (
           <div className="text-xs text-[var(--error)] flex items-center gap-1">
-            <AlertTriangle className="h-3 w-3" /> Failed to load enrollments.
+            <AlertTriangle className="h-3 w-3" />{" "}
+            {formatQueryError("Failed to load enrollments", enrollmentsQuery.error)}
           </div>
         ) : enrollments.length === 0 ? (
           <p className="text-xs text-[var(--on-surface-variant)]">
@@ -237,11 +275,13 @@ export function PluginsTab({ habitatId }: PluginsTabProps) {
                     )}
                   </div>
                   <div className="text-[10px] text-[var(--on-surface-variant)]">
-                    enrolled {fmtTime(e.createdAt)}
+                    enrolled {fmtTime(e.enrolledAt)}
                   </div>
                 </div>
                 <ToggleSwitch
                   checked={!!e.enabled}
+                  disabled={!!e.id && pendingToggleIds.has(e.id)}
+                  aria-label={`Toggle ${e.pluginId ?? "plugin"}${e.contributionId ? ` ${e.contributionId}` : ""}`}
                   onChange={(next) => e.id && toggleMut.mutate({ id: e.id, enabled: next })}
                 />
                 {confirmDeleteId === e.id ? (
@@ -280,9 +320,10 @@ export function PluginsTab({ habitatId }: PluginsTabProps) {
         </h3>
         {runsQuery.isLoading ? (
           <Loader2 className="h-4 w-4 animate-spin text-[var(--on-surface-variant)]" />
-        ) : runsQuery.error ? (
+        ) : runsQuery.isError ? (
           <div className="text-xs text-[var(--error)] flex items-center gap-1">
-            <AlertTriangle className="h-3 w-3" /> Failed to load runs.
+            <AlertTriangle className="h-3 w-3" />{" "}
+            {formatQueryError("Failed to load runs", runsQuery.error)}
           </div>
         ) : runs.length === 0 ? (
           <p className="text-xs text-[var(--on-surface-variant)]">No plugin runs recorded.</p>
@@ -304,7 +345,10 @@ export function PluginsTab({ habitatId }: PluginsTabProps) {
                     <td className="py-1.5 pr-3 font-mono">{r.pluginId ?? "—"}</td>
                     <td className="py-1.5 pr-3">{r.status ?? "—"}</td>
                     <td className="py-1.5 pr-3">{r.signalsEmitted ?? 0}</td>
-                    <td className="py-1.5 pr-3 max-w-[200px] truncate text-[var(--error)]">
+                    <td
+                      className="py-1.5 pr-3 max-w-[200px] truncate text-[var(--error)]"
+                      title={r.error || undefined}
+                    >
                       {r.error ?? ""}
                     </td>
                     <td className="py-1.5 pr-3 whitespace-nowrap">{fmtTime(r.startedAt)}</td>

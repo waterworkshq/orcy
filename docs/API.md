@@ -53,7 +53,7 @@ Complete reference for the Orcy REST API.
 - [Learning Loop Extraction](#learning-loop-extraction)
 - [Local Role Administration](#local-role-administration)
 - [Review-Governance Commands](#review-governance-commands)
-- [Plugin Runs](#plugin-runs)
+- [Plugin Enrollments & Runs](#plugin-enrollments--runs)
 
 ---
 
@@ -8401,7 +8401,73 @@ with no write. Every update increments the row's `version` via native SQL
 Optional query `?expectedVersion=N` for empty-body clients (same 409
 contract). Deletion never carries a version bump. Response `204`.
 
-## Plugin Runs
+## Plugin Enrollments & Runs
+
+### GET /habitats/:habitatId/plugins/enrollments
+
+Lists all plugin enrollments for `:habitatId` using `local_actor` authentication
+and habitat access checks.
+
+Response `200`: a bare JSON array of enrollment rows (`PluginEnrollmentRow[]`),
+not a wrapped object. Each row uses SQLite integer `enabled` (`0` or `1`) and
+`enrolledAt` (ISO 8601 timestamp), along with `id`, `habitatId`, `pluginId`,
+`contributionId`, `contributionKind`, `config`, `enrolledBy`, `updatedAt`,
+`disabledAt`, and `lastScannedAt`.
+
+Refusals: `401 UNAUTHORIZED` without a local credential, `404 NOT_FOUND` when
+the habitat does not exist, and `403 BOARD_ACCESS_DENIED` when a human lacks
+access to a team habitat.
+
+### POST /habitats/:habitatId/plugins/enrollments
+
+Creates a disabled (`enabled: 0`) enrollment for a habitat-scoped contribution.
+Response `200`: the unwrapped enrollment row.
+
+Refusals: `401 UNAUTHORIZED`, `404 NOT_FOUND` (missing habitat), `403
+BOARD_ACCESS_DENIED` (human without team habitat access), `403 FORBIDDEN` when
+`ORCY_DETECTOR_ALLOWLIST` blocks a detector plugin, `400 VALIDATION_ERROR` for a
+malformed body, unloaded plugin/unknown contribution, system-scoped
+contribution (`signalDetector` and `lifecycleInterceptor` only), or invalid
+config, and `500 REPOSITORY_ERROR` when a duplicate enrollment reaches the repository.
+
+### PATCH /habitats/:habitatId/plugins/enrollments/:id
+
+Updates `enabled` (`boolean`) and/or `config` on an enrollment. Response `200`:
+the unwrapped updated enrollment row.
+
+Refusals: `401 UNAUTHORIZED`, `400 VALIDATION_ERROR` (malformed body or invalid
+config), `403 BOARD_ACCESS_DENIED` / `404 NOT_FOUND` (missing habitat, missing
+or cross-habitat enrollment; see `#266` for the pre-existing `requireHabitatAccess`
+parameter mismatch returning `404` "Habitat not found").
+
+### DELETE /habitats/:habitatId/plugins/enrollments/:id
+
+Removes an enrollment. Response `200`: `{ deleted: boolean }`.
+
+Refusals: `401 UNAUTHORIZED` and `403 BOARD_ACCESS_DENIED` / `404 NOT_FOUND`
+(missing habitat or missing/cross-habitat enrollment; see `#266` for the
+pre-existing `requireHabitatAccess` parameter mismatch returning `404` "Habitat
+not found").
+
+### GET /habitats/:habitatId/plugins/runs
+
+Lists plugin run telemetry rows for `:habitatId` (optional query params
+`pluginId`, `status`, `since`, `limit` up to `500`), newest first.
+
+Response `200`: a bare JSON array of run rows (`PluginRunRow[]`), not a wrapped
+object. Each row includes `id`, `habitatId`, `pluginId`, `contributionId`,
+`contributionKind`, `triggerEventId`, `triggerType`, `status`, `fingerprint`,
+`signalsEmitted`, `error`, `startedAt`, and `finishedAt`.
+
+Refusals: `401 UNAUTHORIZED`, `400 VALIDATION_ERROR` (invalid query params,
+including `limit` above `500` or non-positive), `404 NOT_FOUND` (missing
+habitat), and `403 BOARD_ACCESS_DENIED` (human without team habitat access).
+
+### GET /plugins
+
+Global loaded-plugin catalog (`local_actor` authentication). Response `200`:
+`{ plugins: PluginManifestView[] }` (`id`, `version`, `description`, optional
+`error`). Refusals: `401 UNAUTHORIZED` without a local credential.
 
 ### POST /habitats/:habitatId/plugins/runs/:id/lost
 
