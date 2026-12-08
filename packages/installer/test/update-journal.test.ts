@@ -43,6 +43,7 @@ it("blocks update before changing committed files or taking over an interrupted 
 
   const untouched = [...committedFiles, journalPath(), interruptedArtifact];
   const before = snapshot(untouched);
+  const { committedJournalId, ...previousManifest } = JSON.parse(before[3].toString());
   serveRelease("2.0.0");
   await expect(updateInstall(getContext())).rejects.toThrow(/installation journal.*--recover/s);
   expect(snapshot(untouched)).toEqual(before);
@@ -51,7 +52,13 @@ it("blocks update before changing committed files or taking over an interrupted 
   await wizard({ ...options, recover: true });
   expect(fs.existsSync(interruptedArtifact)).toBe(false);
   expect(fs.existsSync(journalPath())).toBe(false);
-  expect(snapshot()).toEqual(before.slice(0, committedFiles.length));
+  expect(snapshot([api, shim, pkg])).toEqual(before.slice(0, 3));
+  const { committedJournalId: recoveredId, ...recoveredManifest } = JSON.parse(
+    fs.readFileSync(manifestPath(), "utf8"),
+  );
+  expect(recoveredId).toEqual(expect.any(String));
+  expect(recoveredId).not.toBe(committedJournalId);
+  expect(recoveredManifest).toEqual(previousManifest);
 
   serveRelease("2.0.0");
   await updateInstall(getContext());
@@ -67,7 +74,9 @@ it("clears a committed leftover before recording an ordinary update to the manif
   fs.writeFileSync(artifact, "committed");
   recordStep({ path: artifact, action: "created" });
   const leftover = fs.readFileSync(journalPath());
-  commitJournal();
+  const committed = commitJournal();
+  expect(committed?.committedJournalId).toBe(JSON.parse(leftover.toString()).id);
+  expect(committed?.committedJournalId).toEqual(expect.any(String));
   fs.writeFileSync(journalPath(), leftover);
 
   serveRelease("2.0.0");
@@ -81,6 +90,38 @@ it("clears a committed leftover before recording an ordinary update to the manif
     path: pkg,
     hash: hashFile(pkg),
   }));
+});
+
+it.each([false, true])("keeps an interrupted shim record matching an older manifest (legacy: %s)", async (legacy) => {
+  const previous = JSON.parse(fs.readFileSync(manifestPath(), "utf8"));
+  expect(previous.files).toContainEqual({ path: shim, action: "created" });
+  createJournal({ components: ["cli"] });
+  recordStep({ path: shim, action: "created" });
+  if (legacy) {
+    const journal = JSON.parse(fs.readFileSync(journalPath(), "utf8"));
+    delete journal.id;
+    delete previous.committedJournalId;
+    fs.writeFileSync(journalPath(), JSON.stringify(journal));
+    fs.writeFileSync(manifestPath(), JSON.stringify(previous));
+  }
+  const files = [...committedFiles, journalPath()];
+  const before = snapshot(files);
+  serveRelease("2.0.0");
+  await expect(updateInstall(getContext())).rejects.toThrow(/unresolved installation journal/);
+  expect(snapshot(files)).toEqual(before);
+});
+
+it("blocks update when a journal with the committed ID has a malformed step", async () => {
+  const { committedJournalId } = JSON.parse(fs.readFileSync(manifestPath(), "utf8"));
+  createJournal({ components: ["cli"] });
+  const journal = JSON.parse(fs.readFileSync(journalPath(), "utf8"));
+  journal.id = committedJournalId;
+  journal.steps = [{ path: shim, action: "created", status: "done" }];
+  fs.writeFileSync(journalPath(), JSON.stringify(journal));
+  const files = [...committedFiles, journalPath()];
+  const before = snapshot(files);
+  await expect(updateInstall(getContext())).rejects.toThrow(/unresolved installation journal/);
+  expect(snapshot(files)).toEqual(before);
 });
 
 it.each([

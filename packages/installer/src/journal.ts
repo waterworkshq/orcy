@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 import { ORCY_PATHS } from "@orcy/shared";
 import {
   readManifest,
@@ -92,6 +93,8 @@ export interface JournalEntry extends ManifestEntry {
 /** The in-flight transaction record. Its file's presence on disk == in-flight. */
 export interface Journal {
   version: number;
+  /** Unique to this wizard transaction. Older journals may omit it. */
+  id?: string;
   /** ISO timestamp the transaction started (becomes the manifest's `installedAt`). */
   startedAt: string;
   /** Components selected for this transaction (deduped; mirrors manifest.components). */
@@ -124,6 +127,7 @@ export function createJournal(init?: Partial<Pick<Journal, "components" | "inten
     components: init?.components ? [...new Set(init.components)] : [],
     steps: [],
     ...(init?.intent !== undefined && { intent: init.intent }),
+    id: randomUUID(),
   };
   writeJournalAtomic(j);
   return j;
@@ -291,6 +295,7 @@ export function commitJournal(): Manifest | null {
     installedAt: committed?.installedAt ?? j.startedAt,
     components: mergedComponents,
     files: mergedFiles,
+    ...(j.id !== undefined ? { committedJournalId: j.id } : {}),
     ...(j.intent !== undefined ? { intent: j.intent } : {}),
   };
   writeManifest(manifest);

@@ -2,7 +2,6 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { execSync } from "node:child_process";
-import { isDeepStrictEqual } from "node:util";
 import type { InstallContext } from "./context.js";
 import { ALL_WRITERS, removeMcpConfig, writeMcpConfig } from "./writers/index.js";
 import { injectIntoFile, removeFromFile } from "./markdown-injector.js";
@@ -225,19 +224,27 @@ function resolveJournalBeforeUpdate(): void {
   if (!stat) return;
 
   const journal = stat.isFile() ? readJournal() : null;
-  // T2.5 finalization is safe for update only if each step is complete and
-  // its recorded metadata also made it into the cumulative manifest.
+  const manifest = readManifest();
+  // A completed step can match a much older install. The commit ID is
+  // written atomically with the new ledger before commitJournal unlinks it.
   if (
     journal?.version !== 1 ||
+    typeof journal.id !== "string" ||
+    journal.id.length === 0 ||
     typeof journal.startedAt !== "string" ||
     !Array.isArray(journal.components) ||
     !Array.isArray(journal.steps) ||
-    !journal.steps.every((step) => step?.status === "done" && typeof step.path === "string") ||
-    !isJournalCommitted(journal, (entry, step) =>
-      (["hash", "keys", "backup", "marker"] as const).every(
-        (field) => step[field] === undefined || isDeepStrictEqual(entry[field], step[field]),
-      ),
-    )
+    !journal.steps.every(
+      (step, index) =>
+        step?.step === index &&
+        typeof step.ts === "string" &&
+        typeof step.path === "string" &&
+        ["created", "appended", "fenced", "merged-json", "copied"].includes(step.action) &&
+        ["pending", "done", "failed"].includes(step.status),
+    ) ||
+    !Array.isArray(manifest?.files) ||
+    !Array.isArray(manifest.components) ||
+    manifest.committedJournalId !== journal.id
   ) {
     throw new Error(`Update blocked: unresolved installation journal. ${recovery}`);
   }
@@ -751,18 +758,13 @@ export function orphanedAgentIds(journal: Journal): string[] {
  * legitimately-committed artifacts). Returns false when there is no manifest or
  * the journal has done work not yet reflected in the manifest.
  */
-export function isJournalCommitted(
-  journal: Journal,
-  metadataMatches?: (entry: ManifestEntry, step: ManifestEntry) => boolean,
-): boolean {
+export function isJournalCommitted(journal: Journal): boolean {
   const manifest = readManifest();
-  if (!Array.isArray(manifest?.files)) return false;
+  if (!manifest) return false;
   const doneSteps = journal.steps.filter((s) => s.status === "done");
   if (doneSteps.length === 0) return false;
   return doneSteps.every((s) =>
-    manifest.files.some(
-      (m) => m?.path === s.path && m.action === s.action && (metadataMatches?.(m, s) ?? true),
-    ),
+    manifest.files.some((m) => m.path === s.path && m.action === s.action),
   );
 }
 

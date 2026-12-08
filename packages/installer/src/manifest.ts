@@ -34,6 +34,8 @@ export interface InstallIntent {
 export interface Manifest {
   version: number;
   installedAt: string;
+  /** Identifies the journal whose commit published this manifest. */
+  committedJournalId?: string;
   components: string[];
   files: ManifestEntry[];
   intent?: InstallIntent;
