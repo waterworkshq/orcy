@@ -70,11 +70,18 @@ export function WorkflowGatePanel({
   return (
     <div
       data-testid="workflow-gate-panel"
+      data-gate-id={gate.id}
       className="fixed inset-y-0 right-0 w-80 bg-background border-l border-border p-4 overflow-y-auto shadow-lg"
     >
       <div className="flex items-center justify-between mb-4">
         <h3 className="text-sm font-semibold">Gate Detail</h3>
-        <Button variant="ghost" size="sm" onClick={onClose} data-testid="gate-panel-close">
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={onClose}
+          aria-label="Close gate detail"
+          data-testid="gate-panel-close"
+        >
           ✕
         </Button>
       </div>

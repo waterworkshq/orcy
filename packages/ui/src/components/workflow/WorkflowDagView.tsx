@@ -1,12 +1,12 @@
-import React, { useState, useMemo } from "react";
+import React, { useId, useState, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
-import dagre from "dagre";
 import { Button } from "../ui/Button.js";
 import { notify } from "../../lib/toast.js";
 import { api } from "../../api/index.js";
 import { WorkflowGatePanel } from "./WorkflowGatePanel.js";
 import { GATE_TYPE_LABELS } from "./workflowEditorUtils.js";
+import { computeWorkflowDagLayout } from "./workflowDagLayout.js";
 import type { Task } from "../../types/index.js";
 
 /** Props for the {@link WorkflowDagView} component. */
@@ -18,8 +18,6 @@ interface WorkflowDagViewProps {
 
 const NODE_WIDTH = 160;
 const NODE_HEIGHT = 48;
-const NODE_SEP = 40;
-const RANK_SEP = 80;
 
 const STATUS_BORDER_COLORS: Record<string, string> = {
   pending: "hsl(var(--border))",
@@ -51,11 +49,25 @@ const EDGE_COLORS: Record<GateVisualState, string> = {
   failed: "#ef4444",
 };
 
+const VISUAL_STATE_LABELS: Record<GateVisualState, string> = {
+  satisfied: "Satisfied",
+  unsatisfied: "Waiting",
+  failed: "Failed",
+};
+
+function handleSvgButtonKeyDown(e: React.KeyboardEvent, action: () => void) {
+  if (e.key === "Enter" || e.key === " ") {
+    e.preventDefault();
+    action();
+  }
+}
+
 /** Renders a live workflow DAG on the mission detail page with color-coded gate states and admin gate controls. */
 export function WorkflowDagView({ missionId, tasks, isAdmin }: WorkflowDagViewProps) {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const [selectedGateId, setSelectedGateId] = useState<string | null>(null);
+  const markerPrefix = useId().replace(/[^a-zA-Z0-9_-]/g, "");
 
   const { data, isLoading, error } = useQuery({
     queryKey: ["workflow", "mission", missionId],
@@ -98,40 +110,24 @@ export function WorkflowDagView({ missionId, tasks, isAdmin }: WorkflowDagViewPr
   const layout = useMemo(() => {
     if (!data || data.gates.length === 0) return null;
 
-    const g = new dagre.graphlib.Graph();
-    g.setGraph({ rankdir: "LR", nodesep: NODE_SEP, ranksep: RANK_SEP, marginx: 20, marginy: 20 });
-    g.setDefaultEdgeLabel(() => ({}));
-
     const nodeIds = new Set<string>();
     for (const gate of data.gates) {
       nodeIds.add(gate.upstreamTaskId);
       nodeIds.add(gate.downstreamTaskId);
     }
 
-    for (const id of nodeIds) {
-      g.setNode(id, { width: NODE_WIDTH, height: NODE_HEIGHT });
-    }
-
-    for (const gate of data.gates) {
-      g.setEdge(gate.upstreamTaskId, gate.downstreamTaskId, { label: gate.gateType });
-    }
-
-    dagre.layout(g);
-
-    const nodes = g.nodes().map((id) => {
-      const node = g.node(id);
+    const nodeList = Array.from(nodeIds, (id) => {
       const task = taskMap.get(id);
       return {
         id,
-        x: node.x,
-        y: node.y,
-        title: task?.title ?? id.slice(0, 8),
-        status: task?.status ?? "pending",
+        data: {
+          title: task?.title ?? id.slice(0, 8),
+          status: task?.status ?? "pending",
+        },
       };
     });
 
-    const edges = data.gates.map((gate) => {
-      const edge = g.edge(gate.upstreamTaskId, gate.downstreamTaskId);
+    const edgeList = data.gates.map((gate, index) => {
       const upstreamTask = taskMap.get(gate.upstreamTaskId);
       let visualState: GateVisualState = "unsatisfied";
       if (gate.satisfied) {
@@ -143,16 +139,21 @@ export function WorkflowDagView({ missionId, tasks, isAdmin }: WorkflowDagViewPr
         visualState = "failed";
       }
       return {
-        id: gate.id,
-        gate,
-        points: edge?.points ?? [],
+        key: `${index}:${gate.id}`,
+        upstreamId: gate.upstreamTaskId,
+        downstreamId: gate.downstreamTaskId,
         label: GATE_TYPE_LABELS[gate.gateType as keyof typeof GATE_TYPE_LABELS] ?? gate.gateType,
-        visualState,
+        data: {
+          gate,
+          visualState,
+        },
       };
     });
 
-    const graph = g.graph();
-    return { nodes, edges, width: graph?.width ?? 0, height: graph?.height ?? 0 };
+    return computeWorkflowDagLayout(nodeList, edgeList, {
+      nodeWidth: NODE_WIDTH,
+      nodeHeight: NODE_HEIGHT,
+    });
   }, [data, taskMap]);
 
   if (isLoading) {
@@ -229,7 +230,7 @@ export function WorkflowDagView({ missionId, tasks, isAdmin }: WorkflowDagViewPr
               {(["satisfied", "unsatisfied", "failed"] as GateVisualState[]).map((vs) => (
                 <marker
                   key={vs}
-                  id={`arrowhead-${vs}`}
+                  id={`${markerPrefix}-arrowhead-${vs}`}
                   markerWidth="10"
                   markerHeight="7"
                   refX="9"
@@ -243,32 +244,57 @@ export function WorkflowDagView({ missionId, tasks, isAdmin }: WorkflowDagViewPr
 
             {layout.edges.map((edge) => {
               if (edge.points.length < 2) return null;
-              const path = edge.points
-                .map((p, i) => `${i === 0 ? "M" : "L"} ${p.x} ${p.y}`)
-                .join(" ");
-              const midIndex = Math.floor(edge.points.length / 2);
-              const midPoint = edge.points[midIndex] ?? edge.points[0];
+              const { gate, visualState } = edge.data;
+              const isSelected = selectedGateId === gate.id;
+              const upstreamTitle = taskMap.get(gate.upstreamTaskId)?.title ?? gate.upstreamTaskId;
+              const downstreamTitle =
+                taskMap.get(gate.downstreamTaskId)?.title ?? gate.downstreamTaskId;
+              const stateLabel = gate.recoveryTaskId && !gate.satisfied
+                ? "Recovery Spawned"
+                : VISUAL_STATE_LABELS[visualState];
               return (
                 <g
-                  key={edge.id}
-                  onClick={() => setSelectedGateId(edge.id)}
-                  className="cursor-pointer"
-                  data-testid={`dag-gate-${edge.id}`}
+                  key={gate.id}
+                  role="button"
+                  tabIndex={0}
+                  aria-pressed={isSelected}
+                  aria-label={`${edge.label} gate from ${upstreamTitle} to ${downstreamTitle}, ${stateLabel}`}
+                  onClick={() => setSelectedGateId(gate.id)}
+                  onKeyDown={(e) => handleSvgButtonKeyDown(e, () => setSelectedGateId(gate.id))}
+                  className="cursor-pointer focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+                  data-testid={`dag-gate-${gate.id}`}
+                  data-gate-id={gate.id}
+                  data-gate-type={gate.gateType}
+                  data-upstream={gate.upstreamTaskId}
+                  data-downstream={gate.downstreamTaskId}
                 >
                   <path
-                    d={path}
+                    d={edge.path}
                     fill="none"
-                    stroke={EDGE_COLORS[edge.visualState]}
-                    strokeWidth={2}
-                    strokeDasharray={edge.visualState === "unsatisfied" ? "5,3" : undefined}
-                    markerEnd={`url(#arrowhead-${edge.visualState})`}
+                    stroke={EDGE_COLORS[visualState]}
+                    strokeWidth={isSelected ? 3 : 2}
+                    strokeDasharray={visualState === "unsatisfied" ? "5,3" : undefined}
+                    markerEnd={`url(#${markerPrefix}-arrowhead-${visualState})`}
+                  />
+                  {/* Transparent hit-target strip kept after visible stroke so querySelector("path") resolves the styled edge. */}
+                  <path
+                    d={edge.path}
+                    fill="none"
+                    stroke="transparent"
+                    strokeWidth={12}
+                    strokeLinecap="butt"
+                    pointerEvents="stroke"
                   />
                   <text
-                    x={midPoint.x}
-                    y={(midPoint.y ?? 0) - 6}
+                    x={edge.midPoint.x}
+                    y={edge.midPoint.y - 6}
                     textAnchor="middle"
-                    fill={EDGE_COLORS[edge.visualState]}
-                    style={{ fontSize: "9px", fontStyle: "italic" }}
+                    fill={EDGE_COLORS[visualState]}
+                    style={{
+                      fontSize: "9px",
+                      fontStyle: "italic",
+                      fontWeight: isSelected ? 600 : undefined,
+                    }}
                   >
                     {edge.label}
                   </text>
@@ -279,8 +305,12 @@ export function WorkflowDagView({ missionId, tasks, isAdmin }: WorkflowDagViewPr
             {layout.nodes.map((node) => (
               <g
                 key={node.id}
+                role="button"
+                tabIndex={0}
+                aria-label={`Task ${node.data.title}, status ${node.data.status}`}
                 onClick={() => navigate(`/tasks/${node.id}`)}
-                className="cursor-pointer"
+                onKeyDown={(e) => handleSvgButtonKeyDown(e, () => navigate(`/tasks/${node.id}`))}
+                className="cursor-pointer focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
                 data-testid={`dag-task-${node.id}`}
               >
                 <rect
@@ -290,8 +320,8 @@ export function WorkflowDagView({ missionId, tasks, isAdmin }: WorkflowDagViewPr
                   height={NODE_HEIGHT}
                   rx={6}
                   ry={6}
-                  fill={STATUS_FILL_COLORS[node.status] ?? "hsl(var(--card))"}
-                  stroke={STATUS_BORDER_COLORS[node.status] ?? "hsl(var(--border))"}
+                  fill={STATUS_FILL_COLORS[node.data.status] ?? "hsl(var(--card))"}
+                  stroke={STATUS_BORDER_COLORS[node.data.status] ?? "hsl(var(--border))"}
                   strokeWidth={1.5}
                 />
                 <text
@@ -301,7 +331,9 @@ export function WorkflowDagView({ missionId, tasks, isAdmin }: WorkflowDagViewPr
                   fill="hsl(var(--foreground))"
                   style={{ fontSize: "11px", fontWeight: 600 }}
                 >
-                  {node.title.length > 18 ? `${node.title.slice(0, 18)}…` : node.title}
+                  {node.data.title.length > 18
+                    ? `${node.data.title.slice(0, 18)}…`
+                    : node.data.title}
                 </text>
                 <text
                   x={node.x}
@@ -310,7 +342,7 @@ export function WorkflowDagView({ missionId, tasks, isAdmin }: WorkflowDagViewPr
                   fill="hsl(var(--muted-foreground))"
                   style={{ fontSize: "9px" }}
                 >
-                  {node.status}
+                  {node.data.status}
                 </text>
               </g>
             ))}
