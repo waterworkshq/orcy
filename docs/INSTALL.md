@@ -117,6 +117,12 @@ Development mode may seed `admin` / `admin123`; production installs do not rely 
 | `orcy-install list` | Show what's installed and where |
 | `orcy-install service install` | Install systemd/launchd auto-start unit |
 
+Updates merge Orcy's runtime dependencies into `~/.orcy/package.json`.
+Uninstall retains a preexisting or user-edited manifest and removes an
+unchanged manifest with a matching installer hash. Older installer versions
+could record a fresh hash after merging earlier user edits. A matching legacy
+hash cannot reveal those edits.
+
 If the service manager refuses setup, `orcy-install service install` exits
 with status 1. During wizard setup, a manager refusal leaves the packages
 installed and the wizard reports that service startup failed. After resolving

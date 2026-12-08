@@ -2082,7 +2082,7 @@ A deferred Finding Triage enforcement (`0068`) leaves every later migration pend
 ### Journal vs committed manifest (two-file model)
 
 - **Journal** (`~/.orcy/install-journal.json`) — transient, per-step record of the in-flight transaction. Its *presence on disk* is the "install in progress / interrupted" signal. Every write is atomic (temp + fsync + rename).
-- **Manifest** (`~/.orcy/install-manifest.json`) — the committed ledger, written once at the commit point (`commitJournal`: manifest write completes *before* the journal unlink, so a crash mid-commit leaves both files; the leftover journal is stale and is deleted — the manifest is authoritative). The manifest path never holds in-flight state.
+- **Manifest** (`~/.orcy/install-manifest.json`) — the committed ledger. `commitJournal` writes completed installation steps before unlinking the journal, so the manifest is authoritative if a crash leaves both files after commit. Before writing the runtime `package.json`, the installer can revoke an existing removal claim when it detects user ownership. That revocation records the file's pre-write state and survives rollback, including when pnpm normalization recreates the old hash.
 
 ### Viability-gated idempotent re-run
 
