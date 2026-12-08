@@ -53,7 +53,7 @@ Complete reference for the Orcy REST API.
 - [Learning Loop Extraction](#learning-loop-extraction)
 - [Local Role Administration](#local-role-administration)
 - [Review-Governance Commands](#review-governance-commands)
-- [Plugin Runs](#plugin-runs)
+- [Plugin Enrollments & Runs](#plugin-enrollments--runs)
 
 ---
 

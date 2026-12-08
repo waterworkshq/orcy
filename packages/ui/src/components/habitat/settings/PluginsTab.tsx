@@ -115,9 +115,12 @@ function mapObjectRows<T>(rows: unknown, mapper: (r: Record<string, unknown>) =>
   if (!Array.isArray(rows)) {
     throw new Error(`Invalid ${label} response`);
   }
-  return rows
-    .filter((r): r is Record<string, unknown> => typeof r === "object" && r !== null)
-    .map(mapper);
+  return rows.map((row) => {
+    if (typeof row !== "object" || row === null || Array.isArray(row)) {
+      throw new Error(`Invalid ${label} response`);
+    }
+    return mapper(row as Record<string, unknown>);
+  });
 }
 
 export function PluginsTab({ habitatId }: PluginsTabProps) {

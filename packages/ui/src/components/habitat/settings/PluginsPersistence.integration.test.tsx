@@ -353,6 +353,32 @@ describe("Habitat PluginsTab persistence and real transport", () => {
     ).toBeTruthy();
     expect(screen.queryByText(/No plugin enrollments/i)).toBeNull();
     expect(screen.queryByText("No plugin runs recorded.")).toBeNull();
+    cleanup();
+
+    // 6) Arrays containing malformed non-object members fail closed instead of dropping invalid rows.
+    vi.stubGlobal("fetch", async (url: string, options: RequestInit = {}) => {
+      if (url.includes("/plugins/enrollments")) {
+        return new Response(JSON.stringify([null]), { status: 200 });
+      }
+      if (url.includes("/plugins/runs")) {
+        return new Response(JSON.stringify(["bad-run-row"]), { status: 200 });
+      }
+      if (url === "/api/plugins") {
+        return new Response(JSON.stringify({ plugins: [42] }), { status: 200 });
+      }
+      return realFetch(url, options);
+    });
+    mountPluginsTab();
+
+    expect(
+      await screen.findByText(/Failed to load plugins manifest: Invalid plugins catalog response/i),
+    ).toBeTruthy();
+    expect(
+      await screen.findByText(/Failed to load enrollments: Invalid plugin enrollments response/i),
+    ).toBeTruthy();
+    expect(
+      await screen.findByText(/Failed to load runs: Invalid plugin runs response/i),
+    ).toBeTruthy();
   });
 
   it("executes permitted toggle/refetch and delete/refetch against an authorized synthetic HTTP handler and reports errors without false success", async () => {
