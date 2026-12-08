@@ -19,8 +19,10 @@ export interface ManifestEntry {
    * time; a mismatch means the user modified the artifact, so it is preserved
    * instead of removed (P3.2 G4/G6 data-loss prevention). Optional so existing
    * manifest entries and callers that don't need the guard are unaffected.
+   * For the runtime package.json, null explicitly relinquishes the installer's
+   * removal claim. Unlike an omitted field, null replaces an earlier hash.
    */
-  hash?: string;
+  hash?: string | null;
 }
 
 export interface InstallIntent {

@@ -330,6 +330,10 @@ function reverseEntry(ctx: InstallContext, entry: ManifestEntry): void {
   switch (entry.action) {
     case "created":
       if (fs.existsSync(entry.path)) {
+        if (!entry.hash && entry.path === path.join(ctx.orcyHome, "package.json")) {
+          console.log(`    ${entry.path} preserved (installer ownership unverified)`);
+          break;
+        }
         if (isModifiedSinceInstall(entry)) {
           console.warn(`    ${entry.path} changed since install — preserved, not removed`);
           break;
