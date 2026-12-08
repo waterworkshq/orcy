@@ -1,10 +1,12 @@
-import { execFile, execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type RequestListener } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { Writable } from "node:stream";
+import { promisify } from "node:util";
 import { delimiter, dirname, join } from "node:path";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
@@ -30,8 +32,8 @@ import { users } from "../db/schema/index.js";
 const repoRoot = join(import.meta.dirname, "../../../..");
 const username = "fixture-operator";
 const editor = "fixture-editor";
-const jwtSecret = "fixture-only-jwt-signing-key-for-installed-cli";
-const password = "synthetic-password-for-cli";
+const jwtSecret = randomBytes(32).toString("hex");
+const password = randomBytes(18).toString("base64url");
 let app: HttpRuntimeHandle;
 let apiUrl: string;
 let home: string;
@@ -46,16 +48,18 @@ beforeAll(async () => {
   const installRoot = join(home, ".orcy");
   const installedPackage = join(installRoot, "node_modules/@orcy/cli");
   mkdirSync(installedPackage, { recursive: true });
-  execFileSync("corepack", ["pnpm", "--filter", "@orcy/cli", "build"], { cwd: repoRoot });
-  execFileSync("corepack", ["pnpm", "pack", "--pack-destination", home], { cwd: cliRoot });
+  const execSetup = promisify(execFile);
+  const signal = AbortSignal.timeout(90_000);
+  await execSetup("corepack", ["pnpm", "--filter", "@orcy/cli", "build"], { cwd: repoRoot, signal });
+  await execSetup("corepack", ["pnpm", "pack", "--pack-destination", home], { cwd: cliRoot, signal });
   const tarball = readdirSync(home).find((name) => name.endsWith(".tgz"))!;
-  execFileSync("tar", ["-xzf", join(home, tarball), "-C", installedPackage, "--strip-components=1"]);
+  await execSetup("tar", ["-xzf", join(home, tarball), "-C", installedPackage, "--strip-components=1"], { signal });
   symlinkSync(join(cliRoot, "node_modules"), join(installedPackage, "node_modules"), "dir");
   const shimModule = join(repoRoot, "packages/installer/src/path-shim.ts");
-  execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+  await execSetup(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
     import { createShims } from ${JSON.stringify(shimModule)};
     createShims({ binDir: ${JSON.stringify(join(installRoot, "bin"))} }, ["cli"]);
-  `], { cwd: join(repoRoot, "packages/api"), env: { HOME: home, PATH: process.env.PATH } });
+  `], { cwd: join(repoRoot, "packages/api"), env: { HOME: home, PATH: process.env.PATH }, signal });
   cliBin = join(installRoot, "bin/orcy");
 
   await initTestDb();
@@ -92,7 +96,7 @@ beforeAll(async () => {
   await new Promise<void>((resolve) => reservation.close(() => resolve()));
   await app.listen({ port, host: "127.0.0.1" });
   apiUrl = `http://127.0.0.1:${port}`;
-}, 30_000);
+}, 120_000);
 
 beforeEach(() => {
   sessionHome = mkdtempSync(join(home, "session-home-"));
@@ -108,7 +112,10 @@ afterAll(async () => {
   if (home) rmSync(home, { recursive: true, force: true });
 });
 
-function cli(args: string[], options: { stdin?: string; env?: Record<string, string> } = {}) {
+function cli(
+  args: string[],
+  options: { stdin?: string; env?: Record<string, string>; onStderr?: (output: string) => void } = {},
+) {
   return new Promise<{ code: number; stdout: string; stderr: string }>((resolve, reject) => {
     const child = execFile(cliBin, args, {
       cwd: sessionHome,
@@ -118,6 +125,13 @@ function cli(args: string[], options: { stdin?: string; env?: Record<string, str
       if (error && typeof error.code !== "number") return reject(error);
       resolve({ code: Number(error?.code ?? 0), stdout, stderr });
     });
+    if (options.onStderr) {
+      let stderr = "";
+      child.stderr?.on("data", (chunk: Buffer) => {
+        stderr += chunk.toString();
+        options.onStderr?.(stderr);
+      });
+    }
     child.stdin?.end(options.stdin);
   });
 }
@@ -347,6 +361,41 @@ fetch(callback).then((result) => { if (result.status !== 200) process.exitCode =
   expect(result.stdout + result.stderr).not.toContain("synthetic-provider-error");
 });
 
+it("offers manual OAuth authorization when there is no browser launcher", async () => {
+  expect((await login()).code).toBe(0);
+  const habitat = habitatRepo.createHabitat({ name: "manual OAuth target" });
+  const command = ["integrations", "connect", habitat.id, "linear", "--as", username];
+  const unavailable = await cli(command);
+  expect(unavailable.code).toBe(1);
+  expect(unavailable.stderr).toContain("--no-browser");
+  expect(unavailable.stdout + unavailable.stderr).not.toContain("state=");
+
+  const urlReady = Promise.withResolvers<string>();
+  const running = cli([...command, "--no-browser"], {
+    onStderr: (stderr) => {
+      const url = stderr.match(/^(https:\/\/[^\s]+)\r?\n/m)?.[1];
+      if (url) urlReady.resolve(url);
+    },
+  });
+  const authorization = new URL(await Promise.race([
+    urlReady.promise,
+    running.then(() => { throw new Error("Manual OAuth ended before printing an authorization URL"); }),
+  ]));
+  expect(authorization.origin).toBe("https://linear.app");
+  const callback = new URL(authorization.searchParams.get("redirect_uri")!);
+  expect(callback.href).toBe("http://127.0.0.1:17530/callback");
+  callback.searchParams.set("error", "access_denied");
+  expect((await fetch(callback)).status).toBe(400);
+  const state = authorization.searchParams.get("state")!;
+  callback.searchParams.set("state", "x".repeat(state.length));
+  expect((await fetch(callback)).status).toBe(400);
+  callback.searchParams.set("state", state);
+  expect((await fetch(callback)).status).toBe(200);
+  const result = await running;
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain("authorization was cancelled or denied");
+}, 15_000);
+
 it("honors Habitat membership and administrator limits with an agent key present", async () => {
   expect((await login()).code).toBe(0);
   expect((await login(editor)).code).toBe(0);
@@ -458,7 +507,7 @@ it("never forwards a sign-in password to a redirected API", async () => {
   expect(redirectedRequests).toBe(0);
 });
 
-it("does not replay a human mutation after its committed response is lost", async () => {
+it.each(["lost", "invalid JSON"] as const)("does not replay a human mutation after a committed response is %s", async (fault) => {
   const habitat = habitatRepo.createHabitat({ name: "before human patch" });
   const patchStatuses: number[] = [];
   await withLoopback(async (req, res) => {
@@ -476,7 +525,8 @@ it("does not replay a human mutation after its committed response is lost", asyn
       const body = await upstream.text();
       if (req.method === "PATCH") {
         patchStatuses.push(upstream.status);
-        res.destroy();
+        if (fault === "lost") res.destroy();
+        else res.writeHead(200, { "Content-Type": "application/json" }).end('{"token":' + password);
         return;
       }
       res.writeHead(upstream.status, { "Content-Type": "application/json" }).end(body);
@@ -490,7 +540,52 @@ it("does not replay a human mutation after its committed response is lost", asyn
     expect(result.code).toBe(1);
     expect(result.stderr).toContain("The write outcome is uncertain");
     expect(result.stderr).not.toContain(storedSession().token);
+    expect(result.stderr).not.toContain(password);
   });
   expect(patchStatuses).toEqual([200]);
   expect(habitatRepo.getHabitatById(habitat.id)?.name).toBe("committed");
+});
+
+it("uses the candidate ID when a successful promotion receipt omits the Mission details", async () => {
+  const habitat = habitatRepo.createHabitat({ name: "promotion receipt Habitat" });
+  columnRepo.createColumn({ habitatId: habitat.id, name: "todo" });
+  const connection = connectionRepo.create({
+    habitatId: habitat.id, provider: "linear", name: "promotion fixture", authMethod: "api_key",
+    createdBy: "fixture-operator-id",
+  });
+  const candidate = candidateRepo.create({
+    connectionId: connection.id, habitatId: habitat.id, provider: "linear", externalId: "minimal-receipt",
+    externalKey: "MIN-1", externalUrl: "http://127.0.0.1:1/intake", sourceTitle: "Minimal receipt",
+  });
+  const promotionStatuses: number[] = [];
+  await withLoopback(async (req, res) => {
+    try {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const upstream = await fetch(new URL(req.url!, apiUrl), {
+        method: req.method,
+        headers: {
+          ...(req.headers.authorization ? { Authorization: req.headers.authorization } : {}),
+          ...(chunks.length ? { "Content-Type": "application/json" } : {}),
+        },
+        body: chunks.length ? Buffer.concat(chunks).toString() : undefined,
+      });
+      const body = await upstream.text();
+      const isPromotion = req.url?.endsWith("/promote");
+      if (isPromotion) promotionStatuses.push(upstream.status);
+      res.writeHead(upstream.status, { "Content-Type": "application/json" })
+        .end(isPromotion && upstream.ok ? "{}" : body);
+    } catch {
+      res.destroy();
+    }
+  }, async (url) => {
+    expect((await login(username, password, url)).code).toBe(0);
+    const result = await cli(["integrations", "promote", candidate.id, "--as", username], {
+      env: { ORCY_API_URL: url },
+    });
+    expect(result).toMatchObject({ code: 0, stderr: "" });
+    expect(result.stdout).toContain(candidate.id);
+  });
+  expect(promotionStatuses).toEqual([201]);
+  expect(candidateRepo.getById(candidate.id)?.reviewStatus).toBe("promoted");
 });

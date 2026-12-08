@@ -1,5 +1,6 @@
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
+import { timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
 import type { Command } from "commander";
 import { operatorApi } from "../human-session.js";
@@ -8,7 +9,7 @@ import { withErrorHandling } from "../error-handler.js";
 const OAUTH_CALLBACK_PORT = 17530;
 
 async function startCallbackServer() {
-  let expectedState: string | undefined;
+  let expectedState: Buffer | undefined;
   const callback = Promise.withResolvers<string>();
   const server = createServer((req, res) => {
     const [path, query] = (req.url ?? "").split("?", 2);
@@ -17,7 +18,9 @@ async function startCallbackServer() {
       return;
     }
     const params = new URLSearchParams(query);
-    if (!expectedState || params.get("state") !== expectedState) {
+    const receivedState = Buffer.from(params.get("state") ?? "");
+    if (!expectedState || receivedState.length !== expectedState.length ||
+        !timingSafeEqual(receivedState, expectedState)) {
       res.writeHead(400).end("Invalid OAuth state");
       return;
     }
@@ -56,7 +59,7 @@ async function startCallbackServer() {
   return {
     port: OAUTH_CALLBACK_PORT,
     callback: callback.promise,
-    expectState(state: string) { expectedState = state; },
+    expectState(state: string) { expectedState = Buffer.from(state); },
     close() {
       clearTimeout(timeout);
       server.close();
@@ -64,15 +67,12 @@ async function startCallbackServer() {
   };
 }
 
-function openBrowser(url: string): Promise<never> {
-  const target = new URL(url);
-  if (target.protocol !== "https:" || target.username || target.password) {
-    throw new Error("The Orcy API returned an invalid OAuth browser URL.");
-  }
-  return new Promise((_, reject) => {
+function openBrowser(target: URL): Promise<undefined> {
+  // A successful launch leaves the loopback callback in charge of the flow.
+  return new Promise((resolve) => {
     const command = process.platform === "darwin" ? "open" : "xdg-open";
     const browser = spawn(command, [target.href], { stdio: "ignore", shell: false });
-    const failed = () => reject(new Error("Could not open a browser. Check your system's default browser and try again."));
+    const failed = () => resolve(undefined);
     browser.once("error", failed);
     browser.once("exit", (code) => { if (code !== 0) failed(); });
     browser.unref();
@@ -122,6 +122,7 @@ async function runOAuthConnect(
   habitatId: string,
   provider: "jira" | "linear",
   username: string,
+  launchBrowser: boolean,
 ): Promise<void> {
   const client = operatorApi(username);
   const oauthPath = `/api/habitats/${encodeURIComponent(habitatId)}/integrations/${provider}/oauth`;
@@ -142,9 +143,24 @@ async function runOAuthConnect(
       `${oauthPath}/start`,
       { redirectPort: listener.port },
     );
+    const target = new URL(authUrl);
+    if (target.protocol !== "https:" || target.username || target.password ||
+        typeof state !== "string" || !state) {
+      throw new Error("The Orcy API returned an invalid OAuth authorization response.");
+    }
     listener.expectState(state);
-    console.log(`Opening browser for ${provider} authorization...`);
-    const code = await Promise.race([listener.callback, openBrowser(authUrl)]);
+    let code: string | undefined;
+    if (launchBrowser) {
+      console.log(`Opening browser for ${provider} authorization...`);
+      code = await Promise.race([listener.callback, openBrowser(target)]);
+      if (code === undefined && !process.stderr.isTTY) {
+        throw new Error("Could not open a browser. Run this command with --no-browser for manual authorization.");
+      }
+    }
+    if (code === undefined) {
+      console.error(`Open this URL in a browser that can reach this CLI's loopback callback.\n${target.href}`);
+      code = await listener.callback;
+    }
     const result = await client.post<{ integration: { name: string; id: string } }>(`${oauthPath}/complete`, {
       code,
       state,
@@ -178,14 +194,15 @@ export function registerIntegrationCommands(program: Command) {
     .argument("<habitat-id>", "Habitat ID to connect to")
     .argument("<provider>", "Provider: jira, linear")
     .requiredOption("--as <username>", "Use a signed-in human account with Habitat access")
+    .option("--no-browser", "Print the authorization URL for manual sign-in")
     .action(
-      withErrorHandling(async (habitatId: string, provider: string, options: { as: string }) => {
+      withErrorHandling(async (habitatId: string, provider: string, options: { as: string; browser: boolean }) => {
         if (provider !== "jira" && provider !== "linear") {
           throw new Error(
             `Provider '${provider}' is not supported for OAuth. Use 'jira' or 'linear'.`,
           );
         }
-        await runOAuthConnect(habitatId, provider, options.as);
+        await runOAuthConnect(habitatId, provider, options.as, options.browser);
       }),
     );
 
@@ -267,10 +284,10 @@ export function registerIntegrationCommands(program: Command) {
     .requiredOption("--as <username>", "Use a signed-in human account with Habitat access")
     .action(
       withErrorHandling(async (candidateId: string, options: { as: string }) => {
-        const result = await operatorApi(options.as).post<{ mission: { title: string } }>(
+        const result = await operatorApi(options.as).post<{ mission?: { title?: string } }>(
           `/api/intake-candidates/${encodeURIComponent(candidateId)}/promote`,
         );
-        console.log(`Promoted to mission: ${result.mission.title ?? candidateId}`);
+        console.log(`Promoted to mission: ${result?.mission?.title ?? candidateId}`);
       }),
     );
 

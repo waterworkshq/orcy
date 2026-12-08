@@ -156,6 +156,12 @@ export function humanApi(username: string) {
       });
     } catch (error) {
       if (!(error instanceof ApiClientError)) {
+        if (error instanceof SyntaxError && method !== "GET") {
+          // The shared client only parses JSON after an accepted response.
+          const unreadable = new ApiClientError(0, "The Orcy API returned an unreadable response.");
+          unreadable.outcomeUncertain = true;
+          throw unreadable;
+        }
         // oxlint-disable-next-line eslint/preserve-caught-error -- JSON parse errors may echo response data.
         throw new Error("The Orcy API returned an unreadable response.");
       }

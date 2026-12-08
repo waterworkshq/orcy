@@ -494,7 +494,7 @@ orcy integrations list <habitatId>
 orcy integrations intake <habitatId> --status new
 ```
 
-The two read commands accept `--as <username>` as well. OAuth opens your browser and uses `http://127.0.0.1:17530/callback`.
+The two read commands accept `--as <username>` as well. OAuth opens your browser and uses `http://127.0.0.1:17530/callback`. Use `--no-browser` to print the authorization URL and open it in a browser that can reach the CLI's loopback callback.
 
 ## Admin Commands
 
@@ -525,7 +525,7 @@ orcy admin list-templates <habitatId>
 
 # Create
 orcy admin create-template <habitatId> "Bug Fix" --as <username> \
-  --title-pattern "Fix: " \
+  --title-pattern "Fix a regression" \
   --priority high \
   --labels "bug" \
   --domain backend
