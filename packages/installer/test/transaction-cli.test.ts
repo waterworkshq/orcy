@@ -39,17 +39,25 @@ function scenario(label: string) {
   return { home, orcy, journal, files, lock };
 }
 
-function start(home: string, args: string[], release = "1.0.0", pause = "") {
+function startProcess(
+  home: string,
+  executable: string,
+  args: string[],
+  release: string,
+  pause: string,
+  extraEnv: NodeJS.ProcessEnv = {},
+  timeoutSignal: NodeJS.Signals = "SIGKILL",
+) {
   const barrier = path.join(home, pause);
-  const child = spawn(process.execPath, ["--import", preload, entry, ...args], {
+  const child = spawn(executable, args, {
     cwd: home,
-    env: { HOME: home, USERPROFILE: home, SHELL: "/bin/bash", FIXTURE_RELEASE: release, FIXTURE_PAUSE: pause, FIXTURE_BARRIER: barrier },
+    env: { HOME: home, USERPROFILE: home, SHELL: "/bin/bash", FIXTURE_RELEASE: release, FIXTURE_PAUSE: pause, FIXTURE_BARRIER: barrier, ...extraEnv },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let output = "";
   child.stdout.on("data", (chunk) => { output += String(chunk); });
   child.stderr.on("data", (chunk) => { output += String(chunk); });
-  const timeout = setTimeout(() => child.kill("SIGKILL"), 15_000);
+  const timeout = setTimeout(() => child.kill(timeoutSignal), 15_000);
   const result = new Promise<{ code: number | null; signal: NodeJS.Signals | null; output: string }>((resolve, reject) => {
     child.once("error", reject);
     child.once("close", (code, signal) => resolve({ code, signal, output }));
@@ -57,6 +65,10 @@ function start(home: string, args: string[], release = "1.0.0", pause = "") {
     clearTimeout(timeout);
   });
   return { child, barrier, result };
+}
+
+function start(home: string, args: string[], release = "1.0.0", pause = "") {
+  return startProcess(home, process.execPath, ["--import", preload, entry, ...args], release, pause);
 }
 
 async function waitAt(run: ReturnType<typeof start>) {
@@ -174,22 +186,52 @@ it("preserves an interrupted owner lock until explicit recovery", async () => {
   expect(fs.existsSync(s.lock)).toBe(false);
 }, 20_000);
 
-it("lets the staged installer acquire its own lock while the bootstrap lock is held", async () => {
+it.skipIf(process.platform === "win32")("holds both distinct locks through the actual bootstrap handoff", async () => {
   const s = scenario("bootstrap-child");
   const bootstrapLock = path.join(s.orcy, "bootstrap.lock");
-  const pidFile = path.join(bootstrapLock, "pid");
-  fs.mkdirSync(bootstrapLock, { recursive: true });
-  fs.writeFileSync(pidFile, `${process.pid}\n`);
-  const owner = start(s.home, install, "1.0.0", "download");
+  const stubs = path.join(s.home, "stubs");
+  fs.mkdirSync(stubs);
+  const stub = (name: string, script: string) => {
+    fs.writeFileSync(path.join(stubs, name), "#!/bin/sh\nset -eu\n" + script, { mode: 0o755 });
+  };
+  // Substitute archive contents and package-manager staging only. The real
+  // shell, supervisor, anchor and compiled installer manage both locks.
+  stub("curl", 'for arg do dest=$arg; done\nprintf fixture > "$dest"\n');
+  stub("tar", 'while [ "$1" != -C ]; do shift; done\nprintf \'{"packageManager":"pnpm@10.0.0"}\' > "$2/package.json"\n');
+  stub("corepack", String.raw`
+case "$*" in
+  *" deploy "*)
+    for arg do dest=$arg; done
+    mkdir -p "$dest/dist"
+    cp -r "$FIXTURE_COMPILED/." "$dest/dist/"
+    ln -s "$FIXTURE_MODULES" "$dest/node_modules"
+    printf '{"type":"module"}' > "$dest/package.json"
+    mv "$dest/dist/index.js" "$dest/dist/compiled-cli.js"
+    printf 'await import(process.env.FIXTURE_PRELOAD); await import("./compiled-cli.js");\n' > "$dest/dist/index.js"
+    ;;
+esac
+`);
+  const bootstrap = path.resolve(installer, "../../install.sh");
+  const owner = startProcess(s.home, "/bin/sh", [bootstrap, ...install], "1.0.0", "download", {
+    PATH: [stubs, path.dirname(process.execPath), "/usr/bin", "/bin"].join(path.delimiter),
+    FIXTURE_COMPILED: path.dirname(entry),
+    FIXTURE_MODULES: path.join(root, "node_modules"),
+    FIXTURE_PRELOAD: preload,
+  }, "SIGTERM");
   try {
     await waitAt(owner);
-    expect(fs.readFileSync(pidFile, "utf8")).toBe(`${process.pid}\n`);
-    expect(fs.readFileSync(s.lock, "utf8")).toBe(`${owner.child.pid}\n`);
+    expect(fs.existsSync(path.join(s.orcy, "installer", "dist", "compiled-cli.js"))).toBe(true);
+    const bootstrapPid = fs.readFileSync(path.join(bootstrapLock, "pid"), "utf8").trim();
+    const installerPid = fs.readFileSync(s.lock, "utf8").trim();
+    expect(bootstrapPid).toBe(String(owner.child.pid));
+    expect(installerPid).toMatch(/^\d+$/);
+    expect(installerPid).not.toBe(bootstrapPid);
   } finally {
     fs.writeFileSync(owner.barrier + ".resume", "");
     await owner.result;
   }
   accept(await owner.result);
   expect(fs.existsSync(s.lock)).toBe(false);
-  expect(fs.readFileSync(pidFile, "utf8")).toBe(`${process.pid}\n`);
+  expect(fs.existsSync(bootstrapLock)).toBe(false);
+  expect(fs.existsSync(s.journal)).toBe(false);
 }, 20_000);
