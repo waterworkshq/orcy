@@ -140,7 +140,7 @@ describe("StatsModal", () => {
 
     const dialog = await screen.findByRole("dialog");
     expect(dialog.getAttribute("aria-modal")).toBe("true");
-    expect(dialog.getAttribute("aria-labelledby")).toBeTruthy();
+    expect(dialog).toHaveAccessibleName("Habitat Statistics");
 
     fireEvent.keyDown(document, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);

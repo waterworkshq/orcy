@@ -462,6 +462,19 @@ describe("HabitatPage shortcut context and overlay integration", () => {
     expect(within(taskDialog).getByRole("heading", { name: "Create Task" })).toBeInTheDocument();
     fireEvent.keyDown(document, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    // Intentional Shift+D and Shift+N uppercase board shortcuts also work in ordinary context.
+    const shiftDepEv = dispatchKeyDown(document.body, "D", { shiftKey: true });
+    expect(shiftDepEv.defaultPrevented).toBe(true);
+    expect(await screen.findByTestId("dependency-graph-modal")).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByTestId("dependency-graph-modal")).toBeNull());
+
+    const shiftTaskEv = dispatchKeyDown(document.body, "N", { shiftKey: true });
+    expect(shiftTaskEv.defaultPrevented).toBe(true);
+    expect(within(await screen.findByRole("dialog")).getByRole("heading", { name: "Create Task" })).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
   it("preserves nested shared overlay topmost Escape/focus and guarded Task-draft dismissal/restore", async () => {
