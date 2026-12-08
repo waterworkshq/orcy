@@ -13,13 +13,15 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { closeDb, getDb, initTestDb } from "../db/index.js";
-import { habitats } from "../db/schema/index.js";
+import { habitats, organizations, teamMembers, teams, users } from "../db/schema/index.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as columnRepo from "../repositories/column.js";
 import * as missionRepo from "../repositories/mission.js";
 import * as taskRepo from "../repositories/taskCrud.js";
 import * as taskStateMachine from "../repositories/taskStateMachine.js";
 import * as taskEventRepo from "../repositories/events/event-crud.js";
+import * as reviewRuleRepo from "../repositories/reviewRule.js";
+import * as taskReviewerRepo from "../repositories/taskReviewer.js";
 import * as podRepo from "../repositories/remotePod.js";
 import * as participantRepo from "../repositories/remoteParticipant.js";
 import * as grantRepo from "../repositories/remoteGrant.js";
@@ -413,6 +415,34 @@ describe("submitTaskForRemote", () => {
 
     expect(assignSpy).toHaveBeenCalledTimes(1);
     expect(assignSpy).toHaveBeenCalledWith(task.id, ctx.habitatId, ctx.participant.id);
+  });
+
+  it("keeps an occupied human roster on remote submit", () => {
+    const { ctx, habitatId } = setupRemoteFixture();
+    const db = getDb();
+    const reviewerIds = ["alice", "bob"];
+    db.insert(organizations).values({ id: "org", name: "Org", slug: "org" }).run();
+    db.insert(teams).values({ id: "team", organizationId: "org", name: "Team", slug: "team" }).run();
+    db.update(habitats).set({ teamId: "team" }).where(eq(habitats.id, habitatId)).run();
+    for (const id of reviewerIds) {
+      db.insert(users).values({ id, username: id, displayName: id, passwordHash: "unused" }).run();
+      db.insert(teamMembers).values({ id, teamId: "team", userId: id }).run();
+    }
+    reviewRuleRepo.create(habitatId, {
+      name: "One human review",
+      assignmentStrategy: "fixed",
+      fixedReviewerIds: reviewerIds,
+      requiredReviews: 1,
+    });
+    const task = seedTask(habitatId);
+    claimAndStart(task.id, ctx.participant.id);
+    const original = taskReviewerRepo.create(task.id, "human", reviewerIds[0]);
+
+    expect(submitTaskForRemote(task.id, ctx, "result", [])).toMatchObject({
+      success: true,
+      task: { status: "submitted" },
+    });
+    expect(taskReviewerRepo.getByTaskId(task.id)).toEqual([original]);
   });
 
   it("D1 veto — throws InterceptorVetoError when applyInterceptorsToRemote is ON", () => {

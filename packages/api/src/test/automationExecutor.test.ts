@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { eq } from "drizzle-orm";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { updateTaskFixtureForTests } from "./helpers/taskFixtures.js";
@@ -11,11 +12,13 @@ vi.mock("node:dns", () => ({
 }));
 
 import { closeDb, initTestDb, getDb } from "../db/index.js";
-import { taskReviewers, users } from "../db/schema/index.js";
+import { habitats, organizations, taskReviewers, teamMembers, teams, users } from "../db/schema/index.js";
 import * as boardRepo from "../repositories/habitat.js";
 import * as columnRepo from "../repositories/column.js";
 import * as missionRepo from "../repositories/mission.js";
 import * as taskRepo from "../repositories/task.js";
+import * as reviewRuleRepo from "../repositories/reviewRule.js";
+import * as taskReviewerRepo from "../repositories/taskReviewer.js";
 import * as agentRepo from "../repositories/agent.js";
 import * as podRepo from "../repositories/remotePod.js";
 import * as participantRepo from "../repositories/remoteParticipant.js";
@@ -511,6 +514,45 @@ describe("automationExecutor", () => {
       const { status, actionResults } = await executeActions(rule, run, ctx);
       expect(status).toBe("succeeded");
       expect(actionResults[0].status).toBe("succeeded");
+    });
+
+    it("reuses the occupied frozen human roster on repeated implicit requests", async () => {
+      const habitat = setupHabitat();
+      const mission = setupMission(habitat.id);
+      const task = taskRepo.createTask({ missionId: mission.id, title: "Task", createdBy: "creator" });
+      const worker = setupAgent("Worker", "backend");
+      const db = getDb();
+      const reviewerIds = ["alice", "bob"];
+      db.insert(organizations).values({ id: "org", name: "Org", slug: "org" }).run();
+      db.insert(teams).values({ id: "team", organizationId: "org", name: "Team", slug: "team" }).run();
+      db.update(habitats).set({ teamId: "team" }).where(eq(habitats.id, habitat.id)).run();
+      for (const id of reviewerIds) {
+        db.insert(users).values({ id, username: id, displayName: id, passwordHash: "unused" }).run();
+        db.insert(teamMembers).values({ id, teamId: "team", userId: id }).run();
+      }
+      reviewRuleRepo.create(habitat.id, {
+        name: "One human review",
+        assignmentStrategy: "round_robin",
+        requiredReviews: 1,
+      });
+      expect(taskRepo.claimTask(task.id, worker.id).success).toBe(true);
+      expect(taskRepo.startTask(task.id, worker.id)?.status).toBe("in_progress");
+      const submitted = taskRepo.submitTask(task.id, worker.id, "work", []);
+      expect(submitted?.status).toBe("submitted");
+
+      const automationRule = buildRule(habitat.id, { actions: [{ type: "request_review" }] });
+      const run = buildRun(habitat.id, automationRule.id);
+      const ctx = { ...emptyContext(), task: submitted };
+      const first = await executeActions(automationRule, run, ctx);
+      expect(first.actionResults[0]).toMatchObject({
+        status: "succeeded", result: { assignedCount: 1, skipped: false },
+      });
+      const original = taskReviewerRepo.getByTaskId(task.id);
+      const second = await executeActions(automationRule, run, ctx);
+      expect(second.actionResults[0]).toMatchObject({
+        status: "succeeded", result: { assignedCount: 0, skipped: true },
+      });
+      expect(taskReviewerRepo.getByTaskId(task.id)).toEqual(original);
     });
 
     it("directly assigns specific reviewer", async () => {

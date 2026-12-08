@@ -325,16 +325,39 @@ export function assignReviewers(
     return assignDomainExpertReviewers(taskId, primaryRule);
   }
 
+  // Reserve the writer before counting slots, so an overlapping submit or
+  // implicit automation request reads the committed roster before adding.
+  return db.transaction(
+    () => assignHumanReviewersLocked(taskId, primaryRule, excludeReviewerId),
+    { behavior: "immediate" },
+  );
+}
+
+function assignHumanReviewersLocked(
+  taskId: string,
+  rule: ReviewRule,
+  excludeReviewerId?: string,
+): AssignReviewersResult {
+  const existing = taskReviewerRepo.getByTaskId(taskId);
+  // Live human assignments remain obligations across rounds, including a
+  // rejecting reviewer who owes a fresh decision after rework. A governed
+  // removal deletes the assignment, so its decision history cannot fill a slot.
+  const occupied = existing.filter((row) => row.reviewerType === "human").length;
+  const vacancies = rule.requiredReviews - occupied;
+  if (vacancies <= 0) {
+    return { assigned: [], skipped: true, reason: "no_reviewer_selected" };
+  }
+
   // Build exclusion list: agent (excludeReviewerId) + task creator (antiSelfReview)
   const excludeIds: string[] = excludeReviewerId ? [excludeReviewerId] : [];
-  if (primaryRule.antiSelfReview) {
+  if (rule.antiSelfReview) {
     const task = taskRepo.getTaskById(taskId);
     if (task?.createdBy) {
       excludeIds.push(task.createdBy);
     }
   }
 
-  const eligible = getEligibleReviewers(habitatId, excludeReviewerId).filter(
+  const eligible = getEligibleReviewers(rule.habitatId, excludeReviewerId).filter(
     (r) => !excludeIds.includes(r.id),
   );
   if (eligible.length === 0) {
@@ -342,33 +365,22 @@ export function assignReviewers(
   }
 
   const assigned: AssignReviewersResult["assigned"] = [];
-  const reviewsNeeded = primaryRule.requiredReviews;
-
-  // Fixup-2 blocker 3: slots are filled with DIFFERENT eligible identities —
-  // a candidate already holding a typed row (any status, incl. a rejected
-  // veto slot whose history must be retained) is filtered BEFORE selection,
-  // so a duplicate pick can never consume a required slot; when no fresh
-  // identity remains the allocation stops and finality stays blocked on the
-  // retained veto (authorized removal/rework is the repair path).
-  for (let i = 0; i < reviewsNeeded; i++) {
-    const remaining = eligible.filter(
-      (e) =>
-        !assigned.some((a) => a.reviewerId === e.id) &&
-        // Typed dedupe BEFORE selection: only a human row excludes a human
-        // candidate (an agent row sharing the id string is a different
-        // reviewer).
-        !taskReviewerRepo.findByTaskAndReviewer(taskId, e.id, "human"),
-    );
+  // Agent assignments occupy no human slots, but storage allows only one
+  // row per task and reviewer ID. Skip collisions before selecting candidates.
+  const taken = new Set(existing.map((row) => row.reviewerId));
+  for (let i = 0; i < vacancies; i++) {
+    const remaining = eligible.filter((candidate) => !taken.has(candidate.id));
     if (remaining.length === 0) break;
 
     const selected = selectReviewer(
       remaining,
-      primaryRule.assignmentStrategy,
-      habitatId,
-      primaryRule.fixedReviewerIds,
+      rule.assignmentStrategy,
+      rule.habitatId,
+      rule.fixedReviewerIds,
     );
     if (!selected) break;
     const createdRow = taskReviewerRepo.create(taskId, "human", selected.id);
+    taken.add(selected.id);
     assigned.push({
       reviewerId: selected.id,
       reviewerName: selected.displayName || selected.username,
@@ -383,10 +395,10 @@ export function assignReviewers(
   logger.info(
     {
       taskId,
-      habitatId,
+      habitatId: rule.habitatId,
       assignedCount: assigned.length,
-      ruleName: primaryRule.name,
-      antiSelfReview: primaryRule.antiSelfReview,
+      ruleName: rule.name,
+      antiSelfReview: rule.antiSelfReview,
     },
     "Reviewers assigned",
   );
