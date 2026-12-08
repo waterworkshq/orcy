@@ -1,11 +1,21 @@
 import { applyDeclaredAuthPolicies } from "../authPolicy.js";
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { requireHabitatAccess, checkHabitatAccess } from "../middleware/team.js";
 import * as service from "../services/pluginEnrollmentService.js";
 import * as pluginManager from "../plugins/pluginManager.js";
 import { badRequest, unauthorized } from "../errors.js";
 import type { MarkRunLostActor } from "../services/pluginEnrollmentService.js";
+
+/**
+ * Habitat authorization for a route whose `:id` names the enrollment, not the
+ * Habitat. `requireHabitatAccess` reads `params.id` first, so on these routes
+ * it looked the enrollment up as a Habitat and refused every caller with
+ * "Habitat not found". This checks the Habitat named by the route instead.
+ */
+async function requireHabitatIdAccess(request: FastifyRequest): Promise<void> {
+  await checkHabitatAccess(request, (request.params as { habitatId: string }).habitatId);
+}
 
 const createEnrollmentBody = z.object({
   pluginId: z.string().min(1),
@@ -56,7 +66,7 @@ export async function pluginRoutes(fastify: FastifyInstance): Promise<void> {
 
   fastify.patch<{ Params: { habitatId: string; id: string } }>(
     "/habitats/:habitatId/plugins/enrollments/:id",
-    { preHandler: [requireHabitatAccess], config: { authPolicy: "local_actor" } },
+    { preHandler: [requireHabitatIdAccess], config: { authPolicy: "local_actor" } },
     async (request, _reply) => {
       const parsed = updateEnrollmentBody.safeParse(request.body);
       if (!parsed.success) {
@@ -76,7 +86,7 @@ export async function pluginRoutes(fastify: FastifyInstance): Promise<void> {
 
   fastify.delete<{ Params: { habitatId: string; id: string } }>(
     "/habitats/:habitatId/plugins/enrollments/:id",
-    { preHandler: [requireHabitatAccess], config: { authPolicy: "local_actor" } },
+    { preHandler: [requireHabitatIdAccess], config: { authPolicy: "local_actor" } },
     async (request, _reply) => {
       const deleted = service.deleteEnrollment(request.params.habitatId, request.params.id);
       return { deleted };

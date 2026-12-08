@@ -225,7 +225,7 @@
       "surface": "api-deprecated",
       "guards": [
         "agentOrHumanAuth",
-        "authorizeHabitatAccess"
+        "requireHabitatIdAccess"
       ],
       "authKind": "local_actor",
       "rawBodyEligible": false,
@@ -762,7 +762,7 @@
       "surface": "api-v1",
       "guards": [
         "agentOrHumanAuth",
-        "authorizeHabitatAccess"
+        "requireHabitatIdAccess"
       ],
       "authKind": "local_actor",
       "rawBodyEligible": false,
@@ -10840,7 +10840,7 @@
       "surface": "api-deprecated",
       "guards": [
         "agentOrHumanAuth",
-        "authorizeHabitatAccess"
+        "requireHabitatIdAccess"
       ],
       "authKind": "local_actor",
       "rawBodyEligible": false,
@@ -11169,7 +11169,7 @@
       "surface": "api-v1",
       "guards": [
         "agentOrHumanAuth",
-        "authorizeHabitatAccess"
+        "requireHabitatIdAccess"
       ],
       "authKind": "local_actor",
       "rawBodyEligible": false,

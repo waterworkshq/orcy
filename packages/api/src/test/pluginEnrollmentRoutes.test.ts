@@ -634,7 +634,7 @@ describe("pluginEnrollmentService", () => {
 });
 
 describe("pluginRoutes", () => {
-  it("registers 9 routes with agentOrHumanAuth + requireHabitatAccess prehandlers", async () => {
+  it("registers 9 routes: local_actor policy everywhere, one habitat-authorization preHandler on scoped routes", async () => {
     const { pluginRoutes } = await import("../routes/plugins.js");
     const { agentOrHumanAuth } = await import("../middleware/auth.js");
 
@@ -691,7 +691,10 @@ describe("pluginRoutes", () => {
         expect(r.preHandler).toHaveLength(0);
       } else {
         // Habitat-scoped routes: local_actor policy (guard installed by the
-        // policy registry) with requireHabitatAccess as its authorization.
+        // policy registry) plus one habitat-authorization preHandler — the
+        // shared guard, or one bound to `habitatId` where `:id` is not the
+        // Habitat (enrollment mutations, mark-run-lost). Which one a route
+        // gets is proven on the wire by pluginEnrollmentMutationWire.test.ts.
         expect(r.authPolicy).toBe("local_actor");
         expect(r.preHandler).toHaveLength(1);
         expect(typeof r.preHandler[0]).toBe("function");
