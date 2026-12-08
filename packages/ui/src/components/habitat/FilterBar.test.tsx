@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { FilterBar } from "./FilterBar.js";
 
-const mockStoreState = {
+const fixtures = {
   agents: [
     { id: "a1", name: "Agent-1" },
     { id: "a2", name: "Agent-2" },
@@ -35,9 +35,9 @@ const mockUseSavedFilters = vi.fn();
 
 vi.mock("../../lib/useHabitatData.js", () => ({
   useSavedFilters: (...args: unknown[]) => mockUseSavedFilters(...args),
-  useAgents: () => ({ data: mockStoreState.agents as any[], isLoading: false, isError: false }),
+  useAgents: () => ({ data: fixtures.agents as any[], isLoading: false, isError: false }),
   useHabitat: () => ({
-    data: { habitat: mockStoreState.board, columns: [] },
+    data: { habitat: fixtures.board, columns: [] },
     isLoading: false,
     isError: false,
   }),
@@ -118,8 +118,8 @@ describe("FilterBar", () => {
     expect(screen.getByPlaceholderText("Search features...")).toBeTruthy();
   });
 
-  it("renders agent filter dropdown", () => {
-    renderWithProviders(<FilterBar habitatId="board-1" />);
+  it("renders the Table agent filter dropdown", () => {
+    renderWithProviders(<FilterBar habitatId="board-1" />, ["/?view=table"]);
     expect(screen.getByText("All Agents")).toBeTruthy();
   });
 
@@ -234,7 +234,7 @@ describe("FilterBar", () => {
     expect(boardBtn.className).not.toContain("bg-primary");
   });
 
-  it("applies full saved filter with all config keys", async () => {
+  it("applies compatible criteria from a saved filter", async () => {
     mockUseSavedFilters.mockReturnValue({
       data: [fullFilter],
       isLoading: false,
@@ -247,7 +247,7 @@ describe("FilterBar", () => {
     fireEvent.click(filterBtn);
 
     await waitFor(() => {
-      const searchInput = screen.getByPlaceholderText("Search features...") as HTMLInputElement;
+      const searchInput = screen.getByPlaceholderText("Search tasks...") as HTMLInputElement;
       expect(searchInput.value).toBe("test");
     });
   });
@@ -417,8 +417,8 @@ describe("FilterBar", () => {
     expect(trashButtons.length).toBe(0);
   });
 
-  it("still reads agents and board from Zustand store", () => {
-    renderWithProviders(<FilterBar habitatId="board-1" />);
+  it("lists agents in the Table filter", () => {
+    renderWithProviders(<FilterBar habitatId="board-1" />, ["/?view=table"]);
 
     expect(screen.getByText("Agent-1")).toBeTruthy();
     expect(screen.getByText("Agent-2")).toBeTruthy();
@@ -429,7 +429,7 @@ describe("FilterBar", () => {
     expect(screen.getByText("Clear")).toBeTruthy();
   });
 
-  it("clears all non-view filters when Clear is clicked", () => {
+  it("preserves Table when Clear is clicked", () => {
     renderWithProviders(<FilterBar habitatId="board-1" />, ["/?priority=high&view=table"]);
 
     const clearBtn = screen.getByText("Clear");
@@ -494,7 +494,7 @@ describe("FilterBar", () => {
   });
 
   it("selects agent filter", () => {
-    renderWithProviders(<FilterBar habitatId="board-1" />);
+    renderWithProviders(<FilterBar habitatId="board-1" />, ["/?view=table"]);
 
     const select = screen.getByDisplayValue("All Agents");
     fireEvent.change(select, { target: { value: "a1" } });
@@ -502,7 +502,7 @@ describe("FilterBar", () => {
   });
 
   it("selects unassigned filter", () => {
-    renderWithProviders(<FilterBar habitatId="board-1" />);
+    renderWithProviders(<FilterBar habitatId="board-1" />, ["/?view=table"]);
 
     const select = screen.getByDisplayValue("All Agents");
     fireEvent.change(select, { target: { value: "unassigned" } });

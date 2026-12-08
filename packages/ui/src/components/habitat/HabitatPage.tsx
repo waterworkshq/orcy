@@ -14,6 +14,7 @@ import { useIsMobile } from "../../hooks/useMediaQuery.js";
 import { Habitat } from "./Habitat.js";
 import { AgentPanel } from "./AgentPanel.js";
 import { FilterBar } from "./FilterBar.js";
+import { getHabitatView, readHabitatFilters } from "./habitatFilters.js";
 import { StatsModal } from "./StatsModal.js";
 import { ColumnSettingsDialog } from "./ColumnSettingsDialog.js";
 import { HabitatSettingsDialog } from "./HabitatSettingsDialog.js";
@@ -64,7 +65,8 @@ export function HabitatPage() {
   const { habitatId } = useParams<{ habitatId: string }>();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const view = searchParams.get("view") ?? "board";
+  const view = getHabitatView(searchParams);
+  const filters = useMemo(() => readHabitatFilters(searchParams, view), [searchParams, view]);
 
   const { data: boardData, isLoading, } = useHabitat(habitatId);
   const board = boardData?.habitat ?? null;
@@ -470,7 +472,7 @@ export function HabitatPage() {
           {view === "intake" && habitatId ? (
             <IntakeReviewPanel habitatId={habitatId} />
           ) : view === "table" && habitatId ? (
-            <TaskTableView habitatId={habitatId} />
+            <TaskTableView key={habitatId} habitatId={habitatId} filters={filters} />
           ) : (
             <Habitat
               habitat={board}

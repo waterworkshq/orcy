@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent, cleanup, act } from "@testing-library/react";
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { render, screen, fireEvent, cleanup } from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
 import { TaskTableView } from "./TaskTableView.js";
 import type { Task } from "../../types/index.js";
@@ -197,10 +197,6 @@ describe("TaskTableView", () => {
     });
   });
 
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
   it("renders task rows from provided data", () => {
     render(<TaskTableView habitatId="board-1" />);
     expect(screen.getByText("Setup auth module")).toBeInTheDocument();
@@ -247,34 +243,6 @@ describe("TaskTableView", () => {
   it("renders Unassigned for null assignedAgentId", () => {
     render(<TaskTableView habitatId="board-1" />);
     expect(screen.getByText("Unassigned")).toBeInTheDocument();
-  });
-
-  it("renders search input", () => {
-    render(<TaskTableView habitatId="board-1" />);
-    expect(screen.getByPlaceholderText("Search tasks...")).toBeInTheDocument();
-  });
-
-  it("renders filter dropdowns", () => {
-    render(<TaskTableView habitatId="board-1" />);
-    expect(screen.getByTestId("filter-status")).toBeInTheDocument();
-    expect(screen.getByTestId("filter-priority")).toBeInTheDocument();
-    expect(screen.getByTestId("filter-agent")).toBeInTheDocument();
-  });
-
-  it("debounces search input to avoid per-keystroke API calls", () => {
-    vi.useFakeTimers();
-    render(<TaskTableView habitatId="board-1" />);
-    const input = screen.getByPlaceholderText("Search tasks...") as HTMLInputElement;
-
-    fireEvent.change(input, { target: { value: "security" } });
-    expect(input.value).toBe("security");
-
-    fireEvent.change(input, { target: { value: "security audit" } });
-    expect(input.value).toBe("security audit");
-
-    act(() => {
-      vi.advanceTimersByTime(300);
-    });
   });
 
   it("syncs row selection to store when a checkbox is clicked", () => {
@@ -336,22 +304,6 @@ describe("TaskTableView", () => {
     });
     render(<TaskTableView habitatId="board-1" />);
     expect(screen.getByText("No tasks found")).toBeInTheDocument();
-  });
-
-  it("shows clear filters button when filters are active", () => {
-    render(<TaskTableView habitatId="board-1" />);
-    const statusFilter = screen.getByTestId("filter-status");
-    fireEvent.change(statusFilter, { target: { value: "pending" } });
-    expect(screen.getByText("Clear filters")).toBeInTheDocument();
-  });
-
-  it("clears filters when clear button clicked", () => {
-    render(<TaskTableView habitatId="board-1" />);
-    const statusFilter = screen.getByTestId("filter-status") as HTMLSelectElement;
-    fireEvent.change(statusFilter, { target: { value: "pending" } });
-    expect(screen.getByText("Clear filters")).toBeInTheDocument();
-    fireEvent.click(screen.getByText("Clear filters"));
-    expect(statusFilter.value).toBe("all");
   });
 
   it("shows bulk action bar when tasks are selected", () => {
