@@ -383,12 +383,12 @@ function reverseEntry(ctx: InstallContext, entry: ManifestEntry): void {
 
 /**
  * Structured uninstall outcome (F3): what the remote agent-deactivation step
- * actually did, plus whether any removal failed. The CLI maps a typed
+ * actually did, plus whether service teardown or later cleanup failed. The CLI maps a typed
  * deletion blocker (admin cleanup required) or a truthful failure to a
  * NONZERO exit code.
  */
 export interface UninstallOutcome {
-  /** True when some manifest/sweep entry could not be removed (manifest kept for retry). */
+  /** True when teardown or cleanup failed and the manifest was kept for retry. */
   hadFailure: boolean;
   /**
    * The remote agent self-deactivation result:

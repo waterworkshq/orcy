@@ -96,7 +96,7 @@ if (target.includes("kanban")) {
     }
     process.exit(0);
   }
-  reject(verb === "stop" ? 5 : 1, verb === "stop"
+  reject(verb === "stop" || state.fail === "disable-absent" ? 5 : 1, verb === "stop"
     ? "Failed to stop kanban-api.service: Unit kanban-api.service not loaded."
     : "Failed to disable unit: Unit file kanban-api.service does not exist.");
 }
@@ -106,6 +106,10 @@ state.calls.push(verb);
 fs.writeFileSync(file, JSON.stringify(state));
 if (!fs.existsSync(process.env.RUNTIME)) reject(90, "teardown happened after runtime removal");
 if (state.fail === "manager") reject(1, "Failed to connect to bus: Permission denied");
+if (state.fail === "launchd-probe") {
+  if (verb === "bootout") reject(5, "Boot-out failed: 5: Input/output error");
+  if (verb === "print") reject(1, "Could not access the GUI domain");
+}
 if (state.fail === verb) reject(verb === "bootout" ? 5 : 1, verb === "stop"
   ? "Failed to stop orcy-api.service: Access denied"
   : verb === "bootout" ? "Boot-out failed: 5: Input/output error" : "Failed to " + verb + ": Access denied");
@@ -118,7 +122,7 @@ switch (verb) {
     break;
   case "disable":
     if (!state.enabled && !fs.existsSync(process.env.UNIT)) {
-      reject(1, "Failed to disable unit: Unit file orcy-api.service does not exist.");
+      reject(state.fail === "disable-absent" ? 5 : 1, "Failed to disable unit: Unit file orcy-api.service does not exist.");
     }
     state.enabled = false;
     break;
@@ -243,6 +247,24 @@ describe.skipIf(process.platform === "win32")("uninstall service teardown at the
       if (installed) expect(fs.readFileSync(install.unit, "utf8")).toBe(install.unit);
       expect(fs.existsSync(install.runtime)).toBe(true);
       expect(fs.readFileSync(install.manifest, "utf8")).toBe(install.manifestContent);
+    });
+
+    it("accepts systemd's not-installed status with an exact absent-unit diagnostic", () => {
+      const install = scenario("linux", { installed: false, fail: "disable-absent" });
+      const result = install.run(args);
+      expect(result.status, result.output).toBe(0);
+      expectRemoval(install, command === "full");
+    });
+
+    it("reports both launchd errors when the absence probe fails after bootout", () => {
+      const install = scenario("darwin", { fail: "launchd-probe" });
+      const result = install.run(args);
+      expect(result.status, result.output).toBe(1);
+      expect(result.output).toContain("Boot-out failed: 5: Input/output error");
+      expect(result.output).toContain("Could not access the GUI domain");
+      expect(install.state().active).toBe(true);
+      expect(fs.readFileSync(install.manifest, "utf8")).toBe(install.manifestContent);
+      for (const file of [...install.managed, install.runtime]) expect(fs.existsSync(file), file).toBe(true);
     });
 
     it("finishes a teardown interrupted while Orcy was staging the unit", () => {

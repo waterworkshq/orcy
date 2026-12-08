@@ -213,8 +213,14 @@ function runTeardownCommand(
   } catch (error) {
     const failure = error as { status?: number | null; stderr?: string };
     const stderr = failure.stderr?.trim() ?? '';
-    if (typeof failure.status === 'number' && isAbsent?.(failure.status, stderr)) return false;
-    throw new Error(`${file} ${args.join(' ')}: ${stderr || error}`, { cause: error });
+    const diagnostic = `${file} ${args.join(' ')}: ${stderr || error}`;
+    try {
+      if (typeof failure.status === 'number' && isAbsent?.(failure.status, stderr)) return false;
+    } catch (probeError) {
+      const detail = probeError instanceof Error ? probeError.message : probeError;
+      throw new Error(`${diagnostic}\nCould not confirm service absence: ${detail}`, { cause: probeError });
+    }
+    throw new Error(diagnostic, { cause: error });
   }
 }
 
@@ -225,7 +231,7 @@ function stopAndDisableSystemd(unit: string): void {
   );
   // Stopping an absent unit doesn't establish that its enablement is absent.
   runTeardownCommand('systemctl', ['--user', 'disable', unit], (status, stderr) =>
-    status === 1 && ['Unit', 'Unit file'].some(prefix =>
+    (status === 1 || status === 5) && ['Unit', 'Unit file'].some(prefix =>
       stderr.replace(/\.$/, '') === 'Failed to disable unit: ' + prefix + ' ' + unit + ' does not exist',
     ),
   );
