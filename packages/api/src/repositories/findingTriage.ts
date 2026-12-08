@@ -315,7 +315,8 @@ export function findInvestigationByCluster(habitatId: string, clusterKey: string
     .from(findingTriage)
     .where(scope)
     .get();
-  // The first eligible admission may be older than every row on the detail page.
+  // Use the newest eligible finding with admission provenance, even when
+  // every finding on the detail page is newer.
   const investigationProvenance = db
     .select({
       findingId: findingTriage.id,
