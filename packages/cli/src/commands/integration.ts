@@ -1,93 +1,82 @@
-import { createServer } from "http";
-import { spawn } from "child_process";
-import { api } from "../client.js";
+import { createServer } from "node:http";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import type { Command } from "commander";
+import { operatorApi } from "../human-session.js";
 import { withErrorHandling } from "../error-handler.js";
 
 const OAUTH_CALLBACK_PORT = 17530;
 
-function startCallbackServer(): Promise<{
-  port: number;
-  callback: Promise<{ code: string; state: string }>;
-}> {
-  let resolveCallback: (callback: { code: string; state: string }) => void;
-  let rejectCallback: (err: Error) => void;
-
-  const callback = new Promise<{ code: string; state: string }>((resolve, reject) => {
-    resolveCallback = resolve;
-    rejectCallback = reject;
-  });
-
+async function startCallbackServer() {
+  let expectedState: string | undefined;
+  const callback = Promise.withResolvers<string>();
   const server = createServer((req, res) => {
-    const url = new URL(req.url ?? "/", "http://127.0.0.1");
-    const codeParam = url.searchParams.get("code");
-    const stateParam = url.searchParams.get("state");
-    const errorParam = url.searchParams.get("error");
-
-    if (errorParam) {
-      res.writeHead(200, { "Content-Type": "text/html" });
-      res.end(
-        "<html><body><h1>Authorization failed</h1><p>You can close this tab.</p></body></html>",
-      );
-      setImmediate(() => {
-        rejectCallback!(new Error(`OAuth error: ${errorParam}`));
-        server.close();
-      });
+    const [path, query] = (req.url ?? "").split("?", 2);
+    if (req.method !== "GET" || path !== "/callback") {
+      res.writeHead(404).end();
+      return;
+    }
+    const params = new URLSearchParams(query);
+    if (!expectedState || params.get("state") !== expectedState) {
+      res.writeHead(400).end("Invalid OAuth state");
       return;
     }
 
-    if (codeParam && stateParam) {
-      res.writeHead(200, { "Content-Type": "text/html" });
-      res.end(
-        "<html><body><h1>Authorization successful</h1><p>You can close this tab and return to Orcy.</p></body></html>",
-      );
-      setImmediate(() => {
-        resolveCallback!({ code: codeParam, state: stateParam });
-        server.close();
-      });
-      return;
+    const code = params.get("code");
+    if (params.has("error")) {
+      res.writeHead(200).end("Authorization cancelled. You can close this tab.");
+      callback.reject(new Error("Provider authorization was cancelled or denied."));
+    } else if (code) {
+      res.writeHead(200).end("Authorization received. Return to the Orcy CLI.");
+      callback.resolve(code);
+    } else {
+      res.writeHead(400).end("Missing OAuth authorization code");
     }
-
-    res.writeHead(400, { "Content-Type": "text/html" });
-    res.end("<html><body><h1>Missing authorization code or state</h1></body></html>");
   });
 
-  return new Promise((resolve, reject) => {
-    server.listen(OAUTH_CALLBACK_PORT, "127.0.0.1", () => {
-      const timeout = setTimeout(
-        () => {
-          rejectCallback!(new Error("OAuth callback timed out after 5 minutes"));
-          server.close();
-        },
-        5 * 60 * 1000,
+  server.listen(OAUTH_CALLBACK_PORT, "127.0.0.1");
+  try {
+    await once(server, "listening");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EADDRINUSE") {
+      throw new Error(
+        `Port ${OAUTH_CALLBACK_PORT} is already in use. Close the process using it and try again.`,
+        { cause: error },
       );
+    }
+    throw error;
+  }
 
-      callback.catch(() => {}).finally(() => clearTimeout(timeout));
-
-      resolve({ port: OAUTH_CALLBACK_PORT, callback });
-    });
-
-    server.on("error", (err: any) => {
-      if (err.code === "EADDRINUSE") {
-        reject(
-          new Error(
-            `Port ${OAUTH_CALLBACK_PORT} is already in use. Close the process using it and try again.`,
-          ),
-        );
-      } else {
-        reject(err);
-      }
+  const timeout = setTimeout(
+    () => callback.reject(new Error("OAuth callback timed out after 5 minutes")),
+    5 * 60 * 1000,
+  );
+  // The callback can fail while the API start request is still in progress.
+  void callback.promise.catch(() => {});
+  return {
+    port: OAUTH_CALLBACK_PORT,
+    callback: callback.promise,
+    expectState(state: string) { expectedState = state; },
+    close() {
+      clearTimeout(timeout);
       server.close();
-    });
-  });
+    },
+  };
 }
 
-function openBrowser(url: string): void {
-  try {
-    const cmd = process.platform === "darwin" ? "open" : "xdg-open";
-    spawn(cmd, [url], { stdio: "ignore", shell: false });
-  } catch {
-    console.log(`Could not open browser. Open this URL manually:\n${url}`);
+function openBrowser(url: string): Promise<never> {
+  const target = new URL(url);
+  if (target.protocol !== "https:" || target.username || target.password) {
+    throw new Error("The Orcy API returned an invalid OAuth browser URL.");
   }
+  return new Promise((_, reject) => {
+    const command = process.platform === "darwin" ? "open" : "xdg-open";
+    const browser = spawn(command, [target.href], { stdio: "ignore", shell: false });
+    const failed = () => reject(new Error("Could not open a browser. Check your system's default browser and try again."));
+    browser.once("error", failed);
+    browser.once("exit", (code) => { if (code !== 0) failed(); });
+    browser.unref();
+  });
 }
 
 function printIntegrationGuide(provider?: string): void {
@@ -98,7 +87,8 @@ function printIntegrationGuide(provider?: string): void {
 
   if (!selected || selected === "all" || selected === "linear") {
     console.log("Linear setup");
-    console.log("  Recommended: OAuth PKCE via `orcy integrations connect <habitat-id> linear`");
+    console.log("  Recommended: OAuth PKCE via `orcy integrations connect <habitat-id> linear --as <username>`");
+    console.log("  First run: orcy auth login <username>");
     console.log("  Dashboard callback URL: http://127.0.0.1:17530/callback");
     console.log("  Secret handling: no Linear client secret is required for the PKCE flow.");
     console.log(
@@ -119,7 +109,7 @@ function printIntegrationGuide(provider?: string): void {
     console.log("  Site URL example: https://your-site.atlassian.net");
     console.log("  Project key example: ENG from issue ENG-123");
     console.log(
-      "  Advanced OAuth: `orcy integrations connect <habitat-id> jira` only works when the API server has ORCY_JIRA_OAUTH_CLIENT_ID and ORCY_JIRA_OAUTH_CLIENT_SECRET configured.",
+      "  Advanced OAuth: `orcy integrations connect <habitat-id> jira --as <username>` only works when the API server has ORCY_JIRA_OAUTH_CLIENT_ID and ORCY_JIRA_OAUTH_CLIENT_SECRET configured.",
     );
     console.log(
       "  Secret handling: never commit Jira OAuth client secrets; self-hosted users must provide their own env vars.",
@@ -128,8 +118,13 @@ function printIntegrationGuide(provider?: string): void {
   }
 }
 
-async function runOAuthConnect(habitatId: string, provider: "jira" | "linear"): Promise<void> {
-  const startPath = `/api/habitats/${habitatId}/integrations/${provider}/oauth/start`;
+async function runOAuthConnect(
+  habitatId: string,
+  provider: "jira" | "linear",
+  username: string,
+): Promise<void> {
+  const client = operatorApi(username);
+  const oauthPath = `/api/habitats/${encodeURIComponent(habitatId)}/integrations/${provider}/oauth`;
 
   if (provider === "jira") {
     console.log(
@@ -141,39 +136,28 @@ async function runOAuthConnect(habitatId: string, provider: "jira" | "linear"): 
   }
 
   console.log(`Starting ${provider} OAuth flow...`);
-
-  const { port, callback } = await startCallbackServer();
-
-  const startResult = await api.post<{ authUrl: string; state: string; redirectPort: number }>(
-    startPath,
-    { redirectPort: port },
-  );
-
-  console.log(`Opening browser for ${provider} authorization...`);
-  console.log(`Callback server listening on http://127.0.0.1:${port}`);
-  openBrowser(startResult.authUrl);
-
-  console.log("Waiting for authorization...");
-  const { code: authCode, state } = await callback;
-  if (state !== startResult.state) {
-    throw new Error("OAuth callback state did not match. Refusing to complete authorization.");
+  const listener = await startCallbackServer();
+  try {
+    const { authUrl, state } = await client.post<{ authUrl: string; state: string }>(
+      `${oauthPath}/start`,
+      { redirectPort: listener.port },
+    );
+    listener.expectState(state);
+    console.log(`Opening browser for ${provider} authorization...`);
+    const code = await Promise.race([listener.callback, openBrowser(authUrl)]);
+    const result = await client.post<{ integration: { name: string; id: string } }>(`${oauthPath}/complete`, {
+      code,
+      state,
+      redirectPort: listener.port,
+    });
+    console.log(`Connected ${provider}: ${result.integration.name} (${result.integration.id})`);
+  } finally {
+    listener.close();
   }
-
-  console.log("Authorization code received, completing connection...");
-  const completePath = `/api/habitats/${habitatId}/integrations/${provider}/oauth/complete`;
-  const result = await api.post<{ integration: Record<string, unknown> }>(completePath, {
-    code: authCode,
-    state: startResult.state,
-    redirectPort: port,
-  });
-
-  console.log(`${provider} connection created successfully!`);
-  console.log(`  Name: ${result.integration.name ?? "N/A"}`);
-  console.log(`  ID:   ${result.integration.id ?? "N/A"}`);
 }
 
 /** Registers the `orcy integrations` subcommands (guide, connect, sync, intake) on the given {@link Command}. */
-export function registerIntegrationCommands(program: any) {
+export function registerIntegrationCommands(program: Command) {
   const integration = program
     .command("integrations")
     .description("External integration operations");
@@ -193,14 +177,15 @@ export function registerIntegrationCommands(program: any) {
     .description("Connect an external provider via OAuth (opens browser)")
     .argument("<habitat-id>", "Habitat ID to connect to")
     .argument("<provider>", "Provider: jira, linear")
+    .requiredOption("--as <username>", "Use a signed-in human account with Habitat access")
     .action(
-      withErrorHandling(async (habitatId: string, provider: string) => {
+      withErrorHandling(async (habitatId: string, provider: string, options: { as: string }) => {
         if (provider !== "jira" && provider !== "linear") {
           throw new Error(
             `Provider '${provider}' is not supported for OAuth. Use 'jira' or 'linear'.`,
           );
         }
-        await runOAuthConnect(habitatId, provider);
+        await runOAuthConnect(habitatId, provider, options.as);
       }),
     );
 
@@ -208,12 +193,19 @@ export function registerIntegrationCommands(program: any) {
     .command("sync")
     .description("Trigger manual sync for a connection")
     .argument("<connection-id>", "Connection ID to sync")
+    .requiredOption("--as <username>", "Use a signed-in human account with Habitat access")
     .action(
-      withErrorHandling(async (connectionId: string) => {
-        const result = await api.post<Record<string, unknown>>(
-          `/api/integrations/${connectionId}/sync`,
-        );
-        console.log(JSON.stringify(result, null, 2));
+      withErrorHandling(async (connectionId: string, options: { as: string }) => {
+        const { syncRunId, status, createdCount, updatedCount, skippedCount, failedCount } =
+          await operatorApi(options.as).post<{
+            syncRunId: string;
+            status: string;
+            createdCount: number;
+            updatedCount: number;
+            skippedCount: number;
+            failedCount: number;
+          }>(`/api/integrations/${encodeURIComponent(connectionId)}/sync`);
+        console.log(JSON.stringify({ syncRunId, status, createdCount, updatedCount, skippedCount, failedCount }, null, 2));
       }),
     );
 
@@ -221,10 +213,11 @@ export function registerIntegrationCommands(program: any) {
     .command("list")
     .description("List integrations for a habitat")
     .argument("<habitat-id>", "Habitat ID")
+    .option("--as <username>", "Use a signed-in human account")
     .action(
-      withErrorHandling(async (habitatId: string) => {
-        const result = await api.get<Record<string, unknown>>(
-          `/api/habitats/${habitatId}/integrations`,
+      withErrorHandling(async (habitatId: string, options: { as?: string }) => {
+        const result = await operatorApi(options.as).get<Record<string, unknown>>(
+          `/api/habitats/${encodeURIComponent(habitatId)}/integrations`,
         );
         console.log(JSON.stringify(result, null, 2));
       }),
@@ -234,9 +227,10 @@ export function registerIntegrationCommands(program: any) {
     .command("disconnect")
     .description("Disconnect (disable) an integration")
     .argument("<connection-id>", "Connection ID to disconnect")
+    .requiredOption("--as <username>", "Use a signed-in human account with Habitat access")
     .action(
-      withErrorHandling(async (connectionId: string) => {
-        await api.delete(`/api/integrations/${connectionId}`);
+      withErrorHandling(async (connectionId: string, options: { as: string }) => {
+        await operatorApi(options.as).delete(`/api/integrations/${encodeURIComponent(connectionId)}`);
         console.log("Connection disabled.");
       }),
     );
@@ -250,15 +244,16 @@ export function registerIntegrationCommands(program: any) {
       "Filter by review status: new, needs_clarification, ready, promoted, ignored",
     )
     .option("--provider <provider>", "Filter by provider: jira, linear, github")
+    .option("--as <username>", "Use a signed-in human account")
     .action(
       withErrorHandling(
-        async (habitatId: string, options: { status?: string; provider?: string }) => {
+        async (habitatId: string, options: { status?: string; provider?: string; as?: string }) => {
           const params = new URLSearchParams();
           if (options.status) params.set("reviewStatus", options.status);
           if (options.provider) params.set("provider", options.provider);
           const qs = params.toString();
-          const result = await api.get<Record<string, unknown>>(
-            `/api/habitats/${habitatId}/intake-candidates${qs ? `?${qs}` : ""}`,
+          const result = await operatorApi(options.as).get<Record<string, unknown>>(
+            `/api/habitats/${encodeURIComponent(habitatId)}/intake-candidates${qs ? `?${qs}` : ""}`,
           );
           console.log(JSON.stringify(result, null, 2));
         },
@@ -269,12 +264,13 @@ export function registerIntegrationCommands(program: any) {
     .command("promote")
     .description("Promote an intake candidate to a mission")
     .argument("<candidate-id>", "Candidate ID to promote")
+    .requiredOption("--as <username>", "Use a signed-in human account with Habitat access")
     .action(
-      withErrorHandling(async (candidateId: string) => {
-        const result = await api.post<Record<string, unknown>>(
-          `/api/intake-candidates/${candidateId}/promote`,
+      withErrorHandling(async (candidateId: string, options: { as: string }) => {
+        const result = await operatorApi(options.as).post<{ mission: { title: string } }>(
+          `/api/intake-candidates/${encodeURIComponent(candidateId)}/promote`,
         );
-        console.log(`Promoted to mission: ${(result as any).mission?.title ?? candidateId}`);
+        console.log(`Promoted to mission: ${result.mission.title ?? candidateId}`);
       }),
     );
 
@@ -282,9 +278,10 @@ export function registerIntegrationCommands(program: any) {
     .command("ignore")
     .description("Ignore an intake candidate")
     .argument("<candidate-id>", "Candidate ID to ignore")
+    .requiredOption("--as <username>", "Use a signed-in human account with Habitat access")
     .action(
-      withErrorHandling(async (candidateId: string) => {
-        await api.post<Record<string, unknown>>(`/api/intake-candidates/${candidateId}/ignore`);
+      withErrorHandling(async (candidateId: string, options: { as: string }) => {
+        await operatorApi(options.as).post<Record<string, unknown>>(`/api/intake-candidates/${encodeURIComponent(candidateId)}/ignore`);
         console.log("Candidate ignored.");
       }),
     );

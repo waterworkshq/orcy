@@ -10,6 +10,12 @@ This skill covers driving Orcy from the **shell** using the `orcy` CLI. The CLI 
 
 ---
 
+## Human CLI Sessions
+
+Operator commands marked with `--as <username>` use an Orcy human account on the configured API. Run `orcy auth login <username>` for a hidden password prompt, or pipe one password line to `orcy auth login <username> --password-stdin`. Set `ORCY_API_URL` to the intended API. Human sessions require HTTPS or loopback HTTP.
+
+Run `orcy auth login <username>` again after the 24-hour token expires. Run `orcy auth logout <username>` to remove the private saved token for that API URL and account. Other copies stay valid until expiry. Agent commands that accept an agent key continue using their usual agent configuration when called without `--as`.
+
 ## Daemon Control
 
 ### orcy serve start
@@ -71,7 +77,11 @@ orcy habitat get-settings <habitatId>
 
 ### Update Habitat Settings
 
-Use Habitat settings in the Orcy UI to update a Habitat. Settings changes require a human account with access to that Habitat.
+A signed-in human with Habitat access can change the name or description.
+
+```bash
+orcy habitat update-settings <habitatId> --as <username> --name "Next sprint"
+```
 
 ### Habitat Summary
 
@@ -472,45 +482,63 @@ orcy worktree get-worktree <taskId>
 
 ---
 
+## External Integrations and Intake
+
+```bash
+orcy integrations connect <habitatId> linear --as <username>
+orcy integrations sync <connectionId> --as <username>
+orcy integrations disconnect <connectionId> --as <username>
+orcy integrations promote <candidateId> --as <username>
+orcy integrations ignore <candidateId> --as <username>
+orcy integrations list <habitatId>
+orcy integrations intake <habitatId> --status new
+```
+
+The two read commands accept `--as <username>` as well. OAuth opens your browser and uses `http://127.0.0.1:17530/callback`.
+
 ## Admin Commands
 
 ### Webhooks
 
+Webhook management requires an administrator. Listing includes subscriptions for the requested Habitat and applicable global subscriptions. CLI output omits credential-bearing URLs, headers, and signing secrets.
+
 ```bash
 # List
-orcy admin list-webhooks <habitatId>
+orcy admin list-webhooks <habitatId> --as <username>
 
 # Create
-orcy admin create-webhook <habitatId> "Slack notifications" "https://hooks.slack.com/..." \
+orcy admin create-webhook <habitatId> "Slack notifications" "https://hooks.slack.com/..." --as <username> \
   --events "task.created,task.completed" \
   --format slack
 
 # Delete
-orcy admin delete-webhook <webhookId>
+orcy admin delete-webhook <webhookId> --as <username>
 ```
 
 ### Templates
+
+Listing accepts an agent key or a signed-in human account. Creation requires a human account, a template name, and a title pattern. Deletion requires an administrator.
 
 ```bash
 # List
 orcy admin list-templates <habitatId>
 
 # Create
-orcy admin create-template <habitatId> "Bug Fix" \
-  --title-pattern "Fix: {title}" \
+orcy admin create-template <habitatId> "Bug Fix" --as <username> \
+  --title-pattern "Fix: " \
   --priority high \
   --labels "bug" \
   --domain backend
 
 # Delete
-orcy admin delete-template <templateId>
+orcy admin delete-template <templateId> --as <username>
 ```
 
 ### Batch Operations
 
 ```bash
-# Batch assign tasks to an agent
-orcy admin batch-assign-tasks <habitatId> "task-uuid-1,task-uuid-2,task-uuid-3" <agentId>
+# Batch assign tasks as a human with Habitat access
+orcy admin batch-assign-tasks <habitatId> "task-uuid-1,task-uuid-2,task-uuid-3" <agentId> --as <username>
 
 # Batch set priority
 orcy admin batch-set-priority <habitatId> "task-uuid-1,task-uuid-2" critical

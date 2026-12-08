@@ -517,7 +517,7 @@ export function IntegrationsTab({ habitatId }: IntegrationsTabProps) {
                 Connect Linear via API Key
               </Button>
               <p className="text-xs text-muted-foreground text-center max-w-xl">
-                Recommended OAuth path: run <code>orcy integrations connect &lt;habitat-id&gt; linear</code>. If you use your own Linear OAuth app, register <code>http://127.0.0.1:17530/callback</code> as the callback URL. API key setup below is the manual fallback.
+                For OAuth, sign in to this Orcy API with <code>orcy auth login &lt;username&gt;</code>, then run <code>orcy integrations connect &lt;habitat-id&gt; linear --as &lt;username&gt;</code>. For a custom Linear OAuth app, register <code>http://127.0.0.1:17530/callback</code> as the callback URL.
               </p>
             </div>
           </div>
@@ -545,7 +545,7 @@ export function IntegrationsTab({ habitatId }: IntegrationsTabProps) {
           >
             <h4 className="text-sm font-medium">Connect Linear</h4>
             <p className="text-xs text-muted-foreground">
-              Provide a Linear personal API key. For OAuth, use: orcy integrations connect &lt;habitat-id&gt; linear
+              Provide a Linear personal API key. For OAuth, sign in with <code>orcy auth login &lt;username&gt;</code>, then run <code>orcy integrations connect &lt;habitat-id&gt; linear --as &lt;username&gt;</code>.
             </p>
             <div className="grid grid-cols-2 gap-3">
               <div>
