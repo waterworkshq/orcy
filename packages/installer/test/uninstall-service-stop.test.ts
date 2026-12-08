@@ -121,6 +121,7 @@ switch (verb) {
     state.active = false;
     break;
   case "disable":
+    if (state.fail === "disable-other-unit") reject(5, "Failed to disable unit: Unit file unrelated.service does not exist.");
     if (!state.enabled && !fs.existsSync(process.env.UNIT)) {
       reject(state.fail === "disable-absent" ? 5 : 1, "Failed to disable unit: Unit file orcy-api.service does not exist.");
     }
@@ -190,6 +191,7 @@ describe.skipIf(process.platform === "win32")("uninstall service teardown at the
     it.each([
       { platform: "linux", fail: "stop", message: "Access denied", active: true, enabled: true },
       { platform: "linux", fail: "disable", message: "Access denied", active: false, enabled: true },
+      { platform: "linux", fail: "disable-other-unit", message: "Unit file unrelated.service does not exist.", active: false, enabled: true },
       { platform: "linux", fail: "daemon-reload", message: "Access denied", active: false, enabled: false },
       { platform: "linux", fail: "manager", message: "Permission denied", active: true, enabled: true },
       { platform: "linux", fail: "missing-manager", message: "ENOENT", active: true, enabled: true },
