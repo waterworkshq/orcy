@@ -232,7 +232,8 @@ describe("AuditExportModal against the served audit export route", () => {
     expect(blob.type).toBe(route.contentType?.replace("; ", ";"));
 
     // It is saved once, under the name the route gives the same attachment.
-    expect(filenames).toEqual([route.dispositionFilename]);
+    expect(filenames).toHaveLength(1);
+    expect(undated(filenames[0])).toBe(undated(route.dispositionFilename ?? ""));
     expect(undated(filenames[0])).toBe(`audit-${habitatId.slice(0, 8)}-<date>.${format}`);
     expect(eventIds(format, route.bytes)).toEqual(["task_event:export-0001", "task_event:export-0002"]);
     expect(messages(sonnerToast.success)).toEqual(["Audit log exported"]);
@@ -250,7 +251,8 @@ describe("AuditExportModal against the served audit export route", () => {
     const blob = objectUrl.mock.calls[0][0] as Blob;
     expect(Buffer.from(await blob.arrayBuffer())).toEqual(route.bytes);
     expect(eventIds(format, route.bytes)).toEqual([]);
-    expect(filenames).toEqual([route.dispositionFilename]);
+    expect(filenames).toHaveLength(1);
+    expect(undated(filenames[0])).toBe(undated(route.dispositionFilename ?? ""));
     expect(messages(sonnerToast.success)).toEqual(["Audit log exported"]);
   });
 

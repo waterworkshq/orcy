@@ -21,8 +21,8 @@ export default defineConfig({
   // configs: the vitest safety suite is not a Playwright test (loading it under
   // Playwright crashes the loader), and the seeded spec must only run against
   // its dedicated owned servers — never this shared-DB harness.
-  // The Habitat controls and Sprint card controls tests are standalone, server-free component harnesses.
-  testIgnore: /learning-loop-seeded\.spec\.ts$|playwright\.seeded\.safety\.test\.ts$|habitat-signals-controls\.spec\.ts$|sprint-card-controls\.spec\.ts$/,
+  // Standalone component harnesses run under playwright.habitat-controls.config.ts.
+  testIgnore: /learning-loop-seeded\.spec\.ts$|playwright\.seeded\.safety\.test\.ts$|habitat-signals-controls\.spec\.ts$|sprint-card-controls\.spec\.ts$|audit-export-download\.spec\.ts$/,
   fullyParallel: false,
   forbidOnly: !!process.env.CI,
   retries: 0,
