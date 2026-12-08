@@ -4,6 +4,7 @@ import * as userRepo from '../repositories/user.js';
 import { badRequest } from '../errors.js';
 import { z } from 'zod';
 import { applyDeclaredAuthPolicies } from "../authPolicy.js";
+import { requireHabitatAccess } from "../middleware/team.js";
 
 const preferencesSchema = z.object({
   taskAssigned: z.boolean().optional(),
@@ -20,6 +21,9 @@ const preferencesSchema = z.object({
 const updateEmailSchema = z.object({
   email: z.string().email().nullable().optional(),
 });
+
+const restoreInheritanceSchema = z.strictObject({ inherit: z.literal(true) });
+const habitatPreferencesSchema = preferencesSchema.extend({ inherit: z.never().optional() });
 
 export async function notificationPrefRoutes(fastify: FastifyInstance): Promise<void> {
   applyDeclaredAuthPolicies(fastify);
@@ -67,25 +71,31 @@ export async function notificationPrefRoutes(fastify: FastifyInstance): Promise<
 
   fastify.get<{ Params: { habitatId: string } }>(
     '/habitats/:habitatId/notification-preferences',
-    { config: { authPolicy: "human" } },
+    { preHandler: [requireHabitatAccess], config: { authPolicy: "human" } },
     async (request: FastifyRequest<{ Params: { habitatId: string } }>, _reply: FastifyReply) => {
       const userId = request.user!.id;
-      const prefs = prefRepo.getPreferences(userId, request.params.habitatId);
+      const prefs = prefRepo.getHabitatOverride(userId, request.params.habitatId);
       return { preferences: prefs };
     }
   );
 
   fastify.put<{ Params: { habitatId: string } }>(
     '/habitats/:habitatId/notification-preferences',
-    { config: { authPolicy: "human" } },
+    { preHandler: [requireHabitatAccess], config: { authPolicy: "human" } },
     async (request: FastifyRequest<{ Params: { habitatId: string } }>, _reply: FastifyReply) => {
-      const parsed = preferencesSchema.safeParse(request.body);
+      const userId = request.user!.id;
+      const { habitatId } = request.params;
+      if (restoreInheritanceSchema.safeParse(request.body).success) {
+        prefRepo.clearHabitatOverride(userId, habitatId);
+        return { preferences: null };
+      }
+
+      const parsed = habitatPreferencesSchema.safeParse(request.body);
       if (!parsed.success) {
         throw badRequest('Validation failed', parsed.error.flatten());
       }
 
-      const userId = request.user!.id;
-      const prefs = prefRepo.upsertPreferences(userId, request.params.habitatId, parsed.data);
+      const prefs = prefRepo.upsertPreferences(userId, habitatId, parsed.data);
       return { preferences: prefs };
     }
   );

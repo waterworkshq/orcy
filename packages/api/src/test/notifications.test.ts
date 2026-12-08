@@ -148,12 +148,10 @@ describe('notificationPreferences repository', () => {
     expect(prefs.taskMentioned).toBe(true);
   });
 
-  it('creates default habitat preferences when none exist', async () => {
-    const { getPreferences } = await import('../repositories/notificationPreferences.js');
-    const prefs = getPreferences('user-1', 'habitat-1');
-    expect(prefs.userId).toBe('user-1');
-    expect(prefs.habitatId).toBe('habitat-1');
-    expect(prefs.taskAssigned).toBe(true);
+  it('reports an absent habitat override without creating defaults', async () => {
+    const { getHabitatOverride } = await import('../repositories/notificationPreferences.js');
+    expect(getHabitatOverride('user-1', 'habitat-1')).toBeNull();
+    expect(_prefsData).toEqual({});
   });
 
   it('returns existing preferences on second call', async () => {

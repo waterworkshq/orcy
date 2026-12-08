@@ -5333,59 +5333,21 @@ Manage notification preferences for users and habitats.
 
 ### GET /users/me/notification-preferences
 
-Get current user's notification preferences.
+Get the authenticated human's global legacy email preferences and current account email. The response contains `preferences` with the fields below and `email` with the current email address or `null`.
 
 **Auth:** JWT required (human)
-
-**Response `200`:**
-
-```json
-{
-  "notificationPreferences": {
-    "emailEnabled": true,
-    "emailOnTaskAssigned": true,
-    "emailOnTaskCompleted": true,
-    "emailOnTaskRejected": false,
-    "emailOnMention": true,
-    "webhookUrl": null,
-    "webhookEvents": []
-  }
-}
-```
 
 ### PUT /users/me/notification-preferences
 
-Update current user's notification preferences.
+Update the authenticated human's global legacy email preferences. Supply any subset of the boolean fields. Omitted fields keep their current values.
 
 **Auth:** JWT required (human)
 
-**Request:**
-
 ```json
-{
-  "emailEnabled": true,
-  "emailOnTaskAssigned": true,
-  "emailOnTaskCompleted": false,
-  "webhookUrl": "https://example.com/webhook",
-  "webhookEvents": ["task.assigned", "task.completed"]
-}
+{"taskMentioned":false,"taskApproved":true}
 ```
 
-**Response `200`:**
-
-```json
-{
-  "notificationPreferences": {
-    "emailEnabled": true,
-    "emailOnTaskAssigned": true,
-    "emailOnTaskCompleted": false,
-    "emailOnTaskRejected": false,
-    "emailOnMention": true,
-    "webhookUrl": "https://example.com/webhook",
-    "webhookEvents": ["task.assigned", "task.completed"]
-  }
-}
-```
+On success, the response contains the updated `preferences`. A preferences object includes `id`, `userId`, `habitatId` (null for global preferences), `createdAt`, `updatedAt`, and the boolean fields `taskAssigned`, `taskSubmitted`, `taskApproved`, `taskRejected`, `taskOverdue`, `taskMentioned`, `taskWatching`, `taskReviewAssigned`, and `taskPriorityChanged`.
 
 ### PUT /users/me/email
 
@@ -5412,59 +5374,31 @@ Update current user's email address.
 
 ### GET /habitats/:habitatId/notification-preferences
 
-Get habitat-level notification preferences.
+Get the authenticated human's legacy email override for this Habitat. If an override is saved, `preferences` holds the complete preferences object with this Habitat's ID. Every existing Habitat row counts as a saved override, including rows matching former defaults.
 
-**Auth:** JWT required (human)
+**Auth:** Human JWT and access to the addressed Habitat. Team Habitats require current team membership.
 
-**Response `200`:**
+An inheriting Habitat returns this response.
 
 ```json
-{
-  "notificationPreferences": {
-    "habitatId": "habitat-uuid",
-    "channelId": null,
-    "notifyOnTaskCreated": true,
-    "notifyOnTaskSubmitted": true,
-    "notifyOnTaskApproved": true,
-    "notifyOnTaskRejected": true,
-    "notifyOnTaskAssigned": false
-  }
-}
+{"preferences":null}
 ```
 
 ### PUT /habitats/:habitatId/notification-preferences
 
-Update habitat-level notification preferences.
+Update the authenticated human's override for this Habitat. Supply any subset of the notification booleans to save an override. The first save fills omitted fields with current global values. Subsequent saves keep the override's omitted fields. The response contains the complete saved override under `preferences`. An empty update returns the current override or `null`.
 
-**Auth:** JWT required (human, admin only)
-
-**Request:**
+**Auth:** Human JWT and access to the addressed Habitat. Team Habitats require current team membership.
 
 ```json
-{
-  "channelId": "C0123456789",
-  "notifyOnTaskCreated": true,
-  "notifyOnTaskSubmitted": false
-}
+{"taskMentioned":true}
 ```
 
-**Response `200`:**
+To restore inheritance, send this request body by itself. The response is `{"preferences":null}`, including when the Habitat already inherits global preferences.
 
 ```json
-{
-  "notificationPreferences": {
-    "habitatId": "habitat-uuid",
-    "channelId": "C0123456789",
-    "notifyOnTaskCreated": true,
-    "notifyOnTaskSubmitted": false,
-    "notifyOnTaskApproved": true,
-    "notifyOnTaskRejected": true,
-    "notifyOnTaskAssigned": false
-  }
-}
+{"inherit":true}
 ```
-
----
 
 ## Attachments
 

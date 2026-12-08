@@ -1,10 +1,10 @@
 import * as prefRepo from "../repositories/notificationPreferences.js";
 import * as subscriptionRepo from "../repositories/notificationSubscription.js";
 
-const LEGACY_FIELD_TO_V2_EVENT: Record<string, string> = {
-  taskAssigned: "task.assigned",
-  taskReviewAssigned: "task.review_requested",
-};
+const LEGACY_FIELD_TO_V2_EVENT = [
+  ["taskAssigned", "task.assigned"],
+  ["taskReviewAssigned", "task.review_requested"],
+] as const;
 
 const CANDIDATE_V2_EVENTS: string[] = [
   "task.assigned",
@@ -23,13 +23,11 @@ export interface MigrationResult {
 /** Reads legacy boolean preference fields for a user and creates or updates v2 recipient-override subscriptions to match, persisting changes to the DB. */
 export function migrateLegacyPreferences(userId: string, habitatId: string): MigrationResult {
   const result: MigrationResult = { created: 0, updated: 0, skipped: 0, errors: [] };
-  const prefs = prefRepo.getPreferences(userId, habitatId);
+  const prefs = prefRepo.getHabitatOverride(userId, habitatId);
 
-  for (const [legacyField, v2Event] of Object.entries(LEGACY_FIELD_TO_V2_EVENT)) {
-    const value = (prefs as unknown as Record<string, boolean | undefined>)[legacyField];
-    if (value === undefined || value === null) continue;
-
-    const enabled = value === true;
+  for (const [legacyField, v2Event] of LEGACY_FIELD_TO_V2_EVENT) {
+    // V2 migration keeps its historical defaults for users without a row.
+    const enabled = prefs?.[legacyField] ?? (prefRepo.DEFAULT_PREFS[legacyField] === 1);
     const existing = subscriptionRepo.getRecipientOverrides(habitatId, "human", userId, v2Event);
 
     if (existing.length === 0) {
@@ -78,15 +76,9 @@ export function migrateAllLegacyPreferencesForHabitat(_habitatId: string): Migra
 
 /** Returns whether every legacy preference field for a user has a corresponding v2 subscription on record. */
 export function isLegacyMigrationComplete(userId: string, habitatId: string): boolean {
-  const prefs = prefRepo.getPreferences(userId, habitatId);
-  for (const legacyField of Object.keys(LEGACY_FIELD_TO_V2_EVENT)) {
-    if ((prefs as unknown as Record<string, unknown>)[legacyField] !== undefined) {
-      const v2Event = LEGACY_FIELD_TO_V2_EVENT[legacyField];
-      const existing = subscriptionRepo.getRecipientOverrides(habitatId, "human", userId, v2Event);
-      if (existing.length === 0) return false;
-    }
-  }
-  return true;
+  return LEGACY_FIELD_TO_V2_EVENT.every(([, v2Event]) =>
+    subscriptionRepo.getRecipientOverrides(habitatId, "human", userId, v2Event).length > 0
+  );
 }
 
 /** Returns the list of v2 event types that are candidates for legacy preference migration. */

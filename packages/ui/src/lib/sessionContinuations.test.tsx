@@ -297,6 +297,102 @@ function reopenNotifications() {
   fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
 }
 
+it("restores Habitat email inheritance through settings and keeps drafts on a failed restore", async () => {
+  const firstRestore = deferred<Response>();
+  const error = vi.spyOn(sonnerToast, "error");
+  const success = vi.spyOn(sonnerToast, "success");
+  const globalPrefs = { taskAssigned: false, taskSubmitted: true };
+  let habitatPrefs: typeof globalPrefs | null = { taskAssigned: true, taskSubmitted: true };
+  let restores = 0;
+  const writes = notificationTransport((path, method) => {
+    if (path === globalPreferences) return json({ email: loadedEmail, preferences: globalPrefs });
+    if (method === "PUT") {
+      if (restores++ === 0) return firstRestore.promise;
+      habitatPrefs = null;
+    }
+    return json({ preferences: habitatPrefs });
+  });
+  openNotifications();
+  const scope = screen.getByRole("switch", { name: "Per-Habitat Settings" });
+  fireEvent.click(scope);
+  const assigned = await screen.findByRole<HTMLInputElement>("checkbox", { name: /Task Assigned/ });
+  expect(assigned.checked).toBe(true);
+  fireEvent.click(screen.getByRole("checkbox", { name: /Task Submitted/ }));
+
+  const restore = screen.getByRole<HTMLButtonElement>("button", { name: "Use global preferences" });
+  fireEvent.click(restore);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Restoring…" }).disabled).toBe(true);
+  expect(assigned.disabled).toBe(true);
+  expect(writes).toEqual([{ path: habitatPreferences, body: { inherit: true } }]);
+  await act(async () => { firstRestore.resolve(unavailable("Restore unavailable")); });
+  await waitFor(() => expect(error.mock.calls[0]?.[0]).toContain("Could not restore global preferences"));
+  const retry = await screen.findByRole<HTMLButtonElement>("button", { name: "Use global preferences" });
+  expect(retry.disabled).toBe(false);
+  expect(assigned.checked).toBe(true);
+  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: /Task Submitted/ }).checked).toBe(false);
+
+  fireEvent.click(retry);
+  await waitFor(() => expect(success.mock.calls[0]?.[0]).toBe("Habitat now uses global preferences"));
+  expect(assigned.checked).toBe(false);
+  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: /Task Submitted/ }).checked).toBe(true);
+  reopenNotifications();
+  fireEvent.click(screen.getByRole("switch", { name: "Per-Habitat Settings" }));
+  await screen.findByText("Using global preferences");
+  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: /Task Assigned/ }).checked).toBe(false);
+  expect(screen.queryByRole("button", { name: "Use global preferences" })).toBeNull();
+  expect(writes).toEqual([
+    { path: habitatPreferences, body: { inherit: true } },
+    { path: habitatPreferences, body: { inherit: true } },
+  ]);
+});
+
+it("uses inherited values for a new override while an earlier restore is reconciling", async () => {
+  const firstReply = deferred<Response>();
+  const releaseReads = deferred<void>();
+  const success = vi.spyOn(sonnerToast, "success");
+  const globalPrefs = { taskAssigned: false, taskSubmitted: true, taskApproved: false };
+  let preferences: typeof globalPrefs | null = { ...globalPrefs, taskAssigned: true };
+  let firstResponse!: Response;
+  let client!: QueryClient;
+  const boardKey = queryKeys.notificationPrefs.habitat("h");
+  const writes = notificationTransport(async (path, method) => {
+    if (path === globalPreferences) return json({ email: loadedEmail, preferences: globalPrefs });
+    if (method === "PUT") {
+      const body = writes.at(-1)!.body as Partial<typeof globalPrefs> & { inherit?: true };
+      preferences = body.inherit ? null : { ...(preferences ?? globalPrefs), ...body };
+      if (writes.length === 1) {
+        firstResponse = json({ preferences });
+        return firstReply.promise;
+      }
+    } else if (writes.length >= 2) {
+      await releaseReads.promise;
+    }
+    return json({ preferences });
+  });
+  const selectHabitat = () => fireEvent.click(screen.getByRole("switch", { name: "Per-Habitat Settings" }));
+  renderWorkspace("/settings", <QueryCacheProbe onClient={(value) => { client = value; }} />);
+  fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
+  selectHabitat();
+  fireEvent.click(await screen.findByRole("checkbox", { name: /Task Submitted/ }));
+  saveNotifications();
+
+  reopenNotifications();
+  selectHabitat();
+  fireEvent.click(await screen.findByRole("button", { name: "Use global preferences" }));
+  await screen.findByText("Using global preferences");
+  expect(client.getQueryData(boardKey)).toMatchObject({ preferences: { taskAssigned: true } });
+  fireEvent.click(screen.getByRole("checkbox", { name: /Task Approved/ }));
+  saveNotifications();
+  await waitFor(() => expect(success).toHaveBeenCalledTimes(2));
+  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: /Task Assigned/ }).checked).toBe(false);
+  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: /Task Approved/ }).checked).toBe(true);
+  expect(writes.map(({ body }) => body)).toEqual([{ taskSubmitted: false }, { inherit: true }, { taskApproved: true }]);
+
+  await act(async () => { firstReply.resolve(firstResponse); });
+  await act(async () => { releaseReads.resolve(); });
+  await waitFor(() => expect(client.getQueryData(boardKey)).toEqual({ preferences }));
+});
+
 it.each([
   { firstCommitsFirst: true, failLateReplyAndRead: false },
   { firstCommitsFirst: false, failLateReplyAndRead: false },

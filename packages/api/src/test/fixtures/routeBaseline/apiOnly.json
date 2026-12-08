@@ -1896,7 +1896,8 @@
       "path": "/api/habitats/:habitatId/notification-preferences",
       "surface": "api-deprecated",
       "guards": [
-        "humanAuth"
+        "humanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "human",
       "rawBodyEligible": false,
@@ -4305,7 +4306,8 @@
       "path": "/api/v1/habitats/:habitatId/notification-preferences",
       "surface": "api-v1",
       "guards": [
-        "humanAuth"
+        "humanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "human",
       "rawBodyEligible": false,
@@ -6678,7 +6680,8 @@
       "path": "/api/habitats/:habitatId/notification-preferences",
       "surface": "api-deprecated",
       "guards": [
-        "humanAuth"
+        "humanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "human",
       "rawBodyEligible": false,
@@ -9087,7 +9090,8 @@
       "path": "/api/v1/habitats/:habitatId/notification-preferences",
       "surface": "api-v1",
       "guards": [
-        "humanAuth"
+        "humanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "human",
       "rawBodyEligible": false,
@@ -16341,7 +16345,8 @@
       "path": "/api/habitats/:habitatId/notification-preferences",
       "surface": "api-deprecated",
       "guards": [
-        "humanAuth"
+        "humanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "human",
       "rawBodyEligible": false,
@@ -16551,7 +16556,8 @@
       "path": "/api/v1/habitats/:habitatId/notification-preferences",
       "surface": "api-v1",
       "guards": [
-        "humanAuth"
+        "humanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "human",
       "rawBodyEligible": false,
