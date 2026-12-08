@@ -152,4 +152,36 @@ describe("boardSummaryService", () => {
     expect(summary?.digest).toContain("## Activity: Earlier This Month");
     expect(summary?.digest).toContain("Missions completed: 0 | Tasks completed: 3 | Rejected: 2");
   });
+
+  it("formats space-separated datetime('now') UTC narrative timestamps identically to ISO timestamps on non-UTC hosts", () => {
+    vi.stubEnv("TZ", "Asia/Kolkata");
+    try {
+      const setupWithTimestamp = (ts: string) => {
+        setupSummaryData([]);
+        repoMocks.getMissionEventsByHabitatId.mockReturnValue({
+          events: [
+            {
+              id: "me-1",
+              missionId: "mission-1",
+              actorType: "system",
+              actorId: "system",
+              action: "created",
+              fromStatus: null,
+              toStatus: null,
+              metadata: {},
+              timestamp: ts,
+            },
+          ],
+        });
+        return generateHabitatSummary("habitat-1", { since: "24h", includeDigest: true })?.digest;
+      };
+
+      const isoDigest = setupWithTimestamp("2026-05-27T06:30:00.000Z");
+      const spaceDigest = setupWithTimestamp("2026-05-27 06:30:00");
+      expect(spaceDigest).toBe(isoDigest);
+      expect(spaceDigest).toContain("May 27 12:00");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });

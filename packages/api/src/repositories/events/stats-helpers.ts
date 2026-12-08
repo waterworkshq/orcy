@@ -23,6 +23,36 @@ export function normalizeTimestampBound(value: string): string {
   return epochMs === null ? value : new Date(epochMs).toISOString();
 }
 
+/**
+ * Builds sargable coarse raw-column bounds (±1 day around the UTC instant so
+ * `idx_*_timestamp` remains usable for ISO, space-separated `datetime('now')`,
+ * and offset rows) paired with exact instant predicates on `normalizedTimestampExpr`.
+ */
+export function buildSargableTimestampPredicates(
+  timestampColumn: SQLiteColumn,
+  normalizedTimestampExpr: SQL<string | null>,
+  bounds: { since?: string; until?: string },
+): SQL[] {
+  const predicates: SQL[] = [];
+  if (bounds.since) {
+    const sinceMs = storedDeadlineEpochMs(bounds.since);
+    if (sinceMs !== null) {
+      const coarseFrom = new Date(sinceMs - 86_400_000).toISOString().slice(0, 10);
+      predicates.push(sql`${timestampColumn} >= ${coarseFrom}`);
+    }
+    predicates.push(sql`${normalizedTimestampExpr} >= ${normalizeTimestampBound(bounds.since)}`);
+  }
+  if (bounds.until) {
+    const untilMs = storedDeadlineEpochMs(bounds.until);
+    if (untilMs !== null) {
+      const coarseTo = new Date(untilMs + 86_400_000).toISOString();
+      predicates.push(sql`${timestampColumn} < ${coarseTo}`);
+    }
+    predicates.push(sql`${normalizedTimestampExpr} < ${normalizeTimestampBound(bounds.until)}`);
+  }
+  return predicates;
+}
+
 export function normalizeCountPeriods(periods: readonly EventCountPeriod[]): EventCountPeriod[] {
   return periods.map((p) => ({
     period: p.period,

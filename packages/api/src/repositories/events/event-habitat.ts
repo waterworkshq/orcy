@@ -4,11 +4,11 @@ import { alias } from "drizzle-orm/sqlite-core";
 import { eq, and, sql, count, desc, inArray } from "drizzle-orm";
 import {
   buildPeriodCaseSql,
+  buildSargableTimestampPredicates,
   computeCycleTimeStats,
   computeHabitatThroughput,
   getDateThresholds,
   normalizeCountPeriods,
-  normalizeTimestampBound,
   normalizedTimestampSql,
   periodRangeBounds,
   type EventCountPeriod,
@@ -75,12 +75,12 @@ export function getEventsByHabitatId(
     conditions.push(eq(taskEvents.actorId, filters.actorId));
   }
   const normalizedTimestamp = normalizedTimestampSql(taskEvents.timestamp);
-  if (filters?.since) {
-    conditions.push(sql`${normalizedTimestamp} >= ${normalizeTimestampBound(filters.since)}`);
-  }
-  if (filters?.until) {
-    conditions.push(sql`${normalizedTimestamp} < ${normalizeTimestampBound(filters.until)}`);
-  }
+  conditions.push(
+    ...buildSargableTimestampPredicates(taskEvents.timestamp, normalizedTimestamp, {
+      since: filters?.since,
+      until: filters?.until,
+    }),
+  );
 
   const whereClause = and(...conditions);
 
@@ -110,7 +110,7 @@ export function getEventsByHabitatId(
     .leftJoin(fromColumns, eq(taskEvents.fromColumnId, fromColumns.id))
     .leftJoin(toColumns, eq(taskEvents.toColumnId, toColumns.id))
     .where(whereClause)
-    .orderBy(desc(normalizedTimestamp))
+    .orderBy(desc(taskEvents.timestamp))
     .limit(limit)
     .offset(offset)
     .all();
@@ -189,8 +189,10 @@ export function getTaskEventCountsByPeriods(
       and(
         eq(missions.habitatId, habitatId),
         inArray(taskEvents.action, ["completed", "approved", "created", "rejected"]),
-        sql`${normalizedTimestamp} >= ${minFrom}`,
-        sql`${normalizedTimestamp} < ${maxTo}`,
+        ...buildSargableTimestampPredicates(taskEvents.timestamp, normalizedTimestamp, {
+          since: minFrom,
+          until: maxTo,
+        }),
       ),
     )
     .groupBy(sql`"period_index"`, taskEvents.action)

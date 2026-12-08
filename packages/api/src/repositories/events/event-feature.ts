@@ -3,8 +3,8 @@ import { missionEvents, missions } from "../../db/schema/index.js";
 import { eq, and, count, desc, inArray, sql } from "drizzle-orm";
 import {
   buildPeriodCaseSql,
+  buildSargableTimestampPredicates,
   normalizeCountPeriods,
-  normalizeTimestampBound,
   normalizedTimestampSql,
   periodRangeBounds,
   type EventCountPeriod,
@@ -151,13 +151,13 @@ export function getMissionEventsByHabitatId(
   const db = getDb();
 
   const normalizedTimestamp = normalizedTimestampSql(missionEvents.timestamp);
-  const conditions = [eq(missions.habitatId, habitatId)];
-  if (filters?.since) {
-    conditions.push(sql`${normalizedTimestamp} >= ${normalizeTimestampBound(filters.since)}`);
-  }
-  if (filters?.until) {
-    conditions.push(sql`${normalizedTimestamp} < ${normalizeTimestampBound(filters.until)}`);
-  }
+  const conditions = [
+    eq(missions.habitatId, habitatId),
+    ...buildSargableTimestampPredicates(missionEvents.timestamp, normalizedTimestamp, {
+      since: filters?.since,
+      until: filters?.until,
+    }),
+  ];
   const whereClause = and(...conditions);
 
   const rows = db
@@ -165,7 +165,7 @@ export function getMissionEventsByHabitatId(
     .from(missionEvents)
     .innerJoin(missions, eq(missionEvents.missionId, missions.id))
     .where(whereClause)
-    .orderBy(desc(normalizedTimestamp))
+    .orderBy(desc(missionEvents.timestamp))
     .limit(limit)
     .offset(offset)
     .all();
@@ -219,8 +219,10 @@ export function getMissionEventCountsByPeriods(
       and(
         eq(missions.habitatId, habitatId),
         inArray(missionEvents.action, ["completed", "created"]),
-        sql`${normalizedTimestamp} >= ${minFrom}`,
-        sql`${normalizedTimestamp} < ${maxTo}`,
+        ...buildSargableTimestampPredicates(missionEvents.timestamp, normalizedTimestamp, {
+          since: minFrom,
+          until: maxTo,
+        }),
       ),
     )
     .groupBy(sql`"period_index"`, missionEvents.action)

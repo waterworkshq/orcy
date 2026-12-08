@@ -681,7 +681,8 @@ function generateDigest(
 
 function formatTimestamp(iso: string): string {
   try {
-    const d = new Date(iso);
+    const epochMs = storedDeadlineEpochMs(iso);
+    const d = epochMs !== null ? new Date(epochMs) : new Date(iso);
     const month = d.toLocaleString("en-US", { month: "short" });
     const day = d.getDate();
     const hours = d.getHours().toString().padStart(2, "0");
