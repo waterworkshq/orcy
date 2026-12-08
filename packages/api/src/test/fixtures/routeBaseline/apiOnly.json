@@ -12220,7 +12220,7 @@
       "surface": "api-deprecated",
       "guards": [
         "agentOrHumanAuth",
-        "<anonymous>"
+        "requireHabitatIdAccess"
       ],
       "authKind": "local_actor",
       "rawBodyEligible": false,
@@ -14591,7 +14591,7 @@
       "surface": "api-v1",
       "guards": [
         "agentOrHumanAuth",
-        "<anonymous>"
+        "requireHabitatIdAccess"
       ],
       "authKind": "local_actor",
       "rawBodyEligible": false,

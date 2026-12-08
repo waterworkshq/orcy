@@ -8,10 +8,11 @@ import { badRequest, unauthorized } from "../errors.js";
 import type { MarkRunLostActor } from "../services/pluginEnrollmentService.js";
 
 /**
- * Habitat authorization for a route whose `:id` names the enrollment, not the
- * Habitat. `requireHabitatAccess` reads `params.id` first, so on these routes
- * it looked the enrollment up as a Habitat and refused every caller with
- * "Habitat not found". This checks the Habitat named by the route instead.
+ * Habitat authorization for a route whose `:id` names a run or an enrollment,
+ * not the Habitat. `requireHabitatAccess` reads `params.id` first and would
+ * look that id up as a Habitat; the enrollment mutations answered every
+ * caller "Habitat not found" that way. This checks the Habitat named by the
+ * route instead.
  */
 async function requireHabitatIdAccess(request: FastifyRequest): Promise<void> {
   await checkHabitatAccess(request, (request.params as { habitatId: string }).habitatId);
@@ -123,16 +124,7 @@ export async function pluginRoutes(fastify: FastifyInstance): Promise<void> {
 
   fastify.post<{ Params: { habitatId: string; id: string }; Body?: { force?: boolean } }>(
     "/habitats/:habitatId/plugins/runs/:id/lost",
-    {
-      // Bind the habitat check to `habitatId`: requireHabitatAccess would read
-      // `params.id` (the run id) and always 404.
-      preHandler: [
-        async (request) => {
-          await checkHabitatAccess(request, request.params.habitatId);
-        },
-      ],
-      config: { authPolicy: "local_actor" },
-    },
+    { preHandler: [requireHabitatIdAccess], config: { authPolicy: "local_actor" } },
     async (request, _reply) => {
       const parsed = z.object({ force: z.boolean().optional() }).safeParse(request.body ?? {});
       if (!parsed.success) {
