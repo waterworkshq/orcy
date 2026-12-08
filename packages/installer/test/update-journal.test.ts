@@ -73,10 +73,14 @@ it("clears a committed leftover before recording an ordinary update to the manif
   const artifact = path.join(orcyHome(), "committed-artifact");
   fs.writeFileSync(artifact, "committed");
   recordStep({ path: artifact, action: "created" });
+  // The wizard can finish when optional registration was refused.
+  const optional = path.join(orcyHome(), "optional-registration");
+  appendStep({ path: optional, action: "created", phase: "post" });
   const leftover = fs.readFileSync(journalPath());
   const committed = commitJournal();
   expect(committed?.committedJournalId).toBe(JSON.parse(leftover.toString()).id);
   expect(committed?.committedJournalId).toEqual(expect.any(String));
+  expect(committed?.files).not.toContainEqual(expect.objectContaining({ path: optional }));
   fs.writeFileSync(journalPath(), leftover);
 
   serveRelease("2.0.0");
