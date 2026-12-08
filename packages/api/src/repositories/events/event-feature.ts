@@ -1,6 +1,15 @@
 import { getDb } from "../../db/index.js";
 import { missionEvents, missions } from "../../db/schema/index.js";
-import { eq, count, desc } from "drizzle-orm";
+import { eq, and, count, desc, sql } from "drizzle-orm";
+import {
+  buildCoarseTimestampPredicates,
+  buildPeriodAggregateSql,
+  buildSargableTimestampPredicates,
+  normalizeCountPeriods,
+  normalizedTimestampSql,
+  periodRangeBounds,
+  type EventCountPeriod,
+} from "./stats-helpers.js";
 import { v4 as uuid } from "uuid";
 import type {
   MissionEvent,
@@ -124,18 +133,41 @@ export function getMissionEventsByMissionId(
   return { events: result, total: totalResult?.count ?? 0 };
 }
 
+export interface MissionEventsFilters {
+  since?: string;
+  until?: string;
+  /** Include the separate full-window count(*) query in `total` (default: true); pass `false` to skip it when only the bounded page is needed. */
+  includeTotal?: boolean;
+}
+
+export interface MissionEventPeriodCounts {
+  missionsCompleted: number;
+  missionsCreated: number;
+}
+
 export function getMissionEventsByHabitatId(
   habitatId: string,
   limit = 50,
   offset = 0,
+  filters?: MissionEventsFilters,
 ): { events: MissionEvent[]; total: number } {
   const db = getDb();
+
+  const normalizedTimestamp = normalizedTimestampSql(missionEvents.timestamp);
+  const conditions = [
+    eq(missions.habitatId, habitatId),
+    ...buildSargableTimestampPredicates(missionEvents.timestamp, normalizedTimestamp, {
+      since: filters?.since,
+      until: filters?.until,
+    }),
+  ];
+  const whereClause = and(...conditions);
 
   const rows = db
     .select()
     .from(missionEvents)
     .innerJoin(missions, eq(missionEvents.missionId, missions.id))
-    .where(eq(missions.habitatId, habitatId))
+    .where(whereClause)
     .orderBy(desc(missionEvents.timestamp))
     .limit(limit)
     .offset(offset)
@@ -143,12 +175,77 @@ export function getMissionEventsByHabitatId(
 
   const result = rows.map((row) => row.mission_events) as MissionEvent[];
 
+  if (filters?.includeTotal === false) {
+    return { events: result, total: 0 };
+  }
+
   const totalResult = db
     .select({ count: count() })
     .from(missionEvents)
     .innerJoin(missions, eq(missionEvents.missionId, missions.id))
-    .where(eq(missions.habitatId, habitatId))
+    .where(whereClause)
     .get();
 
   return { events: result, total: totalResult?.count ?? 0 };
+}
+
+/** Counts qualifying mission events per disjoint [from, to) period for a habitat via SQL aggregation. */
+export function getMissionEventCountsByPeriods(
+  habitatId: string,
+  periods: readonly EventCountPeriod[],
+): Map<string, MissionEventPeriodCounts> {
+  const countsByPeriod = new Map<string, MissionEventPeriodCounts>();
+  for (const period of periods) {
+    countsByPeriod.set(period.period, { missionsCompleted: 0, missionsCreated: 0 });
+  }
+  if (periods.length === 0) return countsByPeriod;
+
+  const db = getDb();
+  const hasMission = db
+    .select({ id: missions.id })
+    .from(missions)
+    .where(eq(missions.habitatId, habitatId))
+    .limit(1)
+    .get();
+  if (!hasMission) return countsByPeriod;
+
+  const normalizedPeriods = normalizeCountPeriods(periods);
+  const { minFrom, maxTo } = periodRangeBounds(normalizedPeriods);
+  const normalizedTimestamp = normalizedTimestampSql(missionEvents.timestamp);
+  const coarsePredicates = buildCoarseTimestampPredicates(missionEvents.timestamp, {
+    since: minFrom,
+    until: maxTo,
+  });
+
+  const rows = db.all(
+    buildPeriodAggregateSql(
+      sql`
+        SELECT
+          ${missionEvents.action} AS action,
+          ${normalizedTimestamp} AS ts
+        FROM ${missionEvents}
+        INNER JOIN ${missions} ON ${missionEvents.missionId} = ${missions.id}
+        WHERE ${missions.habitatId} = ${habitatId}
+          AND ${missionEvents.action} IN ('completed', 'created')
+          ${coarsePredicates.length > 0 ? sql`AND ${sql.join(coarsePredicates, sql` AND `)}` : sql``}
+      `,
+      normalizedPeriods,
+    ),
+  ) as Array<{ periodIndex: number | null; action: string; total: number }>;
+
+  for (const row of rows) {
+    if (row.periodIndex === null || row.periodIndex === undefined) continue;
+    const period = periods[row.periodIndex];
+    if (!period) continue;
+    const entry = countsByPeriod.get(period.period);
+    if (!entry) continue;
+    const n = Number(row.total ?? 0);
+    if (row.action === "completed") {
+      entry.missionsCompleted += n;
+    } else if (row.action === "created") {
+      entry.missionsCreated += n;
+    }
+  }
+
+  return countsByPeriod;
 }

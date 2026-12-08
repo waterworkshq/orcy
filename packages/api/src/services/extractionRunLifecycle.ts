@@ -35,16 +35,23 @@ import { getDb } from "../db/index.js";
 import { extractionWorkItems } from "../db/schema/index.js";
 import { logger } from "../lib/logger.js";
 import {
-  reserveWorkItemWithClient,
+  BOOT_RECOVERY_LEASE_EXPIRED,
   createAttemptWithClient,
   terminalizeAttemptWithClient,
-  terminalizeWorkItemWithClient,
-  persistCandidateWithClient,
   getLatestAttemptWithClient,
+} from "../repositories/extraction/attempts.js";
+import {
+  getWorkItemByIdWithClient,
+  reserveWorkItemWithClient,
+  terminalizeWorkItemWithClient,
+} from "../repositories/extraction/workItems.js";
+import { getPolicyByIdWithClient } from "../repositories/extraction/policies.js";
+import {
+  persistCandidateWithClient,
   type CitationInput,
   type ScopeRefInput,
   type PersistCandidateInput,
-} from "../repositories/extraction/index.js";
+} from "../repositories/extraction/findings.js";
 import {
   selectAdapters,
   getAdapter,
@@ -171,14 +178,12 @@ export interface RunExtractionInput {
 
   // --- boot_recovery ---
 
-  /**
-   * If `true`, this is a boot-recovery child attempt. The caller has already
-   * reserved the work item and is creating a new fenced attempt on an
-   * existing work item.
-   */
-  isBootRecovery?: boolean;
-  /** Existing work item for boot recovery. */
-  existingWorkItem?: ExtractionWorkItemRow;
+  /** Boot recovery may claim only this failed parent on the existing work. */
+  recovery?: {
+    workItem: ExtractionWorkItemRow;
+    parentAttemptId: string;
+    onChildCreated: () => void;
+  };
 
   /** Override for "now" (tests). */
   now?: string;
@@ -455,7 +460,7 @@ function extractTaskMissionLinks(
 export function runExtraction(input: RunExtractionInput): ExtractionRunDisposition {
   const nowIso = input.now ?? new Date().toISOString();
   const db = getDb();
-  const { policy, habitatId } = input;
+  const { policy, habitatId, recovery } = input;
 
   // -------------------------------------------------------------------------
   // Step 0 — fresh_rerun gating.
@@ -534,8 +539,8 @@ export function runExtraction(input: RunExtractionInput): ExtractionRunDispositi
   let window: { windowFrom: string; windowTo: string };
   const boundaryTokenMap = new Map<string, SourceBoundaryToken | null>();
 
-  if (input.isBootRecovery && input.existingWorkItem) {
-    const stored = input.existingWorkItem;
+  if (recovery) {
+    const stored = recovery.workItem;
     window = { windowFrom: stored.windowFrom, windowTo: stored.windowTo };
 
     // Reconstruct boundary tokens from the stored serialized map.
@@ -605,13 +610,14 @@ export function runExtraction(input: RunExtractionInput): ExtractionRunDispositi
     sourceTypes: policy.sourceTypes,
     minConfidence: policy.minConfidence,
     minSampleSize: policy.minSampleSize,
+    config: policy.config,
+    dryRun: input.dryRun === true,
   };
 
   let workItem: ExtractionWorkItemRow;
 
-  if (input.isBootRecovery && input.existingWorkItem) {
-    // Boot recovery uses the existing work item.
-    workItem = input.existingWorkItem;
+  if (recovery) {
+    workItem = recovery.workItem;
   } else if (input.isFreshRerun) {
     // Reserve the writer lock before read-MAX, then allocate and reserve in the
     // same transaction.
@@ -735,20 +741,45 @@ export function runExtraction(input: RunExtractionInput): ExtractionRunDispositi
     Date.parse(nowIso) + DEFAULT_LEASE_SECONDS * 1000,
   ).toISOString();
 
-  // Derive lease generation from the latest existing attempt (if any).
-  const existingLatest = getLatestAttemptForWorkItem(db, workItem.id);
-  const leaseGeneration = existingLatest ? existingLatest.leaseGeneration + 1 : 1;
-
-  const attemptResult = createAttemptWithClient(db, {
+  const lease = {
     workItemId: workItem.id,
-    parentAttemptId: existingLatest?.id ?? null,
     deliveryMode: input.deliveryMode,
     leaseOwner,
-    leaseGeneration,
     leaseExpiresAt,
+  };
+  const existingLatest = recovery ? null : getLatestAttemptForWorkItem(db, workItem.id);
+
+  // The latest-parent check and child insert must share the writer lock. A
+  // unique attempt number alone also permits two sequential children.
+  const attemptResult = recovery ? db.transaction((tx) => {
+    const currentWork = getWorkItemByIdWithClient(tx, workItem.id);
+    const parent = getLatestAttemptWithClient(tx, workItem.id);
+    if (!currentWork || (currentWork.status !== "pending" && currentWork.status !== "running") ||
+        currentWork.completedByAttemptId !== null || parent?.id !== recovery.parentAttemptId ||
+        parent.status !== "failed" || parent.error !== BOOT_RECOVERY_LEASE_EXPIRED) {
+      return null;
+    }
+
+    // Policy updates may race snapshot resolution. Check the live authority
+    // again under the reservation lock while keeping the original run inputs.
+    const live = currentWork.policyId ? getPolicyByIdWithClient(tx, currentWork.policyId) : null;
+    if (!live || !shouldRunExtraction(live)) return "disabled" as const;
+
+    return createAttemptWithClient(tx, {
+      ...lease,
+      parentAttemptId: parent.id,
+      leaseGeneration: parent.leaseGeneration + 1,
+    });
+  }, { behavior: "immediate" }) : createAttemptWithClient(db, {
+    ...lease,
+    parentAttemptId: existingLatest?.id ?? null,
+    leaseGeneration: existingLatest ? existingLatest.leaseGeneration + 1 : 1,
   });
 
-  if (attemptResult.outcome !== "created") {
+  if (attemptResult === "disabled") {
+    return { kind: "skipped", reason: "disabled", policyId: policy.id };
+  }
+  if (attemptResult?.outcome !== "created") {
     return {
       kind: "deduplicated",
       workItem,
@@ -756,6 +787,8 @@ export function runExtraction(input: RunExtractionInput): ExtractionRunDispositi
     };
   }
   const attempt = attemptResult.attempt;
+  recovery?.onChildCreated();
+  const leaseGeneration = attempt.leaseGeneration;
 
   // -------------------------------------------------------------------------
   // Step 5 — collect each source up to its captured boundary.
@@ -1136,14 +1169,12 @@ function terminalizeFailed(
     sourceSnapshot: sources as unknown as Record<string, unknown>[],
   });
 
-  // Attempt to terminalize the work item as failed.
-  terminalizeWorkItemWithClient(db, {
-    workItemId: workItem.id,
-    attemptId: attempt.id,
-    status: "failed",
-  });
-
   if (attemptResult.outcome === "terminalized") {
+    terminalizeWorkItemWithClient(db, {
+      workItemId: workItem.id,
+      attemptId: attempt.id,
+      status: "failed",
+    });
     notifyExtractionRunCompleted({
       habitatId: workItem.habitatId,
       workItem,

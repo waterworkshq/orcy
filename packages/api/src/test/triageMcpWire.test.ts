@@ -27,9 +27,11 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import net from "node:net";
 import { spawn, type ChildProcess } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
-import { initTestDb, closeDb, getDb } from "../db/index.js";
+import { initDb, closeDb, getDb } from "../db/index.js";
 import * as pluginManager from "../plugins/pluginManager.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as columnRepo from "../repositories/column.js";
@@ -41,7 +43,7 @@ import * as agentRepo from "../repositories/agent.js";
 import * as taskStateMachine from "../repositories/taskStateMachine.js";
 import * as resolutionsRepo from "../repositories/triageResolutions.js";
 import * as teamRepo from "../repositories/team.js";
-import { eq, and, sql } from "drizzle-orm";
+import { eq, and } from "drizzle-orm";
 import {
   triageClusterMissions,
   missionDependencies,
@@ -50,6 +52,7 @@ import {
   habitats,
   findingTriage,
   taskCreationAttempts,
+  users,
 } from "../db/schema/index.js";
 
 const MCP_ENTRY = join(import.meta.dirname, "..", "..", "..", "mcp", "src", "index.ts");
@@ -61,7 +64,8 @@ let app: HttpRuntimeHandle | undefined;
 let baseUrl = "";
 let child: ChildProcess | undefined;
 let wire: ReturnType<typeof attachWireClient> | undefined;
-let dbReady = false;
+let dbDirectory: string | undefined;
+let authorId: string;
 
 let habitatId: string;
 let columnId: string;
@@ -218,7 +222,7 @@ async function guardedTeardown(state: {
   wire?: WireClient;
   child?: ChildProcess;
   app?: HttpRuntimeHandle;
-  dbReady?: boolean;
+  dbDirectory?: string;
 }): Promise<void> {
   const failures: unknown[] = [];
   try {
@@ -242,7 +246,10 @@ async function guardedTeardown(state: {
     failures.push(e);
   }
   try {
-    if (state.dbReady) closeDb();
+    if (state.dbDirectory) {
+      closeDb();
+      rmSync(state.dbDirectory, { recursive: true, force: true });
+    }
   } catch (e) {
     failures.push(e);
   }
@@ -270,7 +277,7 @@ function seedOrphanInvestigation(orphan: { id: string; title: string }, claimBy:
     habitatId,
     columnId,
     title: `Triage: position orphan mission — ${orphan.title}`,
-    createdBy: "user-1",
+    createdBy: authorId,
   });
   const task = taskRepo.createTask({
     missionId: investigation.id,
@@ -278,7 +285,7 @@ function seedOrphanInvestigation(orphan: { id: string; title: string }, claimBy:
     description: "investigate",
     requiredCapabilities: [],
     labels: [],
-    createdBy: "user-1",
+    createdBy: authorId,
   });
   getDb()
     .insert(triageClusterMissions)
@@ -321,7 +328,7 @@ function seedAdmittedFinding(clusterKey: string, claimBy: string): string {
     habitatId,
     columnId,
     title: `Admitting: ${clusterKey}`,
-    createdBy: "user-1",
+    createdBy: authorId,
   });
   const investigateTask = taskRepo.createTask({
     missionId: admittingMission.id,
@@ -329,7 +336,7 @@ function seedAdmittedFinding(clusterKey: string, claimBy: string): string {
     description: "investigate the cluster",
     requiredCapabilities: [],
     labels: [],
-    createdBy: "user-1",
+    createdBy: authorId,
   });
   const pulse = pulseRepo.createPulse({
     habitatId,
@@ -357,6 +364,39 @@ function seedAdmittedFinding(clusterKey: string, claimBy: string): string {
   return finding.id;
 }
 
+function seedScaleFinding(
+  row: Pick<
+    typeof findingTriage.$inferInsert,
+    | "id"
+    | "habitatId"
+    | "clusterKey"
+    | "findingKind"
+    | "status"
+    | "createdAt"
+    | "bucket"
+    | "triageMissionId"
+    | "corroboratingPulseIds"
+  >,
+) {
+  const pulse = pulseRepo.createPulse({
+    habitatId: row.habitatId,
+    scope: "habitat",
+    fromType: "agent",
+    fromId: mcpAgentId,
+    signalType: "finding",
+    subject: row.clusterKey,
+    metadata: { findingKind: row.findingKind },
+  });
+  getDb()
+    .insert(findingTriage)
+    .values({
+      ...row,
+      pulseId: pulse.id,
+      corroboratingPulseIds: row.corroboratingPulseIds ?? JSON.stringify([pulse.id]),
+    })
+    .run();
+}
+
 // ---------------------------------------------------------------------------
 // helpers
 // ---------------------------------------------------------------------------
@@ -379,12 +419,13 @@ function expectWireApiError(result: any, status: number): string {
 }
 
 beforeAll(async () => {
-  await initTestDb();
-  dbReady = true;
-  const db = getDb();
-  db.run(sql`DELETE FROM tasks`);
-  db.run(sql`DELETE FROM finding_triage`);
-  db.run(sql`DELETE FROM triage_cluster_missions`);
+  dbDirectory = mkdtempSync(join(tmpdir(), "triage-mcp-wire-"));
+  await initDb(join(dbDirectory, "wire.sqlite"));
+  authorId = getDb()
+    .select({ id: users.id })
+    .from(users)
+    .where(eq(users.username, "admin"))
+    .get()!.id;
 
   const habitat = habitatRepo.createHabitat({ name: "Triage Wire Habitat" });
   habitatId = habitat.id;
@@ -417,7 +458,7 @@ beforeAll(async () => {
     habitatId,
     columnId,
     title: "Wire anchor mission",
-    createdBy: "user-1",
+    createdBy: authorId,
   });
   anchorMissionId = anchor.id;
 
@@ -446,7 +487,7 @@ beforeAll(async () => {
     habitatId,
     columnId,
     title: "Wire orphan mission",
-    createdBy: "user-1",
+    createdBy: authorId,
   });
   orphanMissionId = orphan.id;
   const seeded = seedOrphanInvestigation(orphan, mcpAgentId);
@@ -457,7 +498,7 @@ beforeAll(async () => {
     habitatId,
     columnId,
     title: "Wire denied orphan mission",
-    createdBy: "user-1",
+    createdBy: authorId,
   });
   deniedOrphanMissionId = deniedOrphan.id;
   seedOrphanInvestigation(deniedOrphan, otherAgentId);
@@ -498,7 +539,7 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
-  await guardedTeardown({ wire, child, app, dbReady });
+  await guardedTeardown({ wire, child, app, dbDirectory });
 }, 30_000);
 
 describe("orcy_triage — served MCP wire (six-action restoration)", () => {
@@ -558,6 +599,250 @@ describe("orcy_triage — served MCP wire (six-action restoration)", () => {
     expect(payload.openFindings[0].triageMissionId).toBeUndefined();
   }, 60_000);
 
+  it("investigates the exact cluster beyond both Habitat-wide cutoffs", async () => {
+    const admittedId = seedAdmittedFinding("wire selected at scale", mcpAgentId);
+    const admitted = findingTriageRepo.getById(admittedId)!;
+    const { clusterKey, admittedByTriageMissionId, admittedByInvestigationTaskId } = admitted;
+    const db = getDb();
+    db.update(findingTriage)
+      .set({ createdAt: "2000-01-01T00:00:00.000Z", triageMissionId: anchorMissionId })
+      .where(eq(findingTriage.id, admittedId))
+      .run();
+    db.insert(triageClusterMissions)
+      .values({
+        id: crypto.randomUUID(),
+        habitatId,
+        clusterKey,
+        missionId: admittedByTriageMissionId!,
+        status: "open",
+      })
+      .run();
+
+    const older = "2001-01-01T00:00:00.000Z";
+    const newer = "2099-01-01T00:00:00.000Z";
+    const corroboration = pulseRepo.createPulse({
+      habitatId,
+      scope: "habitat",
+      fromType: "agent",
+      fromId: mcpAgentId,
+      signalType: "finding",
+      subject: clusterKey,
+      metadata: { findingKind: "triaged-kind" },
+    });
+    // Modern admissions keep their source in pulseId and only other Pulses
+    // in the projection. The seedAdmittedFinding row above includes its source.
+    seedScaleFinding({
+      id: "selected-triaged",
+      habitatId,
+      clusterKey,
+      findingKind: "triaged-kind",
+      status: "triaged",
+      createdAt: older,
+      corroboratingPulseIds: JSON.stringify([corroboration.id]),
+    });
+    seedScaleFinding({
+      id: "selected-in-progress",
+      habitatId,
+      clusterKey,
+      findingKind: "in-progress-kind",
+      status: "in_progress",
+      createdAt: older,
+      triageMissionId: anchorMissionId,
+      corroboratingPulseIds: "[]",
+    });
+    seedScaleFinding({
+      id: "selected-retired",
+      habitatId,
+      clusterKey,
+      findingKind: "retired-kind",
+      status: "wontfix",
+      createdAt: "2099-01-02T00:00:00.000Z",
+      bucket: "document_as_known_limitation",
+    });
+    const otherHabitat = habitatRepo.createHabitat({ name: "Other Triage Wire Habitat" });
+    seedScaleFinding({
+      id: "foreign-same-cluster",
+      habitatId: otherHabitat.id,
+      clusterKey,
+      findingKind: "foreign-kind",
+      status: "open",
+      createdAt: newer,
+    });
+
+    for (let i = 0; i < 110; i++) {
+      seedScaleFinding({
+        id: `ranked-${i}`,
+        habitatId,
+        clusterKey: `ranked-cluster-${i % 11}`,
+        findingKind: `ranked-kind-${i}`,
+        status: "open",
+        createdAt: newer,
+      });
+    }
+
+    const ranked = await callTriage({ action: "top_issues", habitatId });
+    expect(ranked.isError, ranked.content[0].text).toBeFalsy();
+    const { clusters } = parseToolPayload(ranked);
+    expect(clusters).toHaveLength(10);
+    expect(clusters.map((cluster: { clusterKey: string }) => cluster.clusterKey)).not.toContain(
+      clusterKey,
+    );
+
+    const investigated = await callTriage({ action: "investigate", habitatId, clusterKey });
+    expect(investigated.isError, investigated.content[0].text).toBeFalsy();
+    const details = parseToolPayload(investigated);
+    expect(details.openFindings.map((finding: { id: string }) => finding.id)).toEqual([
+      "selected-in-progress",
+      "selected-triaged",
+      admittedId,
+    ]);
+    expect(details).toMatchObject({
+      status: "under_investigation",
+      signalCount: 4,
+      clusterMissionId: admittedByTriageMissionId,
+      investigationProvenance: {
+        findingId: admittedId,
+        admittedByTriageMissionId,
+        admittedByInvestigationTaskId,
+      },
+      findingsPage: { limit: 100, partial: false },
+    });
+    expect(details.openFindings[2].correctiveMissionId).toBe(anchorMissionId);
+    expect(details.openFindings[2].triageMissionId).toBeUndefined();
+
+    const foreign = await callTriage({
+      action: "investigate",
+      habitatId: otherHabitat.id,
+      clusterKey,
+    });
+    expect(foreign.isError, foreign.content[0].text).toBeFalsy();
+    const foreignDetails = parseToolPayload(foreign);
+    expect(foreignDetails).toMatchObject({
+      status: "awaiting_triage",
+      signalCount: 1,
+      clusterMissionId: null,
+      investigationProvenance: null,
+    });
+    expect(foreignDetails.openFindings.map((finding: { id: string }) => finding.id)).toEqual([
+      "foreign-same-cluster",
+    ]);
+
+    const headers = { "x-agent-api-key": mcpAgentKey };
+    const findingsUrl = `${baseUrl}/api/triage/findings?habitatId=${habitatId}`;
+    const general = await fetch(findingsUrl, { headers });
+    expect(general.status).toBe(200);
+    const generalPage = (await general.json()) as {
+      findings: { id: string }[];
+      findingsPage: unknown;
+    };
+    expect(generalPage.findingsPage).toEqual({ limit: 100, partial: true });
+    expect(generalPage.findings).toHaveLength(100);
+    expect(generalPage.findings.map((finding: { id: string }) => finding.id)).toContain(
+      "selected-retired",
+    );
+    expect(generalPage.findings.map((finding: { id: string }) => finding.id)).not.toContain(
+      admittedId,
+    );
+    const retiredOnly = await fetch(
+      `${findingsUrl}&status=wontfix&bucket=document_as_known_limitation`,
+      { headers },
+    );
+    expect(retiredOnly.status).toBe(200);
+    expect(await retiredOnly.json()).toEqual({
+      findings: [expect.objectContaining({ id: "selected-retired" })],
+      findingsPage: { limit: 100, partial: false },
+    });
+    const selectedWithStatus = new URL(findingsUrl);
+    selectedWithStatus.searchParams.set("clusterKey", clusterKey);
+    selectedWithStatus.searchParams.set("status", "open");
+    expect((await fetch(selectedWithStatus, { headers })).status).toBe(400);
+
+    const missing = await callTriage({
+      action: "investigate",
+      habitatId,
+      clusterKey: "wire-missing",
+    });
+    expect(missing.isError, missing.content[0].text).toBeFalsy();
+    expect(parseToolPayload(missing)).toMatchObject({
+      status: "awaiting_triage",
+      signalCount: 0,
+      clusterMissionId: null,
+      investigationProvenance: null,
+      openFindings: [],
+      findingsPage: { limit: 100, partial: false },
+    });
+  }, 60_000);
+
+  it("keeps selected status, signal count and provenance beyond the bounded details", async () => {
+    const admittedId = seedAdmittedFinding("wire partially visible", mcpAgentId);
+    const { clusterKey, admittedByTriageMissionId, admittedByInvestigationTaskId } =
+      findingTriageRepo.getById(admittedId)!;
+    const db = getDb();
+    db.update(findingTriage)
+      .set({ createdAt: "2000-01-01T00:00:00.000Z" })
+      .where(eq(findingTriage.id, admittedId))
+      .run();
+    db.insert(triageClusterMissions)
+      .values({
+        id: crypto.randomUUID(),
+        habitatId,
+        clusterKey,
+        missionId: admittedByTriageMissionId!,
+        status: "open",
+      })
+      .run();
+
+    seedScaleFinding({
+      id: "partial-retired",
+      habitatId,
+      clusterKey,
+      findingKind: "retired-before-cap",
+      status: "resolved",
+      createdAt: "2099-01-02T00:00:00.000Z",
+    });
+    const seedTiedFinding = (index: number) => {
+      const id = `partial-${String(index).padStart(3, "0")}`;
+      seedScaleFinding({
+        id,
+        habitatId,
+        clusterKey,
+        findingKind: id,
+        status: "open",
+        createdAt: "2099-01-01T00:00:00.000Z",
+        triageMissionId: anchorMissionId,
+      });
+    };
+    // Insert timestamp ties in reverse ID order. The oldest admitting row is
+    // visible when exactly 100 match, then displaced by the next eligible row.
+    for (let i = 99; i >= 1; i--) seedTiedFinding(i);
+    const args = { action: "investigate", habitatId, clusterKey };
+    const exact = await callTriage(args);
+    expect(exact.isError, exact.content[0].text).toBeFalsy();
+    const exactPayload = parseToolPayload(exact);
+    expect(exactPayload.findingsPage).toEqual({ limit: 100, partial: false });
+    expect(exactPayload.openFindings).toHaveLength(100);
+    expect(exactPayload.openFindings.at(-1).id).toBe(admittedId);
+    seedTiedFinding(0);
+
+    const partial = await callTriage(args);
+    expect(partial.isError, partial.content[0].text).toBeFalsy();
+    const payload = parseToolPayload(partial);
+    expect(payload).toMatchObject({
+      status: "under_investigation",
+      signalCount: 101,
+      clusterMissionId: admittedByTriageMissionId,
+      investigationProvenance: {
+        findingId: admittedId,
+        admittedByTriageMissionId,
+        admittedByInvestigationTaskId,
+      },
+      findingsPage: { limit: 100, partial: true },
+    });
+    expect(payload.openFindings.map((finding: { id: string }) => finding.id)).toEqual(
+      Array.from({ length: 100 }, (_, index) => `partial-${String(index).padStart(3, "0")}`),
+    );
+  }, 60_000);
+
   it("investigate (orphan-mission:{id}): open junction + verified-unmapped orphan context", async () => {
     const result = await callTriage({
       action: "investigate",
@@ -582,7 +867,7 @@ describe("orcy_triage — served MCP wire (six-action restoration)", () => {
       habitatId,
       columnId,
       title: "Never admitted disconnected mission",
-      createdBy: "user-1",
+      createdBy: authorId,
     });
     const result = await callTriage({
       action: "investigate",
@@ -605,7 +890,7 @@ describe("orcy_triage — served MCP wire (six-action restoration)", () => {
       habitatId,
       columnId,
       title: "Resolved investigation orphan",
-      createdBy: "user-1",
+      createdBy: authorId,
     });
     const seeded = seedOrphanInvestigation(resolvedOrphan, otherAgentId);
     getDb()
@@ -632,7 +917,7 @@ describe("orcy_triage — served MCP wire (six-action restoration)", () => {
       habitatId,
       columnId,
       title: "Completed orphan mission",
-      createdBy: "user-1",
+      createdBy: authorId,
     });
     const doneUpdate = missionRepo.updateMission(doneOrphan.id, { status: "done" });
     expect(doneUpdate.success).toBe(true);
@@ -807,5 +1092,19 @@ describe("orcy_triage — served MCP wire (six-action restoration)", () => {
 
     const result = await callTriage({ action: "top_issues", habitatId: th.id, limit: 5 });
     expectWireApiError(result, 403);
+    const selected = await callTriage({
+      action: "investigate",
+      habitatId: th.id,
+      clusterKey: seededClusterKey,
+    });
+    expectWireApiError(selected, 403);
+    const selectedUrl = `${baseUrl}/api/triage/findings?${new URLSearchParams({
+      habitatId: th.id,
+      clusterKey: seededClusterKey,
+    })}`;
+    expect((await fetch(selectedUrl)).status).toBe(401);
+    expect((await fetch(selectedUrl, { headers: { "x-agent-api-key": mcpAgentKey } })).status).toBe(
+      403,
+    );
   }, 60_000);
 });
