@@ -613,7 +613,7 @@ describe("GitHub issue snapshot ordering", () => {
       expect(readLinkedState(connection.id)).toEqual(closed);
     });
 
-    it("rolls back automatic admission when SQLite rejects the creation audit", async () => {
+    it("keeps the admission watermark when the post-commit creation audit fails", async () => {
       const connection = connect(false);
       await send("opened", { updated_at: newerTime });
       const candidate = candidateRepo.findByConnectionAndExternalId(connection.id, externalId)!;
@@ -623,21 +623,24 @@ describe("GitHub issue snapshot ordering", () => {
                  WHEN NEW.action = 'created' BEGIN SELECT RAISE(ABORT, 'test issue creation audit failure'); END`);
       try {
         await send("edited", { updated_at: undefined, title: "Admitted edit" });
-        expect(linkRepo.findByConnectionAndExternalId(connection.id, externalId)).toBeNull();
-        expect(missionRepo.getMissionsByHabitatId(habitatId).missions).toEqual([]);
-        expect(getDb().select().from(missionEvents).all()).toEqual([]);
-        expect(candidateRepo.getById(candidate.id)).toEqual(candidate);
       } finally {
         db.run(sql`DROP TRIGGER reject_issue_creation`);
       }
 
-      await send("edited", { updated_at: olderTime, title: "Delayed open" });
-      expect(linkRepo.findByConnectionAndExternalId(connection.id, externalId)).toBeNull();
-      await send("edited", { updated_at: undefined, title: "Admitted edit" });
+      expect(linkRepo.findByConnectionAndExternalId(connection.id, externalId))
+        .toMatchObject({ externalStatus: "open", externalUpdatedAt: newerTime });
       const admitted = readLinkedState(connection.id);
-      expect(admitted.mission?.title).toBe("Admitted edit");
-      expect(admitted.link.externalUpdatedAt).toBe(newerTime);
-      expect(admitted.audit.map((event) => event.action)).toEqual(["created"]);
+      expect(admitted.mission).toMatchObject({ title: "Admitted edit", status: "not_started" });
+      expect(admitted.audit).toEqual([]);
+
+      await send("closed", { updated_at: olderTime, state: "closed", title: "Delayed close" });
+      expect(readLinkedState(connection.id)).toEqual(admitted);
+
+      await send("edited", { updated_at: newerTime, title: "Equal-time edit after admission" });
+      const updated = readLinkedState(connection.id);
+      expect(updated.link).toMatchObject({ id: admitted.link.id, externalUpdatedAt: newerTime });
+      expect(updated.mission).toMatchObject({ id: admitted.mission?.id, title: "Equal-time edit after admission" });
+      expect(updated.audit.map((event) => event.action)).toEqual(["updated"]);
       expect(candidateRepo.getById(candidate.id)).toEqual(candidate);
     });
 

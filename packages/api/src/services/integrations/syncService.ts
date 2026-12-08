@@ -188,15 +188,7 @@ export function syncExternalIssue(
     throw badRequest(`No non-terminal column found for habitat ${connection.habitatId}`);
   }
 
-  const admitted = admitWorkSourceMission({
-    kind: "automatic",
-    connection,
-    issue,
-    columnId: col.columnId,
-    auditMetadata: integrationAuditMetadata(connection, issue, syncRunId, {
-      changedFields: ["title", "description", "labels"],
-    }),
-  });
+  const admitted = admitWorkSourceMission({ kind: "automatic", connection, issue, columnId: col.columnId });
   if (admitted.kind === "stale") {
     return { action: "skipped", missionId: "", linkId: "" };
   }
@@ -204,6 +196,18 @@ export function syncExternalIssue(
     return updateLinkedMission(connection, issue, admitted.link.missionId, admitted.link.id, syncRunId);
   }
   const { mission, link } = admitted;
+
+  emitMissionAuditEvent({
+    missionId: mission.id,
+    actorType: "system",
+    actorId: "system:integration-sync",
+    action: "created",
+    metadata: integrationAuditMetadata(connection, issue, syncRunId, {
+      externalIssueLinkId: link.id,
+      changedFields: ["title", "description", "labels"],
+    }),
+  });
+
   return { action: "created", missionId: mission.id, linkId: link.id };
 }
 
