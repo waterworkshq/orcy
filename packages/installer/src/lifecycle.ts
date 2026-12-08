@@ -5,8 +5,16 @@ import { execSync } from "node:child_process";
 import type { InstallContext } from "./context.js";
 import { ALL_WRITERS, removeMcpConfig, writeMcpConfig } from "./writers/index.js";
 import { injectIntoFile, removeFromFile } from "./markdown-injector.js";
-import { readManifest, writeManifest, hashFile, hashDir, type ManifestEntry } from "./manifest.js";
-import { journalExists, journalPath, readJournal, toManifestEntry, type Journal } from "./journal.js";
+import { readManifest, writeManifest, hashFile, hashDir, MANIFEST_ACTIONS, type ManifestEntry } from "./manifest.js";
+import {
+  JOURNAL_STEP_STATUSES,
+  JOURNAL_VERSION,
+  journalExists,
+  journalPath,
+  readJournal,
+  toManifestEntry,
+  type Journal,
+} from "./journal.js";
 import { removeShims, SENTINEL_START, SENTINEL_END } from "./path-shim.js";
 import { generateMcpServerBlock, readCredentials } from "./credentials.js";
 import { stopService, installService, uninstallService } from "./service-installer.js";
@@ -40,6 +48,14 @@ export async function migrateLegacyInstallation(ctx: InstallContext): Promise<bo
 
   if (!fs.existsSync(legacyHome)) return false;
   if (fs.existsSync(ctx.orcyHome)) return false;
+
+  // Migration would move this journal into the active path before recording
+  // new service and config artifacts. Recover it in its original home first.
+  const legacyJournal = path.join(legacyHome, path.basename(journalPath()));
+  const recovery = `Resolve ${legacyJournal} with the installer for that legacy installation before retrying update.`;
+  if (inspectJournal(legacyJournal, recovery)) {
+    throw new Error(`Update blocked: unresolved legacy installation journal. ${recovery}`);
+  }
 
   console.log("\n==> Detected legacy ~/.kanban/ installation. Migrating...\n");
 
@@ -210,17 +226,20 @@ export async function migrateLegacyInstallation(ctx: InstallContext): Promise<bo
   return true;
 }
 
-function resolveJournalBeforeUpdate(): void {
-  const file = journalPath();
-  const recovery = `Inspect ${file} and resolve it with the installer wizard (interactively or with --recover) before retrying update.`;
-  let stat: fs.Stats | undefined;
+function inspectJournal(file: string, recovery: string): fs.Stats | undefined {
   try {
     // Only ENOENT establishes absence. A symlink, directory, or inaccessible
     // path must not be mistaken for a clean journal slot.
-    stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    return fs.lstatSync(file, { throwIfNoEntry: false });
   } catch (cause) {
     throw new Error(`Update blocked: cannot inspect the installation journal. ${recovery}`, { cause });
   }
+}
+
+function resolveJournalBeforeUpdate(): void {
+  const file = journalPath();
+  const recovery = `Inspect ${file} and resolve it with the installer wizard (interactively or with --recover) before retrying update.`;
+  const stat = inspectJournal(file, recovery);
   if (!stat) return;
 
   const journal = stat.isFile() ? readJournal() : null;
@@ -228,7 +247,7 @@ function resolveJournalBeforeUpdate(): void {
   // A completed step can match a much older install. The commit ID is
   // written atomically with the new ledger before commitJournal unlinks it.
   if (
-    journal?.version !== 1 ||
+    journal?.version !== JOURNAL_VERSION ||
     typeof journal.id !== "string" ||
     journal.id.length === 0 ||
     typeof journal.startedAt !== "string" ||
@@ -239,8 +258,8 @@ function resolveJournalBeforeUpdate(): void {
         step?.step === index &&
         typeof step.ts === "string" &&
         typeof step.path === "string" &&
-        ["created", "appended", "fenced", "merged-json", "copied"].includes(step.action) &&
-        ["pending", "done", "failed"].includes(step.status),
+        MANIFEST_ACTIONS.includes(step.action) &&
+        JOURNAL_STEP_STATUSES.includes(step.status),
     ) ||
     !Array.isArray(manifest?.files) ||
     !Array.isArray(manifest.components) ||

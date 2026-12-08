@@ -2,7 +2,7 @@ import { beforeEach, expect, it } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import "./helpers/setup.js";
-import { execLog, manifestPath, orcyHome, repoPin, setExecHook } from "./helpers/setup.js";
+import { execLog, manifestPath, orcyHome, repoPin, setExecHook, tempHome } from "./helpers/setup.js";
 import { getContext } from "../src/context.js";
 import { appendStep, commitJournal, createJournal, journalPath, recordStep } from "../src/journal.js";
 import { updateInstall } from "../src/lifecycle.js";
@@ -177,4 +177,20 @@ it("blocks update when the journal entry exists but is unreadable as a file", as
   await expect(updateInstall(getContext())).rejects.toThrow(/installation journal.*--recover/s);
   expect(snapshot()).toEqual(before);
   expect(fs.lstatSync(journalPath()).isDirectory()).toBe(true);
+});
+
+it("preserves a legacy journal and runtime before migration can move or write either ledger", async () => {
+  createJournal({ components: ["cli"] });
+  recordStep({ path: path.join(orcyHome(), "partial-install"), action: "created" });
+  const legacy = path.join(tempHome(), ".kanban");
+  const files = [...committedFiles, journalPath()];
+  const before = snapshot(files);
+  fs.renameSync(orcyHome(), legacy);
+  const legacyFiles = files.map((file) => path.join(legacy, path.relative(orcyHome(), file)));
+  const commandsBefore = execLog().length;
+
+  await expect(updateInstall(getContext())).rejects.toThrow(/legacy installation journal.*\.kanban/s);
+  expect(fs.existsSync(orcyHome())).toBe(false);
+  expect(snapshot(legacyFiles)).toEqual(before);
+  expect(execLog()).toHaveLength(commandsBefore);
 });

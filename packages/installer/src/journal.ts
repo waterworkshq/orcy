@@ -39,7 +39,8 @@ import { atomicWriteJson } from "./atomic-write.js";
 
 const JOURNAL_PATH = path.join(ORCY_PATHS.home, "install-journal.json");
 
-const JOURNAL_VERSION = 1;
+export const JOURNAL_VERSION = 1;
+export const JOURNAL_STEP_STATUSES = ["pending", "done", "failed"] as const;
 
 /**
  * A single in-flight operation. Extends {@link ManifestEntry} so that, on commit,
@@ -53,7 +54,7 @@ export interface JournalEntry extends ManifestEntry {
   step: number;
   /** Lifecycle status. `pending` = appended but not complete; `done` = completed
    *  (eligible for manifest commit); `failed` = errored. */
-  status: "pending" | "done" | "failed";
+  status: (typeof JOURNAL_STEP_STATUSES)[number];
   /** ISO timestamp of the most recent status/phase transition. */
   ts: string;
   /** Present iff `status === "failed"`: the error that caused the failure. */
