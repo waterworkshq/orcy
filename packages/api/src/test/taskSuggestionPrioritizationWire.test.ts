@@ -134,6 +134,7 @@ function createComparableTask(missionId: string, title: string, ageHours: number
   priority?: Task["priority"];
   labels?: string[];
   requiredDomain?: string;
+  requiredCapabilities?: string[];
 } = {}) {
   const task = createTask({ missionId, title, createdBy: "human", priority: "high", ...input });
   getDb().update(tasks).set({
@@ -162,6 +163,10 @@ describe("prioritization in served Task recommendations", () => {
       labels: ["boost"],
       requiredDomain: "frontend",
     });
+    const missingCapability = createComparableTask(missionId, "Missing capability", 1, {
+      labels: ["boost"],
+      requiredCapabilities: ["typescript"],
+    });
     const bonus = labelBonus("boost", 20);
 
     expect((await suggest(habitatId)).map(({ taskId, score }) => [taskId, score])).toEqual([
@@ -170,10 +175,11 @@ describe("prioritization in served Task recommendations", () => {
     ]);
     await setRules(habitatId, [bonus]);
     const evaluation = await evaluate(habitatId);
-    expect(evaluation).toHaveLength(2);
+    expect(evaluation).toHaveLength(3);
     expect(evaluation).toEqual(expect.arrayContaining([
       { taskId: target.id, ruleName: bonus.name, action: bonus.action, score: 50 },
       { taskId: ineligible.id, ruleName: bonus.name, action: bonus.action, score: 50 },
+      { taskId: missingCapability.id, ruleName: bonus.name, action: bonus.action, score: 50 },
     ]));
     expect(await suggest(habitatId, 1)).toMatchObject([
       {
@@ -186,6 +192,7 @@ describe("prioritization in served Task recommendations", () => {
     expect((await suggest(habitatId)).map(({ taskId }) => taskId)).toEqual([target.id, control.id]);
     expect(getTaskById(target.id)).toEqual(target);
     expect(getTaskById(ineligible.id)).toEqual(ineligible);
+    expect(getTaskById(missingCapability.id)).toEqual(missingCapability);
   });
 
   it("honors disabled settings, disabled rules, unmatched rules, and signed bonuses", async () => {

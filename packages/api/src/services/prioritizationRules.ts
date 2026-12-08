@@ -69,10 +69,7 @@ const DEFAULT_SETTINGS: PrioritizationSettings = {
 
 /** Returns a deep-cloned copy of the default {@link PrioritizationSettings} with independent rule objects, safe to mutate as a fallback when a habitat has no stored configuration. */
 export function getDefaultPrioritizationSettings(): PrioritizationSettings {
-  return {
-    ...DEFAULT_SETTINGS,
-    rules: DEFAULT_SETTINGS.rules.map((r) => ({ ...r })),
-  };
+  return structuredClone(DEFAULT_SETTINGS);
 }
 
 /** Returns the {@link PrioritizationSettings} for a habitat, falling back to {@link getDefaultPrioritizationSettings} when the habitat is missing or has no `prioritizationSettings` field stored. */
@@ -90,10 +87,50 @@ export interface EvaluationContext {
   blockedByCountMap: Map<string, number>;
 }
 
+type RuleLookup = "agent_idle" | "blocking" | "blocked_by";
+const ALL_RULE_LOOKUPS: ReadonlySet<RuleLookup> = new Set(["agent_idle", "blocking", "blocked_by"]);
+
+function collectRuleLookups(
+  condition: PrioritizationRuleCondition,
+  lookups: Set<RuleLookup>,
+): void {
+  switch (condition.type) {
+    case "agent_idle":
+      lookups.add("agent_idle");
+      break;
+    case "dependency_count":
+      lookups.add(condition.direction === "blocking" ? "blocking" : "blocked_by");
+      break;
+    case "and":
+    case "or":
+      for (const child of condition.conditions) collectRuleLookups(child, lookups);
+      break;
+  }
+}
+
+function loadDependencyCounts(
+  taskIds: string[],
+  column: typeof taskDependencies.dependsOnId | typeof taskDependencies.taskId,
+): Map<string, number> {
+  const db = getDb();
+  const counts = new Map<string, number>();
+  for (let i = 0; i < taskIds.length; i += EVALUATION_ID_CHUNK_SIZE) {
+    const rows = db
+      .select({ id: column, cnt: count() })
+      .from(taskDependencies)
+      .where(inArray(column, taskIds.slice(i, i + EVALUATION_ID_CHUNK_SIZE)))
+      .groupBy(column)
+      .all();
+    for (const row of rows) counts.set(row.id, row.cnt);
+  }
+  return counts;
+}
+
 /** Hydrates the rule conditions' lookups in batches, reusing missions already read by the caller. */
 export function buildEvaluationContext(
   habitatTasks: Task[],
   missionsById?: ReadonlyMap<string, Mission>,
+  lookups = ALL_RULE_LOOKUPS,
 ): EvaluationContext {
   const db = getDb();
   const missionMap = missionsById ?? new Map(
@@ -101,11 +138,9 @@ export function buildEvaluationContext(
       .map((id) => [id, missionRepo.getMissionById(id)] as const),
   );
 
-  const agentIds = [
-    ...new Set(
-      habitatTasks.map((t) => t.assignedAgentId).filter((id): id is string => id !== null),
-    ),
-  ];
+  const agentIds = lookups.has("agent_idle")
+    ? [...new Set(habitatTasks.map((t) => t.assignedAgentId).filter((id): id is string => id !== null))]
+    : [];
   const taskIds = habitatTasks.map((t) => t.id);
 
   const agentHeartbeatMap = new Map<string, string>();
@@ -120,37 +155,12 @@ export function buildEvaluationContext(
     }
   }
 
-  const blockingCountMap = new Map<string, number>();
-  const blockedByCountMap = new Map<string, number>();
-
-  for (let i = 0; i < taskIds.length; i += EVALUATION_ID_CHUNK_SIZE) {
-    const ids = taskIds.slice(i, i + EVALUATION_ID_CHUNK_SIZE);
-    const blockingRows = db
-      .select({
-        dependsOnId: taskDependencies.dependsOnId,
-        cnt: count(),
-      })
-      .from(taskDependencies)
-      .where(inArray(taskDependencies.dependsOnId, ids))
-      .groupBy(taskDependencies.dependsOnId)
-      .all();
-    for (const row of blockingRows) {
-      blockingCountMap.set(row.dependsOnId, row.cnt);
-    }
-
-    const blockedByRows = db
-      .select({
-        taskId: taskDependencies.taskId,
-        cnt: count(),
-      })
-      .from(taskDependencies)
-      .where(inArray(taskDependencies.taskId, ids))
-      .groupBy(taskDependencies.taskId)
-      .all();
-    for (const row of blockedByRows) {
-      blockedByCountMap.set(row.taskId, row.cnt);
-    }
-  }
+  const blockingCountMap = lookups.has("blocking")
+    ? loadDependencyCounts(taskIds, taskDependencies.dependsOnId)
+    : new Map<string, number>();
+  const blockedByCountMap = lookups.has("blocked_by")
+    ? loadDependencyCounts(taskIds, taskDependencies.taskId)
+    : new Map<string, number>();
 
   return { missionMap, agentHeartbeatMap, blockingCountMap, blockedByCountMap };
 }
@@ -377,8 +387,12 @@ export function getPrioritizationScoreBonuses(
     return bonuses;
   }
 
-  const context = buildEvaluationContext(candidates, missionsById);
   // Other actions can win precedence in evaluation, so match all enabled rules.
+  const lookups = new Set<RuleLookup>();
+  for (const rule of settings.rules) {
+    if (rule.enabled) collectRuleLookups(rule.condition, lookups);
+  }
+  const context = buildEvaluationContext(candidates, missionsById, lookups);
   for (const match of matchRules(candidates, settings.rules, context)) {
     const bonus = getScoreBonus(match.action);
     if (bonus !== 0) bonuses.set(match.taskId, { bonus, ruleName: match.ruleName });
