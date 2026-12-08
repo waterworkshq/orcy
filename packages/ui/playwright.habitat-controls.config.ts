@@ -1,7 +1,7 @@
 import { defineConfig } from "@playwright/test";
 
 // Standalone mounted-component check: no API, database, or web server.
-export default defineConfig({
+const config = defineConfig({
   testDir: "./e2e",
   testMatch: [
     "habitat-signals-controls.spec.ts",
@@ -10,3 +10,5 @@ export default defineConfig({
   ],
   use: { browserName: "chromium", channel: "chrome" },
 });
+config.testMatch = [config.testMatch as string[], "audit-export-download.spec.ts"].flat();
+export default config;

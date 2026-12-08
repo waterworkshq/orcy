@@ -110,6 +110,7 @@ vi.mock("lucide-react", () => ({
     </span>
   ),
   Calendar: () => <span data-testid="icon-calendar">📅</span>,
+  Download: () => <span data-testid="icon-download" />,
 }));
 
 function createQueryClient() {
