@@ -1,7 +1,7 @@
-import React, { useMemo } from "react";
-import dagre from "dagre";
+import React, { useId, useMemo } from "react";
 import type { WorkflowTemplateGate, TaskTemplateEntry } from "../../types/index.js";
 import { resolveTaskKey, GATE_TYPE_LABELS } from "./workflowEditorUtils.js";
+import { computeWorkflowDagLayout } from "./workflowDagLayout.js";
 
 /** Props for the {@link WorkflowPreviewSvg} component. */
 interface WorkflowPreviewSvgProps {
@@ -11,66 +11,35 @@ interface WorkflowPreviewSvgProps {
 
 const NODE_WIDTH = 160;
 const NODE_HEIGHT = 44;
-const NODE_SEP = 40;
-const RANK_SEP = 80;
 
 /** Renders a read-only SVG DAG of the workflow, with tasks as labeled rectangles and gates as arrowed edges. */
 export function WorkflowPreviewSvg({ tasks, gates }: WorkflowPreviewSvgProps) {
+  const rawId = useId();
+  const arrowheadId = `preview-arrowhead-${rawId.replace(/[^a-zA-Z0-9_-]/g, "")}`;
+
   const layout = useMemo(() => {
     if (tasks.length === 0) return null;
 
-    const g = new dagre.graphlib.Graph();
-    g.setGraph({ rankdir: "LR", nodesep: NODE_SEP, ranksep: RANK_SEP, marginx: 20, marginy: 20 });
-    g.setDefaultEdgeLabel(() => ({}));
-
-    const nodeData = new Map<string, { title: string; index: number }>();
+    const nodeMap = new Map<string, { title: string; index: number }>();
     for (let i = 0; i < tasks.length; i++) {
       const key = resolveTaskKey(tasks[i], i);
       const title = tasks[i].title || "(untitled)";
-      g.setNode(key, { width: NODE_WIDTH, height: NODE_HEIGHT });
-      nodeData.set(key, { title, index: i });
+      nodeMap.set(key, { title, index: i });
     }
 
-    for (const gate of gates) {
-      if (g.hasNode(gate.upstreamTaskKey) && g.hasNode(gate.downstreamTaskKey)) {
-        g.setEdge(gate.upstreamTaskKey, gate.downstreamTaskKey, {
-          label: gate.gateType,
-        });
-      }
-    }
+    const nodeList = Array.from(nodeMap.entries(), ([id, data]) => ({ id, data }));
+    const edgeList = gates.map((gate, index) => ({
+      key: `gate-${index}`,
+      upstreamId: gate.upstreamTaskKey,
+      downstreamId: gate.downstreamTaskKey,
+      label: GATE_TYPE_LABELS[gate.gateType] ?? gate.gateType,
+      data: { gate, index },
+    }));
 
-    dagre.layout(g);
-
-    const nodes = g.nodes().map((id) => {
-      const node = g.node(id);
-      const data = nodeData.get(id);
-      return {
-        id,
-        x: node.x,
-        y: node.y,
-        title: data?.title ?? id,
-        index: data?.index ?? 0,
-      };
+    return computeWorkflowDagLayout(nodeList, edgeList, {
+      nodeWidth: NODE_WIDTH,
+      nodeHeight: NODE_HEIGHT,
     });
-
-    const edges = g.edges().map((eObj, i) => {
-      const edge = g.edge(eObj);
-      const gate = gates[i];
-      return {
-        id: `${eObj.v}-${eObj.w}-${i}`,
-        points: edge.points ?? [],
-        label: gate ? (GATE_TYPE_LABELS[gate.gateType] ?? gate.gateType) : "",
-        gateType: gate?.gateType ?? "",
-      };
-    });
-
-    const graph = g.graph();
-    return {
-      nodes,
-      edges,
-      width: graph?.width ?? 0,
-      height: graph?.height ?? 0,
-    };
   }, [tasks, gates]);
 
   if (!layout || layout.nodes.length === 0) {
@@ -92,7 +61,7 @@ export function WorkflowPreviewSvg({ tasks, gates }: WorkflowPreviewSvgProps) {
       <svg width={layout.width} height={layout.height} style={{ minWidth: "100%" }}>
         <defs>
           <marker
-            id="arrowhead"
+            id={arrowheadId}
             markerWidth="10"
             markerHeight="7"
             refX="9"
@@ -105,21 +74,25 @@ export function WorkflowPreviewSvg({ tasks, gates }: WorkflowPreviewSvgProps) {
 
         {layout.edges.map((edge) => {
           if (edge.points.length < 2) return null;
-          const path = edge.points.map((p, i) => `${i === 0 ? "M" : "L"} ${p.x} ${p.y}`).join(" ");
-          const midIndex = Math.floor(edge.points.length / 2);
-          const midPoint = edge.points[midIndex] ?? edge.points[0];
           return (
-            <g key={edge.id}>
+            <g
+              key={edge.key}
+              data-testid={`preview-gate-${edge.data.index}`}
+              data-upstream={edge.upstreamId}
+              data-downstream={edge.downstreamId}
+              data-gate-type={edge.data.gate.gateType}
+              aria-label={`${edge.label}: ${edge.upstreamId} to ${edge.downstreamId}`}
+            >
               <path
-                d={path}
+                d={edge.path}
                 fill="none"
                 stroke="hsl(var(--muted-foreground))"
                 strokeWidth={1.5}
-                markerEnd="url(#arrowhead)"
+                markerEnd={`url(#${arrowheadId})`}
               />
               <text
-                x={midPoint.x}
-                y={(midPoint.y ?? 0) - 6}
+                x={edge.midPoint.x}
+                y={edge.midPoint.y - 6}
                 textAnchor="middle"
                 className="fill-muted-foreground"
                 style={{ fontSize: "9px", fontStyle: "italic" }}
@@ -159,7 +132,7 @@ export function WorkflowPreviewSvg({ tasks, gates }: WorkflowPreviewSvgProps) {
               className="fill-muted-foreground"
               style={{ fontSize: "9px" }}
             >
-              {node.title.length > 20 ? `${node.title.slice(0, 20)}…` : node.title}
+              {node.data.title.length > 20 ? `${node.data.title.slice(0, 20)}…` : node.data.title}
             </text>
           </g>
         ))}
