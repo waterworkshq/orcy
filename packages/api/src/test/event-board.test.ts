@@ -5,7 +5,11 @@ import * as columnRepo from "../repositories/column.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as missionRepo from "../repositories/mission.js";
 import * as taskRepo from "../repositories/task.js";
-import { getEventsByHabitatId, getHabitatStats } from "../repositories/events/event-habitat.js";
+import {
+  getEventsByHabitatId,
+  getHabitatStats,
+  getTaskEventCountsByPeriods,
+} from "../repositories/events/event-habitat.js";
 import { agents, columns, habitats, missions, taskEvents, tasks } from "../db/schema/index.js";
 
 function minutesAgo(minutes: number): string {
@@ -47,7 +51,7 @@ function insertEvent(input: {
   taskId: string;
   actorType?: "human" | "agent" | "system";
   actorId?: string;
-  action: "created" | "claimed" | "started" | "completed" | "moved" | "updated";
+  action: "created" | "claimed" | "started" | "approved" | "rejected" | "completed" | "moved" | "updated";
   timestamp: string;
   fromColumnId?: string | null;
   toColumnId?: string | null;
@@ -223,6 +227,64 @@ describe("event-board repository", () => {
 
       expect(result.total).toBe(1);
       expect(result.events.map((event) => event.id)).toEqual(["new-event"]);
+    });
+
+    it("applies the end-exclusive until filter", () => {
+      const fixture = createHabitatFixture("Until");
+      insertEvent({
+        id: "in-window",
+        taskId: fixture.task.id,
+        action: "created",
+        timestamp: "2026-01-01T12:00:00.000Z",
+      });
+      insertEvent({
+        id: "at-boundary",
+        taskId: fixture.task.id,
+        action: "updated",
+        timestamp: "2026-01-02T00:00:00.000Z",
+      });
+
+      const result = getEventsByHabitatId(fixture.habitat.id, 10, 0, {
+        since: "2026-01-01T00:00:00.000Z",
+        until: "2026-01-02T00:00:00.000Z",
+      });
+
+      expect(result.total).toBe(1);
+      expect(result.events.map((event) => event.id)).toEqual(["in-window"]);
+    });
+  });
+
+  describe("getTaskEventCountsByPeriods", () => {
+    it("short-circuits to zero counts when the habitat has no missions", () => {
+      const habitat = habitatRepo.createHabitat({ name: "No Missions" });
+      const counts = getTaskEventCountsByPeriods(habitat.id, [
+        { period: "p1", from: "2026-01-01T00:00:00.000Z", to: "2026-01-08T00:00:00.000Z" },
+      ]);
+
+      expect(counts.get("p1")).toEqual({ tasksCompleted: 0, tasksCreated: 0, tasksRejected: 0 });
+    });
+
+    it("counts completed, approved, created, and rejected actions per end-exclusive period within the habitat", () => {
+      const target = createHabitatFixture("Target Counts");
+      const other = createHabitatFixture("Other Counts");
+      const periods = [
+        { period: "recent", from: "2026-01-08T00:00:00.000Z", to: "2026-01-15T00:00:00.000Z" },
+        { period: "older", from: "2026-01-01T00:00:00.000Z", to: "2026-01-08T00:00:00.000Z" },
+      ];
+
+      insertEvent({ id: "t-before", taskId: target.task.id, action: "completed", timestamp: "2025-12-31T23:59:59.999Z" });
+      insertEvent({ id: "t-old-approved", taskId: target.task.id, action: "approved", timestamp: "2026-01-01T00:00:00.000Z" });
+      insertEvent({ id: "t-old-rejected", taskId: target.task.id, action: "rejected", timestamp: "2026-01-07T23:59:59.999Z" });
+      insertEvent({ id: "t-old-claimed", taskId: target.task.id, action: "claimed", timestamp: "2026-01-05T00:00:00.000Z" });
+      insertEvent({ id: "t-recent-created", taskId: target.task.id, action: "created", timestamp: "2026-01-08T00:00:00.000Z" });
+      insertEvent({ id: "t-recent-completed", taskId: target.task.id, action: "completed", timestamp: "2026-01-10T00:00:00.000Z" });
+      insertEvent({ id: "t-at-end", taskId: target.task.id, action: "completed", timestamp: "2026-01-15T00:00:00.000Z" });
+      insertEvent({ id: "t-other", taskId: other.task.id, action: "completed", timestamp: "2026-01-10T00:00:00.000Z" });
+
+      const counts = getTaskEventCountsByPeriods(target.habitat.id, periods);
+
+      expect(counts.get("recent")).toEqual({ tasksCompleted: 1, tasksCreated: 1, tasksRejected: 0 });
+      expect(counts.get("older")).toEqual({ tasksCompleted: 1, tasksCreated: 0, tasksRejected: 1 });
     });
   });
 

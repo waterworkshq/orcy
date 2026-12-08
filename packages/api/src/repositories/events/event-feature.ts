@@ -1,6 +1,7 @@
 import { getDb } from "../../db/index.js";
 import { missionEvents, missions } from "../../db/schema/index.js";
-import { eq, count, desc } from "drizzle-orm";
+import { eq, and, count, desc, inArray, sql } from "drizzle-orm";
+import { buildPeriodCaseSql, periodRangeBounds, type EventCountPeriod } from "./stats-helpers.js";
 import { v4 as uuid } from "uuid";
 import type {
   MissionEvent,
@@ -124,18 +125,38 @@ export function getMissionEventsByMissionId(
   return { events: result, total: totalResult?.count ?? 0 };
 }
 
+export interface MissionEventsFilters {
+  since?: string;
+  until?: string;
+}
+
+export interface MissionEventPeriodCounts {
+  missionsCompleted: number;
+  missionsCreated: number;
+}
+
 export function getMissionEventsByHabitatId(
   habitatId: string,
   limit = 50,
   offset = 0,
+  filters?: MissionEventsFilters,
 ): { events: MissionEvent[]; total: number } {
   const db = getDb();
+
+  const conditions = [eq(missions.habitatId, habitatId)];
+  if (filters?.since) {
+    conditions.push(sql`${missionEvents.timestamp} >= ${filters.since}`);
+  }
+  if (filters?.until) {
+    conditions.push(sql`${missionEvents.timestamp} < ${filters.until}`);
+  }
+  const whereClause = and(...conditions);
 
   const rows = db
     .select()
     .from(missionEvents)
     .innerJoin(missions, eq(missionEvents.missionId, missions.id))
-    .where(eq(missions.habitatId, habitatId))
+    .where(whereClause)
     .orderBy(desc(missionEvents.timestamp))
     .limit(limit)
     .offset(offset)
@@ -147,8 +168,67 @@ export function getMissionEventsByHabitatId(
     .select({ count: count() })
     .from(missionEvents)
     .innerJoin(missions, eq(missionEvents.missionId, missions.id))
-    .where(eq(missions.habitatId, habitatId))
+    .where(whereClause)
     .get();
 
   return { events: result, total: totalResult?.count ?? 0 };
+}
+
+/** Counts qualifying mission events per disjoint [from, to) period for a habitat via SQL aggregation. */
+export function getMissionEventCountsByPeriods(
+  habitatId: string,
+  periods: readonly EventCountPeriod[],
+): Map<string, MissionEventPeriodCounts> {
+  const countsByPeriod = new Map<string, MissionEventPeriodCounts>();
+  for (const period of periods) {
+    countsByPeriod.set(period.period, { missionsCompleted: 0, missionsCreated: 0 });
+  }
+  if (periods.length === 0) return countsByPeriod;
+
+  const db = getDb();
+  const hasMission = db
+    .select({ id: missions.id })
+    .from(missions)
+    .where(eq(missions.habitatId, habitatId))
+    .limit(1)
+    .get();
+  if (!hasMission) return countsByPeriod;
+
+  const { minFrom, maxTo } = periodRangeBounds(periods);
+  const bucketCase = buildPeriodCaseSql(missionEvents.timestamp, periods);
+
+  const rows = db
+    .select({
+      periodIndex: bucketCase.as("period_index"),
+      action: missionEvents.action,
+      total: count(),
+    })
+    .from(missionEvents)
+    .innerJoin(missions, eq(missionEvents.missionId, missions.id))
+    .where(
+      and(
+        eq(missions.habitatId, habitatId),
+        inArray(missionEvents.action, ["completed", "created"]),
+        sql`${missionEvents.timestamp} >= ${minFrom}`,
+        sql`${missionEvents.timestamp} < ${maxTo}`,
+      ),
+    )
+    .groupBy(sql`"period_index"`, missionEvents.action)
+    .all();
+
+  for (const row of rows) {
+    if (row.periodIndex === null || row.periodIndex === undefined) continue;
+    const period = periods[row.periodIndex];
+    if (!period) continue;
+    const entry = countsByPeriod.get(period.period);
+    if (!entry) continue;
+    const n = Number(row.total ?? 0);
+    if (row.action === "completed") {
+      entry.missionsCompleted += n;
+    } else if (row.action === "created") {
+      entry.missionsCreated += n;
+    }
+  }
+
+  return countsByPeriod;
 }

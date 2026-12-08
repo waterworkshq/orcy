@@ -6,6 +6,8 @@ const repoMocks = vi.hoisted(() => ({
   getTasksByHabitatId: vi.fn(),
   getEventsByHabitatId: vi.fn(),
   getMissionEventsByHabitatId: vi.fn(),
+  getTaskEventCountsByPeriods: vi.fn(),
+  getMissionEventCountsByPeriods: vi.fn(),
   listAgents: vi.fn(),
   getRemoteParticipantsByHabitat: vi.fn(),
 }));
@@ -22,6 +24,8 @@ vi.mock("../repositories/task.js", () => ({
 vi.mock("../repositories/event.js", () => ({
   getEventsByHabitatId: repoMocks.getEventsByHabitatId,
   getMissionEventsByHabitatId: repoMocks.getMissionEventsByHabitatId,
+  getTaskEventCountsByPeriods: repoMocks.getTaskEventCountsByPeriods,
+  getMissionEventCountsByPeriods: repoMocks.getMissionEventCountsByPeriods,
 }));
 vi.mock("../repositories/agent.js", () => ({
   listAgents: repoMocks.listAgents,
@@ -58,6 +62,8 @@ function setupSummaryData(tasks: Array<Record<string, unknown>>) {
   repoMocks.getTasksByHabitatId.mockReturnValue({ tasks });
   repoMocks.getEventsByHabitatId.mockReturnValue({ events: [] });
   repoMocks.getMissionEventsByHabitatId.mockReturnValue({ events: [] });
+  repoMocks.getTaskEventCountsByPeriods.mockReturnValue(new Map());
+  repoMocks.getMissionEventCountsByPeriods.mockReturnValue(new Map());
   repoMocks.listAgents.mockReturnValue([]);
   repoMocks.getRemoteParticipantsByHabitat.mockReturnValue([]);
 }
@@ -116,5 +122,34 @@ describe("boardSummaryService", () => {
     const summary = generateHabitatSummary("habitat-1", { since: "24h", includeDigest: false });
 
     expect(summary?.recentActivity[0].metrics.avgCycleTimeMinutes).toBeNull();
+  });
+
+  it("renders digest activity metrics truthfully even when an active period has no mission narratives", () => {
+    setupSummaryData([]);
+    repoMocks.getTaskEventCountsByPeriods.mockReturnValue(
+      new Map([
+        ["last_7_days", { tasksCompleted: 0, tasksCreated: 0, tasksRejected: 0 }],
+        ["earlier_this_month", { tasksCompleted: 3, tasksCreated: 1, tasksRejected: 2 }],
+      ]),
+    );
+    repoMocks.getMissionEventCountsByPeriods.mockReturnValue(
+      new Map([
+        ["last_7_days", { missionsCompleted: 0, missionsCreated: 0 }],
+        ["earlier_this_month", { missionsCompleted: 0, missionsCreated: 1 }],
+      ]),
+    );
+
+    const summary = generateHabitatSummary("habitat-1", { since: "30d", includeDigest: true });
+
+    expect(summary?.recentActivity[1].missionNarratives).toEqual([]);
+    expect(summary?.recentActivity[1].metrics).toMatchObject({
+      missionsCompleted: 0,
+      missionsCreated: 1,
+      tasksCompleted: 3,
+      tasksCreated: 1,
+      tasksRejected: 2,
+    });
+    expect(summary?.digest).toContain("## Activity: Earlier This Month");
+    expect(summary?.digest).toContain("Missions completed: 0 | Tasks completed: 3 | Rejected: 2");
   });
 });

@@ -3,9 +3,12 @@ import { taskEvents, tasks, missions, agents, columns } from "../../db/schema/in
 import { alias } from "drizzle-orm/sqlite-core";
 import { eq, and, sql, count, desc, inArray } from "drizzle-orm";
 import {
+  buildPeriodCaseSql,
   computeCycleTimeStats,
   computeHabitatThroughput,
   getDateThresholds,
+  periodRangeBounds,
+  type EventCountPeriod,
 } from "./stats-helpers.js";
 import type { ActorType, EventAction, TaskStatus } from "../../models/index.js";
 
@@ -36,6 +39,7 @@ export interface HabitatEventsFilters {
   actorType?: ActorType;
   actorId?: string;
   since?: string;
+  until?: string;
 }
 
 export function getEventsByHabitatId(
@@ -69,6 +73,9 @@ export function getEventsByHabitatId(
   }
   if (filters?.since) {
     conditions.push(sql`${taskEvents.timestamp} >= ${filters.since}`);
+  }
+  if (filters?.until) {
+    conditions.push(sql`${taskEvents.timestamp} < ${filters.until}`);
   }
 
   const whereClause = and(...conditions);
@@ -132,6 +139,74 @@ export function getEventsByHabitatId(
     .get();
 
   return { events: enrichedEvents, total: totalResult?.count ?? 0 };
+}
+
+export interface TaskEventPeriodCounts {
+  tasksCompleted: number;
+  tasksCreated: number;
+  tasksRejected: number;
+}
+
+/** Counts qualifying task events per disjoint [from, to) period for a habitat via SQL aggregation. */
+export function getTaskEventCountsByPeriods(
+  habitatId: string,
+  periods: readonly EventCountPeriod[],
+): Map<string, TaskEventPeriodCounts> {
+  const countsByPeriod = new Map<string, TaskEventPeriodCounts>();
+  for (const period of periods) {
+    countsByPeriod.set(period.period, { tasksCompleted: 0, tasksCreated: 0, tasksRejected: 0 });
+  }
+  if (periods.length === 0) return countsByPeriod;
+
+  const db = getDb();
+  const hasMission = db
+    .select({ id: missions.id })
+    .from(missions)
+    .where(eq(missions.habitatId, habitatId))
+    .limit(1)
+    .get();
+  if (!hasMission) return countsByPeriod;
+
+  const { minFrom, maxTo } = periodRangeBounds(periods);
+  const bucketCase = buildPeriodCaseSql(taskEvents.timestamp, periods);
+
+  const rows = db
+    .select({
+      periodIndex: bucketCase.as("period_index"),
+      action: taskEvents.action,
+      total: count(),
+    })
+    .from(taskEvents)
+    .innerJoin(tasks, eq(taskEvents.taskId, tasks.id))
+    .innerJoin(missions, eq(tasks.missionId, missions.id))
+    .where(
+      and(
+        eq(missions.habitatId, habitatId),
+        inArray(taskEvents.action, ["completed", "approved", "created", "rejected"]),
+        sql`${taskEvents.timestamp} >= ${minFrom}`,
+        sql`${taskEvents.timestamp} < ${maxTo}`,
+      ),
+    )
+    .groupBy(sql`"period_index"`, taskEvents.action)
+    .all();
+
+  for (const row of rows) {
+    if (row.periodIndex === null || row.periodIndex === undefined) continue;
+    const period = periods[row.periodIndex];
+    if (!period) continue;
+    const entry = countsByPeriod.get(period.period);
+    if (!entry) continue;
+    const n = Number(row.total ?? 0);
+    if (row.action === "completed" || row.action === "approved") {
+      entry.tasksCompleted += n;
+    } else if (row.action === "created") {
+      entry.tasksCreated += n;
+    } else if (row.action === "rejected") {
+      entry.tasksRejected += n;
+    }
+  }
+
+  return countsByPeriod;
 }
 
 export interface HabitatStats {

@@ -1,5 +1,33 @@
-import { eq, sql } from 'drizzle-orm';
+import { eq, sql, type SQL } from 'drizzle-orm';
+import type { SQLiteColumn } from 'drizzle-orm/sqlite-core';
 import { missions } from '../../db/schema/index.js';
+
+export interface EventCountPeriod {
+  period: string;
+  from: string;
+  to: string;
+}
+
+export function periodRangeBounds(periods: readonly EventCountPeriod[]): { minFrom: string; maxTo: string } {
+  let minFrom = periods[0].from;
+  let maxTo = periods[0].to;
+  for (let i = 1; i < periods.length; i++) {
+    if (periods[i].from < minFrom) minFrom = periods[i].from;
+    if (periods[i].to > maxTo) maxTo = periods[i].to;
+  }
+  return { minFrom, maxTo };
+}
+
+export function buildPeriodCaseSql(
+  timestampColumn: SQLiteColumn,
+  periods: readonly EventCountPeriod[],
+): SQL<number | null> {
+  const cases = periods.map(
+    (period, index) =>
+      sql`WHEN ${timestampColumn} >= ${period.from} AND ${timestampColumn} < ${period.to} THEN ${index}`,
+  );
+  return sql<number | null>`CASE ${sql.join(cases, sql` `)} END`;
+}
 
 export function habitatFilter(habitatId: string | undefined) {
   return habitatId ? eq(missions.habitatId, habitatId) : sql`1=1`;

@@ -119,9 +119,15 @@ export function generateHabitatSummary(
 
   const snapshot = buildSnapshot(habitatId, missionList, allTasks);
 
-  const sinceDate = computeSinceDate(since);
-  const events = fetchHabitatEvents(habitatId, sinceDate);
-  const missionEventsList = fetchMissionEvents(habitatId, sinceDate);
+  const now = new Date();
+  const buckets = computeBuckets(since, now);
+  const sinceDate = buckets[buckets.length - 1].from;
+  const untilDate = buckets[0].to;
+
+  const events = fetchHabitatEvents(habitatId, sinceDate, untilDate);
+  const missionEventsList = fetchMissionEvents(habitatId, sinceDate, untilDate);
+  const taskCountsByPeriod = eventRepo.getTaskEventCountsByPeriods(habitatId, buckets);
+  const missionCountsByPeriod = eventRepo.getMissionEventCountsByPeriods(habitatId, buckets);
   const agentNameMap = buildAgentNameMap();
   const remoteParticipantNameMap = buildRemoteParticipantNameMap(habitatId);
 
@@ -136,15 +142,13 @@ export function generateHabitatSummary(
   );
 
   const recentActivity = buildActivityPeriods(
-    since,
-    sinceDate,
+    buckets,
     events,
     missionEventsList,
     missionNarratives,
-    missionList,
     allTasks,
-    agentNameMap,
-    maxMissions,
+    taskCountsByPeriod,
+    missionCountsByPeriod,
   );
 
   const digest = includeDigest
@@ -247,27 +251,43 @@ interface RawMissionEvent {
   timestamp: string;
 }
 
-function fetchHabitatEvents(habitatId: string, sinceDate: string): RawHabitatEvent[] {
-  const result = eventRepo.getEventsByHabitatId(habitatId, 500, 0, { since: sinceDate });
-  return result.events.map((e) => ({
-    id: e.id,
-    taskId: e.taskId,
-    taskTitle: e.taskTitle,
-    actorType: e.actorType,
-    actorId: e.actorId,
-    actorName: e.actorName,
-    action: e.action,
-    fromStatus: e.fromStatus,
-    toStatus: e.toStatus,
-    metadata: e.metadata ?? {},
-    timestamp: e.timestamp,
-  }));
+function fetchHabitatEvents(
+  habitatId: string,
+  sinceDate: string,
+  untilDate: string,
+): RawHabitatEvent[] {
+  const result = eventRepo.getEventsByHabitatId(habitatId, 500, 0, {
+    since: sinceDate,
+    until: untilDate,
+  });
+  return result.events
+    .filter((e) => e.timestamp >= sinceDate && e.timestamp < untilDate)
+    .map((e) => ({
+      id: e.id,
+      taskId: e.taskId,
+      taskTitle: e.taskTitle,
+      actorType: e.actorType,
+      actorId: e.actorId,
+      actorName: e.actorName,
+      action: e.action,
+      fromStatus: e.fromStatus,
+      toStatus: e.toStatus,
+      metadata: e.metadata ?? {},
+      timestamp: e.timestamp,
+    }));
 }
 
-function fetchMissionEvents(habitatId: string, sinceDate: string): RawMissionEvent[] {
-  const result = eventRepo.getMissionEventsByHabitatId(habitatId, 500, 0);
+function fetchMissionEvents(
+  habitatId: string,
+  sinceDate: string,
+  untilDate: string,
+): RawMissionEvent[] {
+  const result = eventRepo.getMissionEventsByHabitatId(habitatId, 500, 0, {
+    since: sinceDate,
+    until: untilDate,
+  });
   return result.events
-    .filter((e) => e.timestamp >= sinceDate)
+    .filter((e) => e.timestamp >= sinceDate && e.timestamp < untilDate)
     .map((e) => ({
       id: e.id,
       missionId: e.missionId,
@@ -421,30 +441,6 @@ function extractEventDetail(event: RawHabitatEvent): string | undefined {
   return undefined;
 }
 
-function computePeriodMetrics(events: RawHabitatEvent[], sinceDate: string) {
-  let tasksCompleted = 0;
-  let tasksCreated = 0;
-  let tasksRejected = 0;
-
-  for (const event of events) {
-    if (event.timestamp < sinceDate) continue;
-    switch (event.action) {
-      case "completed":
-      case "approved":
-        tasksCompleted++;
-        break;
-      case "created":
-        tasksCreated++;
-        break;
-      case "rejected":
-        tasksRejected++;
-        break;
-    }
-  }
-
-  return { tasksCompleted, tasksCreated, tasksRejected };
-}
-
 function computeAverageCycleTimeMinutes(
   tasksForHabitat: any[],
   from: string,
@@ -471,19 +467,14 @@ function computeAverageCycleTimeMinutes(
 }
 
 function buildActivityPeriods(
-  since: string,
-  sinceDate: string,
+  buckets: TimeBucket[],
   allEvents: RawHabitatEvent[],
   allMissionEvents: RawMissionEvent[],
   allNarratives: MissionNarrative[],
-  missionList: any[],
   allTasks: any[],
-  _agentNameMap: Map<string, string>,
-  _maxMissions: number,
+  taskCountsByPeriod: Map<string, eventRepo.TaskEventPeriodCounts>,
+  missionCountsByPeriod: Map<string, eventRepo.MissionEventPeriodCounts>,
 ): ActivityPeriod[] {
-  const now = new Date();
-  const buckets = computeBuckets(since, now);
-
   const taskMissionMap = new Map<string, string>();
   for (const task of allTasks) {
     taskMissionMap.set(task.id, task.missionId);
@@ -506,21 +497,27 @@ function buildActivityPeriods(
 
     const bucketNarratives = allNarratives.filter((n) => activeMissionIds.has(n.missionId));
 
-    const metrics = computePeriodMetrics(bucketTaskEvents, bucket.from);
-    const missionsCompleted = bucketMissionEvents.filter((e) => e.action === "completed").length;
-    const missionsCreated = bucketMissionEvents.filter((e) => e.action === "created").length;
+    const taskCounts = taskCountsByPeriod.get(bucket.period) ?? {
+      tasksCompleted: 0,
+      tasksCreated: 0,
+      tasksRejected: 0,
+    };
+    const missionCounts = missionCountsByPeriod.get(bucket.period) ?? {
+      missionsCompleted: 0,
+      missionsCreated: 0,
+    };
 
     return {
-      period: bucket.label,
+      period: bucket.period,
       from: bucket.from,
       to: bucket.to,
       missionNarratives: bucketNarratives,
       metrics: {
-        missionsCompleted,
-        missionsCreated,
-        tasksCompleted: metrics.tasksCompleted,
-        tasksCreated: metrics.tasksCreated,
-        tasksRejected: metrics.tasksRejected,
+        missionsCompleted: missionCounts.missionsCompleted,
+        missionsCreated: missionCounts.missionsCreated,
+        tasksCompleted: taskCounts.tasksCompleted,
+        tasksCreated: taskCounts.tasksCreated,
+        tasksRejected: taskCounts.tasksRejected,
         avgCycleTimeMinutes: computeAverageCycleTimeMinutes(allTasks, bucket.from, bucket.to),
       },
     };
@@ -528,7 +525,7 @@ function buildActivityPeriods(
 }
 
 interface TimeBucket {
-  label: string;
+  period: string;
   from: string;
   to: string;
 }
@@ -545,24 +542,24 @@ function computeBuckets(since: string, now: Date): TimeBucket[] {
   switch (since) {
     case "24h": {
       const from = new Date(now.getTime() - MS_PER_DAY);
-      return [{ label: "last_24h", from: toIso(from), to: toIso(now) }];
+      return [{ period: "last_24h", from: toIso(from), to: toIso(now) }];
     }
     case "7d": {
       const today = dayStart(now);
       const yesterday = new Date(today.getTime() - MS_PER_DAY);
       const weekAgo = new Date(now.getTime() - 7 * MS_PER_DAY);
       return [
-        { label: "today", from: toIso(today), to: toIso(now) },
-        { label: "yesterday", from: toIso(yesterday), to: toIso(today) },
-        { label: "earlier_this_week", from: toIso(weekAgo), to: toIso(yesterday) },
+        { period: "today", from: toIso(today), to: toIso(now) },
+        { period: "yesterday", from: toIso(yesterday), to: toIso(today) },
+        { period: "earlier_this_week", from: toIso(weekAgo), to: toIso(yesterday) },
       ];
     }
     case "30d": {
       const weekAgo = new Date(now.getTime() - 7 * MS_PER_DAY);
       const monthAgo = new Date(now.getTime() - 30 * MS_PER_DAY);
       return [
-        { label: "last_7_days", from: toIso(weekAgo), to: toIso(now) },
-        { label: "earlier_this_month", from: toIso(monthAgo), to: toIso(weekAgo) },
+        { period: "last_7_days", from: toIso(weekAgo), to: toIso(now) },
+        { period: "earlier_this_month", from: toIso(monthAgo), to: toIso(weekAgo) },
       ];
     }
     case "all":
@@ -570,27 +567,11 @@ function computeBuckets(since: string, now: Date): TimeBucket[] {
       const weekAgo = new Date(now.getTime() - 7 * MS_PER_DAY);
       const monthAgo = new Date(now.getTime() - 30 * MS_PER_DAY);
       return [
-        { label: "last_7_days", from: toIso(weekAgo), to: toIso(now) },
-        { label: "last_30_days", from: toIso(monthAgo), to: toIso(weekAgo) },
-        { label: "older", from: "2000-01-01T00:00:00.000Z", to: toIso(monthAgo) },
+        { period: "last_7_days", from: toIso(weekAgo), to: toIso(now) },
+        { period: "last_30_days", from: toIso(monthAgo), to: toIso(weekAgo) },
+        { period: "older", from: "2000-01-01T00:00:00.000Z", to: toIso(monthAgo) },
       ];
     }
-  }
-}
-
-function computeSinceDate(since: string): string {
-  const now = Date.now();
-  switch (since) {
-    case "24h":
-      return new Date(now - MS_PER_DAY).toISOString();
-    case "7d":
-      return new Date(now - 7 * MS_PER_DAY).toISOString();
-    case "30d":
-      return new Date(now - 30 * MS_PER_DAY).toISOString();
-    case "all":
-      return "2000-01-01T00:00:00.000Z";
-    default:
-      return new Date(now - 7 * MS_PER_DAY).toISOString();
   }
 }
 
@@ -649,7 +630,14 @@ function generateDigest(
   }
 
   for (const period of activity) {
-    if (period.missionNarratives.length === 0 && period.metrics.missionsCompleted === 0) continue;
+    if (
+      period.missionNarratives.length === 0 &&
+      period.metrics.missionsCompleted === 0 &&
+      period.metrics.tasksCompleted === 0 &&
+      period.metrics.tasksRejected === 0
+    ) {
+      continue;
+    }
     lines.push(`## Activity: ${formatPeriodLabel(period.period)}`);
     lines.push(
       `Missions completed: ${period.metrics.missionsCompleted} | ` +
