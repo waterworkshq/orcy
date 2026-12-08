@@ -210,6 +210,11 @@ const messages = (toast: typeof sonnerToast.success) => vi.mocked(toast).mock.ca
 const undated = (filename: string) => filename.replace(/-\d{4}-\d{2}-\d{2}\./, "-<date>.");
 
 describe("AuditExportModal against the served audit export route", () => {
+  it("compares names across UTC midnight without hiding a format mismatch", () => {
+    expect(undated("audit-hab-2026-12-08.json")).toBe(undated("audit-hab-2026-12-09.json"));
+    expect(undated("audit-hab-2026-12-08.json")).not.toBe(undated("audit-hab-2026-12-09.csv"));
+  });
+
   it.each(FORMATS)("saves the served %s attachment for two events, byte for byte", async (format) => {
     const habitatId = seedHabitat("Audit export café");
     const { objectUrl, filenames, close } = mountDialog(habitatId);
