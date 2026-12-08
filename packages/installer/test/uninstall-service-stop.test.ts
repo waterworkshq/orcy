@@ -53,10 +53,16 @@ function scenario(platform: "linux" | "darwin", {
     'const fs = require("node:fs");',
     'const unlink = fs.unlinkSync;',
     'fs.unlinkSync = (file) => {',
-    '  if (process.env.FAIL_STAGED_UNLINK === "1" && String(file).includes(".orcy-uninstall")) {',
+    '  if (process.env.TEARDOWN_FAULT === "staged-unlink" && String(file).includes(".orcy-uninstall")) {',
     '    throw new Error("Injected failure removing staged unit");',
     '  }',
     '  unlink(file);',
+    '  if (process.env.TEARDOWN_FAULT === "interrupt-cleanup" && file === process.env.UNIT + ".orcy-uninstall") process.exit(92);',
+    '};',
+    'const rename = fs.renameSync;',
+    'fs.renameSync = (from, to) => {',
+    '  rename(from, to);',
+    '  if (process.env.TEARDOWN_FAULT === "interrupt-stage" && to === process.env.UNIT + ".orcy-uninstall") process.exit(91);',
     '};',
   ].join("\n");
   fs.writeFileSync(preload, `require("node:os").platform = () => ${JSON.stringify(platform)};\n${faultInjection}`);
@@ -156,7 +162,7 @@ fs.writeFileSync(file, JSON.stringify(state));
       encoding: "utf8",
       env: {
         HOME: home, PATH: stubDir, MANAGER_STATE: stateFile, RUNTIME: runtime, UNIT: unit, LEGACY_UNIT: legacyUnit,
-        FAIL_STAGED_UNLINK: state().fail === "staged-unlink" ? "1" : "",
+        TEARDOWN_FAULT: state().fail,
       },
       timeout: 8_000,
     });
@@ -224,14 +230,67 @@ describe.skipIf(process.platform === "win32")("uninstall service teardown at the
       expectRemoval(install, command === "full");
     });
 
-    it("finishes a teardown interrupted while the unit was staged", () => {
-      const install = scenario("linux", { active: false, enabled: false });
+    it.each([false, true])("preserves and reports an unowned backup with original=%s", (installed) => {
+      const install = scenario("linux", { installed, active: false, enabled: false });
       const backup = `${install.unit}.orcy-uninstall`;
-      fs.renameSync(install.unit, backup);
+      fs.mkdirSync(path.dirname(backup), { recursive: true });
+      fs.writeFileSync(backup, "operator's file");
+      const result = install.run(args);
+      expect(fs.readFileSync(backup, "utf8"), result.output).toBe("operator's file");
+      expect(result.status, result.output).toBe(1);
+      expect(result.output).toContain(backup);
+      expect(fs.existsSync(install.unit)).toBe(installed);
+      if (installed) expect(fs.readFileSync(install.unit, "utf8")).toBe(install.unit);
+      expect(fs.existsSync(install.runtime)).toBe(true);
+      expect(fs.readFileSync(install.manifest, "utf8")).toBe(install.manifestContent);
+    });
+
+    it("finishes a teardown interrupted while Orcy was staging the unit", () => {
+      const install = scenario("linux", { fail: "interrupt-stage" });
+      const backup = `${install.unit}.orcy-uninstall`;
+      const interruption = install.run(args);
+      expect(interruption.status, interruption.output).toBe(91);
+      expect(fs.existsSync(install.unit)).toBe(false);
+      expect(fs.readFileSync(backup, "utf8")).toBe(install.unit);
+      expect(fs.readFileSync(install.manifest, "utf8")).toBe(install.manifestContent);
+
+      install.recover();
       const retry = install.run(args);
       expect(retry.status, retry.output).toBe(0);
       expect(install.state().cachedUnits).toEqual([]);
-      expect(fs.existsSync(backup)).toBe(false);
+      expect(fs.readdirSync(path.dirname(backup))).toEqual([]);
+      expectRemoval(install, command === "full");
+    });
+
+    it("preserves a substituted backup even when there is a staging record", () => {
+      const install = scenario("linux", { fail: "interrupt-stage" });
+      const backup = `${install.unit}.orcy-uninstall`;
+      expect(install.run(args).status).toBe(91);
+      fs.writeFileSync(`${backup}.replacement`, install.unit);
+      fs.renameSync(`${backup}.replacement`, backup);
+
+      install.recover();
+      const retry = install.run(args);
+      expect(fs.readFileSync(backup, "utf8"), retry.output).toBe(install.unit);
+      expect(retry.status, retry.output).toBe(1);
+      expect(retry.output).toContain(backup);
+      expect(fs.existsSync(install.unit)).toBe(false);
+      expect(fs.existsSync(install.runtime)).toBe(true);
+      expect(fs.readFileSync(install.manifest, "utf8")).toBe(install.manifestContent);
+    });
+
+    it("finishes a teardown interrupted after deleting the verified backup", () => {
+      const install = scenario("linux", { fail: "interrupt-cleanup" });
+      const interruption = install.run(args);
+      expect(interruption.status, interruption.output).toBe(92);
+      expect(fs.existsSync(install.unit)).toBe(false);
+      expect(fs.existsSync(install.runtime)).toBe(true);
+      expect(fs.readFileSync(install.manifest, "utf8")).toBe(install.manifestContent);
+
+      install.recover();
+      const retry = install.run(args);
+      expect(retry.status, retry.output).toBe(0);
+      expect(fs.readdirSync(path.dirname(install.unit))).toEqual([]);
       expectRemoval(install, command === "full");
     });
 
