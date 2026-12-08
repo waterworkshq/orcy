@@ -1045,11 +1045,14 @@ Dynamic prioritization rules engine that auto-recalculates task priority based o
 
 ```
 
-prioritizationService.ts
+prioritizationRules.ts
 ├── evaluateCondition(task, rule, context) — recursive, handles all 10 condition types + And/Or
 ├── evaluateRules(habitatId) — aggregates all rule evaluations for a habitat
+└── getPrioritizationScoreBonuses(habitatId, candidates, missionsById) — scores eligible Tasks
+
+prioritizationService.ts
 ├── applyPrioritization(habitatId) — orchestrator: fetch tasks, evaluate, apply actions, broadcast SSE
-└── applyAllBoards() — batch iterator for background interval
+└── applyAllHabitats() — batch iterator for background interval
 
 ```
 
@@ -1076,7 +1079,9 @@ prioritizationService.ts
 | `set_priority` | Set task priority to specific level |
 | `bump_priority` | Increase priority by N levels |
 | `add_label` | Add label to mission |
-| `set_score_bonus` | Boost sorting score |
+| `set_score_bonus` | Add a signed bonus to the evaluation score and to eligible Task recommendations |
+
+Recommendations use the first enabled matching rule in rule priority order, as evaluation does. A score bonus appears as `factors.prioritizationBonus` and has its own reason. The roadmap strategy contributes independently through `factors.dependencyBonus`. Only explicit or scheduled evaluation applies priority and label changes.
 
 ### Background Interval
 

@@ -1428,6 +1428,7 @@ export class KanbanApiClient
         urgencyWeight: number;
         capabilityWeight: number;
         dependencyBonus: number;
+        prioritizationBonus: number;
         specializationBonus: number;
         workloadPenalty: number;
         stalePickupBonus: number;

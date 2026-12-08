@@ -287,7 +287,12 @@ describe("chunked batched mission reads (getMissionsByIds)", () => {
     }
     // One candidate task per mission: the suggestion pass batches over the
     // CANDIDATE missions, so 501 tasks give 501 distinct ids -> 2 chunks.
-    for (const missionId of created) seedTask(missionId, `task-${missionId}`);
+    const candidates = created.map((missionId) => seedTask(missionId, `task-${missionId}`));
+    const blocker = candidates.at(-1)!;
+    for (let n = 0; n < 4; n++) {
+      const dependent = seedTask(blocker.missionId, `blocked-${n}`);
+      dependencyRepo.addTaskDependency(dependent.id, blocker.id);
+    }
 
     const map = getMissionsByIds(created);
     // Map merge across the chunk boundary: no id lost, no id duplicated.
@@ -316,7 +321,17 @@ describe("chunked batched mission reads (getMissionsByIds)", () => {
     // Total mission reads for the 501-mission pass stay bounded (habitat read
     // + 2 chunks), and the pass still returns scored suggestions.
     expect(suggestions).toHaveLength(5);
+    expect(suggestions[0]).toMatchObject({
+      taskId: blocker.id,
+      factors: { prioritizationBonus: 15, dependencyBonus: 20 },
+    });
     expect(suggestions.every((s) => s.missionTitle.startsWith("chunked-"))).toBe(true);
     expect(preparesFrom(statements, "missions").length).toBeLessThanOrEqual(6);
+    // One grouped lookup per dependency direction per chunk (double-prepared).
+    const groupedDependencies = preparesFrom(statements, "task_dependencies").filter((sql) =>
+      sql.includes("group by"),
+    );
+    expect(groupedDependencies).toHaveLength(8);
+    expect(groupedDependencies.every((sql) => sql.split("?").length - 1 <= 500)).toBe(true);
   });
 });

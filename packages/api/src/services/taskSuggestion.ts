@@ -14,6 +14,10 @@ import { eq, and, sql } from "drizzle-orm";
 import type { Task, Agent, Mission } from "../models/index.js";
 import { resolveRoadmapSettings } from "./roadmapSettingsService.js";
 import { SCORING_STRATEGIES, type StrategyBonusEntry } from "./roadmapScoring.js";
+import {
+  getPrioritizationScoreBonuses,
+  type PrioritizationScoreBonus,
+} from "./prioritizationRules.js";
 
 const MS_PER_DAY = 86_400_000;
 
@@ -24,6 +28,7 @@ export interface SuggestionFactors {
   slaUrgencyWeight: number;
   capabilityWeight: number;
   dependencyBonus: number;
+  prioritizationBonus: number;
   specializationBonus: number;
   workloadPenalty: number;
   stalePickupBonus: number;
@@ -80,20 +85,24 @@ export function getSuggestionsForAgent(
   });
 
   const { claimed, inProgress } = getAgentWorkload(agentId);
-  // ONE chunked batched read serves mission titles, SLA deadlines, and the
-  // scoring strategies' gate lookups for the whole pass — no per-task or
-  // per-mission `getMissionById` calls.
+  // One batched mission read serves the base score, roadmap strategy and
+  // prioritization conditions for the whole pass.
   const missionsById = missionRepo.getMissionsByIds(
     availableTasks.map((task) => task.missionId),
   );
-  const missionMap = new Map(
-    [...missionsById].map(([id, mission]) => [id, mission.title] as const),
-  );
-
-  const bonusMap = buildStrategyBonusMap(habitatId, availableTasks, missionsById);
+  const roadmapBonuses = buildStrategyBonusMap(habitatId, availableTasks, missionsById);
+  const ruleBonuses = getPrioritizationScoreBonuses(habitatId, availableTasks, missionsById);
 
   const suggestions: TaskSuggestion[] = availableTasks
-    .map((task) => scoreWithFactors(task, agent, claimed, inProgress, missionMap, missionsById, bonusMap))
+    .map((task) => scoreWithFactors(
+      task,
+      agent,
+      claimed,
+      inProgress,
+      missionsById.get(task.missionId) ?? null,
+      roadmapBonuses.get(task.id),
+      ruleBonuses.get(task.id),
+    ))
     .toSorted((a, b) => b.score - a.score)
     .slice(0, limit);
 
@@ -108,18 +117,17 @@ function scoreWithFactors(
   agent: Omit<Agent, "apiKeyHash">,
   claimedCount: number,
   inProgressCount: number,
-  missionMap: Map<string, string>,
-  missionsById: Map<string, Mission>,
-  bonusMap: Map<string, StrategyBonusEntry>,
+  mission: Mission | null,
+  roadmapBonus: StrategyBonusEntry | undefined,
+  ruleBonus: PrioritizationScoreBonus | undefined,
 ): TaskSuggestion {
   const reasons: string[] = [];
   // One batched per-pass mission read feeds the base score (dueAt/SLA weights)
   // AND the SLA reason below — no per-task repository lookup.
-  const mission = task.missionId ? (missionsById.get(task.missionId) ?? null) : null;
   const baseScore = scoreTask(task, undefined, agent.capabilities, mission);
 
-  const bonusEntry = bonusMap.get(task.id);
-  const dependencyBonus = bonusEntry?.bonus ?? 0;
+  const dependencyBonus = roadmapBonus?.bonus ?? 0;
+  const prioritizationBonus = ruleBonus?.bonus ?? 0;
 
   const factors: SuggestionFactors = {
     priorityWeight: PRIORITY_WEIGHTS[task.priority] ?? 20,
@@ -127,6 +135,7 @@ function scoreWithFactors(
     slaUrgencyWeight: 0,
     capabilityWeight: computeCapabilityWeight(task, undefined, agent.capabilities),
     dependencyBonus,
+    prioritizationBonus,
     specializationBonus: 0,
     workloadPenalty: 0,
     stalePickupBonus: 0,
@@ -134,9 +143,14 @@ function scoreWithFactors(
 
   let totalScore = baseScore;
 
-  if (bonusEntry && dependencyBonus > 0) {
+  if (roadmapBonus && dependencyBonus > 0) {
     totalScore += dependencyBonus;
-    reasons.push(bonusEntry.reason);
+    reasons.push(roadmapBonus.reason);
+  }
+  if (ruleBonus) {
+    totalScore += prioritizationBonus;
+    const signedBonus = prioritizationBonus > 0 ? `+${prioritizationBonus}` : prioritizationBonus;
+    reasons.push(`Prioritization rule: ${ruleBonus.ruleName} (${signedBonus})`);
   }
 
   const slaDeadline = mission?.slaDeadlineAt ?? null;
@@ -186,7 +200,7 @@ function scoreWithFactors(
     taskId: task.id,
     taskTitle: task.title,
     missionId: task.missionId,
-    missionTitle: missionMap.get(task.missionId) ?? "Unknown mission",
+    missionTitle: mission?.title ?? "Unknown mission",
     score: Math.round(totalScore),
     reasons,
     factors,
