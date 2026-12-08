@@ -6,6 +6,8 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import "@testing-library/jest-dom/vitest";
 import { HabitatPage } from "./HabitatPage.js";
 import { DrawerBridgeProvider, useDrawerBridgeCallbacks } from "../layout/DrawerBridgeContext.js";
+import { TaskDetailModal } from "./TaskDetailModal.js";
+import { useModalStore } from "../../store/modalStore.js";
 import type { Column, MissionWithProgress, PublicHabitat } from "../../types/index.js";
 
 const columns: Column[] = [
@@ -170,6 +172,68 @@ function setupFetch(override?: (url: string, options?: RequestInit) => Promise<R
     if (url.includes("/missions")) {
       return Promise.resolve(jsonResponse({ missions, total: missions.length }));
     }
+    if (url.includes("/dependencies")) {
+      return Promise.resolve(jsonResponse({ dependsOn: [], blocking: [] }));
+    }
+    if (url === "/api/tasks/t1/details") {
+      return Promise.resolve(
+        jsonResponse({
+          task: {
+            id: "t1",
+            title: "Existing Task",
+            description: "Task body",
+            priority: "medium",
+            status: "todo",
+            columnId: "col-todo",
+            missionId: "m1",
+            habitatId: "board-1",
+            assignedAgentId: null,
+            delegatedToAgentId: null,
+            requiredDomain: null,
+            requiredCapabilities: [],
+            claimedAt: null,
+            startedAt: null,
+            submittedAt: null,
+            completedAt: null,
+            rejectedCount: 0,
+            rejectionReason: null,
+            result: null,
+            artifacts: [],
+            labels: [],
+            order: 0,
+            version: 1,
+            createdBy: "user-1",
+            createdAt: "",
+            updatedAt: "",
+            lastActivityAt: null,
+            estimatedMinutes: null,
+            actualMinutes: null,
+            cycleTimeMinutes: null,
+            leadTimeMinutes: null,
+            estimationAccuracy: null,
+            retryPolicy: null,
+            retryCount: 0,
+            nextRetryAt: null,
+          },
+          mission: missions[0],
+          subtasks: [],
+          pullRequests: [],
+          pipelineEvents: [],
+          events: [],
+          comments: [],
+          totalComments: 0,
+          attachments: [],
+          watchers: [],
+          isWatching: false,
+          dependencies: [],
+          crossHabitatDependsOn: [],
+          blockedBy: [],
+          blocking: [],
+          habitatContext: { name: "Shortcut Context Habitat", columns },
+          metadataEditIdentity: "user-1",
+        }),
+      );
+    }
     if (url.includes("/tasks")) {
       return Promise.resolve(jsonResponse({ tasks: [] }));
     }
@@ -237,6 +301,7 @@ describe("HabitatPage shortcut context and overlay integration", () => {
   beforeEach(() => {
     cleanup();
     vi.clearAllMocks();
+    useModalStore.setState({ isOpen: false, selectedTaskId: null });
     if (!globalThis.ResizeObserver) {
       globalThis.ResizeObserver = class ResizeObserver {
         observe() {}
@@ -249,6 +314,7 @@ describe("HabitatPage shortcut context and overlay integration", () => {
   });
 
   afterEach(() => {
+    useModalStore.setState({ isOpen: false, selectedTaskId: null });
     cleanup();
     vi.restoreAllMocks();
     localStorage.removeItem("orcy_token");
@@ -556,6 +622,11 @@ describe("HabitatPage shortcut context and overlay integration", () => {
     expect(await screen.findByTestId("dependency-graph-modal")).toBeInTheDocument();
 
     // First Escape closes DependencyGraphModal (topmost), leaving StatsModal open.
+    // A composing Escape during IME composition must not dismiss either overlay.
+    expect(dispatchKeyDown(document, "Escape", { isComposing: true }).defaultPrevented).toBe(false);
+    expect(screen.getByTestId("dependency-graph-modal")).toBeInTheDocument();
+    expect(screen.getByText("Habitat Statistics")).toBeInTheDocument();
+
     fireEvent.keyDown(document, { key: "Escape" });
     await waitFor(() => expect(screen.queryByTestId("dependency-graph-modal")).toBeNull());
     expect(screen.getByText("Habitat Statistics")).toBeInTheDocument();
@@ -563,5 +634,45 @@ describe("HabitatPage shortcut context and overlay integration", () => {
     // Second Escape closes StatsModal.
     fireEvent.keyDown(document, { key: "Escape" });
     await waitFor(() => expect(screen.queryByText("Habitat Statistics")).toBeNull());
+  });
+
+  it("ignores Escape during IME composition in the mounted Tiptap Mission editor while preserving ordinary Escape and TaskDetailModal isolation", async () => {
+    renderMountedHabitatPage(<TaskDetailModal />);
+    await screen.findByText("Shortcut Context Habitat");
+
+    // 1) Open CreateMissionForm and focus the real mounted Tiptap editor.
+    const addMissionBtn = screen.getByRole("button", { name: "Add Mission" });
+    addMissionBtn.focus();
+    fireEvent.click(addMissionBtn);
+
+    const missionDialog = await screen.findByRole("dialog", { name: "Create Mission" });
+    await waitFor(() => {
+      expect(missionDialog.querySelectorAll('.tiptap[contenteditable="true"]').length).toBeGreaterThanOrEqual(1);
+    });
+    const editor = missionDialog.querySelector<HTMLElement>('.tiptap[contenteditable="true"]')!;
+    editor.focus();
+    const editorTarget = editor.querySelector("p") ?? editor;
+
+    // Composing Escape (e.g. canceling an IME candidate) must not close the active dialog.
+    dispatchKeyDown(editorTarget, "Escape", { isComposing: true });
+    expect(screen.getByRole("dialog", { name: "Create Mission" })).toBeInTheDocument();
+
+    // Ordinary Escape closes the active dialog and restores focus to the trigger.
+    dispatchKeyDown(editorTarget, "Escape", { isComposing: false });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Create Mission" })).toBeNull());
+    expect(document.activeElement).toBe(addMissionBtn);
+
+    // 2) When TaskDetailModal is open over HabitatPage, bare shortcuts stay suppressed and ordinary Escape closes TaskDetailModal.
+    useModalStore.getState().openModal("t1");
+    const taskDetailDialog = await screen.findByRole("dialog", { name: "Existing Task" });
+    expect(taskDetailDialog).toBeInTheDocument();
+
+    expect(dispatchKeyDown(taskDetailDialog, "d").defaultPrevented).toBe(false);
+    expect(dispatchKeyDown(taskDetailDialog, "n").defaultPrevented).toBe(false);
+    expect(screen.queryByTestId("dependency-graph-modal")).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "Create Task" })).toBeNull();
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Existing Task" })).toBeNull());
   });
 });

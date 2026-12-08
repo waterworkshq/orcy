@@ -79,6 +79,23 @@ describe("Dialog — escape closes", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it("does not fire onClose for Escape while IME composition is active", () => {
+    const onClose = vi.fn();
+    render(
+      <Dialog open onClose={onClose}>
+        <DialogTitle>IME Escape</DialogTitle>
+        <input data-testid="ime-input" />
+      </Dialog>,
+    );
+    const input = screen.getByTestId("ime-input");
+    input.focus();
+    fireEvent.keyDown(input, { key: "Escape", isComposing: true });
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(input, { key: "Escape", isComposing: false });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   it("does not fire onClose for non-Escape keys", () => {
     const onClose = vi.fn();
     render(

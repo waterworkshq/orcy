@@ -83,7 +83,6 @@ function isEditableElement(el: Element | null): boolean {
 
 function isEditableEventContext(e: KeyboardEvent): boolean {
   return (
-    e.isComposing ||
     isEditableElement(resolveEventElement(e.target)) ||
     isEditableElement(document.activeElement)
   );
@@ -238,7 +237,7 @@ export function HabitatPage() {
     }
 
     function handleKeyDown(e: KeyboardEvent) {
-      if (e.defaultPrevented) return;
+      if (e.defaultPrevented || e.isComposing) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
 
       const taskModalOpen = isTaskModalOpen();
