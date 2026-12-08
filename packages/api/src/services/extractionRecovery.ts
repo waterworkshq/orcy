@@ -1,379 +1,219 @@
-/**
- * Learning Loop extraction boot recovery.
- *
- * Mirrors `recoveryCoordinator.ts`'s boot-only, no-periodic-timer shape.
- * Two reconciliation passes at boot:
- *
- * 1. **Stale lease reconciliation** — find `running` attempts whose lease has
- *    expired, mark them `failed`, and create exactly one fenced child attempt
- *    on the same logical work item (next `attempt_no`, new lease generation).
- *    The child attempt re-runs extraction through `runExtraction`.
- *
- * 2. **Finalization reconciliation** — find work items in `running` status
- *    whose latest attempt has committed findings (persisted_count > 0) but
- *    the attempt/work terminalization failed (crash-after-commit-before-
- *    finalization). Repair terminal status/counts **without re-running or
- *    duplicating findings**. Findings remain discoverable through
- *    `first_attempt_id`.
- *
- * No periodic timer is scheduled; operators/tests may call the exported pass
- * on demand. The boot wiring in `index.ts` calls it once at startup.
- */
-import { eq, and, lt, sql } from "drizzle-orm";
+/** Boot-only reconciliation of stale leases and incomplete extraction finalization. */
+import { and, eq, isNull, lt, sql } from "drizzle-orm";
+import { z } from "zod";
+import type { ExtractionWorkItemRow, LearningLoopPolicyRow } from "@orcy/shared";
+import { EXTRACTION_SOURCE_TYPES } from "@orcy/shared";
 import { getDb } from "../db/index.js";
-import {
-  extractionAttempts,
-  extractionWorkItems,
-  extractedFindings,
-} from "../db/schema/index.js";
+import { extractedFindings, extractionAttempts, extractionWorkItems } from "../db/schema/extraction.js";
 import { logger } from "../lib/logger.js";
 import {
-  terminalizeWorkItemWithClient,
+  BOOT_RECOVERY_LEASE_EXPIRED,
   getLatestAttemptWithClient,
-  getPolicyByIdWithClient,
-} from "../repositories/extraction/index.js";
-import { getChanges } from "../repositories/extraction/types.js";
-import type { ExtractionDbClient } from "../repositories/extraction/types.js";
-import type { LearningLoopPolicyRow, ExtractionWorkItemRow, ExtractionSourceType } from "@orcy/shared";
+} from "../repositories/extraction/attempts.js";
+import { getPolicyByIdWithClient } from "../repositories/extraction/policies.js";
+import { terminalizeWorkItemWithClient } from "../repositories/extraction/workItems.js";
+import { getChanges, type ExtractionDbClient } from "../repositories/extraction/types.js";
+import { BUILTIN_EXTRACTOR_KEY, BUILTIN_EXTRACTOR_VERSION } from "./extractionExtractors.js";
+import { isLearningLoopGloballyEnabled, shouldRunExtraction } from "./extractionPolicyService.js";
 import { runExtraction } from "./extractionRunLifecycle.js";
 
-// ---------------------------------------------------------------------------
-// Summary types
-// ---------------------------------------------------------------------------
-
 export interface ExtractionRecoverySummary {
-  /** Stale running attempts discovered. */
   staleAttempts: number;
-  /** Stale attempts marked failed. */
   failedAttempts: number;
-  /** Child attempts created for stale-lease work items. */
   childAttemptsCreated: number;
-  /** Work items in running status examined for finalization repair. */
   runningWorkItems: number;
-  /** Work items whose terminal status was repaired. */
   repairedWorkItems: number;
+  skippedRecoveries: number;
+  unreplayableRecoveries: number;
+  failedRecoveries: number;
 }
 
-// ---------------------------------------------------------------------------
-// Stale-lease reconciliation
-// ---------------------------------------------------------------------------
+const activeWork = and(
+  sql`${extractionWorkItems.status} IN ('running', 'pending')`,
+  isNull(extractionWorkItems.completedByAttemptId),
+);
 
-/**
- * Find `running` attempts whose lease has expired.
- * Returns rows with their parent work items for child-attempt creation.
- */
-function findStaleRunningAttempts(
-  db: ExtractionDbClient,
-  nowIso: string,
-): Array<{ attempt: typeof extractionAttempts.$inferSelect; workItem: typeof extractionWorkItems.$inferSelect }> {
-  return db
-    .select({
-      attempt: extractionAttempts,
-      workItem: extractionWorkItems,
-    })
+function findStaleRunningAttempts(db: ExtractionDbClient, now: string) {
+  return db.select({ id: extractionAttempts.id })
     .from(extractionAttempts)
     .innerJoin(extractionWorkItems, eq(extractionAttempts.workItemId, extractionWorkItems.id))
-    .where(
-      and(
-        eq(extractionAttempts.status, "running"),
-        lt(extractionAttempts.leaseExpiresAt, nowIso),
-      ),
-    )
+    .where(and(
+      activeWork,
+      eq(extractionAttempts.status, "running"),
+      lt(extractionAttempts.leaseExpiresAt, now),
+      sql`${extractionAttempts.attemptNo} = (
+        SELECT MAX(candidate.attempt_no) FROM ${extractionAttempts} AS candidate
+        WHERE candidate.work_item_id = ${extractionWorkItems.id}
+      )`,
+    ))
     .all();
 }
 
-/**
- * Mark a stale attempt as failed. B7(b) fix: CAS-guarded on status = 'running'
- * so a concurrently terminalized attempt (succeeded/partial/failed) is NOT
- * overwritten. Uses `SELECT changes()` for portable affected-row classification.
- */
-function markAttemptFailed(
-  db: ExtractionDbClient,
-  attemptId: string,
-  error: string,
-): boolean {
-  const now = new Date().toISOString();
+function markAttemptFailed(db: ExtractionDbClient, attemptId: string, now: string): boolean {
   db.update(extractionAttempts)
-    .set({
-      status: "failed",
-      error,
-      completedAt: now,
-      updatedAt: now,
-    })
-    .where(
-      and(
-        eq(extractionAttempts.id, attemptId),
-        eq(extractionAttempts.status, "running"),
-      ),
-    )
+    .set({ status: "failed", error: BOOT_RECOVERY_LEASE_EXPIRED, completedAt: now, updatedAt: now })
+    .where(and(
+      eq(extractionAttempts.id, attemptId),
+      eq(extractionAttempts.status, "running"),
+      lt(extractionAttempts.leaseExpiresAt, now),
+    ))
     .run();
   return getChanges(db) === 1;
 }
 
-// ---------------------------------------------------------------------------
-// Finalization reconciliation
-// ---------------------------------------------------------------------------
-
-/**
- * Find work items in `running` status whose latest attempt has terminalized
- * with committed findings but the work item itself was never terminalized
- * (crash-after-commit-before-finalization).
- */
-function findUnfinalizedWorkItems(
-  db: ExtractionDbClient,
-): Array<{ workItem: typeof extractionWorkItems.$inferSelect }> {
-  // Work items still in running/pending status that have terminal attempts
-  // with persisted findings.
-  return db
-    .select({ workItem: extractionWorkItems })
-    .from(extractionWorkItems)
-    .where(
-      sql`${extractionWorkItems.status} IN ('running', 'pending')`,
-    )
-    .all();
-}
-
-/**
- * Check whether a work item has committed findings from a given attempt.
- */
-function hasCommittedFindings(
-  db: ExtractionDbClient,
-  attemptId: string,
-): boolean {
-  const result = db
-    .select({ count: sql<number>`count(*)` })
+/** Include both initial findings and recurrences, even when the tally is zero. */
+function hasCommittedFindings(db: ExtractionDbClient, attemptId: string): boolean {
+  return db.select({ id: extractedFindings.id })
     .from(extractedFindings)
-    .where(
-      sql`${extractedFindings.firstAttemptId} = ${attemptId}
-        OR ${extractedFindings.lastSeenAttemptId} = ${attemptId}`,
-    )
-    .all()[0];
-  return (result?.count ?? 0) > 0;
+    .where(sql`${extractedFindings.firstAttemptId} = ${attemptId}
+        OR ${extractedFindings.lastSeenAttemptId} = ${attemptId}`)
+    .limit(1)
+    .all().length > 0;
 }
 
-// ---------------------------------------------------------------------------
-// Main reconciliation pass
-// ---------------------------------------------------------------------------
+const replaySnapshot = z.object({
+  schedule: z.string(),
+  windowSeconds: z.number(),
+  lookbackSeconds: z.number(),
+  sourceTypes: z.array(z.enum(EXTRACTION_SOURCE_TYPES)).min(1),
+  minConfidence: z.number().nullable(),
+  minSampleSize: z.number().nullable(),
+  config: z.record(z.string(), z.unknown()).optional(),
+  dryRun: z.boolean().optional(),
+});
+const replayTokens = z.partialRecord(z.enum(EXTRACTION_SOURCE_TYPES), z.string());
 
-/**
- * Run the boot-only extraction recovery reconciliation pass.
- *
- * This is intentionally bounded and idempotent: boot and operators/tests
- * may invoke it, but there is no periodic timer. It mirrors
- * `runRecoveryReconciliationPass` in `recoveryCoordinator.ts`.
- */
+function resolveFrozenInputs(
+  work: ExtractionWorkItemRow,
+  live: LearningLoopPolicyRow,
+): { policy: LearningLoopPolicyRow; dryRun: boolean } | null {
+  if (live.habitatId !== work.habitatId || live.extractorKey !== work.extractorKey ||
+      work.extractorKey !== BUILTIN_EXTRACTOR_KEY || work.extractorVersion !== BUILTIN_EXTRACTOR_VERSION) {
+    return null;
+  }
+  if (!(Date.parse(work.windowFrom) < Date.parse(work.windowTo))) return null;
+
+  const snapshot = replaySnapshot.safeParse(work.policySnapshot);
+  const tokens = replayTokens.safeParse(work.sourceBoundaryTokens);
+  if (!snapshot.success || !tokens.success ||
+      Object.keys(tokens.data).some((source) => !snapshot.data.sourceTypes.some((type) => type === source))) {
+    return null;
+  }
+  const { config, dryRun, ...frozen } = snapshot.data;
+  if (config !== undefined && dryRun !== undefined) {
+    return { policy: { ...live, ...frozen, config, version: work.policyVersion }, dryRun };
+  }
+
+  // Older work recorded neither config nor dry-run intent. Served scheduled
+  // delivery always persisted; the policy version CAS proves config unchanged.
+  if (config === undefined && dryRun === undefined &&
+      work.deliveryMode === "scheduled" && live.version === work.policyVersion) {
+    return { policy: { ...live, ...frozen }, dryRun: false };
+  }
+
+  return null;
+}
+
 export function runExtractionReconciliationPass(): ExtractionRecoverySummary {
   const db = getDb();
-  const nowIso = new Date().toISOString();
-
+  const now = new Date().toISOString();
+  const stale = findStaleRunningAttempts(db, now);
   const summary: ExtractionRecoverySummary = {
-    staleAttempts: 0,
+    staleAttempts: stale.length,
     failedAttempts: 0,
     childAttemptsCreated: 0,
     runningWorkItems: 0,
     repairedWorkItems: 0,
+    skippedRecoveries: 0,
+    unreplayableRecoveries: 0,
+    failedRecoveries: 0,
   };
 
-  // --- Pass 1: stale-lease reconciliation ---
-
-  const staleRows = findStaleRunningAttempts(db, nowIso);
-  summary.staleAttempts = staleRows.length;
-
-  for (const row of staleRows) {
-    const attempt = row.attempt;
-    const workItem = row.workItem;
-
-    // Mark the stale attempt as failed.
-    const failed = markAttemptFailed(db, attempt.id, "lease_expired_boot_recovery");
-    if (!failed) {
-      // Another process already terminalized this attempt.
-      continue;
-    }
-    summary.failedAttempts++;
-
-    // B7 fix: Query committed findings by stale attempt ID BEFORE deciding to
-    // rerun, regardless of persisted tallies. The attempt's persistedCount may
-    // be 0 if candidate persistence committed but attempt terminalization/count
-    // update did not.
-    const hasCommitted = hasCommittedFindings(db, attempt.id);
-
-    if (hasCommitted) {
-      // The attempt committed findings before crashing. Repair the work item
-      // terminal status based on the committed outcome rather than creating
-      // a child re-run (findings remain discoverable via first_attempt_id).
-      const workStatus = attempt.persistedCount > 0 && attempt.candidateCount > attempt.persistedCount
-        ? "partial"
-        : "succeeded";
-      const workResult = terminalizeWorkItemWithClient(db, {
-        workItemId: workItem.id,
-        attemptId: attempt.id,
-        status: workStatus,
-      });
-      if (workResult.outcome === "terminalized") {
-        summary.repairedWorkItems++;
-      }
-      continue;
-    }
-
-    // No committed findings — resume through the canonical lifecycle.
-    // B7 fix: previously created an inert child attempt that never executed.
-    // Now we re-run extraction on the existing work item so the work completes.
-    try {
-      const policy = resolvePolicyFromWorkItem(workItem);
-      if (policy) {
-        runExtraction({
-          habitatId: workItem.habitatId,
-          policy,
-          deliveryMode: "boot_recovery",
-          actorType: "system",
-          actorId: `boot_recovery:${process.pid ?? "unknown"}`,
-          isBootRecovery: true,
-          existingWorkItem: mapWorkItemRow(workItem),
-        });
-        summary.childAttemptsCreated++;
-      } else {
-        // Policy was deleted — terminalize the work item as failed.
-        terminalizeWorkItemWithClient(db, {
-          workItemId: workItem.id,
-          attemptId: attempt.id,
-          status: "failed",
-        });
-        logger.warn(
-          { workItemId: workItem.id },
-          "Boot recovery: policy not found, work item terminalized as failed",
-        );
-      }
-    } catch (err) {
-      logger.error(
-        { err, workItemId: workItem.id, staleAttemptId: attempt.id },
-        "Failed to resume boot-recovery work item through lifecycle",
-      );
-    }
+  // The failure marker is also the durable handoff. A later pass can consume
+  // it even if this process stops immediately after the UPDATE commits.
+  for (const { id } of stale) {
+    if (markAttemptFailed(db, id, now)) summary.failedAttempts++;
   }
 
-  // --- Pass 2: finalization reconciliation ---
-
-  const unfinalized = findUnfinalizedWorkItems(db);
+  const unfinalized = db.select().from(extractionWorkItems).where(activeWork).all();
   summary.runningWorkItems = unfinalized.length;
-
   for (const row of unfinalized) {
-    const workItem = row.workItem;
+    const work = { ...row, deliveryMode: row.deliveryMode as ExtractionWorkItemRow["deliveryMode"] };
+    const latest = getLatestAttemptWithClient(db, work.id);
+    if (!latest || latest.status === "running") continue;
 
-    // Get the latest attempt for this work item.
-    const latest = getLatestAttemptWithClient(db, workItem.id);
-    if (!latest) continue;
+    // Settlement and child reservation both check the latest attempt under
+    // SQLite's writer lock; a losing pass cannot settle a winner's work.
+    const settle = (status: "succeeded" | "partial" | "failed" | "skipped") =>
+      db.transaction((tx) => {
+        if (getLatestAttemptWithClient(tx, work.id)?.id !== latest.id) return false;
+        return terminalizeWorkItemWithClient(tx, {
+          workItemId: work.id, attemptId: latest.id, status,
+        }).outcome === "terminalized";
+      }, { behavior: "immediate" });
 
-    // If the latest attempt is terminal and has committed findings, repair
-    // the work item status.
-    if (latest.status === "running") continue; // Still running, skip.
-    if (latest.status === "skipped") {
-      // A skipped attempt means the work item should be skipped too.
-      const result = terminalizeWorkItemWithClient(db, {
-        workItemId: workItem.id,
-        attemptId: latest.id,
-        status: "skipped",
-      });
-      if (result.outcome === "terminalized") summary.repairedWorkItems++;
+    if (latest.status !== "failed") {
+      if (settle(latest.status)) summary.repairedWorkItems++;
       continue;
     }
 
-    // Terminal succeeded/partial — repair even when persistedCount is 0
-    // (empty-but-complete runs that crashed between attempt and work-item
-    // terminalization). Recurrence-only commits are detected via lastSeenAttemptId.
-    if (latest.status === "succeeded" || latest.status === "partial") {
-      const result = terminalizeWorkItemWithClient(db, {
-        workItemId: workItem.id,
-        attemptId: latest.id,
-        status: latest.status,
+    if (latest.error !== BOOT_RECOVERY_LEASE_EXPIRED) {
+      const status = latest.persistedCount > 0 || hasCommittedFindings(db, latest.id) ? "partial" : "failed";
+      if (settle(status)) summary.repairedWorkItems++;
+      continue;
+    }
+
+    if (hasCommittedFindings(db, latest.id)) {
+      const status = latest.persistedCount > 0 && latest.candidateCount > latest.persistedCount
+        ? "partial" : "succeeded";
+      if (settle(status)) summary.repairedWorkItems++;
+      continue;
+    }
+
+    try {
+      if (!isLearningLoopGloballyEnabled()) {
+        if (settle("skipped")) summary.skippedRecoveries++;
+        continue;
+      }
+      const live = work.policyId ? getPolicyByIdWithClient(db, work.policyId) : null;
+      if (live && !shouldRunExtraction(live)) {
+        if (settle("skipped")) summary.skippedRecoveries++;
+        continue;
+      }
+
+      const frozen = live ? resolveFrozenInputs(work, live) : null;
+      if (!frozen) {
+        if (settle("failed")) {
+          summary.unreplayableRecoveries++;
+          logger.warn({ workItemId: work.id, attemptId: latest.id }, "Cannot establish frozen extraction inputs for boot recovery");
+        }
+        continue;
+      }
+
+      const result = runExtraction({
+        ...frozen,
+        habitatId: work.habitatId,
+        deliveryMode: "boot_recovery",
+        actorType: "system",
+        actorId: `boot_recovery:${process.pid}`,
+        recovery: {
+          workItem: work,
+          parentAttemptId: latest.id,
+          onChildCreated: () => { summary.childAttemptsCreated++; },
+        },
       });
-      if (result.outcome === "terminalized") summary.repairedWorkItems++;
-    } else if (latest.status === "failed") {
-      const workStatus =
-        latest.persistedCount > 0 || hasCommittedFindings(db, latest.id)
-          ? "partial"
-          : "failed";
-      const result = terminalizeWorkItemWithClient(db, {
-        workItemId: workItem.id,
-        attemptId: latest.id,
-        status: workStatus,
-      });
-      if (result.outcome === "terminalized") summary.repairedWorkItems++;
+      if (result.kind === "skipped" && settle("skipped")) summary.skippedRecoveries++;
+      if (result.kind === "failed") summary.failedRecoveries++;
+    } catch (err) {
+      // A transient failure before claiming the child leaves the handoff open.
+      summary.failedRecoveries++;
+      logger.error({ err, workItemId: work.id, attemptId: latest.id }, "Failed to resume extraction during boot recovery");
     }
   }
 
-  if (summary.staleAttempts > 0 || summary.repairedWorkItems > 0) {
+  if (summary.staleAttempts || summary.childAttemptsCreated || summary.repairedWorkItems ||
+      summary.skippedRecoveries || summary.unreplayableRecoveries || summary.failedRecoveries) {
     logger.info(summary, "Extraction boot recovery reconciliation completed");
   }
-
   return summary;
-}
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-/**
- * Resolve a policy from a work item's policyId (or reconstruct a minimal one
- * from the policy snapshot if the policy was deleted).
- */
-function resolvePolicyFromWorkItem(
-  workItem: typeof extractionWorkItems.$inferSelect,
-): LearningLoopPolicyRow | null {
-  const db = getDb();
-  if (workItem.policyId) {
-    const policy = getPolicyByIdWithClient(db, workItem.policyId);
-    if (policy) return policy;
-  }
-  // Policy was deleted — reconstruct a minimal policy from the work item's snapshot.
-  const snapshot = workItem.policySnapshot as Record<string, unknown>;
-  if (!snapshot) return null;
-  return {
-    id: workItem.policyId ?? "recovered",
-    habitatId: workItem.habitatId,
-    extractorKey: workItem.extractorKey,
-    enabled: true, // Recovery forces re-evaluation regardless.
-    sourceTypes: (snapshot.sourceTypes as ExtractionSourceType[]) ?? [],
-    schedule: (snapshot.schedule as string) ?? "0 */5 * * *",
-    windowSeconds: (snapshot.windowSeconds as number) ?? (
-      workItem.windowTo
-        ? Math.round((Date.parse(workItem.windowTo) - Date.parse(workItem.windowFrom)) / 1000)
-        : 604800
-    ),
-    lookbackSeconds: (snapshot.lookbackSeconds as number) ?? Math.round(
-      (Date.parse(workItem.windowTo) - Date.parse(workItem.windowFrom)) / 1000,
-    ),
-    minConfidence: (snapshot.minConfidence as number | null) ?? null,
-    minSampleSize: (snapshot.minSampleSize as number | null) ?? null,
-    config: {},
-    version: workItem.policyVersion,
-    createdByType: "system",
-    createdById: null,
-    createdAt: workItem.createdAt,
-    updatedAt: workItem.updatedAt,
-  };
-}
-
-/** Map a raw work-item DB row to the typed projection. */
-function mapWorkItemRow(row: typeof extractionWorkItems.$inferSelect): ExtractionWorkItemRow {
-  return {
-    id: row.id,
-    habitatId: row.habitatId,
-    policyId: row.policyId,
-    extractorKey: row.extractorKey,
-    extractorVersion: row.extractorVersion,
-    policyVersion: row.policyVersion,
-    windowFrom: row.windowFrom,
-    windowTo: row.windowTo,
-    sourceBoundaryTokens: row.sourceBoundaryTokens,
-    logicalWorkKey: row.logicalWorkKey,
-    deliveryMode: row.deliveryMode as ExtractionWorkItemRow["deliveryMode"],
-    rerunGeneration: row.rerunGeneration,
-    supersedesWorkId: row.supersedesWorkId,
-    freshReason: row.freshReason,
-    status: row.status,
-    completedByAttemptId: row.completedByAttemptId,
-    policySnapshot: row.policySnapshot,
-    createdAt: row.createdAt,
-    updatedAt: row.updatedAt,
-  };
 }

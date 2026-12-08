@@ -605,7 +605,7 @@ describe("Learning Loop discriminating tests (remediation round 3)", () => {
       const workItem = reserveWorkItemWithClient(db, {
         habitatId: "hab-A", policyId: policy.id,
         extractorKey: BUILTIN_EXTRACTOR_KEY, extractorVersion: BUILTIN_EXTRACTOR_VERSION,
-        policyVersion: 1,
+        policyVersion: policy.version,
         windowFrom: storedWindow.windowFrom,
         windowTo: storedWindow.windowTo,
         sourceBoundaryTokens: storedTokens,
@@ -629,14 +629,16 @@ describe("Learning Loop discriminating tests (remediation round 3)", () => {
       // B7(a) fix: boot recovery must NOT recapture — it reuses stored tokens.
       const adapter = getAdapter("task_lifecycle_audit" as never);
       const captureSpy = vi.spyOn(adapter, "captureBoundary");
+      const collectSpy = vi.spyOn(adapter, "collect");
 
       // Run recovery — the stale attempt will be failed and a new one created
       // via runExtraction with the existing work item.
-      runExtractionReconciliationPass();
+      expect(runExtractionReconciliationPass().childAttemptsCreated).toBe(1);
 
       // B7(a) fix: captureBoundary must NOT be called during boot recovery.
       // If it IS called, the fix was reverted (recomputing window/tokens).
       expect(captureSpy).not.toHaveBeenCalled();
+      expect(collectSpy).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(storedWindow));
     });
   });
 

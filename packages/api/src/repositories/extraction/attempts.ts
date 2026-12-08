@@ -24,6 +24,9 @@ import type {
 import type { ExtractionDbClient } from "./types.js";
 import { isUniqueConstraintViolation, getChanges } from "./types.js";
 
+/** A failed lease whose boot recovery handoff is still eligible for a child. */
+export const BOOT_RECOVERY_LEASE_EXPIRED = "lease_expired_boot_recovery";
+
 // ---------------------------------------------------------------------------
 // Input types
 // ---------------------------------------------------------------------------
