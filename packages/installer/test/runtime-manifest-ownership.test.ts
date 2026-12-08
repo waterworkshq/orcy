@@ -32,10 +32,12 @@ function runtimeRecord() {
 describe("runtime package.json ownership", () => {
   let version: string;
   let failAfterNormalize: boolean;
+  let editDuringFailure: boolean;
 
   beforeEach(() => {
     version = "1.0.0";
     failAfterNormalize = false;
+    editDuringFailure = false;
     setExecHook((cmd) => {
       if (cmd === `corepack ${repoPin()} --version`) {
         // The archive harness just extracted this release. Supply its runtime dependency.
@@ -48,7 +50,10 @@ describe("runtime package.json ownership", () => {
         const pkg = readPackage();
         // Simulate pnpm's manifest normalization and materialize its resolved fixture.
         fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n");
-        if (failAfterNormalize) throw new Error("synthetic package-manager interruption");
+        if (failAfterNormalize) {
+          if (editDuringFailure) addUserFields();
+          throw new Error("synthetic package-manager interruption");
+        }
         const dep = path.join(orcyHome(), "node_modules", "managed-dep");
         fs.mkdirSync(dep, { recursive: true });
         fs.writeFileSync(path.join(dep, "package.json"), JSON.stringify({
@@ -158,6 +163,40 @@ describe("runtime package.json ownership", () => {
     await uninstallAll(ctx, { yes: true });
     expect(fs.existsSync(pkgPath)).toBe(true);
     expect(preservedHash).toBeNull();
+  });
+
+  it.each(["update", "wizard"])("retains managed ownership after a failed %s and retry", async (flow) => {
+    await install();
+    const original = fs.readFileSync(pkgPath, "utf8");
+    const ctx = getContext();
+    version = "2.0.0";
+    failAfterNormalize = true;
+    const run = () => (flow === "update" ? updateInstall(ctx) : install(true));
+    await expect(run()).rejects.toThrow("Pinned pnpm failed");
+    expect(fs.readFileSync(pkgPath, "utf8")).toBe(original);
+    failAfterNormalize = false;
+    await run();
+    expect(readPackage().dependencies["managed-dep"]).toBe(version);
+    expect(runtimeRecord()?.hash).toBe(hashFile(pkgPath));
+    await uninstallAll(ctx, { yes: true });
+    expect(fs.existsSync(pkgPath)).toBe(false);
+  });
+
+  it("preserves an intervening edit when the package manager fails", async () => {
+    await install();
+    const ctx = getContext();
+    version = "2.0.0";
+    failAfterNormalize = true;
+    editDuringFailure = true;
+    await expect(updateInstall(ctx)).rejects.toThrow("Pinned pnpm failed");
+    expect(readPackage()).toMatchObject(userFields);
+    failAfterNormalize = false;
+    await updateInstall(ctx);
+    await uninstallAll(ctx, { yes: true });
+    expect(readPackage()).toMatchObject({
+      ...userFields,
+      dependencies: { "managed-dep": "2.0.0", "user-dep": "3.0.0" },
+    });
   });
 
   it("keeps a user-edited manifest when a journaled install fails and is retried", async () => {

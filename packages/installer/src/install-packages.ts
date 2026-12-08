@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { execSync, execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { InstallContext } from "./context.js";
 import { createShims, editShellRc } from "./path-shim.js";
 import { record, hashFile, readManifest as readInstallManifest, writeManifest } from "./manifest.js";
@@ -274,9 +276,9 @@ function installRuntimeDeps(
   runner: PnpmRunner,
 ): void {
   const pkgJson = path.join(orcyHome, "package.json");
-  const exists = fs.existsSync(pkgJson);
-  const existingPkg = exists
-    ? JSON.parse(fs.readFileSync(pkgJson, "utf-8"))
+  const previous = fs.existsSync(pkgJson) ? fs.readFileSync(pkgJson) : undefined;
+  const existingPkg = previous
+    ? JSON.parse(previous.toString("utf-8"))
     : { private: true, dependencies: {}, pnpm: { onlyBuiltDependencies: ["better-sqlite3"] } };
   // The destination is not a workspace, so a `workspace:` spec can never
   // resolve here. Drop the ones an earlier installer wrote into this manifest
@@ -288,7 +290,7 @@ function installRuntimeDeps(
 
   const manifest = readInstallManifest();
   const prior = manifest?.files.find((entry) => entry.path === pkgJson && entry.action === "created");
-  const managed = !exists || Boolean(prior?.hash && prior.hash === hashFile(pkgJson));
+  const managed = !previous || prior?.hash === createHash("sha256").update(previous).digest("hex");
   if (!managed) {
     // Relinquish any removal claim before touching the file. Even a failed
     // pnpm run can normalize the bytes back to the old hash. During a wizard
@@ -309,7 +311,24 @@ function installRuntimeDeps(
   fs.writeFileSync(pkgJson, JSON.stringify(existingPkg, null, 2));
 
   console.log("    Installing runtime dependencies...");
-  runPnpm(runner, ["install", "--prod"], { cwd: orcyHome });
+  try {
+    runPnpm(runner, ["install", "--prod"], { cwd: orcyHome });
+  } catch (error) {
+    if (managed) {
+      try {
+        const current = JSON.parse(fs.readFileSync(pkgJson, "utf-8"));
+        // Undo our write (including pnpm reformatting) so a retry still sees
+        // the prior baseline. Leave any intervening content changes in place.
+        if (isDeepStrictEqual(current, existingPkg)) {
+          if (previous) fs.writeFileSync(pkgJson, previous);
+          else fs.unlinkSync(pkgJson);
+        }
+      } catch {
+        console.warn(`    Could not restore ${pkgJson} after pnpm failed`);
+      }
+    }
+    throw error;
+  }
   console.log("    Runtime dependencies installed");
   // Only refresh the hash for a new or verified managed file. pnpm may
   // normalize its bytes, so hash the result after install.

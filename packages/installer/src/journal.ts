@@ -18,10 +18,11 @@ import { atomicWriteJson } from "./atomic-write.js";
  * TWO-FILE MODEL:
  *   - Journal  (~/.orcy/install-journal.json): transient, in-flight, per-step.
  *     Its PRESENCE on disk is the "install in progress / interrupted" signal.
- *   - Manifest (~/.orcy/install-manifest.json): committed ledger, written once
- *     on all-steps-done via {@link commitJournal}. The manifest path NEVER holds
- *     in-flight state — enforced structurally, since only `writeManifest` touches
- *     it, and only at the commit point.
+ *   - Manifest (~/.orcy/install-manifest.json): committed ledger. In-flight
+ *     artifacts reach it via {@link commitJournal}. The runtime package installer
+ *     can revoke an existing package.json removal claim before changing its
+ *     bytes. The revocation records preexisting user ownership, so it survives
+ *     failure or rollback even if pnpm normalizes the file to its old hash.
  *
  * ATOMIC WRITES: every journal write is temp + fsync + rename, mirroring
  *   manifest.ts's `writeManifest` exactly. The temp file lives in the SAME

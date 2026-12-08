@@ -55,8 +55,8 @@ export function writeManifest(m: Manifest): void {
 
 export function record(entry: ManifestEntry): void {
   // Journal-aware seam (P1.4): when an in-flight journal exists, redirect to
-  // the journal instead of the manifest. The manifest is written ONLY at
-  // commitJournal() — the manifest path never holds in-flight state (G1).
+  // the journal instead of persisting the in-flight entry. commitJournal()
+  // transfers completed entries to the manifest.
   if (journalExists()) {
     recordStep(entry);
     return;
