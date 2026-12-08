@@ -160,14 +160,14 @@ const taskRows = (title: string) =>
   getDb().select().from(tasks).where(eq(tasks.title, title)).all();
 
 it.each([
-  ["a lost response", (response: ServerResponse) => { response.destroy(); }],
-  ["an ambiguous 503", (response: ServerResponse) => { response.writeHead(503).end("Gateway error"); }],
+  ["a lost response", (response: ServerResponse) => { response.destroy(); }, "No response headers were received from the Orcy API."],
+  ["an ambiguous 503", (response: ServerResponse) => { response.writeHead(503).end("Gateway error"); }, "Server error (HTTP 503). Check the Orcy server logs."],
   ["an interrupted successful response", async (response: ServerResponse) => {
     response.writeHead(201, { "Content-Type": "application/json", "Content-Length": "100" });
     await new Promise<void>((resolve) => response.write('{"mission":', () => resolve()));
     response.destroy();
-  }],
-])("reports uncertainty after a Mission commits with %s", async (fault, respond) => {
+  }, "The Orcy API response body could not be read."],
+])("reports uncertainty after a Mission commits with %s", async (fault, respond, diagnostic) => {
   const title = `CLI Mission with ${fault}`;
   const { result, requests } = await throughProxy(respond, (url) =>
     cli(url, ["mission", "create", habitatId, title]),
@@ -181,6 +181,7 @@ it.each([
   expect(requests[0].method).toBe("POST");
   expect(missionRows(title)[0].createdBy).toBe(agentId);
   expect(result.stdout).toBe("");
+  expect(result.stderr.split("\n")[0]).toBe(diagnostic);
   expect(result.stderr).toMatch(/outcome is uncertain.*check.*before retrying/i);
 });
 

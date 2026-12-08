@@ -4,9 +4,16 @@ function formatError(err: unknown): string {
   if (!(err instanceof Error)) return String(err);
   if (err instanceof ApiClientError && err.outcomeUncertain) {
     const guidance = "The write outcome is uncertain. Check Orcy for the result before retrying.";
-    return err.status === 408
-      ? `Client error: ${err.message.slice("API 408: ".length)}\n${guidance}`
-      : guidance;
+    if (err.status === 408) {
+      return `Client error: ${err.message.slice("API 408: ".length)}\n${guidance}`;
+    }
+    if (err.status >= 500) {
+      return `Server error (HTTP ${err.status}). Check the Orcy server logs.\n${guidance}`;
+    }
+    const transport = err.message === "API 0: fetch failed"
+      ? "No response headers were received from the Orcy API."
+      : "The Orcy API response body could not be read.";
+    return `${transport}\n${guidance}`;
   }
 
   const msg = err.message;
