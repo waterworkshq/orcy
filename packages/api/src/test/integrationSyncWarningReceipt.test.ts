@@ -269,6 +269,7 @@ describe("integration sync warning receipts", () => {
       externalKey: "ORC-201",
       externalUrl: "https://linear.app/test/201",
       externalStatus: "open",
+      externalUpdatedAt: "2026-01-03T00:00:00Z",
     });
 
     const canceledNode = makeLinearNode("201", { name: "Won't fix", type: "canceled" });
@@ -290,6 +291,7 @@ describe("integration sync warning receipts", () => {
     const linkAfterFirst = linkRepo.getById(link.id)!;
     expect(linkAfterFirst).toMatchObject({
       externalStatus: "closed",
+      externalUpdatedAt: canceledNode.updatedAt,
       syncStatus: "warning",
       syncWarning: "Linear issue canceled; Orcy mission status was preserved",
     });

@@ -9,7 +9,7 @@ import * as missionEventRepo from "../repositories/events/event-feature.js";
 import * as taskRepo from "../repositories/task.js";
 import * as candidateRepo from "../repositories/externalIntakeCandidate.js";
 import * as syncRunRepo from "../repositories/integrationSyncRun.js";
-import { syncConnection, syncExternalIssue } from "../services/integrations/syncService.js";
+import { promoteIntakeCandidate, syncConnection, syncExternalIssue } from "../services/integrations/syncService.js";
 import type { IssueProviderAdapter } from "../services/integrations/types.js";
 import type { ExternalIssue } from "@orcy/shared";
 import { tasks, columns as columnsTable, habitats } from "../db/schema/index.js";
@@ -480,6 +480,26 @@ describe("syncService — intake candidate path", () => {
     candidates = candidateRepo.listByHabitat(habitatId);
     expect(candidates).toHaveLength(1);
     expect(candidates[0].reviewStatus).toBe("ignored");
+  });
+
+  it("still applies Jira snapshots in delivery order to candidates and linked Missions", () => {
+    const connection = connectionRepo.getById(jiraConnectionId)!;
+    const newer = makeJiraIssue({ updatedAt: "2026-01-03T00:00:00Z" });
+    const older = makeJiraIssue({ title: "Earlier Jira snapshot", updatedAt: "2026-01-02T00:00:00Z" });
+    syncExternalIssue(connection, newer);
+    expect(syncExternalIssue(connection, older).action).toBe("updated");
+
+    const candidate = candidateRepo.findByConnectionAndExternalId(connection.id, newer.externalId)!;
+    expect(candidate).toMatchObject({ sourceTitle: older.title, externalUpdatedAt: older.updatedAt });
+    const { mission, link } = promoteIntakeCandidate({
+      candidateId: candidate.id, createdBy: "reviewer", verifyAccess: (id) => expect(id).toBe(habitatId),
+    });
+    expect(link.externalUpdatedAt).toBeNull();
+
+    syncExternalIssue(connection, newer);
+    expect(syncExternalIssue(connection, older).action).toBe("updated");
+    expect(missionRepo.getMissionById(mission.id)?.title).toBe(older.title);
+    expect(linkRepo.getById(link.id)?.externalUpdatedAt).toBe(older.updatedAt);
   });
 
   it("does not auto-ignore candidate that is already promoted", () => {

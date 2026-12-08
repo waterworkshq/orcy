@@ -6,6 +6,7 @@ import { resolveImportColumn } from "../../repositories/column.js";
 import * as candidateRepo from "../../repositories/externalIntakeCandidate.js";
 import * as linkRepo from "../../repositories/externalIssueLink.js";
 import * as missionRepo from "../../repositories/mission.js";
+import { githubIssueOrdering } from "./githubIssueOrdering.js";
 
 type Input =
   | { kind: "automatic"; connection: IntegrationConnection; issue: ExternalIssue; columnId: string }
@@ -13,6 +14,7 @@ type Input =
 
 type Result =
   | { kind: "existing"; link: NonNullable<ReturnType<typeof linkRepo.getById>> }
+  | { kind: "stale" }
   | { kind: "created"; mission: ReturnType<typeof missionRepo.createMissionWithClient>; link: NonNullable<ReturnType<typeof linkRepo.getById>>; candidate: ReturnType<typeof candidateRepo.getById> };
 
 function linkIdentityConflict(error: unknown): boolean {
@@ -46,12 +48,26 @@ export function admitWorkSourceMission(input: Input): Result {
       if (linkRepo.findByProviderAndExternalId(issue.provider, issue.externalId)) {
         throw conflict("External issue is already linked");
       }
+      let externalUpdatedAt: string | null | undefined = issue.updatedAt;
+      if (issue.provider === "github") {
+        // Review-only mode may have recorded a newer snapshot before auto-import was enabled.
+        const candidate = candidateRepo.findByConnectionAndExternalId(connection.id, issue.externalId);
+        const candidateWatermark = candidate?.provider === "github"
+          ? githubIssueOrdering(candidate.externalUpdatedAt).watermark
+          : undefined;
+        const ordering = githubIssueOrdering(issue.updatedAt, candidateWatermark);
+        if (ordering.stale) {
+          client.run(sql`COMMIT`);
+          return { kind: "stale" };
+        }
+        externalUpdatedAt = ordering.watermark;
+      }
       missionInput = { habitatId: connection.habitatId, columnId, title: issue.title,
         description: issue.body || "", priority: "medium", labels: [...issue.labels, `external:${issue.provider}`],
         createdBy: connection.createdBy };
       linkInput = { connectionId: connection.id, habitatId: connection.habitatId,
         provider: issue.provider, externalId: issue.externalId, externalKey: issue.externalKey,
-        externalUrl: issue.url, externalStatus: issue.status, externalUpdatedAt: issue.updatedAt,
+        externalUrl: issue.url, externalStatus: issue.status, externalUpdatedAt,
         providerLabels: issue.labels };
     } else {
       const candidate = candidateRepo.getById(input.candidateId);
@@ -71,6 +87,9 @@ export function admitWorkSourceMission(input: Input): Result {
       linkInput = { connectionId: candidate.connectionId, habitatId: candidate.habitatId,
         provider: candidate.provider, externalId: candidate.externalId, externalKey: candidate.externalKey,
         externalUrl: candidate.externalUrl, externalStatus: candidate.sourceStatus === "closed" ? "closed" : "open",
+        externalUpdatedAt: candidate.provider === "github"
+          ? githubIssueOrdering(candidate.externalUpdatedAt).watermark
+          : undefined,
         providerLabels: candidate.sourceLabels };
     }
 

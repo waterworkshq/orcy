@@ -52,8 +52,7 @@ export function create(input: {
   return result;
 }
 
-export function getById(id: string): ExternalIssueLink | null {
-  const db = getDb();
+export function getById(id: string, db = getDb()): ExternalIssueLink | null {
   const row = db
     .select()
     .from(externalIssueLinks)
@@ -117,11 +116,11 @@ export function update(
     syncStatus?: ExternalIssueLinkSyncStatus;
     syncWarning?: string | null;
   },
+  db = getDb(),
 ): ExternalIssueLink | null {
-  const db = getDb();
   const now = new Date().toISOString();
 
-  const existing = getById(id);
+  const existing = getById(id, db);
   if (!existing) return null;
 
   const values: Partial<typeof externalIssueLinks.$inferInsert> = { updatedAt: now };
@@ -137,5 +136,5 @@ export function update(
   } catch (err) {
     throw repositoryUpdateError("externalIssueLink", err as Error, id);
   }
-  return getById(id);
+  return getById(id, db);
 }
