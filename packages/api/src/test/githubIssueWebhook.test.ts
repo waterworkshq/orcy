@@ -398,6 +398,72 @@ describe("GitHub issue snapshot ordering", () => {
     expect(candidateRepo.getById(candidate.id)).toEqual(promoted.candidate);
   });
 
+  it("skips stale opens and closed issues after the auto-import toggle", () => {
+    const connection = connect(false);
+    deliverReopen();
+    const candidate = candidateRepo.findByConnectionAndExternalId(connection.id, externalId)!;
+    connectionRepo.update(connection.id, { autoImport: true });
+
+    deliver("closed", { updated_at: "2026-01-04T00:00:00Z", state: "closed" });
+    deliver("edited", { updated_at: olderTime, title: "Old open snapshot" });
+
+    expect(candidateRepo.getById(candidate.id)).toEqual(candidate);
+    expect(linkRepo.findByConnectionAndExternalId(connection.id, externalId)).toBeNull();
+    expect(missionRepo.getMissionsByHabitatId(habitatId).missions).toEqual([]);
+    expect(getDb().select().from(missionEvents).all()).toEqual([]);
+  });
+
+  it.each([
+    { delivery: "equal-time", timestamp: "2026-01-02T19:00:00-05:00", watermark: "2026-01-02T19:00:00-05:00" },
+    { delivery: "later", timestamp: "2026-01-04T00:00:00Z", watermark: "2026-01-04T00:00:00Z" },
+    { delivery: "undated", timestamp: undefined, watermark: newerTime },
+    { delivery: "invalid-time", timestamp: "2026-02-30T00:00:00Z", watermark: newerTime },
+  ])("admits a $delivery snapshot with the known provider time after the toggle", ({ timestamp, watermark }) => {
+    const connection = connect(false);
+    deliverReopen();
+    const candidate = candidateRepo.findByConnectionAndExternalId(connection.id, externalId)!;
+    connectionRepo.update(connection.id, { autoImport: true });
+
+    deliver("edited", { updated_at: timestamp, title: "Admitted edit" });
+
+    const admitted = readLinkedState(connection.id);
+    expect(admitted.link).toMatchObject({ externalStatus: "open", externalUpdatedAt: watermark });
+    expect(admitted.mission).toMatchObject({ title: "Admitted edit", status: "not_started" });
+    expect(admitted.audit.map((event) => event.action)).toEqual(["created"]);
+
+    deliverOlderClose();
+
+    expect(readLinkedState(connection.id)).toEqual(admitted);
+    expect(candidateRepo.getById(candidate.id)).toEqual(candidate);
+  });
+
+  it("uses the candidate refresh that committed just before automatic admission began", () => {
+    const connection = connect(false);
+    deliver("opened", { updated_at: olderTime });
+    const candidate = candidateRepo.findByConnectionAndExternalId(connection.id, externalId)!;
+    connectionRepo.update(connection.id, { autoImport: true });
+
+    const db = getDb();
+    const run = db.run.bind(db);
+    // Model a candidate refresh completing just before SQLite takes the write reservation.
+    const begin = vi.spyOn(db, "run").mockImplementationOnce((query) => {
+      candidateRepo.update(candidate.id, { externalUpdatedAt: newerTime, sourceTitle: "Newer candidate" });
+      return run(query);
+    });
+    try {
+      deliver("edited", { updated_at: olderTime, title: "Delayed open" });
+    } finally {
+      begin.mockRestore();
+    }
+
+    expect(candidateRepo.getById(candidate.id)).toMatchObject({
+      externalUpdatedAt: newerTime, sourceTitle: "Newer candidate", reviewStatus: "new",
+    });
+    expect(linkRepo.findByConnectionAndExternalId(connection.id, externalId)).toBeNull();
+    expect(missionRepo.getMissionsByHabitatId(habitatId).missions).toEqual([]);
+    expect(getDb().select().from(missionEvents).all()).toEqual([]);
+  });
+
   it("accepts an open issue without a usable initial provider time", () => {
     const connection = connect(true);
     deliver("opened", { updated_at: "2026-02-30T00:00:00Z" });

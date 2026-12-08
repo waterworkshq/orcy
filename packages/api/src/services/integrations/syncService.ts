@@ -178,6 +178,9 @@ export function syncExternalIssue(
   }
 
   const admitted = admitWorkSourceMission({ kind: "automatic", connection, issue, columnId: col.columnId });
+  if (admitted.kind === "stale") {
+    return { action: "skipped", missionId: "", linkId: "" };
+  }
   if (admitted.kind === "existing") {
     return updateLinkedMission(connection, issue, admitted.link.missionId, admitted.link.id, syncRunId);
   }
