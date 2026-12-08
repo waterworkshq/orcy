@@ -141,6 +141,18 @@ describe("boardSummaryService", () => {
 
     const summary = generateHabitatSummary("habitat-1", { since: "30d", includeDigest: true });
 
+    expect(repoMocks.getEventsByHabitatId).toHaveBeenCalledWith(
+      "habitat-1",
+      500,
+      0,
+      expect.objectContaining({ includeTotal: false }),
+    );
+    expect(repoMocks.getMissionEventsByHabitatId).toHaveBeenCalledWith(
+      "habitat-1",
+      500,
+      0,
+      expect.objectContaining({ includeTotal: false }),
+    );
     expect(summary?.recentActivity[1].missionNarratives).toEqual([]);
     expect(summary?.recentActivity[1].metrics).toMatchObject({
       missionsCompleted: 0,

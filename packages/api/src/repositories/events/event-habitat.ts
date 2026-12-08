@@ -43,6 +43,8 @@ export interface HabitatEventsFilters {
   actorId?: string;
   since?: string;
   until?: string;
+  /** Skip the separate full-window count(*) query when the caller only needs the bounded page (default: true). */
+  includeTotal?: boolean;
 }
 
 export function getEventsByHabitatId(
@@ -133,6 +135,10 @@ export function getEventsByHabitatId(
     metadata: row.metadata as Record<string, unknown>,
     timestamp: row.timestamp,
   }));
+
+  if (filters?.includeTotal === false) {
+    return { events: enrichedEvents, total: 0 };
+  }
 
   const totalResult = db
     .select({ count: count() })

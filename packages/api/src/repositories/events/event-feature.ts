@@ -135,6 +135,8 @@ export function getMissionEventsByMissionId(
 export interface MissionEventsFilters {
   since?: string;
   until?: string;
+  /** Skip the separate full-window count(*) query when the caller only needs the bounded page (default: true). */
+  includeTotal?: boolean;
 }
 
 export interface MissionEventPeriodCounts {
@@ -171,6 +173,10 @@ export function getMissionEventsByHabitatId(
     .all();
 
   const result = rows.map((row) => row.mission_events) as MissionEvent[];
+
+  if (filters?.includeTotal === false) {
+    return { events: result, total: 0 };
+  }
 
   const totalResult = db
     .select({ count: count() })

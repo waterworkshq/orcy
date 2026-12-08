@@ -214,6 +214,26 @@ describe("mission event repository", () => {
     expect(filtered.total).toBe(3);
     expect(filtered.events.map((e) => e.id)).toEqual(["m-new-completed", "m-old-updated", "m-old-created"]);
 
+    const selectSpy = vi.spyOn(getDb(), "select");
+    getMissionEventsByHabitatId(target.habitat.id, 2, 0, {
+      since: "2026-05-02T00:00:00.000Z",
+      until: "2026-05-20T00:00:00.000Z",
+    });
+    const callsWithTotal = selectSpy.mock.calls.length;
+    selectSpy.mockClear();
+
+    const withoutTotal = getMissionEventsByHabitatId(target.habitat.id, 2, 0, {
+      since: "2026-05-02T00:00:00.000Z",
+      until: "2026-05-20T00:00:00.000Z",
+      includeTotal: false,
+    });
+    const callsWithoutTotal = selectSpy.mock.calls.length;
+    selectSpy.mockRestore();
+
+    expect(withoutTotal.total).toBe(0);
+    expect(withoutTotal.events.map((e) => e.id)).toEqual(["m-new-completed", "m-old-updated"]);
+    expect(callsWithoutTotal).toBe(callsWithTotal - 1);
+
     const counts = getMissionEventCountsByPeriods(target.habitat.id, [
       { period: "recent", from: "2026-05-10T00:00:00.000Z", to: "2026-05-20T00:00:00.000Z" },
       { period: "older", from: "2026-05-02T00:00:00.000Z", to: "2026-05-10T00:00:00.000Z" },

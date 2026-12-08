@@ -271,6 +271,7 @@ function fetchHabitatEvents(
   const result = eventRepo.getEventsByHabitatId(habitatId, 500, 0, {
     since: sinceDate,
     until: untilDate,
+    includeTotal: false,
   });
   const sinceMs = Date.parse(sinceDate);
   const untilMs = Date.parse(untilDate);
@@ -299,6 +300,7 @@ function fetchMissionEvents(
   const result = eventRepo.getMissionEventsByHabitatId(habitatId, 500, 0, {
     since: sinceDate,
     until: untilDate,
+    includeTotal: false,
   });
   const sinceMs = Date.parse(sinceDate);
   const untilMs = Date.parse(untilDate);

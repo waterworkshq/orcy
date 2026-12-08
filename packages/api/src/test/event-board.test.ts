@@ -253,6 +253,28 @@ describe("event-board repository", () => {
       expect(result.total).toBe(1);
       expect(result.events.map((event) => event.id)).toEqual(["in-window"]);
     });
+
+    it("skips the total count query when includeTotal is false while preserving page order and default totals", () => {
+      const fixture = createHabitatFixture("Skip Total");
+      insertEvent({ id: "e1", taskId: fixture.task.id, action: "created", timestamp: "2026-01-01T00:00:00.000Z" });
+      insertEvent({ id: "e2", taskId: fixture.task.id, action: "claimed", timestamp: "2026-01-02T00:00:00.000Z" });
+      insertEvent({ id: "e3", taskId: fixture.task.id, action: "completed", timestamp: "2026-01-03T00:00:00.000Z" });
+
+      const selectSpy = vi.spyOn(getDb(), "select");
+      const withTotal = getEventsByHabitatId(fixture.habitat.id, 2, 0);
+      const callsWithTotal = selectSpy.mock.calls.length;
+      selectSpy.mockClear();
+
+      const withoutTotal = getEventsByHabitatId(fixture.habitat.id, 2, 0, { includeTotal: false });
+      const callsWithoutTotal = selectSpy.mock.calls.length;
+      selectSpy.mockRestore();
+
+      expect(withTotal.total).toBe(3);
+      expect(withTotal.events.map((e) => e.id)).toEqual(["e3", "e2"]);
+      expect(withoutTotal.total).toBe(0);
+      expect(withoutTotal.events.map((e) => e.id)).toEqual(["e3", "e2"]);
+      expect(callsWithoutTotal).toBe(callsWithTotal - 1);
+    });
   });
 
   describe("getTaskEventCountsByPeriods", () => {
