@@ -331,6 +331,38 @@ describe("event-board repository", () => {
       expect(() => periodRangeBounds([])).toThrow("periodRangeBounds requires at least one period");
       expect(getTaskEventCountsByPeriods(target.habitat.id, []).size).toBe(0);
     });
+
+    it("normalizes noncanonical stored ISO values equivalently to SQLite strftime", () => {
+      const target = createHabitatFixture("Noncanonical ISO Task");
+      const periods = [
+        { period: "older", from: "2025-12-07T00:00:00.000Z", to: "2025-12-08T00:00:00.000Z" },
+        { period: "newer", from: "2025-12-08T00:00:00.000Z", to: "2025-12-09T00:00:00.000Z" },
+        { period: "feb", from: "2025-02-28T00:00:00.000Z", to: "2025-03-01T00:00:00.000Z" },
+        { period: "mar", from: "2025-03-01T00:00:00.000Z", to: "2025-03-02T00:00:00.000Z" },
+      ];
+
+      insertEvent({ id: "t-24h", taskId: target.task.id, action: "created", timestamp: "2025-12-07T24:00:00.000Z" });
+      insertEvent({ id: "t-bad-sec", taskId: target.task.id, action: "created", timestamp: "2025-12-07T12:08:99.000Z" });
+      insertEvent({ id: "t-canon", taskId: target.task.id, action: "created", timestamp: "2025-12-08T12:08:00.000Z" });
+      insertEvent({ id: "t-nonleap", taskId: target.task.id, action: "completed", timestamp: "2025-02-29T12:00:00.000Z" });
+
+      const counts = getTaskEventCountsByPeriods(target.habitat.id, periods);
+      expect(counts.get("older")).toEqual({ tasksCompleted: 0, tasksCreated: 0, tasksRejected: 0 });
+      expect(counts.get("newer")).toEqual({ tasksCompleted: 0, tasksCreated: 2, tasksRejected: 0 });
+      expect(counts.get("feb")).toEqual({ tasksCompleted: 0, tasksCreated: 0, tasksRejected: 0 });
+      expect(counts.get("mar")).toEqual({ tasksCompleted: 1, tasksCreated: 0, tasksRejected: 0 });
+
+      const febPage = getEventsByHabitatId(target.habitat.id, 10, 0, {
+        since: "2025-02-28T00:00:00.000Z",
+        until: "2025-03-01T00:00:00.000Z",
+      });
+      expect(febPage.events).toEqual([]);
+      const marPage = getEventsByHabitatId(target.habitat.id, 10, 0, {
+        since: "2025-03-01T00:00:00.000Z",
+        until: "2025-03-02T00:00:00.000Z",
+      });
+      expect(marPage.events.map((e) => e.id)).toEqual(["t-nonleap"]);
+    });
   });
 
   describe("getHabitatStats", () => {

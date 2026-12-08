@@ -9,17 +9,13 @@ export interface EventCountPeriod {
   to: string;
 }
 
-/** Normalizes a stored event timestamp column to UTC ISO-8601 (`YYYY-MM-DDTHH:MM:SS.sssZ`) so `datetime('now')` space-separated defaults and offset strings compare as instants. Canonical `.toISOString()` values take a `GLOB` fast-path without invoking `strftime`. */
+/** Normalizes a stored event timestamp column to UTC ISO-8601 (`YYYY-MM-DDTHH:MM:SS.sssZ`) so `datetime('now')` space-separated defaults, explicit offsets, and noncanonical SQLite-valid values compare identically to `strftime`. */
 export function normalizedTimestampSql(timestampColumn: SQLiteColumn): SQL<string | null> {
-  return sql<string | null>`CASE
-    WHEN ${timestampColumn} GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'
-    THEN ${timestampColumn}
-    ELSE strftime('%Y-%m-%dT%H:%M:%fZ', CASE
-      WHEN substr(${timestampColumn}, -5, 1) IN ('+', '-') AND substr(${timestampColumn}, -4) NOT GLOB '*[^0-9]*'
-      THEN substr(${timestampColumn}, 1, length(${timestampColumn}) - 2) || ':' || substr(${timestampColumn}, -2)
-      ELSE ${timestampColumn}
-    END)
-  END`;
+  return sql<string | null>`strftime('%Y-%m-%dT%H:%M:%fZ', CASE
+    WHEN substr(${timestampColumn}, -5, 1) IN ('+', '-') AND substr(${timestampColumn}, -4) NOT GLOB '*[^0-9]*'
+    THEN substr(${timestampColumn}, 1, length(${timestampColumn}) - 2) || ':' || substr(${timestampColumn}, -2)
+    ELSE ${timestampColumn}
+  END)`;
 }
 
 export function normalizeTimestampBound(value: string): string {

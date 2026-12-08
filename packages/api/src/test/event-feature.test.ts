@@ -255,5 +255,26 @@ describe("mission event repository", () => {
     ]);
     expect(normalizedCounts.get("recent")).toEqual({ missionsCompleted: 1, missionsCreated: 1 });
     expect(normalizedCounts.get("older")).toEqual({ missionsCompleted: 0, missionsCreated: 1 });
+
+    // Noncanonical stored ISO values (24:00 rollover, invalid seconds, non-leap Feb 29) match SQLite strftime semantics
+    db.insert(missionEvents)
+      .values([
+        { id: "m-24h", missionId: target.mission.id, actorType: "agent", actorId: "a1", action: "created", metadata: {}, timestamp: "2025-12-07T24:00:00.000Z" },
+        { id: "m-bad-sec", missionId: target.mission.id, actorType: "agent", actorId: "a1", action: "created", metadata: {}, timestamp: "2025-12-07T12:08:99.000Z" },
+        { id: "m-canon", missionId: target.mission.id, actorType: "agent", actorId: "a1", action: "created", metadata: {}, timestamp: "2025-12-08T12:08:00.000Z" },
+        { id: "m-nonleap", missionId: target.mission.id, actorType: "agent", actorId: "a1", action: "completed", metadata: {}, timestamp: "2025-02-29T12:00:00.000Z" },
+      ])
+      .run();
+
+    const noncanonicalCounts = getMissionEventCountsByPeriods(target.habitat.id, [
+      { period: "older", from: "2025-12-07T00:00:00.000Z", to: "2025-12-08T00:00:00.000Z" },
+      { period: "newer", from: "2025-12-08T00:00:00.000Z", to: "2025-12-09T00:00:00.000Z" },
+      { period: "feb", from: "2025-02-28T00:00:00.000Z", to: "2025-03-01T00:00:00.000Z" },
+      { period: "mar", from: "2025-03-01T00:00:00.000Z", to: "2025-03-02T00:00:00.000Z" },
+    ]);
+    expect(noncanonicalCounts.get("older")).toEqual({ missionsCompleted: 0, missionsCreated: 0 });
+    expect(noncanonicalCounts.get("newer")).toEqual({ missionsCompleted: 0, missionsCreated: 2 });
+    expect(noncanonicalCounts.get("feb")).toEqual({ missionsCompleted: 0, missionsCreated: 0 });
+    expect(noncanonicalCounts.get("mar")).toEqual({ missionsCompleted: 1, missionsCreated: 0 });
   });
 });
