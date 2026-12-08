@@ -83,7 +83,6 @@ export interface FindingTriageFilters {
 }
 
 const DEFAULT_LIST_LIMIT = 100;
-const findingPageOrder = [desc(findingTriage.createdAt), asc(findingTriage.id)] as const;
 
 function rowToFindingTriage(row: Record<string, unknown>): FindingTriage {
   const rawCorroborating = row.corroboratingPulseIds as string | null;
@@ -282,7 +281,7 @@ function readFindingPage(scope: SQL | undefined) {
     .select()
     .from(findingTriage)
     .where(scope)
-    .orderBy(...findingPageOrder)
+    .orderBy(desc(findingTriage.createdAt), asc(findingTriage.id))
     .limit(DEFAULT_LIST_LIMIT + 1)
     .all();
   return {
@@ -300,12 +299,18 @@ export function findInvestigationByCluster(habitatId: string, clusterKey: string
     inArray(findingTriage.status, ["open", "triaged", "in_progress"]),
   );
   const page = readFindingPage(scope);
-  // Match the row mapper for older records with null, malformed, or non-array JSON.
+  // Legacy projections may include the source Pulse. Count the source once
+  // per finding and ignore malformed or non-array legacy projections.
   const corroborating = findingTriage.corroboratingPulseIds;
   const total = db
     .select({
-      signalCount: sql<number>`coalesce(sum(1 + case when json_valid(${corroborating})
-        then json_array_length(${corroborating}) else 0 end), 0)`,
+      signalCount: sql<number>`coalesce(sum(1 + case when json_valid(${corroborating}) then
+        case when json_type(${corroborating}) = 'array' then (
+          select count(distinct evidence.value)
+          from json_each(${corroborating}) as evidence
+          where evidence.type = 'text' and evidence.value <> ${findingTriage.pulseId}
+        ) else 0 end
+      else 0 end), 0)`,
     })
     .from(findingTriage)
     .where(scope)
@@ -319,7 +324,7 @@ export function findInvestigationByCluster(habitatId: string, clusterKey: string
     })
     .from(findingTriage)
     .where(and(scope, isNotNull(findingTriage.admittedByTriageMissionId)))
-    .orderBy(...findingPageOrder)
+    .orderBy(desc(findingTriage.createdAt), asc(findingTriage.id))
     .get();
   return {
     ...page,

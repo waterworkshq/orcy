@@ -375,6 +375,7 @@ function seedScaleFinding(
     | "createdAt"
     | "bucket"
     | "triageMissionId"
+    | "corroboratingPulseIds"
   >,
 ) {
   const pulse = pulseRepo.createPulse({
@@ -391,7 +392,7 @@ function seedScaleFinding(
     .values({
       ...row,
       pulseId: pulse.id,
-      corroboratingPulseIds: JSON.stringify([pulse.id]),
+      corroboratingPulseIds: row.corroboratingPulseIds ?? JSON.stringify([pulse.id]),
     })
     .run();
 }
@@ -619,6 +620,17 @@ describe("orcy_triage — served MCP wire (six-action restoration)", () => {
 
     const older = "2001-01-01T00:00:00.000Z";
     const newer = "2099-01-01T00:00:00.000Z";
+    const corroboration = pulseRepo.createPulse({
+      habitatId,
+      scope: "habitat",
+      fromType: "agent",
+      fromId: mcpAgentId,
+      signalType: "finding",
+      subject: clusterKey,
+      metadata: { findingKind: "triaged-kind" },
+    });
+    // Modern admissions keep their source in pulseId and only other Pulses
+    // in the projection. The seedAdmittedFinding row above includes its source.
     seedScaleFinding({
       id: "selected-triaged",
       habitatId,
@@ -626,6 +638,7 @@ describe("orcy_triage — served MCP wire (six-action restoration)", () => {
       findingKind: "triaged-kind",
       status: "triaged",
       createdAt: older,
+      corroboratingPulseIds: JSON.stringify([corroboration.id]),
     });
     seedScaleFinding({
       id: "selected-in-progress",
@@ -635,6 +648,7 @@ describe("orcy_triage — served MCP wire (six-action restoration)", () => {
       status: "in_progress",
       createdAt: older,
       triageMissionId: anchorMissionId,
+      corroboratingPulseIds: "[]",
     });
     seedScaleFinding({
       id: "selected-retired",
@@ -684,7 +698,7 @@ describe("orcy_triage — served MCP wire (six-action restoration)", () => {
     ]);
     expect(details).toMatchObject({
       status: "under_investigation",
-      signalCount: 6,
+      signalCount: 4,
       clusterMissionId: admittedByTriageMissionId,
       investigationProvenance: {
         findingId: admittedId,
@@ -705,7 +719,7 @@ describe("orcy_triage — served MCP wire (six-action restoration)", () => {
     const foreignDetails = parseToolPayload(foreign);
     expect(foreignDetails).toMatchObject({
       status: "awaiting_triage",
-      signalCount: 2,
+      signalCount: 1,
       clusterMissionId: null,
       investigationProvenance: null,
     });
@@ -815,7 +829,7 @@ describe("orcy_triage — served MCP wire (six-action restoration)", () => {
     const payload = parseToolPayload(partial);
     expect(payload).toMatchObject({
       status: "under_investigation",
-      signalCount: 202,
+      signalCount: 101,
       clusterMissionId: admittedByTriageMissionId,
       investigationProvenance: {
         findingId: admittedId,

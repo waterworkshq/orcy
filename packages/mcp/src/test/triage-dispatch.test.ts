@@ -80,7 +80,7 @@ describe("orcy_triage dispatch", () => {
   it("AC-FINDING-9: investigate returns cluster context for a specified clusterKey", async () => {
     const client = createMockClient({
       getTriageClusterFindings: async () => ({
-        findingsPage: { limit: 100, partial: false },
+        findingsPage: { limit: 1, partial: true },
         signalCount: 5,
         status: "under_investigation",
         investigationProvenance: {
@@ -129,6 +129,7 @@ describe("orcy_triage dispatch", () => {
     expect(result.clusterKey).toBe("target-cluster#1");
     expect(result.signalCount).toBe(5);
     expect(result.status).toBe("under_investigation");
+    expect(result.findingsPage).toEqual({ limit: 1, partial: true });
     expect(result.openFindings).toHaveLength(1);
     // Canonical corrective-Mission projection (ADR-0048); the deprecated
     // triageMissionId alias is never projected.
@@ -153,6 +154,7 @@ describe("orcy_triage dispatch", () => {
     });
 
     expect(result.status).toBe("awaiting_triage");
+    expect(result.findingsPage).toEqual({ limit: 100, partial: false });
     expect(result.investigationNote).toContain("No active triage mission");
   });
 
