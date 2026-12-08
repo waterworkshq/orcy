@@ -376,14 +376,27 @@ describe("orcy task create-in-mission — publication payload and outcome report
     ]);
   });
 
-  it("points at the input when the API rejects it, and still names the key", async () => {
-    served(400, validation);
+  // The API answers `VALIDATION_ERROR` whether its schema refused the input or a
+  // database constraint refused the request. Neither is blamed on the caller's
+  // input, and neither line suggests an exact resend as the remedy.
+  it.each([
+    [400, validation],
+    [
+      400,
+      {
+        error: "Referenced resource does not exist",
+        code: "VALIDATION_ERROR",
+        details: { sqliteCode: "SQLITE_CONSTRAINT_FOREIGNKEY" },
+      },
+    ],
+  ])("points at the reported problem when the API rejects a request (%i)", async (status, body) => {
+    served(status, body);
     const result = await run("--attempt-key", "resume-1");
     expect(result.exited).toBe(true);
     expect(result.stderr).toEqual([
-      "The API rejected this input; correct it before rerunning. To resend it exactly as given, rerun " +
-        "the same command with --attempt-key resume-1.",
-      `Client error: ${JSON.stringify(validation)}`,
+      "The API rejected this request as invalid; correct the reported problem before rerunning. " +
+        "To resend it exactly as given, rerun the same command with --attempt-key resume-1.",
+      `Client error: ${JSON.stringify(body)}`,
     ]);
   });
 

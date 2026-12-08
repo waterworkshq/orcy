@@ -36,7 +36,11 @@ function refusedPublication(err: unknown): Record<string, unknown> | null {
   return typeof body?.outcome === "string" && typeof body?.attemptId === "string" ? body : null;
 }
 
-/** Whether the API's own validation refused the input, as for an unknown priority. */
+/**
+ * Whether the API answered that the request was invalid. Its schema refusing
+ * the input (an unknown priority) and a database constraint refusing the
+ * request are both served as `VALIDATION_ERROR`.
+ */
 function inputRejected(err: unknown): boolean {
   return errorBody(err)?.code === "VALIDATION_ERROR";
 }
@@ -50,7 +54,7 @@ function inputRejected(err: unknown): boolean {
 function failureNote(err: unknown, attemptKey: string): string {
   const resend = `rerun the same command with --attempt-key ${attemptKey}.`;
   if (inputRejected(err)) {
-    return `The API rejected this input; correct it before rerunning. To resend it exactly as given, ${resend}`;
+    return `The API rejected this request as invalid; correct the reported problem before rerunning. To resend it exactly as given, ${resend}`;
   }
   return answeredWithRefusal(err)
     ? `To resend this exact input without creating a second Task, ${resend}`

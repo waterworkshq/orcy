@@ -333,14 +333,16 @@ describe("orcy task create-in-mission through the served publication route", () 
     expect(tasksOf(validationMissionId)).toEqual([]);
   }, 60_000);
 
-  it("points at the input the API rejected, and still names the key", async () => {
+  it("points at the reported problem the API rejected, and still names the key", async () => {
     const rejected = await cli(
       ["task", "create-in-mission", missionId, "Invalid priority", "--priority", "urgent"],
       { key: apiKey },
     );
     expect(rejected.code).toBe(1);
     expect(rejected.stdout).toBe("");
-    expect(rejected.stderr).toContain("The API rejected this input; correct it before rerunning.");
+    expect(rejected.stderr).toContain(
+      "The API rejected this request as invalid; correct the reported problem before rerunning.",
+    );
     expect(rejected.stderr).toContain("VALIDATION_ERROR");
     expect(rejected.stderr).toMatch(/--attempt-key [\da-f-]{36}\./);
     expect(tasksOf(missionId).filter((task) => task.title === "Invalid priority")).toEqual([]);
