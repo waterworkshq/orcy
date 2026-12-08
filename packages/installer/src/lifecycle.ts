@@ -52,7 +52,10 @@ export async function migrateLegacyInstallation(ctx: InstallContext): Promise<bo
   // Migration would move this journal into the active path before recording
   // new service and config artifacts. Recover it in its original home first.
   const legacyJournal = path.join(legacyHome, path.basename(journalPath()));
-  const recovery = `Resolve ${legacyJournal} with the installer for that legacy installation before retrying update.`;
+  const recovery =
+    `The wizard's --recover only checks ${journalPath()}. ` +
+    `Back up ${legacyHome} and reconcile the changes recorded in ${legacyJournal} against the legacy install manifest. ` +
+    "Once reconciled, archive the journal outside the legacy installation and retry update.";
   if (inspectJournal(legacyJournal, recovery)) {
     throw new Error(`Update blocked: unresolved legacy installation journal. ${recovery}`);
   }

@@ -179,7 +179,7 @@ it("blocks update when the journal entry exists but is unreadable as a file", as
   expect(fs.lstatSync(journalPath()).isDirectory()).toBe(true);
 });
 
-it("preserves a legacy journal and runtime before migration can move or write either ledger", async () => {
+it("preserves a legacy journal before migration and allows retry after it is reconciled and archived", async () => {
   createJournal({ components: ["cli"] });
   recordStep({ path: path.join(orcyHome(), "partial-install"), action: "created" });
   const legacy = path.join(tempHome(), ".kanban");
@@ -189,8 +189,21 @@ it("preserves a legacy journal and runtime before migration can move or write ei
   const legacyFiles = files.map((file) => path.join(legacy, path.relative(orcyHome(), file)));
   const commandsBefore = execLog().length;
 
-  await expect(updateInstall(getContext())).rejects.toThrow(/legacy installation journal.*\.kanban/s);
+  await expect(updateInstall(getContext())).rejects.toThrow(
+    /legacy installation journal.*--recover only checks.*Back up.*reconcile.*archive.*retry/s,
+  );
   expect(fs.existsSync(orcyHome())).toBe(false);
   expect(snapshot(legacyFiles)).toEqual(before);
   expect(execLog()).toHaveLength(commandsBefore);
+
+  // The journal's only step refers to an absent artifact. Nothing needs
+  // reversing, so the operator can archive the reconciled journal.
+  const archive = path.join(tempHome(), "legacy-journal.archive.json");
+  fs.renameSync(path.join(legacy, path.basename(journalPath())), archive);
+  serveRelease("2.0.0");
+  await updateInstall(getContext());
+  expect(fs.existsSync(legacy)).toBe(false);
+  expect(fs.existsSync(journalPath())).toBe(false);
+  expect(fs.readFileSync(archive)).toEqual(before[before.length - 1]);
+  expect(fs.readFileSync(api, "utf8")).toContain("2.0.0");
 });
