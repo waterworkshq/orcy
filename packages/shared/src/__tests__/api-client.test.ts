@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { createApiClient, ApiClientError } from '../api-client.js';
+import { createApiClient, ApiClientError, type RequestOptions } from '../api-client.js';
 
 const BASE_URL = 'http://localhost:9999';
 
@@ -186,21 +186,34 @@ describe('createApiClient', () => {
       expect(mockFetch).toHaveBeenCalledTimes(1);
     });
 
+    it('sends no request when the body of a replay-safe write fails to serialize', async () => {
+      const mockFetch = vi.spyOn(globalThis, 'fetch')
+        .mockResolvedValue(new Response(null, { status: 204 }));
+      const cause = new TypeError('Cannot serialize this body');
+      const client = createApiClient({ ...config, replayPolicy: 'safe-methods' });
+      const result = await client.request('POST', '/write', {
+        body: { toJSON() { throw cause; } },
+        replayPolicy: 'replay-safe',
+      }).then(() => undefined, (error: unknown) => error);
+      expect(mockFetch).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ status: 0, cause });
+    });
+
     it('retains the first body and key throughout an explicit replay', async () => {
       const body = { title: 'original' };
       const headers = { 'Idempotency-Key': 'original' };
+      const options: RequestOptions = { body, headers, replayPolicy: 'replay-safe' };
       const mockFetch = vi.spyOn(globalThis, 'fetch').mockImplementationOnce(async () => {
         body.title = 'modified';
+        options.body = undefined;
         headers['Idempotency-Key'] = 'modified';
         return new Response('Unavailable', { status: 503 });
       }).mockResolvedValueOnce(new Response(null, { status: 204 }));
       const client = createApiClient({ ...config, replayPolicy: 'safe-methods' });
-      await expect(client.request('POST', '/write', {
-        body, headers, replayPolicy: 'replay-safe',
-      })).resolves.toBeUndefined();
+      await expect(client.request('POST', '/write', options)).resolves.toBeUndefined();
       expect(mockFetch).toHaveBeenNthCalledWith(2, `${BASE_URL}/write`, expect.objectContaining({
         body: '{"title":"original"}',
-        headers: expect.objectContaining({ 'Idempotency-Key': 'original' }),
+        headers: expect.objectContaining({ 'Idempotency-Key': 'original', 'Content-Type': 'application/json' }),
       }));
     });
   });

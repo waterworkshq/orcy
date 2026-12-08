@@ -102,15 +102,17 @@ export function createApiClient(config: ApiClientConfig): ApiClient {
     const url = `${base}${path}`;
     const policy = options?.replayPolicy ?? defaultReplayPolicy;
     const canReplay = policy !== "safe-methods" || /^(GET|HEAD|OPTIONS)$/i.test(method);
-    const replayHeaders = policy === "replay-safe" ? { ...options?.headers } : undefined;
+    const requestOptions = policy === "replay-safe"
+      ? { body: options?.body, headers: { ...options?.headers } }
+      : options;
     let body: string | undefined;
     let lastError: unknown;
 
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       const headers: Record<string, string> = {
-        ...(replayHeaders ?? options?.headers),
+        ...requestOptions?.headers,
       };
-      if (options?.body !== undefined) {
+      if (requestOptions?.body !== undefined) {
         headers["Content-Type"] = "application/json";
       }
 
@@ -120,7 +122,7 @@ export function createApiClient(config: ApiClientConfig): ApiClient {
 
       try {
         if (attempt === 0 || policy !== "replay-safe") {
-          body = options?.body !== undefined ? JSON.stringify(options.body) : undefined;
+          body = requestOptions?.body !== undefined ? JSON.stringify(requestOptions.body) : undefined;
         }
         fetchStarted = true;
         const response = await fetch(url, {
@@ -167,7 +169,11 @@ export function createApiClient(config: ApiClientConfig): ApiClient {
         if (err instanceof ApiClientError) {
           throw err;
         }
-        if (canReplay && attempt < maxRetries && isRetryable(err)) {
+        // A replay-safe request needs a serialized first attempt to replay.
+        if (
+          canReplay && (fetchStarted || policy !== "replay-safe") &&
+          attempt < maxRetries && isRetryable(err)
+        ) {
           const delay = getRetryDelay(attempt, baseDelay, maxDelay);
           clearTimeout(timeoutId);
           await new Promise((resolve) => setTimeout(resolve, delay));
