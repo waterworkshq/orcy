@@ -7849,15 +7849,18 @@ Production lifecycle writes go through one lifecycle command kernel (`findingTri
 
 #### GET /triage/findings
 
-List finding triage records for a habitat.
+List finding triage records for a Habitat, with an optional exact-cluster investigation mode. Uses local actor authentication and Habitat access checks.
 
 | Query Param | Required | Description |
 |-------------|----------|-------------|
 | `habitatId` | Yes | Habitat UUID |
-| `status` | No | Filter by status: `open`, `triaged`, `in_progress`, `resolved`, `wontfix` |
-| `bucket` | No | Filter by routing bucket: `fix_now`, `defer_to_patch`, `defer_to_release`, `document_as_known_limitation`, `needs_investigation` |
+| `clusterKey` | No | Exact persisted cluster key. Selects investigation mode, which includes `open`, `triaged`, and `in_progress` findings. |
+| `status` | No | General mode filter: `open`, `triaged`, `in_progress`, `resolved`, `wontfix` |
+| `bucket` | No | General mode filter: `fix_now`, `defer_to_patch`, `defer_to_release`, `document_as_known_limitation`, `needs_investigation` |
 
-**Response:** `{ findings: FindingTriageView[] }`
+Both modes return `{ findings: FindingTriageView[], findingsPage: { limit: 100, partial: boolean } }`. The response contains up to 100 matching findings, ordered by creation time newest first, then by ID ascending. `partial` is true when additional matching findings exist. A general read can use `status` or `bucket` to narrow its result. Use the individual finding endpoint when you know the ID of an omitted finding. The list offers a single page.
+
+Investigation mode adds `signalCount`, `status`, and `investigationProvenance`. The count includes each active finding's source Pulse and its distinct additional corroborating Pulses, including findings outside the page. Status is `under_investigation` when an open cluster Investigation Mission junction exists in this Habitat, otherwise `awaiting_triage`. Provenance contains `{ findingId, admittedByTriageMissionId, admittedByInvestigationTaskId }` from the first eligible finding with an admitted Investigation Mission in the same ordering, even if that finding is outside the page. It is `null` when no eligible finding carries that Mission ID. `clusterKey` cannot be combined with `status` or `bucket` (400). Resolution history is retrieved separately through `GET /triage/resolutions`.
 
 #### GET /triage/findings/:id
 

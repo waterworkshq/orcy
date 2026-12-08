@@ -2620,14 +2620,32 @@ export class KanbanApiClient
   async listTriageFindings(
     habitatId: string,
     filters?: { status?: string; bucket?: string },
-  ): Promise<{ findings: Record<string, unknown>[] }> {
+  ): Promise<{ findings: Record<string, unknown>[]; findingsPage: { limit: number; partial: boolean } }> {
     const params = new URLSearchParams({ habitatId });
     if (filters?.status) params.set("status", filters.status);
     if (filters?.bucket) params.set("bucket", filters.bucket);
-    return this.request<{ findings: Record<string, unknown>[] }>(
-      "GET",
-      `/api/triage/findings?${params.toString()}`,
-    );
+    return this.request("GET", `/api/triage/findings?${params.toString()}`);
+  }
+
+  /** Reads a bounded active-findings page and the selected cluster's investigation facts. */
+  async getTriageClusterFindings(habitatId: string, clusterKey: string) {
+    const params = new URLSearchParams({ habitatId, clusterKey });
+    const response = await this.request<{
+      findings: Record<string, unknown>[];
+      findingsPage: { limit: number; partial: boolean };
+      signalCount: number;
+      status: "under_investigation" | "awaiting_triage";
+      investigationProvenance: {
+        findingId: string;
+        admittedByTriageMissionId: string;
+        admittedByInvestigationTaskId: string | null;
+      } | null;
+    }>("GET", `/api/triage/findings?${params.toString()}`);
+    // Older servers ignore the clusterKey query and return the Habitat-wide page.
+    if (response.investigationProvenance === undefined) {
+      throw new Error("The API does not support selected-cluster triage findings. Update the API server.");
+    }
+    return response;
   }
 
   /** Fetches a single finding triage record by id (v0.23 Triage). */

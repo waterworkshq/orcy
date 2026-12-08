@@ -35,8 +35,7 @@ function requireClusterKey(args: { clusterKey?: string }): string {
  * @requires TriageClient
  *
  * READ-ONLY cluster context for an agent performing an investigation. Composes
- * the cluster summary (from the top-clusters aggregation), the open/triaged
- * finding triage records for the cluster, and any historical resolution. Does
+ * the selected cluster's status, active findings and historical resolutions. Does
  * NOT create a mission — the signal_pattern_clustered scan already did that. If
  * no cluster mission exists yet, the response notes it so the agent can verify.
  *
@@ -161,9 +160,8 @@ export async function triageInvestigate(
     };
   }
 
-  const [topResp, findingsResp, resolutionsResp, roadmap] = await Promise.all([
-    client.getTopTriageClusters(habitatId),
-    client.listTriageFindings(habitatId),
+  const [cluster, resolutionsResp, roadmap] = await Promise.all([
+    client.getTriageClusterFindings(habitatId, clusterKey),
     client.getTriageResolutions(habitatId, clusterKey),
     // RM-14: the signal-cluster investigation only needs nextInLine + counts, not
     // the raw mission/edge arrays — summary mode bounds the payload on large habitats.
@@ -171,21 +169,11 @@ export async function triageInvestigate(
     client.getRoadmapContext(habitatId, true),
   ]);
 
-  const clusterSummary = topResp.clusters.find((c) => c.clusterKey === clusterKey);
-  const findings = findingsResp.findings.filter(
-    (f) => (f.clusterKey as string | undefined) === clusterKey,
-  );
-
-  const activeStatuses = new Set(["open", "triaged", "in_progress"]);
-  const openFindings = findings.filter((f) =>
-    activeStatuses.has((f.status as string | undefined) ?? ""),
-  );
-
   const affectedTaskIds = new Set<string>();
   const affectedMissionIds = new Set<string>();
   const agentIds = new Set<string>();
   const findingKinds = new Set<string>();
-  for (const f of findings) {
+  for (const f of cluster.findings) {
     const meta = (f.metadata as Record<string, unknown> | null) ?? {};
     const taskIds = Array.isArray(meta.affectedTaskIds) ? (meta.affectedTaskIds as string[]) : [];
     const missionIds = Array.isArray(meta.affectedMissionIds)
@@ -198,27 +186,23 @@ export async function triageInvestigate(
     if (typeof f.findingKind === "string") findingKinds.add(f.findingKind);
   }
 
-  const hasActiveMission = clusterSummary?.status === "under_investigation";
-  // ADR-0048 investigation identity: the cluster's investigation Mission is
-  // `admittedByTriageMissionId` — the bounded investigation container — NOT
-  // the corrective Mission (`correctiveMissionId`, separate provenance) and
-  // never the deprecated `triageMissionId` alias. Derived from the actual
-  // persisted field on an eligible finding; null when no finding carries an
-  // admitted investigation.
-  const clusterMissionId =
-    openFindings.find((f) => f.admittedByTriageMissionId)?.admittedByTriageMissionId ?? null;
+  const hasActiveMission = cluster.status === "under_investigation";
+  const { investigationProvenance } = cluster;
+  const clusterMissionId = investigationProvenance?.admittedByTriageMissionId ?? null;
 
   return {
     clusterKey,
     habitatId,
-    signalCount: clusterSummary?.signalCount ?? openFindings.length,
-    status: clusterSummary?.status ?? "awaiting_triage",
+    signalCount: cluster.signalCount,
+    status: cluster.status,
     clusterMissionId,
+    investigationProvenance,
+    findingsPage: cluster.findingsPage,
     findingKinds: [...findingKinds],
     affectedTaskIds: [...affectedTaskIds],
     affectedMissionIds: [...affectedMissionIds],
     agentIds: [...agentIds],
-    openFindings: openFindings.map((f) => ({
+    openFindings: cluster.findings.map((f) => ({
       id: f.id,
       pulseId: f.pulseId,
       clusterKey: f.clusterKey,
