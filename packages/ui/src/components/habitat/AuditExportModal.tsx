@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useId, useLayoutEffect, useRef, useState } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "../ui/Dialog.js";
 import { Button } from "../ui/Button.js";
 import { api } from "../../api/index.js";
@@ -14,6 +14,12 @@ interface AuditExportModalProps {
 
 export function AuditExportModal({ habitatId, open, onClose }: AuditExportModalProps) {
   const isSessionActive = useSessionLiveness();
+  const fieldId = useId();
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const [format, setFormat] = useState<"csv" | "json" | "jsonl">("csv");
   const [since, setSince] = useState("");
   const [until, setUntil] = useState("");
@@ -31,7 +37,7 @@ export function AuditExportModal({ habitatId, open, onClose }: AuditExportModalP
       if (actorType) params.actorType = actorType;
 
       const { blob, headers } = await api.audit.export(habitatId, params);
-      if (!isSessionActive()) return;
+      if (!mounted.current || !isSessionActive()) return;
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
@@ -55,10 +61,10 @@ export function AuditExportModal({ habitatId, open, onClose }: AuditExportModalP
       }
       onClose();
     } catch (err) {
-      if (!isSessionActive()) return;
+      if (!mounted.current || !isSessionActive()) return;
       notify.error((err as Error).message);
     } finally {
-      setExporting(false);
+      if (mounted.current) setExporting(false);
     }
   };
 
@@ -70,10 +76,8 @@ export function AuditExportModal({ habitatId, open, onClose }: AuditExportModalP
       <DialogContent>
         <div className="space-y-4">
           <div>
-            <label className="block text-xs font-semibold text-[var(--on-surface)] mb-1">
-              Format
-            </label>
-            <select
+            <label htmlFor={`${fieldId}-format`} className="block text-xs font-semibold text-[var(--on-surface)] mb-1">Format</label>
+            <select id={`${fieldId}-format`}
               value={format}
               onChange={(e) => setFormat(e.target.value as "csv" | "json" | "jsonl")}
               className="w-full bg-[var(--surface-container-high)] text-[var(--on-surface)] text-sm px-3 py-2 rounded border border-[var(--outline-variant)]"
@@ -86,10 +90,8 @@ export function AuditExportModal({ habitatId, open, onClose }: AuditExportModalP
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-semibold text-[var(--on-surface)] mb-1">
-                From
-              </label>
-              <input
+              <label htmlFor={`${fieldId}-from`} className="block text-xs font-semibold text-[var(--on-surface)] mb-1">From</label>
+              <input id={`${fieldId}-from`}
                 type="date"
                 value={since}
                 onChange={(e) => setSince(e.target.value)}
@@ -97,10 +99,8 @@ export function AuditExportModal({ habitatId, open, onClose }: AuditExportModalP
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-[var(--on-surface)] mb-1">
-                To
-              </label>
-              <input
+              <label htmlFor={`${fieldId}-to`} className="block text-xs font-semibold text-[var(--on-surface)] mb-1">To</label>
+              <input id={`${fieldId}-to`}
                 type="date"
                 value={until}
                 onChange={(e) => setUntil(e.target.value)}
@@ -110,10 +110,8 @@ export function AuditExportModal({ habitatId, open, onClose }: AuditExportModalP
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-[var(--on-surface)] mb-1">
-              Actions (comma-separated)
-            </label>
-            <input
+            <label htmlFor={`${fieldId}-actions`} className="block text-xs font-semibold text-[var(--on-surface)] mb-1">Actions (comma-separated)</label>
+            <input id={`${fieldId}-actions`}
               type="text"
               value={actions}
               onChange={(e) => setActions(e.target.value)}
@@ -123,10 +121,8 @@ export function AuditExportModal({ habitatId, open, onClose }: AuditExportModalP
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-[var(--on-surface)] mb-1">
-              Actor Type
-            </label>
-            <select
+            <label htmlFor={`${fieldId}-actor-type`} className="block text-xs font-semibold text-[var(--on-surface)] mb-1">Actor Type</label>
+            <select id={`${fieldId}-actor-type`}
               value={actorType}
               onChange={(e) => setActorType(e.target.value)}
               className="w-full bg-[var(--surface-container-high)] text-[var(--on-surface)] text-sm px-3 py-2 rounded border border-[var(--outline-variant)]"

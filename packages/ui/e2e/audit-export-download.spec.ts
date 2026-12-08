@@ -2,7 +2,7 @@
  * Issue #281 — the Audit Export dialog must save the attachment the server
  * serves, in every format it offers.
  *
- * The real dialog, session provider and toaster are bundled around the
+ * The routed Activity page, real dialog, session provider and toaster are bundled around the
  * production API client and transport (no services started) and clicked in
  * Chrome; the saved file is read back from disk. The attachments it receives
  * are byte recordings of the served audit export route (see the fixture's
@@ -56,17 +56,19 @@ const entry = `
   import React from "react";
   import { createRoot } from "react-dom/client";
   import { SessionStateProvider, useAccountSession } from "./src/lib/sessionState.tsx";
-  import { AuditExportModal } from "./src/components/habitat/AuditExportModal.tsx";
+  import { ActivityPage } from "./src/pages/ActivityPage.tsx";
+  import { MemoryRouter, Route, Routes } from "react-router-dom";
   import { GlassToaster } from "./src/components/ui/Toast.tsx";
   function Workspace() {
     const session = useAccountSession();
-    const [open, setOpen] = React.useState(true);
+
     return React.createElement(React.Fragment, null,
       React.createElement("button", { id: "switch-account", onClick: () => {
         session.logout();
         session.completeAuthentication(session.beginAuthentication(), "bob-token");
       } }, "Sign in as Bob"),
-      React.createElement(AuditExportModal, { habitatId: "${HABITAT_ID}", open, onClose: () => setOpen(false) }),
+      React.createElement(MemoryRouter, { initialEntries: ["/habitats/${HABITAT_ID}/activity"] },
+        React.createElement(Routes, null, React.createElement(Route, { path: "/habitats/:habitatId/activity", element: React.createElement(ActivityPage) }))),
       React.createElement(GlassToaster));
   }
   createRoot(document.getElementById("root")).render(
@@ -135,12 +137,16 @@ async function openWorkspace(page: Page, respond: () => Served | Promise<Served>
     if (url.pathname === "/") {
       return route.fulfill({ status: 200, contentType: "text/html", body: '<div id="root"></div>' });
     }
+    if (!url.pathname.endsWith("/audit/export")) {
+      return route.fulfill({ json: url.pathname.endsWith("/anomalies") ? { anomalies: [] } : { events: [], total: 0 } });
+    }
     requests.push({ method: request.method(), pathname: url.pathname, search: url.search, authorization: request.headers().authorization ?? null });
     const served = await respond();
     await route.fulfill({ status: served.status, headers: served.headers, body: served.body });
   });
   await page.goto("http://127.0.0.1/");
   await page.addScriptTag({ content: await bundle, type: "module" });
+  await page.getByRole("button", { name: "Export Audit Log" }).click();
   const dialog = page.getByRole("dialog", { name: "Export Audit Log" });
   await expect(dialog).toBeVisible();
   return {
@@ -160,8 +166,7 @@ const observed = (page: Page) => page.evaluate(() => {
 /** Selects the format and clicks Export. */
 async function exportAs(page: Page, format: Format): Promise<void> {
   const dialog = page.getByRole("dialog", { name: "Export Audit Log" });
-  // The dialog's labels are not associated with its controls, so they carry no accessible name.
-  await dialog.getByRole("combobox").nth(0).selectOption(format);
+  await dialog.getByLabel("Format").selectOption(format);
   await dialog.getByRole("button", { name: "Export", exact: true }).click();
 }
 

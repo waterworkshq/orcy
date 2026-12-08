@@ -6,6 +6,7 @@ import { useSSE } from "../hooks/useSSE.js";
 import { EVENTS_PAGE_SIZE, useHabitatAnomalies, useHabitatEventsInfinite } from "../lib/useHabitatData.js";
 import { queryKeys } from "../lib/queryKeys.js";
 import { Button } from "../components/ui/Button.js";
+import { AuditExportModal } from "../components/habitat/AuditExportModal.js";
 import {
   CheckCircle,
   XCircle,
@@ -156,6 +157,12 @@ export function ActivityPage() {
   const { habitatId } = useParams<{ habitatId: string }>();
   const openModal = useModalStore((s) => s.openModal);
   const [filter, setFilter] = useState<FilterType>("all");
+  const [exportHabitatId, setExportHabitatId] = useState<string | null>(null);
+  const [previousHabitatId, setPreviousHabitatId] = useState(habitatId);
+  if (previousHabitatId !== habitatId) {
+    setPreviousHabitatId(habitatId);
+    setExportHabitatId(null);
+  }
   const queryClient = useQueryClient();
 
   const anomaliesQuery = useHabitatAnomalies(habitatId);
@@ -263,7 +270,12 @@ export function ActivityPage() {
                 <h1 className="text-xl font-bold text-on-surface">Activity</h1>
               </div>
             </div>
-            {total > 0 && <span className="text-sm text-muted-foreground">{total} events</span>}
+            <div className="flex items-center gap-3">
+              {total > 0 && <span className="text-sm text-muted-foreground">{total} events</span>}
+              <Button variant="ghost" size="sm" onClick={() => setExportHabitatId(habitatId)}>
+                Export Audit Log
+              </Button>
+            </div>
           </div>
         </div>
       </header>
@@ -354,6 +366,9 @@ export function ActivityPage() {
           </div>
         )}
       </main>
+      {exportHabitatId === habitatId && (
+        <AuditExportModal habitatId={habitatId} open onClose={() => setExportHabitatId(null)} />
+      )}
     </div>
   );
 }

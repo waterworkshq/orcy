@@ -1,0 +1,76 @@
+import React from "react";
+import { afterEach, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
+import { ActivityPage } from "./ActivityPage.js";
+import { toast } from "sonner";
+
+vi.mock("../hooks/useSSE.js", () => ({ useSSE: () => {} }));
+vi.mock("../lib/useHabitatData.js", () => ({
+  EVENTS_PAGE_SIZE: 50,
+  useHabitatAnomalies: () => ({ data: { anomalies: [] } }),
+  useHabitatEventsInfinite: () => ({ data: { pages: [{ events: [], total: 0 }] } }),
+}));
+
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+function Navigation() {
+  const navigate = useNavigate();
+  return <><button onClick={() => navigate("/habitats/hab-2/activity")}>Other Habitat</button>
+    <button onClick={() => navigate("/habitats/hab-1/activity")}>Original Habitat</button></>;
+}
+
+it("opens the audit export from the Habitat Activity route with named controls", () => {
+  render(<QueryClientProvider client={new QueryClient()}><MemoryRouter initialEntries={["/habitats/hab-1/activity"]}>
+    <Routes><Route path="/habitats/:habitatId/activity" element={<ActivityPage />} /></Routes>
+  </MemoryRouter></QueryClientProvider>);
+  const trigger = screen.getByRole("button", { name: "Export Audit Log" });
+  trigger.focus();
+  fireEvent.click(trigger);
+  expect(screen.getByRole("dialog", { name: "Export Audit Log" })).toBeTruthy();
+  for (const name of ["Format", "From", "To", "Actions (comma-separated)", "Actor Type"]) {
+    expect(screen.getByLabelText(name)).toBeTruthy();
+  }
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByRole("dialog", { name: "Export Audit Log" })).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+});
+
+it("does not reopen an old dialog when navigating back to its Habitat", () => {
+  render(<QueryClientProvider client={new QueryClient()}><MemoryRouter initialEntries={["/habitats/hab-1/activity"]}>
+    <Navigation /><Routes><Route path="/habitats/:habitatId/activity" element={<ActivityPage />} /></Routes>
+  </MemoryRouter></QueryClientProvider>);
+  fireEvent.click(screen.getByRole("button", { name: "Export Audit Log" }));
+  fireEvent.click(screen.getByRole("button", { name: "Other Habitat", hidden: true }));
+  fireEvent.click(screen.getByRole("button", { name: "Original Habitat" }));
+  expect(screen.queryByRole("dialog", { name: "Export Audit Log" })).toBeNull();
+});
+
+it.each([false, true])("suppresses a retired Habitat export (failure=%s)", async (failure) => {
+  let resolve!: (response: Response) => void;
+  const pending = new Promise<Response>((done) => { resolve = done; });
+  vi.stubGlobal("fetch", vi.fn(() => pending));
+  const create = vi.fn();
+  vi.stubGlobal("URL", class extends URL { static createObjectURL = create; static revokeObjectURL = vi.fn(); });
+  const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  const success = vi.spyOn(toast, "success");
+  const error = vi.spyOn(toast, "error");
+  const warning = vi.spyOn(toast, "warning");
+  render(<QueryClientProvider client={new QueryClient()}><MemoryRouter initialEntries={["/habitats/hab-1/activity"]}>
+    <Navigation /><Routes><Route path="/habitats/:habitatId/activity" element={<ActivityPage />} /></Routes>
+  </MemoryRouter></QueryClientProvider>);
+  fireEvent.click(screen.getByRole("button", { name: "Export Audit Log" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Export$/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Other Habitat", hidden: true }));
+  fireEvent.click(screen.getByRole("button", { name: "Export Audit Log" }));
+  await act(async () => { resolve(failure
+    ? new Response(JSON.stringify({ error: "Old Habitat refusal" }), { status: 403 })
+    : new Response("id\n", { headers: { "X-Audit-Result-Truncated": "false", "X-Audit-Result-Partial": "false" } })); });
+  expect(create).not.toHaveBeenCalled();
+  expect(click).not.toHaveBeenCalled();
+  expect(success).not.toHaveBeenCalled();
+  expect(error).not.toHaveBeenCalled();
+  expect(warning).not.toHaveBeenCalled();
+  expect(screen.getByRole("dialog", { name: "Export Audit Log" })).toBeTruthy();
+});
