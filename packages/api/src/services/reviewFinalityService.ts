@@ -33,6 +33,7 @@ import {
   type ProjectedReviewerStatus,
   type ReviewRequirementRow,
 } from "../repositories/reviewSafety.js";
+import { createReviewAttemptEvent } from "../repositories/events/review-attempt-event.js";
 import { calculateAndSetCompletionMetrics } from "./timeTrackingService.js";
 import { getPersistedEffortMetricsForTask } from "../repositories/effortEntry.js";
 
@@ -46,7 +47,7 @@ export type ApproveReservationOutcome =
   | { outcome: "refused"; reason: string }
   | { outcome: "recorded_partial"; task: Task }
   | { outcome: "vetoed"; veto: PreVetoDecision }
-  | { outcome: "approved"; task: Task };
+  | { outcome: "approved"; task: Task; eventId: string };
 
 /**
  * The production final-only pre-veto, OWNED by this service (fixup-4
@@ -226,6 +227,27 @@ export function approveWithReservation(input: {
         return { outcome: "refused", reason: "requirement_unknown" } as const;
       }
 
+      const approve = (habitatId: string | null) => {
+        const ctx = mintTerminal(tx, taskId, requirement.reviewGeneration);
+        const task = terminalApproveCas(ctx);
+        if (!task) throw new Error("approve_terminal_cas_lost");
+        const event = createReviewAttemptEvent(
+          tx,
+          {
+            taskId,
+            action: "approved",
+            actorType: reviewerType,
+            actorId: reviewerId,
+            fromStatus: "submitted",
+            toStatus: "approved",
+            metadata: input.provenance ?? undefined,
+          },
+          requirement,
+          habitatId,
+        );
+        return { outcome: "approved", task, eventId: event.id } as const;
+      };
+
       const reviewerRows = tx
         .select()
         .from(taskReviewers)
@@ -246,10 +268,7 @@ export function approveWithReservation(input: {
           current: row,
         });
         if (veto) return { outcome: "vetoed", veto } as const;
-        const ctx = mintTerminal(tx, taskId, requirement.reviewGeneration);
-        const approved = terminalApproveCas(ctx);
-        if (!approved) throw new Error("approve_terminal_cas_lost");
-        return { outcome: "approved", task: approved } as const;
+        return approve(habitatId);
       }
 
       // ── Assigned-reviewer path: ACTOR admission first, always ────────────
@@ -331,10 +350,7 @@ export function approveWithReservation(input: {
         updateRawReviewerRow(tx, taskId, reviewerType, reviewerId, "approved");
       }
 
-      const ctx = mintTerminal(tx, taskId, requirement.reviewGeneration);
-      const approved = terminalApproveCas(ctx);
-      if (!approved) throw new Error("approve_terminal_cas_lost");
-      return { outcome: "approved", task: approved } as const;
+      return approve(habitatId);
     },
     { behavior: "immediate" },
   );

@@ -302,4 +302,150 @@ describe("WorkflowDagView", () => {
       expect(screen.getByText(/no gates/i)).toBeTruthy();
     });
   });
+
+  it("renders same-pair parallel gates with distinct paths and independently selects and unblocks the manual gate", async () => {
+    const parallelWorkflow = {
+      ...sampleWorkflow,
+      gates: [
+        {
+          id: "gate-manual",
+          workflowId: "wf-1",
+          upstreamTaskId: "task-a",
+          downstreamTaskId: "task-b",
+          gateType: "on_manual",
+          satisfied: false,
+          satisfiedAt: null,
+          satisfiedByEventId: null,
+          matchConfig: null,
+          condition: null,
+          recoveryTaskId: null,
+          recoveryDepth: null,
+        },
+        {
+          id: "gate-complete",
+          workflowId: "wf-1",
+          upstreamTaskId: "task-a",
+          downstreamTaskId: "task-b",
+          gateType: "on_complete",
+          satisfied: true,
+          satisfiedAt: "2026-06-21T11:00:00Z",
+          satisfiedByEventId: "evt-1",
+          matchConfig: null,
+          condition: null,
+          recoveryTaskId: null,
+          recoveryDepth: null,
+        },
+        {
+          id: "gate-approve",
+          workflowId: "wf-1",
+          upstreamTaskId: "task-b",
+          downstreamTaskId: "task-c",
+          gateType: "on_approve",
+          satisfied: false,
+          satisfiedAt: null,
+          satisfiedByEventId: null,
+          matchConfig: null,
+          condition: null,
+          recoveryTaskId: null,
+          recoveryDepth: null,
+        },
+      ],
+    };
+    mockGetForMission.mockResolvedValue(parallelWorkflow);
+
+    render(<WorkflowDagView missionId="m1" tasks={sampleTasks} isAdmin={true} />, {
+      wrapper: createWrapper(),
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("dag-gate-gate-manual")).toBeTruthy();
+    });
+
+    const manualEl = screen.getByTestId("dag-gate-gate-manual");
+    const completeEl = screen.getByTestId("dag-gate-gate-complete");
+    const approveEl = screen.getByTestId("dag-gate-gate-approve");
+
+    const paths = [
+      manualEl.querySelector("path")?.getAttribute("d"),
+      completeEl.querySelector("path")?.getAttribute("d"),
+      approveEl.querySelector("path")?.getAttribute("d"),
+    ];
+    expect(new Set(paths).size).toBe(3);
+
+    fireEvent.click(completeEl);
+    expect(screen.getByTestId("workflow-gate-panel").getAttribute("data-gate-id")).toBe(
+      "gate-complete",
+    );
+    expect(screen.getByTestId("gate-state").textContent).toBe("Satisfied");
+    expect(screen.queryByTestId("gate-unblock-btn")).toBeNull();
+
+    fireEvent.click(manualEl);
+    expect(screen.getByTestId("workflow-gate-panel").getAttribute("data-gate-id")).toBe(
+      "gate-manual",
+    );
+    expect(screen.getByTestId("gate-state").textContent).toBe("Waiting");
+    fireEvent.click(screen.getByTestId("gate-unblock-btn"));
+
+    await waitFor(() => {
+      expect(mockUnblockGate).toHaveBeenCalledWith("wf-1", "gate-manual");
+    });
+
+    fireEvent.keyDown(approveEl, { key: "Enter" });
+    expect(screen.getByTestId("workflow-gate-panel").getAttribute("data-gate-id")).toBe(
+      "gate-approve",
+    );
+    expect(approveEl.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("hides manual unblock for non-admin on parallel manual gate while allowing inspection", async () => {
+    const parallelWorkflow = {
+      ...sampleWorkflow,
+      gates: [
+        {
+          id: "gate-complete",
+          workflowId: "wf-1",
+          upstreamTaskId: "task-a",
+          downstreamTaskId: "task-b",
+          gateType: "on_complete",
+          satisfied: true,
+          satisfiedAt: "2026-06-21T11:00:00Z",
+          satisfiedByEventId: "evt-1",
+          matchConfig: null,
+          condition: null,
+          recoveryTaskId: null,
+          recoveryDepth: null,
+        },
+        {
+          id: "gate-manual",
+          workflowId: "wf-1",
+          upstreamTaskId: "task-a",
+          downstreamTaskId: "task-b",
+          gateType: "on_manual",
+          satisfied: false,
+          satisfiedAt: null,
+          satisfiedByEventId: null,
+          matchConfig: null,
+          condition: null,
+          recoveryTaskId: null,
+          recoveryDepth: null,
+        },
+      ],
+    };
+    mockGetForMission.mockResolvedValue(parallelWorkflow);
+
+    render(<WorkflowDagView missionId="m1" tasks={sampleTasks} isAdmin={false} />, {
+      wrapper: createWrapper(),
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("dag-gate-gate-manual")).toBeTruthy();
+    });
+
+    fireEvent.keyDown(screen.getByTestId("dag-gate-gate-manual"), { key: " " });
+    expect(screen.getByTestId("workflow-gate-panel").getAttribute("data-gate-id")).toBe(
+      "gate-manual",
+    );
+    expect(screen.queryByTestId("gate-unblock-btn")).toBeNull();
+    expect(screen.getByText(/Admin access required/)).toBeTruthy();
+  });
 });

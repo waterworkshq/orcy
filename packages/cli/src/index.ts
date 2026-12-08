@@ -15,6 +15,7 @@ import { registerIntegrationCommands } from "./commands/integration.js";
 import { registerDaemonCommands } from "./commands/daemon.js";
 import { registerSkillCommands } from "./commands/skill.js";
 import { registerTriageCommands } from "./commands/triage.js";
+import { registerAuthCommands } from "./commands/auth.js";
 
 const program = new Command();
 
@@ -35,6 +36,7 @@ registerIntegrationCommands(program);
 registerDaemonCommands(program);
 registerSkillCommands(program);
 registerTriageCommands(program);
+registerAuthCommands(program);
 
 program.parse(process.argv);
 

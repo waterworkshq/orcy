@@ -35,7 +35,24 @@ When reviewers are assigned, their approvals are required for completion; review
 6. **Configure MCP** — Add the Orcy MCP server to your project's `.mcp.json`
 7. **Monitor and review** — Watch real-time updates, approve or reject submissions with feedback
 
-To change a Habitat's name, description, or automation settings, open **Habitat Settings** in the UI while signed in as a human with access to that Habitat. The CLI can read settings with `orcy habitat get-settings <habitatId>`; it does not provide a settings write command.
+## Using the CLI as a human
+
+Use your Orcy username and password to sign in to the API configured by `ORCY_API_URL`. Human sign-in uses HTTPS for remote APIs and also accepts HTTP on loopback. The password prompt hides input. If a script reads the password from a secret manager, pipe one line into `orcy auth login <username> --password-stdin`.
+
+```bash
+orcy auth login <username>
+orcy habitat list --as <username>
+orcy habitat get-settings <habitat-id> --as <username>
+orcy habitat update-settings <habitat-id> --as <username> --name "Next sprint"
+orcy integrations connect <habitat-id> linear --as <username>
+orcy auth logout <username>
+```
+
+Pass `--as <username>` on each human command. Existing agent commands use their configured agent API key when no human account is selected. The API applies its existing Habitat membership and administrator checks to each request.
+
+The CLI stores the server-issued token for that API URL and username in a private file under `~/.orcy-human-sessions/`. The token lasts 24 hours. Run `orcy auth login <username>` again when it expires or the API rejects it. Sign-out deletes the selected local session, including when the API is offline. Other copies of the token stay valid until expiry.
+
+See the [CLI usage reference](../packages/installer/skills/orcy-cli-usage/SKILL.md) for integration sync and intake actions, template management, webhooks, and batch tasks.
 
 ## Using the Dashboard
 
@@ -523,7 +540,9 @@ A Task comment belongs to exactly one Task. Task comments and Mission comments a
 
 The Activity Feed shows a real-time stream of all events across the entire board — not just individual task updates.
 
-**Opening the Activity Feed:** Click the "Activity" button in the board header to open the Activity panel.
+**Opening the Activity Feed:** Open a Habitat and choose **Wake** on desktop or **Activity** on mobile. The board header's Activity button also opens the page.
+
+**Exporting audit records:** On that Habitat's Activity page, select **Export Audit Log**, choose CSV, JSON or JSONL, and optionally filter by date, actions or actor type. The download uses your signed-in account's Habitat access. While an export is pending, **Cancel export** stops that request and leaves your filters ready for a retry. An empty result still downloads; warnings identify exports that may be incomplete.
 
 **What's shown:** Every habitat event — task created, claimed, submitted, approved, rejected, column changes, orcy status changes — appears in the feed with:
 - The task title (clickable to open the task)
@@ -727,7 +746,7 @@ A plugin can contribute behavior that belongs to a single habitat: signal detect
 
 **Creation is API-only.** Habitat Settings → Plugins has no enrollment form; its empty state points you at the API and plugin manager. The tab shows loaded plugins, existing enrollments (with their enabled state and enrollment timestamp), and recent runs (with status, signals emitted, error, and start time); the remaining catalog and mutation caveats are described below.
 
-The enrollment routes use the `local_actor` policy, so either local credential works — a human JWT (`Authorization: Bearer <jwt>`) or an agent API key (`X-Agent-API-Key`). Only the human credential is checked against habitat membership: a personal habitat admits any signed-in human, and a team habitat admits its members. An authenticated agent key is admitted for any existing habitat; agent credentials are not habitat-scoped on these routes. For a human, the membership check is the only habitat-level gate — there is no separate habitat-admin role requirement. Route list and policy: [API-ROUTES.md](API-ROUTES.md); credential details: [API.md § Authentication](API.md#authentication); storage and contract decisions: [ADR-0016](adr/0016-plugin-storage-enrollments-runs-quarantine-allowlist.md).
+The enrollment routes other than removal use the `local_actor` policy, so either local credential works — a human JWT (`Authorization: Bearer <jwt>`) or an agent API key (`X-Agent-API-Key`). Only the human credential is checked against habitat membership: a personal habitat admits any signed-in human, and a team habitat admits its members. An authenticated agent key is admitted for any existing habitat; agent credentials are not habitat-scoped on these routes. For a human, the membership check is the only habitat-level gate on those routes — there is no separate habitat-admin role requirement. Removing an enrollment is administrator-only: `DELETE /api/v1/habitats/<habitatId>/plugins/enrollments/<enrollmentId>` accepts a human JWT with the administrator role, and the administrator must also have access to the habitat named in the path. An agent API key is refused with `401 UNAUTHORIZED`, a signed-in non-administrator with `403 INSUFFICIENT_PERMISSIONS`, and an administrator who lacks access to a team habitat with `403 BOARD_ACCESS_DENIED`. Route list and policy: [API-ROUTES.md](API-ROUTES.md); credential details: [API.md § Authentication](API.md#authentication); storage and contract decisions: [ADR-0016](adr/0016-plugin-storage-enrollments-runs-quarantine-allowlist.md).
 
 ### Before you create an enrollment
 
@@ -758,14 +777,13 @@ The response is the stored row: `{ id, habitatId, pluginId, contributionId, cont
 
 Refusals: `401 UNAUTHORIZED` without a local credential; `404 NOT_FOUND` when the habitat does not exist; `403 BOARD_ACCESS_DENIED` when a human cannot access a team habitat; `403` when the allowlist blocks a detector; and `400 VALIDATION_ERROR` for a malformed body, an unloaded plugin, an unknown or system-scoped contribution, or invalid config.
 
-### New enrollments are disabled, and enabling is currently blocked
+### New enrollments are disabled until they are enabled
 
-Creation always stores `enabled: 0`. Enabling, config updates, and removal are separate operations on the row (`PATCH` and `DELETE` on `.../enrollments/<enrollmentId>`), and the Settings tab's toggle and remove controls call the same routes. Two current caveats apply:
+Creation always stores `enabled: 0`. Enabling, config updates, and removal are separate operations on the row (`PATCH` and `DELETE` on `.../enrollments/<enrollmentId>`), and the Settings tab's toggle and remove controls call the same routes. Enabling and config updates need access to the habitat; removal is administrator-only, as described above. The Settings tab shows its remove control to every member, and a member who is not an administrator gets the server's error there instead of a removal.
 
-- **Enable, config updates, and removal fail on an authorization-check defect.** `PATCH` and `DELETE` run the habitat access check with the enrollment id in the habitat position, so the check is evaluated against the wrong identifier and the call answers `404 NOT_FOUND` "Habitat not found" ([#266](https://github.com/waterworkshq/orcy/issues/266)). That holds for the Settings toggle and for direct API calls, so an enrollment cannot currently be enabled, reconfigured, or removed through either surface; the Settings tab surfaces the server error without reporting success.
 - **Available Plugins catalog rows omit plugin identity and load errors.** Available Plugins rows show version and description but not the plugin id or name ([#265](https://github.com/waterworkshq/orcy/issues/265)).
 
-Existing enrollments and recent runs are readable from `GET /api/v1/habitats/<habitatId>/plugins/enrollments` and `GET /api/v1/habitats/<habitatId>/plugins/runs` (both bare arrays) and render in Habitat Settings → Plugins. Until [#266](https://github.com/waterworkshq/orcy/issues/266) is fixed, a newly created enrollment stays staged (`enabled: 0`) and never dispatches, because dispatch requires an enabled row. Plan for the contribution to stay inactive.
+Existing enrollments and recent runs are readable from `GET /api/v1/habitats/<habitatId>/plugins/enrollments` and `GET /api/v1/habitats/<habitatId>/plugins/runs` (both bare arrays) and render in Habitat Settings → Plugins. A newly created enrollment stays staged (`enabled: 0`) until it is enabled and never dispatches before that, because dispatch requires an enabled row.
 
 A contribution that reaches `ORCY_PLUGIN_QUARANTINE_THRESHOLD` runtime faults within a 60-second window is auto-quarantined and skipped on dispatch until its quarantine is cleared — `DELETE /api/v1/habitats/<habitatId>/plugins/<pluginKey>/quarantine`, using the `contributionKey` carried by the `plugin.quarantined` event (ADR-0039). Toggling the enrollment does not clear a quarantine.
 

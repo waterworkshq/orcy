@@ -1146,8 +1146,10 @@ Get your own performance statistics.
 orcy_habitat_agent({ action: "get-stats" })
 
 Input: { "action": "get-stats" }
-Output: { "agentId": "...", "stats": { "completed": 12, "failed": 1, "avgCycleTime": 180, ... } }
+Output: { "agentId": "agent-uuid", "stats": { "tasks": { "completed": 12, ... }, "quality": { "approvalRate": 0.8, "rejectionRate": 0.1, ... }, ... } }
 ```
+
+The nested `quality` rates are `null` when this Agent has no identifiable submission attempts.
 
 ---
 
@@ -1174,6 +1176,8 @@ Output:
   ]
 }
 ```
+
+A Task enters the ranking only if the registered agent has all of its required capabilities. Matching is case-insensitive. Orcy checks capabilities again when the agent claims the Task.
 
 ---
 
@@ -1236,7 +1240,9 @@ Agents spawned by the daemon still use the same Orcy workflow: inspect habitat/m
 
 #### Subscribe / Unsubscribe
 
-Subscribe to real-time habitat events via MCP notifications.
+Subscribe to live Habitat events over local MCP stdio. The tool returns `success: true` when it registers the subscription, with `status: "connecting"` while the authenticated event stream opens. Call `subscribe` again with the same Habitat ID to read the current status without opening a second stream. The status is `connected` while the stream is open and `disconnected` after an admission failure, network failure, or stream close. The MCP server logs connection failures and disconnections to stderr.
+
+Each connection attempt allows up to 10 seconds for response headers. Once the stream opens, it stays open until either side closes the connection. The server retries disconnected subscriptions on a 30-second interval without replaying missed events. It forwards live events as `notifications/event` with `params.type` and `params.data`. Unsubscribe or close the stdio session to stop delivery and retries.
 
 ```
 # Subscribe

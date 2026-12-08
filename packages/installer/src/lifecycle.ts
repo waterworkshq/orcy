@@ -3,13 +3,22 @@ import path from "node:path";
 import os from "node:os";
 import { execSync } from "node:child_process";
 import type { InstallContext } from "./context.js";
+import { withInstallTransaction } from "./install-transaction.js";
 import { ALL_WRITERS, removeMcpConfig, writeMcpConfig } from "./writers/index.js";
 import { injectIntoFile, removeFromFile } from "./markdown-injector.js";
-import { readManifest, writeManifest, hashFile, hashDir, type ManifestEntry } from "./manifest.js";
-import { journalExists, toManifestEntry, type Journal } from "./journal.js";
+import { readManifest, writeManifest, hashFile, hashDir, MANIFEST_ACTIONS, type ManifestEntry } from "./manifest.js";
+import {
+  JOURNAL_STEP_STATUSES,
+  JOURNAL_VERSION,
+  journalExists,
+  journalPath,
+  readJournal,
+  toManifestEntry,
+  type Journal,
+} from "./journal.js";
 import { removeShims, SENTINEL_START, SENTINEL_END } from "./path-shim.js";
 import { generateMcpServerBlock, readCredentials } from "./credentials.js";
-import { stopService, installService, uninstallService } from "./service-installer.js";
+import { stopService, installService, uninstallManagedService, uninstallService } from "./service-installer.js";
 import { generateEnvFile } from "./env-bootstrap.js";
 import { installSkills, determineSkillsToInstall } from "./skill-installer.js";
 
@@ -40,6 +49,17 @@ export async function migrateLegacyInstallation(ctx: InstallContext): Promise<bo
 
   if (!fs.existsSync(legacyHome)) return false;
   if (fs.existsSync(ctx.orcyHome)) return false;
+
+  // Migration would move this journal into the active path before recording
+  // new service and config artifacts. Recover it in its original home first.
+  const legacyJournal = path.join(legacyHome, path.basename(journalPath()));
+  const recovery =
+    `The wizard's --recover only checks ${journalPath()}. ` +
+    `Back up ${legacyHome} and reconcile the changes recorded in ${legacyJournal} against the legacy install manifest. ` +
+    "Once reconciled, archive the journal outside the legacy installation and retry update.";
+  if (inspectJournal(legacyJournal, recovery)) {
+    throw new Error(`Update blocked: unresolved legacy installation journal. ${recovery}`);
+  }
 
   console.log("\n==> Detected legacy ~/.kanban/ installation. Migrating...\n");
 
@@ -210,7 +230,64 @@ export async function migrateLegacyInstallation(ctx: InstallContext): Promise<bo
   return true;
 }
 
+function inspectJournal(file: string, recovery: string): fs.Stats | undefined {
+  try {
+    // Only ENOENT establishes absence. A symlink, directory, or inaccessible
+    // path must not be mistaken for a clean journal slot.
+    return fs.lstatSync(file, { throwIfNoEntry: false });
+  } catch (cause) {
+    throw new Error(`Update blocked: cannot inspect the installation journal. ${recovery}`, { cause });
+  }
+}
+
+function resolveJournalBeforeUpdate(): void {
+  const file = journalPath();
+  const recovery = `Inspect ${file} and resolve it with the installer wizard (interactively or with --recover) before retrying update.`;
+  const stat = inspectJournal(file, recovery);
+  if (!stat) return;
+
+  const journal = stat.isFile() ? readJournal() : null;
+  const manifest = readManifest();
+  // A completed step can match a much older install. The commit ID is
+  // written atomically with the new ledger before commitJournal unlinks it.
+  if (
+    journal?.version !== JOURNAL_VERSION ||
+    typeof journal.id !== "string" ||
+    journal.id.length === 0 ||
+    typeof journal.startedAt !== "string" ||
+    !Array.isArray(journal.components) ||
+    !Array.isArray(journal.steps) ||
+    !journal.steps.every(
+      (step, index) =>
+        step?.step === index &&
+        typeof step.ts === "string" &&
+        typeof step.path === "string" &&
+        MANIFEST_ACTIONS.includes(step.action) &&
+        JOURNAL_STEP_STATUSES.includes(step.status),
+    ) ||
+    !Array.isArray(manifest?.files) ||
+    !Array.isArray(manifest.components) ||
+    manifest.committedJournalId !== journal.id
+  ) {
+    throw new Error(`Update blocked: unresolved installation journal. ${recovery}`);
+  }
+
+  try {
+    fs.unlinkSync(file);
+  } catch (cause) {
+    throw new Error(`Update blocked: cannot clear the committed installation journal. ${recovery}`, { cause });
+  }
+  console.log("A previous install committed successfully but left a stale journal; cleared it.");
+}
+
 export async function updateInstall(ctx: InstallContext): Promise<void> {
+  await withInstallTransaction(ctx.homeDir, () => updateInstallation(ctx));
+}
+
+async function updateInstallation(ctx: InstallContext): Promise<void> {
+  // record() routes to any journal on disk. Resolve it before reconciliation
+  // or runtime changes can touch either install ledger.
+  resolveJournalBeforeUpdate();
   await migrateLegacyInstallation(ctx);
 
   // G11: reconcile a v1 (or versionless) manifest to v2 before replaying. Update
@@ -366,12 +443,12 @@ function reverseEntry(ctx: InstallContext, entry: ManifestEntry): void {
 
 /**
  * Structured uninstall outcome (F3): what the remote agent-deactivation step
- * actually did, plus whether any removal failed. The CLI maps a typed
+ * actually did, plus whether service teardown or later cleanup failed. The CLI maps a typed
  * deletion blocker (admin cleanup required) or a truthful failure to a
  * NONZERO exit code.
  */
 export interface UninstallOutcome {
-  /** True when some manifest/sweep entry could not be removed (manifest kept for retry). */
+  /** True when teardown or cleanup failed and the manifest was kept for retry. */
   hadFailure: boolean;
   /**
    * The remote agent self-deactivation result:
@@ -406,18 +483,15 @@ export async function uninstallAll(
 
   console.log("==> Uninstalling orcy...");
 
-  // B1: Stop + disable + bootout the running service BEFORE removing any files.
-  // Without this the manifest loop deletes the unit/plist while the process is
-  // still alive (launchd respawns via KeepAlive on macOS).
-  try {
-    stopLegacyService(ctx);
-  } catch {}
-  try {
-    stopService(ctx);
-  } catch {}
-  try {
-    uninstallService(ctx);
-  } catch {}
+  // Legacy paths can still be in a migrated manifest. Confirm both services
+  // are down before touching any recorded files or the runtime.
+  if (
+    (ctx.platform === "linux" || ctx.platform === "darwin") &&
+    !uninstallManagedService(ctx, manifest.files)
+  ) {
+    console.error("Uninstall stopped before runtime cleanup. Resolve the service error and retry uninstall.");
+    return { hadFailure: true, agentDeletion: "not_attempted" };
+  }
 
   // Reverse order
   let hadFailure = false;

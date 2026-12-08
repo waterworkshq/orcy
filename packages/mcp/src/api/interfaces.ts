@@ -587,7 +587,7 @@ export interface AgentClient {
     agents: Agent[] | { agent: Agent; currentTaskTitle: string | null }[];
   }>;
   registerAgent(input: unknown): Promise<{ agent: Agent; apiKey: string }>;
-  getAgentStats(agentId: string): Promise<{ stats: AgentStats }>;
+  getAgentStats(agentId: string): Promise<AgentStats>;
   getSuggestions(
     agentId: string,
     habitatId: string,

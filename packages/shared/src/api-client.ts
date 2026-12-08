@@ -10,6 +10,8 @@ export interface ApiClientConfig {
   maxDelay?: number;
   /** Restrict automatic replay to safe methods by default. Omit for the legacy retry behavior. */
   replayPolicy?: "safe-methods";
+  /** Override fetch's redirect handling for clients that send scoped credentials. */
+  redirect?: RequestInit["redirect"];
 }
 
 /** Error thrown by {@link createApiClient} for non-2xx responses, request timeouts, and network failures. The `status` field is the HTTP status, or `0` for non-HTTP errors. */
@@ -113,6 +115,7 @@ export function createApiClient(config: ApiClientConfig): ApiClient {
     baseDelay = DEFAULT_BASE_DELAY,
     maxDelay = DEFAULT_MAX_DELAY,
     replayPolicy: defaultReplayPolicy,
+    redirect,
   } = config;
 
   const base = baseUrl.replace(/\/$/, "");
@@ -148,6 +151,7 @@ export function createApiClient(config: ApiClientConfig): ApiClient {
           method,
           headers,
           body,
+          redirect,
           signal: controller.signal,
         });
 

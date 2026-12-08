@@ -108,7 +108,7 @@ vi.mock("node:child_process", async (original) => {
 });
 
 vi.mock("../src/context.js", () => ({
-  getContext: () => ({ orcyHome: state.orcyHome, platform: "linux" }),
+  getContext: () => ({ homeDir: state.tempHome, orcyHome: state.orcyHome, platform: "linux" }),
 }));
 
 vi.mock("../src/service-installer.js", async (original) => {

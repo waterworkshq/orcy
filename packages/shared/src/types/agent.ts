@@ -48,8 +48,8 @@ export interface AgentStats {
     last30d: number;
   };
   quality: {
-    rejectionRate: number;
-    approvalRate: number;
+    rejectionRate: number | null;
+    approvalRate: number | null;
     currentStreak: number;
     totalRejections: number;
   };
@@ -70,9 +70,10 @@ export interface AllAgentStats {
     failed: number;
     inProgress: number;
     avgCycleMinutes: number;
-    approvalRate: number;
+    approvalRate: number | null;
     currentStreak: number;
   }>;
+  unresolvedReviewDecisions: number;
   summary: {
     totalTasksCompleted: number;
     totalTasksFailed: number;

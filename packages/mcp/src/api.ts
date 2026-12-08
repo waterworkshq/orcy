@@ -1492,8 +1492,8 @@ export class KanbanApiClient
     await this.request<void>("DELETE", `/api/templates/${templateId}`);
   }
 
-  async getAgentStats(agentId: string): Promise<{ stats: AgentStats }> {
-    return this.request<{ stats: AgentStats }>("GET", `/api/agents/${agentId}/stats`);
+  async getAgentStats(agentId: string): Promise<AgentStats> {
+    return this.request<AgentStats>("GET", `/api/agents/${agentId}/stats`);
   }
 
   async getHabitatSummary(

@@ -3,6 +3,7 @@ import type {
   TaskStatus,
   Artifact,
   Agent,
+  AgentStats,
   PublicHabitat,
   Column,
   Mission,
@@ -23,6 +24,7 @@ export type {
   TaskStatus,
   Artifact,
   Agent,
+  AgentStats,
   PublicHabitat,
   Column,
   Mission,
@@ -264,15 +266,6 @@ export interface ListTemplatesResponse {
 
 export interface CreateTemplateResponse {
   template: MissionTemplate;
-}
-
-export interface AgentStats {
-  completed: number;
-  failed: number;
-  avgCycleTime: number;
-  rejectionRate: number;
-  throughput: number;
-  streak: number;
 }
 
 export interface TaskNarrative {

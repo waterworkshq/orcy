@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 import { ORCY_PATHS } from "@orcy/shared";
 import {
   readManifest,
@@ -30,20 +31,17 @@ import { atomicWriteJson } from "./atomic-write.js";
  *   the temp's data before the rename so power loss cannot leave a renamed-but-
  *   empty file.
  *
- * CRASH-MID-COMMIT CONTRACT: {@link commitJournal} does `writeManifest(manifest)`
- *   THEN `unlinkSync(journal)`. If the process dies in that window, BOTH files
- *   exist on the next start. `journalExists() === true` is the stale signal — the
- *   caller (P1.4) treats the journal as stale and deletes it; the manifest is
- *   authoritative. If `writeManifest` throws, the `unlinkSync` is never reached,
- *   so a failed commit leaves the journal intact and is retryable.
- *
- * This module is additive and not yet wired into the install flow (wiring is
- * P1.4); it is exercised only by its own unit tests today.
+ * CRASH-MID-COMMIT CONTRACT: {@link commitJournal} atomically publishes the
+ *   manifest, including `committedJournalId`, before unlinking the journal. If
+ *   both files remain, update requires a matching journal ID before clearing
+ *   the leftover. Journals without commit proof go through wizard recovery.
+ *   A failed manifest write leaves the journal intact.
  */
 
 const JOURNAL_PATH = path.join(ORCY_PATHS.home, "install-journal.json");
 
-const JOURNAL_VERSION = 1;
+export const JOURNAL_VERSION = 1;
+export const JOURNAL_STEP_STATUSES = ["pending", "done", "failed"] as const;
 
 /**
  * A single in-flight operation. Extends {@link ManifestEntry} so that, on commit,
@@ -57,7 +55,7 @@ export interface JournalEntry extends ManifestEntry {
   step: number;
   /** Lifecycle status. `pending` = appended but not complete; `done` = completed
    *  (eligible for manifest commit); `failed` = errored. */
-  status: "pending" | "done" | "failed";
+  status: (typeof JOURNAL_STEP_STATUSES)[number];
   /** ISO timestamp of the most recent status/phase transition. */
   ts: string;
   /** Present iff `status === "failed"`: the error that caused the failure. */
@@ -93,6 +91,8 @@ export interface JournalEntry extends ManifestEntry {
 /** The in-flight transaction record. Its file's presence on disk == in-flight. */
 export interface Journal {
   version: number;
+  /** Unique to this wizard transaction. Older journals may omit it. */
+  id?: string;
   /** ISO timestamp the transaction started (becomes the manifest's `installedAt`). */
   startedAt: string;
   /** Components selected for this transaction (deduped; mirrors manifest.components). */
@@ -129,6 +129,7 @@ export function createJournal(
     components: init?.components ? [...new Set(init.components)] : [],
     steps: runtimeManifest ? [{ ...runtimeManifest, step: 0, status: "done", ts: startedAt }] : [],
     ...(init?.intent !== undefined && { intent: init.intent }),
+    id: randomUUID(),
   };
   writeJournalAtomic(j);
   return j;
@@ -260,15 +261,16 @@ export function addJournalComponent(name: string): void {
  * merge with any existing committed manifest (so entries from a prior install
  * that are not re-recorded in this transaction — e.g. credentials when the agent
  * is already registered — survive the commit), atomically write it to the
- * manifest path (via `writeManifest`, already atomic per P1.1), then unlink the
- * journal.
+ * manifest path with the journal ID, then unlink the journal. The ID identifies
+ * this commit of the completed entries. Optional work can fail without
+ * preventing the wizard from committing the rest of the install.
  *
  * Idempotent: if no journal exists but a manifest does (already committed), the
  * existing manifest is returned unchanged. If neither exists, returns `null`.
  *
- * Crash safety: `writeManifest` completes (manifest durable) BEFORE the journal is
- * unlinked. A crash in that window leaves both files — `journalExists()` then
- * signals stale and the caller deletes the journal (manifest authoritative).
+ * Crash safety: the manifest and ID are written together before unlink. If
+ * unlink is interrupted, update compares the journal ID to the committed ID
+ * before clearing the leftover.
  */
 export function commitJournal(): Manifest | null {
   const j = readJournal();
@@ -303,6 +305,7 @@ export function commitJournal(): Manifest | null {
     installedAt: committed?.installedAt ?? j.startedAt,
     components: mergedComponents,
     files: mergedFiles,
+    ...(j.id !== undefined ? { committedJournalId: j.id } : {}),
     ...(j.intent !== undefined ? { intent: j.intent } : {}),
   };
   writeManifest(manifest);
