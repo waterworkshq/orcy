@@ -116,6 +116,7 @@ Development mode may seed `admin` / `admin123`; production installs do not rely 
 | `orcy-install uninstall` | Remove components (preserves DB + .env) |
 | `orcy-install list` | Show what's installed and where |
 | `orcy-install service install` | Install systemd/launchd auto-start unit |
+| `orcy-install service uninstall` | Remove the auto-start service and its wrapper |
 
 If the service manager refuses setup, `orcy-install service install` exits
 with status 1. During wizard setup, a manager refusal leaves the packages
@@ -126,6 +127,17 @@ On macOS, launchd runs the installed wrapper at
 `~/.orcy/bin/orcy-api-wrapper`. The wrapper uses the Node executable that ran
 the installer and starts the API from `~/.orcy` so it can load the installed
 `.env`.
+
+### Uninstall safety: service teardown
+
+Full uninstall and `orcy-install service uninstall` wait for the user service
+manager to stop and disable the systemd unit or unload the launchd job. A
+confirmed missing service is safe to clean up. If teardown cannot be confirmed,
+the command exits 1 and reports the failed operation. The runtime, service
+definition, and install manifest stay available for retry. Run the same
+command again after resolving the manager error, using the account that
+installed the service and its user session. A missing service manager or an
+unavailable user session can block cleanup even when no service files are visible.
 
 ### Uninstall safety: blocked agent deletion preserves user data
 

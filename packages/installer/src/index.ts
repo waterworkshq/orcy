@@ -4,7 +4,7 @@ import { Command } from "commander";
 import { getContext } from "./context.js";
 import { doctor } from "./doctor.js";
 import { updateInstall, uninstallAll, listInstall, serviceStatus } from "./lifecycle.js";
-import { installService, stopService, uninstallService } from "./service-installer.js";
+import { installService, stopService, uninstallManagedService } from "./service-installer.js";
 import { verify } from "./verify.js";
 import { shellQuote } from "./shell-quote.js";
 
@@ -143,7 +143,11 @@ service
   .description("Remove the service")
   .action(() => {
     const ctx = getContext();
-    uninstallService(ctx);
+    if (!uninstallManagedService(ctx)) {
+      console.error("Resolve the service error and retry `orcy-install service uninstall`.");
+      process.exitCode = 1;
+      return;
+    }
     console.log("Service removed.");
   });
 

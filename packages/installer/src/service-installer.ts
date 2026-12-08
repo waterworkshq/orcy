@@ -196,6 +196,101 @@ export function stopService(ctx: InstallContext): boolean {
   return false;
 }
 
+function runTeardownCommand(
+  file: string,
+  args: string[],
+  isAbsent?: (status: number, stderr: string) => boolean,
+): boolean {
+  try {
+    execFileSync(file, args, {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      encoding: 'utf8',
+      env: { ...process.env, LC_ALL: 'C' },
+    });
+    return true;
+  } catch (error) {
+    const failure = error as { status?: number | null; stderr?: string };
+    const stderr = failure.stderr?.trim() ?? '';
+    if (typeof failure.status === 'number' && isAbsent?.(failure.status, stderr)) return false;
+    throw new Error(`${file} ${args.join(' ')}: ${stderr || error}`, { cause: error });
+  }
+}
+
+function stopAndDisableSystemd(unit: string): void {
+  runTeardownCommand('systemctl', ['--user', 'stop', unit], (status, stderr) =>
+    (status === 1 || status === 5) &&
+    stderr.replace(/\.$/, '') === "Failed to stop " + unit + ": Unit " + unit + " not loaded",
+  );
+  // Stopping an absent unit doesn't establish that its enablement is absent.
+  runTeardownCommand('systemctl', ['--user', 'disable', unit], (status, stderr) =>
+    status === 1 && ['Unit', 'Unit file'].some(prefix =>
+      stderr.replace(/\.$/, '') === 'Failed to disable unit: ' + prefix + ' ' + unit + ' does not exist',
+    ),
+  );
+}
+
+function uninstallSystemd(ctx: InstallContext, includeLegacy: boolean): void {
+  if (includeLegacy) stopAndDisableSystemd('kanban-api.service');
+  const unit = 'orcy-api.service';
+  stopAndDisableSystemd(unit);
+  const unitPath = path.join(ctx.homeDir, '.config', 'systemd', 'user', unit);
+  if (fs.lstatSync(unitPath, { throwIfNoEntry: false })) {
+    // Reload against the removed definition while retaining the original for retry.
+    const stagingDir = fs.mkdtempSync(path.join(path.dirname(unitPath), '.orcy-uninstall-'));
+    const stagedUnit = path.join(stagingDir, unit);
+    fs.renameSync(unitPath, stagedUnit);
+    try {
+      runTeardownCommand('systemctl', ['--user', 'daemon-reload']);
+    } catch (error) {
+      try {
+        fs.renameSync(stagedUnit, unitPath);
+      } catch (restoreError) {
+        throw new Error(`${error}. Restore the unit from ${stagedUnit} before retrying: ${restoreError}`, { cause: restoreError });
+      }
+      fs.rmdirSync(stagingDir);
+      throw error;
+    }
+    fs.unlinkSync(stagedUnit);
+    fs.rmdirSync(stagingDir);
+  }
+}
+
+function bootoutLaunchd(uid: string, label: string): void {
+  const target = `gui/${uid}/${label}`;
+  runTeardownCommand('launchctl', ['bootout', target], (status, stderr) => {
+    // An unloaded job and a failed bootout can both report code 5.
+    if (![3, 5, 113].includes(status) || !/^Boot-out failed: (?:3|5|113): /.test(stderr)) return false;
+    const found = runTeardownCommand('launchctl', ['print', target], (printStatus, printError) =>
+      printStatus === 113 &&
+      printError === `Bad request.\nCould not find service "${label}" in domain for user gui: ${uid}`,
+    );
+    return !found;
+  });
+}
+
+export function uninstallManagedService(ctx: InstallContext, { includeLegacy = false } = {}): boolean {
+  try {
+    if (ctx.platform === 'linux') {
+      uninstallSystemd(ctx, includeLegacy);
+    } else if (ctx.platform === 'darwin') {
+      const uid = execFileSync('id', ['-u'], { encoding: 'utf8' }).trim();
+      if (!/^\d+$/.test(uid)) throw new Error('Could not determine the launchd user ID.');
+      if (includeLegacy) bootoutLaunchd(uid, 'ai.kanban.api');
+      bootoutLaunchd(uid, 'ai.orcy.api');
+      fs.rmSync(path.join(ctx.homeDir, 'Library', 'LaunchAgents', 'ai.orcy.api.plist'), { force: true });
+    } else {
+      console.error('No supported service manager on this platform.');
+      return false;
+    }
+    fs.rmSync(path.join(ctx.binDir, 'orcy-api-wrapper'), { force: true });
+    return true;
+  } catch (error) {
+    console.error(`Could not remove Orcy service: ${error instanceof Error ? error.message : error}`);
+    return false;
+  }
+}
+
+// Migration and journal rollback use the existing best-effort policy.
 export function uninstallService(ctx: InstallContext): boolean {
   if (ctx.platform === 'linux') {
     try {

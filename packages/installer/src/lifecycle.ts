@@ -9,7 +9,7 @@ import { readManifest, writeManifest, hashFile, hashDir, type ManifestEntry } fr
 import { journalExists, toManifestEntry, type Journal } from "./journal.js";
 import { removeShims, SENTINEL_START, SENTINEL_END } from "./path-shim.js";
 import { generateMcpServerBlock, readCredentials } from "./credentials.js";
-import { stopService, installService, uninstallService } from "./service-installer.js";
+import { stopService, installService, uninstallManagedService, uninstallService } from "./service-installer.js";
 import { generateEnvFile } from "./env-bootstrap.js";
 import { installSkills, determineSkillsToInstall } from "./skill-installer.js";
 
@@ -423,18 +423,15 @@ export async function uninstallAll(
 
   console.log("==> Uninstalling orcy...");
 
-  // B1: Stop + disable + bootout the running service BEFORE removing any files.
-  // Without this the manifest loop deletes the unit/plist while the process is
-  // still alive (launchd respawns via KeepAlive on macOS).
-  try {
-    stopLegacyService(ctx);
-  } catch {}
-  try {
-    stopService(ctx);
-  } catch {}
-  try {
-    uninstallService(ctx);
-  } catch {}
+  // Legacy paths can still be in a migrated manifest. Confirm both services
+  // are down before touching any recorded files or the runtime.
+  if (
+    (ctx.platform === "linux" || ctx.platform === "darwin") &&
+    !uninstallManagedService(ctx, { includeLegacy: true })
+  ) {
+    console.error("Uninstall stopped before runtime cleanup. Resolve the service error and retry uninstall.");
+    return { hadFailure: true, agentDeletion: "not_attempted" };
+  }
 
   // Reverse order
   let hadFailure = false;

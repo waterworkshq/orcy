@@ -1,76 +1,245 @@
-import { describe, it, expect, vi } from "vitest";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
 
-// Track calls to service lifecycle functions so we can verify ordering.
-const tracker = vi.hoisted(() => ({
-  calls: [] as string[],
-  fileToCheck: "",
-}));
+const installer = path.join(import.meta.dirname, "../src/index.ts");
+const scratch: string[] = [];
+const fullUninstall = ["uninstall", "--yes", "--purge"];
+const serviceUninstall = ["service", "uninstall"];
 
-vi.mock("../src/service-installer.js", async () => {
-  const nfs = await import("node:fs");
-  return {
-    stopService: () => {
-      tracker.calls.push("stopService");
-      // Record whether the manifest-referenced file still exists at stop time.
-      if (tracker.fileToCheck) {
-        tracker.calls.push(
-          nfs.existsSync(tracker.fileToCheck)
-            ? "file-exists-at-stop"
-            : "file-gone-at-stop",
-        );
-      }
-      return false;
-    },
-    uninstallService: () => {
-      tracker.calls.push("uninstallService");
-      return false;
-    },
-    installService: () => true,
-  };
+afterEach(() => {
+  for (const dir of scratch.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
 
-import "./helpers/setup.js";
-import fs from "node:fs";
-import { uninstallAll } from "../src/lifecycle.js";
-import { getContext } from "../src/context.js";
-import { wizard } from "../src/wizard.js";
-import { readManifest } from "./helpers/setup.js";
+function scenario(platform: "linux" | "darwin", {
+  installed = true, active = installed, fail = "", legacy = false,
+}: { installed?: boolean; active?: boolean; fail?: string; legacy?: boolean } = {}) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "orcy-teardown-"));
+  scratch.push(home);
+  const stubDir = path.join(home, "stubs");
+  const stateFile = path.join(home, "state.json");
+  const orcy = path.join(home, ".orcy");
+  const unit = path.join(home, platform === "linux"
+    ? ".config/systemd/user/orcy-api.service"
+    : "Library/LaunchAgents/ai.orcy.api.plist");
+  const wrapper = path.join(orcy, "bin/orcy-api-wrapper");
+  const legacyUnit = path.join(home, platform === "linux"
+    ? ".config/systemd/user/kanban-api.service"
+    : "Library/LaunchAgents/ai.kanban.api.plist");
+  const runtime = path.join(orcy, "node_modules/@orcy/api/dist/index.js");
+  const settings = path.join(orcy, ".env");
+  const manifest = path.join(orcy, "install-manifest.json");
+  const managed = installed ? [unit, wrapper] : [];
+  if (legacy) managed.push(legacyUnit);
+  const data = "ORCY_API_URL=http://127.0.0.1:1\n";
+  const manifestContent = JSON.stringify({
+    version: 1,
+    installedAt: "2026-01-01T00:00:00Z",
+    components: ["api"],
+    files: [...managed, runtime].map((file) => ({ path: file, action: "created" })),
+  });
+  for (const file of [...managed, runtime, settings, manifest]) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, file === manifest ? manifestContent : file === settings ? data : file);
+  }
 
-describe("P2.1 (B1): uninstall stops service before file removal", () => {
-  it("should call stopService and uninstallService before removing recorded files", async () => {
-    // Seed a real installation via the wizard.
-    await wizard({
-      components: ["cli", "api"],
-      mcpClients: [],
-      patchFiles: [],
-      skillRoots: [],
-      interactive: false,
+  // A closed PATH and disposable HOME prevent access to real service managers
+  // and install files. Force only the platform in the real CLI subprocess.
+  fs.mkdirSync(stubDir);
+  const preload = path.join(home, "platform.cjs");
+  fs.writeFileSync(preload, `require("node:os").platform = () => ${JSON.stringify(platform)};`);
+  fs.writeFileSync(path.join(stubDir, "id"), "#!/bin/sh\nprintf '501\\n'\n", { mode: 0o755 });
+  const manager = `#!${process.execPath}
+const fs = require("node:fs");
+const file = process.env.MANAGER_STATE;
+const state = JSON.parse(fs.readFileSync(file, "utf8"));
+const args = process.argv.slice(2);
+const verb = args[0] === "--user" ? args[1] : args[0];
+const target = args.at(-1);
+function reject(status, detail) {
+  console.error(detail);
+  process.exit(status);
+}
+if (target.includes("kanban")) {
+  if (state.legacy && state.fail === "legacy") reject(1, "Failed to " + verb + " " + target + ": Access denied");
+  if (target.startsWith("gui/")) {
+    if (verb === "print") reject(113, "Bad request.\\nCould not find service \\"ai.kanban.api\\" in domain for user gui: 501");
+    if (state.legacy) {
+      state.legacy = false;
+      fs.writeFileSync(file, JSON.stringify(state));
+      process.exit(0);
+    }
+    reject(3, "Boot-out failed: 3: No such process");
+  }
+  if (state.legacy) {
+    if (verb === "disable") {
+      state.legacy = false;
+      fs.writeFileSync(file, JSON.stringify(state));
+    }
+    process.exit(0);
+  }
+  reject(verb === "stop" ? 5 : 1, verb === "stop"
+    ? "Failed to stop kanban-api.service: Unit kanban-api.service not loaded."
+    : "Failed to disable unit: Unit file kanban-api.service does not exist.");
+}
+const targets = ["orcy-api.service", "orcy-api", "gui/501/ai.orcy.api", "daemon-reload"];
+if (!targets.includes(target)) reject(91, "Unexpected service target: " + target);
+state.calls.push(verb);
+fs.writeFileSync(file, JSON.stringify(state));
+if (!fs.existsSync(process.env.RUNTIME)) reject(90, "teardown happened after runtime removal");
+if (state.fail === "manager") reject(1, "Failed to connect to bus: Permission denied");
+if (state.fail === verb) reject(verb === "bootout" ? 5 : 1, verb === "stop"
+  ? "Failed to stop orcy-api.service: Access denied"
+  : verb === "bootout" ? "Boot-out failed: 5: Input/output error" : "Failed to " + verb + ": Access denied");
+switch (verb) {
+  case "stop":
+    if (!state.active && !state.enabled && !fs.existsSync(process.env.UNIT)) {
+      reject(5, "Failed to stop orcy-api.service: Unit orcy-api.service not loaded.");
+    }
+    state.active = false;
+    break;
+  case "disable":
+    if (!state.enabled && !fs.existsSync(process.env.UNIT)) {
+      reject(1, "Failed to disable unit: Unit file orcy-api.service does not exist.");
+    }
+    state.enabled = false;
+    break;
+  case "bootout":
+    if (!state.active) reject(5, "Boot-out failed: 5: Input/output error");
+    state.active = false;
+    break;
+  case "print":
+    if (!state.active) reject(113, "Bad request.\\nCould not find service \\"ai.orcy.api\\" in domain for user gui: 501");
+    console.log("state = running");
+    break;
+  case "daemon-reload": break;
+  default: reject(91, "Unexpected manager command: " + args.join(" "));
+}
+fs.writeFileSync(file, JSON.stringify(state));
+`;
+  function installManager() {
+    for (const command of ["systemctl", "launchctl"]) {
+      fs.writeFileSync(path.join(stubDir, command), manager, { mode: 0o755 });
+    }
+  }
+  if (fail !== "missing-manager") installManager();
+  function state(): { active: boolean; enabled: boolean; fail: string; legacy: boolean; calls: string[] } {
+    return JSON.parse(fs.readFileSync(stateFile, "utf8"));
+  }
+  fs.writeFileSync(stateFile, JSON.stringify({
+    active,
+    enabled: platform === "linux" && installed,
+    fail,
+    legacy,
+    calls: [],
+  }));
+  function run(args: string[]) {
+    const result = spawnSync(process.execPath, ["--require", preload, "--import", "tsx", installer, ...args], {
+      cwd: import.meta.dirname,
+      encoding: "utf8",
+      env: { HOME: home, PATH: stubDir, MANAGER_STATE: stateFile, RUNTIME: runtime, UNIT: unit },
+      timeout: 8_000,
+    });
+    if (result.error) throw result.error;
+    return { status: result.status, output: result.stdout + result.stderr };
+  }
+  return {
+    run, state, managed, runtime, settings, data, manifest, manifestContent,
+    recover: () => {
+      installManager();
+      fs.writeFileSync(stateFile, JSON.stringify({ ...state(), fail: "", calls: [] }));
+    },
+  };
+}
+
+describe.skipIf(process.platform === "win32")("uninstall service teardown at the CLI boundary", () => {
+  describe.each([
+    { command: "full", args: fullUninstall },
+    { command: "service-only", args: serviceUninstall },
+  ])("$command uninstall", ({ args, command }) => {
+    it.each([
+      { platform: "linux", fail: "stop", message: "Access denied", active: true, enabled: true },
+      { platform: "linux", fail: "disable", message: "Access denied", active: false, enabled: true },
+      { platform: "linux", fail: "daemon-reload", message: "Access denied", active: false, enabled: false },
+      { platform: "linux", fail: "manager", message: "Permission denied", active: true, enabled: true },
+      { platform: "linux", fail: "missing-manager", message: "ENOENT", active: true, enabled: true },
+      { platform: "darwin", fail: "bootout", message: "Input/output error", active: true, enabled: false },
+      { platform: "darwin", fail: "manager", message: "Permission denied", active: true, enabled: false },
+      { platform: "darwin", fail: "missing-manager", message: "ENOENT", active: true, enabled: false },
+    ] as const)("preserves the installation on $platform $fail failure and retries", ({ platform, fail, message, active, enabled }) => {
+      const install = scenario(platform, { fail });
+      const result = install.run(args);
+      expect(result.status, result.output).toBe(1);
+      expect(result.output).toContain(message);
+      expect(result.output).toMatch(/retry/i);
+      expect(result.output).not.toMatch(/Service removed|Uninstall complete/);
+      expect(install.state()).toMatchObject({ active, enabled });
+      for (const file of [...install.managed, install.runtime]) {
+        expect(fs.readFileSync(file, "utf8"), file).toBe(file);
+      }
+      expect(fs.readFileSync(install.settings, "utf8")).toBe(install.data);
+      expect(fs.readFileSync(install.manifest, "utf8")).toBe(install.manifestContent);
+
+      install.recover();
+      const retry = install.run(args);
+      expect(retry.status, retry.output).toBe(0);
+      expect(install.state()).toMatchObject({ active: false, enabled: false });
+      expectRemoval(install, command === "full");
     });
 
-    const manifest = readManifest();
-    expect(manifest, "precondition: manifest exists").not.toBeNull();
+    it.each([
+      { platform: "linux", installed: true, active: true },
+      { platform: "linux", installed: true, active: false },
+      { platform: "linux", installed: false, active: false },
+      { platform: "darwin", installed: true, active: true },
+      { platform: "darwin", installed: true, active: false },
+      { platform: "darwin", installed: false, active: false },
+    ] as const)("cleans up $platform with installed=$installed and active=$active", ({ platform, installed, active }) => {
+      const install = scenario(platform, { installed, active });
+      const result = install.run(args);
+      expect(result.status, result.output).toBe(0);
+      expect(install.state()).toMatchObject({ active: false, enabled: false });
+      expect(install.state().calls.filter((verb) => verb === "stop" || verb === "bootout")).toHaveLength(1);
+      expectRemoval(install, command === "full");
+      const retry = install.run(args);
+      expect(retry.status, retry.output).toBe(0);
+      expectRemoval(install, command === "full");
+    });
+  });
 
-    // Find a 'created' entry that still exists on disk.
-    const createdEntry = manifest!.files.find(
-      (e) => e.action === "created" && fs.existsSync(e.path),
-    );
-    expect(
-      createdEntry,
-      "precondition: a created entry exists on disk",
-    ).toBeTruthy();
-    tracker.fileToCheck = createdEntry!.path;
+  it.each(["linux", "darwin"] as const)("protects recorded legacy definitions on %s", (platform) => {
+    const install = scenario(platform, { installed: false, legacy: true, fail: "legacy" });
+    const result = install.run(fullUninstall);
+    expect(result.status, result.output).toBe(1);
+    expect(result.output).toMatch(/kanban.*Access denied/);
+    expect(install.state().legacy).toBe(true);
+    expect(fs.existsSync(install.managed[0])).toBe(true);
+    expect(fs.existsSync(install.runtime)).toBe(true);
+    expect(fs.readFileSync(install.manifest, "utf8")).toBe(install.manifestContent);
 
-    tracker.calls = [];
-    await uninstallAll(getContext());
+    install.recover();
+    const retry = install.run(fullUninstall);
+    expect(retry.status, retry.output).toBe(0);
+    expect(install.state().legacy).toBe(false);
+    expectRemoval(install, true);
+  });
 
-    // stopService and uninstallService were both called.
-    expect(tracker.calls).toContain("stopService");
-    expect(tracker.calls).toContain("uninstallService");
-
-    // The file still existed when stopService ran — proving stop-before-remove.
-    expect(tracker.calls).toContain("file-exists-at-stop");
-
-    // The file was eventually removed by the manifest-reversal loop.
-    expect(fs.existsSync(createdEntry!.path)).toBe(false);
+  it("preserves a full install without service artifacts when the manager is unavailable", () => {
+    const install = scenario("linux", { installed: false, fail: "missing-manager" });
+    const result = install.run(fullUninstall);
+    expect(result.status, result.output).toBe(1);
+    expect(result.output).toMatch(/ENOENT[\s\S]*retry/i);
+    expect(fs.existsSync(install.runtime)).toBe(true);
+    expect(fs.readFileSync(install.manifest, "utf8")).toBe(install.manifestContent);
   });
 });
+
+function expectRemoval(install: ReturnType<typeof scenario>, full: boolean) {
+  for (const file of install.managed) expect(fs.existsSync(file), file).toBe(false);
+  for (const file of [install.runtime, install.settings, install.manifest]) {
+    expect(fs.existsSync(file), file).toBe(!full);
+  }
+  if (!full) expect(fs.readFileSync(install.manifest, "utf8")).toBe(install.manifestContent);
+}
