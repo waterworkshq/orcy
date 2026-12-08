@@ -115,6 +115,7 @@ if (state.fail === verb) reject(verb === "bootout" ? 5 : 1, verb === "stop"
   : verb === "bootout" ? "Boot-out failed: 5: Input/output error" : "Failed to " + verb + ": Access denied");
 switch (verb) {
   case "stop":
+    if (state.fail === "stop-other-unit") reject(5, "Failed to stop unrelated.service: Unit unrelated.service not loaded.");
     if (!state.active && !state.enabled && !fs.existsSync(process.env.UNIT)) {
       reject(5, "Failed to stop orcy-api.service: Unit orcy-api.service not loaded.");
     }
@@ -190,6 +191,7 @@ describe.skipIf(process.platform === "win32")("uninstall service teardown at the
   ])("$command uninstall", ({ args, command }) => {
     it.each([
       { platform: "linux", fail: "stop", message: "Access denied", active: true, enabled: true },
+      { platform: "linux", fail: "stop-other-unit", message: "Unit unrelated.service not loaded.", active: true, enabled: true },
       { platform: "linux", fail: "disable", message: "Access denied", active: false, enabled: true },
       { platform: "linux", fail: "disable-other-unit", message: "Unit file unrelated.service does not exist.", active: false, enabled: true },
       { platform: "linux", fail: "daemon-reload", message: "Access denied", active: false, enabled: false },
