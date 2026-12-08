@@ -232,4 +232,33 @@ describe("runtime package.json ownership", () => {
     expect(fs.existsSync(pkgPath)).toBe(preexisting);
     if (preexisting) expect(readPackage()).toMatchObject(userFields);
   });
+
+  it.each([false, true])("resumes a first install with an intervening edit: %s", async (edited) => {
+    const ctx = getContext();
+    fs.writeFileSync(ctx.binDir, "file blocking shim directory");
+    await expect(install()).rejects.toMatchObject({ code: "EEXIST" });
+    expect(readManifest()).toBeNull();
+    expect(readJournal()?.steps.find((step) => step.path === pkgPath)).toMatchObject({
+      status: "done",
+      hash: hashFile(pkgPath),
+    });
+    if (edited) addUserFields();
+
+    version = "2.0.0";
+    await expect(install(true)).rejects.toMatchObject({ code: "EEXIST" });
+    expect(readManifest()).toBeNull();
+    expect(readJournal()?.steps.find((step) => step.path === pkgPath)).toMatchObject({
+      status: "done",
+      hash: edited ? null : hashFile(pkgPath),
+    });
+
+    fs.unlinkSync(ctx.binDir);
+    version = "3.0.0";
+    await install(true);
+    expect(readPackage().dependencies["managed-dep"]).toBe(version);
+    expect(runtimeRecord()?.hash).toBe(edited ? null : hashFile(pkgPath));
+    await uninstallAll(ctx, { yes: true });
+    expect(fs.existsSync(pkgPath)).toBe(edited);
+    if (edited) expect(readPackage()).toMatchObject(userFields);
+  });
 });

@@ -115,15 +115,19 @@ export function journalExists(): boolean {
  * Initialize a fresh journal and atomically persist it. Creates `~/.orcy/` if
  * needed (mode 0o600 on the journal file). Returns the in-memory journal.
  *
- * `init` (optional, a refinement over the zero-arg spec) lets the caller seed
- * `components`/`intent` at creation; zero-arg calls are unaffected.
+ * A resume can carry the completed runtime manifest entry into the replacement
+ * journal atomically, so its ownership evidence survives another interruption.
  */
-export function createJournal(init?: Partial<Pick<Journal, "components" | "intent">>): Journal {
+export function createJournal(
+  init?: Partial<Pick<Journal, "components" | "intent">> & { runtimeManifest?: ManifestEntry },
+): Journal {
+  const startedAt = new Date().toISOString();
+  const runtimeManifest = init?.runtimeManifest;
   const j: Journal = {
     version: JOURNAL_VERSION,
-    startedAt: new Date().toISOString(),
+    startedAt,
     components: init?.components ? [...new Set(init.components)] : [],
-    steps: [],
+    steps: runtimeManifest ? [{ ...runtimeManifest, step: 0, status: "done", ts: startedAt }] : [],
     ...(init?.intent !== undefined && { intent: init.intent }),
   };
   writeJournalAtomic(j);
@@ -141,6 +145,13 @@ export function readJournal(): Journal | null {
   } catch {
     return null;
   }
+}
+
+export function findRuntimeManifestStep(journal: Journal | null, orcyHome: string): JournalEntry | undefined {
+  const pkgJson = path.join(orcyHome, "package.json");
+  return journal?.steps.find(
+    (step) => step.path === pkgJson && step.action === "created" && step.status === "done",
+  );
 }
 
 /** Input for {@link appendStep}: the manifest-identity fields plus any optional

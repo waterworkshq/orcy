@@ -295,19 +295,14 @@ export async function updateInstall(ctx: InstallContext): Promise<void> {
 }
 
 /**
- * P3.2 hash-guard: returns `true` if the on-disk artifact has been modified
- * since install (recorded hash ≠ current hash). When `true`, the caller
- * preserves the artifact instead of removing it (G4/G6 data-loss prevention).
- * Returns `false` when there is no recorded hash or the artifact is unchanged.
+ * Preserve artifacts with a changed hash. Copied artifacts and the runtime
+ * package.json also require a recorded hash to establish ownership.
  */
-function isModifiedSinceInstall(entry: ManifestEntry): boolean {
+function shouldPreserveArtifact(ctx: InstallContext, entry: ManifestEntry): boolean {
   if (!fs.existsSync(entry.path)) return false;
-  // No recorded hash (legacy entry predating P3.2): for user-data-bearing
-  // 'copied' artifacts (skills) we can't verify the content is unchanged, so
-  // conservatively treat as modified → preserve (T2.3: otherwise a legacy
-  // user-edited skill would be recursively deleted = data loss). For 'created'
-  // artifacts (installer-owned shims/units) no hash → no guard → remove.
-  if (!entry.hash) return entry.action === "copied";
+  if (!entry.hash) {
+    return entry.action === "copied" || entry.path === path.join(ctx.orcyHome, "package.json");
+  }
   const currentHash = fs.statSync(entry.path).isDirectory()
     ? hashDir(entry.path)
     : hashFile(entry.path);
@@ -330,12 +325,8 @@ function reverseEntry(ctx: InstallContext, entry: ManifestEntry): void {
   switch (entry.action) {
     case "created":
       if (fs.existsSync(entry.path)) {
-        if (!entry.hash && entry.path === path.join(ctx.orcyHome, "package.json")) {
-          console.log(`    ${entry.path} preserved (installer ownership unverified)`);
-          break;
-        }
-        if (isModifiedSinceInstall(entry)) {
-          console.warn(`    ${entry.path} changed since install — preserved, not removed`);
+        if (shouldPreserveArtifact(ctx, entry)) {
+          console.warn(`    ${entry.path} changed since install or installer ownership unverified — preserved`);
           break;
         }
         if (fs.statSync(entry.path).isDirectory()) {
@@ -371,7 +362,7 @@ function reverseEntry(ctx: InstallContext, entry: ManifestEntry): void {
     }
     case "copied":
       if (fs.existsSync(entry.path)) {
-        if (isModifiedSinceInstall(entry)) {
+        if (shouldPreserveArtifact(ctx, entry)) {
           console.warn(`    ${entry.path} changed since install — preserved, not removed`);
           break;
         }

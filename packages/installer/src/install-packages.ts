@@ -6,6 +6,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { InstallContext } from "./context.js";
 import { createShims, editShellRc } from "./path-shim.js";
 import { record, hashFile, readManifest as readInstallManifest, writeManifest } from "./manifest.js";
+import { findRuntimeManifestStep, readJournal } from "./journal.js";
 import { shellQuote, shellWord } from "./shell-quote.js";
 
 const REPO_URL_BASE = "https://github.com/waterworkshq/orcy";
@@ -290,7 +291,8 @@ function installRuntimeDeps(
 
   const manifest = readInstallManifest();
   const prior = manifest?.files.find((entry) => entry.path === pkgJson && entry.action === "created");
-  const managed = !previous || prior?.hash === createHash("sha256").update(previous).digest("hex");
+  const ownership = findRuntimeManifestStep(readJournal(), orcyHome) ?? prior;
+  const managed = !previous || ownership?.hash === createHash("sha256").update(previous).digest("hex");
   if (!managed) {
     // Relinquish any removal claim before touching the file. Even a failed
     // pnpm run can normalize the bytes back to the old hash. During a wizard
