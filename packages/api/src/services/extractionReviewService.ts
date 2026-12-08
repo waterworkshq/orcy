@@ -74,8 +74,24 @@ export interface ReviewQueueFilters {
 const ISSUED_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
 /**
- * Parse a continuation token into the position it continues from, or null when
- * the token is not exactly the one this service emits for such a position.
+ * True only for text that `Date#toISOString()` writes. The shape alone is not
+ * enough: `Date.parse` accepts `2026-02-30` and `24:00:00` and silently moves
+ * them to the next valid instant.
+ */
+function isIssuedInstant(text: string): boolean {
+  if (!ISSUED_INSTANT.test(text)) return false;
+  const instant = new Date(text);
+  return Number.isFinite(instant.getTime()) && instant.toISOString() === text;
+}
+
+/**
+ * Parse a continuation token into the position it continues from, or null
+ * unless the token has exactly the form this service emits: canonical
+ * base64url of `[lastSeenAt, id]` with an instant as the queue issues it.
+ *
+ * This checks the token's form and structure, not whether it was ever issued:
+ * a token built in that form is a position, and what it returns is decided by
+ * the caller's Habitat admission and the request's filters.
  */
 export function parseReviewQueueCursor(raw: string): FindingKeyset | null {
   try {
@@ -89,14 +105,13 @@ export function parseReviewQueueCursor(raw: string): FindingKeyset | null {
       const position = { lastSeenAt, id };
       // `lastSeenAt` must be an instant as the queue issues it. `id` stays an
       // opaque tie-break key: the findings table does not constrain its text.
-      const issuedInstant =
-        ISSUED_INSTANT.test(lastSeenAt) && Number.isFinite(Date.parse(lastSeenAt));
       // Decoding is lenient and JSON has many spellings for one value, so the
       // position is encoded again and must reproduce the token: "token!" and
       // "token=" decode to the bytes of "token", and a padded, re-alphabeted or
-      // respelled token decodes to the same position. Only the emitted form is
-      // a cursor.
-      return issuedInstant && encodeReviewQueueCursor(position) === raw ? position : null;
+      // respelled token decodes to the same position.
+      return isIssuedInstant(lastSeenAt) && encodeReviewQueueCursor(position) === raw
+        ? position
+        : null;
     }
   } catch {
     // Undecodable or not JSON.
@@ -121,7 +136,10 @@ export function getReviewQueue(
   habitatId: string,
   filters?: ReviewQueueFilters,
 ): ReviewQueuePage {
-  const limit = Math.min(filters?.limit ?? 50, 100);
+  // The route schema bounds `limit` for HTTP; this bound covers other callers,
+  // so a page is always 1 to 100 entries and never reads past that.
+  const requested = filters?.limit ?? 50;
+  const limit = Number.isNaN(requested) ? 50 : Math.min(Math.max(Math.floor(requested), 1), 100);
   // One row past the limit tells whether another page follows.
   const rows = listProposedFindingsPageWithClient(getDb(), {
     habitatId,

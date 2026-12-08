@@ -549,14 +549,27 @@ describe("review queue (new) — numeric URL limit", () => {
     expect(idsOf(await readPage(habitatId, "limit=1"))).toEqual([rankedId(1)]);
   });
 
-  it("N1: bounds a page at 100 entries even when the service is asked for more", async () => {
+  it("N1: keeps a page between 1 and 100 entries whatever limit the service is given", async () => {
     seedRanked(habitatId, 130, BASE_MS);
 
-    // The route schema bounds HTTP input; the service bound covers other callers.
-    const oversized = getReviewQueue(habitatId, { limit: 1000 });
+    // The route schema bounds HTTP input; the service bound covers other callers:
+    // a page is never empty by arithmetic, never throws and never reads unbounded.
+    const pageWith = (limit: number): QueuePage => getReviewQueue(habitatId, { limit });
+    for (const [limit, expected] of [
+      [1000, rankedIds(1, 100)],
+      [Infinity, rankedIds(1, 100)],
+      [NaN, rankedIds(1, 50)],
+      [1.5, [rankedId(1)]],
+      [0, [rankedId(1)]],
+      [-5, [rankedId(1)]],
+      [-Infinity, [rankedId(1)]],
+    ] as Array<[number, string[]]>) {
+      const page = pageWith(limit);
 
-    expect(idsOf(oversized)).toEqual(rankedIds(1, 100));
-    expect(decodeCursor(nextCursorOf(oversized))).toEqual([
+      expect(idsOf(page), String(limit)).toEqual(expected);
+      expect(typeof page.nextCursor, String(limit)).toBe("string");
+    }
+    expect(decodeCursor(nextCursorOf(pageWith(1000)))).toEqual([
       at(BASE_MS - 99 * MINUTE_MS),
       rankedId(100),
     ]);
@@ -688,8 +701,8 @@ describe("review queue (new) — cursor validation and page ends", () => {
     const valid = (await readPage(habitatId)).nextCursor;
 
     // Every shape but the issued one: undecodable, not JSON, a JSON object,
-    // the wrong tuple length, an empty part, a non-string part, an instant in
-    // a representation the queue never issues, oversized. The JSON ones are
+    // the wrong tuple length, an empty part, a non-string part, an instant the
+    // queue never issues, oversized. The JSON ones are
     // serialized exactly as the service serializes a position, so the shape is
     // the only thing wrong with them.
     for (const cursor of [
@@ -709,6 +722,10 @@ describe("review queue (new) — cursor validation and page ends", () => {
       base64url(JSON.stringify(["2026-01-02T03:04:05Z", "x"])),
       base64url(JSON.stringify(["2026-01-02T03:04:05.000+01:00", "x"])),
       base64url(JSON.stringify(["2026-13-40T25:61:61.000Z", "x"])),
+      // Instants Date.parse accepts and silently moves to the next valid one.
+      base64url(JSON.stringify(["2026-02-30T00:00:00.000Z", "x"])),
+      base64url(JSON.stringify(["2026-02-29T00:00:00.000Z", "x"])),
+      base64url(JSON.stringify(["2026-12-08T24:00:00.000Z", "x"])),
       "A".repeat(600),
     ]) {
       const res = await get(queueUrl(habitatId, `cursor=${cursor}`));
@@ -719,6 +736,15 @@ describe("review queue (new) — cursor validation and page ends", () => {
       );
     }
 
+    // Refusing those is about the form, not the calendar: a real leap day is an
+    // instant the queue issues. Newer than every proposal, it is a position the
+    // whole queue follows.
+    const leapDay = await readPage(
+      habitatId,
+      `cursor=${encodeCursor("2028-02-29T00:00:00.000Z", "x")}`,
+    );
+    expect(idsOf(leapDay)).toEqual(rankedIds(1, 50));
+
     // A repeated parameter is not a cursor either, even when one copy is valid.
     const repeated = await get(queueUrl(habitatId, `cursor=${valid}&cursor=${valid}`));
     expect(repeated.statusCode).toBe(400);
@@ -728,7 +754,7 @@ describe("review queue (new) — cursor validation and page ends", () => {
     expect(idsOf(await readPage(habitatId, `cursor=${valid}`))).toEqual(rankedIds(51, 60));
   });
 
-  it("N5: accepts a cursor only as emitted; punctuation-mutated tokens are refused", async () => {
+  it("N5: accepts a cursor only in the emitted form; punctuation-mutated tokens are refused", async () => {
     seedRanked(habitatId, 60, BASE_MS);
     const issued = nextCursorOf(await readPage(habitatId));
 

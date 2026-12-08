@@ -8020,7 +8020,7 @@ List findings awaiting review (`proposed` status), one page at a time.
 | `limit` | No | Max findings per page (default 50, range 1–100) |
 | `cursor` | No | `nextCursor` of the previous page, passed back exactly as received |
 
-Numeric query values are parsed as plain decimal integers; a non-numeric, fractional, out-of-range or repeated value is a `400` validation error. A malformed, altered or repeated `cursor` is a `400` validation error as well: the token is opaque and is accepted only byte for byte as it was issued — padded, re-encoded or otherwise edited copies are refused.
+Numeric query values are parsed as plain decimal integers; a non-numeric, fractional, out-of-range or repeated value is a `400` validation error. A malformed, altered or repeated `cursor` is a `400` validation error as well. The token is opaque: pass it back byte for byte, because padded, re-encoded or otherwise edited copies are refused, as is a token whose instant is not one the queue issues. That check covers the token's form and field structure only, not whether that exact token was issued before. It never widens scope: the page is always drawn from the authorized Habitat in the URL under the request's current filters.
 
 **Ordering:** `lastSeenAt` descending, then `id` descending. The `id` tie-break makes the order total, so findings that share a timestamp split across page boundaries deterministically. The `proposed` status and `findingType` filters apply before the limit, so a page is full whenever enough matching findings exist.
 
