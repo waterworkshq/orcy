@@ -15,8 +15,10 @@
  * - N3 Ordering is `lastSeenAt` descending, then `id` descending, so equal
  *   timestamps split across a page boundary deterministically.
  * - N4 Status and `findingType` filters apply in SQL before the limit.
- * - N5 Malformed cursors are refused; empty, exact-full and short pages end
- *   with `nextCursor: null`.
+ * - N5 A cursor is accepted only exactly as emitted, and only for an instant in
+ *   the representation the queue issues; malformed, altered and repeated
+ *   cursors are refused. Empty, exact-full and short pages end with
+ *   `nextCursor: null`.
  * - N6 A cursor is a live position, not a snapshot: a proposal that leaves the
  *   queue or is seen again between pages causes no gap and no repeat.
  * - N7 Parameterized pages get the same admission and keep each Habitat's
@@ -686,18 +688,27 @@ describe("review queue (new) — cursor validation and page ends", () => {
     const valid = (await readPage(habitatId)).nextCursor;
 
     // Every shape but the issued one: undecodable, not JSON, a JSON object,
-    // the wrong tuple length, an empty part, a non-string part, oversized.
+    // the wrong tuple length, an empty part, a non-string part, an instant in
+    // a representation the queue never issues, oversized. The JSON ones are
+    // serialized exactly as the service serializes a position, so the shape is
+    // the only thing wrong with them.
     for (const cursor of [
       "",
       "abc",
       "abc.def",
       base64url("not json"),
-      base64url('{"lastSeenAt":"2026-01-01T00:00:00.000Z","id":"a"}'),
-      base64url("[1, 2]"),
-      base64url('["2026-01-01T00:00:00.000Z"]'),
-      base64url('["2026-01-01T00:00:00.000Z", "a", "b"]'),
-      base64url('["", "a"]'),
-      base64url('["2026-01-01T00:00:00.000Z", 7]'),
+      base64url(JSON.stringify({ lastSeenAt: "2026-01-01T00:00:00.000Z", id: "a" })),
+      base64url(JSON.stringify([1, 2])),
+      base64url(JSON.stringify(["2026-01-01T00:00:00.000Z"])),
+      base64url(JSON.stringify(["2026-01-01T00:00:00.000Z", "a", "b"])),
+      base64url(JSON.stringify(["", "a"])),
+      base64url(JSON.stringify(["2026-01-01T00:00:00.000Z", ""])),
+      base64url(JSON.stringify(["2026-01-01T00:00:00.000Z", 7])),
+      base64url(JSON.stringify(["zzz", "x"])),
+      base64url(JSON.stringify(["abc", "def"])),
+      base64url(JSON.stringify(["2026-01-02T03:04:05Z", "x"])),
+      base64url(JSON.stringify(["2026-01-02T03:04:05.000+01:00", "x"])),
+      base64url(JSON.stringify(["2026-13-40T25:61:61.000Z", "x"])),
       "A".repeat(600),
     ]) {
       const res = await get(queueUrl(habitatId, `cursor=${cursor}`));
@@ -715,6 +726,55 @@ describe("review queue (new) — cursor validation and page ends", () => {
 
     // The same token alone is the continuation it was issued for.
     expect(idsOf(await readPage(habitatId, `cursor=${valid}`))).toEqual(rankedIds(51, 60));
+  });
+
+  it("N5: accepts a cursor only as emitted; punctuation-mutated tokens are refused", async () => {
+    seedRanked(habitatId, 60, BASE_MS);
+    const issued = nextCursorOf(await readPage(habitatId));
+
+    // The token exactly as issued continues the queue.
+    expect(idsOf(await readPage(habitatId, `cursor=${issued}`))).toEqual(rankedIds(51, 60));
+
+    // Buffer's base64url decoder is lenient: it drops characters outside the
+    // alphabet and ignores padding, so every variant below decodes to exactly
+    // the bytes of a valid token.
+    const variants = [
+      `${issued}!`,
+      `${issued}=`,
+      `${issued}==`,
+      `!${issued}`,
+      `=${issued}`,
+      `${issued.slice(0, 2)}!${issued.slice(2)}`,
+      `${issued}.`,
+      `${issued},`,
+      `${issued}%20`,
+      `${issued}%0A`,
+    ];
+    for (const cursor of variants) {
+      const res = await get(queueUrl(habitatId, `cursor=${cursor}`));
+
+      expect(res.statusCode, cursor.slice(-8)).toBe(400);
+      expect((res.json() as { code: string }).code).toBe("VALIDATION_ERROR");
+    }
+
+    // The standard base64 alphabet decodes to the same bytes as base64url,
+    // whether `+` survives URL decoding or arrives as a space; so does any
+    // other spelling of the same position.
+    const stamp = at(BASE_MS - 49 * MINUTE_MS);
+    const urlSafe = encodeCursor(stamp, "~");
+    expect(urlSafe).toMatch(/[-_]/);
+    expect(idsOf(await readPage(habitatId, `cursor=${urlSafe}`))).toEqual(rankedIds(50, 60));
+    const respelled = base64url(`["${stamp}", "~"]`);
+    const standard = urlSafe.replace(/-/g, "+").replace(/_/g, "/");
+    for (const cursor of [respelled, standard, standard.replace(/\+/g, "%2B")]) {
+      const res = await get(queueUrl(habitatId, `cursor=${cursor}`));
+
+      expect(res.statusCode).toBe(400);
+      expect((res.json() as { code: string }).code).toBe("VALIDATION_ERROR");
+    }
+
+    // Refusing the variants did not disturb the token itself.
+    expect(idsOf(await readPage(habitatId, `cursor=${issued}`))).toEqual(rankedIds(51, 60));
   });
 
   it("N5: answers a well-formed cursor that nothing sorts after with an empty last page", async () => {

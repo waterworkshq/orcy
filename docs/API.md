@@ -8018,15 +8018,15 @@ List findings awaiting review (`proposed` status), one page at a time.
 |-------------|----------|-------------|
 | `findingType` | No | Filter by finding type |
 | `limit` | No | Max findings per page (default 50, range 1–100) |
-| `cursor` | No | `nextCursor` of the previous page |
+| `cursor` | No | `nextCursor` of the previous page, passed back exactly as received |
 
-Numeric query values are parsed as plain decimal integers; a non-numeric, fractional, out-of-range or repeated value is a `400` validation error. A malformed or repeated `cursor` is a `400` validation error as well.
+Numeric query values are parsed as plain decimal integers; a non-numeric, fractional, out-of-range or repeated value is a `400` validation error. A malformed, altered or repeated `cursor` is a `400` validation error as well: the token is opaque and is accepted only byte for byte as it was issued — padded, re-encoded or otherwise edited copies are refused.
 
 **Ordering:** `lastSeenAt` descending, then `id` descending. The `id` tie-break makes the order total, so findings that share a timestamp split across page boundaries deterministically. The `proposed` status and `findingType` filters apply before the limit, so a page is full whenever enough matching findings exist.
 
-**Paging:** `nextCursor` continues the queue where the page ended and is `null` on the last page. An empty queue is `{ findings: [], nextCursor: null }`. A page that exactly fills the limit with nothing after it also ends with `nextCursor: null`, so a non-null `nextCursor` always means more findings follow. `limit` may change between pages.
+**Paging:** `nextCursor` continues the queue where the page ended and is `null` on the last page. An empty queue is `{ findings: [], nextCursor: null }`, and a cursor whose position nothing follows returns that same empty page. A page that exactly fills the limit with nothing after it also ends with `nextCursor: null`, so a non-null `nextCursor` always means more findings follow. `limit` may change between pages.
 
-The cursor is the position of the last finding served, not a snapshot, and every request reads the live queue. A finding decided after an earlier page is no longer returned, including the one the cursor came from; nothing still waiting is skipped or served twice. A finding seen again by an extraction run moves to the newest position, ahead of any cursor issued before, so a traversal already under way no longer lists it — restart from the first page to review it there. A cursor is evaluated against the queue of the Habitat in the URL with the filters of the request; restart from the first page when `findingType` changes.
+The cursor is the position of the last finding served, not a snapshot, and every request reads the live queue. A finding decided after an earlier page is no longer returned, including the one the cursor came from; findings that remain proposed at or behind the cursor are not skipped or served twice. A finding seen again by an extraction run, or newly proposed, sorts ahead of any cursor issued before, so a traversal already under way no longer lists it — restart from the first page to review it there. A cursor is evaluated against the queue of the Habitat in the URL with the filters of the request; restart from the first page when `findingType` changes.
 
 **Response:** `{ findings: ReviewQueueEntry[], nextCursor: string | null }`. Each entry carries `id`, `findingType`, `subject`, `confidence`, `sampleSize`, `completeness`, `visibilityCeiling`, `decisionVersion`, `firstSeenAt`, `lastSeenAt` and `occurrenceCount`.
 

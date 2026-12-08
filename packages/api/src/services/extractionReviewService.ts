@@ -68,8 +68,14 @@ export interface ReviewQueueFilters {
 }
 
 /**
+ * The representation the queue issues for `lastSeenAt`: `Date#toISOString()`,
+ * an ISO-8601 UTC instant with milliseconds.
+ */
+const ISSUED_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+
+/**
  * Parse a continuation token into the position it continues from, or null when
- * it is not shaped like one.
+ * the token is not exactly the one this service emits for such a position.
  */
 export function parseReviewQueueCursor(raw: string): FindingKeyset | null {
   try {
@@ -77,10 +83,20 @@ export function parseReviewQueueCursor(raw: string): FindingKeyset | null {
     if (
       Array.isArray(parts) &&
       parts.length === 2 &&
-      parts.every((part) => typeof part === "string" && part.length > 0 && part.length <= 128)
+      parts.every((part) => typeof part === "string" && part.length > 0)
     ) {
       const [lastSeenAt, id] = parts as [string, string];
-      return { lastSeenAt, id };
+      const position = { lastSeenAt, id };
+      // `lastSeenAt` must be an instant as the queue issues it. `id` stays an
+      // opaque tie-break key: the findings table does not constrain its text.
+      const issuedInstant =
+        ISSUED_INSTANT.test(lastSeenAt) && Number.isFinite(Date.parse(lastSeenAt));
+      // Decoding is lenient and JSON has many spellings for one value, so the
+      // position is encoded again and must reproduce the token: "token!" and
+      // "token=" decode to the bytes of "token", and a padded, re-alphabeted or
+      // respelled token decodes to the same position. Only the emitted form is
+      // a cursor.
+      return issuedInstant && encodeReviewQueueCursor(position) === raw ? position : null;
     }
   } catch {
     // Undecodable or not JSON.
