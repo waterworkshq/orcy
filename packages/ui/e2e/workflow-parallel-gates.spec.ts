@@ -81,23 +81,45 @@ async function getBundleCode(): Promise<string> {
   return chunk.code;
 }
 
-async function getSvgPathMidpointClientCoords(page: Page, gateId: string) {
-  return page.evaluate((id) => {
-    const group = document.querySelector(`[data-testid="dag-gate-${id}"]`);
-    if (!group) throw new Error(`Missing gate group for ${id}`);
-    const visiblePath = group.querySelector("path");
-    if (!(visiblePath instanceof SVGPathElement)) {
-      throw new Error(`Missing SVGPathElement for ${id}`);
-    }
-    const len = visiblePath.getTotalLength();
-    const svgPt = visiblePath.getPointAtLength(len * 0.5);
-    const ctm = visiblePath.getScreenCTM();
-    if (!ctm) throw new Error(`Missing CTM for ${id}`);
-    const clientPt = new DOMPoint(svgPt.x, svgPt.y).matrixTransform(ctm);
-    const hit = document.elementFromPoint(clientPt.x, clientPt.y);
-    const hitGate = hit?.closest('[data-testid^="dag-gate-"]')?.getAttribute("data-testid") ?? null;
-    return { x: clientPt.x, y: clientPt.y, hitGate };
-  }, gateId);
+async function getSvgPathMidpointClientCoords(
+  page: Page,
+  gateId: string,
+  options?: { lengthFraction?: number; normalOffsetPx?: number },
+) {
+  const lengthFraction = options?.lengthFraction ?? 0.5;
+  const normalOffsetPx = options?.normalOffsetPx ?? 0;
+  return page.evaluate(
+    ({ id, fraction, offset }) => {
+      const group = document.querySelector(`[data-testid="dag-gate-${id}"]`);
+      if (!group) throw new Error(`Missing gate group for ${id}`);
+      const visiblePath = group.querySelector("path");
+      if (!(visiblePath instanceof SVGPathElement)) {
+        throw new Error(`Missing SVGPathElement for ${id}`);
+      }
+      const len = visiblePath.getTotalLength();
+      const targetLen = len * fraction;
+      const svgPt = visiblePath.getPointAtLength(targetLen);
+      let sampleX = svgPt.x;
+      let sampleY = svgPt.y;
+      if (offset !== 0 && len > 2) {
+        const prev = visiblePath.getPointAtLength(Math.max(0, targetLen - 1));
+        const next = visiblePath.getPointAtLength(Math.min(len, targetLen + 1));
+        const dx = next.x - prev.x;
+        const dy = next.y - prev.y;
+        const mag = Math.hypot(dx, dy) || 1;
+        sampleX += (-dy / mag) * offset;
+        sampleY += (dx / mag) * offset;
+      }
+      const ctm = visiblePath.getScreenCTM();
+      if (!ctm) throw new Error(`Missing CTM for ${id}`);
+      const clientPt = new DOMPoint(sampleX, sampleY).matrixTransform(ctm);
+      const hit = document.elementFromPoint(clientPt.x, clientPt.y);
+      const hitGate =
+        hit?.closest('[data-testid^="dag-gate-"]')?.getAttribute("data-testid") ?? null;
+      return { x: clientPt.x, y: clientPt.y, hitGate };
+    },
+    { id: gateId, fraction: lengthFraction, offset: normalOffsetPx },
+  );
 }
 
 test("parallel and unrelated gates render accurately in preview and are pointer- and keyboard-selectable in live DAG", async ({
@@ -249,8 +271,12 @@ test("parallel and unrelated gates render accurately in preview and are pointer-
     ["test", "deploy", "on_approve", "On Approve"],
   ]);
 
-  // Real pointer hit testing on each distinct live SVG path
-  const completePt = await getSvgPathMidpointClientCoords(page, "gate-complete");
+  // Real pointer hit testing on each distinct live SVG path, including a 4px normal offset
+  // outside the 2px visible stroke (verifies the 12px transparent hit target without label overlap)
+  const completePt = await getSvgPathMidpointClientCoords(page, "gate-complete", {
+    lengthFraction: 0.25,
+    normalOffsetPx: 4,
+  });
   expect(completePt.hitGate).toBe("dag-gate-gate-complete");
   await page.mouse.click(completePt.x, completePt.y);
   await expect(page.getByTestId("workflow-gate-panel")).toHaveAttribute(
@@ -260,7 +286,10 @@ test("parallel and unrelated gates render accurately in preview and are pointer-
   await expect(page.getByTestId("gate-state")).toHaveText("Satisfied");
   await expect(page.getByTestId("gate-unblock-btn")).toHaveCount(0);
 
-  const manualPt = await getSvgPathMidpointClientCoords(page, "gate-manual");
+  const manualPt = await getSvgPathMidpointClientCoords(page, "gate-manual", {
+    lengthFraction: 0.25,
+    normalOffsetPx: 4,
+  });
   expect(manualPt.hitGate).toBe("dag-gate-gate-manual");
   await page.mouse.click(manualPt.x, manualPt.y);
   await expect(page.getByTestId("workflow-gate-panel")).toHaveAttribute(
