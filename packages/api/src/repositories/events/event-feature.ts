@@ -135,7 +135,7 @@ export function getMissionEventsByMissionId(
 export interface MissionEventsFilters {
   since?: string;
   until?: string;
-  /** Skip the separate full-window count(*) query when the caller only needs the bounded page (default: true). */
+  /** Include the separate full-window count(*) query in `total` (default: true); pass `false` to skip it when only the bounded page is needed. */
   includeTotal?: boolean;
 }
 
