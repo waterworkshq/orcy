@@ -31,6 +31,25 @@ const DEFAULT_MAX_RETRIES = 3;
 const DEFAULT_BASE_DELAY = 1_000;
 const DEFAULT_MAX_DELAY = 30_000;
 
+const CONNECT_FAILURE_CODES = new Set([
+  "ECONNREFUSED",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "ENETUNREACH",
+  "EHOSTUNREACH",
+  "UND_ERR_CONNECT_TIMEOUT",
+]);
+
+function failedToConnect(cause: unknown): boolean {
+  // Node may try multiple addresses. Every failure must establish that its
+  // connection could not be made before we can rule out dispatch.
+  const failures: unknown[] = cause instanceof AggregateError ? cause.errors : [cause];
+  return failures.length > 0 && failures.every((failure) =>
+    failure instanceof Error && "code" in failure && typeof failure.code === "string" &&
+    CONNECT_FAILURE_CODES.has(failure.code),
+  );
+}
+
 function isRetryable(err: unknown): boolean {
   if (err instanceof DOMException && err.name === "AbortError") return false;
   if (err instanceof TypeError && err.message.includes("fetch")) return true;
@@ -157,14 +176,23 @@ export function createApiClient(config: ApiClientConfig): ApiClient {
           if (controller.signal.aborted && err instanceof DOMException && err.name === "AbortError") {
             throw err;
           }
+          if (!canReplay && err instanceof TypeError) {
+            // The write received a successful status, but its body could not be read.
+            const error = new ApiClientError(0, err.message);
+            error.cause = err;
+            error.outcomeUncertain = true;
+            throw error;
+          }
           return Promise.reject(err);
         }
       } catch (err) {
         if (err instanceof DOMException && err.name === "AbortError") {
-          throw new ApiClientError(
+          const error = new ApiClientError(
             408,
             `Request to ${path} timed out after ${timeoutMs}ms`,
           );
+          if (!canReplay && fetchStarted && controller.signal.aborted) error.outcomeUncertain = true;
+          throw error;
         }
         if (err instanceof ApiClientError) {
           throw err;
@@ -184,13 +212,10 @@ export function createApiClient(config: ApiClientConfig): ApiClient {
           const wrapped = new ApiClientError(0, err.message);
           wrapped.cause = err;
           if (
-            !canReplay && fetchStarted && err instanceof TypeError && err.message === "fetch failed"
+            !canReplay && fetchStarted && err instanceof TypeError && err.message === "fetch failed" &&
+            !failedToConnect(err.cause)
           ) {
-            // These failures establish that the connection could not be made.
-            const code = (err.cause as NodeJS.ErrnoException | undefined)?.code;
-            if (code !== "ECONNREFUSED" && code !== "ENOTFOUND" && code !== "EAI_AGAIN") {
-              wrapped.outcomeUncertain = true;
-            }
+            wrapped.outcomeUncertain = true;
           }
           throw wrapped;
         }

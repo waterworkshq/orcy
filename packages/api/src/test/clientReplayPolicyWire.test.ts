@@ -162,6 +162,11 @@ const taskRows = (title: string) =>
 it.each([
   ["a lost response", (response: ServerResponse) => { response.destroy(); }],
   ["an ambiguous 503", (response: ServerResponse) => { response.writeHead(503).end("Gateway error"); }],
+  ["an interrupted successful response", async (response: ServerResponse) => {
+    response.writeHead(201, { "Content-Type": "application/json", "Content-Length": "100" });
+    await new Promise<void>((resolve) => response.write('{"mission":', () => resolve()));
+    response.destroy();
+  }],
 ])("reports uncertainty after a Mission commits with %s", async (fault, respond) => {
   const title = `CLI Mission with ${fault}`;
   const { result, requests } = await throughProxy(respond, (url) =>
@@ -342,14 +347,14 @@ it("keeps HTTP POST quality validation replayable because it only reads", async 
   expect(JSON.parse(result.stdout)).toMatchObject({ passed: true, failures: [] });
 });
 
-it("leaves an authenticated MCP attempt deadline as one 408", async () => {
+it("reports an authenticated MCP write deadline as one uncertain 408", async () => {
   const title = "MCP Mission with an unanswered request";
   const { result, requests } = await throughProxy(() => {}, (url) =>
     mcp(url, `
       try {
         await local.createMission(process.env.HABITAT_ID, { title: process.env.TITLE });
       } catch (error) {
-        console.log(JSON.stringify({ status: error.status, message: error.message }));
+        console.log(JSON.stringify({ status: error.status, message: error.message, outcomeUncertain: error.outcomeUncertain }));
       }
     `, { HABITAT_ID: habitatId, TITLE: title, TEST_TIMEOUT: "750" }),
   );
@@ -357,6 +362,7 @@ it("leaves an authenticated MCP attempt deadline as one 408", async () => {
   expect(JSON.parse(result.stdout)).toEqual({
     status: 408,
     message: `API 408: Request to /api/habitats/${habitatId}/missions timed out after 750ms`,
+    outcomeUncertain: true,
   });
   expect(requests.map((request) => request.upstreamStatus)).toEqual([201]);
   expect(missionRows(title).map((row) => row.createdBy)).toEqual([agentId]);
