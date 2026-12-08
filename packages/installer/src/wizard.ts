@@ -160,7 +160,7 @@ export async function wizard(opts: WizardOptions = {}): Promise<void> {
     // (the manifest already contains the journal's done steps) but the journal
     // unlink was interrupted. Finalize silently instead of offering recovery,
     // which could roll back legitimately-committed artifacts.
-    if (stale && isJournalCommitted(stale)) {
+    if (stale && isJournalCommitted(ctx, stale)) {
       console.log(
         "A previous install committed successfully but left a stale journal; clearing it.",
       );

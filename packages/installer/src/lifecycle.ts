@@ -324,6 +324,7 @@ export interface UninstallOptions {
 function reverseEntry(ctx: InstallContext, entry: ManifestEntry): void {
   switch (entry.action) {
     case "created":
+    case "copied":
       if (fs.existsSync(entry.path)) {
         if (shouldPreserveArtifact(ctx, entry)) {
           console.warn(`    ${entry.path} changed since install or installer ownership unverified — preserved`);
@@ -360,19 +361,6 @@ function reverseEntry(ctx: InstallContext, entry: ManifestEntry): void {
       if (writer) removeMcpConfig(writer);
       break;
     }
-    case "copied":
-      if (fs.existsSync(entry.path)) {
-        if (shouldPreserveArtifact(ctx, entry)) {
-          console.warn(`    ${entry.path} changed since install — preserved, not removed`);
-          break;
-        }
-        if (fs.statSync(entry.path).isDirectory()) {
-          fs.rmSync(entry.path, { recursive: true });
-        } else {
-          fs.unlinkSync(entry.path);
-        }
-      }
-      break;
   }
 }
 
@@ -703,14 +691,19 @@ export function orphanedAgentIds(journal: Journal): string[] {
  * legitimately-committed artifacts). Returns false when there is no manifest or
  * the journal has done work not yet reflected in the manifest.
  */
-export function isJournalCommitted(journal: Journal): boolean {
+export function isJournalCommitted(ctx: InstallContext, journal: Journal): boolean {
   const manifest = readManifest();
   if (!manifest) return false;
   const doneSteps = journal.steps.filter((s) => s.status === "done");
   if (doneSteps.length === 0) return false;
-  return doneSteps.every((s) =>
-    manifest.files.some((m) => m.path === s.path && m.action === s.action),
-  );
+  const runtimeManifestPath = path.join(ctx.orcyHome, "package.json");
+  return doneSteps.every((s) => {
+    // A resumed runtime entry may have a newer hash than its committed entry.
+    const runtimeManifest = s.path === runtimeManifestPath && s.action === "created";
+    return manifest.files.some(
+      (m) => m.path === s.path && m.action === s.action && (!runtimeManifest || m.hash === s.hash),
+    );
+  });
 }
 
 export function listInstall(_ctx: InstallContext): void {

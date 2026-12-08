@@ -259,6 +259,33 @@ describe("runtime package.json ownership", () => {
     expect(runtimeRecord()?.hash).toBe(edited ? null : hashFile(pkgPath));
     await uninstallAll(ctx, { yes: true });
     expect(fs.existsSync(pkgPath)).toBe(edited);
-    if (edited) expect(readPackage()).toMatchObject(userFields);
+    if (edited) {
+      expect(readPackage()).toMatchObject({
+        ...userFields,
+        dependencies: { "managed-dep": version, "user-dep": "3.0.0" },
+      });
+    }
+  });
+
+  it("resumes a reinstall whose journal has a newer managed hash than the manifest", async () => {
+    await install();
+    const ctx = getContext();
+    const committedHash = runtimeRecord()?.hash;
+    fs.rmSync(ctx.binDir, { recursive: true });
+    fs.writeFileSync(ctx.binDir, "file blocking shim directory");
+    version = "2.0.0";
+    await expect(install()).rejects.toMatchObject({ code: "EEXIST" });
+    expect(runtimeRecord()?.hash).toBe(committedHash);
+    expect(hashFile(pkgPath)).not.toBe(committedHash);
+    expect(readJournal()?.steps.find((step) => step.path === pkgPath)).toMatchObject({
+      status: "done",
+      hash: hashFile(pkgPath),
+    });
+
+    fs.unlinkSync(ctx.binDir);
+    await install(true);
+    expect(runtimeRecord()?.hash).toBe(hashFile(pkgPath));
+    await uninstallAll(ctx, { yes: true });
+    expect(fs.existsSync(pkgPath)).toBe(false);
   });
 });
