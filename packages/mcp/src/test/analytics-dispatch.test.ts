@@ -66,4 +66,72 @@ describe("analytics dispatch actions", () => {
       estimatedCompletionDate: null,
     });
   });
+
+  it("preserves full period counts and bounded narratives for orcy_habitat summary", async () => {
+    const servedSummary = {
+      habitat: {
+        name: "Engineering",
+        description: "Core board",
+        columns: [{ name: "Done", missionCount: 1, isTerminal: true }],
+        totalMissions: 1,
+      },
+      snapshot: {
+        missionsByStatus: { done: 1 },
+        tasksByStatus: { done: 501 },
+        byPriority: { high: 1 },
+        activeAgents: [],
+        blockedMissions: [],
+        overdueMissions: [],
+      },
+      recentActivity: [
+        {
+          period: "last_7_days",
+          from: "2026-06-08T12:00:00.000Z",
+          to: "2026-06-15T12:00:00.000Z",
+          missionNarratives: [{ missionId: "m-recent", missionTitle: "Recent", priority: "high", currentStatus: "done", progress: { total: 1, done: 1 }, timeline: [] }],
+          metrics: {
+            missionsCompleted: 510,
+            missionsCreated: 40,
+            tasksCompleted: 520,
+            tasksCreated: 30,
+            tasksRejected: 5,
+            avgCycleTimeMinutes: 45,
+          },
+        },
+        {
+          period: "earlier_this_month",
+          from: "2026-05-16T12:00:00.000Z",
+          to: "2026-06-08T12:00:00.000Z",
+          missionNarratives: [],
+          metrics: {
+            missionsCompleted: 1,
+            missionsCreated: 1,
+            tasksCompleted: 2,
+            tasksCreated: 0,
+            tasksRejected: 1,
+            avgCycleTimeMinutes: null,
+          },
+        },
+      ],
+      digest: "# Habitat Summary: Engineering\n\n## Activity: Earlier This Month\nMissions completed: 1 | Tasks completed: 2 | Rejected: 1\n",
+      generatedAt: "2026-06-15T12:00:00.000Z",
+    };
+    const client = {
+      getHabitatSummary: vi.fn().mockResolvedValue(servedSummary),
+    } as unknown as KanbanApiClient;
+
+    const result = await HABITAT_ACTIONS.summary(client, {
+      habitatId: "habitat-1",
+      since: "30d",
+      maxTasks: 5,
+      includeDigest: true,
+    });
+
+    expect(client.getHabitatSummary).toHaveBeenCalledWith("habitat-1", {
+      since: "30d",
+      maxTasks: 5,
+      includeDigest: true,
+    });
+    expect(result).toEqual(servedSummary);
+  });
 });

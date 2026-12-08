@@ -3,9 +3,16 @@ import { taskEvents, tasks, missions, agents, columns } from "../../db/schema/in
 import { alias } from "drizzle-orm/sqlite-core";
 import { eq, and, sql, count, desc, inArray } from "drizzle-orm";
 import {
+  buildCoarseTimestampPredicates,
+  buildPeriodAggregateSql,
+  buildSargableTimestampPredicates,
   computeCycleTimeStats,
   computeHabitatThroughput,
   getDateThresholds,
+  normalizeCountPeriods,
+  normalizedTimestampSql,
+  periodRangeBounds,
+  type EventCountPeriod,
 } from "./stats-helpers.js";
 import type { ActorType, EventAction, TaskStatus } from "../../models/index.js";
 
@@ -36,6 +43,9 @@ export interface HabitatEventsFilters {
   actorType?: ActorType;
   actorId?: string;
   since?: string;
+  until?: string;
+  /** Include the separate full-window count(*) query in `total` (default: true); pass `false` to skip it when only the bounded page is needed. */
+  includeTotal?: boolean;
 }
 
 export function getEventsByHabitatId(
@@ -67,9 +77,13 @@ export function getEventsByHabitatId(
   if (filters?.actorId) {
     conditions.push(eq(taskEvents.actorId, filters.actorId));
   }
-  if (filters?.since) {
-    conditions.push(sql`${taskEvents.timestamp} >= ${filters.since}`);
-  }
+  const normalizedTimestamp = normalizedTimestampSql(taskEvents.timestamp);
+  conditions.push(
+    ...buildSargableTimestampPredicates(taskEvents.timestamp, normalizedTimestamp, {
+      since: filters?.since,
+      until: filters?.until,
+    }),
+  );
 
   const whereClause = and(...conditions);
 
@@ -123,6 +137,10 @@ export function getEventsByHabitatId(
     timestamp: row.timestamp,
   }));
 
+  if (filters?.includeTotal === false) {
+    return { events: enrichedEvents, total: 0 };
+  }
+
   const totalResult = db
     .select({ count: count() })
     .from(taskEvents)
@@ -132,6 +150,76 @@ export function getEventsByHabitatId(
     .get();
 
   return { events: enrichedEvents, total: totalResult?.count ?? 0 };
+}
+
+export interface TaskEventPeriodCounts {
+  tasksCompleted: number;
+  tasksCreated: number;
+  tasksRejected: number;
+}
+
+/** Counts qualifying task events per disjoint [from, to) period for a habitat via SQL aggregation. */
+export function getTaskEventCountsByPeriods(
+  habitatId: string,
+  periods: readonly EventCountPeriod[],
+): Map<string, TaskEventPeriodCounts> {
+  const countsByPeriod = new Map<string, TaskEventPeriodCounts>();
+  for (const period of periods) {
+    countsByPeriod.set(period.period, { tasksCompleted: 0, tasksCreated: 0, tasksRejected: 0 });
+  }
+  if (periods.length === 0) return countsByPeriod;
+
+  const db = getDb();
+  const hasMission = db
+    .select({ id: missions.id })
+    .from(missions)
+    .where(eq(missions.habitatId, habitatId))
+    .limit(1)
+    .get();
+  if (!hasMission) return countsByPeriod;
+
+  const normalizedPeriods = normalizeCountPeriods(periods);
+  const { minFrom, maxTo } = periodRangeBounds(normalizedPeriods);
+  const normalizedTimestamp = normalizedTimestampSql(taskEvents.timestamp);
+  const coarsePredicates = buildCoarseTimestampPredicates(taskEvents.timestamp, {
+    since: minFrom,
+    until: maxTo,
+  });
+
+  const rows = db.all(
+    buildPeriodAggregateSql(
+      sql`
+        SELECT
+          ${taskEvents.action} AS action,
+          ${normalizedTimestamp} AS ts
+        FROM ${taskEvents}
+        INNER JOIN ${tasks} ON ${taskEvents.taskId} = ${tasks.id}
+        INNER JOIN ${missions} ON ${tasks.missionId} = ${missions.id}
+        WHERE ${missions.habitatId} = ${habitatId}
+          AND ${taskEvents.action} IN ('completed', 'approved', 'created', 'rejected')
+          ${coarsePredicates.length > 0 ? sql`AND ${sql.join(coarsePredicates, sql` AND `)}` : sql``}
+      `,
+      normalizedPeriods,
+    ),
+  ) as Array<{ periodIndex: number | null; action: string; total: number }>;
+
+  for (const row of rows) {
+    if (row.periodIndex === null || row.periodIndex === undefined) continue;
+    const period = periods[row.periodIndex];
+    if (!period) continue;
+    const entry = countsByPeriod.get(period.period);
+    if (!entry) continue;
+    const n = Number(row.total ?? 0);
+    if (row.action === "completed" || row.action === "approved") {
+      entry.tasksCompleted += n;
+    } else if (row.action === "created") {
+      entry.tasksCreated += n;
+    } else if (row.action === "rejected") {
+      entry.tasksRejected += n;
+    }
+  }
+
+  return countsByPeriod;
 }
 
 export interface HabitatStats {
