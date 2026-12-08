@@ -21,7 +21,7 @@ export default defineConfig({
     },
     include: ["src/test/**/*.test.ts"],
     // First: on a fresh checkout, build the output API tests load from dist/
-    // (shared, daemon, this package) when it is absent.
+    // (shared, daemon, this package, and CLI) when it is absent.
     // Then the run-scoped coordinator: compiles the api package ONCE per run and
     // publishes it atomically for every compiled consumer. The coordinator
     // skips its compilation when the run selects no compiled consumers.

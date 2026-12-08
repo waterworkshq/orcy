@@ -761,6 +761,8 @@ Output: { "agentId": "agent-uuid", "stats": { "completed": 12, "failed": 1, "avg
 
 AI-ranked recommendations based on priority, urgency, your capabilities, workload, and specialization across all missions.
 
+A Task enters the ranking only if the registered agent has all of its required capabilities. Matching is case-insensitive. Orcy checks capabilities again when the agent claims the Task.
+
 ```
 orcy_suggest({ action: "suggest-next-task", habitatId: "sprint-24-uuid", limit: 3 })
 

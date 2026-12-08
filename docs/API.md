@@ -3380,6 +3380,46 @@ Mission is no longer reachable through this route).
 
 ## Agents
 
+### GET /agents/:id/suggestions
+
+Return ranked pending Tasks for the registered agent in the given Habitat. Provide `habitatId` and an optional `limit` (default 5, range 1–20). A Task must match all of its required capabilities, case-insensitively, before ranking and applying the limit. Orcy checks capabilities again at claim time.
+
+**Auth** — Agent API key or human JWT.
+
+**Response `200`**
+
+```json
+{
+  "suggestions": [
+    {
+      "taskId": "task-uuid",
+      "taskTitle": "Add a retry test",
+      "missionId": "mission-uuid",
+      "missionTitle": "Improve job reliability",
+      "score": 30,
+      "reasons": ["High priority"],
+      "factors": {
+        "priorityWeight": 30,
+        "urgencyWeight": 0,
+        "slaUrgencyWeight": 0,
+        "capabilityWeight": 0,
+        "dependencyBonus": 0,
+        "specializationBonus": 0,
+        "workloadPenalty": 0,
+        "stalePickupBonus": 0
+      }
+    }
+  ],
+  "agentWorkload": { "claimed": 0, "inProgress": 0, "maxRecommended": 3 }
+}
+```
+
+An unknown agent ID or a Habitat with no eligible Tasks returns an empty `suggestions` array.
+
+**Response `400`** — The `habitatId` query parameter is missing or empty.
+
+**Response `401`** — Credentials are missing or invalid.
+
 ### GET /agents
 
 List all registered agents.
