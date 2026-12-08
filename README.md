@@ -182,10 +182,11 @@ Orcy pulls external tracker issues into habitat intake, where humans/orcys revie
 - **Linear** — OAuth PKCE from the CLI, no client secret required:
 
   ```bash
-  orcy integrations connect <habitat-id> linear
+  orcy auth login <username>
+  orcy integrations connect <habitat-id> linear --as <username>
   ```
 
-  If you register your own Linear OAuth app, add `http://127.0.0.1:17530/callback` as the callback URL.
+  Use your Orcy account and the CLI configured for this API. See the [human CLI guide](docs/HUMAN-GUIDE.md#using-the-cli-as-a-human) for session expiry and sign-out. If you register your own Linear OAuth app, add `http://127.0.0.1:17530/callback` as the callback URL.
 
 - **Jira Cloud** — UI setup at **Habitat Settings → Integrations → Jira Cloud**. You need your Atlassian email, an Atlassian API token, Jira site URL, and project key. Create the token at <https://id.atlassian.com/manage-profile/security/api-tokens>. Jira OAuth is available only for advanced self-hosted deployments that provide `ORCY_JIRA_OAUTH_CLIENT_ID` and `ORCY_JIRA_OAUTH_CLIENT_SECRET` on the API server.
 

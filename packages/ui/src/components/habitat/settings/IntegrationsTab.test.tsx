@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { IntegrationsTab } from './IntegrationsTab.js';
@@ -158,10 +158,13 @@ describe('IntegrationsTab', () => {
     expect(screen.getByText(/acme\/repo/)).toBeInTheDocument();
   });
 
-  it('shows Jira and Linear sections', async () => {
-    renderWithQC(<IntegrationsTab habitatId="hab-1" />);
-    expect(screen.getAllByRole('heading', { name: /Jira Cloud/ }).length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByRole('heading', { name: /^Linear$/ }).length).toBeGreaterThanOrEqual(1);
+  it('shows Jira and Linear sections with working CLI guidance', async () => {
+    const { container } = renderWithQC(<IntegrationsTab habitatId="hab-1" />);
+    const tab = within(container);
+    expect(await tab.findByRole('heading', { name: /Jira Cloud/ })).toBeInTheDocument();
+    expect(tab.getByRole('heading', { name: /^Linear$/ })).toBeInTheDocument();
+    expect(tab.getByText('orcy auth login <username>')).toBeInTheDocument();
+    expect(tab.getByText('orcy integrations connect <habitat-id> linear --as <username>')).toBeInTheDocument();
   });
 
   it('creates PAT connection on form submit', async () => {

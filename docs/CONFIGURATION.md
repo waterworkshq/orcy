@@ -103,7 +103,7 @@ Recommended setup paths:
 | Provider | Recommended setup | User-provided values |
 |----------|-------------------|----------------------|
 | Jira Cloud | UI API-token form | Atlassian email, Atlassian API token, Jira site URL, project key |
-| Linear | CLI OAuth PKCE | No secret; run `orcy integrations connect <habitat-id> linear` |
+| Linear | CLI OAuth PKCE | [Sign in to the CLI](HUMAN-GUIDE.md#using-the-cli-as-a-human), then run `orcy integrations connect <habitat-id> linear --as <username>` |
 
 For Jira API tokens, users can create a token at <https://id.atlassian.com/manage-profile/security/api-tokens>. For Linear OAuth apps, register `http://127.0.0.1:17530/callback` as the callback URL if using a custom app.
 

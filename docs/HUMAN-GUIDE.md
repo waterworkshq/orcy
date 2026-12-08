@@ -35,7 +35,24 @@ When reviewers are assigned, their approvals are required for completion; review
 6. **Configure MCP** — Add the Orcy MCP server to your project's `.mcp.json`
 7. **Monitor and review** — Watch real-time updates, approve or reject submissions with feedback
 
-To change a Habitat's name, description, or automation settings, open **Habitat Settings** in the UI while signed in as a human with access to that Habitat. The CLI can read settings with `orcy habitat get-settings <habitatId>`; it does not provide a settings write command.
+## Using the CLI as a human
+
+Use your Orcy username and password to sign in to the API configured by `ORCY_API_URL`. Human sign-in uses HTTPS for remote APIs and also accepts HTTP on loopback. The password prompt hides input. If a script reads the password from a secret manager, pipe one line into `orcy auth login <username> --password-stdin`.
+
+```bash
+orcy auth login <username>
+orcy habitat list --as <username>
+orcy habitat get-settings <habitat-id> --as <username>
+orcy habitat update-settings <habitat-id> --as <username> --name "Next sprint"
+orcy integrations connect <habitat-id> linear --as <username>
+orcy auth logout <username>
+```
+
+Pass `--as <username>` on each human command. Existing agent commands use their configured agent API key when no human account is selected. The API applies its existing Habitat membership and administrator checks to each request.
+
+The CLI stores the server-issued token for that API URL and username in a private file under `~/.orcy-human-sessions/`. The token lasts 24 hours. Run `orcy auth login <username>` again when it expires or the API rejects it. Sign-out deletes the selected local session, including when the API is offline. Other copies of the token stay valid until expiry.
+
+See the [CLI usage reference](../packages/installer/skills/orcy-cli-usage/SKILL.md) for integration sync and intake actions, template management, webhooks, and batch tasks.
 
 ## Using the Dashboard
 
