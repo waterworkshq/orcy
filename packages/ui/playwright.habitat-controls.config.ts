@@ -4,9 +4,9 @@ import { defineConfig } from "@playwright/test";
 export default defineConfig({
   testDir: "./e2e",
   testMatch: [
+    "audit-export-download.spec.ts",
     "habitat-signals-controls.spec.ts",
     "sprint-card-controls.spec.ts",
-    "audit-export-download.spec.ts",
   ],
   use: { browserName: "chromium", channel: "chrome" },
 });

@@ -15,9 +15,9 @@
     "vite.e2e.seeded.config.ts",
     "vitest.safety.config.ts",
     "e2e/learning-loop-seeded.spec.ts",
+    "e2e/audit-export-download.spec.ts",
     "e2e/habitat-signals-controls.spec.ts",
     "e2e/sprint-card-controls.spec.ts",
-    "e2e/audit-export-download.spec.ts",
     "e2e/playwright.seeded.safety.test.ts"
   ],
   "exclude": ["node_modules", "dist"]
