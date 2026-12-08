@@ -437,11 +437,17 @@ describe("Habitat PluginsTab persistence and real transport", () => {
     expect(alphaSwitch.getAttribute("aria-checked")).toBe("true");
 
     // 1) Toggle enabled -> disabled: sends { enabled: false }, shows success, refetches array, switch updates to false.
+    const betaRowInitial = (await within(enrolledSection).findByText("interceptor-beta")).closest(
+      "div.rounded-md",
+    ) as HTMLElement;
+    const betaSwitchInitial = within(betaRowInitial).getByRole("switch");
     const initialGetCount = syntheticLog.filter(
       (r) => r.method === "GET" && r.url === `/api/habitats/${habitatId}/plugins/enrollments`,
     ).length;
 
     fireEvent.click(alphaSwitch);
+    // Only the clicked row's switch is disabled while in-flight; sibling rows remain interactive.
+    expect((betaSwitchInitial as HTMLButtonElement).disabled).toBe(false);
 
     expect(await screen.findByText("Enrollment updated")).toBeTruthy();
     await waitFor(() => {

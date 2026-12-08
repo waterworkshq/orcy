@@ -126,6 +126,7 @@ function mapObjectRows<T>(rows: unknown, mapper: (r: Record<string, unknown>) =>
 export function PluginsTab({ habitatId }: PluginsTabProps) {
   const qc = useQueryClient();
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [pendingToggleIds, setPendingToggleIds] = useState<Set<string>>(() => new Set());
 
   const enrollmentsQuery = useQuery({
     queryKey: queryKeys.plugins.enrollments(habitatId),
@@ -154,6 +155,17 @@ export function PluginsTab({ habitatId }: PluginsTabProps) {
   const toggleMut = useMutation({
     mutationFn: ({ id, enabled }: { id: string; enabled: boolean }) =>
       api.plugins.updateEnrollment(habitatId, id, { enabled }),
+    onMutate: ({ id }) => {
+      setPendingToggleIds((prev) => new Set(prev).add(id));
+    },
+    onSettled: (_data, _err, { id }) => {
+      setPendingToggleIds((prev) => {
+        if (!prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+    },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: queryKeys.plugins.enrollments(habitatId) });
       notify.success("Enrollment updated");
@@ -268,7 +280,7 @@ export function PluginsTab({ habitatId }: PluginsTabProps) {
                 </div>
                 <ToggleSwitch
                   checked={!!e.enabled}
-                  disabled={toggleMut.isPending}
+                  disabled={!!e.id && pendingToggleIds.has(e.id)}
                   aria-label={`Toggle ${e.pluginId ?? "plugin"}${e.contributionId ? ` ${e.contributionId}` : ""}`}
                   onChange={(next) => e.id && toggleMut.mutate({ id: e.id, enabled: next })}
                 />
