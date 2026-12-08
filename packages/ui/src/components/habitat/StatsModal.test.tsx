@@ -1,6 +1,6 @@
 import React from "react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, cleanup } from "@testing-library/react";
+import { render, screen, cleanup, fireEvent } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import "@testing-library/jest-dom/vitest";
 import { StatsModal } from "./StatsModal.js";
@@ -132,5 +132,17 @@ describe("StatsModal", () => {
 
     expect(await screen.findByText("WIP Health")).toBeTruthy();
     expect(screen.getByText("In Progress")).toBeTruthy();
+  });
+
+  it("exposes dialog semantics and closes on Escape", async () => {
+    const onClose = vi.fn();
+    renderWithQueryClient(<StatsModal habitatId="board-1" onClose={onClose} />);
+
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.getAttribute("aria-modal")).toBe("true");
+    expect(dialog.getAttribute("aria-labelledby")).toBeTruthy();
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

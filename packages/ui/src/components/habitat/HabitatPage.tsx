@@ -47,6 +47,47 @@ import { SprintPlanningPanel } from "./SprintPlanningPanel.js";
 import { IntakeReviewPanel } from "./IntakeReviewPanel.js";
 import type { Column } from "../../types/index.js";
 import { useRegisterDrawerBridge } from "../layout/DrawerBridgeContext.js";
+import { hasActiveModalOverlay } from "../ui/useModalOverlay.js";
+
+const MODAL_OVERLAY_SELECTOR = '[role="dialog"], [role="alertdialog"], [aria-modal="true"]';
+
+function resolveEventElement(target: EventTarget | null): Element | null {
+  if (!target || typeof Node === "undefined" || !(target instanceof Node)) {
+    return null;
+  }
+  return target instanceof Element ? target : target.parentElement;
+}
+
+function isEditableElement(el: Element | null): boolean {
+  if (!el) return false;
+  const tag = el.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
+    return true;
+  }
+  if (el instanceof HTMLElement && el.isContentEditable) {
+    return true;
+  }
+  // Walk ancestors so nested nodes inside contenteditable (and plaintext-only /
+  // empty-attribute editables in jsdom) are treated identically to browsers.
+  let current: Element | null = el;
+  while (current) {
+    if (current.hasAttribute("contenteditable")) {
+      const value = current.getAttribute("contenteditable")?.trim().toLowerCase();
+      if (value === "false") return false;
+      if (value === "" || value === "true" || value === "plaintext-only") return true;
+    }
+    current = current.parentElement;
+  }
+  return false;
+}
+
+function isEditableEventContext(e: KeyboardEvent): boolean {
+  return (
+    e.isComposing ||
+    isEditableElement(resolveEventElement(e.target)) ||
+    isEditableElement(document.activeElement)
+  );
+}
 
 const CreateTaskForm = React.lazy(() =>
   import("./CreateTaskForm.js").then((m) => ({ default: m.CreateTaskForm })),
@@ -59,6 +100,10 @@ const DependencyGraphModal = React.lazy(() =>
 );
 
 
+
+function isTaskModalOpen(): boolean {
+  return typeof useModalStore.getState === "function" ? useModalStore.getState().isOpen : false;
+}
 
 export function HabitatPage() {
   const { habitatId } = useParams<{ habitatId: string }>();
@@ -148,11 +193,6 @@ export function HabitatPage() {
   useEffect(() => registerDrawerBridge(drawerCallbacks), [drawerCallbacks, registerDrawerBridge]);
 
   useEffect(() => {
-    function isInputFocused() {
-      const el = document.activeElement;
-      return el?.tagName === "INPUT" || el?.tagName === "TEXTAREA" || el?.tagName === "SELECT";
-    }
-
     function closeTopmostDialog() {
       // CreateTaskForm owns Escape so it can guard an unresolved publication.
       if (showCreateTask) return;
@@ -188,29 +228,81 @@ export function HabitatPage() {
         setSettingsColumn(null);
         return;
       }
-      if (useModalStore.getState().isOpen) {
+      if (showSprintPlanning) {
+        setShowSprintPlanning(false);
+        return;
+      }
+      if (isTaskModalOpen()) {
         return;
       }
     }
 
     function handleKeyDown(e: KeyboardEvent) {
-      if (isInputFocused()) return;
+      if (e.defaultPrevented) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+      const taskModalOpen = isTaskModalOpen();
+      const hasNonHelpPageOverlay =
+        showCreateTask ||
+        showCreateFeature ||
+        showAgentPanel ||
+        showStats ||
+        showBoardSettings ||
+        showCreateColumn ||
+        showDepGraph ||
+        Boolean(settingsColumn) ||
+        showSprintPlanning ||
+        taskModalOpen;
+
+      const domDialogs = Array.from(document.querySelectorAll(MODAL_OVERLAY_SELECTOR));
+      const targetEl = resolveEventElement(e.target);
+      const activeEl = document.activeElement;
+      const focusInDomDialog = Boolean(
+        targetEl?.closest(MODAL_OVERLAY_SELECTOR) ||
+        activeEl?.closest(MODAL_OVERLAY_SELECTOR),
+      );
+      const hasNonHelpDomDialog = domDialogs.some(
+        (dialog) => !dialog.querySelector('[data-habitat-help-drawer="true"]'),
+      );
+      const hasAnyOverlay =
+        hasNonHelpPageOverlay ||
+        helpOpen ||
+        domDialogs.length > 0 ||
+        focusInDomDialog ||
+        hasActiveModalOverlay();
+
+      if (e.key === "Escape") {
+        // Active shared/custom overlays (useModalOverlay) and TaskDetailModal own
+        // Escape via document listeners so topmost and draft-guard rules hold.
+        if (!hasActiveModalOverlay() && !taskModalOpen) {
+          closeTopmostDialog();
+        }
+        return;
+      }
+
+      if (isEditableEventContext(e)) return;
+
+      if (e.key === "?") {
+        const allowHelpToggle = helpOpen
+          ? !hasNonHelpPageOverlay && !hasNonHelpDomDialog
+          : !hasAnyOverlay;
+        if (!allowHelpToggle) return;
+        e.preventDefault();
+        setHelpOpen((prev) => !prev);
+        return;
+      }
+
+      if (hasAnyOverlay) return;
+
       switch (e.key) {
         case "n":
         case "N":
           e.preventDefault();
           openCreateTask();
           break;
-        case "?":
-          e.preventDefault();
-          setHelpOpen((prev) => !prev);
-          break;
         case "/":
           e.preventDefault();
           searchRef.current?.focus();
-          break;
-        case "Escape":
-          closeTopmostDialog();
           break;
         case "d":
         case "D":
@@ -233,6 +325,7 @@ export function HabitatPage() {
     helpOpen,
     settingsColumn,
     showDepGraph,
+    showSprintPlanning,
   ]);
 
   const prevViewRef = useRef(view);

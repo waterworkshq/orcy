@@ -18,6 +18,10 @@ function isTopmostOverlay(id: symbol): boolean {
   return getTopmostOverlay()?.id === id;
 }
 
+export function hasActiveModalOverlay(): boolean {
+  return overlayStack.length > 0;
+}
+
 function focusPanelOrFirst(panel: HTMLElement): void {
   const firstFocusable = panel.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
   if (firstFocusable) {
