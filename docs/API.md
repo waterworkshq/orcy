@@ -5679,7 +5679,7 @@ The `X-Audit-Result-Truncated` response header is `true` when more than 1,000 ma
 
 CSV includes stable canonical columns by default. JSON exports an array of canonical `AuditEvent` objects. JSONL emits one canonical event per line.
 
-`since` and `until` are read as on the events route. Scheduled exports are unchanged: their rolling window and stored filters are compared as text.
+`since` and `until` are read as on the events route. Ad hoc downloads keep the `audit-<habitatPrefix>-<YYYY-MM-DD>.<format>` attachment filename. Scheduled exports are unchanged: their rolling window and stored filters are compared as text.
 
 CSV quotes fields containing carriage returns and prefixes an apostrophe to fields whose first non-whitespace or control character is `=`, `+`, `-`, or `@`, to reduce spreadsheet formula interpretation. Use JSON or JSONL when exact raw field values are required.
 
@@ -5714,8 +5714,11 @@ Aggregates all default-selected canonical audit events (lifecycle, code evidence
 Schedule recurring audit export.
 
 **Auth:** JWT required (human)
-**Body:** `{ "name": "string", "format": "csv|json|jsonl", "schedule": "cron-expression" }`
+**Body:** `{ "name": "string", "format": "csv|json|jsonl", "filters?": { ... }, "schedule": "cron-expression" }`
 **Response `201`:** `{ "schedule": AuditExportSchedule }`
+**Response `400`:** Invalid payload or invalid/non-UTC-representable `schedule` cron expression (`VALIDATION_ERROR`); nothing is persisted.
+
+Valid new schedules initialize `nextRunAt` to the creation timestamp so they are immediately eligible on the next scheduler pass, with `lastRunAt`, `lastScheduledFor`, and `lastExportPath` initially `null`. Each scheduled run writes atomically to `exports/<sanitizedHabitatId>/audit-<habitatPrefix>-<scheduleId>-<utcDueOccurrence>.<format>` (with a short deterministic hash suffix when schedule ID sanitization is lossy or the stored due token is not an exact canonical UTC ISO timestamp), preserving outputs across schedules and distinct same-day occurrences while making same-occurrence retries replace only that occurrence's own artifact. Scheduled artifacts are retained on disk (including after schedule deletion) and are not automatically pruned, so operators own directory retention and cleanup.
 
 ### GET /habitats/:id/audit/schedules
 
@@ -5723,6 +5726,8 @@ List all audit export schedules.
 
 **Auth:** JWT required (human)
 **Response `200`:** `{ "schedules": AuditExportSchedule[] }`
+
+Each `AuditExportSchedule` includes `lastRunAt`, `lastScheduledFor` (the stored due occurrence executed), `lastExportPath` (relative `exports/<sanitizedHabitatId>/...` path of the latest artifact), and `nextRunAt` so operators can locate scheduled artifacts alongside the structured execution logs.
 
 ### DELETE /audit/schedules/:id
 

@@ -379,6 +379,8 @@ describe("processDueAuditExports", () => {
       destination_config text NOT NULL DEFAULT '{}',
       enabled integer DEFAULT 1 NOT NULL,
       last_run_at text,
+      last_scheduled_for text,
+      last_export_path text,
       next_run_at text NOT NULL,
       created_by text NOT NULL,
       created_at text NOT NULL DEFAULT (datetime('now'))
@@ -615,6 +617,8 @@ describe("processDueScheduledTasks", () => {
       destination_config text NOT NULL DEFAULT '{}',
       enabled integer DEFAULT 1 NOT NULL,
       last_run_at text,
+      last_scheduled_for text,
+      last_export_path text,
       next_run_at text NOT NULL,
       created_by text NOT NULL,
       created_at text NOT NULL DEFAULT (datetime('now'))

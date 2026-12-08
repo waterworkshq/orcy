@@ -491,6 +491,13 @@
       "when": 1789021200014,
       "tag": "0093_automation_event_approval",
       "breakpoints": true
+    },
+    {
+      "idx": 70,
+      "version": "6",
+      "when": 1789021200015,
+      "tag": "0094_audit_export_artifact_identity",
+      "breakpoints": true
     }
   ]
 }

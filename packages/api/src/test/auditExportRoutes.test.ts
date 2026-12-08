@@ -255,4 +255,40 @@ describe("auditExportRoutes auth", () => {
       completenessSummary: { totalEvents: 0 },
     });
   });
+
+  it("rejects invalid cron expressions on POST /habitats/:habitatId/audit/schedule before calling createSchedule", async () => {
+    const routes = await captureAuditExportRoutes();
+    const route = routes.find(
+      (r) => r.method === "POST" && r.path === "/habitats/:habitatId/audit/schedule",
+    );
+    expect(route).toBeDefined();
+
+    for (const invalidCron of ["not a cron", "   ", "0 0 31 2 *"]) {
+      try {
+        await route!.handler(
+          {
+            params: { habitatId: "habitat-1" },
+            body: { name: "Bad", format: "json", schedule: invalidCron },
+          },
+          { code: vi.fn().mockReturnThis(), send: vi.fn() } as any,
+        );
+        throw new Error("Expected handler to reject invalid cron");
+      } catch (err) {
+        expect(isAppError(err)).toBe(true);
+        if (isAppError(err)) expect(err.statusCode).toBe(400);
+      }
+    }
+    expect(mockCreateSchedule).not.toHaveBeenCalled();
+
+    const reply = { code: vi.fn().mockReturnThis(), send: vi.fn() };
+    await route!.handler(
+      {
+        params: { habitatId: "habitat-1" },
+        body: { name: "Good", format: "json", schedule: "0 9 * * *" },
+      },
+      reply as any,
+    );
+    expect(mockCreateSchedule).toHaveBeenCalledTimes(1);
+    expect(reply.code).toHaveBeenCalledWith(201);
+  });
 });

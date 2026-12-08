@@ -6,6 +6,7 @@ import { isTeamMemberByHabitatId } from "../repositories/teamMember.js";
 import { badRequest, forbidden, notFound, unauthorized } from "../errors.js";
 import { z } from "zod";
 import { applyDeclaredAuthPolicies } from "../authPolicy.js";
+import { validateUtcCronExpression } from "../services/scheduledTaskConfiguration.js";
 
 const exportQuerySchema = z.object({
   format: z.enum(["csv", "json", "jsonl"]),
@@ -137,6 +138,11 @@ export async function auditExportRoutes(fastify: FastifyInstance): Promise<void>
       const parsed = scheduleBodySchema.safeParse(request.body);
       if (!parsed.success) {
         throw badRequest("Invalid body", parsed.error.flatten());
+      }
+
+      const scheduleError = validateUtcCronExpression(parsed.data.schedule);
+      if (scheduleError) {
+        throw badRequest("Invalid schedule configuration", scheduleError);
       }
 
       const schedule = auditExportService.createSchedule(request.params.habitatId, parsed.data);
