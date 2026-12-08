@@ -1,20 +1,31 @@
-import { api } from "../client.js";
+import type { Command } from "commander";
+import type { WebhookSubscription } from "@orcy/shared";
+import { operatorApi } from "../human-session.js";
 import { withErrorHandling } from "../error-handler.js";
 
+function webhookSummary({
+  id, habitatId, name, events, format, enabled, createdAt, updatedAt,
+}: WebhookSubscription) {
+  return { id, habitatId, name, events, format, enabled, createdAt, updatedAt };
+}
+
 /** Registers the `orcy admin` subcommands (webhooks, templates, batch ops) on the given {@link Command}. */
-export function registerAdminCommands(program: any) {
+export function registerAdminCommands(program: Command) {
   const admin = program
     .command("admin")
     .description("Admin operations (webhooks, templates, batch)");
 
   admin
     .command("list-webhooks")
-    .description("List webhooks on a habitat")
+    .description("List webhooks applicable to a Habitat")
     .argument("<habitatId>", "Habitat UUID")
+    .requiredOption("--as <username>", "Use a signed-in human account")
     .action(
-      withErrorHandling(async (habitatId: string) => {
-        const result = await api.get<any>(`/api/habitats/${habitatId}/webhooks`);
-        console.log(JSON.stringify(result, null, 2));
+      withErrorHandling(async (habitatId: string, options: { as: string }) => {
+        if (!habitatId.trim()) throw new Error("A Habitat ID is required.");
+        const query = new URLSearchParams({ habitatId });
+        const result = await operatorApi(options.as).get<WebhookSubscription[]>(`/api/webhooks?${query}`);
+        console.log(JSON.stringify(result.map(webhookSummary), null, 2));
       }),
     );
 
@@ -26,18 +37,24 @@ export function registerAdminCommands(program: any) {
     .argument("<url>", "Webhook URL")
     .option("--events <events>", "Comma-separated event types (e.g., task.created,task.completed)")
     .option("--format <format>", "Payload format: standard, slack, discord", "standard")
+    .requiredOption("--as <username>", "Use a signed-in human account")
     .action(
       withErrorHandling(
         async (
           habitatId: string,
           name: string,
           url: string,
-          options: { events?: string; format: string },
+          options: { events?: string; format: string; as: string },
         ) => {
-          const body: Record<string, any> = { name, url, format: options.format };
-          if (options.events) body.events = options.events.split(",").map((s: string) => s.trim());
-          const result = await api.post<any>(`/api/habitats/${habitatId}/webhooks`, body);
-          console.log(JSON.stringify(result, null, 2));
+          if (!habitatId.trim()) throw new Error("A Habitat ID is required.");
+          const result = await operatorApi(options.as).post<WebhookSubscription>("/api/webhooks", {
+            habitatId,
+            name,
+            url,
+            format: options.format,
+            events: options.events?.split(",").map((event) => event.trim()),
+          });
+          console.log(JSON.stringify(webhookSummary(result), null, 2));
         },
       ),
     );
@@ -46,9 +63,10 @@ export function registerAdminCommands(program: any) {
     .command("delete-webhook")
     .description("Delete a webhook")
     .argument("<webhookId>", "Webhook UUID")
+    .requiredOption("--as <username>", "Use a signed-in human account")
     .action(
-      withErrorHandling(async (webhookId: string) => {
-        await api.delete(`/api/webhooks/${webhookId}`);
+      withErrorHandling(async (webhookId: string, options: { as: string }) => {
+        await operatorApi(options.as).delete(`/api/webhooks/${encodeURIComponent(webhookId)}`);
         console.log(JSON.stringify({ success: true }, null, 2));
       }),
     );
@@ -57,9 +75,10 @@ export function registerAdminCommands(program: any) {
     .command("list-templates")
     .description("List templates on a habitat")
     .argument("<habitatId>", "Habitat UUID")
+    .option("--as <username>", "Use a signed-in human account")
     .action(
-      withErrorHandling(async (habitatId: string) => {
-        const result = await api.get<any>(`/api/habitats/${habitatId}/templates`);
+      withErrorHandling(async (habitatId: string, options: { as?: string }) => {
+        const result = await operatorApi(options.as).get(`/api/habitats/${encodeURIComponent(habitatId)}/templates`);
         console.log(JSON.stringify(result, null, 2));
       }),
     );
@@ -69,20 +88,34 @@ export function registerAdminCommands(program: any) {
     .description("Create a template on a habitat")
     .argument("<habitatId>", "Habitat UUID")
     .argument("<name>", "Template name")
-    .option("--title-pattern <pattern>", "Default title pattern")
+    .requiredOption("--title-pattern <pattern>", "Default title pattern")
     .option("--description-pattern <pattern>", "Default description pattern")
     .option("--priority <priority>", "Default priority")
     .option("--labels <labels>", "Comma-separated default labels")
     .option("--domain <domain>", "Default required domain")
+    .requiredOption("--as <username>", "Use a signed-in human account")
     .action(
-      withErrorHandling(async (habitatId: string, name: string, options: any) => {
-        const body: Record<string, any> = { name };
-        if (options.titlePattern) body.titlePattern = options.titlePattern;
-        if (options.descriptionPattern) body.descriptionPattern = options.descriptionPattern;
-        if (options.priority) body.priority = options.priority;
-        if (options.labels) body.labels = options.labels.split(",").map((s: string) => s.trim());
-        if (options.domain) body.domain = options.domain;
-        const result = await api.post<any>(`/api/habitats/${habitatId}/templates`, body);
+      withErrorHandling(async (
+        habitatId: string,
+        name: string,
+        options: {
+          as: string;
+          titlePattern: string;
+          descriptionPattern?: string;
+          priority?: string;
+          labels?: string;
+          domain?: string;
+        },
+      ) => {
+        if (!name.trim() || !options.titlePattern.trim()) throw new Error("Provide a name and title pattern.");
+        const result = await operatorApi(options.as).post(`/api/habitats/${encodeURIComponent(habitatId)}/templates`, {
+          name,
+          titlePattern: options.titlePattern,
+          descriptionPattern: options.descriptionPattern,
+          priority: options.priority,
+          labels: options.labels?.split(",").map((label) => label.trim()),
+          requiredDomain: options.domain,
+        });
         console.log(JSON.stringify(result, null, 2));
       }),
     );
@@ -91,9 +124,10 @@ export function registerAdminCommands(program: any) {
     .command("delete-template")
     .description("Delete a template")
     .argument("<templateId>", "Template UUID")
+    .requiredOption("--as <username>", "Use a signed-in human account")
     .action(
-      withErrorHandling(async (templateId: string) => {
-        await api.delete(`/api/templates/${templateId}`);
+      withErrorHandling(async (templateId: string, options: { as: string }) => {
+        await operatorApi(options.as).delete(`/api/templates/${encodeURIComponent(templateId)}`);
         console.log(JSON.stringify({ success: true }, null, 2));
       }),
     );
@@ -104,10 +138,11 @@ export function registerAdminCommands(program: any) {
     .argument("<habitatId>", "Habitat UUID")
     .argument("<taskIds>", "Comma-separated task UUIDs")
     .argument("<agentId>", "Agent UUID")
+    .option("--as <username>", "Use a signed-in human account")
     .action(
-      withErrorHandling(async (habitatId: string, taskIds: string, agentId: string) => {
+      withErrorHandling(async (habitatId: string, taskIds: string, agentId: string, options: { as?: string }) => {
         const ids = taskIds.split(",").map((s: string) => s.trim());
-        const result = await api.post<any>(`/api/habitats/${habitatId}/tasks/batch`, {
+        const result = await operatorApi(options.as).post(`/api/habitats/${encodeURIComponent(habitatId)}/tasks/batch`, {
           taskIds: ids,
           operation: "assign",
           payload: { assignedAgentId: agentId },
@@ -122,10 +157,11 @@ export function registerAdminCommands(program: any) {
     .argument("<habitatId>", "Habitat UUID")
     .argument("<taskIds>", "Comma-separated task UUIDs")
     .argument("<priority>", "New priority: low, medium, high, critical")
+    .option("--as <username>", "Use a signed-in human account")
     .action(
-      withErrorHandling(async (habitatId: string, taskIds: string, priority: string) => {
+      withErrorHandling(async (habitatId: string, taskIds: string, priority: string, options: { as?: string }) => {
         const ids = taskIds.split(",").map((s: string) => s.trim());
-        const result = await api.post<any>(`/api/habitats/${habitatId}/tasks/batch`, {
+        const result = await operatorApi(options.as).post(`/api/habitats/${encodeURIComponent(habitatId)}/tasks/batch`, {
           taskIds: ids,
           operation: "priority",
           payload: { priority },
@@ -139,10 +175,11 @@ export function registerAdminCommands(program: any) {
     .description("Batch delete tasks")
     .argument("<habitatId>", "Habitat UUID")
     .argument("<taskIds>", "Comma-separated task UUIDs")
+    .option("--as <username>", "Use a signed-in human account")
     .action(
-      withErrorHandling(async (habitatId: string, taskIds: string) => {
+      withErrorHandling(async (habitatId: string, taskIds: string, options: { as?: string }) => {
         const ids = taskIds.split(",").map((s: string) => s.trim());
-        const result = await api.post<any>(`/api/habitats/${habitatId}/tasks/batch`, {
+        const result = await operatorApi(options.as).post(`/api/habitats/${encodeURIComponent(habitatId)}/tasks/batch`, {
           taskIds: ids,
           operation: "delete",
           payload: {},

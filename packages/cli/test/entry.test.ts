@@ -55,15 +55,15 @@ describe("built CLI entry", () => {
 
   function resolveEntry() { return resolve(import.meta.dirname, "../dist/index.js"); }
 
-  it("rejects the retired habitat settings write without contacting the API", async () => {
+  it("requires explicit human account selection for a Habitat settings write", async () => {
     requests.length = 0;
     const result = await run("habitat", "update-settings", "habitat-test", "--name", "Changed");
     expect(requests).toEqual([]);
     expect(result.code).not.toBe(0);
-    expect(result.stderr).toContain("unknown command");
+    expect(result.stderr).toContain("--as <username>");
     const help = await run("habitat", "--help");
     expect(help.code).toBe(0);
-    expect(help.stdout).not.toContain("update-settings");
+    expect(help.stdout).toContain("update-settings");
   });
 
   it("keeps the five Habitat read commands available through the built CLI", async () => {

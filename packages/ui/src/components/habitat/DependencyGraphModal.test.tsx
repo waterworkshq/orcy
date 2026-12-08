@@ -81,4 +81,19 @@ describe('DependencyGraphModal', () => {
     const title = screen.getByText('Dependency Graph');
     expect(title.className).toContain('text-on-surface');
   });
+
+  it('exposes dialog semantics and closes on Escape', () => {
+    const onClose = vi.fn();
+    render(<DependencyGraphModal {...defaultProps} onClose={onClose} />);
+
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.getAttribute('aria-modal')).toBe('true');
+    const labelledBy = dialog.getAttribute('aria-labelledby');
+    expect(labelledBy).toBeTruthy();
+    expect(document.getElementById(labelledBy ?? '')?.textContent).toBe('Dependency Graph');
+    expect(screen.getByRole('dialog', { name: 'Dependency Graph' })).toBe(dialog);
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });

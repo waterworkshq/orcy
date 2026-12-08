@@ -269,15 +269,20 @@ function verifyHabitatAccess(request: FastifyRequest, habitatId: string): void {
   throw unauthorized("Authentication required");
 }
 
-const listFindingsQuerySchema = z.object({
-  habitatId: z.string().min(1),
-  status: z
-    .enum(FINDING_TRIAGE_STATUSES as unknown as [FindingTriageStatus, ...FindingTriageStatus[]])
-    .optional(),
-  bucket: z
-    .enum(SUGGESTED_BUCKETS as unknown as [SuggestedBucket, ...SuggestedBucket[]])
-    .optional(),
-});
+const listFindingsQuerySchema = z
+  .object({
+    habitatId: z.string().min(1),
+    clusterKey: z.string().min(1).optional(),
+    status: z
+      .enum(FINDING_TRIAGE_STATUSES as unknown as [FindingTriageStatus, ...FindingTriageStatus[]])
+      .optional(),
+    bucket: z
+      .enum(SUGGESTED_BUCKETS as unknown as [SuggestedBucket, ...SuggestedBucket[]])
+      .optional(),
+  })
+  .refine(({ clusterKey, status, bucket }) => !clusterKey || (!status && !bucket), {
+    message: "clusterKey cannot be combined with status or bucket",
+  });
 
 const resolutionsQuerySchema = z.object({
   habitatId: z.string().min(1),
@@ -394,7 +399,9 @@ export async function triageRoutes(fastify: FastifyInstance): Promise<void> {
   applyDeclaredAuthPolicies(fastify);
 
   /** GET /triage/findings — list finding triage records for a habitat. */
-  fastify.get<{ Querystring: { habitatId: string; status?: string; bucket?: string } }>(
+  fastify.get<{
+    Querystring: { habitatId: string; clusterKey?: string; status?: string; bucket?: string };
+  }>(
     "/triage/findings",
     { config: { authPolicy: "local_actor" } },
     async (request) => {
@@ -402,12 +409,17 @@ export async function triageRoutes(fastify: FastifyInstance): Promise<void> {
       if (!parsed.success) {
         throw badRequest("Validation failed", parsed.error.flatten());
       }
-      verifyHabitatAccess(request, parsed.data.habitatId);
-      const findings = findingTriageRepo.findByHabitat(parsed.data.habitatId, {
-        status: parsed.data.status,
-        bucket: parsed.data.bucket,
-      });
-      return { findings };
+      const { habitatId, clusterKey, status, bucket } = parsed.data;
+      verifyHabitatAccess(request, habitatId);
+      if (clusterKey) {
+        const investigation = findingTriageRepo.findInvestigationByCluster(habitatId, clusterKey);
+        const active = triageClusterMissionsRepo.findActiveByClusterKey(habitatId, clusterKey);
+        return {
+          ...investigation,
+          status: active ? "under_investigation" : "awaiting_triage",
+        };
+      }
+      return findingTriageRepo.findPageByHabitat(habitatId, { status, bucket });
     },
   );
 

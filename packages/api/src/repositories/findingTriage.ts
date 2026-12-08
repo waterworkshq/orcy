@@ -1,6 +1,6 @@
 import { getDb } from "../db/index.js";
 import { findingTriage, findingTriageEvidence, pulses } from "../db/schema/index.js";
-import { eq, and, desc, notInArray, inArray, sql } from "drizzle-orm";
+import { eq, and, asc, desc, notInArray, inArray, isNotNull, sql, type SQL } from "drizzle-orm";
 import { v4 as uuid } from "uuid";
 import type {
   FindingTriageStatus,
@@ -266,18 +266,72 @@ export function createForPulse(pulse: FindingTriagePulseInput): FindingTriage {
 }
 
 export function findByHabitat(habitatId: string, filters?: FindingTriageFilters): FindingTriage[] {
-  const db = getDb();
+  return findPageByHabitat(habitatId, filters).findings;
+}
+
+export function findPageByHabitat(habitatId: string, filters?: FindingTriageFilters) {
   const conditions = [eq(findingTriage.habitatId, habitatId)];
   if (filters?.status) conditions.push(eq(findingTriage.status, filters.status));
   if (filters?.bucket) conditions.push(eq(findingTriage.bucket, filters.bucket));
-  return db
+  return readFindingPage(and(...conditions));
+}
+
+function readFindingPage(scope: SQL | undefined) {
+  const rows = getDb()
     .select()
     .from(findingTriage)
-    .where(and(...conditions))
-    .orderBy(desc(findingTriage.createdAt))
-    .limit(DEFAULT_LIST_LIMIT)
-    .all()
-    .map(rowToFindingTriage);
+    .where(scope)
+    .orderBy(desc(findingTriage.createdAt), asc(findingTriage.id))
+    .limit(DEFAULT_LIST_LIMIT + 1)
+    .all();
+  return {
+    findings: rows.slice(0, DEFAULT_LIST_LIMIT).map(rowToFindingTriage),
+    findingsPage: { limit: DEFAULT_LIST_LIMIT, partial: rows.length > DEFAULT_LIST_LIMIT },
+  };
+}
+
+/** Read the detail page and the cluster-wide facts from the same eligible scope. */
+export function findInvestigationByCluster(habitatId: string, clusterKey: string) {
+  const db = getDb();
+  const scope = and(
+    eq(findingTriage.habitatId, habitatId),
+    eq(findingTriage.clusterKey, clusterKey),
+    inArray(findingTriage.status, ["open", "triaged", "in_progress"]),
+  );
+  const page = readFindingPage(scope);
+  // Legacy projections may include the source Pulse. Count the source once
+  // per finding and ignore malformed or non-array legacy projections.
+  const corroborating = findingTriage.corroboratingPulseIds;
+  const total = db
+    .select({
+      signalCount: sql<number>`coalesce(sum(1 + case when json_valid(${corroborating}) then
+        case when json_type(${corroborating}) = 'array' then (
+          select count(distinct evidence.value)
+          from json_each(${corroborating}) as evidence
+          where evidence.type = 'text' and evidence.value <> ${findingTriage.pulseId}
+        ) else 0 end
+      else 0 end), 0)`,
+    })
+    .from(findingTriage)
+    .where(scope)
+    .get();
+  // Use the newest eligible finding with admission provenance, even when
+  // every finding on the detail page is newer.
+  const investigationProvenance = db
+    .select({
+      findingId: findingTriage.id,
+      admittedByTriageMissionId: findingTriage.admittedByTriageMissionId,
+      admittedByInvestigationTaskId: findingTriage.admittedByInvestigationTaskId,
+    })
+    .from(findingTriage)
+    .where(and(scope, isNotNull(findingTriage.admittedByTriageMissionId)))
+    .orderBy(desc(findingTriage.createdAt), asc(findingTriage.id))
+    .get();
+  return {
+    ...page,
+    signalCount: total?.signalCount ?? 0,
+    investigationProvenance: investigationProvenance ?? null,
+  };
 }
 
 /**

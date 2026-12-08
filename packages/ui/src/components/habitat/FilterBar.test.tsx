@@ -2,10 +2,10 @@ import React from "react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { FilterBar } from "./FilterBar.js";
 
-const mockStoreState = {
+const fixtures = {
   agents: [
     { id: "a1", name: "Agent-1" },
     { id: "a2", name: "Agent-2" },
@@ -35,9 +35,9 @@ const mockUseSavedFilters = vi.fn();
 
 vi.mock("../../lib/useHabitatData.js", () => ({
   useSavedFilters: (...args: unknown[]) => mockUseSavedFilters(...args),
-  useAgents: () => ({ data: mockStoreState.agents as any[], isLoading: false, isError: false }),
+  useAgents: () => ({ data: fixtures.agents as any[], isLoading: false, isError: false }),
   useHabitat: () => ({
-    data: { habitat: mockStoreState.board, columns: [] },
+    data: { habitat: fixtures.board, columns: [] },
     isLoading: false,
     isError: false,
   }),
@@ -58,6 +58,10 @@ function renderWithProviders(ui: React.ReactElement, initialEntries?: string[]) 
       <MemoryRouter initialEntries={initialEntries ?? ["/"]}>{ui}</MemoryRouter>
     </QueryClientProvider>,
   );
+}
+
+function CurrentSearch() {
+  return <output aria-label="Current query">{useLocation().search}</output>;
 }
 
 const savedFilter1 = {
@@ -118,8 +122,8 @@ describe("FilterBar", () => {
     expect(screen.getByPlaceholderText("Search features...")).toBeTruthy();
   });
 
-  it("renders agent filter dropdown", () => {
-    renderWithProviders(<FilterBar habitatId="board-1" />);
+  it("renders the Table agent filter dropdown", () => {
+    renderWithProviders(<FilterBar habitatId="board-1" />, ["/?view=table"]);
     expect(screen.getByText("All Agents")).toBeTruthy();
   });
 
@@ -234,22 +238,28 @@ describe("FilterBar", () => {
     expect(boardBtn.className).not.toContain("bg-primary");
   });
 
-  it("applies full saved filter with all config keys", async () => {
+  it("applies compatible criteria from a saved filter", async () => {
     mockUseSavedFilters.mockReturnValue({
       data: [fullFilter],
       isLoading: false,
     });
 
-    renderWithProviders(<FilterBar habitatId="board-1" />, ["/?view=table"]);
+    renderWithProviders(
+      <><FilterBar habitatId="board-1" /><CurrentSearch /></>,
+      ["/?view=table&columnId=previous-column"],
+    );
 
-    fireEvent.click(screen.getByText("Views"));
-    const filterBtn = await screen.findByText("Full Filter");
-    fireEvent.click(filterBtn);
+    fireEvent.click(screen.getByRole("button", { name: "Views" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Full Filter" }));
 
-    await waitFor(() => {
-      const searchInput = screen.getByPlaceholderText("Search features...") as HTMLInputElement;
-      expect(searchInput.value).toBe("test");
-    });
+    expect(screen.getByDisplayValue("test")).toBe(screen.getByPlaceholderText("Search tasks..."));
+    expect(screen.getByRole("button", { name: "high", pressed: true })).toBeTruthy();
+    expect((screen.getByRole("combobox", { name: "Task status" }) as HTMLSelectElement).value)
+      .toBe("in_progress");
+    expect((screen.getByRole("combobox", { name: "Assigned agent" }) as HTMLSelectElement).value)
+      .toBe("a1");
+    const params = new URLSearchParams(screen.getByLabelText("Current query").textContent ?? "");
+    expect(params.has("columnId")).toBe(false);
   });
 
   it("calls create mutation when saving a filter via Enter key", async () => {
@@ -417,8 +427,8 @@ describe("FilterBar", () => {
     expect(trashButtons.length).toBe(0);
   });
 
-  it("still reads agents and board from Zustand store", () => {
-    renderWithProviders(<FilterBar habitatId="board-1" />);
+  it("lists agents in the Table filter", () => {
+    renderWithProviders(<FilterBar habitatId="board-1" />, ["/?view=table"]);
 
     expect(screen.getByText("Agent-1")).toBeTruthy();
     expect(screen.getByText("Agent-2")).toBeTruthy();
@@ -429,7 +439,7 @@ describe("FilterBar", () => {
     expect(screen.getByText("Clear")).toBeTruthy();
   });
 
-  it("clears all non-view filters when Clear is clicked", () => {
+  it("preserves Table when Clear is clicked", () => {
     renderWithProviders(<FilterBar habitatId="board-1" />, ["/?priority=high&view=table"]);
 
     const clearBtn = screen.getByText("Clear");
@@ -494,7 +504,7 @@ describe("FilterBar", () => {
   });
 
   it("selects agent filter", () => {
-    renderWithProviders(<FilterBar habitatId="board-1" />);
+    renderWithProviders(<FilterBar habitatId="board-1" />, ["/?view=table"]);
 
     const select = screen.getByDisplayValue("All Agents");
     fireEvent.change(select, { target: { value: "a1" } });
@@ -502,7 +512,7 @@ describe("FilterBar", () => {
   });
 
   it("selects unassigned filter", () => {
-    renderWithProviders(<FilterBar habitatId="board-1" />);
+    renderWithProviders(<FilterBar habitatId="board-1" />, ["/?view=table"]);
 
     const select = screen.getByDisplayValue("All Agents");
     fireEvent.change(select, { target: { value: "unassigned" } });

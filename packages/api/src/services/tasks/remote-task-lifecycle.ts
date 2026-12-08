@@ -34,6 +34,8 @@ import { claimWithAuthorityClient, type ClaimResult } from "../../repositories/c
 import { endOwnershipWithClient } from "../../repositories/reviewSafety.js";
 import { submitWithAuthorityClient } from "../../repositories/taskStateMachine.js";
 import { createEventWithClient } from "../../repositories/events/event-crud.js";
+import { createReviewAttemptEvent } from "../../repositories/events/review-attempt-event.js";
+import { getRequirementWithClient } from "../../repositories/reviewSafety.js";
 import { emitTransition } from "./transition-emitter.js";
 import { guardTransition } from "./transitionBudget.js";
 import * as pluginManager from "../../plugins/pluginManager.js";
@@ -304,15 +306,21 @@ export function submitTaskForRemote(
     const submitted = submitWithAuthorityClient(tx, taskId, participantId, result, artifacts);
     let evId: string | undefined;
     if (submitted) {
-      const event = createEventWithClient(tx, {
-        taskId,
-        action: "submitted",
-        actorType,
-        actorId,
-        fromStatus: task.status as never,
-        toStatus: "submitted" as never,
-        metadata: withAuditProvenanceMetadata({ result }),
-      });
+      const event = createReviewAttemptEvent(
+        tx,
+        {
+          taskId,
+          action: "submitted",
+          actorType,
+          actorId,
+          fromStatus: "in_progress",
+          toStatus: "submitted",
+          metadata: withAuditProvenanceMetadata({ result }),
+        },
+        getRequirementWithClient(tx, taskId),
+        habitatId,
+        submitted.submittedAt,
+      );
       evId = event.id;
     }
     return { submittedTask: submitted, eventId: evId, budgetRefused: undefined };

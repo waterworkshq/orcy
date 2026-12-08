@@ -110,7 +110,7 @@ describe('event-agent-stats repository', () => {
     expect(getAgentStats('missing-agent')).toBeNull();
   });
 
-  it('returns zeroed stats for an agent with no assigned tasks', () => {
+  it('returns unavailable rates for an agent with no assigned tasks', () => {
     const { agent } = agentRepo.createAgent({
       name: 'idle-agent',
       type: 'claude-code',
@@ -125,7 +125,7 @@ describe('event-agent-stats repository', () => {
       tasks: { completed: 0, failed: 0, inProgress: 0, rejected: 0, totalAssigned: 0 },
       cycleTime: { averageMinutes: 0, medianMinutes: 0, count: 0 },
       throughput: { today: 0, last7d: 0, last30d: 0 },
-      quality: { rejectionRate: 0, approvalRate: 0, currentStreak: 0, totalRejections: 0 },
+      quality: { rejectionRate: null, approvalRate: null, currentStreak: 0, totalRejections: 0 },
       artifacts: { total: 0, byType: {} },
     });
   });
@@ -179,7 +179,7 @@ describe('event-agent-stats repository', () => {
     expect(result.artifacts).toEqual({ total: 3, byType: { pr: 2, file: 1 } });
   });
 
-  it('computes quality rates and current streak from agent-authored events only', () => {
+  it('keeps the current streak and leaves unattributed legacy rates unavailable', () => {
     const { mission } = createHabitatFixture();
     const { agent } = agentRepo.createAgent({
       name: 'quality-agent',
@@ -217,8 +217,8 @@ describe('event-agent-stats repository', () => {
     const result = getAgentStats(agent.id)!;
 
     expect(result.quality).toMatchObject({
-      approvalRate: 1,
-      rejectionRate: 0.5,
+      approvalRate: null,
+      rejectionRate: null,
       currentStreak: 2,
     });
   });
@@ -250,6 +250,7 @@ describe('event-agent-stats repository', () => {
 
     const result = getAllAgentStats();
 
+    expect(result.unresolvedReviewDecisions).toBe(1);
     expect(result.summary).toEqual({
       totalTasksCompleted: 1,
       totalTasksFailed: 1,
@@ -265,7 +266,7 @@ describe('event-agent-stats repository', () => {
         failed: 1,
         inProgress: 0,
         avgCycleMinutes: 60,
-        approvalRate: 1,
+        approvalRate: null,
         currentStreak: 2,
       }),
       expect.objectContaining({
@@ -275,7 +276,7 @@ describe('event-agent-stats repository', () => {
         failed: 0,
         inProgress: 0,
         avgCycleMinutes: 0,
-        approvalRate: 0,
+        approvalRate: null,
         currentStreak: 0,
       }),
     ]);

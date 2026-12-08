@@ -18,6 +18,10 @@ function isTopmostOverlay(id: symbol): boolean {
   return getTopmostOverlay()?.id === id;
 }
 
+export function hasActiveModalOverlay(): boolean {
+  return overlayStack.length > 0;
+}
+
 function focusPanelOrFirst(panel: HTMLElement): void {
   const firstFocusable = panel.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
   if (firstFocusable) {
@@ -74,6 +78,7 @@ export function useModalOverlay({ open, onClose, panelRef }: UseModalOverlayOpti
     previouslyFocusedRef.current = document.activeElement as HTMLElement | null;
 
     const handleKey = (e: KeyboardEvent) => {
+      if (e.isComposing && e.key === "Escape") return;
       // Only the topmost active overlay owns Escape and Tab trapping.
       if (!isTopmostOverlay(overlayId)) return;
       if (e.key === "Escape") {

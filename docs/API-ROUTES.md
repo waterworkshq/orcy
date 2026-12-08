@@ -224,7 +224,7 @@
 | DELETE | `/habitats/:param/plugins/:param/quarantine` | `local_actor` | current + deprecated twin |
 | GET | `/habitats/:param/plugins/enrollments` | `local_actor` | current + deprecated twin |
 | POST | `/habitats/:param/plugins/enrollments` | `local_actor` | current + deprecated twin |
-| DELETE | `/habitats/:param/plugins/enrollments/:param` | `local_actor` | current + deprecated twin |
+| DELETE | `/habitats/:param/plugins/enrollments/:param` | `human` | current + deprecated twin |
 | PATCH | `/habitats/:param/plugins/enrollments/:param` | `local_actor` | current + deprecated twin |
 | GET | `/habitats/:param/plugins/runs` | `local_actor` | current + deprecated twin |
 | POST | `/habitats/:param/plugins/runs/:param/lost` | `local_actor` | current + deprecated twin |
