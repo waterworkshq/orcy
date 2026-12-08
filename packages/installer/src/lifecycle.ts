@@ -427,7 +427,7 @@ export async function uninstallAll(
   // are down before touching any recorded files or the runtime.
   if (
     (ctx.platform === "linux" || ctx.platform === "darwin") &&
-    !uninstallManagedService(ctx, { includeLegacy: true })
+    !uninstallManagedService(ctx, manifest.files)
   ) {
     console.error("Uninstall stopped before runtime cleanup. Resolve the service error and retry uninstall.");
     return { hadFailure: true, agentDeletion: "not_attempted" };

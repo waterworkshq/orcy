@@ -4,7 +4,7 @@ import os from 'node:os';
 import { execFileSync, execSync } from 'node:child_process';
 import { ORCY_PATHS } from '@orcy/shared';
 import type { InstallContext } from './context.js';
-import { record } from './manifest.js';
+import { hashFile, record, type ManifestEntry } from './manifest.js';
 import { shellQuote } from './shell-quote.js';
 
 const PID_FILE = path.join(ORCY_PATHS.run, 'api.pid');
@@ -229,29 +229,52 @@ function stopAndDisableSystemd(unit: string): void {
   );
 }
 
-function uninstallSystemd(ctx: InstallContext, includeLegacy: boolean): void {
-  if (includeLegacy) stopAndDisableSystemd('kanban-api.service');
+function uninstallSystemd(ctx: InstallContext, manifestFiles?: readonly ManifestEntry[]): void {
+  const legacyUnit = 'kanban-api.service';
+  if (manifestFiles) stopAndDisableSystemd(legacyUnit);
   const unit = 'orcy-api.service';
   stopAndDisableSystemd(unit);
-  const unitPath = path.join(ctx.homeDir, '.config', 'systemd', 'user', unit);
-  if (fs.lstatSync(unitPath, { throwIfNoEntry: false })) {
-    // Reload against the removed definition while retaining the original for retry.
-    const stagingDir = fs.mkdtempSync(path.join(path.dirname(unitPath), '.orcy-uninstall-'));
-    const stagedUnit = path.join(stagingDir, unit);
-    fs.renameSync(unitPath, stagedUnit);
-    try {
-      runTeardownCommand('systemctl', ['--user', 'daemon-reload']);
-    } catch (error) {
-      try {
-        fs.renameSync(stagedUnit, unitPath);
-      } catch (restoreError) {
-        throw new Error(`${error}. Restore the unit from ${stagedUnit} before retrying: ${restoreError}`, { cause: restoreError });
+  const unitDir = path.join(ctx.homeDir, '.config', 'systemd', 'user');
+  const legacyPath = path.join(unitDir, legacyUnit);
+  const legacyEntry = manifestFiles?.find(entry => entry.path === legacyPath && entry.action === 'created');
+  const units: Array<Pick<ManifestEntry, 'path' | 'hash'>> = [{ path: path.join(unitDir, unit) }];
+  if (legacyEntry) units.push(legacyEntry);
+
+  const staged: Array<{ original: string; backup: string }> = [];
+  try {
+    for (const { path: original, hash } of units) {
+      // A stable backup name lets a later invocation finish an interrupted teardown.
+      const backup = `${original}.orcy-uninstall`;
+      const originalExists = fs.lstatSync(original, { throwIfNoEntry: false });
+      const backupExists = fs.lstatSync(backup, { throwIfNoEntry: false });
+      if (!originalExists && !backupExists) continue;
+      if (originalExists && backupExists) {
+        throw new Error(`Both ${original} and its uninstall backup ${backup} exist. Resolve the conflict and retry.`);
       }
-      fs.rmdirSync(stagingDir);
-      throw error;
+      if (hash && hashFile(originalExists ? original : backup) !== hash) {
+        if (backupExists) throw new Error(`Unverified unit backup at ${backup}. Resolve it before retrying.`);
+        continue;
+      }
+      if (originalExists) fs.renameSync(original, backup);
+      staged.push({ original, backup });
     }
-    fs.unlinkSync(stagedUnit);
-    fs.rmdirSync(stagingDir);
+    if (staged.length === 0) return;
+    // Refresh the cache with all of the definitions to be removed out of the way.
+    runTeardownCommand('systemctl', ['--user', 'daemon-reload']);
+    for (const { backup } of staged) fs.unlinkSync(backup);
+  } catch (error) {
+    for (const { original, backup } of staged) {
+      try {
+        if (!fs.lstatSync(backup, { throwIfNoEntry: false })) continue;
+        if (fs.lstatSync(original, { throwIfNoEntry: false })) {
+          throw new Error(`The original path ${original} is occupied.`, { cause: error });
+        }
+        fs.renameSync(backup, original);
+      } catch (restoreError) {
+        console.error(`Could not restore ${backup}: ${restoreError}. The unit backup is available for retry.`);
+      }
+    }
+    throw error;
   }
 }
 
@@ -268,14 +291,14 @@ function bootoutLaunchd(uid: string, label: string): void {
   });
 }
 
-export function uninstallManagedService(ctx: InstallContext, { includeLegacy = false } = {}): boolean {
+export function uninstallManagedService(ctx: InstallContext, manifestFiles?: readonly ManifestEntry[]): boolean {
   try {
     if (ctx.platform === 'linux') {
-      uninstallSystemd(ctx, includeLegacy);
+      uninstallSystemd(ctx, manifestFiles);
     } else if (ctx.platform === 'darwin') {
       const uid = execFileSync('id', ['-u'], { encoding: 'utf8' }).trim();
       if (!/^\d+$/.test(uid)) throw new Error('Could not determine the launchd user ID.');
-      if (includeLegacy) bootoutLaunchd(uid, 'ai.kanban.api');
+      if (manifestFiles) bootoutLaunchd(uid, 'ai.kanban.api');
       bootoutLaunchd(uid, 'ai.orcy.api');
       fs.rmSync(path.join(ctx.homeDir, 'Library', 'LaunchAgents', 'ai.orcy.api.plist'), { force: true });
     } else {

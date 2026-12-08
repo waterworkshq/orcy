@@ -14,8 +14,8 @@ afterEach(() => {
 });
 
 function scenario(platform: "linux" | "darwin", {
-  installed = true, active = installed, fail = "", legacy = false,
-}: { installed?: boolean; active?: boolean; fail?: string; legacy?: boolean } = {}) {
+  installed = true, active = installed, enabled = platform === "linux" && installed, fail = "", legacy = false,
+}: { installed?: boolean; active?: boolean; enabled?: boolean; fail?: string; legacy?: boolean } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "orcy-teardown-"));
   scratch.push(home);
   const stubDir = path.join(home, "stubs");
@@ -46,10 +46,20 @@ function scenario(platform: "linux" | "darwin", {
   }
 
   // A closed PATH and disposable HOME prevent access to real service managers
-  // and install files. Force only the platform in the real CLI subprocess.
+  // and install files. The preload also lets tests inject a targeted filesystem failure.
   fs.mkdirSync(stubDir);
   const preload = path.join(home, "platform.cjs");
-  fs.writeFileSync(preload, `require("node:os").platform = () => ${JSON.stringify(platform)};`);
+  const faultInjection = [
+    'const fs = require("node:fs");',
+    'const unlink = fs.unlinkSync;',
+    'fs.unlinkSync = (file) => {',
+    '  if (process.env.FAIL_STAGED_UNLINK === "1" && String(file).includes(".orcy-uninstall")) {',
+    '    throw new Error("Injected failure removing staged unit");',
+    '  }',
+    '  unlink(file);',
+    '};',
+  ].join("\n");
+  fs.writeFileSync(preload, `require("node:os").platform = () => ${JSON.stringify(platform)};\n${faultInjection}`);
   fs.writeFileSync(path.join(stubDir, "id"), "#!/bin/sh\nprintf '501\\n'\n", { mode: 0o755 });
   const manager = `#!${process.execPath}
 const fs = require("node:fs");
@@ -114,7 +124,9 @@ switch (verb) {
     if (!state.active) reject(113, "Bad request.\\nCould not find service \\"ai.orcy.api\\" in domain for user gui: 501");
     console.log("state = running");
     break;
-  case "daemon-reload": break;
+  case "daemon-reload":
+    state.cachedUnits = [process.env.UNIT, process.env.LEGACY_UNIT].filter((file) => fs.existsSync(file));
+    break;
   default: reject(91, "Unexpected manager command: " + args.join(" "));
 }
 fs.writeFileSync(file, JSON.stringify(state));
@@ -125,28 +137,34 @@ fs.writeFileSync(file, JSON.stringify(state));
     }
   }
   if (fail !== "missing-manager") installManager();
-  function state(): { active: boolean; enabled: boolean; fail: string; legacy: boolean; calls: string[] } {
+  function state(): {
+    active: boolean; enabled: boolean; fail: string; legacy: boolean; calls: string[]; cachedUnits: string[];
+  } {
     return JSON.parse(fs.readFileSync(stateFile, "utf8"));
   }
   fs.writeFileSync(stateFile, JSON.stringify({
     active,
-    enabled: platform === "linux" && installed,
+    enabled,
     fail,
     legacy,
     calls: [],
+    cachedUnits: platform === "linux" ? managed.filter((file) => file.endsWith(".service")) : [],
   }));
   function run(args: string[]) {
     const result = spawnSync(process.execPath, ["--require", preload, "--import", "tsx", installer, ...args], {
       cwd: import.meta.dirname,
       encoding: "utf8",
-      env: { HOME: home, PATH: stubDir, MANAGER_STATE: stateFile, RUNTIME: runtime, UNIT: unit },
+      env: {
+        HOME: home, PATH: stubDir, MANAGER_STATE: stateFile, RUNTIME: runtime, UNIT: unit, LEGACY_UNIT: legacyUnit,
+        FAIL_STAGED_UNLINK: state().fail === "staged-unlink" ? "1" : "",
+      },
       timeout: 8_000,
     });
     if (result.error) throw result.error;
     return { status: result.status, output: result.stdout + result.stderr };
   }
   return {
-    run, state, managed, runtime, settings, data, manifest, manifestContent,
+    run, state, managed, runtime, settings, data, manifest, manifestContent, unit,
     recover: () => {
       installManager();
       fs.writeFileSync(stateFile, JSON.stringify({ ...state(), fail: "", calls: [] }));
@@ -169,7 +187,8 @@ describe.skipIf(process.platform === "win32")("uninstall service teardown at the
       { platform: "darwin", fail: "manager", message: "Permission denied", active: true, enabled: false },
       { platform: "darwin", fail: "missing-manager", message: "ENOENT", active: true, enabled: false },
     ] as const)("preserves the installation on $platform $fail failure and retries", ({ platform, fail, message, active, enabled }) => {
-      const install = scenario(platform, { fail });
+      const alreadyDisabled = fail === "daemon-reload";
+      const install = scenario(platform, { fail, active: !alreadyDisabled, enabled: platform === "linux" && !alreadyDisabled });
       const result = install.run(args);
       expect(result.status, result.output).toBe(1);
       expect(result.output).toContain(message);
@@ -186,6 +205,33 @@ describe.skipIf(process.platform === "win32")("uninstall service teardown at the
       const retry = install.run(args);
       expect(retry.status, retry.output).toBe(0);
       expect(install.state()).toMatchObject({ active: false, enabled: false });
+      expectRemoval(install, command === "full");
+    });
+
+    it("retains the unit after a staged deletion failure, then removes it on retry", () => {
+      const install = scenario("linux", { fail: "staged-unlink" });
+      const failure = install.run(args);
+      expect(failure.status, failure.output).toBe(1);
+      expect(failure.output).toContain("Injected failure removing staged unit");
+      expect(fs.readFileSync(install.unit, "utf8")).toBe(install.unit);
+      expect(fs.existsSync(install.runtime)).toBe(true);
+      expect(fs.readFileSync(install.manifest, "utf8")).toBe(install.manifestContent);
+
+      install.recover();
+      const retry = install.run(args);
+      expect(retry.status, retry.output).toBe(0);
+      expect(fs.readdirSync(path.dirname(install.unit))).toEqual([]);
+      expectRemoval(install, command === "full");
+    });
+
+    it("finishes a teardown interrupted while the unit was staged", () => {
+      const install = scenario("linux", { active: false, enabled: false });
+      const backup = `${install.unit}.orcy-uninstall`;
+      fs.renameSync(install.unit, backup);
+      const retry = install.run(args);
+      expect(retry.status, retry.output).toBe(0);
+      expect(install.state().cachedUnits).toEqual([]);
+      expect(fs.existsSync(backup)).toBe(false);
       expectRemoval(install, command === "full");
     });
 
@@ -207,6 +253,30 @@ describe.skipIf(process.platform === "win32")("uninstall service teardown at the
       expect(retry.status, retry.output).toBe(0);
       expectRemoval(install, command === "full");
     });
+  });
+
+  it.each([true, false])("reloads systemd after removing a recorded legacy unit with current unit=%s", (installed) => {
+    const install = scenario("linux", { installed, legacy: true });
+    const result = install.run(fullUninstall);
+    expect(result.status, result.output).toBe(0);
+    expect(install.state().cachedUnits).toEqual([]);
+    expectRemoval(install, true);
+  });
+
+  it("restores both definitions when the systemd reload fails", () => {
+    const install = scenario("linux", { legacy: true, fail: "daemon-reload" });
+    const failure = install.run(fullUninstall);
+    expect(failure.status, failure.output).toBe(1);
+    expect(failure.output).toContain("daemon-reload");
+    for (const file of [...install.managed, install.runtime]) {
+      expect(fs.readFileSync(file, "utf8"), file).toBe(file);
+    }
+    expect(fs.readFileSync(install.manifest, "utf8")).toBe(install.manifestContent);
+    install.recover();
+    const retry = install.run(fullUninstall);
+    expect(retry.status, retry.output).toBe(0);
+    expect(install.state().cachedUnits).toEqual([]);
+    expectRemoval(install, true);
   });
 
   it.each(["linux", "darwin"] as const)("protects recorded legacy definitions on %s", (platform) => {
