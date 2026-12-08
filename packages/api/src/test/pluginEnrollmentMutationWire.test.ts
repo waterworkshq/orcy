@@ -183,20 +183,28 @@ describe("plugin enrollment mutations authorize the route's Habitat", () => {
 
   it.each(PREFIXES)("%s lets a Team member enable and reconfigure the enrollment, with or without the admin role", async (prefix) => {
     const path = enrollmentPath(HOME, HOME_ENROLLMENT);
+    const member = await login(MEMBER);
 
-    const enabled = await call(prefix, "PATCH", path, await login(MEMBER), { enabled: true });
+    const enabled = await call(prefix, "PATCH", path, member, { enabled: true });
     expect(enabled.statusCode).toBe(200);
     expect(enabled.json()).toMatchObject({ id: HOME_ENROLLMENT, habitatId: HOME, enabled: 1 });
     expect(enabled.json()).toEqual(enrollmentRepo.getById(HOME_ENROLLMENT));
 
-    const configured = await call(prefix, "PATCH", path, await login(OPERATOR), { config: { threshold: 7 } });
+    // The same non-admin member reconfigures it: a config update needs
+    // membership only, like the enabled toggle.
+    const configured = await call(prefix, "PATCH", path, member, { config: { threshold: 7 } });
     expect(configured.statusCode).toBe(200);
     expect(configured.json()).toMatchObject({ enabled: 1, config: { threshold: 7 } });
     expect(configured.json()).toEqual(enrollmentRepo.getById(HOME_ENROLLMENT));
 
     const admin = await login(OPERATOR);
+    const reconfigured = await call(prefix, "PATCH", path, admin, { config: { threshold: 9 } });
+    expect(reconfigured.statusCode).toBe(200);
+    expect(reconfigured.json()).toMatchObject({ enabled: 1, config: { threshold: 9 } });
+    expect(reconfigured.json()).toEqual(enrollmentRepo.getById(HOME_ENROLLMENT));
+
     expect(await listEnrollments(prefix, admin)).toMatchObject([{ id: HOME_ENROLLMENT, enabled: 1 }]);
-    expect(await listEnrollments(prefix, await login(MEMBER))).toMatchObject([{ id: HOME_ENROLLMENT, enabled: 1 }]);
+    expect(await listEnrollments(prefix, member)).toMatchObject([{ id: HOME_ENROLLMENT, enabled: 1 }]);
   });
 
   it.each(PREFIXES)("%s still admits an authenticated agent key to enable the enrollment", async (prefix) => {
@@ -278,11 +286,13 @@ describe("plugin enrollment removal is administrator-only", () => {
 
   it.each(PREFIXES)("%s lets an administrator on the Team delete the enrollment", async (prefix) => {
     const headers = await login(OPERATOR);
+    const sibling = snapshot()[1];
     const removed = await call(prefix, "DELETE", enrollmentPath(HOME, HOME_ENROLLMENT), headers);
 
     expect(removed.statusCode).toBe(200);
     expect(removed.json()).toEqual({ deleted: true });
-    expect(snapshot()).toEqual([null, expect.any(Object)]);
+    // Only the addressed row is gone; the other Habitat's enrollment is untouched.
+    expect(snapshot()).toEqual([null, sibling]);
     expect(await listEnrollments(prefix, headers)).toEqual([]);
   });
 
@@ -344,7 +354,7 @@ describe("plugin enrollment removal is administrator-only", () => {
     // counts when the request also carries that agent key.
     const both = await call(prefix, "DELETE", path, { ...agent, ...(await login(OPERATOR)) });
     expect(both.statusCode).toBe(200);
-    expect(snapshot()).toEqual([null, expect.any(Object)]);
+    expect(snapshot()).toEqual([null, before[1]]);
   });
 
   it.each(PREFIXES)("%s refuses another Habitat's enrollment for an administrator admitted to both", async (prefix) => {
