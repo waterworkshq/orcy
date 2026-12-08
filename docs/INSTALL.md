@@ -123,6 +123,12 @@ unchanged manifest with a matching installer hash. Older installer versions
 could record a fresh hash after merging earlier user edits. A matching legacy
 hash cannot reveal those edits.
 
+Update and the installation wizard share a per-user transaction lock at
+`~/.orcy-install.lock`. If another installer owns it, wait for that run to
+finish and retry. An interrupted run can leave its lock behind. Remove it
+only after verifying that the installer and any child processes have
+stopped, then follow any journal recovery instructions on the next run.
+
 If the service manager refuses setup, `orcy-install service install` exits
 with status 1. During wizard setup, a manager refusal leaves the packages
 installed and the wizard reports that service startup failed. After resolving

@@ -3,6 +3,7 @@ import path from "node:path";
 import os from "node:os";
 import { execSync } from "node:child_process";
 import type { InstallContext } from "./context.js";
+import { withInstallTransaction } from "./install-transaction.js";
 import { ALL_WRITERS, removeMcpConfig, writeMcpConfig } from "./writers/index.js";
 import { injectIntoFile, removeFromFile } from "./markdown-injector.js";
 import { readManifest, writeManifest, hashFile, hashDir, MANIFEST_ACTIONS, type ManifestEntry } from "./manifest.js";
@@ -280,6 +281,10 @@ function resolveJournalBeforeUpdate(): void {
 }
 
 export async function updateInstall(ctx: InstallContext): Promise<void> {
+  await withInstallTransaction(ctx.homeDir, () => updateInstallation(ctx));
+}
+
+async function updateInstallation(ctx: InstallContext): Promise<void> {
   // record() routes to any journal on disk. Resolve it before reconciliation
   // or runtime changes can touch either install ledger.
   resolveJournalBeforeUpdate();

@@ -1,7 +1,8 @@
 import os from "node:os";
 import path from "node:path";
 import fs from "node:fs";
-import { getContext } from "./context.js";
+import { getContext, type InstallContext } from "./context.js";
+import { withInstallTransaction } from "./install-transaction.js";
 import { installPackages } from "./install-packages.js";
 import { generateEnvFile } from "./env-bootstrap.js";
 import { registerAgent, generateMcpServerBlock } from "./credentials.js";
@@ -137,6 +138,11 @@ async function askSkillRoots(interactive: boolean): Promise<string[]> {
 }
 
 export async function wizard(opts: WizardOptions = {}): Promise<void> {
+  const ctx = getContext();
+  await withInstallTransaction(ctx.homeDir, () => runWizard(ctx, opts));
+}
+
+async function runWizard(ctx: InstallContext, opts: WizardOptions): Promise<void> {
   const {
     components: initComponents,
     mcpClients: initMcpClients,
@@ -147,7 +153,6 @@ export async function wizard(opts: WizardOptions = {}): Promise<void> {
     recover = false,
   } = opts;
 
-  const ctx = getContext();
   let runtimeManifest: ManifestEntry | undefined;
 
   // G2.2: stale-journal detection with viability-aware recovery.
