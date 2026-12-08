@@ -2873,7 +2873,7 @@ One logical, replay-safe unit of extraction. The `logical_work_key` excludes del
 | `fresh_reason` | TEXT | | Human-supplied reason for a fresh rerun |
 | `status` | TEXT | NOT NULL DEFAULT 'pending' | Work item lifecycle state |
 | `completed_by_attempt_id` | TEXT | | Winning attempt that completed this work item |
-| `policy_snapshot` | TEXT | NOT NULL DEFAULT '{}' | Frozen policy config at creation time |
+| `policy_snapshot` | TEXT | NOT NULL DEFAULT '{}' | Frozen schedule, window settings, source types, thresholds, extractor config, and dry-run intent |
 | `created_at`, `updated_at` | TEXT | NOT NULL DEFAULT datetime('now') | Timestamps |
 
 **Indexes:** UNIQUE `(logical_work_key)`, `(habitat_id, status)`, `(policy_id)`, `(habitat_id, extractor_key)`

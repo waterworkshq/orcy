@@ -10,7 +10,7 @@
  * Every `*WithClient` primitive accepts the caller-supplied client and never
  * calls `getDb()`, opens a nested transaction, or emits hooks/SSE/audit.
  */
-import { eq, and } from "drizzle-orm";
+import { eq, and, desc, sql, type SQL } from "drizzle-orm";
 import { v4 as uuid } from "uuid";
 import {
   extractedFindings,
@@ -387,6 +387,63 @@ export function getFindingsByHabitatWithClient(
     .select()
     .from(extractedFindings)
     .where(eq(extractedFindings.habitatId, habitatId))
+    .all()
+    .map(mapFindingRow);
+}
+
+// ---------------------------------------------------------------------------
+// Review queue page (keyset)
+// ---------------------------------------------------------------------------
+
+/** Where a page continues from: the `lastSeenAt` and `id` of the last entry served. */
+export interface FindingKeyset {
+  lastSeenAt: string;
+  id: string;
+}
+
+export interface ProposedFindingsPageInput {
+  habitatId: string;
+  findingType?: ExtractionFindingType;
+  /** Only entries that sort after this position, newest first. */
+  after?: FindingKeyset;
+  limit: number;
+}
+
+/**
+ * One page of a Habitat's proposed findings, newest first.
+ *
+ * Order is `last_seen_at DESC, id DESC` — a total order, since ids are unique —
+ * and `after` selects exactly the rows that follow that position, so proposals
+ * sharing a timestamp split across a page boundary with no gap and no repeat.
+ * The status, type and position filters all apply in SQL before the limit;
+ * the rest of the queue is never read into memory.
+ */
+export function listProposedFindingsPageWithClient(
+  db: ExtractionDbClient,
+  input: ProposedFindingsPageInput,
+): ExtractedFindingRow[] {
+  // ponytail: no index covers this order, so SQLite sorts the Habitat's proposed
+  // rows on every page (the old queue loaded every finding into memory); add a
+  // (habitat_id, status, last_seen_at, id) index if that set grows large.
+  const conditions: SQL[] = [
+    eq(extractedFindings.habitatId, input.habitatId),
+    eq(extractedFindings.status, "proposed"),
+  ];
+  if (input.findingType) {
+    conditions.push(eq(extractedFindings.findingType, input.findingType));
+  }
+  if (input.after) {
+    conditions.push(sql`(${extractedFindings.lastSeenAt} < ${input.after.lastSeenAt}
+      OR (${extractedFindings.lastSeenAt} = ${input.after.lastSeenAt}
+        AND ${extractedFindings.id} < ${input.after.id}))`);
+  }
+
+  return db
+    .select()
+    .from(extractedFindings)
+    .where(and(...conditions))
+    .orderBy(desc(extractedFindings.lastSeenAt), desc(extractedFindings.id))
+    .limit(input.limit)
     .all()
     .map(mapFindingRow);
 }
