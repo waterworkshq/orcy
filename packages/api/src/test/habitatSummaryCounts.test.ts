@@ -657,43 +657,55 @@ describe("Habitat summary complete period counts", () => {
     expect(today.missionNarratives[0].timeline.some((e: any) => e.action === "task.created")).toBe(true);
   });
 
-  it("handles 24:00 rollover and invalid clock values identically to SQLite strftime in served summaries", async () => {
-    const { habitat, todoCol } = createHabitatWorkspace("Noncanonical Served Summary");
-    const mission = missionRepo.createMission({
-      habitatId: habitat.id,
-      columnId: todoCol.id,
-      title: "Rollover Mission",
-      createdBy: "human-1",
-    });
-    const task = taskRepo.createTask({
-      missionId: mission.id,
-      title: "Rollover Task",
-      createdBy: "human-1",
-    });
+  it("handles 24:00 rollover across midnight bucket boundaries and invalid clock values identically to SQLite strftime", async () => {
+    vi.stubEnv("TZ", "UTC");
+    try {
+      const { habitat, todoCol } = createHabitatWorkspace("Noncanonical Served Summary");
+      const mission = missionRepo.createMission({
+        habitatId: habitat.id,
+        columnId: todoCol.id,
+        title: "Rollover Mission",
+        createdBy: "human-1",
+      });
+      const task = taskRepo.createTask({
+        missionId: mission.id,
+        title: "Rollover Task",
+        createdBy: "human-1",
+      });
 
-    // WEEK_AGO_MS = 2026-06-08T12:00:00.000Z; MONTH_AGO_MS = 2026-05-16T12:00:00.000Z
-    // 2026-06-07T24:00:00.000Z normalizes to 2026-06-08T00:00:00.000Z (< WEEK_AGO_MS -> earlier_this_month)
-    // 2026-06-14T24:00:00.000Z normalizes to 2026-06-15T00:00:00.000Z (>= WEEK_AGO_MS -> last_7_days)
-    // 2026-06-14T12:08:99.000Z has invalid seconds -> NULL (ignored)
-    // 2026-06-08T12:08:00.000Z -> last_7_days
-    insertTaskEventsBatch([
-      { taskId: task.id, action: "created", timestamp: "2026-06-07T24:00:00.000Z", actorId: agentId },
-      { taskId: task.id, action: "created", timestamp: "2026-06-14T24:00:00.000Z", actorId: agentId },
-      { taskId: task.id, action: "rejected", timestamp: "2026-06-14T12:08:99.000Z", actorId: agentId },
-      { taskId: task.id, action: "completed", timestamp: "2026-06-08T12:08:00.000Z", actorId: agentId },
-    ]);
+      // Under TZ=UTC at NOW_MS=2026-06-15T12:00:00.000Z, since=7d splits at exact UTC midnights:
+      //   today:            [2026-06-15T00:00:00.000Z, 2026-06-15T12:00:00.000Z)
+      //   yesterday:        [2026-06-14T00:00:00.000Z, 2026-06-15T00:00:00.000Z)
+      //   earlier_this_week:[2026-06-08T12:00:00.000Z, 2026-06-14T00:00:00.000Z)
+      // 2026-06-14T24:00:00.000Z has raw prefix 2026-06-14 (yesterday), but rolls over to 2026-06-15T00:00:00.000Z (today).
+      // 2026-06-13T24:00:00.000Z has raw prefix 2026-06-13 (earlier_this_week), but rolls over to 2026-06-14T00:00:00.000Z (yesterday).
+      // 2026-06-15T12:08:99.000Z has invalid seconds -> NULL (ignored).
+      insertTaskEventsBatch([
+        { taskId: task.id, action: "created", timestamp: "2026-06-14T24:00:00.000Z", actorId: agentId },
+        { taskId: task.id, action: "completed", timestamp: "2026-06-13T24:00:00.000Z", actorId: agentId },
+        { taskId: task.id, action: "rejected", timestamp: "2026-06-15T12:08:99.000Z", actorId: agentId },
+        { taskId: task.id, action: "approved", timestamp: "2026-06-15T06:00:00.000Z", actorId: agentId },
+      ]);
 
-    const summary = await fetchSummary(habitat.id, "?since=30d");
-    const [last7, earlier] = summary.recentActivity;
-    expect(last7.metrics).toMatchObject({
-      tasksCreated: 1,
-      tasksCompleted: 1,
-      tasksRejected: 0,
-    });
-    expect(earlier.metrics).toMatchObject({
-      tasksCreated: 1,
-      tasksCompleted: 0,
-      tasksRejected: 0,
-    });
+      const summary = await fetchSummary(habitat.id, "?since=7d");
+      const [today, yesterday, earlierThisWeek] = summary.recentActivity;
+      expect(today.metrics).toMatchObject({
+        tasksCreated: 1,
+        tasksCompleted: 1,
+        tasksRejected: 0,
+      });
+      expect(yesterday.metrics).toMatchObject({
+        tasksCreated: 0,
+        tasksCompleted: 1,
+        tasksRejected: 0,
+      });
+      expect(earlierThisWeek.metrics).toMatchObject({
+        tasksCreated: 0,
+        tasksCompleted: 0,
+        tasksRejected: 0,
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
