@@ -8416,7 +8416,7 @@ BOARD_ACCESS_DENIED` (human without team habitat access), `403 FORBIDDEN` when
 `ORCY_DETECTOR_ALLOWLIST` blocks a detector plugin, `400 VALIDATION_ERROR` for a
 malformed body, unloaded plugin/unknown contribution, system-scoped
 contribution (`signalDetector` and `lifecycleInterceptor` only), or invalid
-config, and `409` on duplicate enrollment for the same habitat/plugin/contribution.
+config, and `500 REPOSITORY_ERROR` when a duplicate enrollment reaches the repository.
 
 ### PATCH /habitats/:habitatId/plugins/enrollments/:id
 
