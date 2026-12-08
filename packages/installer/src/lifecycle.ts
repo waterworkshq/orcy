@@ -2,11 +2,12 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { execSync } from "node:child_process";
+import { isDeepStrictEqual } from "node:util";
 import type { InstallContext } from "./context.js";
 import { ALL_WRITERS, removeMcpConfig, writeMcpConfig } from "./writers/index.js";
 import { injectIntoFile, removeFromFile } from "./markdown-injector.js";
 import { readManifest, writeManifest, hashFile, hashDir, type ManifestEntry } from "./manifest.js";
-import { journalExists, toManifestEntry, type Journal } from "./journal.js";
+import { journalExists, journalPath, readJournal, toManifestEntry, type Journal } from "./journal.js";
 import { removeShims, SENTINEL_START, SENTINEL_END } from "./path-shim.js";
 import { generateMcpServerBlock, readCredentials } from "./credentials.js";
 import { stopService, installService, uninstallService } from "./service-installer.js";
@@ -210,7 +211,49 @@ export async function migrateLegacyInstallation(ctx: InstallContext): Promise<bo
   return true;
 }
 
+function resolveJournalBeforeUpdate(): void {
+  const file = journalPath();
+  const recovery = `Inspect ${file} and resolve it with the installer wizard (interactively or with --recover) before retrying update.`;
+  let stat: fs.Stats | undefined;
+  try {
+    // Only ENOENT establishes absence. A symlink, directory, or inaccessible
+    // path must not be mistaken for a clean journal slot.
+    stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  } catch (cause) {
+    throw new Error(`Update blocked: cannot inspect the installation journal. ${recovery}`, { cause });
+  }
+  if (!stat) return;
+
+  const journal = stat.isFile() ? readJournal() : null;
+  // T2.5 finalization is safe for update only if each step is complete and
+  // its recorded metadata also made it into the cumulative manifest.
+  if (
+    journal?.version !== 1 ||
+    typeof journal.startedAt !== "string" ||
+    !Array.isArray(journal.components) ||
+    !Array.isArray(journal.steps) ||
+    !journal.steps.every((step) => step?.status === "done" && typeof step.path === "string") ||
+    !isJournalCommitted(journal, (entry, step) =>
+      (["hash", "keys", "backup", "marker"] as const).every(
+        (field) => step[field] === undefined || isDeepStrictEqual(entry[field], step[field]),
+      ),
+    )
+  ) {
+    throw new Error(`Update blocked: unresolved installation journal. ${recovery}`);
+  }
+
+  try {
+    fs.unlinkSync(file);
+  } catch (cause) {
+    throw new Error(`Update blocked: cannot clear the committed installation journal. ${recovery}`, { cause });
+  }
+  console.log("A previous install committed successfully but left a stale journal; cleared it.");
+}
+
 export async function updateInstall(ctx: InstallContext): Promise<void> {
+  // record() routes to any journal on disk. Resolve it before reconciliation
+  // or runtime changes can touch either install ledger.
+  resolveJournalBeforeUpdate();
   await migrateLegacyInstallation(ctx);
 
   // G11: reconcile a v1 (or versionless) manifest to v2 before replaying. Update
@@ -708,13 +751,18 @@ export function orphanedAgentIds(journal: Journal): string[] {
  * legitimately-committed artifacts). Returns false when there is no manifest or
  * the journal has done work not yet reflected in the manifest.
  */
-export function isJournalCommitted(journal: Journal): boolean {
+export function isJournalCommitted(
+  journal: Journal,
+  metadataMatches?: (entry: ManifestEntry, step: ManifestEntry) => boolean,
+): boolean {
   const manifest = readManifest();
-  if (!manifest) return false;
+  if (!Array.isArray(manifest?.files)) return false;
   const doneSteps = journal.steps.filter((s) => s.status === "done");
   if (doneSteps.length === 0) return false;
   return doneSteps.every((s) =>
-    manifest.files.some((m) => m.path === s.path && m.action === s.action),
+    manifest.files.some(
+      (m) => m?.path === s.path && m.action === s.action && (metadataMatches?.(m, s) ?? true),
+    ),
   );
 }
 
