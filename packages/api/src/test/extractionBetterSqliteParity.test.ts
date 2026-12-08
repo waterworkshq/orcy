@@ -14,6 +14,7 @@
  *   3. Review CAS + rollback (transactional atomicity).
  *   4. Candidate atomic rollback (subordinate INSERT failure rolls back finding).
  *   5. Wrapped UNIQUE classification (isUniqueConstraintViolation).
+ *   6. Review queue keyset paging (text order, ties, filters before the limit).
  */
 import { describe, it, expect, beforeEach, afterEach, afterAll } from "vitest";
 import { eq, and } from "drizzle-orm";
@@ -28,9 +29,11 @@ import {
   terminalizeAttemptWithClient,
   persistCandidateWithClient,
   reviewCasWithClient,
+  listProposedFindingsPageWithClient,
   getChanges,
   isUniqueConstraintViolation,
   type CitationInput,
+  type FindingKeyset,
 } from "../repositories/extraction/index.js";
 import {
   learningLoopPolicies,
@@ -500,6 +503,117 @@ describe("B10 — better-sqlite3 parity suite", () => {
       expect(r2.outcome).toBe("already_exists");
       expect(r2.workItem.id).toBe(r1.workItem.id);
       expect(suppressFirstSelect).toBe(false);
+    });
+  });
+
+  // ── 6. Review queue keyset paging ───────────────────────────────
+
+  describe("review queue keyset paging", () => {
+    interface Seeded {
+      id: string;
+      lastSeenAt: string;
+      findingType: "lesson" | "risk";
+      status: "proposed" | "accepted";
+    }
+
+    function seed(habitatId: string, rows: Seeded[]): void {
+      for (const row of rows) {
+        const attemptId = `att-${uuid()}`;
+        getDb().insert(extractedFindings).values({
+          id: row.id, habitatId,
+          firstAttemptId: attemptId, lastSeenAttemptId: attemptId,
+          lineageRootId: row.id, supersedesFindingId: null, revision: 1,
+          extractorKey: "test", extractorVersion: 1,
+          findingType: row.findingType,
+          subject: "Queue page test", body: "Body", structuredPayload: null,
+          confidence: 0.8, sampleSize: 5,
+          completeness: "complete" as const,
+          visibilityCeiling: "habitat_member" as const,
+          fingerprint: `fp-${row.id}`, evidenceDigest: `ed-${row.id}`,
+          status: row.status, decisionVersion: 1,
+          firstSeenAt: row.lastSeenAt, lastSeenAt: row.lastSeenAt,
+          occurrenceCount: 1, caveats: [],
+        }).run();
+      }
+    }
+
+    /**
+     * Independent order oracle: newest first by `lastSeenAt`, then by `id`,
+     * compared as bytes the way SQLite's BINARY collation compares TEXT.
+     */
+    const queueOrder = (rows: Seeded[]): string[] =>
+      rows
+        .toSorted((a, b) =>
+          a.lastSeenAt < b.lastSeenAt ? 1 : a.lastSeenAt > b.lastSeenAt ? -1
+          : a.id < b.id ? 1 : a.id > b.id ? -1 : 0,
+        )
+        .map((row) => row.id);
+
+    /** Follows the keyset to the end, keeping the filters on every page. */
+    function walk(
+      filters: { habitatId: string; findingType?: "lesson" | "risk" },
+      pageSize: number,
+    ): string[] {
+      const served: string[] = [];
+      let after: FindingKeyset | undefined;
+      for (let guard = 0; guard < 100; guard++) {
+        const rows = listProposedFindingsPageWithClient(getDb(), {
+          ...filters, after, limit: pageSize,
+        });
+        served.push(...rows.map((row) => row.id));
+        const last = rows.at(-1);
+        if (rows.length < pageSize || !last) return served;
+        after = { lastSeenAt: last.lastSeenAt, id: last.id };
+      }
+      throw new Error("walk did not terminate");
+    }
+
+    it("serves a tie-split queue once each in (last_seen_at, id) order", () => {
+      const baseMs = Date.UTC(2026, 5, 1);
+      const minuteMs = 60_000;
+      const at = (ms: number): string => new Date(ms).toISOString();
+      const id = (ns: string, rank: number): string =>
+        `${ns}-0000-4000-8000-${String(rank).padStart(12, "0")}`;
+
+      // Ranks 8–10 share one millisecond and were stored in rank order. With
+      // two-row pages, the edge after position 8 cuts inside that group.
+      const proposals: Seeded[] = [];
+      for (let rank = 1; rank <= 30; rank++) {
+        const bucket = rank >= 8 && rank <= 10 ? 8 : rank;
+        proposals.push({
+          id: id("00000000", rank),
+          lastSeenAt: at(baseMs - (bucket - 1) * minuteMs),
+          findingType: rank % 2 === 1 ? "risk" : "lesson",
+          status: "proposed",
+        });
+      }
+      // Noise the queue must skip: accepted findings and another Habitat's
+      // proposals, both newer than every proposal under test.
+      const accepted: Seeded[] = Array.from({ length: 5 }, (_, i) => ({
+        id: id("aaaaaaaa", i + 1),
+        lastSeenAt: at(baseMs + (5 - i) * minuteMs),
+        findingType: "risk", status: "accepted",
+      }));
+      getDb().insert(habitats).values({ id: "hab-parity-other", name: "Other" }).run();
+      const elsewhere: Seeded[] = Array.from({ length: 4 }, (_, i) => ({
+        id: id("bbbbbbbb", i + 1),
+        lastSeenAt: at(baseMs + (20 - i) * minuteMs),
+        findingType: "lesson", status: "proposed",
+      }));
+      seed("hab-parity", [...proposals, ...accepted]);
+      seed("hab-parity-other", elsewhere);
+
+      const served = walk({ habitatId: "hab-parity" }, 2);
+
+      expect(served).toEqual(queueOrder(proposals));
+      expect(new Set(served).size).toBe(30);
+      expect(served.slice(7, 10)).toEqual([10, 9, 8].map((rank) => id("00000000", rank)));
+
+      // The type filter applies before the limit on every page of its own queue.
+      const risks = proposals.filter((row) => row.findingType === "risk");
+      expect(walk({ habitatId: "hab-parity", findingType: "risk" }, 4)).toEqual(
+        queueOrder(risks),
+      );
     });
   });
 });

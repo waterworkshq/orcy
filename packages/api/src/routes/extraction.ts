@@ -80,7 +80,28 @@ const decisionBodySchema = z.object({
 
 const reviewQueueQuerySchema = z.object({
   findingType: z.string().optional(),
-  limit: z.number().int().min(1).max(100).optional(),
+  // URL query values arrive as strings. Parse them as strict decimal integers,
+  // as `humanFindingsQuerySchema` does: `z.coerce.number()` would accept
+  // "0x10", "1e3" and " 5 " before the bounds checks run.
+  limit: z
+    .string()
+    .regex(/^\d+$/)
+    .transform(Number)
+    .pipe(z.number().int().min(1).max(100))
+    .optional(),
+  // Opaque token from the previous page's `nextCursor`; anything else is refused.
+  cursor: z
+    .string()
+    .max(512)
+    .transform((raw, ctx) => {
+      const position = extractionReviewService.parseReviewQueueCursor(raw);
+      if (!position) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Invalid review queue cursor" });
+        return z.NEVER;
+      }
+      return position;
+    })
+    .optional(),
 });
 
 /**
@@ -229,14 +250,11 @@ export async function extractionRoutes(fastify: FastifyInstance): Promise<void> 
       preHandler: [requireHabitatAccess], config: { authPolicy: "human" },
     },
     async (request) => {
-      const queue = extractionReviewService.getReviewQueue(
-        request.params.habitatId,
-        {
-          findingType: request.query.findingType as never | undefined,
-          limit: request.query.limit,
-        },
-      );
-      return { findings: queue };
+      return extractionReviewService.getReviewQueue(request.params.habitatId, {
+        findingType: request.query.findingType as never | undefined,
+        limit: request.query.limit,
+        cursor: request.query.cursor,
+      });
     },
   );
 
