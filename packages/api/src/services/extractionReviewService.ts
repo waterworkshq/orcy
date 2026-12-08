@@ -18,8 +18,10 @@ import {
   getReviewsByFindingWithClient,
   getFindingByIdWithClient,
   getFindingsByHabitatWithClient,
+  listProposedFindingsPageWithClient,
   getCitationsByFindingWithClient,
   getScopeRefsByFindingWithClient,
+  type FindingKeyset,
   type ReviewCasInput,
 } from "../repositories/extraction/index.js";
 import { getAdapter, type ResolveRef, type ViewerContext } from "./extractionSourceCatalog/index.js";
@@ -52,28 +54,71 @@ export interface ReviewQueueEntry {
   occurrenceCount: number;
 }
 
+export interface ReviewQueuePage {
+  findings: ReviewQueueEntry[];
+  /** Token that continues the queue, or null when this page is the last one. */
+  nextCursor: string | null;
+}
+
 export interface ReviewQueueFilters {
   findingType?: ExtractionFindingType;
   limit?: number;
+  /** Position of the last entry served on the previous page. */
+  cursor?: FindingKeyset;
 }
 
-/** List proposed findings awaiting human review, most recent first. */
+/**
+ * Parse a continuation token into the position it continues from, or null when
+ * it is not shaped like one.
+ */
+export function parseReviewQueueCursor(raw: string): FindingKeyset | null {
+  try {
+    const parts: unknown = JSON.parse(Buffer.from(raw, "base64url").toString("utf8"));
+    if (
+      Array.isArray(parts) &&
+      parts.length === 2 &&
+      parts.every((part) => typeof part === "string" && part.length > 0 && part.length <= 128)
+    ) {
+      const [lastSeenAt, id] = parts as [string, string];
+      return { lastSeenAt, id };
+    }
+  } catch {
+    // Undecodable or not JSON.
+  }
+  return null;
+}
+
+function encodeReviewQueueCursor(position: FindingKeyset): string {
+  return Buffer.from(JSON.stringify([position.lastSeenAt, position.id])).toString("base64url");
+}
+
+/**
+ * One page of proposed findings awaiting human review, newest first.
+ *
+ * Order is lastSeenAt descending, then id descending. A cursor is the position
+ * of the last entry served, not a snapshot, and every call reads the queue
+ * live: a proposal decided after an earlier page is gone, and one seen again
+ * since then has moved ahead of the cursor onto a fresh first page. A traversal
+ * never skips a proposal still waiting past its cursor, and never repeats one.
+ */
 export function getReviewQueue(
   habitatId: string,
   filters?: ReviewQueueFilters,
-): ReviewQueueEntry[] {
+): ReviewQueuePage {
   const limit = Math.min(filters?.limit ?? 50, 100);
-  let findings = getFindingsByHabitatWithClient(getDb(), habitatId)
-    .filter((f) => f.status === "proposed");
+  // One row past the limit tells whether another page follows.
+  const rows = listProposedFindingsPageWithClient(getDb(), {
+    habitatId,
+    findingType: filters?.findingType,
+    after: filters?.cursor,
+    limit: limit + 1,
+  });
+  const hasMore = rows.length > limit;
+  const page = hasMore ? rows.slice(0, limit) : rows;
+  const anchor = page.at(-1);
 
-  if (filters?.findingType) {
-    findings = findings.filter((f) => f.findingType === filters.findingType);
-  }
-
-  return findings
-    .toSorted((a, b) => b.lastSeenAt.localeCompare(a.lastSeenAt))
-    .slice(0, limit)
-    .map((f) => ({
+  return {
+    findings: page.map((f) => ({
       id: f.id,
       findingType: f.findingType,
       subject: f.subject,
@@ -85,7 +130,9 @@ export function getReviewQueue(
       firstSeenAt: f.firstSeenAt,
       lastSeenAt: f.lastSeenAt,
       occurrenceCount: f.occurrenceCount,
-    }));
+    })),
+    nextCursor: hasMore && anchor ? encodeReviewQueueCursor(anchor) : null,
+  };
 }
 
 // ---------------------------------------------------------------------------
