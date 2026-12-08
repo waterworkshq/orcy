@@ -8432,22 +8432,29 @@ config, and `500 REPOSITORY_ERROR` when a duplicate enrollment reaches the repos
 
 ### PATCH /habitats/:habitatId/plugins/enrollments/:id
 
-Updates `enabled` (`boolean`) and/or `config` on an enrollment. Response `200`:
-the unwrapped updated enrollment row.
+Updates `enabled` (`boolean`) and/or `config` on an enrollment using
+`local_actor` authentication (agent API key or human JWT) and habitat access.
+Response `200`: the unwrapped updated enrollment row.
 
 Refusals: `401 UNAUTHORIZED`, `400 VALIDATION_ERROR` (malformed body or invalid
-config), `403 BOARD_ACCESS_DENIED` / `404 NOT_FOUND` (missing habitat, missing
-or cross-habitat enrollment; see `#266` for the pre-existing `requireHabitatAccess`
-parameter mismatch returning `404` "Habitat not found").
+config), `404 NOT_FOUND` when the habitat does not exist, `403
+BOARD_ACCESS_DENIED` when a human lacks access to a team habitat, and `404
+NOT_FOUND` "Enrollment not found" for a missing enrollment or one that belongs
+to another habitat.
 
 ### DELETE /habitats/:habitatId/plugins/enrollments/:id
 
 Removes an enrollment. Response `200`: `{ deleted: boolean }`.
 
-Refusals: `401 UNAUTHORIZED` and `403 BOARD_ACCESS_DENIED` / `404 NOT_FOUND`
-(missing habitat or missing/cross-habitat enrollment; see `#266` for the
-pre-existing `requireHabitatAccess` parameter mismatch returning `404` "Habitat
-not found").
+**Auth:** Human JWT + admin role required — an agent API key or an anonymous
+caller is refused with `401 UNAUTHORIZED`, and a human JWT whose role is not
+`admin` with `403 INSUFFICIENT_PERMISSIONS`, before the habitat or the
+enrollment is looked at. Behind the role, habitat access applies to the
+administrator as well: `404 NOT_FOUND` when the habitat does not exist and
+`403 BOARD_ACCESS_DENIED` when an administrator lacks access to a team
+habitat. After that, a missing enrollment or one that belongs to another
+habitat returns `404 NOT_FOUND` "Enrollment not found". A refused call removes
+nothing.
 
 ### GET /habitats/:habitatId/plugins/runs
 

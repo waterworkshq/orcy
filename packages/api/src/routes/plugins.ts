@@ -1,11 +1,23 @@
 import { applyDeclaredAuthPolicies } from "../authPolicy.js";
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { requireHabitatAccess, checkHabitatAccess } from "../middleware/team.js";
+import { adminOnly } from "../middleware/rbac.js";
 import * as service from "../services/pluginEnrollmentService.js";
 import * as pluginManager from "../plugins/pluginManager.js";
 import { badRequest, unauthorized } from "../errors.js";
 import type { MarkRunLostActor } from "../services/pluginEnrollmentService.js";
+
+/**
+ * Habitat authorization for a route whose `:id` names a run or an enrollment,
+ * not the Habitat. `requireHabitatAccess` reads `params.id` first and would
+ * look that id up as a Habitat; the enrollment mutations answered every
+ * caller "Habitat not found" that way. This checks the Habitat named by the
+ * route instead.
+ */
+async function requireHabitatIdAccess(request: FastifyRequest): Promise<void> {
+  await checkHabitatAccess(request, (request.params as { habitatId: string }).habitatId);
+}
 
 const createEnrollmentBody = z.object({
   pluginId: z.string().min(1),
@@ -33,7 +45,8 @@ const staleRunsQuery = z.object({
  * Plugin enrollment + run REST surface (ADR-0016). Habitat-scoped routes for
  * enrolling habitat-scoped contributions (signalDetector, lifecycleInterceptor),
  * toggling enabled state, updating config, listing runs, and un-enrolling.
- * All routes require agentOrHumanAuth + a valid habitat id.
+ * All routes require agentOrHumanAuth + a valid habitat id, except enrollment
+ * removal, which is for human administrators only.
  */
 export async function pluginRoutes(fastify: FastifyInstance): Promise<void> {
   // Heterogeneous module: routes declare policy individually; this applier
@@ -56,7 +69,7 @@ export async function pluginRoutes(fastify: FastifyInstance): Promise<void> {
 
   fastify.patch<{ Params: { habitatId: string; id: string } }>(
     "/habitats/:habitatId/plugins/enrollments/:id",
-    { preHandler: [requireHabitatAccess], config: { authPolicy: "local_actor" } },
+    { preHandler: [requireHabitatIdAccess], config: { authPolicy: "local_actor" } },
     async (request, _reply) => {
       const parsed = updateEnrollmentBody.safeParse(request.body);
       if (!parsed.success) {
@@ -76,7 +89,11 @@ export async function pluginRoutes(fastify: FastifyInstance): Promise<void> {
 
   fastify.delete<{ Params: { habitatId: string; id: string } }>(
     "/habitats/:habitatId/plugins/enrollments/:id",
-    { preHandler: [requireHabitatAccess], config: { authPolicy: "local_actor" } },
+    // Administrator-only (ADR-0016). humanAuth refuses agent keys; the role
+    // check runs before the Habitat check, so a non-administrator learns
+    // nothing about a Habitat or an enrollment, and an administrator who is
+    // not a member of the Habitat's Team is still refused.
+    { preHandler: [adminOnly, requireHabitatIdAccess], config: { authPolicy: "human" } },
     async (request, _reply) => {
       const deleted = service.deleteEnrollment(request.params.habitatId, request.params.id);
       return { deleted };
@@ -113,16 +130,7 @@ export async function pluginRoutes(fastify: FastifyInstance): Promise<void> {
 
   fastify.post<{ Params: { habitatId: string; id: string }; Body?: { force?: boolean } }>(
     "/habitats/:habitatId/plugins/runs/:id/lost",
-    {
-      // Bind the habitat check to `habitatId`: requireHabitatAccess would read
-      // `params.id` (the run id) and always 404.
-      preHandler: [
-        async (request) => {
-          await checkHabitatAccess(request, request.params.habitatId);
-        },
-      ],
-      config: { authPolicy: "local_actor" },
-    },
+    { preHandler: [requireHabitatIdAccess], config: { authPolicy: "local_actor" } },
     async (request, _reply) => {
       const parsed = z.object({ force: z.boolean().optional() }).safeParse(request.body ?? {});
       if (!parsed.success) {

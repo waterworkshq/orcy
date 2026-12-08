@@ -224,10 +224,11 @@
       "path": "/api/habitats/:habitatId/plugins/enrollments/:id",
       "surface": "api-deprecated",
       "guards": [
-        "agentOrHumanAuth",
-        "authorizeHabitatAccess"
+        "humanAuth",
+        "<anonymous>",
+        "requireHabitatIdAccess"
       ],
-      "authKind": "local_actor",
+      "authKind": "human",
       "rawBodyEligible": false,
       "source": "core",
       "generatedTwin": false
@@ -761,10 +762,11 @@
       "path": "/api/v1/habitats/:habitatId/plugins/enrollments/:id",
       "surface": "api-v1",
       "guards": [
-        "agentOrHumanAuth",
-        "authorizeHabitatAccess"
+        "humanAuth",
+        "<anonymous>",
+        "requireHabitatIdAccess"
       ],
-      "authKind": "local_actor",
+      "authKind": "human",
       "rawBodyEligible": false,
       "source": "core",
       "generatedTwin": false
@@ -10840,7 +10842,7 @@
       "surface": "api-deprecated",
       "guards": [
         "agentOrHumanAuth",
-        "authorizeHabitatAccess"
+        "requireHabitatIdAccess"
       ],
       "authKind": "local_actor",
       "rawBodyEligible": false,
@@ -11169,7 +11171,7 @@
       "surface": "api-v1",
       "guards": [
         "agentOrHumanAuth",
-        "authorizeHabitatAccess"
+        "requireHabitatIdAccess"
       ],
       "authKind": "local_actor",
       "rawBodyEligible": false,
@@ -12220,7 +12222,7 @@
       "surface": "api-deprecated",
       "guards": [
         "agentOrHumanAuth",
-        "<anonymous>"
+        "requireHabitatIdAccess"
       ],
       "authKind": "local_actor",
       "rawBodyEligible": false,
@@ -14591,7 +14593,7 @@
       "surface": "api-v1",
       "guards": [
         "agentOrHumanAuth",
-        "<anonymous>"
+        "requireHabitatIdAccess"
       ],
       "authKind": "local_actor",
       "rawBodyEligible": false,
