@@ -1,6 +1,7 @@
 import { api } from "../client.js";
 import { SKILL_CATEGORIES } from "@orcy/shared";
 import { Option } from "commander";
+import { reportUncertainWrite } from "../error-handler.js";
 
 /** Registers the `orcy skill` subcommands (get, refresh, contribute, signals) on the given {@link Command}. */
 export function registerSkillCommands(program: any) {
@@ -31,6 +32,7 @@ export function registerSkillCommands(program: any) {
         const result = await api.post<any>(`/api/habitats/${habitatId}/skill/refresh`, {});
         console.log(JSON.stringify(result, null, 2));
       } catch (err: any) {
+        if (reportUncertainWrite(err)) return;
         console.error(`Failed to refresh skill: ${err.message}`);
         process.exit(1);
       }
@@ -50,6 +52,7 @@ export function registerSkillCommands(program: any) {
         const result = await api.post<any>(`/api/habitats/${habitatId}/skill/contribute`, body);
         console.log(JSON.stringify(result, null, 2));
       } catch (err: any) {
+        if (reportUncertainWrite(err)) return;
         console.error(`Failed to contribute insight: ${err.message}`);
         process.exit(1);
       }

@@ -92,6 +92,7 @@ import {
   normalizeMissionId,
   createApiClient,
   ApiClientError,
+  type ReplayPolicy,
 } from "@orcy/shared";
 
 interface McpAuditToolContext {
@@ -237,6 +238,7 @@ export class KanbanApiClient
       maxRetries: options?.maxRetries ?? 3,
       baseDelay: options?.baseDelay ?? 1_000,
       maxDelay: options?.maxDelay ?? 30_000,
+      replayPolicy: "safe-methods",
     });
   }
 
@@ -275,10 +277,16 @@ export class KanbanApiClient
     };
   }
 
-  private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  private async request<T>(
+    method: string,
+    path: string,
+    body?: unknown,
+    replayPolicy?: ReplayPolicy,
+  ): Promise<T> {
     const { apiKey } = this.getCredentials();
     return this.transport.request<T>(method, path, {
       body,
+      replayPolicy,
       headers: { "X-Agent-API-Key": apiKey, ...this.getAuditHeaders() },
     });
   }
@@ -286,8 +294,8 @@ export class KanbanApiClient
   /**
    * v0.19 Phase D — make a request as a remote participant using
    * X-Orcy-Remote-Key instead of X-Agent-API-Key. Routes hit
-   * `/api/shared/*` endpoints. The Idempotency-Key header is auto-generated
-   * for write actions so retries are safe.
+   * `/api/shared/*` endpoints. Writes send an Idempotency-Key. The caller
+   * can allow replay on routes covered by the server's idempotency ledger.
    */
   async requestRemote<T>(
     method: string,
@@ -296,6 +304,7 @@ export class KanbanApiClient
       body?: unknown;
       idempotencyKey?: string;
       action?: string;
+      replayPolicy?: ReplayPolicy;
     },
   ): Promise<T> {
     if (!path.startsWith("/api/shared/")) {
@@ -308,6 +317,7 @@ export class KanbanApiClient
     return this.withAuditToolContext(`remote_${path}`, options?.action, () =>
       this.transport.request<T>(method, path, {
         body: options?.body,
+        replayPolicy: idempotencyKey ? options?.replayPolicy : undefined,
         headers: {
           "X-Orcy-Remote-Key": remoteKey,
           ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
@@ -448,11 +458,10 @@ export class KanbanApiClient
   }
 
   /**
-   * T6 Phase 3a — dormant publication client method.
+   * Publish a Task through the served, attempt-keyed publication route.
    *
-   * Calls the dormant REST route `POST /missions/:missionId/task-publications`
-   * (T6 P2, committed `fce30b8`) which fronts the dormant
-   * {@link publishTaskCreation} adapter (T6 P1, `c111a9f`).
+   * `POST /missions/:missionId/task-publications` looks up prior attempts
+   * for the authenticated caller and checks the input before replaying.
    *
    * Provenance (`auditSource:"rest_api"` + `actorType:"agent"`) is derived
    * server-side from the authenticated MCP caller — this client MUST NOT
@@ -468,10 +477,6 @@ export class KanbanApiClient
    * `ApiClientError` throws — the MCP tool handler interprets them rather
    * than treating them as failures (validation/veto/recovering are normal
    * publication results, not errors).
-   *
-   * DORMANT: the legacy {@link createTaskInMission} +
-   * `POST /missions/:id/tasks` stays the active production path until T11
-   * swaps them. Tests are the sole exerciser.
    */
   async publishTaskInMission(
     missionId: string,
@@ -492,7 +497,7 @@ export class KanbanApiClient
     missionId = normalizeMissionId(missionId);
     return this.request<TaskPublicationOutcome>(
       "POST",
-      `/api/missions/${missionId}/task-publications`,
+      `/api/missions/${encodeURIComponent(missionId)}/task-publications`,
       {
         attemptKey: input.attemptKey,
         title: input.title,
@@ -510,6 +515,7 @@ export class KanbanApiClient
           targetedAssignmentDeadline: input.targetedAssignmentDeadline,
         }),
       },
+      "replay-safe",
     );
   }
 
@@ -589,7 +595,7 @@ export class KanbanApiClient
     sourceTaskId = normalizeTaskId(sourceTaskId);
     return this.request<TaskPublicationOutcome>(
       "POST",
-      `/api/tasks/${sourceTaskId}/clone-publications`,
+      `/api/tasks/${encodeURIComponent(sourceTaskId)}/clone-publications`,
       {
         attemptKey: input.attemptKey,
         title: input.title,
@@ -611,6 +617,7 @@ export class KanbanApiClient
           targetedAssignmentDeadline: input.targetedAssignmentDeadline,
         }),
       },
+      "replay-safe",
     );
   }
 
@@ -1698,7 +1705,12 @@ export class KanbanApiClient
     taskId: string,
   ): Promise<{ passed: boolean; failures: { category: string; missingItems: string[] }[] }> {
     taskId = normalizeTaskId(taskId);
-    return this.request("POST", `/api/tasks/${taskId}/quality-checklist/validate`);
+    return this.request(
+      "POST",
+      `/api/tasks/${encodeURIComponent(taskId)}/quality-checklist/validate`,
+      undefined,
+      "replay-safe",
+    );
   }
 
   async getTaskCodeEvidence(
@@ -2306,7 +2318,12 @@ export class KanbanApiClient
   }
 
   async simulateAutomationRule(ruleId: string, input: Record<string, unknown>): Promise<unknown> {
-    return this.request("POST", `/api/automation-rules/${ruleId}/simulate`, input);
+    return this.request(
+      "POST",
+      `/api/automation-rules/${encodeURIComponent(ruleId)}/simulate`,
+      input,
+      "replay-safe",
+    );
   }
 
   async listAutomationRuns(
