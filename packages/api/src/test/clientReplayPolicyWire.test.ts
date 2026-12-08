@@ -79,8 +79,18 @@ function runNode(cwd: string, args: string[], env: Record<string, string>) {
   });
 }
 
-function cli(url: string, args: string[], key = apiKey) {
-  return runNode(CLI_ROOT, ["src/index.ts", ...args], { ORCY_API_URL: url, ORCY_API_KEY: key });
+function cli(url: string, args: string[], key = apiKey, deferStderr = false) {
+  // Make a queued pipe write deterministic even when the test runner drains
+  // the pipe immediately. The scheduled callback still writes to real stderr.
+  const preload = `data:text/javascript,${encodeURIComponent(`
+    const write = process.stderr.write.bind(process.stderr);
+    process.stderr.write = (...args) => {
+      setImmediate(() => write(...args));
+      return false;
+    };`)}`;
+  return runNode(CLI_ROOT, [
+    ...(deferStderr ? ["--import", preload] : []), "src/index.ts", ...args,
+  ], { ORCY_API_URL: url, ORCY_API_KEY: key });
 }
 
 function mcp(url: string, script: string, env: Record<string, string> = {}) {
@@ -170,7 +180,7 @@ it.each([
 ])("reports uncertainty after a Mission commits with %s", async (fault, respond, diagnostic) => {
   const title = `CLI Mission with ${fault}`;
   const { result, requests } = await throughProxy(respond, (url) =>
-    cli(url, ["mission", "create", habitatId, title]),
+    cli(url, ["mission", "create", habitatId, title], apiKey, true),
   );
 
   expect({
@@ -221,7 +231,7 @@ it.each([
 ])("reports uncertainty from the local $name handler", async ({ name, command, rows, refusal }) => {
   const subject = `Synthetic ${name} with a lost response`;
   const { result, requests } = await throughProxy((response) => { response.destroy(); }, (url) =>
-    cli(url, command(subject)),
+    cli(url, command(subject), apiKey, true),
   );
   expect(requests.map(({ method, upstreamStatus }) => [method, upstreamStatus])).toEqual([["POST", 201]]);
   expect(rows(subject)).toHaveLength(1);
@@ -232,7 +242,7 @@ it.each([
   expect(denied).toMatchObject({ code: 1, stdout: "" });
   expect(denied.stderr).toContain(`${refusal}: API 401:`);
   expect(denied.stderr).not.toContain("outcome is uncertain");
-});
+}, 35_000);
 
 it("retains the CLI's ordinary authentication refusal", async () => {
   const title = "Refused Mission";

@@ -1,7 +1,6 @@
 import { ApiClientError } from "@orcy/shared";
 
-/** Formats an uncertain write for both wrapped commands and local catch handlers. */
-export function formatUncertainWrite(err: unknown): string | undefined {
+function formatUncertainWrite(err: unknown): string | undefined {
   if (!(err instanceof ApiClientError) || !err.outcomeUncertain) return undefined;
 
   const guidance = "The write outcome is uncertain. Check Orcy for the result before retrying.";
@@ -17,9 +16,17 @@ export function formatUncertainWrite(err: unknown): string | undefined {
   return `${transport}\n${guidance}`;
 }
 
+/** Reports an uncertain write and lets Node flush stderr before exiting. */
+export function reportUncertainWrite(err: unknown): boolean {
+  const message = formatUncertainWrite(err);
+  if (message === undefined) return false;
+
+  console.error(message);
+  process.exitCode = 1;
+  return true;
+}
+
 function formatError(err: unknown): string {
-  const uncertain = formatUncertainWrite(err);
-  if (uncertain !== undefined) return uncertain;
   if (!(err instanceof Error)) return String(err);
 
   const msg = err.message;
@@ -60,6 +67,7 @@ export function withErrorHandling<T extends AsyncActionHandler>(fn: T): T {
     try {
       await fn(...args);
     } catch (err) {
+      if (reportUncertainWrite(err)) return;
       console.error(formatError(err));
       process.exit(1);
     }
