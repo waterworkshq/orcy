@@ -7,7 +7,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { Writable } from "node:stream";
 import { promisify } from "node:util";
-import { delimiter, dirname, join } from "node:path";
+import { delimiter, join } from "node:path";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
@@ -39,11 +39,15 @@ let apiUrl: string;
 let home: string;
 let sessionHome: string;
 let cliBin: string;
+let nodeDir: string;
 let agent: ReturnType<typeof agentRepo.createAgent>;
 let serverLog = "";
 
 beforeAll(async () => {
   home = mkdtempSync(join(tmpdir(), "orcy-human-cli-"));
+  nodeDir = join(home, "node-bin");
+  mkdirSync(nodeDir);
+  symlinkSync(process.execPath, join(nodeDir, "node"));
   const cliRoot = join(repoRoot, "packages/cli");
   const installRoot = join(home, ".orcy");
   const installedPackage = join(installRoot, "node_modules/@orcy/cli");
@@ -119,7 +123,7 @@ function cli(
   return new Promise<{ code: number; stdout: string; stderr: string }>((resolve, reject) => {
     const child = execFile(cliBin, args, {
       cwd: sessionHome,
-      env: { PATH: dirname(process.execPath), HOME: sessionHome, ORCY_API_URL: apiUrl, ...options.env },
+      env: { PATH: nodeDir, HOME: sessionHome, ORCY_API_URL: apiUrl, ...options.env },
       timeout: 8_000,
     }, (error, stdout, stderr) => {
       if (error && typeof error.code !== "number") return reject(error);
@@ -350,7 +354,7 @@ callback.searchParams.set("state", url.searchParams.get("state"));
 fetch(callback).then((result) => { if (result.status !== 200) process.exitCode = 1; });
 `, { mode: 0o700 });
   const result = await cli(["integrations", "connect", habitat.id, "linear", "--as", username], {
-    env: { PATH: [browserDir, dirname(process.execPath)].join(delimiter), TEST_BROWSER_RECEIPT: receipt },
+    env: { PATH: [browserDir, nodeDir].join(delimiter), TEST_BROWSER_RECEIPT: receipt },
   });
   expect(result.stdout).toContain("Opening browser for linear authorization");
   expect(JSON.parse(readFileSync(receipt, "utf8"))).toEqual({
@@ -361,17 +365,30 @@ fetch(callback).then((result) => { if (result.status !== 200) process.exitCode =
   expect(result.stdout + result.stderr).not.toContain("synthetic-provider-error");
 });
 
-it("offers manual OAuth authorization when there is no browser launcher", async () => {
+it("offers manual OAuth authorization when the browser launcher fails", async () => {
   expect((await login()).code).toBe(0);
   const habitat = habitatRepo.createHabitat({ name: "manual OAuth target" });
+  const browserDir = mkdtempSync(join(home, "failing-browser-"));
+  const attempts = join(browserDir, "attempts");
+  const browser = process.platform === "darwin" ? "open" : "xdg-open";
+  writeFileSync(join(browserDir, browser), `#!${process.execPath}
+require("node:fs").appendFileSync(process.env.TEST_BROWSER_ATTEMPTS, "launch\\n");
+process.exitCode = 1;
+`, { mode: 0o700 });
+  const env = {
+    PATH: [browserDir, nodeDir].join(delimiter),
+    TEST_BROWSER_ATTEMPTS: attempts,
+  };
   const command = ["integrations", "connect", habitat.id, "linear", "--as", username];
-  const unavailable = await cli(command);
+  const unavailable = await cli(command, { env });
   expect(unavailable.code).toBe(1);
   expect(unavailable.stderr).toContain("--no-browser");
   expect(unavailable.stdout + unavailable.stderr).not.toContain("state=");
+  expect(readFileSync(attempts, "utf8")).toBe("launch\n");
 
   const urlReady = Promise.withResolvers<string>();
   const running = cli([...command, "--no-browser"], {
+    env,
     onStderr: (stderr) => {
       const url = stderr.match(/^(https:\/\/[^\s]+)\r?\n/m)?.[1];
       if (url) urlReady.resolve(url);
@@ -394,6 +411,7 @@ it("offers manual OAuth authorization when there is no browser launcher", async 
   const result = await running;
   expect(result.code).toBe(1);
   expect(result.stderr).toContain("authorization was cancelled or denied");
+  expect(readFileSync(attempts, "utf8")).toBe("launch\n");
 }, 15_000);
 
 it("honors Habitat membership and administrator limits with an agent key present", async () => {
