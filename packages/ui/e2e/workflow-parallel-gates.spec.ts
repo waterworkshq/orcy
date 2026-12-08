@@ -96,27 +96,39 @@ async function getSvgPathMidpointClientCoords(
       if (!(visiblePath instanceof SVGPathElement)) {
         throw new Error(`Missing SVGPathElement for ${id}`);
       }
+      const ctm = visiblePath.getScreenCTM();
+      if (!ctm) throw new Error(`Missing CTM for ${id}`);
       const len = visiblePath.getTotalLength();
       const targetLen = len * fraction;
       const svgPt = visiblePath.getPointAtLength(targetLen);
-      let sampleX = svgPt.x;
-      let sampleY = svgPt.y;
+      let clientPt = new DOMPoint(svgPt.x, svgPt.y).matrixTransform(ctm);
       if (offset !== 0 && len > 2) {
         const prev = visiblePath.getPointAtLength(Math.max(0, targetLen - 1));
         const next = visiblePath.getPointAtLength(Math.min(len, targetLen + 1));
-        const dx = next.x - prev.x;
-        const dy = next.y - prev.y;
+        const prevClient = new DOMPoint(prev.x, prev.y).matrixTransform(ctm);
+        const nextClient = new DOMPoint(next.x, next.y).matrixTransform(ctm);
+        const dx = nextClient.x - prevClient.x;
+        const dy = nextClient.y - prevClient.y;
         const mag = Math.hypot(dx, dy) || 1;
-        sampleX += (-dy / mag) * offset;
-        sampleY += (dx / mag) * offset;
+        clientPt = new DOMPoint(
+          clientPt.x + (-dy / mag) * offset,
+          clientPt.y + (dx / mag) * offset,
+        );
       }
-      const ctm = visiblePath.getScreenCTM();
-      if (!ctm) throw new Error(`Missing CTM for ${id}`);
-      const clientPt = new DOMPoint(sampleX, sampleY).matrixTransform(ctm);
       const hit = document.elementFromPoint(clientPt.x, clientPt.y);
       const hitGate =
         hit?.closest('[data-testid^="dag-gate-"]')?.getAttribute("data-testid") ?? null;
-      return { x: clientPt.x, y: clientPt.y, hitGate };
+      const hitIsTransparentStrip =
+        hit instanceof SVGPathElement &&
+        (() => {
+          const style = getComputedStyle(hit);
+          return (
+            style.pointerEvents === "stroke" &&
+            style.strokeWidth === "12px" &&
+            (style.stroke === "rgba(0, 0, 0, 0)" || style.stroke === "transparent")
+          );
+        })();
+      return { x: clientPt.x, y: clientPt.y, hitGate, hitIsTransparentStrip };
     },
     { id: gateId, fraction: lengthFraction, offset: normalOffsetPx },
   );
@@ -278,6 +290,7 @@ test("parallel and unrelated gates render accurately in preview and are pointer-
     normalOffsetPx: 4,
   });
   expect(completePt.hitGate).toBe("dag-gate-gate-complete");
+  expect(completePt.hitIsTransparentStrip).toBe(true);
   await page.mouse.click(completePt.x, completePt.y);
   await expect(page.getByTestId("workflow-gate-panel")).toHaveAttribute(
     "data-gate-id",
@@ -291,6 +304,7 @@ test("parallel and unrelated gates render accurately in preview and are pointer-
     normalOffsetPx: 4,
   });
   expect(manualPt.hitGate).toBe("dag-gate-gate-manual");
+  expect(manualPt.hitIsTransparentStrip).toBe(true);
   await page.mouse.click(manualPt.x, manualPt.y);
   await expect(page.getByTestId("workflow-gate-panel")).toHaveAttribute(
     "data-gate-id",
