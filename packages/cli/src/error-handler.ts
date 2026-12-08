@@ -1,20 +1,26 @@
 import { ApiClientError } from "@orcy/shared";
 
-function formatError(err: unknown): string {
-  if (!(err instanceof Error)) return String(err);
-  if (err instanceof ApiClientError && err.outcomeUncertain) {
-    const guidance = "The write outcome is uncertain. Check Orcy for the result before retrying.";
-    if (err.status === 408) {
-      return `Client error: ${err.message.slice("API 408: ".length)}\n${guidance}`;
-    }
-    if (err.status >= 500) {
-      return `Server error (HTTP ${err.status}). Check the Orcy server logs.\n${guidance}`;
-    }
-    const transport = err.message === "API 0: fetch failed"
-      ? "No response headers were received from the Orcy API."
-      : "The Orcy API response body could not be read.";
-    return `${transport}\n${guidance}`;
+/** Formats an uncertain write for both wrapped commands and local catch handlers. */
+export function formatUncertainWrite(err: unknown): string | undefined {
+  if (!(err instanceof ApiClientError) || !err.outcomeUncertain) return undefined;
+
+  const guidance = "The write outcome is uncertain. Check Orcy for the result before retrying.";
+  if (err.status === 408) {
+    return `Client error: ${err.message.slice("API 408: ".length)}\n${guidance}`;
   }
+  if (err.status >= 500) {
+    return `Server error (HTTP ${err.status}). Check the Orcy server logs.\n${guidance}`;
+  }
+  const transport = err.message === "API 0: fetch failed"
+    ? "No response headers were received from the Orcy API."
+    : "The Orcy API response body could not be read.";
+  return `${transport}\n${guidance}`;
+}
+
+function formatError(err: unknown): string {
+  const uncertain = formatUncertainWrite(err);
+  if (uncertain !== undefined) return uncertain;
+  if (!(err instanceof Error)) return String(err);
 
   const msg = err.message;
 

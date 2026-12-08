@@ -9,7 +9,7 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
 import { closeDb, getDb, initTestDb } from "../db/index.js";
-import { missionComments, missions, tasks } from "../db/schema/index.js";
+import { habitatSkillSignals, missionComments, missions, pulses, tasks } from "../db/schema/index.js";
 import * as agentRepo from "../repositories/agent.js";
 import * as columnRepo from "../repositories/column.js";
 import * as habitatRepo from "../repositories/habitat.js";
@@ -203,6 +203,35 @@ it("does not replay an authenticated MCP Mission create after a lost response", 
     creators: missionRows(title).map((row) => row.createdBy),
   }).toEqual({ statuses: [201], creators: [agentId] });
   expect(JSON.parse(result.stdout)).toEqual({ status: 0, message: "API 0: fetch failed" });
+});
+
+it.each([
+  {
+    name: "Pulse post",
+    command: (subject: string) => ["pulse", "post", "--habitat", habitatId, "--type", "context", "--subject", subject],
+    rows: (subject: string) => getDb().select().from(pulses).where(eq(pulses.subject, subject)).all(),
+    refusal: "Failed to post signal",
+  },
+  {
+    name: "Skill contribution",
+    command: (subject: string) => ["skill", "contribute", habitatId, "--insight", subject],
+    rows: (subject: string) => getDb().select().from(habitatSkillSignals).where(eq(habitatSkillSignals.subject, subject)).all(),
+    refusal: "Failed to contribute insight",
+  },
+])("reports uncertainty from the local $name handler", async ({ name, command, rows, refusal }) => {
+  const subject = `Synthetic ${name} with a lost response`;
+  const { result, requests } = await throughProxy((response) => { response.destroy(); }, (url) =>
+    cli(url, command(subject)),
+  );
+  expect(requests.map(({ method, upstreamStatus }) => [method, upstreamStatus])).toEqual([["POST", 201]]);
+  expect(rows(subject)).toHaveLength(1);
+  expect(result).toMatchObject({ code: 1, stdout: "" });
+  expect(result.stderr).toMatch(/outcome is uncertain.*check.*before retrying/i);
+
+  const denied = await cli(apiUrl, command(`Refused ${name}`), "synthetic-invalid-key");
+  expect(denied).toMatchObject({ code: 1, stdout: "" });
+  expect(denied.stderr).toContain(`${refusal}: API 401:`);
+  expect(denied.stderr).not.toContain("outcome is uncertain");
 });
 
 it("retains the CLI's ordinary authentication refusal", async () => {
