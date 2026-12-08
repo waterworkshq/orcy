@@ -251,6 +251,18 @@ interface RawMissionEvent {
   timestamp: string;
 }
 
+function isTimestampInRange(timestamp: string, fromMs: number, toMs: number): boolean {
+  const tsMs = storedDeadlineEpochMs(timestamp);
+  return tsMs !== null && tsMs >= fromMs && tsMs < toMs;
+}
+
+function compareStoredTimestamps(a: string, b: string): number {
+  const aMs = storedDeadlineEpochMs(a);
+  const bMs = storedDeadlineEpochMs(b);
+  if (aMs !== null && bMs !== null && aMs !== bMs) return aMs - bMs;
+  return a.localeCompare(b);
+}
+
 function fetchHabitatEvents(
   habitatId: string,
   sinceDate: string,
@@ -260,8 +272,10 @@ function fetchHabitatEvents(
     since: sinceDate,
     until: untilDate,
   });
+  const sinceMs = Date.parse(sinceDate);
+  const untilMs = Date.parse(untilDate);
   return result.events
-    .filter((e) => e.timestamp >= sinceDate && e.timestamp < untilDate)
+    .filter((e) => isTimestampInRange(e.timestamp, sinceMs, untilMs))
     .map((e) => ({
       id: e.id,
       taskId: e.taskId,
@@ -286,8 +300,10 @@ function fetchMissionEvents(
     since: sinceDate,
     until: untilDate,
   });
+  const sinceMs = Date.parse(sinceDate);
+  const untilMs = Date.parse(untilDate);
   return result.events
-    .filter((e) => e.timestamp >= sinceDate && e.timestamp < untilDate)
+    .filter((e) => isTimestampInRange(e.timestamp, sinceMs, untilMs))
     .map((e) => ({
       id: e.id,
       missionId: e.missionId,
@@ -383,12 +399,12 @@ function buildMissionNarratives(
 
   const missionLastActivity = new Map<string, string>();
   for (const [missionId, timeline] of missionTimeline) {
-    const sorted = timeline.toSorted((a, b) => a.timestamp.localeCompare(b.timestamp));
+    const sorted = timeline.toSorted((a, b) => compareStoredTimestamps(a.timestamp, b.timestamp));
     missionLastActivity.set(missionId, sorted[sorted.length - 1].timestamp);
   }
 
   const sortedMissionIds = [...missionLastActivity.entries()]
-    .toSorted((a, b) => b[1].localeCompare(a[1]))
+    .toSorted((a, b) => compareStoredTimestamps(b[1], a[1]))
     .slice(0, _maxMissions)
     .map(([id]) => id);
 
@@ -398,7 +414,7 @@ function buildMissionNarratives(
     const mission = missionMap.get(missionId);
     const missionTasks = missionTaskMap.get(missionId) ?? [];
     const timeline = missionTimeline.get(missionId) ?? [];
-    timeline.sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+    timeline.sort((a, b) => compareStoredTimestamps(a.timestamp, b.timestamp));
 
     return {
       missionTitle: mission?.title ?? "Unknown",
@@ -481,11 +497,11 @@ function buildActivityPeriods(
   }
 
   return buckets.map((bucket) => {
-    const bucketTaskEvents = allEvents.filter(
-      (e) => e.timestamp >= bucket.from && e.timestamp < bucket.to,
-    );
-    const bucketMissionEvents = allMissionEvents.filter(
-      (e) => e.timestamp >= bucket.from && e.timestamp < bucket.to,
+    const fromMs = Date.parse(bucket.from);
+    const toMs = Date.parse(bucket.to);
+    const bucketTaskEvents = allEvents.filter((e) => isTimestampInRange(e.timestamp, fromMs, toMs));
+    const bucketMissionEvents = allMissionEvents.filter((e) =>
+      isTimestampInRange(e.timestamp, fromMs, toMs),
     );
 
     const activeMissionIds = new Set<string>();

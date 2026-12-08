@@ -1,11 +1,34 @@
 import { eq, sql, type SQL } from 'drizzle-orm';
 import type { SQLiteColumn } from 'drizzle-orm/sqlite-core';
 import { missions } from '../../db/schema/index.js';
+import { storedDeadlineEpochMs } from '../../lib/storedDeadline.js';
 
 export interface EventCountPeriod {
   period: string;
   from: string;
   to: string;
+}
+
+/** Normalizes a stored event timestamp column to UTC ISO-8601 (`YYYY-MM-DDTHH:MM:SS.sssZ`) so `datetime('now')` space-separated defaults and offset strings compare as instants. */
+export function normalizedTimestampSql(timestampColumn: SQLiteColumn): SQL<string | null> {
+  return sql<string | null>`strftime('%Y-%m-%dT%H:%M:%fZ', CASE
+    WHEN substr(${timestampColumn}, -5, 1) IN ('+', '-') AND substr(${timestampColumn}, -4) NOT GLOB '*[^0-9]*'
+    THEN substr(${timestampColumn}, 1, length(${timestampColumn}) - 2) || ':' || substr(${timestampColumn}, -2)
+    ELSE ${timestampColumn}
+  END)`;
+}
+
+export function normalizeTimestampBound(value: string): string {
+  const epochMs = storedDeadlineEpochMs(value);
+  return epochMs === null ? value : new Date(epochMs).toISOString();
+}
+
+export function normalizeCountPeriods(periods: readonly EventCountPeriod[]): EventCountPeriod[] {
+  return periods.map((p) => ({
+    period: p.period,
+    from: normalizeTimestampBound(p.from),
+    to: normalizeTimestampBound(p.to),
+  }));
 }
 
 export function periodRangeBounds(periods: readonly EventCountPeriod[]): { minFrom: string; maxTo: string } {
@@ -19,12 +42,12 @@ export function periodRangeBounds(periods: readonly EventCountPeriod[]): { minFr
 }
 
 export function buildPeriodCaseSql(
-  timestampColumn: SQLiteColumn,
+  normalizedTimestampExpr: SQL<string | null>,
   periods: readonly EventCountPeriod[],
 ): SQL<number | null> {
   const cases = periods.map(
     (period, index) =>
-      sql`WHEN ${timestampColumn} >= ${period.from} AND ${timestampColumn} < ${period.to} THEN ${index}`,
+      sql`WHEN ${normalizedTimestampExpr} >= ${period.from} AND ${normalizedTimestampExpr} < ${period.to} THEN ${index}`,
   );
   return sql<number | null>`CASE ${sql.join(cases, sql` `)} END`;
 }

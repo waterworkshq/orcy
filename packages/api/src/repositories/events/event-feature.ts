@@ -1,7 +1,14 @@
 import { getDb } from "../../db/index.js";
 import { missionEvents, missions } from "../../db/schema/index.js";
 import { eq, and, count, desc, inArray, sql } from "drizzle-orm";
-import { buildPeriodCaseSql, periodRangeBounds, type EventCountPeriod } from "./stats-helpers.js";
+import {
+  buildPeriodCaseSql,
+  normalizeCountPeriods,
+  normalizeTimestampBound,
+  normalizedTimestampSql,
+  periodRangeBounds,
+  type EventCountPeriod,
+} from "./stats-helpers.js";
 import { v4 as uuid } from "uuid";
 import type {
   MissionEvent,
@@ -143,12 +150,13 @@ export function getMissionEventsByHabitatId(
 ): { events: MissionEvent[]; total: number } {
   const db = getDb();
 
+  const normalizedTimestamp = normalizedTimestampSql(missionEvents.timestamp);
   const conditions = [eq(missions.habitatId, habitatId)];
   if (filters?.since) {
-    conditions.push(sql`${missionEvents.timestamp} >= ${filters.since}`);
+    conditions.push(sql`${normalizedTimestamp} >= ${normalizeTimestampBound(filters.since)}`);
   }
   if (filters?.until) {
-    conditions.push(sql`${missionEvents.timestamp} < ${filters.until}`);
+    conditions.push(sql`${normalizedTimestamp} < ${normalizeTimestampBound(filters.until)}`);
   }
   const whereClause = and(...conditions);
 
@@ -157,7 +165,7 @@ export function getMissionEventsByHabitatId(
     .from(missionEvents)
     .innerJoin(missions, eq(missionEvents.missionId, missions.id))
     .where(whereClause)
-    .orderBy(desc(missionEvents.timestamp))
+    .orderBy(desc(normalizedTimestamp))
     .limit(limit)
     .offset(offset)
     .all();
@@ -194,8 +202,10 @@ export function getMissionEventCountsByPeriods(
     .get();
   if (!hasMission) return countsByPeriod;
 
-  const { minFrom, maxTo } = periodRangeBounds(periods);
-  const bucketCase = buildPeriodCaseSql(missionEvents.timestamp, periods);
+  const normalizedPeriods = normalizeCountPeriods(periods);
+  const { minFrom, maxTo } = periodRangeBounds(normalizedPeriods);
+  const normalizedTimestamp = normalizedTimestampSql(missionEvents.timestamp);
+  const bucketCase = buildPeriodCaseSql(normalizedTimestamp, normalizedPeriods);
 
   const rows = db
     .select({
@@ -209,8 +219,8 @@ export function getMissionEventCountsByPeriods(
       and(
         eq(missions.habitatId, habitatId),
         inArray(missionEvents.action, ["completed", "created"]),
-        sql`${missionEvents.timestamp} >= ${minFrom}`,
-        sql`${missionEvents.timestamp} < ${maxTo}`,
+        sql`${normalizedTimestamp} >= ${minFrom}`,
+        sql`${normalizedTimestamp} < ${maxTo}`,
       ),
     )
     .groupBy(sql`"period_index"`, missionEvents.action)

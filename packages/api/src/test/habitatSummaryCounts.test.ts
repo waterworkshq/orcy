@@ -605,4 +605,55 @@ describe("Habitat summary complete period counts", () => {
     });
     expect(summary.recentActivity.flatMap((p: any) => p.missionNarratives).length).toBeLessThanOrEqual(5);
   });
+
+  it("compares space-separated datetime('now') defaults and offset timestamps as instants at period boundaries", async () => {
+    const { habitat, todoCol } = createHabitatWorkspace("Mixed Timestamp Formats");
+    const mission = missionRepo.createMission({
+      habitatId: habitat.id,
+      columnId: todoCol.id,
+      title: "Format Mission",
+      createdBy: "human-1",
+    });
+    const task = taskRepo.createTask({
+      missionId: mission.id,
+      title: "Format Task",
+      createdBy: "human-1",
+    });
+
+    // NOW_MS is 2026-06-15T12:00:00.000Z; today starts at 2026-06-15T00:00:00.000Z (in local/UTC check via computeBuckets)
+    const nowDate = new Date(NOW_MS);
+    const todayStartDate = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate());
+    const spaceUtc = (d: Date) => d.toISOString().slice(0, 19).replace("T", " ");
+    const plus0530 = (d: Date) =>
+      new Date(d.getTime() + 330 * 60_000).toISOString().slice(0, 19) + "+05:30";
+
+    insertTaskEventsBatch([
+      // Space-separated datetime('now') style at exact today start -> belongs in today, NOT yesterday
+      { taskId: task.id, action: "created", timestamp: spaceUtc(todayStartDate), actorId: agentId },
+      // Space-separated datetime('now') style 1 second before today start -> belongs in yesterday
+      { taskId: task.id, action: "rejected", timestamp: spaceUtc(new Date(todayStartDate.getTime() - 1000)), actorId: agentId },
+      // Explicit +05:30 offset equal to NOW_ISO -> excluded by end-exclusive upper bound
+      { taskId: task.id, action: "completed", timestamp: plus0530(nowDate), actorId: agentId },
+    ]);
+
+    insertMissionEventsBatch([
+      { missionId: mission.id, action: "created", timestamp: spaceUtc(todayStartDate), actorId: agentId },
+      { missionId: mission.id, action: "completed", timestamp: plus0530(nowDate), actorId: agentId },
+    ]);
+
+    const summary = await fetchSummary(habitat.id, "?since=7d");
+    const [today, yesterday] = summary.recentActivity;
+    expect(today.metrics).toMatchObject({
+      missionsCreated: 1,
+      missionsCompleted: 0,
+      tasksCreated: 1,
+      tasksCompleted: 0,
+      tasksRejected: 0,
+    });
+    expect(yesterday.metrics).toMatchObject({
+      tasksRejected: 1,
+    });
+    expect(today.missionNarratives).toHaveLength(1);
+    expect(today.missionNarratives[0].timeline.some((e: any) => e.action === "task.created")).toBe(true);
+  });
 });

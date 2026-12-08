@@ -220,5 +220,20 @@ describe("mission event repository", () => {
     ]);
     expect(counts.get("recent")).toEqual({ missionsCompleted: 1, missionsCreated: 0 });
     expect(counts.get("older")).toEqual({ missionsCompleted: 0, missionsCreated: 1 });
+
+    // Also verify space-separated datetime('now') and offset timestamps normalize cleanly
+    db.insert(missionEvents)
+      .values([
+        { id: "m-space-start", missionId: target.mission.id, actorType: "agent", actorId: "a1", action: "created", metadata: {}, timestamp: "2026-05-10 00:00:00" },
+        { id: "m-offset-end", missionId: target.mission.id, actorType: "agent", actorId: "a1", action: "completed", metadata: {}, timestamp: "2026-05-20T05:30:00+05:30" },
+      ])
+      .run();
+
+    const normalizedCounts = getMissionEventCountsByPeriods(target.habitat.id, [
+      { period: "recent", from: "2026-05-10T00:00:00.000Z", to: "2026-05-20T00:00:00.000Z" },
+      { period: "older", from: "2026-05-02T00:00:00.000Z", to: "2026-05-10T00:00:00.000Z" },
+    ]);
+    expect(normalizedCounts.get("recent")).toEqual({ missionsCompleted: 1, missionsCreated: 1 });
+    expect(normalizedCounts.get("older")).toEqual({ missionsCompleted: 0, missionsCreated: 1 });
   });
 });

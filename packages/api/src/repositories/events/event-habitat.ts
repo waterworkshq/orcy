@@ -7,6 +7,9 @@ import {
   computeCycleTimeStats,
   computeHabitatThroughput,
   getDateThresholds,
+  normalizeCountPeriods,
+  normalizeTimestampBound,
+  normalizedTimestampSql,
   periodRangeBounds,
   type EventCountPeriod,
 } from "./stats-helpers.js";
@@ -71,11 +74,12 @@ export function getEventsByHabitatId(
   if (filters?.actorId) {
     conditions.push(eq(taskEvents.actorId, filters.actorId));
   }
+  const normalizedTimestamp = normalizedTimestampSql(taskEvents.timestamp);
   if (filters?.since) {
-    conditions.push(sql`${taskEvents.timestamp} >= ${filters.since}`);
+    conditions.push(sql`${normalizedTimestamp} >= ${normalizeTimestampBound(filters.since)}`);
   }
   if (filters?.until) {
-    conditions.push(sql`${taskEvents.timestamp} < ${filters.until}`);
+    conditions.push(sql`${normalizedTimestamp} < ${normalizeTimestampBound(filters.until)}`);
   }
 
   const whereClause = and(...conditions);
@@ -106,7 +110,7 @@ export function getEventsByHabitatId(
     .leftJoin(fromColumns, eq(taskEvents.fromColumnId, fromColumns.id))
     .leftJoin(toColumns, eq(taskEvents.toColumnId, toColumns.id))
     .where(whereClause)
-    .orderBy(desc(taskEvents.timestamp))
+    .orderBy(desc(normalizedTimestamp))
     .limit(limit)
     .offset(offset)
     .all();
@@ -167,8 +171,10 @@ export function getTaskEventCountsByPeriods(
     .get();
   if (!hasMission) return countsByPeriod;
 
-  const { minFrom, maxTo } = periodRangeBounds(periods);
-  const bucketCase = buildPeriodCaseSql(taskEvents.timestamp, periods);
+  const normalizedPeriods = normalizeCountPeriods(periods);
+  const { minFrom, maxTo } = periodRangeBounds(normalizedPeriods);
+  const normalizedTimestamp = normalizedTimestampSql(taskEvents.timestamp);
+  const bucketCase = buildPeriodCaseSql(normalizedTimestamp, normalizedPeriods);
 
   const rows = db
     .select({
@@ -183,8 +189,8 @@ export function getTaskEventCountsByPeriods(
       and(
         eq(missions.habitatId, habitatId),
         inArray(taskEvents.action, ["completed", "approved", "created", "rejected"]),
-        sql`${taskEvents.timestamp} >= ${minFrom}`,
-        sql`${taskEvents.timestamp} < ${maxTo}`,
+        sql`${normalizedTimestamp} >= ${minFrom}`,
+        sql`${normalizedTimestamp} < ${maxTo}`,
       ),
     )
     .groupBy(sql`"period_index"`, taskEvents.action)

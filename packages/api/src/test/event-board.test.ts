@@ -286,6 +286,22 @@ describe("event-board repository", () => {
       expect(counts.get("recent")).toEqual({ tasksCompleted: 1, tasksCreated: 1, tasksRejected: 0 });
       expect(counts.get("older")).toEqual({ tasksCompleted: 1, tasksCreated: 0, tasksRejected: 1 });
     });
+
+    it("normalizes space-separated datetime('now') and offset task timestamps against ISO period bounds", () => {
+      const target = createHabitatFixture("Normalized Task Format");
+      const periods = [
+        { period: "recent", from: "2026-01-08T00:00:00.000Z", to: "2026-01-15T00:00:00.000Z" },
+        { period: "older", from: "2026-01-01T00:00:00.000Z", to: "2026-01-08T00:00:00.000Z" },
+      ];
+
+      insertEvent({ id: "space-at-start", taskId: target.task.id, action: "created", timestamp: "2026-01-08 00:00:00" });
+      insertEvent({ id: "offset-in-older", taskId: target.task.id, action: "approved", timestamp: "2026-01-08T05:29:59+05:30" });
+      insertEvent({ id: "space-at-end", taskId: target.task.id, action: "completed", timestamp: "2026-01-15 00:00:00" });
+
+      const counts = getTaskEventCountsByPeriods(target.habitat.id, periods);
+      expect(counts.get("recent")).toEqual({ tasksCompleted: 0, tasksCreated: 1, tasksRejected: 0 });
+      expect(counts.get("older")).toEqual({ tasksCompleted: 1, tasksCreated: 0, tasksRejected: 0 });
+    });
   });
 
   describe("getHabitatStats", () => {
