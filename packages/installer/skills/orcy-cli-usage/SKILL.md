@@ -152,6 +152,8 @@ orcy task list-in-mission <missionId>
 
 ### Create Task
 
+Each invocation publishes under one attempt key: the key given with `--attempt-key`, otherwise a new one.
+
 ```bash
 orcy task create-in-mission <missionId> "Add login endpoint" \
   --description "POST /api/login" \
@@ -159,7 +161,26 @@ orcy task create-in-mission <missionId> "Add login endpoint" \
   --domain backend \
   --capabilities "typescript,postgresql" \
   --estimated-minutes 120
+
+# Resend the same input (same Mission and options) without creating a second Task.
+# <attemptKey> is the key an earlier invocation of this command printed on stderr.
+orcy task create-in-mission <missionId> "Add login endpoint" \
+  --description "POST /api/login" \
+  --priority high \
+  --domain backend \
+  --capabilities "typescript,postgresql" \
+  --estimated-minutes 120 \
+  --attempt-key "<attemptKey>"
 ```
+
+The command prints the served publication result as JSON and exits 0 only when a Task is committed:
+
+- `"outcome": "created"` with `"recovering": true`: the Task is committed and still settling. stderr names the attempt key; rerun the same command with it to read the settled outcome.
+- `"outcome": "replayed"` with a `taskId`: this key already published the same input; nothing new was created.
+
+A key identifies one input in one Mission for every caller: a resend under it repeats every option, different input under the same key is refused with `rejected_fingerprint`, and a new Task needs a new key (an invocation without `--attempt-key` gets one).
+
+A refusal — `vetoed`, `rejected_validation`, `rejected_fingerprint`, `guard_mismatch` or `governance_denied`, including a replay of an earlier refusal — prints the served refusal and the retry to make on stderr, then exits 1 without a Task. An empty `--attempt-key` (surrounding whitespace is trimmed) or an estimate that is not a positive whole number is refused before any request. Any other failure keeps its usual CLI message and also names the attempt key on stderr: after fixing the cause, rerun the same command with it rather than under a new key, because a Task may already exist whenever a request fails without a served refusal (a lost connection, a timeout, a server error, or a refusal that followed a retry).
 
 ### Claim Task
 
