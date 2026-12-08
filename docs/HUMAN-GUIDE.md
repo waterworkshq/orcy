@@ -47,7 +47,7 @@ To change a Habitat's name, description, or automation settings, open **Habitat 
 - **Table** filters Tasks by text, priority, Task status, assignee and unmet workflow gates. Choose **Blocked by Workflow** under **Views** to see pending Tasks with unmet workflow gates.
 - **Intake** filters external review candidates by provider and review status.
 
-Filters from bookmarks and saved views apply wherever the current view supports them. For example, a Task-only status stays in the URL when you switch to Board and applies again when you return to Table.
+Bookmarks and saved views preserve compatible Board and Table filters when you switch views. For example, a Task-only status stays in the URL when you switch to Board and applies again when you return to Table. Intake keeps provider and review status for the current visit.
 
 ## Switching accounts
 

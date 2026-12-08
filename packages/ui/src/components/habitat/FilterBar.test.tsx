@@ -2,7 +2,7 @@ import React from "react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { FilterBar } from "./FilterBar.js";
 
 const fixtures = {
@@ -58,6 +58,10 @@ function renderWithProviders(ui: React.ReactElement, initialEntries?: string[]) 
       <MemoryRouter initialEntries={initialEntries ?? ["/"]}>{ui}</MemoryRouter>
     </QueryClientProvider>,
   );
+}
+
+function CurrentSearch() {
+  return <output aria-label="Current query">{useLocation().search}</output>;
 }
 
 const savedFilter1 = {
@@ -240,16 +244,22 @@ describe("FilterBar", () => {
       isLoading: false,
     });
 
-    renderWithProviders(<FilterBar habitatId="board-1" />, ["/?view=table"]);
+    renderWithProviders(
+      <><FilterBar habitatId="board-1" /><CurrentSearch /></>,
+      ["/?view=table&columnId=previous-column"],
+    );
 
-    fireEvent.click(screen.getByText("Views"));
-    const filterBtn = await screen.findByText("Full Filter");
-    fireEvent.click(filterBtn);
+    fireEvent.click(screen.getByRole("button", { name: "Views" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Full Filter" }));
 
-    await waitFor(() => {
-      const searchInput = screen.getByPlaceholderText("Search tasks...") as HTMLInputElement;
-      expect(searchInput.value).toBe("test");
-    });
+    expect(screen.getByDisplayValue("test")).toBe(screen.getByPlaceholderText("Search tasks..."));
+    expect(screen.getByRole("button", { name: "high", pressed: true })).toBeTruthy();
+    expect((screen.getByRole("combobox", { name: "Task status" }) as HTMLSelectElement).value)
+      .toBe("in_progress");
+    expect((screen.getByRole("combobox", { name: "Assigned agent" }) as HTMLSelectElement).value)
+      .toBe("a1");
+    const params = new URLSearchParams(screen.getByLabelText("Current query").textContent ?? "");
+    expect(params.has("columnId")).toBe(false);
   });
 
   it("calls create mutation when saving a filter via Enter key", async () => {
