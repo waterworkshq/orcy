@@ -1,6 +1,6 @@
 import { getDb } from "../db/index.js";
 import { findingTriage, findingTriageEvidence, pulses } from "../db/schema/index.js";
-import { eq, and, desc, notInArray, inArray, sql } from "drizzle-orm";
+import { eq, and, asc, desc, notInArray, inArray, isNotNull, sql, type SQL } from "drizzle-orm";
 import { v4 as uuid } from "uuid";
 import type {
   FindingTriageStatus,
@@ -83,6 +83,7 @@ export interface FindingTriageFilters {
 }
 
 const DEFAULT_LIST_LIMIT = 100;
+const findingPageOrder = [desc(findingTriage.createdAt), asc(findingTriage.id)] as const;
 
 function rowToFindingTriage(row: Record<string, unknown>): FindingTriage {
   const rawCorroborating = row.corroboratingPulseIds as string | null;
@@ -266,18 +267,65 @@ export function createForPulse(pulse: FindingTriagePulseInput): FindingTriage {
 }
 
 export function findByHabitat(habitatId: string, filters?: FindingTriageFilters): FindingTriage[] {
-  const db = getDb();
+  return findPageByHabitat(habitatId, filters).findings;
+}
+
+export function findPageByHabitat(habitatId: string, filters?: FindingTriageFilters) {
   const conditions = [eq(findingTriage.habitatId, habitatId)];
   if (filters?.status) conditions.push(eq(findingTriage.status, filters.status));
   if (filters?.bucket) conditions.push(eq(findingTriage.bucket, filters.bucket));
-  return db
+  return readFindingPage(and(...conditions));
+}
+
+function readFindingPage(scope: SQL | undefined) {
+  const rows = getDb()
     .select()
     .from(findingTriage)
-    .where(and(...conditions))
-    .orderBy(desc(findingTriage.createdAt))
-    .limit(DEFAULT_LIST_LIMIT)
-    .all()
-    .map(rowToFindingTriage);
+    .where(scope)
+    .orderBy(...findingPageOrder)
+    .limit(DEFAULT_LIST_LIMIT + 1)
+    .all();
+  return {
+    findings: rows.slice(0, DEFAULT_LIST_LIMIT).map(rowToFindingTriage),
+    findingsPage: { limit: DEFAULT_LIST_LIMIT, partial: rows.length > DEFAULT_LIST_LIMIT },
+  };
+}
+
+/** Read the detail page and the cluster-wide facts from the same eligible scope. */
+export function findInvestigationByCluster(habitatId: string, clusterKey: string) {
+  const db = getDb();
+  const scope = and(
+    eq(findingTriage.habitatId, habitatId),
+    eq(findingTriage.clusterKey, clusterKey),
+    inArray(findingTriage.status, ["open", "triaged", "in_progress"]),
+  );
+  const page = readFindingPage(scope);
+  // Match the row mapper for older records with null, malformed, or non-array JSON.
+  const corroborating = findingTriage.corroboratingPulseIds;
+  const total = db
+    .select({
+      signalCount: sql<number>`coalesce(sum(1 + case when json_valid(${corroborating})
+        then json_array_length(${corroborating}) else 0 end), 0)`,
+    })
+    .from(findingTriage)
+    .where(scope)
+    .get();
+  // The first eligible admission may be older than every row on the detail page.
+  const investigationProvenance = db
+    .select({
+      findingId: findingTriage.id,
+      admittedByTriageMissionId: findingTriage.admittedByTriageMissionId,
+      admittedByInvestigationTaskId: findingTriage.admittedByInvestigationTaskId,
+    })
+    .from(findingTriage)
+    .where(and(scope, isNotNull(findingTriage.admittedByTriageMissionId)))
+    .orderBy(...findingPageOrder)
+    .get();
+  return {
+    ...page,
+    signalCount: total?.signalCount ?? 0,
+    investigationProvenance: investigationProvenance ?? null,
+  };
 }
 
 /**

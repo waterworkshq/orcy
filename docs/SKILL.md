@@ -1935,6 +1935,8 @@ Pulse is a passive shared memory of structured signals for missions and habitats
 | Map an orphan mission | `orcy_triage({ action: "map_orphan_mission", habitatId, missionId, dependsOn: ["<missionId>"] })` — optional fields: `releaseGateType` (patch/minor/major) + `releaseGateVersion` (a version string) — position an unmapped orphan mission in the DAG; requires ≥1 `dependsOn`; authorized only for the current claimant of the orphan's active investigation task |
 | Set/clear focus mission | `orcy_triage({ action: "set_focus_mission", habitatId, missionId })` — set the roadmap focus goal; `missionId: null` clears (auto-derive) |
 
+For a signal cluster, `investigate` reads active findings for the exact Habitat and cluster key, even when the cluster is outside `top_issues`. `findingsPage.partial` means more than 100 active findings matched. Treat `openFindings` and its derived lists of kinds, tasks, Missions, and agents as a sample when it is true. `signalCount` and `status` describe the whole selected cluster. `clusterMissionId` and `investigationProvenance` can still identify the admitting Investigation Mission, Task, and finding when that finding is outside the page. Use a known finding ID to retrieve a specific omitted record via HTTP. Resolution history has its own lookup.
+
 ### Signal Types
 
 | Type | Purpose | Auto-creates task? |

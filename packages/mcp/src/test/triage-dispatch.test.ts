@@ -12,7 +12,13 @@ import { TRIAGE_ACTIONS, TRIAGE_DISPATCH_TOOL } from "../tools/triage-dispatch.j
 function createMockClient(overrides?: Partial<KanbanApiClient>): KanbanApiClient {
   return {
     getTopTriageClusters: async () => ({ clusters: [] }),
-    listTriageFindings: async () => ({ findings: [] }),
+    getTriageClusterFindings: async () => ({
+      findings: [],
+      findingsPage: { limit: 100, partial: false },
+      signalCount: 0,
+      status: "awaiting_triage",
+      investigationProvenance: null,
+    }),
     getTriageResolutions: async () => ({ resolutions: [] }),
     // v0.25.0 Phase 3 added getRoadmapContext to triageInvestigate's Promise.all;
     // the mock returns an empty roadmap so the roadmpa field serialises cleanly.
@@ -73,18 +79,15 @@ describe("orcy_triage dispatch", () => {
 
   it("AC-FINDING-9: investigate returns cluster context for a specified clusterKey", async () => {
     const client = createMockClient({
-      getTopTriageClusters: async () => ({
-        clusters: [
-          {
-            clusterKey: "target-cluster#1",
-            signalCount: 5,
-            statuses: ["under_investigation"],
-            findingKinds: ["bug"],
-            status: "under_investigation",
-          },
-        ],
-      }),
-      listTriageFindings: async () => ({
+      getTriageClusterFindings: async () => ({
+        findingsPage: { limit: 100, partial: false },
+        signalCount: 5,
+        status: "under_investigation",
+        investigationProvenance: {
+          findingId: "f-1",
+          admittedByTriageMissionId: "m-inv-1",
+          admittedByInvestigationTaskId: "t-inv-1",
+        },
         findings: [
           {
             id: "f-1",
@@ -142,19 +145,7 @@ describe("orcy_triage dispatch", () => {
   });
 
   it("AC-FINDING-9: investigate notes awaiting_triage when no active mission", async () => {
-    const client = createMockClient({
-      getTopTriageClusters: async () => ({
-        clusters: [
-          {
-            clusterKey: "no-mission#2",
-            signalCount: 2,
-            statuses: [],
-            findingKinds: [],
-            status: "awaiting_triage",
-          },
-        ],
-      }),
-    });
+    const client = createMockClient();
 
     const result = await triageInvestigate(client, {
       habitatId: "hab-1",
