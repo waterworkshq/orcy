@@ -9,6 +9,20 @@ function createClientWithRequestSpy() {
   return { client, request };
 }
 
+describe("KanbanApiClient selected triage findings", () => {
+  it("rejects the general page returned by an older API that ignores clusterKey", async () => {
+    const { client, request } = createClientWithRequestSpy();
+    request.mockResolvedValueOnce({ findings: [{ clusterKey: "unrelated" }] });
+    await expect(client.getTriageClusterFindings("habitat-1", "selected & exact")).rejects.toThrow(
+      "The API does not support selected-cluster triage findings",
+    );
+    expect(request).toHaveBeenCalledWith(
+      "GET",
+      "/api/triage/findings?habitatId=habitat-1&clusterKey=selected+%26+exact",
+    );
+  });
+});
+
 describe("KanbanApiClient mission ID normalization", () => {
   it("normalizes mission IDs for mission code evidence writes", async () => {
     const { client, request } = createClientWithRequestSpy();

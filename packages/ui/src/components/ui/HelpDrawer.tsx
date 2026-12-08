@@ -9,11 +9,13 @@ interface HelpDrawerProps {
 }
 
 function HelpDrawer({ isOpen, onClose, children }: HelpDrawerProps) {
+  const titleId = React.useId();
+
   return (
-    <Drawer open={isOpen} onClose={onClose} className="w-full max-w-md">
-      <div className="flex h-full flex-col">
+    <Drawer open={isOpen} onClose={onClose} className="w-full max-w-md" aria-labelledby={titleId}>
+      <div className="flex h-full flex-col" data-habitat-help-drawer="true">
         <div className="flex items-center justify-between border-b px-6 py-4">
-          <h2 className="text-lg font-semibold">Help</h2>
+          <h2 id={titleId} className="text-lg font-semibold">Help</h2>
           <button
             onClick={onClose}
             className="rounded-sm p-1 hover:bg-accent transition-colors"

@@ -57,9 +57,9 @@ function renderWithQC(ui: React.ReactElement) {
 describe("PluginsTab", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockListEnrollments.mockResolvedValue({ enrollments: [] });
+    mockListEnrollments.mockResolvedValue([]);
     mockListLoaded.mockResolvedValue({ plugins: [] });
-    mockListRuns.mockResolvedValue({ runs: [] });
+    mockListRuns.mockResolvedValue([]);
   });
 
   afterEach(() => cleanup());
@@ -75,34 +75,41 @@ describe("PluginsTab", () => {
   });
 
   it("renders enrollment rows with toggle and delete controls", async () => {
-    mockListEnrollments.mockResolvedValue({
-      enrollments: [
-        {
-          id: "e1",
-          pluginId: "p1",
-          contributionId: "c1",
-          enabled: true,
-          createdAt: "2024-01-01T00:00:00.000Z",
-        },
-      ],
-    });
+    const enrolledAt = "2024-01-01T00:00:00.000Z";
+    mockListEnrollments.mockResolvedValue([
+      {
+        id: "e1",
+        pluginId: "p1",
+        contributionId: "c1",
+        enabled: 1,
+        enrolledAt,
+      },
+      {
+        id: "e2",
+        pluginId: "p2",
+        contributionId: "c2",
+        enabled: 0,
+        enrolledAt: "2024-02-01T00:00:00.000Z",
+      },
+    ]);
 
     renderWithQC(<PluginsTab habitatId="h1" />);
 
     await waitFor(() => {
       expect(screen.getByText("p1")).toBeTruthy();
+      expect(screen.getByText("p2")).toBeTruthy();
       expect(screen.getByTestId("toggle-true")).toBeTruthy();
-      expect(screen.getByLabelText("Remove enrollment")).toBeTruthy();
+      expect(screen.getByTestId("toggle-false")).toBeTruthy();
+      expect(screen.getByText(`enrolled ${new Date(enrolledAt).toLocaleString()}`)).toBeTruthy();
+      expect(screen.getAllByLabelText("Remove enrollment")).toHaveLength(2);
     });
   });
 
   it("toggles enrollment enabled via the API", async () => {
-    mockListEnrollments.mockResolvedValue({
-      enrollments: [
-        { id: "e1", pluginId: "p1", contributionId: "c1", enabled: true, createdAt: "" },
-      ],
-    });
-    mockUpdateEnrollment.mockResolvedValue({ enrollment: { id: "e1" } });
+    mockListEnrollments.mockResolvedValue([
+      { id: "e1", pluginId: "p1", contributionId: "c1", enabled: 1, enrolledAt: "" },
+    ]);
+    mockUpdateEnrollment.mockResolvedValue({ id: "e1", enabled: 0 });
 
     renderWithQC(<PluginsTab habitatId="h1" />);
 
@@ -117,12 +124,10 @@ describe("PluginsTab", () => {
   });
 
   it("confirms and deletes an enrollment", async () => {
-    mockListEnrollments.mockResolvedValue({
-      enrollments: [
-        { id: "e1", pluginId: "p1", contributionId: "c1", enabled: true, createdAt: "" },
-      ],
-    });
-    mockDeleteEnrollment.mockResolvedValue({ success: true });
+    mockListEnrollments.mockResolvedValue([
+      { id: "e1", pluginId: "p1", contributionId: "c1", enabled: 1, enrolledAt: "" },
+    ]);
+    mockDeleteEnrollment.mockResolvedValue({ deleted: true });
 
     renderWithQC(<PluginsTab habitatId="h1" />);
 
@@ -141,23 +146,31 @@ describe("PluginsTab", () => {
   });
 
   it("renders recent runs table rows", async () => {
-    mockListRuns.mockResolvedValue({
-      runs: [
-        {
-          id: "r1",
-          pluginId: "p1",
-          status: "completed",
-          signalsEmitted: 3,
-          error: null,
-          startedAt: "2024-01-01T00:00:00.000Z",
-        },
-      ],
-    });
+    mockListRuns.mockResolvedValue([
+      {
+        id: "r1",
+        pluginId: "p1",
+        status: "failed",
+        signalsEmitted: 0,
+        error: "Boom",
+        startedAt: "2024-01-01T00:00:00.000Z",
+      },
+      {
+        id: "r2",
+        pluginId: "p2",
+        status: "succeeded",
+        signalsEmitted: 3,
+        error: null,
+        startedAt: "2024-01-02T00:00:00.000Z",
+      },
+    ]);
 
     renderWithQC(<PluginsTab habitatId="h1" />);
 
     await waitFor(() => {
-      expect(screen.getByText("completed")).toBeTruthy();
+      expect(screen.getByText("failed")).toBeTruthy();
+      expect(screen.getByText("Boom")).toBeTruthy();
+      expect(screen.getByText("succeeded")).toBeTruthy();
       expect(screen.getByText("3")).toBeTruthy();
     });
   });

@@ -1,5 +1,133 @@
-import { eq, sql } from 'drizzle-orm';
+import { eq, sql, type SQL } from 'drizzle-orm';
+import type { SQLiteColumn } from 'drizzle-orm/sqlite-core';
 import { missions } from '../../db/schema/index.js';
+import { storedDeadlineEpochMs } from '../../lib/storedDeadline.js';
+
+export interface EventCountPeriod {
+  period: string;
+  from: string;
+  to: string;
+}
+
+/** Normalizes a stored event timestamp column to UTC ISO-8601 (`YYYY-MM-DDTHH:MM:SS.sssZ`) so `datetime('now')` space-separated defaults, explicit offsets, and noncanonical SQLite-valid values compare identically to `strftime`. */
+export function normalizedTimestampSql(timestampColumn: SQLiteColumn): SQL<string | null> {
+  return sql<string | null>`strftime('%Y-%m-%dT%H:%M:%fZ', CASE
+    WHEN substr(${timestampColumn}, -5, 1) IN ('+', '-') AND substr(${timestampColumn}, -4) NOT GLOB '*[^0-9]*'
+    THEN substr(${timestampColumn}, 1, length(${timestampColumn}) - 2) || ':' || substr(${timestampColumn}, -2)
+    ELSE ${timestampColumn}
+  END)`;
+}
+
+export function normalizeTimestampBound(value: string): string {
+  const epochMs = storedDeadlineEpochMs(value);
+  return epochMs === null ? value : new Date(epochMs).toISOString();
+}
+
+/**
+ * Builds sargable coarse raw-column bounds (±1 day around the UTC instant so
+ * `idx_*_timestamp` remains usable for ISO, space-separated `datetime('now')`,
+ * and offset rows).
+ */
+export function buildCoarseTimestampPredicates(
+  timestampColumn: SQLiteColumn,
+  bounds: { since?: string; until?: string },
+): SQL[] {
+  const predicates: SQL[] = [];
+  if (bounds.since) {
+    const sinceMs = storedDeadlineEpochMs(bounds.since);
+    if (sinceMs !== null) {
+      const coarseFrom = new Date(sinceMs - 86_400_000).toISOString().slice(0, 10);
+      predicates.push(sql`${timestampColumn} >= ${coarseFrom}`);
+    }
+  }
+  if (bounds.until) {
+    const untilMs = storedDeadlineEpochMs(bounds.until);
+    if (untilMs !== null) {
+      const coarseTo = new Date(untilMs + 86_400_000).toISOString();
+      predicates.push(sql`${timestampColumn} < ${coarseTo}`);
+    }
+  }
+  return predicates;
+}
+
+/**
+ * Pairs sargable coarse raw-column bounds with exact instant predicates on `normalizedTimestampExpr`.
+ */
+export function buildSargableTimestampPredicates(
+  timestampColumn: SQLiteColumn,
+  normalizedTimestampExpr: SQL<string | null>,
+  bounds: { since?: string; until?: string },
+): SQL[] {
+  const predicates = buildCoarseTimestampPredicates(timestampColumn, bounds);
+  if (bounds.since) {
+    predicates.push(sql`${normalizedTimestampExpr} >= ${normalizeTimestampBound(bounds.since)}`);
+  }
+  if (bounds.until) {
+    predicates.push(sql`${normalizedTimestampExpr} < ${normalizeTimestampBound(bounds.until)}`);
+  }
+  return predicates;
+}
+
+export function normalizeCountPeriods(periods: readonly EventCountPeriod[]): EventCountPeriod[] {
+  return periods.map((p) => ({
+    period: p.period,
+    from: normalizeTimestampBound(p.from),
+    to: normalizeTimestampBound(p.to),
+  }));
+}
+
+export function periodRangeBounds(periods: readonly EventCountPeriod[]): { minFrom: string; maxTo: string } {
+  if (periods.length === 0) {
+    throw new Error("periodRangeBounds requires at least one period");
+  }
+  let minFrom = periods[0].from;
+  let maxTo = periods[0].to;
+  for (let i = 1; i < periods.length; i++) {
+    if (periods[i].from < minFrom) minFrom = periods[i].from;
+    if (periods[i].to > maxTo) maxTo = periods[i].to;
+  }
+  return { minFrom, maxTo };
+}
+
+export function buildPeriodCaseSql(
+  normalizedTimestampExpr: SQL<string | null>,
+  periods: readonly EventCountPeriod[],
+): SQL<number | null> {
+  if (periods.length === 0) {
+    throw new Error("buildPeriodCaseSql requires at least one period");
+  }
+  const cases = periods.map(
+    (period, index) =>
+      sql`WHEN ${normalizedTimestampExpr} >= ${period.from} AND ${normalizedTimestampExpr} < ${period.to} THEN ${index}`,
+  );
+  return sql<number | null>`CASE ${sql.join(cases, sql` `)} END`;
+}
+
+/**
+ * Materializes `(action, ts)` once per coarse-filtered candidate row so each row's
+ * timestamp is normalized a single time before exact `[minFrom, maxTo)` filtering
+ * and per-period `CASE` bucketing.
+ */
+export function buildPeriodAggregateSql(
+  cteSelectSql: SQL,
+  normalizedPeriods: readonly EventCountPeriod[],
+): SQL {
+  const { minFrom, maxTo } = periodRangeBounds(normalizedPeriods);
+  const tsExpr = sql<string | null>`ts`;
+  const bucketCase = buildPeriodCaseSql(tsExpr, normalizedPeriods);
+  return sql`
+    WITH normalized AS MATERIALIZED (
+      ${cteSelectSql}
+    )
+    SELECT
+      ${bucketCase} AS periodIndex,
+      action,
+      COUNT(*) AS total
+    FROM normalized
+    WHERE ts >= ${minFrom} AND ts < ${maxTo}
+    GROUP BY periodIndex, action
+  `;
+}
 
 export function habitatFilter(habitatId: string | undefined) {
   return habitatId ? eq(missions.habitatId, habitatId) : sql`1=1`;

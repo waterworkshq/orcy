@@ -1,9 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import { execSync, execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { InstallContext } from "./context.js";
 import { createShims, editShellRc } from "./path-shim.js";
-import { record, hashFile } from "./manifest.js";
+import { record, hashFile, readManifest as readInstallManifest, writeManifest } from "./manifest.js";
+import { findRuntimeManifestStep, readJournal } from "./journal.js";
 import { shellQuote, shellWord } from "./shell-quote.js";
 
 const REPO_URL_BASE = "https://github.com/waterworkshq/orcy";
@@ -274,8 +277,9 @@ function installRuntimeDeps(
   runner: PnpmRunner,
 ): void {
   const pkgJson = path.join(orcyHome, "package.json");
-  const existingPkg = fs.existsSync(pkgJson)
-    ? JSON.parse(fs.readFileSync(pkgJson, "utf-8"))
+  const previous = fs.existsSync(pkgJson) ? fs.readFileSync(pkgJson) : undefined;
+  const existingPkg = previous
+    ? JSON.parse(previous.toString("utf-8"))
     : { private: true, dependencies: {}, pnpm: { onlyBuiltDependencies: ["better-sqlite3"] } };
   // The destination is not a workspace, so a `workspace:` spec can never
   // resolve here. Drop the ones an earlier installer wrote into this manifest
@@ -284,6 +288,21 @@ function installRuntimeDeps(
   // other dependency, the user's included, is kept.
   const repaired = deleteWorkspaceSpecs(existingPkg.dependencies);
   if (Object.keys(allDeps).length === 0 && !repaired) return;
+
+  const manifest = readInstallManifest();
+  const prior = manifest?.files.find((entry) => entry.path === pkgJson && entry.action === "created");
+  const ownership = findRuntimeManifestStep(readJournal(), orcyHome) ?? prior;
+  const managed = !previous || ownership?.hash === createHash("sha256").update(previous).digest("hex");
+  if (!managed) {
+    // Relinquish any removal claim before touching the file. Even a failed
+    // pnpm run can normalize the bytes back to the old hash. During a wizard
+    // run, uninstall reads the committed manifest and rollback uses the journal.
+    if (manifest && prior && prior.hash !== null) {
+      prior.hash = null;
+      writeManifest(manifest);
+    }
+    record({ path: pkgJson, action: "created", hash: null });
+  }
 
   existingPkg.dependencies = { ...existingPkg.dependencies, ...allDeps };
   if (!existingPkg.pnpm) existingPkg.pnpm = {};
@@ -294,12 +313,28 @@ function installRuntimeDeps(
   fs.writeFileSync(pkgJson, JSON.stringify(existingPkg, null, 2));
 
   console.log("    Installing runtime dependencies...");
-  runPnpm(runner, ["install", "--prod"], { cwd: orcyHome });
+  try {
+    runPnpm(runner, ["install", "--prod"], { cwd: orcyHome });
+  } catch (error) {
+    if (managed) {
+      try {
+        const current = JSON.parse(fs.readFileSync(pkgJson, "utf-8"));
+        // Undo our write (including pnpm reformatting) so a retry still sees
+        // the prior baseline. Leave any intervening content changes in place.
+        if (isDeepStrictEqual(current, existingPkg)) {
+          if (previous) fs.writeFileSync(pkgJson, previous);
+          else fs.unlinkSync(pkgJson);
+        }
+      } catch {
+        console.warn(`    Could not restore ${pkgJson} after pnpm failed`);
+      }
+    }
+    throw error;
+  }
   console.log("    Runtime dependencies installed");
-  // G4: Record the package.json hash AFTER pnpm install so it reflects the
-  // final on-disk state (pnpm may normalize package.json). Uninstall detects
-  // user modifications and avoids destroying user-added deps.
-  record({ path: pkgJson, action: "created", hash: hashFile(pkgJson) });
+  // Only refresh the hash for a new or verified managed file. pnpm may
+  // normalize its bytes, so hash the result after install.
+  if (managed) record({ path: pkgJson, action: "created", hash: hashFile(pkgJson) });
 }
 
 function installBuiltPackages(

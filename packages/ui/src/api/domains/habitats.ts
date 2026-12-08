@@ -187,7 +187,7 @@ export const habitatsApi = {
     if (filters?.status) params.set("status", filters.status);
     if (filters?.priority) params.set("priority", filters.priority);
     if (filters?.search) params.set("search", filters.search);
-    if (filters?.assignedAgentId) params.set("assignedAgentId", filters.assignedAgentId);
+    if (filters?.assignedAgentId !== undefined) params.set("assignedAgentId", filters.assignedAgentId);
     if (filters?.isArchived !== undefined) params.set("isArchived", String(filters.isArchived));
     if (filters?.hasUnmetWorkflowGates !== undefined)
       params.set("hasUnmetWorkflowGates", String(filters.hasUnmetWorkflowGates));

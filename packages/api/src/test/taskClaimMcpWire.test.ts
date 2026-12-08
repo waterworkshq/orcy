@@ -295,25 +295,31 @@ function reviewDecisionCount(taskId: string): number {
  * assigns the two agent reviewers. Everything except the reviewer rows is the
  * ordinary served claim/start/submit path (no synthetic decision state).
  */
-async function submitTwoReviewerTask(title: string): Promise<string> {
+async function submitTwoReviewerTask(
+  title: string,
+  owner = claimantMcp,
+  firstReviewerId = rival.id,
+): Promise<string> {
   reviewRuleRepo.create(habitatId, {
     name: `two-reviewer-${title}`,
     requiredReviews: 2,
     assignmentStrategy: "least_loaded",
   });
   const taskId = seedTask(title);
-  const claimed = toolJson(await claimantMcp.callTool({ action: "claim", taskId }));
+  const reply = await owner.callTool({ action: "claim", taskId });
+  const claimed = toolJson(reply);
+  expect(claimed.success, reply.content[0].text).toBe(true);
   const token = claimed.task.executionToken as string;
-  const started = await claimantMcp.callTool({ action: "start", taskId, executionToken: token });
+  const started = await owner.callTool({ action: "start", taskId, executionToken: token });
   expect(started.isError).toBeFalsy();
-  const submitted = await claimantMcp.callTool({
+  const submitted = await owner.callTool({
     action: "submit",
     taskId,
     result: "two-reviewer work result",
     executionToken: token,
   });
   expect(submitted.isError).toBeFalsy();
-  taskReviewerRepo.create(taskId, "agent", rival.id);
+  taskReviewerRepo.create(taskId, "agent", firstReviewerId);
   taskReviewerRepo.create(taskId, "agent", reviewer2.id);
   return taskId;
 }
@@ -946,15 +952,33 @@ describe("local MCP Task approval receipts — served MCP wire", () => {
 });
 
 describe("local MCP Task rejection receipts — served MCP wire", () => {
+  let rejectionOwner: ReturnType<typeof seedAgent>;
+  let rejectionReviewer: ReturnType<typeof seedAgent>;
+  let ownerMcp: McpServer;
+  let reviewerMcp: McpServer;
+
+  beforeAll(async () => {
+    // Use separate identities so earlier receipt scenarios cannot exhaust
+    // the rejection fixtures' rolling rate-limit windows.
+    rejectionOwner = seedAgent("rejection-mcp-owner");
+    rejectionReviewer = seedAgent("rejection-mcp-reviewer", "backend");
+    ownerMcp = await connectMcp(baseUrl, rejectionOwner);
+    reviewerMcp = await connectMcp(proxy.url, rejectionReviewer);
+  });
+  afterAll(() => {
+    ownerMcp?.child.kill("SIGTERM");
+    reviewerMcp?.child.kill("SIGTERM");
+  });
+
   it.each([
     { lookup: "unavailable (503)", lookupStatus: 503, assignedAgentName: null },
-    { lookup: "healthy", lookupStatus: 200, assignedAgentName: "claim-mcp-agent" },
+    { lookup: "healthy", lookupStatus: 200, assignedAgentName: "rejection-mcp-owner" },
     { lookup: "missing (404)", lookupStatus: 404, assignedAgentName: null },
   ])("returns the committed rejection when the name lookup is $lookup", async ({
     lookupStatus,
     assignedAgentName,
   }) => {
-    const taskId = await submitTwoReviewerTask(`rejection-${lookupStatus}`);
+    const taskId = await submitTwoReviewerTask(`rejection-${lookupStatus}`, ownerMcp, rejectionReviewer.id);
     const before = taskRepo.getTaskById(taskId)!;
     expect(before.status).toBe("submitted");
     expect(before.executionToken).toEqual(expect.any(String));
@@ -965,7 +989,7 @@ describe("local MCP Task rejection receipts — served MCP wire", () => {
     proxy.lookupStatus = lookupStatus;
     proxy.armed = lookupStatus !== 200;
     try {
-      const result = await rivalMcp.callTool({ action: "reject", taskId, reason });
+      const result = await reviewerMcp.callTool({ action: "reject", taskId, reason });
 
       expect(proxy.rejections - rejectionsBefore).toBe(1);
       expect(proxy.lookups - lookupsBefore).toBeGreaterThan(0);
@@ -974,7 +998,7 @@ describe("local MCP Task rejection receipts — served MCP wire", () => {
         status: "rejected",
         rejectionReason: reason,
         rejectedCount: before.rejectedCount + 1,
-        assignedAgentId: claimant.id,
+        assignedAgentId: rejectionOwner.id,
         executionToken: before.executionToken,
       };
       expect(taskRepo.getTaskById(taskId)).toMatchObject(persisted);
@@ -987,9 +1011,9 @@ describe("local MCP Task rejection receipts — served MCP wire", () => {
         {
           decision: "rejected",
           reviewerType: "agent",
-          reviewerId: rival.id,
+          reviewerId: rejectionReviewer.id,
           actorType: "agent",
-          actorId: rival.id,
+          actorId: rejectionReviewer.id,
         },
       ]);
       expect(result.isError, result.content[0].text).toBeFalsy();
@@ -1004,9 +1028,9 @@ describe("local MCP Task rejection receipts — served MCP wire", () => {
   }, 60_000);
 
   it("preserves a real rejection refusal and skips the name lookup", async () => {
-    const taskId = await submitTwoReviewerTask("rejection-refused");
+    const taskId = await submitTwoReviewerTask("rejection-refused", ownerMcp, rejectionReviewer.id);
     // A partial approval consumes this agent's pending reviewer assignment.
-    const partial = await rivalMcp.callTool({ action: "approve", taskId });
+    const partial = await reviewerMcp.callTool({ action: "approve", taskId });
     expect(partial.isError).toBeFalsy();
     const before = taskRepo.getTaskById(taskId)!;
     expect(before.status).toBe("submitted");
@@ -1014,7 +1038,7 @@ describe("local MCP Task rejection receipts — served MCP wire", () => {
     const rejectionsBefore = proxy.rejections;
     const lookupsBefore = proxy.lookups;
 
-    const refused = await rivalMcp.callTool({
+    const refused = await reviewerMcp.callTool({
       action: "reject",
       taskId,
       reason: "This reviewer has already decided",

@@ -22,6 +22,7 @@ const STARTING_FILE = path.join(ORCY_PATHS.run, "daemon.starting");
 const START_LOCK = path.join(ORCY_PATHS.run, "daemon.start.lock");
 const LOG_FILE = path.join(ORCY_PATHS.logs, "daemon.log");
 const CLI_ENTRY = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "index.js");
+const SHUTDOWN_DEADLINE_MS = 5000;
 
 function readPid(): number | null {
   try {
@@ -429,12 +430,37 @@ export function registerDaemonCommands(program: any) {
 
           pollLoop.start();
 
+          let shuttingDown = false;
           const shutdown = async () => {
+            if (shuttingDown) return;
+            shuttingDown = true;
             console.log("\nShutting down...");
-            pollLoop.stop();
-            await sessionManager.shutdownAll();
+            const deadline = new AbortController();
+            const timer = setTimeout(() => deadline.abort(), SHUTDOWN_DEADLINE_MS);
+            const unacknowledged = new Set<string>();
+            const release = async (sessionId: string) => {
+              unacknowledged.add(sessionId);
+              try {
+                await apiClient.updateSession(sessionId, { status: "released" }, deadline.signal);
+                unacknowledged.delete(sessionId);
+              } catch {
+                // Keep the ID if the API did not acknowledge the release.
+              }
+            };
+            const [unknownClaims] = await Promise.all([
+              pollLoop.drainClaims(release, deadline.signal),
+              sessionManager.shutdownAll(release),
+            ]);
+            clearTimeout(timer);
+            const incomplete = unknownClaims > 0 || unacknowledged.size > 0;
+            if (incomplete) {
+              const details = [];
+              if (unknownClaims) details.push(`${unknownClaims} claim request(s) with unknown outcome`);
+              if (unacknowledged.size) details.push(`release not acknowledged for session(s) ${[...unacknowledged].join(", ")}`);
+              console.error(`Daemon stopped with recovery pending${deadline.signal.aborted ? " (shutdown deadline reached)" : ""}: ${details.join("; ")}. Startup and server sweep recovery remain available.`);
+            }
             clearOwnedState(process.pid);
-            process.exit(0);
+            process.exit(incomplete ? 1 : 0);
           };
 
           process.removeListener("SIGINT", stopStarting);
@@ -463,7 +489,7 @@ export function registerDaemonCommands(program: any) {
         }
         try {
           process.kill(pid, "SIGTERM");
-          console.log(`Stopped daemon (pid ${pid})`);
+          console.log(`Sent stop signal to daemon (pid ${pid})`);
         } catch {
           console.error("Failed to stop daemon");
         }
