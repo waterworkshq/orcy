@@ -398,7 +398,7 @@ describe("standalone CLI startup recovery", () => {
           .toBeGreaterThan(Date.parse(initialHeartbeat!));
         expect(received).toContain(`POST ${heartbeatPath}`);
       }
-      expect((await run(["stop"])).output).toContain("Stopped daemon");
+      expect((await run(["stop"])).output).toContain("Sent stop signal to daemon");
       await expect.poll(() => existsSync(pidPath)).toBe(false);
       const available = seedTask("capacity after restart recovery");
       const admitted = await claim(unreconciled[0]!.agentId);
