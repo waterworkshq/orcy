@@ -233,6 +233,7 @@ it.each(["sql.js", "native"])("uses submission habitat and both period boundarie
   const b = makeHabitat("Other Habitat");
   const { agent: worker } = makeAgent("Worker");
   const { agent: legacyAgent } = makeAgent("Legacy Worker");
+  const { agent: conflictAgent } = makeAgent("Conflicting History");
   const app = await buildApp();
   try {
     const fixture = (at: number, missionId: string, title: string) => {
@@ -247,8 +248,12 @@ it.each(["sql.js", "native"])("uses submission habitat and both period boundarie
     const atEnd = fixture(end, a.mission.id, "Open at end");
     const afterEnd = fixture(end + 1, a.mission.id, "After end");
 
-    for (const id of [outsideStart, atStart, otherHabitat, afterEnd]) {
-      vi.setSystemTime(id === afterEnd ? end + 2 : end);
+    vi.setSystemTime(end - 50);
+    const conflictTask = createTask({ missionId: a.mission.id, title: "Conflicting outcome", createdBy: operator });
+    runSubmission(conflictTask.id, conflictAgent.id);
+
+    for (const id of [outsideStart, atStart, otherHabitat, afterEnd, conflictTask.id]) {
+      vi.setSystemTime(id === afterEnd || id === atStart ? end + 2 : end);
       const response = await app.inject({
         method: "POST", url: `/api/tasks/${id}/approve`, headers, payload: {},
       });
@@ -256,6 +261,13 @@ it.each(["sql.js", "native"])("uses submission habitat and both period boundarie
       expect(response.json().task.status).toBe("approved");
     }
     expect(getDb().select().from(tasks).where(eq(tasks.id, atEnd)).get()?.status).toBe("submitted");
+
+    const conflictApproval = getDb().select().from(taskEvents)
+      .where(eq(taskEvents.taskId, conflictTask.id)).all().find((event) => event.action === "approved")!;
+    getDb().insert(taskEvents).values({
+      ...conflictApproval, id: "outside-window-conflicting-decision", action: "rejected",
+      toStatus: "rejected", timestamp: new Date(end + 2).toISOString(),
+    }).run();
 
     vi.setSystemTime(end);
     const legacy = createTask({ missionId: a.mission.id, title: "Legacy", createdBy: operator });
@@ -266,10 +278,12 @@ it.each(["sql.js", "native"])("uses submission habitat and both period boundarie
       taskId: legacy.id, action: "submitted", actorType: "agent", actorId: legacyAgent.id,
       fromStatus: "in_progress", toStatus: "submitted",
     });
-    createEventWithClient(getDb(), {
+    const legacyReview = createEventWithClient(getDb(), {
       taskId: legacy.id, action: "approved", actorType: "human", actorId: operator,
       fromStatus: "submitted", toStatus: "approved",
     });
+    getDb().update(taskEvents).set({ timestamp: "2026-12-02T02:00:00.000+14:00" })
+      .where(eq(taskEvents.id, legacyReview.id)).run();
     createEventWithClient(getDb(), {
       taskId: legacy.id, action: "approved", actorType: "system", actorId: "github-webhook",
       fromStatus: "submitted", toStatus: "approved",
@@ -291,18 +305,19 @@ it.each(["sql.js", "native"])("uses submission habitat and both period boundarie
     });
     expect(dashboard.statusCode, dashboard.body).toBe(200);
     expect(dashboard.json()).toMatchObject({
-      unresolvedReviewDecisions: 1,
-      agentLeaderboard: [
+      unresolvedReviewDecisions: 2,
+      agentLeaderboard: expect.arrayContaining([
         expect.objectContaining({ agentId: worker.id, approvalRate: 0.5 }),
         expect.objectContaining({ agentId: legacyAgent.id, approvalRate: null }),
-      ],
+        expect.objectContaining({ agentId: conflictAgent.id, approvalRate: 0 }),
+      ]),
     });
     const individual = await app.inject({ url: `/api/agents/${legacyAgent.id}/stats`, headers });
     expect(individual.statusCode, individual.body).toBe(200);
     expect(individual.json().quality).toMatchObject({ approvalRate: null, rejectionRate: null });
     const fleet = await app.inject({ url: "/api/agents/stats", headers });
     expect(fleet.statusCode, fleet.body).toBe(200);
-    expect(fleet.json()).toMatchObject({ unresolvedReviewDecisions: 3 });
+    expect(fleet.json()).toMatchObject({ unresolvedReviewDecisions: 4 });
   } finally {
     await app.close();
   }
