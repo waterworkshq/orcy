@@ -1,16 +1,21 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { eq } from "drizzle-orm";
 import { getDb, closeDb, initTestDb } from "../db/index.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as columnRepo from "../repositories/column.js";
 import * as connectionRepo from "../repositories/integrationConnection.js";
 import * as missionRepo from "../repositories/mission.js";
 import * as candidateRepo from "../repositories/externalIntakeCandidate.js";
+import * as linkRepo from "../repositories/externalIssueLink.js";
+import * as taskRepo from "../repositories/task.js";
+import { githubAdapter } from "../services/integrations/githubAdapter.js";
+import { promoteIntakeCandidate, syncConnection } from "../services/integrations/syncService.js";
 import {
   dispatchGitHubIssueWebhook,
   resolveGitHubIssueIngress,
 } from "../services/integrations/webhookService.js";
 import type { GitHubWebhookPayload } from "../services/integrations/webhookService.js";
-import { tasks, columns as columnsTable, habitats } from "../db/schema/index.js";
+import { tasks, columns as columnsTable, habitats, missionEvents } from "../db/schema/index.js";
 import crypto from "crypto";
 
 let habitatId: string;
@@ -234,6 +239,238 @@ describe("handleGitHubIssueWebhook", () => {
 
     expect(result.statusCode).toBe(200);
     expect(result.body).toBe("Pull request ignored");
+  });
+});
+
+describe("GitHub issue snapshot ordering", () => {
+  const externalId = "NODE_12345";
+  const newerTime = "2026-01-03T00:00:00Z";
+  const olderTime = "2026-01-02T00:00:00Z";
+  const secret = "ordering-test-secret";
+
+  function connect(autoImport: boolean) {
+    return connectionRepo.create({
+      habitatId,
+      provider: "github",
+      name: "Issue ordering",
+      authMethod: "pat",
+      accessToken: "fixture-token",
+      repositoryOwner: "acme",
+      repositoryName: "repo",
+      webhookSecret: secret,
+      autoImport,
+      createdBy: "user1",
+    });
+  }
+
+  function deliver(action: string, issue: Partial<NonNullable<GitHubWebhookPayload["issue"]>>) {
+    const payload = makePayload({ action });
+    const rawBody = JSON.stringify({ ...payload, issue: { ...payload.issue, ...issue } });
+    expect(handleGitHubIssueWebhook(rawBody, signPayload(rawBody, secret), JSON.parse(rawBody)))
+      .toEqual({ statusCode: 200, body: "OK" });
+  }
+
+  function readLinkedState(connectionId: string) {
+    const link = linkRepo.findByConnectionAndExternalId(connectionId, externalId)!;
+    return {
+      link,
+      mission: missionRepo.getMissionById(link.missionId),
+      audit: getDb().select().from(missionEvents).where(eq(missionEvents.missionId, link.missionId)).all(),
+    };
+  }
+
+  function deliverReopen() {
+    deliver("reopened", {
+      updated_at: newerTime,
+      title: "Reopened issue",
+      body: "Newer context",
+      labels: [{ name: "current" }],
+    });
+  }
+
+  function deliverOlderClose() {
+    deliver("closed", {
+      updated_at: olderTime,
+      state: "closed",
+      title: "Old title",
+      body: "Old context",
+      labels: [{ name: "outdated" }],
+    });
+  }
+
+  it("keeps the reopened Mission, provider labels, link, and audit rows after a delayed close", () => {
+    const connection = connect(true);
+    deliver("opened", { updated_at: "2026-01-01T00:00:00Z" });
+    const { link } = readLinkedState(connection.id);
+    missionRepo.updateMission(link.missionId, { labels: ["bug", "external:github", "local"] });
+    deliverReopen();
+
+    const reopened = readLinkedState(connection.id);
+    expect(reopened.link).toMatchObject({
+      externalStatus: "open", externalUpdatedAt: newerTime, providerLabels: ["current"],
+    });
+    expect(reopened.mission).toMatchObject({
+      status: "not_started", title: "Reopened issue", description: "Newer context",
+      labels: ["external:github", "local", "current"],
+    });
+    expect(reopened.audit.map((event) => event.action).toSorted()).toEqual(["created", "updated"]);
+
+    deliverOlderClose();
+
+    expect(readLinkedState(connection.id)).toEqual(reopened);
+  });
+
+  it("keeps the latest intake fields and review status after a delayed close", () => {
+    const connection = connect(false);
+    const readCandidate = () => candidateRepo.findByConnectionAndExternalId(connection.id, externalId);
+    deliver("opened", { updated_at: "2026-01-01T00:00:00Z" });
+    deliverReopen();
+
+    const reopened = readCandidate();
+    expect(reopened).toMatchObject({
+      reviewStatus: "new", sourceStatus: "open", sourceTitle: "Reopened issue",
+      sourceBody: "Newer context", sourceLabels: ["current"], externalUpdatedAt: newerTime,
+    });
+
+    deliverOlderClose();
+
+    expect(readCandidate()).toEqual(reopened);
+    expect(linkRepo.findByConnectionAndExternalId(connection.id, externalId)).toBeNull();
+    expect(getDb().select().from(missionEvents).all()).toEqual([]);
+  });
+
+  it.each([true, false])("applies equal-time and later edits and retains the watermark across undated edits (autoImport=%s)", (autoImport) => {
+    const connection = connect(autoImport);
+    const readSnapshot = () => {
+      if (autoImport) {
+        const { link, mission } = readLinkedState(connection.id);
+        return { title: mission?.title, watermark: link.externalUpdatedAt };
+      }
+      const candidate = candidateRepo.findByConnectionAndExternalId(connection.id, externalId)!;
+      return { title: candidate.sourceTitle, watermark: candidate.externalUpdatedAt };
+    };
+
+    deliverReopen();
+    const sameInstant = "2026-01-02T19:00:00-05:00";
+    deliver("edited", { updated_at: sameInstant, title: "Equal instant" });
+    expect(readSnapshot()).toEqual({ title: "Equal instant", watermark: sameInstant });
+
+    const laterTime = "2026-01-04T00:00:00.0002Z";
+    deliver("edited", { updated_at: laterTime, title: "Later edit" });
+    expect(readSnapshot()).toEqual({ title: "Later edit", watermark: laterTime });
+
+    deliver("edited", { updated_at: undefined, title: "No provider time" });
+    expect(readSnapshot()).toEqual({ title: "No provider time", watermark: laterTime });
+
+    // Date.parse rolls this impossible calendar date into March.
+    deliver("edited", { updated_at: "2026-02-30T00:00:00Z", title: "Unusable provider time" });
+    expect(readSnapshot()).toEqual({ title: "Unusable provider time", watermark: laterTime });
+
+    deliver("edited", { updated_at: "2026-01-03T12:00:00Z", title: "Between the two watermarks" });
+    expect(readSnapshot()).toEqual({ title: "Unusable provider time", watermark: laterTime });
+
+    deliver("edited", { updated_at: "2026-01-04T00:00:00.0001Z", title: "Earlier in the same millisecond" });
+    expect(readSnapshot()).toEqual({ title: "Unusable provider time", watermark: laterTime });
+  });
+
+  it("checks the promoted Mission against the candidate's last known provider time", () => {
+    const connection = connect(false);
+    deliverReopen();
+    deliver("edited", { updated_at: undefined, title: "Reviewed context" });
+    const candidate = candidateRepo.findByConnectionAndExternalId(connection.id, externalId)!;
+
+    const promoted = promoteIntakeCandidate({
+      candidateId: candidate.id,
+      createdBy: "reviewer",
+      verifyAccess: (id) => expect(id).toBe(habitatId),
+    });
+
+    const before = readLinkedState(connection.id);
+    expect(before.link).toMatchObject({ externalStatus: "open", externalUpdatedAt: newerTime });
+    expect(before.mission).toMatchObject({ title: "Reviewed context", createdBy: "reviewer" });
+    expect(candidateRepo.getById(candidate.id)).toMatchObject({
+      reviewStatus: "promoted", promotedMissionId: promoted.mission.id,
+    });
+
+    deliverOlderClose();
+
+    expect(readLinkedState(connection.id)).toEqual(before);
+    expect(candidateRepo.getById(candidate.id)).toEqual(promoted.candidate);
+  });
+
+  it("accepts an open issue without a usable initial provider time", () => {
+    const connection = connect(true);
+    deliver("opened", { updated_at: "2026-02-30T00:00:00Z" });
+    expect(readLinkedState(connection.id).link.externalUpdatedAt).toBeNull();
+
+    deliverReopen();
+
+    expect(readLinkedState(connection.id)).toMatchObject({
+      link: { externalUpdatedAt: newerTime }, mission: { title: "Reopened issue" },
+    });
+  });
+
+  it("preserves the warning and Mission state when a stale open follows a guarded close", () => {
+    const connection = connect(true);
+    deliverReopen();
+    const { link } = readLinkedState(connection.id);
+    taskRepo.createTask({ missionId: link.missionId, title: "Active task", createdBy: "user1" });
+    const guardedClose = { updated_at: "2026-01-04T00:00:00Z", state: "closed" } as const;
+    deliver("closed", guardedClose);
+
+    const warned = readLinkedState(connection.id);
+    expect(warned.link).toMatchObject({ externalStatus: "closed", syncStatus: "warning" });
+    expect(warned.mission?.status).toBe("not_started");
+    expect(warned.mission?.labels).toContain("external-closed");
+    expect(warned.audit.some((event) => event.action === "status_changed")).toBe(false);
+
+    deliverReopen();
+    expect(readLinkedState(connection.id)).toEqual(warned);
+
+    deliver("closed", { ...guardedClose, updated_at: undefined });
+    expect(readLinkedState(connection.id)).toEqual(warned);
+  });
+
+  it("counts a stale GitHub pull snapshot as skipped after a newer webhook", async () => {
+    const connection = connect(true);
+    deliverReopen();
+    const before = readLinkedState(connection.id);
+    const issue = {
+      ...makePayload().issue,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: olderTime,
+      title: "Old pull snapshot",
+    };
+
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json([issue])));
+    try {
+      const receipt = await syncConnection(connection.id, "manual", githubAdapter);
+      expect(receipt).toMatchObject({
+        status: "success", skippedCount: 1, updatedCount: 0, failedCount: 0,
+      });
+      expect(readLinkedState(connection.id)).toEqual(before);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("uses the stored provider time when automatic admission finds the link after an initial miss", () => {
+    const connection = connect(true);
+    deliverReopen();
+    const before = readLinkedState(connection.id);
+
+    // Simulate only the initial read missing a concurrent admission. The transaction
+    // and its second lookup still use the real linked Mission in SQLite.
+    const initialRead = vi.spyOn(linkRepo, "findByConnectionAndExternalId").mockReturnValueOnce(null);
+    try {
+      deliver("edited", { updated_at: olderTime, title: "Old edit" });
+      expect(initialRead).toHaveBeenCalledTimes(2);
+    } finally {
+      initialRead.mockRestore();
+    }
+
+    expect(readLinkedState(connection.id)).toEqual(before);
+    expect(missionRepo.getMissionsByHabitatId(habitatId).missions).toHaveLength(1);
   });
 });
 

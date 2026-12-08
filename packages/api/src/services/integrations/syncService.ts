@@ -5,6 +5,7 @@ import * as candidateRepo from "../../repositories/externalIntakeCandidate.js";
 import * as missionRepo from "../../repositories/mission.js";
 import * as taskRepo from "../../repositories/task.js";
 import { resolveImportColumn } from "../../repositories/column.js";
+import { githubIssueOrdering } from "./githubIssueOrdering.js";
 import { admitWorkSourceMission } from "./missionAdmission.js";
 import { emitMissionAuditEvent } from "../auditEventEmitter.js";
 import type { IntegrationConnection } from "@orcy/shared";
@@ -13,7 +14,7 @@ import type {
   IntegrationSyncResult,
   ExternalIssueSyncResult,
 } from "./types.js";
-import type { ExternalIssue, IntegrationSyncTrigger } from "@orcy/shared";
+import type { ExternalIssue, ExternalIssueLink, IntegrationSyncTrigger } from "@orcy/shared";
 import { logger } from "../../lib/logger.js";
 import { badRequest, notFound } from "../../errors.js";
 
@@ -206,6 +207,9 @@ function syncAsIntakeCandidate(
   );
 
   if (existingCandidate) {
+    const { stale, watermark } = orderIssueSnapshot(issue, existingCandidate);
+    if (stale) return { action: "skipped", missionId: "", linkId: "" };
+
     const updates: Parameters<typeof candidateRepo.update>[1] = {
       sourceTitle: issue.title,
       sourceBody: issue.body,
@@ -213,7 +217,7 @@ function syncAsIntakeCandidate(
       sourcePriority: issue.priority,
       sourceLabels: issue.labels,
       sourceAssignees: issue.assignees ?? [],
-      externalUpdatedAt: issue.updatedAt,
+      externalUpdatedAt: watermark,
       rawProviderPayload: issue.rawProviderPayload ?? null,
     };
     if (issue.status === "closed" && existingCandidate.reviewStatus === "new") {
@@ -243,7 +247,7 @@ function syncAsIntakeCandidate(
     sourceTitle: issue.title,
     sourceBody: issue.body,
     rawProviderPayload: issue.rawProviderPayload ?? null,
-    externalUpdatedAt: issue.updatedAt,
+    externalUpdatedAt: orderIssueSnapshot(issue).watermark,
   });
 
   return { action: "created", missionId: "", linkId: "" };
@@ -268,6 +272,9 @@ function updateLinkedMission(
 ): ExternalIssueSyncResult {
   const existingLink = linkRepo.getById(linkId);
   if (!existingLink) throw notFound("External issue link not found");
+
+  const { stale, watermark } = orderIssueSnapshot(issue, existingLink);
+  if (stale) return { action: "skipped", missionId, linkId };
 
   const mission = missionRepo.getMissionById(missionId);
   const currentLabels = mission?.labels ?? [];
@@ -314,10 +321,9 @@ function updateLinkedMission(
   if (issue.status === "closed") {
     return handleExternalClose(
       connection,
-      missionId,
-      linkId,
       issue,
       existingLink,
+      watermark,
       missionFieldsChanged,
       allTerminal,
       canceledLinear,
@@ -327,7 +333,7 @@ function updateLinkedMission(
 
   linkRepo.update(linkId, {
     externalStatus: issue.status,
-    externalUpdatedAt: issue.updatedAt,
+    externalUpdatedAt: watermark,
     providerLabels: issue.labels,
     syncStatus: "synced",
     syncWarning: null,
@@ -339,15 +345,15 @@ function updateLinkedMission(
 
 function handleExternalClose(
   connection: IntegrationConnection,
-  missionId: string,
-  linkId: string,
   issue: ExternalIssue,
-  existingLink: NonNullable<ReturnType<typeof linkRepo.getById>>,
+  existingLink: ExternalIssueLink,
+  watermark: string | null | undefined,
   missionFieldsChanged: boolean,
   allTerminal: boolean,
   canceledLinear: boolean,
   syncRunId?: string,
 ): ExternalIssueSyncResult {
+  const { missionId, id: linkId } = existingLink;
   if (allTerminal && !canceledLinear) {
     missionRepo.updateMission(missionId, { status: "done" });
 
@@ -365,7 +371,7 @@ function handleExternalClose(
 
     linkRepo.update(linkId, {
       externalStatus: "closed",
-      externalUpdatedAt: issue.updatedAt,
+      externalUpdatedAt: watermark,
       syncStatus: "synced",
       syncWarning: null,
       lastSyncedAt: new Date().toISOString(),
@@ -397,7 +403,7 @@ function handleExternalClose(
 
   const linkChanged =
     existingLink.externalStatus !== "closed" ||
-    (existingLink.externalUpdatedAt ?? null) !== (issue.updatedAt ?? null) ||
+    (existingLink.externalUpdatedAt ?? null) !== (watermark ?? null) ||
     !sameLabelSet(existingLink.providerLabels ?? [], issue.labels) ||
     existingLink.syncStatus !== "warning" ||
     existingLink.syncWarning !== warning;
@@ -408,7 +414,7 @@ function handleExternalClose(
 
   linkRepo.update(linkId, {
     externalStatus: "closed",
-    externalUpdatedAt: issue.updatedAt,
+    externalUpdatedAt: watermark,
     providerLabels: issue.labels,
     syncStatus: "warning",
     syncWarning: warning,
@@ -416,6 +422,16 @@ function handleExternalClose(
   });
 
   return { action: "warning", missionId, linkId };
+}
+
+function orderIssueSnapshot(
+  issue: ExternalIssue,
+  existing?: Pick<ExternalIssueLink, "provider" | "externalUpdatedAt">,
+) {
+  if (issue.provider !== "github" || (existing && existing.provider !== "github")) {
+    return { stale: false, watermark: issue.updatedAt };
+  }
+  return githubIssueOrdering(issue.updatedAt, existing?.externalUpdatedAt);
 }
 
 function integrationAuditMetadata(

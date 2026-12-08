@@ -6,6 +6,7 @@ import { resolveImportColumn } from "../../repositories/column.js";
 import * as candidateRepo from "../../repositories/externalIntakeCandidate.js";
 import * as linkRepo from "../../repositories/externalIssueLink.js";
 import * as missionRepo from "../../repositories/mission.js";
+import { githubIssueOrdering } from "./githubIssueOrdering.js";
 
 type Input =
   | { kind: "automatic"; connection: IntegrationConnection; issue: ExternalIssue; columnId: string }
@@ -51,7 +52,10 @@ export function admitWorkSourceMission(input: Input): Result {
         createdBy: connection.createdBy };
       linkInput = { connectionId: connection.id, habitatId: connection.habitatId,
         provider: issue.provider, externalId: issue.externalId, externalKey: issue.externalKey,
-        externalUrl: issue.url, externalStatus: issue.status, externalUpdatedAt: issue.updatedAt,
+        externalUrl: issue.url, externalStatus: issue.status,
+        externalUpdatedAt: issue.provider === "github"
+          ? githubIssueOrdering(issue.updatedAt).watermark
+          : issue.updatedAt,
         providerLabels: issue.labels };
     } else {
       const candidate = candidateRepo.getById(input.candidateId);
@@ -71,6 +75,9 @@ export function admitWorkSourceMission(input: Input): Result {
       linkInput = { connectionId: candidate.connectionId, habitatId: candidate.habitatId,
         provider: candidate.provider, externalId: candidate.externalId, externalKey: candidate.externalKey,
         externalUrl: candidate.externalUrl, externalStatus: candidate.sourceStatus === "closed" ? "closed" : "open",
+        externalUpdatedAt: candidate.provider === "github"
+          ? githubIssueOrdering(candidate.externalUpdatedAt).watermark
+          : undefined,
         providerLabels: candidate.sourceLabels };
     }
 
