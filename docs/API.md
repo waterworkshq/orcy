@@ -3380,6 +3380,10 @@ Mission is no longer reachable through this route).
 
 ## Agents
 
+### GET /agents/:id/suggestions
+
+Return ranked pending Tasks for the registered agent in the given Habitat. Provide `habitatId` and an optional `limit` (default 5, range 1–20). A Task must match all of its required capabilities, case-insensitively, before ranking and applying the limit. Orcy checks capabilities again at claim time.
+
 ### GET /agents
 
 List all registered agents.
