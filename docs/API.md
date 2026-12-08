@@ -8402,19 +8402,40 @@ not a wrapped object. Each row uses SQLite integer `enabled` (`0` or `1`) and
 `contributionId`, `contributionKind`, `config`, `enrolledBy`, `updatedAt`,
 `disabledAt`, and `lastScannedAt`.
 
+Refusals: `401 UNAUTHORIZED` without a local credential, `404 NOT_FOUND` when
+the habitat does not exist, and `403 BOARD_ACCESS_DENIED` when a human lacks
+access to a team habitat.
+
 ### POST /habitats/:habitatId/plugins/enrollments
 
 Creates a disabled (`enabled: 0`) enrollment for a habitat-scoped contribution.
 Response `200`: the unwrapped enrollment row.
+
+Refusals: `401 UNAUTHORIZED`, `404 NOT_FOUND` (missing habitat), `403
+BOARD_ACCESS_DENIED` (human without team habitat access), `403 FORBIDDEN` when
+`ORCY_DETECTOR_ALLOWLIST` blocks a detector plugin, `400 VALIDATION_ERROR` for a
+malformed body, unloaded plugin/unknown contribution, system-scoped
+contribution (`signalDetector` and `lifecycleInterceptor` only), or invalid
+config, and `409` on duplicate enrollment for the same habitat/plugin/contribution.
 
 ### PATCH /habitats/:habitatId/plugins/enrollments/:id
 
 Updates `enabled` (`boolean`) and/or `config` on an enrollment. Response `200`:
 the unwrapped updated enrollment row.
 
+Refusals: `401 UNAUTHORIZED`, `400 VALIDATION_ERROR` (malformed body or invalid
+config), `403 BOARD_ACCESS_DENIED` / `404 NOT_FOUND` (missing habitat, missing
+or cross-habitat enrollment; see `#266` for the pre-existing `requireHabitatAccess`
+parameter mismatch returning `404` "Habitat not found").
+
 ### DELETE /habitats/:habitatId/plugins/enrollments/:id
 
 Removes an enrollment. Response `200`: `{ deleted: boolean }`.
+
+Refusals: `401 UNAUTHORIZED` and `403 BOARD_ACCESS_DENIED` / `404 NOT_FOUND`
+(missing habitat or missing/cross-habitat enrollment; see `#266` for the
+pre-existing `requireHabitatAccess` parameter mismatch returning `404` "Habitat
+not found").
 
 ### GET /habitats/:habitatId/plugins/runs
 
@@ -8426,11 +8447,15 @@ object. Each row includes `id`, `habitatId`, `pluginId`, `contributionId`,
 `contributionKind`, `triggerEventId`, `triggerType`, `status`, `fingerprint`,
 `signalsEmitted`, `error`, `startedAt`, and `finishedAt`.
 
+Refusals: `401 UNAUTHORIZED`, `400 VALIDATION_ERROR` (invalid query params,
+including `limit` above `500` or non-positive), `404 NOT_FOUND` (missing
+habitat), and `403 BOARD_ACCESS_DENIED` (human without team habitat access).
+
 ### GET /plugins
 
 Global loaded-plugin catalog (`local_actor` authentication). Response `200`:
 `{ plugins: PluginManifestView[] }` (`id`, `version`, `description`, optional
-`error`).
+`error`). Refusals: `401 UNAUTHORIZED` without a local credential.
 
 ### POST /habitats/:habitatId/plugins/runs/:id/lost
 

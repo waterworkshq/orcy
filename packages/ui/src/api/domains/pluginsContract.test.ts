@@ -1,13 +1,13 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { pluginsApi } from "./plugins.js";
 
-const TOKEN = "plugins-contract-jwt";
+const SYNTHETIC_AUTH_HEADER = "synthetic-ui-test-header";
 let fetchMock: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
   fetchMock = vi.fn();
   vi.stubGlobal("fetch", fetchMock);
-  localStorage.setItem("orcy_token", TOKEN);
+  localStorage.setItem("orcy_token", SYNTHETIC_AUTH_HEADER);
 });
 
 afterEach(() => {
@@ -50,7 +50,7 @@ describe("pluginsApi wire contract", () => {
       "/api/habitats/hab-1/plugins/enrollments",
       expect.objectContaining({
         signal: controller.signal,
-        headers: expect.objectContaining({ Authorization: `Bearer ${TOKEN}` }),
+        headers: expect.objectContaining({ Authorization: `Bearer ${SYNTHETIC_AUTH_HEADER}` }),
       }),
     );
   });
