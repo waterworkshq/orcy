@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent, cleanup, act } from "@testing-library/react";
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { render, screen, fireEvent, cleanup } from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
 import { TaskTableView } from "./TaskTableView.js";
 import type { Task } from "../../types/index.js";
@@ -185,9 +185,9 @@ vi.mock("./TaskCardList.js", () => ({
 
 describe("TaskTableView", () => {
   beforeEach(() => {
+    cleanup();
     vi.clearAllMocks();
     mockUseIsMobile.mockReturnValue(false);
-    cleanup();
     currentStore = { ...defaultStore, selectedTaskIds: [] };
     mockUseBoardTasks.mockReturnValue({
       data: { tasks: mockTasks, total: mockTasks.length },
@@ -195,10 +195,6 @@ describe("TaskTableView", () => {
       isError: false,
       error: null,
     });
-  });
-
-  afterEach(() => {
-    vi.useRealTimers();
   });
 
   it("renders task rows from provided data", () => {
@@ -247,34 +243,6 @@ describe("TaskTableView", () => {
   it("renders Unassigned for null assignedAgentId", () => {
     render(<TaskTableView habitatId="board-1" />);
     expect(screen.getByText("Unassigned")).toBeInTheDocument();
-  });
-
-  it("renders search input", () => {
-    render(<TaskTableView habitatId="board-1" />);
-    expect(screen.getByPlaceholderText("Search tasks...")).toBeInTheDocument();
-  });
-
-  it("renders filter dropdowns", () => {
-    render(<TaskTableView habitatId="board-1" />);
-    expect(screen.getByTestId("filter-status")).toBeInTheDocument();
-    expect(screen.getByTestId("filter-priority")).toBeInTheDocument();
-    expect(screen.getByTestId("filter-agent")).toBeInTheDocument();
-  });
-
-  it("debounces search input to avoid per-keystroke API calls", () => {
-    vi.useFakeTimers();
-    render(<TaskTableView habitatId="board-1" />);
-    const input = screen.getByPlaceholderText("Search tasks...") as HTMLInputElement;
-
-    fireEvent.change(input, { target: { value: "security" } });
-    expect(input.value).toBe("security");
-
-    fireEvent.change(input, { target: { value: "security audit" } });
-    expect(input.value).toBe("security audit");
-
-    act(() => {
-      vi.advanceTimersByTime(300);
-    });
   });
 
   it("syncs row selection to store when a checkbox is clicked", () => {
@@ -338,38 +306,19 @@ describe("TaskTableView", () => {
     expect(screen.getByText("No tasks found")).toBeInTheDocument();
   });
 
-  it("shows clear filters button when filters are active", () => {
-    render(<TaskTableView habitatId="board-1" />);
-    const statusFilter = screen.getByTestId("filter-status");
-    fireEvent.change(statusFilter, { target: { value: "pending" } });
-    expect(screen.getByText("Clear filters")).toBeInTheDocument();
-  });
-
-  it("clears filters when clear button clicked", () => {
-    render(<TaskTableView habitatId="board-1" />);
-    const statusFilter = screen.getByTestId("filter-status") as HTMLSelectElement;
-    fireEvent.change(statusFilter, { target: { value: "pending" } });
-    expect(screen.getByText("Clear filters")).toBeInTheDocument();
-    fireEvent.click(screen.getByText("Clear filters"));
-    expect(statusFilter.value).toBe("all");
-  });
-
-  it("shows bulk action bar when tasks are selected", () => {
+  it("does not restore row selections from a previous Table", () => {
     currentStore = { ...defaultStore, selectedTaskIds: ["task-1"], isTaskBulkSelectMode: true };
     render(<TaskTableView habitatId="board-1" />);
-    expect(screen.getByText("1 task selected")).toBeInTheDocument();
+    expect(screen.getByTestId("select-task-1")).not.toBeChecked();
+    expect(screen.queryByText("1 task selected")).not.toBeInTheDocument();
   });
 
-  it("syncs rowSelection from store selectedTaskIds on mount", () => {
-    currentStore = {
-      ...defaultStore,
-      selectedTaskIds: ["task-1", "task-2"],
-      isTaskBulkSelectMode: true,
-    };
-    render(<TaskTableView habitatId="board-1" />);
-    expect(screen.getByTestId("select-task-1")).toBeChecked();
-    expect(screen.getByTestId("select-task-2")).toBeChecked();
-    expect(screen.getByTestId("select-task-3")).not.toBeChecked();
+  it("clears the bulk-action selection when Table unmounts", () => {
+    const { unmount } = render(<TaskTableView habitatId="board-1" />);
+    fireEvent.click(screen.getByTestId("select-task-1"));
+    expect(mockSelectTaskIds).toHaveBeenLastCalledWith(["task-1"]);
+    unmount();
+    expect(mockClearTaskSelection).toHaveBeenCalledOnce();
   });
 
   describe("mobile view", () => {

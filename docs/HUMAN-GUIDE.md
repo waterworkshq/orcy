@@ -41,6 +41,14 @@ To change a Habitat's name, description, or automation settings, open **Habitat 
 
 **Pod Base** opens the Dashboard for all Habitats. On a Dashboard link scoped to one Habitat, **Predictive Analytics** loads predictions and burndown alongside the main stats. If either request fails, choose **Retry predictive analytics** in that section. The main stats remain available when they have loaded successfully.
 
+## Filtering a Habitat
+
+- **Board** filters Missions by text, priority and Mission status.
+- **Table** filters Tasks by text, priority, Task status, assignee and unmet workflow gates. Choose **Blocked by Workflow** under **Views** to see pending Tasks with unmet workflow gates.
+- **Intake** filters external review candidates by provider and review status.
+
+Bookmarks and saved views preserve compatible Board and Table filters when you switch views. For example, a Task-only status stays in the URL when you switch to Board and applies again when you return to Table. Intake keeps provider and review status for the current visit.
+
 ## Switching accounts
 
 Choose **Logout** from the user menu to return to sign-in. Logout immediately removes the local credential and clears cached account data, selections, notifications and the open task modal, even if the server logout request fails. Signing in or creating an account starts a fresh account view in the same tab; your theme preference is retained. Pending exports and attachment downloads from the retired account will not start a browser download, and its pending settings deletion will not redirect the new account. Completion and error notices from Habitat creation/deletion, Task creation/cloning/assignment/recovery, preference saves, integration changes and attachment/export actions are emitted only while their originating session remains active; later notices are suppressed after logout or account replacement. An action the server already accepted may still complete after logout.
