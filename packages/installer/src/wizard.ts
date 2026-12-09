@@ -154,10 +154,12 @@ function failPreservedLedger(
     "  Both ledgers and installed artifacts were preserved without automatic rollback or removal.",
   );
   console.error(
-    "  To resolve: inspect and back up both files, verify your installation (`orcy-install verify`), reconcile or remove the stale journal manually, then re-run.",
+    kind === "malformed"
+      ? "  To resolve: inspect and back up both files, reconcile or remove the malformed ledger manually, then re-run."
+      : "  To resolve: inspect and back up both files, verify your installation (`orcy-install verify`), reconcile or remove the stale journal manually, then re-run.",
   );
   throw new Error(
-    `${kind === "malformed" ? "malformed installation ledger" : "ambiguous installation journal"} (${reason}) — preserved ${jFile} and ${mFile}; inspect, verify, and remove the stale journal manually before retrying`,
+    `${kind === "malformed" ? "malformed installation ledger" : "ambiguous installation journal"} (${reason}) — preserved ${jFile} and ${mFile}; ${kind === "malformed" ? "inspect and repair or remove the malformed ledger" : "inspect, verify, and remove the stale journal"} manually before retrying`,
   );
 }
 

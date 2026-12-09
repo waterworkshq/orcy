@@ -190,6 +190,14 @@ it.each<{
     pattern: /ambiguous installation journal/i,
   },
   {
+    label: "journal with zero completed steps even if id matches committedJournalId",
+    setup: (s) => {
+      const m = JSON.parse(fs.readFileSync(s.manifest, "utf8"));
+      writeJournal(s.journal, [step(0, path.join(s.orcy, "pending"), "pending")], m.committedJournalId);
+    },
+    pattern: /ambiguous installation journal/i,
+  },
+  {
     label: "corrupt JSON journal",
     setup: (s) => fs.writeFileSync(s.journal, "{bad"),
     pattern: /malformed.*invalid JSON/i,

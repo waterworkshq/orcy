@@ -138,6 +138,7 @@ export function hasMatchingCommittedSteps(
   manifest: Manifest,
 ): boolean {
   const doneSteps = journal.steps.filter((s) => s.status === "done");
+  if (doneSteps.length === 0) return false;
   const runtimeManifestPath = path.join(ctx.orcyHome, "package.json");
   return doneSteps.every((s) => {
     const runtimeManifest = s.path === runtimeManifestPath && s.action === "created";
