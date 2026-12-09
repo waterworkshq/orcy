@@ -135,6 +135,7 @@ export interface CiCdEventScopeOptions {
 }
 
 interface PipelineEventArgs {
+  source: "parent" | "job";
   provider: "github" | "gitlab";
   repo: string;
   branch: string;
@@ -177,13 +178,17 @@ function handlePipelineEvent(args: PipelineEventArgs): { status: string; taskId?
     commitSha: string | null;
   } | null = null;
 
-  const updateFields: { status: PipelineEventStatus; commitSha?: string } = {
-    status: args.mappedStatus,
-  };
-  if (args.commitSha) updateFields.commitSha = args.commitSha;
+  // Only a parent delivery sets the whole-run status. A job can identify a
+  // new run, but its outcome belongs to the Task's event history.
+  const runStatus = args.source === "parent" ? args.mappedStatus : undefined;
 
   if (existing) {
-    pipelineRepo.updatePipelineEvent(existing.id, updateFields);
+    if (runStatus !== undefined || args.commitSha) {
+      pipelineRepo.updatePipelineEvent(existing.id, {
+        status: runStatus,
+        commitSha: args.commitSha || undefined,
+      });
+    }
     pipelineRecord = existing;
   } else {
     pipelineRecord = pipelineRepo.createPipelineEvent({
@@ -191,7 +196,7 @@ function handlePipelineEvent(args: PipelineEventArgs): { status: string; taskId?
       provider: args.provider,
       repo: args.repo,
       runId: args.runId,
-      status: args.mappedStatus,
+      status: runStatus ?? "queued",
       branch: args.branch,
       commitSha: args.commitSha || null,
     });
@@ -247,6 +252,7 @@ export function handleGitHubWorkflowRunEvent(
 ) {
   const run = body.workflow_run;
   return handlePipelineEvent({
+    source: "parent",
     provider: "github",
     repo: run.repository.full_name,
     branch: run.head_branch,
@@ -283,7 +289,7 @@ function workflowJobValidationError(error: string) {
   return { status: "error", statusCode: 400, error };
 }
 
-/** Processes a GitHub `workflow_job` webhook by persisting the pipeline status for the matching task and emitting a `task.updated` SSE event to its habitat. */
+/** Records GitHub job evidence for the matching task and emits `task.updated` to its habitat. */
 export function handleGitHubWorkflowJobEvent(
   body: GitHubWorkflowJobEvent,
   options: CiCdEventScopeOptions,
@@ -358,6 +364,7 @@ export function handleGitHubWorkflowJobEvent(
   }
 
   return handlePipelineEvent({
+    source: "job",
     provider: "github",
     repo: repoFullName,
     branch: headBranch,
@@ -376,6 +383,7 @@ export function handleGitLabPipelineEvent(
 ) {
   const attrs = body.object_attributes;
   return handlePipelineEvent({
+    source: "parent",
     provider: "gitlab",
     repo: body.project.path_with_namespace,
     branch: attrs.ref,
@@ -391,9 +399,10 @@ export function handleGitLabPipelineEvent(
   });
 }
 
-/** Processes a GitLab `build` (job) webhook by persisting the pipeline status for the matching task and emitting a `task.updated` SSE event to its habitat. */
+/** Records GitLab job evidence for the matching task and emits `task.updated` to its habitat. */
 export function handleGitLabJobEvent(body: GitLabJobEvent, options: CiCdEventScopeOptions) {
   return handlePipelineEvent({
+    source: "job",
     provider: "gitlab",
     repo: body.project.path_with_namespace,
     branch: body.ref,
