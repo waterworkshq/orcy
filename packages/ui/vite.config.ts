@@ -25,6 +25,10 @@ export default defineConfig(({ mode }) => ({
     },
   ],
   base: mode === "development" ? "/" : "/app/",
+  define:
+    mode === "development"
+      ? { __ORCY_DEV_API_URL__: JSON.stringify(API_TARGET) }
+      : undefined,
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),

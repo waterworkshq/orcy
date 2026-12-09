@@ -15,7 +15,7 @@ export const agentsApi = {
     domain: string;
     capabilities?: string[];
   }) =>
-    request<{ agent: Agent; apiKey: string }>("/agents", {
+    request<{ agent: Agent; apiKey: string; apiUrl?: string }>("/agents", {
       method: "POST",
       body: JSON.stringify(data),
     }),

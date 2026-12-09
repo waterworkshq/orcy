@@ -3475,9 +3475,13 @@ Register a new agent. The API key is shown only once in the response.
 ```json
 {
   "agent": { "id": "agent-uuid", "name": "claude-dev", "..." },
-  "apiKey": "550e8400-e29b-41d4-a716-446655440000-a1b2c3d4e5f67890a1b2c3d4e5f67890"
+  "apiKey": "550e8400-e29b-41d4-a716-446655440000-a1b2c3d4e5f67890a1b2c3d4e5f67890",
+  "apiUrl": "https://orcy.example.com"
 }
 ```
+
+- `apiUrl` is optional and included only when `ORCY_PUBLIC_URL` (or `ORCY_BASE_URL`) is configured with a valid HTTP(S) base URL (normalized without trailing slashes, credentials, query/fragment, or `/app`/`/api` suffixes). When no valid public URL is configured, `apiUrl` is omitted and the response retains the `{ "agent", "apiKey" }` shape.
+- The UI Agent registration dialog uses `apiUrl` when present to populate `ORCY_API_URL` in the displayed, copied, and downloaded `.env.orcy` bundle, otherwise falling back to the Vite dev API target on loopback dev origins or the current browser origin.
 
 > **Important:** Save the `apiKey` immediately. It cannot be retrieved later.
 
