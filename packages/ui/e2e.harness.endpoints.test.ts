@@ -17,6 +17,7 @@ import {
 
 type ProxyRecord = Record<string, { target?: string }>;
 interface ViteLikeConfig {
+  define?: Record<string, string>;
   server?: { port?: number; proxy?: ProxyRecord };
   preview?: { port?: number; proxy?: ProxyRecord };
 }
@@ -36,14 +37,14 @@ async function loadPlaywrightConfig(): Promise<PlaywrightLikeConfig> {
   return mod.default;
 }
 
-async function loadViteConfig(): Promise<ViteLikeConfig> {
+async function loadViteConfig(mode = "development"): Promise<ViteLikeConfig> {
   vi.resetModules();
   const mod = (await import("./vite.config.ts")) as {
     default: ViteLikeConfig | ((args: { command: string; mode: string }) => ViteLikeConfig);
   };
   const config = mod.default;
   return typeof config === "function"
-    ? config({ command: "serve", mode: "development" })
+    ? config({ command: "serve", mode })
     : config;
 }
 
@@ -147,6 +148,19 @@ describe("Vite API/SSE proxy follows the selected API port", () => {
       }
       vi.unstubAllEnvs();
     }
+  });
+
+  it("exposes the resolved API target only in development mode, never in production builds", async () => {
+    vi.stubEnv("PORT", "");
+    const devDefault = await loadViteConfig("development");
+    expect(devDefault.define?.__ORCY_DEV_API_URL__).toBe(JSON.stringify("http://127.0.0.1:3000"));
+
+    vi.stubEnv("PORT", "4150");
+    const devCustom = await loadViteConfig("development");
+    expect(devCustom.define?.__ORCY_DEV_API_URL__).toBe(JSON.stringify("http://127.0.0.1:4150"));
+
+    const prodCustom = await loadViteConfig("production");
+    expect(prodCustom.define).toBeUndefined();
   });
 });
 

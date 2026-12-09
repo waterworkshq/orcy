@@ -12,6 +12,7 @@ import { api } from "../../api/index.js";
 import { useQueryClient } from "@tanstack/react-query";
 import { queryKeys } from "../../lib/queryKeys.js";
 import { Copy, Check, Download, AlertCircle } from "lucide-react";
+import { buildAgentEnvConfig, resolveAgentApiUrl } from "../../lib/agentSetup.js";
 
 interface AgentRegistrationDialogProps {
   open: boolean;
@@ -49,6 +50,7 @@ export function AgentRegistrationDialog({
   const [createdAgent, setCreatedAgent] = useState<{
     agent: { id: string; name: string };
     apiKey: string;
+    apiUrl?: string;
   } | null>(null);
   const [copied, setCopied] = useState(false);
   const qc = useQueryClient();
@@ -86,22 +88,24 @@ export function AgentRegistrationDialog({
     }
   };
 
+  const envConfig = createdAgent
+    ? buildAgentEnvConfig({
+        apiUrl: resolveAgentApiUrl({ responseApiUrl: createdAgent.apiUrl }),
+        agentId: createdAgent.agent.id,
+        apiKey: createdAgent.apiKey,
+      })
+    : "";
+
   const handleCopy = async () => {
     if (!createdAgent) return;
-    const config = `ORCY_API_URL=http://localhost:3000
-ORCY_AGENT_ID=${createdAgent.agent.id}
-ORCY_API_KEY=${createdAgent.apiKey}`;
-    await navigator.clipboard.writeText(config);
+    await navigator.clipboard.writeText(envConfig);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
 
   const handleDownload = () => {
     if (!createdAgent) return;
-    const config = `ORCY_API_URL=http://localhost:3000
-ORCY_AGENT_ID=${createdAgent.agent.id}
-ORCY_API_KEY=${createdAgent.apiKey}`;
-    const blob = new Blob([config], { type: "text/plain" });
+    const blob = new Blob([envConfig], { type: "text/plain" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -235,9 +239,7 @@ ORCY_API_KEY=${createdAgent.apiKey}`;
           <DialogContent className="space-y-4">
             <div className="rounded border border-input bg-muted/50 p-4">
               <pre className="whitespace-pre-wrap text-sm font-mono">
-                {`ORCY_API_URL=http://localhost:3000
-ORCY_AGENT_ID=${createdAgent.agent.id}
-ORCY_API_KEY=${createdAgent.apiKey}`}
+                {envConfig}
               </pre>
             </div>
 

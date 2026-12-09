@@ -17,6 +17,7 @@ export type { SemverVersion } from "./semver.js";
 export * from "./types/index.js";
 export { ApiClientError, createApiClient } from "./api-client.js";
 export type { ApiClientConfig, ApiClient, ReplayPolicy, RequestOptions } from "./api-client.js";
+export { normalizeAgentApiUrl } from "./api-url.js";
 export { WorkdirError } from "./workdir-error.js";
 export { runPollTick } from "./daemon-poll.js";
 export type { PollTickDeps, PollTickResult } from "./daemon-poll.js";

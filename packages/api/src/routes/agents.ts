@@ -6,7 +6,9 @@ import { createAgentSchema, updateAgentSchema, heartbeatSchema } from "../models
 import type { CreateAgentInput, UpdateAgentInput, HeartbeatInput } from "../models/schemas.js";
 import { adminOnly } from "../middleware/rbac.js";
 import { badRequest, notFound, unauthorized, forbidden } from "../errors.js";
+import { normalizeAgentApiUrl } from "@orcy/shared";
 import { getSuggestionsForAgent } from "../services/taskSuggestion.js";
+import { getBaseUrl } from "../services/shareHabitatReadinessService.js";
 
 /**
  * Agent registration, heartbeat, status updates, and per-agent / aggregate stats.
@@ -43,7 +45,10 @@ export async function agentRoutes(fastify: FastifyInstance): Promise<void> {
       }
 
       const { agent, plainApiKey } = agentService.createAgent(parsed.data);
-      reply.code(201).send({ agent, apiKey: plainApiKey });
+      const apiUrl = normalizeAgentApiUrl(getBaseUrl()) ?? undefined;
+      reply.code(201).send(
+        apiUrl ? { agent, apiKey: plainApiKey, apiUrl } : { agent, apiKey: plainApiKey },
+      );
     },
   );
 
