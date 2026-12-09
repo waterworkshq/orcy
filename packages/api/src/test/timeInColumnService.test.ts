@@ -124,11 +124,11 @@ describe("timeInColumnService", () => {
   });
 
   it.each([
-    ["simultaneous", "2026-06-05T07:00:00-02:00", "done"],
-    ["incomplete", "2026-06-05T10:00:00Z", null],
-  ])("does not pair across %s movement evidence", (_case, timestamp, destination) => {
+    ["simultaneous", "2026-05-29T07:00:00-02:00", "done"],
+    ["incomplete", "2026-05-29T10:00:00Z", null],
+  ])("does not pair across %s movement evidence before the window", (_case, timestamp, destination) => {
     const { habitat, todo, doing, done, mission } = createFixture();
-    addMoveEvent("entry", mission.id, todo.id, doing.id, "2026-06-05 09:00:00");
+    addMoveEvent("entry", mission.id, todo.id, doing.id, "2026-05-29 09:00:00");
     addMoveEvent("gap", mission.id, doing.id, destination === null ? null : done.id, timestamp);
     addMoveEvent("unpaired-exit", mission.id, doing.id, done.id, "2026-06-05T10:30:00Z");
     addMoveEvent("re-entry", mission.id, done.id, doing.id, "2026-06-05T11:00:00Z");
@@ -136,6 +136,16 @@ describe("timeInColumnService", () => {
 
     expect(getTimeInColumnSummary(habitat.id, 7).columns.find((column) => column.columnId === doing.id))
       .toMatchObject({ sampleSize: 1, averageMinutes: 30 });
+  });
+
+  it("omits a Mission stay when another recorded move has no readable instant", () => {
+    const { habitat, todo, doing, done, mission } = createFixture();
+    addMoveEvent("entry", mission.id, todo.id, doing.id, hoursAgo(72));
+    addMoveEvent("exit", mission.id, doing.id, done.id, hoursAgo(24));
+    addMoveEvent("undated", mission.id, done.id, todo.id, "unknown");
+
+    expect(getTimeInColumnSummary(habitat.id, 7).columns.find((column) => column.columnId === doing.id))
+      .toMatchObject({ sampleSize: 0, confidence: "insufficient_data" });
   });
 
   it("marks columns insufficient when there are fewer than three dwell samples", () => {

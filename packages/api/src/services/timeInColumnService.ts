@@ -48,13 +48,13 @@ function roundMinutes(value: number | null): number | null {
 }
 
 function computeSamples(habitatId: string, windowStart: number, windowEnd: number): Map<string, number[]> {
-  // Read this Habitat's history via the Mission and event indexes. Keep the
-  // predecessor visible to LAG before applying the report window to exits.
+  // Read only this Habitat's history. Find each Mission's last instant
+  // before the window before sorting the moves that can bound a stay.
   // Same-column moves change no stay. Incomplete moves break continuity,
   // and tied instants carry no reliable ordering within a Mission. An undated
   // move could interrupt any stay for its Mission.
   const rows = getDb().all<{ columnId: string; minutes: number }>(sql`
-    WITH moves AS (
+    WITH moves AS MATERIALIZED (
       SELECT
         ${missionEvents.missionId} AS mission_id,
         ${missionEvents.fromColumnId} AS from_column_id,
@@ -69,19 +69,29 @@ function computeSamples(habitatId: string, windowStart: number, windowEnd: numbe
         AND (${missionEvents.fromColumnId} IS NULL
           OR ${missionEvents.fromColumnId} IS NOT ${missionEvents.toColumnId})
     ),
+    report_missions AS (
+      SELECT mission_id, max(moved_at) FILTER (WHERE moved_at < ${windowStart}) AS pre_window_move_at
+      FROM moves
+      GROUP BY mission_id
+      HAVING count(*) FILTER (WHERE moved_at IS NULL) = 0
+        AND count(*) FILTER (
+          WHERE moved_at BETWEEN ${windowStart} AND ${windowEnd}
+            AND from_column_id IS NOT NULL AND to_column_id IS NOT NULL
+        ) > 0
+    ),
     instants AS (
-      SELECT mission_id, moved_at, count(*) AS move_count,
+      SELECT moves.mission_id, moved_at, count(*) AS move_count,
         min(from_column_id) AS from_column_id, min(to_column_id) AS to_column_id
       FROM moves
-      WHERE moved_at <= ${windowEnd} OR moved_at IS NULL
-      GROUP BY mission_id, moved_at
+      JOIN report_missions ON report_missions.mission_id = moves.mission_id
+      WHERE moved_at BETWEEN ${windowStart} AND ${windowEnd} OR moved_at = pre_window_move_at
+      GROUP BY moves.mission_id, moved_at
     ),
     stays AS (
       SELECT from_column_id, to_column_id, moved_at, move_count,
         lag(moved_at) OVER move_order AS entered_at,
         lag(CASE WHEN move_count = 1 AND from_column_id IS NOT NULL
-          THEN to_column_id END) OVER move_order AS entered_column_id,
-        count(*) FILTER (WHERE moved_at IS NULL) OVER (PARTITION BY mission_id) AS undated_moves
+          THEN to_column_id END) OVER move_order AS entered_column_id
       FROM instants
       WINDOW move_order AS (PARTITION BY mission_id ORDER BY moved_at)
     )
@@ -90,7 +100,6 @@ function computeSamples(habitatId: string, windowStart: number, windowEnd: numbe
     WHERE moved_at >= ${windowStart}
       AND move_count = 1 AND to_column_id IS NOT NULL
       AND from_column_id = entered_column_id
-      AND undated_moves = 0
   `);
 
   const samples = new Map<string, number[]>();
