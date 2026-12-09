@@ -521,10 +521,10 @@ function recordAdmissionFailure(
   db: ExtractionDbClient,
   work: ExtractionWorkItemRow,
   lease: FirstAttemptLease,
+  error = "Extraction admission failed: original inputs or run intent cannot be verified. An authorized human can request a fresh rerun once the policy is enabled.",
 ): ExtractionRunDisposition {
   const result = createFirstAttempt(db, work, lease);
   if (result.kind === "deduplicated") return result;
-  const error = "Extraction admission failed: original inputs or run intent cannot be verified. An authorized human can request a fresh rerun once the policy is enabled.";
   const attempt = terminalizeAttemptWithClient(db, {
     ...lease,
     workItemId: work.id,
@@ -562,6 +562,12 @@ export function reconcilePendingExtractionFirstAttempt(
     const live = work.policyId ? getPolicyByIdWithClient(tx, work.policyId) : null;
     if (!isLearningLoopGloballyEnabled() || (live && !shouldRunExtraction(live))) {
       return { kind: "skipped", reason: "disabled", policyId: work.policyId } as const;
+    }
+    if (!live) {
+      return recordAdmissionFailure(
+        tx, work, lease,
+        "Extraction admission failed: the original policy is unavailable. An authorized human can start new extraction work under an enabled replacement policy.",
+      );
     }
     const frozen = resolveFrozenFirstAttemptInputs(work, live);
     if (!frozen) return recordAdmissionFailure(tx, work, lease);

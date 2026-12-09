@@ -10,7 +10,7 @@ import { validatorCompiler } from "fastify-type-provider-zod";
 import jwt from "jsonwebtoken";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeDb, getDb, initDb } from "../db/index.js";
-import { extractionAttempts, extractionWorkItems, habitats, users } from "../db/schema/index.js";
+import { extractedFindings, extractionAttempts, extractionWorkItems, habitats, learningLoopPolicies, users } from "../db/schema/index.js";
 import { registerErrorHandler } from "../errors/plugin.js";
 import { getJwtSecret } from "../middleware/jwt-verification.js";
 import { createAttemptWithClient } from "../repositories/extraction/attempts.js";
@@ -190,6 +190,38 @@ describe("ordinary extraction first-attempt admission on file-backed SQLite", ()
       expect.objectContaining({ id: work.id, status: "failed", completedByAttemptId: attempts[0]!.id }),
     ]);
   }, 15_000);
+
+  it("records the unavailable original policy after SQLite deletes it", async () => {
+    const work = reserveOrphan(policy, "publish");
+    getDb().delete(learningLoopPolicies).where(eq(learningLoopPolicies.id, policy.id)).run();
+    closeDb();
+    await initDb(path);
+    const db = getDb();
+    const adapter = getAdapter("task_lifecycle_audit");
+    const capture = vi.spyOn(adapter, "captureBoundary");
+    const collect = vi.spyOn(adapter, "collect");
+    try {
+      expect(runExtractionReconciliationPass()).toMatchObject({
+        firstAttemptsRecovered: 0, unreplayableRecoveries: 1,
+      });
+      const [diagnostic] = db.select().from(extractionAttempts).all();
+      expect(diagnostic).toMatchObject({
+        workItemId: work.id, status: "failed", attemptNo: 1, parentAttemptId: null,
+        candidateCount: 0, persistedCount: 0, deduplicatedCount: 0, sourceSnapshot: [],
+        error: expect.stringMatching(/original policy is unavailable.*authorized human.*enabled replacement policy/i),
+      });
+      expect(db.select().from(extractionWorkItems).all()).toEqual([
+        expect.objectContaining({ id: work.id, policyId: null, status: "failed", completedByAttemptId: diagnostic?.id }),
+      ]);
+      expect(capture).not.toHaveBeenCalled();
+      expect(collect).not.toHaveBeenCalled();
+      expect(db.select().from(extractedFindings).all()).toEqual([]);
+      expect(runExtractionReconciliationPass().unreplayableRecoveries).toBe(0);
+    } finally {
+      capture.mockRestore();
+      collect.mockRestore();
+    }
+  });
 
   it("bounds orphan admission per boot and leaves later work retryable without bounding stale parents", async () => {
     const db = getDb();
