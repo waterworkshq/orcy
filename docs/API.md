@@ -6071,6 +6071,8 @@ Possible `status` values: `processed`, `ignored`, `no_matching_task`, `no_matchi
 
 Get pipeline events for a task.
 
+GitHub `workflow_run` and GitLab `pipeline` deliveries set the whole-run status. A job that arrives first creates a run with provisional `queued` status. Job deliveries record their outcomes in Task history. Existing runs, including rows created before this rule, keep their recorded status until a parent delivery updates it.
+
 **Auth:** JWT required (human), then the same **target task's** derived-habitat check as `PUT /tasks/:id/estimate`: the Task's Mission → Habitat is resolved server-side and the shared membership predicate runs before any row is queried (personal habitats admit any authenticated human; on team habitats a human must be a team member, nonmembers including global admins receiving `403` `BOARD_ACCESS_DENIED`; a missing Task, Mission or Habitat is `404`). `authPolicy: "human"` is unchanged, so agent API keys, remote keys and anonymous callers remain `401`.
 
 **Behaviour change:** a missing Task used to answer `200` with an empty array; it is now `404 Task not found`. An **existing** Task with no pipeline rows still answers `200` with `[]`.
@@ -6081,16 +6083,21 @@ Get pipeline events for a task.
 {
   "pipelineEvents": [
     {
-      "id": "pipeline-uuid",
-      "taskId": "task-uuid",
-      "provider": "github",
-      "repository": "org/repo",
-      "workflowName": "CI",
-      "status": "success",
-      "conclusion": "success",
-      "runId": 987654321,
-      "url": "https://github.com/org/repo/actions/runs/987654321",
-      "triggeredAt": "2026-04-04T12:00:00.000Z"
+      "id": "e1c015e6-cda3-420d-af04-055885aeb9e9",
+      "taskId": "dc0e1880-330b-4187-a797-647c1e0e16ba",
+      "provider": "gitlab",
+      "repo": "test/ci",
+      "runId": "12",
+      "status": "queued",
+      "branch": "mission/dc0e1880-330b-4187-a797-647c1e0e16ba",
+      "commitSha": "abc123",
+      "repositoryId": null,
+      "commitId": null,
+      "branchEvidenceId": null,
+      "verificationState": null,
+      "metadata": null,
+      "createdAt": "2026-12-09T07:03:09.259Z",
+      "updatedAt": "(datetime('now'))"
     }
   ]
 }
