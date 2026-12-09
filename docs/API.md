@@ -739,8 +739,10 @@ List tasks on a habitat with server-side sorting and filtering.
 | `priority` | enum | — | Filter by priority |
 | `search` | string | — | Search across title and description |
 | `assignedAgentId` | uuid | — | Filter by assigned agent |
-| `limit` | integer | 50 | Results per page (1-200) |
-| `offset` | integer | 0 | Skip results |
+| `limit` | integer | — | Results per page (1-200). Omit to return every matching Task (unpaged) |
+| `offset` | integer | 0 | Skip results. Honored with or without `limit`: with no `limit`, returns every matching Task after the offset |
+
+`total` is the count of all Tasks matching the filters, before `limit`/`offset` pagination. An `offset` past the last matching Task returns an empty `tasks` list with that full `total`.
 
 **Response `200`:**
 
