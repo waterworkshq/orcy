@@ -181,12 +181,14 @@ function handlePipelineEvent(args: PipelineEventArgs): { status: string; taskId?
   // Only a parent delivery sets the whole-run status. A job can identify a
   // new run, but its outcome belongs to the Task's event history.
   const runStatus = args.source === "parent" ? args.mappedStatus : undefined;
-  const updateFields: { status?: PipelineEventStatus; commitSha?: string } = {};
-  if (runStatus !== undefined) updateFields.status = runStatus;
-  if (args.commitSha) updateFields.commitSha = args.commitSha;
 
   if (existing) {
-    pipelineRepo.updatePipelineEvent(existing.id, updateFields);
+    if (runStatus !== undefined || args.commitSha) {
+      pipelineRepo.updatePipelineEvent(existing.id, {
+        status: runStatus,
+        commitSha: args.commitSha || undefined,
+      });
+    }
     pipelineRecord = existing;
   } else {
     pipelineRecord = pipelineRepo.createPipelineEvent({

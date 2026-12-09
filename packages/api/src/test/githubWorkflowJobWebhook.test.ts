@@ -122,11 +122,11 @@ describe("CI webhooks (served authenticated Fastify + SQL.js)", () => {
     const sha = "deadbeef1234";
     let res;
     if (provider === "github") {
-      const status = { status: "completed", conclusion: outcome, head_branch: branch, head_sha: sha };
+      const status = { status: "completed", conclusion: outcome, head_branch: branch };
       const repository = { full_name: repo };
       const payload = kind === "parent"
         ? { workflow_run: {
-            ...status, id: runId, name: "CI", repository,
+            ...status, id: runId, name: "CI", repository, head_sha: sha,
             html_url: `https://github.com/${repo}/actions/runs/${runId}`,
           } }
         : { repository, workflow_job: { ...status, id: 99, run_id: runId, name: "unit-tests" } };
@@ -186,7 +186,7 @@ describe("CI webhooks (served authenticated Fastify + SQL.js)", () => {
 
       await deliverCi(app, provider, second, second === "parent" ? parentStatus : jobStatus);
       expect(await readPipelineEvents(app)).toEqual([expect.objectContaining({
-        id: firstRows[0].id, status: parentStatus,
+        id: firstRows[0].id, status: parentStatus, commitSha: "deadbeef1234",
       })]);
       const history = getDb().select().from(taskEvents).where(eq(taskEvents.taskId, taskId)).all();
       expect(history.map((event) => event.metadata?.pipelineStatus).sort()).toEqual(
