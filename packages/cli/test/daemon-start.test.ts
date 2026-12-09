@@ -200,7 +200,7 @@ test('ready daemon remains manageable and an existing live PID is preserved', ()
   try {
     assert.match(readFileSync(join(home, '.orcy/logs/daemon.log'), 'utf8'), /No prior sessions to recover/);
     assert.match(run(home, ['status']).stdout, /running/);
-    const alreadyRunning = run(home, ['start', '--detach']);
+    const alreadyRunning = run(home, ['start', '--detach'], { ORCY_MAX_CONCURRENT: '9cores', ORCY_POLL_INTERVAL: 'bad' });
     assert.equal(alreadyRunning.status, 0);
     assert.match(alreadyRunning.stdout, /already running/);
     assert.equal(Number(readFileSync(pidFile(home), 'utf8')), pid);
@@ -664,7 +664,7 @@ test('detached start applies mixed flag/env/default precedence and lets valid fl
     {
       env: {
         ...baseEnv,
-        ORCY_MAX_CONCURRENT: 'invalid',
+        ORCY_MAX_CONCURRENT: '9cores',
         ORCY_POLL_INTERVAL: '0',
         ORCY_SESSION_TIMEOUT: 'bad',
       },
@@ -684,8 +684,11 @@ test('detached start applies mixed flag/env/default precedence and lets valid fl
   }
 }));
 
-test('invalid effective poll interval or timeout fails cleanly without starting or leaving locks', () => withHome((home) => {
+test('invalid effective env or flag settings fail cleanly before startup side effects', () => withHome((home) => {
   for (const [args, env, pattern] of [
+    [['start'], { ORCY_MAX_CONCURRENT: '9cores' }, /ORCY_MAX_CONCURRENT/],
+    [['start', '--detach'], { ORCY_MAX_CONCURRENT: '1.5' }, /ORCY_MAX_CONCURRENT/],
+    [['start'], { ORCY_MAX_CONCURRENT: '-1' }, /ORCY_MAX_CONCURRENT/],
     [['start'], { ORCY_POLL_INTERVAL: '0' }, /ORCY_POLL_INTERVAL/],
     [['start', '--detach'], { ORCY_POLL_INTERVAL: 'bad' }, /ORCY_POLL_INTERVAL/],
     [['start', '--poll-interval', '-3'], { ORCY_POLL_INTERVAL: '10' }, /--poll-interval/],
@@ -697,33 +700,22 @@ test('invalid effective poll interval or timeout fails cleanly without starting 
     assert.match(result.stderr, pattern);
     assert.equal(existsSync(pidFile(home)), false);
     assert.equal(existsSync(join(home, '.orcy/run/daemon.start.lock')), false);
+    assert.equal(existsSync(join(home, '.orcy/logs/daemon.log')), false);
   }
 }));
 
-test('invalid ORCY_MAX_CONCURRENT warns with env source name and runs with zero local cap', () => withEmptySnapshot(async (home) => {
-  const child = spawn(process.execPath, [cli, 'daemon', 'start'], {
-    env: { ...process.env, HOME: home, ORCY_DAEMON_DIR: join(home, 'data'), ORCY_MAX_CONCURRENT: 'invalid' },
+test('ORCY_MAX_CONCURRENT=0 starts cleanly in no-claim mode', () => withEmptySnapshot(async (home) => {
+  const result = await promisify(execFile)(process.execPath, [cli, 'daemon', 'start', '--detach'], {
+    env: { ...process.env, HOME: home, ORCY_DAEMON_DIR: join(home, 'data'), ORCY_MAX_CONCURRENT: '0' },
+    timeout: 10000,
   });
-  const closed = new Promise<number | null>((resolve) => child.once('close', resolve));
-  let stdout = '';
-  let stderr = '';
-  child.stderr.on('data', (chunk) => { stderr += chunk; });
+  assert.match(result.stdout, /Daemon started/);
+  let pid = Number(readFileSync(pidFile(home), 'utf8'));
   try {
-    await requestDeadline(new Promise<void>((resolve, reject) => {
-      child.once('error', reject);
-      child.once('close', () => reject(new Error(`exited early: ${stderr}`)));
-      child.stdout.on('data', (chunk) => {
-        stdout += chunk;
-        if (stdout.includes('Daemon running')) resolve();
-      });
-    }));
-    assert.ok(stdout.includes('Effective polling cap: 0 (local: 0, registered: unavailable)\n'), stdout);
-    assert.match(stderr, /ORCY_MAX_CONCURRENT did not parse as a number/);
-    child.kill('SIGTERM');
-    assert.equal(await closed, 0);
-    assert.equal(existsSync(pidFile(home)), false);
+    const log = readFileSync(join(home, '.orcy/logs/daemon.log'), 'utf8');
+    assert.ok(log.includes('Effective polling cap: 0 (local: 0, registered: unavailable)\n'), log);
   } finally {
-    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-    await closed;
+    run(home, ['stop']);
+    await waitForExit(pid);
   }
 }));

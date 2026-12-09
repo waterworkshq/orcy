@@ -200,7 +200,7 @@ Daemon process configuration for standalone agent execution.
 | `ORCY_DAEMON_NAME` | `os.hostname()` | Display name for this daemon. Optional. |
 | `ORCY_HABITAT_IDS` | — | Comma-separated habitat UUIDs the daemon serves. Required for standalone daemon. |
 | `ORCY_HEARTBEAT_INTERVAL` | `30` | Heartbeat interval in seconds for `@orcy/daemon` `loadConfig()`. Standalone `orcy daemon start` uses a fixed `30`s heartbeat interval. Optional. |
-| `ORCY_MAX_CONCURRENT` | `4` | Maximum concurrent agent sessions (`orcy daemon start --max-concurrent` overrides). Optional. |
+| `ORCY_MAX_CONCURRENT` | `4` | Maximum concurrent agent sessions (non-negative integer; `orcy daemon start --max-concurrent` overrides). Optional. |
 | `ORCY_POLL_INTERVAL` | `30` | Poll interval in seconds (`1`–`2147483`; `orcy daemon start --poll-interval` overrides). Optional. |
 | `ORCY_SESSION_TIMEOUT` | `600` | Session inactivity timeout in seconds (`1`–`2147483`; `orcy daemon start --timeout` overrides). Optional. |
 

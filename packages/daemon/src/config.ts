@@ -32,6 +32,22 @@ export interface DaemonStartSettings {
   sessionTimeoutSeconds: number;
 }
 
+function parseNonNegativeSafeInt(raw: string, source: string): number {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(
+      `Invalid ${source} value "${raw}": must be a non-negative integer.`,
+    );
+  }
+  const value = Number(trimmed);
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new Error(
+      `Invalid ${source} value "${raw}": must be a non-negative safe integer.`,
+    );
+  }
+  return value;
+}
+
 function parsePositiveSeconds(raw: string, source: string): number {
   const trimmed = raw.trim();
   if (!/^\d+$/.test(trimmed)) {
@@ -62,7 +78,7 @@ export function resolveDaemonStartSettings(
     maxConcurrent = parseInt(options.maxConcurrent, 10);
     maxConcurrentSource = "--max-concurrent";
   } else if (env.ORCY_MAX_CONCURRENT) {
-    maxConcurrent = parseInt(env.ORCY_MAX_CONCURRENT, 10);
+    maxConcurrent = parseNonNegativeSafeInt(env.ORCY_MAX_CONCURRENT, "ORCY_MAX_CONCURRENT");
     maxConcurrentSource = "ORCY_MAX_CONCURRENT";
   }
 

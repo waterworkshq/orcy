@@ -109,7 +109,7 @@ describe("config", () => {
         resolveDaemonStartSettings(
           { maxConcurrent: "2", pollInterval: "5", timeout: "45" },
           {
-            ORCY_MAX_CONCURRENT: "invalid",
+            ORCY_MAX_CONCURRENT: "9cores",
             ORCY_POLL_INTERVAL: "0",
             ORCY_SESSION_TIMEOUT: "-10",
           },
@@ -120,6 +120,21 @@ describe("config", () => {
         pollIntervalSeconds: 5,
         sessionTimeoutSeconds: 45,
       });
+    });
+
+    it("accepts 0 for ORCY_MAX_CONCURRENT and rejects non-integer or negative values", async () => {
+      const { resolveDaemonStartSettings } = await import("../src/config.js");
+      expect(resolveDaemonStartSettings({}, { ORCY_MAX_CONCURRENT: "0" })).toEqual({
+        maxConcurrent: 0,
+        maxConcurrentSource: "ORCY_MAX_CONCURRENT",
+        pollIntervalSeconds: 30,
+        sessionTimeoutSeconds: 600,
+      });
+      for (const bad of ["9cores", "1.5", "-1", "invalid", "   ", "9007199254740992"]) {
+        expect(() =>
+          resolveDaemonStartSettings({}, { ORCY_MAX_CONCURRENT: bad }),
+        ).toThrow(/ORCY_MAX_CONCURRENT/);
+      }
     });
 
     it("rejects invalid effective poll interval and timeout values with source diagnostics", async () => {

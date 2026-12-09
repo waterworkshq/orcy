@@ -252,12 +252,6 @@ export function registerDaemonCommands(program: any) {
           pollInterval?: string;
           timeout?: string;
         }) => {
-          const startSettings = resolveDaemonStartSettings({
-            maxConcurrent: options.maxConcurrent,
-            pollInterval: options.pollInterval,
-            timeout: options.timeout,
-          });
-
           if (options.detach) {
             const existingPid = readPid();
             if (existingPid && isRunning(existingPid)) {
@@ -265,6 +259,12 @@ export function registerDaemonCommands(program: any) {
               console.log(`Daemon already running (pid ${existingPid})`);
               return;
             }
+
+            resolveDaemonStartSettings({
+              maxConcurrent: options.maxConcurrent,
+              pollInterval: options.pollInterval,
+              timeout: options.timeout,
+            });
 
             const args = [CLI_ENTRY, "daemon", "start"];
             const reservationToken = randomUUID();
@@ -330,6 +330,11 @@ export function registerDaemonCommands(program: any) {
             return;
           }
 
+          const startSettings = resolveDaemonStartSettings({
+            maxConcurrent: options.maxConcurrent,
+            pollInterval: options.pollInterval,
+            timeout: options.timeout,
+          });
           const detachedChild = process.env.ORCY_DAEMON_DETACHED_START === "1";
           const suppliedToken = process.env.ORCY_DAEMON_START_TOKEN;
           delete process.env.ORCY_DAEMON_START_TOKEN;
