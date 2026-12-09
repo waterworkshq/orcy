@@ -213,6 +213,11 @@ describe("published docs keep saying these settings cannot be changed from the a
     expect(row).toContain("**Known limitation.**");
     expect(row).toContain("`gitWorktreeSettings`");
     expect(row).toContain("`automationSettings.executeActions`");
+    // No reader honors `autoCleanup` until daemon sessions clean up their own
+    // worktrees; the register must keep saying so.
+    expect(row).toContain("`gitWorktreeSettings.autoCleanup`");
+    expect(row).toContain("informational only");
+    expect(row).toContain("issues/324");
   });
 
   it("docs/API.md names both keys as dropped by PATCH /habitats/:id", () => {

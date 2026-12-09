@@ -4,6 +4,11 @@ interface WorktreeTabProps {
   boardGitWorktreeSettings: GitWorktreeSettings | null;
 }
 
+/** The value exactly as stored. Stored JSON is not validated, so anything but true or false is not a saved preference. */
+function savedSwitch(value: unknown): string {
+  return value === true ? "On" : value === false ? "Off" : "Not set";
+}
+
 /**
  * The Habitat's saved worktree settings, read-only.
  *
@@ -63,11 +68,9 @@ export function WorktreeTab({ boardGitWorktreeSettings: settings }: WorktreeTabP
             </p>
           </div>
           <div>
-            <p className="text-sm font-medium">
-              Auto Cleanup: {settings.autoCleanup !== false ? "On" : "Off"}
-            </p>
+            <p className="text-sm font-medium">Auto Cleanup: {savedSwitch(settings.autoCleanup)}</p>
             <p className="text-xs text-muted-foreground">
-              Remove worktree directories after sessions complete.
+              Saved preference only. Nothing in orcy reads it.
             </p>
           </div>
         </>

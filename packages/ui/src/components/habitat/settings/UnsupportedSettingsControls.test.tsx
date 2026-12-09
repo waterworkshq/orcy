@@ -262,9 +262,10 @@ const input = (label: string) => screen.getByLabelText(label) as HTMLInputElemen
 const executionSwitch = () =>
   screen.queryByRole("switch", { name: "Toggle automation action execution" });
 const executionNotice = () => screen.getByTestId("automation-execution-unavailable").textContent;
-const EXECUTION_ON = "Action execution is on. It can’t be changed from this screen.";
+// Scoped to the Habitat: the executor also has a global env layer the UI cannot see.
+const EXECUTION_ON = "Action execution is on for this Habitat. It can’t be changed from this screen.";
 const EXECUTION_OFF =
-  "Action execution is off — rules will match but not fire actions. It can’t be changed from this screen.";
+  "Action execution is off for this Habitat — rules will match but not fire actions. It can’t be changed from this screen.";
 
 describe("mounted Habitat Settings for writes the served route discards", () => {
   it("Worktree set: writes nothing and reports nothing while no worktree settings are saved", async () => {
@@ -338,6 +339,28 @@ describe("mounted Habitat Settings for writes the served route discards", () => 
     expect(input("Repository Path").value).toBe("/srv/orcy/repo");
     expect(input("Branch Prefix").value).toBe("orcy/");
   });
+
+  // `autoCleanup` has no reader in the API or the daemon, so the tab states
+  // the stored value and nothing about what it does.
+  it.each([
+    { stored: "true", settings: SAVED_WORKTREE, shown: "On" },
+    { stored: "false", settings: { ...SAVED_WORKTREE, autoCleanup: false }, shown: "Off" },
+    {
+      stored: "omitted",
+      settings: { repoPath: SAVED_WORKTREE.repoPath, branchPrefix: SAVED_WORKTREE.branchPrefix },
+      shown: "Not set",
+    },
+  ])(
+    "shows a saved autoCleanup of $stored exactly as stored and promises nothing for it",
+    async ({ settings, shown }) => {
+      const habitatId = seedHabitat({ gitWorktreeSettings: settings });
+      await openSettings(habitatId, "Worktree");
+
+      expect(screen.getByText(`Auto Cleanup: ${shown}`)).toBeTruthy();
+      expect(screen.getByText("Saved preference only. Nothing in orcy reads it.")).toBeTruthy();
+      expect(patches()).toEqual([]);
+    },
+  );
 
   it("Automation execution off: writes nothing and reports nothing while the saved state is enabled", async () => {
     // No stored automationSettings: action execution is enabled by default.

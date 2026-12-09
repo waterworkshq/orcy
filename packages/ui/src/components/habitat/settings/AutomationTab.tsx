@@ -193,8 +193,8 @@ export const AutomationTab = forwardRef<AutomationTabHandle, AutomationTabProps>
           </p>
           <p data-testid="automation-execution-unavailable" className="text-xs mt-2">
             {executeActions
-              ? "Action execution is on."
-              : "Action execution is off — rules will match but not fire actions."}{" "}
+              ? "Action execution is on for this Habitat."
+              : "Action execution is off for this Habitat — rules will match but not fire actions."}{" "}
             It can’t be changed from this screen.
           </p>
         </div>
