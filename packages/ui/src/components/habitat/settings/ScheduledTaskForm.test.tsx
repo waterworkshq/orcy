@@ -539,6 +539,7 @@ describe("ScheduledTaskForm", () => {
       ["2026-10-18T13:00", "2026-10-18T13:00"],
       ["2026-10-19", "2026-10-19T00:00"],
       ["2026-12-11T24:00:00", "2026-12-12T00:00"],
+      ["0026-12-11T24:00:00", "0026-12-12T00:00"],
     ])("shows %s as UTC wall time %s in the mounted control", (scheduledAt, wallTime) => {
       const input = renderOnce(scheduledAt);
       expect(input.value).toBe(wallTime);

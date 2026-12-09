@@ -109,7 +109,11 @@ function utcWallTimeValue(value: string | null | undefined): string {
         (naive[6] === undefined || /^0+$/.test(naive[6])) &&
         (naive[7] === undefined || /^0+$/.test(naive[7]));
       if (!endOfDay) return value;
-      return formatUtcWall(new Date(Date.UTC(Number(naive[1]), Number(naive[2]) - 1, Number(naive[3])) + 86_400_000));
+      // Build from the ISO text, not Date.UTC, which maps years 0000-0099
+      // into the 1900s; setUTCDate then rolls over month/year boundaries.
+      const nextMidnight = new Date(`${naive[1]}-${naive[2]}-${naive[3]}T00:00:00Z`);
+      nextMidnight.setUTCDate(nextMidnight.getUTCDate() + 1);
+      return formatUtcWall(nextMidnight);
     }
     if (Number(naive[4]) > 24) return value;
     return `${trimmed.slice(0, 10)}T${trimmed.slice(11, 16)}`;
