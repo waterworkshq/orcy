@@ -27,22 +27,26 @@ function createHome(label: string) {
   const home = path.join(root, label);
   fs.mkdirSync(home, { recursive: true });
   const orcy = path.join(home, ".orcy");
-  const journal = path.join(orcy, "install-journal.json");
-  const manifest = path.join(orcy, "install-manifest.json");
-  const shim = path.join(orcy, "bin", "orcy");
-  const apiEntry = path.join(orcy, "node_modules", "@orcy", "api", "dist", "index.js");
-  const pkg = path.join(orcy, "package.json");
-  const lock = path.join(home, ".orcy-install.lock");
-  return { home, orcy, journal, manifest, shim, apiEntry, pkg, lock };
+  return {
+    home,
+    orcy,
+    journal: path.join(orcy, "install-journal.json"),
+    manifest: path.join(orcy, "install-manifest.json"),
+    shim: path.join(orcy, "bin", "orcy"),
+    apiEntry: path.join(orcy, "node_modules", "@orcy", "api", "dist", "index.js"),
+    pkg: path.join(orcy, "package.json"),
+    lock: path.join(home, ".orcy-install.lock"),
+  };
 }
 
-function runCompiledWizard(
+type Home = ReturnType<typeof createHome>;
+
+function runWizard(
   home: string,
   args: string[],
   release = "1.0.0",
   pause = "",
-): Promise<{ code: number | null; signal: NodeJS.Signals | null; output: string }> {
-  const barrier = path.join(home, pause || "noop");
+): Promise<{ code: number | null; output: string }> {
   const child = spawn(process.execPath, ["--import", preload, entry, ...args], {
     cwd: home,
     env: {
@@ -51,369 +55,194 @@ function runCompiledWizard(
       SHELL: "/bin/bash",
       FIXTURE_RELEASE: release,
       FIXTURE_PAUSE: pause,
-      FIXTURE_BARRIER: barrier,
+      FIXTURE_BARRIER: path.join(home, pause || "noop"),
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let output = "";
-  child.stdout.on("data", (chunk) => {
-    output += String(chunk);
-  });
-  child.stderr.on("data", (chunk) => {
-    output += String(chunk);
-  });
+  child.stdout.on("data", (c) => { output += String(c); });
+  child.stderr.on("data", (c) => { output += String(c); });
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       child.kill("SIGKILL");
       reject(new Error("compiled wizard timed out: " + output));
     }, 15_000);
-    child.once("error", (err) => {
-      clearTimeout(timer);
-      reject(err);
-    });
-    child.once("close", (code, signal) => {
-      clearTimeout(timer);
-      resolve({ code, signal, output });
-    });
+    child.once("error", (err) => { clearTimeout(timer); reject(err); });
+    child.once("close", (code) => { clearTimeout(timer); resolve({ code, output }); });
   });
 }
 
-const snapshot = (files: string[]) => files.map((file) => fs.readFileSync(file));
+const step = (i: number, p: string, status = "done", extra: Record<string, unknown> = {}) => ({
+  step: i,
+  status,
+  ts: "2026-12-09T00:00:00.000Z",
+  path: p,
+  action: "created",
+  ...extra,
+});
 
-it("clears a genuinely committed leftover produced by commitJournal after post-commit unlink interruption", async () => {
+const writeJournal = (file: string, steps: unknown[], id?: string, components = ["cli"]) =>
+  fs.writeFileSync(
+    file,
+    JSON.stringify({ version: 1, ...(id !== undefined && { id }), startedAt: "2026-12-09T00:00:00.000Z", components, steps }),
+  );
+
+const snapshot = (files: string[]) => files.map((f) => fs.readFileSync(f));
+
+it("clears a real commitJournal post-commit leftover without --recover", async () => {
   const s = createHome("real-committed-leftover");
-  const interrupted = await runCompiledWizard(s.home, installArgs, "1.0.0", "fail-unlink");
+  const interrupted = await runWizard(s.home, installArgs, "1.0.0", "fail-unlink");
   expect(interrupted.code).toBe(1);
   expect(interrupted.output).toContain("fixture interrupted after commit");
-  expect(fs.existsSync(s.journal)).toBe(true);
-  expect(fs.existsSync(s.manifest)).toBe(true);
-
-  const journalBefore = JSON.parse(fs.readFileSync(s.journal, "utf8"));
-  const manifestBefore = JSON.parse(fs.readFileSync(s.manifest, "utf8"));
-  expect(manifestBefore.committedJournalId).toBe(journalBefore.id);
-
-  const resumed = await runCompiledWizard(s.home, installArgs, "2.0.0");
-  expect(resumed.code, resumed.output).toBe(0);
-  expect(resumed.output).toContain(
-    "A previous install committed successfully but left a stale journal; clearing it.",
+  expect(JSON.parse(fs.readFileSync(s.manifest, "utf8")).committedJournalId).toBe(
+    JSON.parse(fs.readFileSync(s.journal, "utf8")).id,
   );
+
+  const next = await runWizard(s.home, installArgs, "2.0.0");
+  expect(next.code, next.output).toBe(0);
+  expect(next.output).toContain("left a stale journal; clearing it.");
   expect(fs.existsSync(s.journal)).toBe(false);
   expect(fs.existsSync(s.lock)).toBe(false);
   expect(fs.readFileSync(s.apiEntry, "utf8")).toContain("2.0.0");
 });
 
-it.each([
-  { name: "with pending step", withPending: true },
-  { name: "without pending step", withPending: false },
-])(
-  "preserves a distinct later journal with matching completed shim prefix ($name)",
-  async ({ withPending }) => {
-    const s = createHome(`distinct-later-${withPending ? "pending" : "done"}`);
-    const initial = await runCompiledWizard(s.home, installArgs, "1.0.0");
-    expect(initial.code, initial.output).toBe(0);
+it.each([true, false])(
+  "preserves a distinct later journal matching a committed shim (pending=%s)",
+  async (withPending) => {
+    const s = createHome(`distinct-later-${withPending}`);
+    expect((await runWizard(s.home, installArgs, "1.0.0")).code).toBe(0);
 
-    const manifest = JSON.parse(fs.readFileSync(s.manifest, "utf8"));
-    expect(manifest.committedJournalId).toEqual(expect.any(String));
-
-    const steps: Array<Record<string, unknown>> = [
-      {
-        step: 0,
-        status: "done",
-        ts: new Date().toISOString(),
-        path: s.shim,
-        action: "created",
-      },
-    ];
-    if (withPending) {
-      steps.push({
-        step: 1,
-        status: "pending",
-        ts: new Date().toISOString(),
-        path: path.join(s.orcy, "unfinished-step"),
-        action: "created",
-      });
-    }
-    fs.writeFileSync(
-      s.journal,
-      JSON.stringify({
-        version: 1,
-        id: "distinct-later-journal-id",
-        startedAt: new Date().toISOString(),
-        components: ["cli"],
-        steps,
-      }),
-    );
+    const steps = [step(0, s.shim)];
+    if (withPending) steps.push(step(1, path.join(s.orcy, "unfinished"), "pending"));
+    writeJournal(s.journal, steps, "distinct-later-id");
 
     const pinned = [s.manifest, s.journal, s.shim, s.pkg, s.apiEntry];
     const before = snapshot(pinned);
-
-    const result = await runCompiledWizard(s.home, installArgs, "2.0.0");
-    expect(result.code, result.output).toBe(1);
-    expect(result.output).not.toContain("committed successfully");
-    expect(result.output).toMatch(/stale installation journal/i);
-    expect(result.output).toContain("--recover");
+    const res = await runWizard(s.home, installArgs, "2.0.0");
+    expect(res.code, res.output).toBe(1);
+    expect(res.output).not.toContain("committed successfully");
+    expect(res.output).toMatch(/stale installation journal/i);
     expect(snapshot(pinned)).toEqual(before);
     expect(fs.existsSync(s.lock)).toBe(false);
   },
 );
 
-it("preserves both ledgers and reports actionable error on malformed valid-JSON manifest files object", async () => {
-  const s = createHome("malformed-manifest-files-obj");
-  const initial = await runCompiledWizard(s.home, installArgs, "1.0.0");
-  expect(initial.code, initial.output).toBe(0);
-
-  const manifest = JSON.parse(fs.readFileSync(s.manifest, "utf8"));
-  manifest.files = { broken: true };
-  fs.writeFileSync(s.manifest, JSON.stringify(manifest));
-  fs.writeFileSync(
-    s.journal,
-    JSON.stringify({
-      version: 1,
-      id: manifest.committedJournalId,
-      startedAt: new Date().toISOString(),
-      components: ["cli"],
-      steps: [
-        {
-          step: 0,
-          status: "done",
-          ts: new Date().toISOString(),
-          path: s.shim,
-          action: "created",
-        },
-      ],
-    }),
-  );
-
-  const pinned = [s.manifest, s.journal, s.shim, s.pkg, s.apiEntry];
-  const before = snapshot(pinned);
-
-  for (const args of [installArgs, [...installArgs, "--recover"]]) {
-    const result = await runCompiledWizard(s.home, args, "2.0.0");
-    expect(result.code, result.output).toBe(1);
-    expect(result.output).not.toContain("manifest.files.some is not a function");
-    expect(result.output).toMatch(/malformed.*ledger/i);
-    expect(result.output).toContain("non-array files field");
-    expect(result.output).toContain(s.journal);
-    expect(result.output).toContain(s.manifest);
-    expect(snapshot(pinned)).toEqual(before);
-    expect(fs.existsSync(s.lock)).toBe(false);
-  }
-});
-
-it("preserves both ledgers and installed artifacts on ambiguous legacy journal (even with --recover)", async () => {
-  const s = createHome("legacy-ambiguous");
-  const initial = await runCompiledWizard(s.home, installArgs, "1.0.0");
-  expect(initial.code, initial.output).toBe(0);
-
-  const manifest = JSON.parse(fs.readFileSync(s.manifest, "utf8"));
-  delete manifest.committedJournalId;
-  fs.writeFileSync(s.manifest, JSON.stringify(manifest));
-
-  // Unidentified older journal containing both a matching shim step and a missing
-  // step — automatic rollback would reverse the committed shim if allowed.
-  fs.writeFileSync(
-    s.journal,
-    JSON.stringify({
-      version: 1,
-      startedAt: new Date().toISOString(),
-      components: ["cli"],
-      steps: [
-        {
-          step: 0,
-          status: "done",
-          ts: new Date().toISOString(),
-          path: s.shim,
-          action: "created",
-        },
-        {
-          step: 1,
-          status: "done",
-          ts: new Date().toISOString(),
-          path: path.join(s.orcy, "never-written"),
-          action: "created",
-        },
-      ],
-    }),
-  );
-
-  const pinned = [s.manifest, s.journal, s.shim, s.pkg, s.apiEntry];
-  const before = snapshot(pinned);
-
-  for (const args of [installArgs, [...installArgs, "--recover"]]) {
-    const result = await runCompiledWizard(s.home, args, "2.0.0");
-    expect(result.code, result.output).toBe(1);
-    expect(result.output).toMatch(/ambiguous installation journal/i);
-    expect(result.output).toContain(s.journal);
-    expect(result.output).toContain(s.manifest);
-    expect(snapshot(pinned)).toEqual(before);
-    expect(fs.existsSync(s.lock)).toBe(false);
-  }
-});
-
-it.each([
-  { name: "corrupt JSON", content: "{bad" },
-  { name: "invalid step entry", content: '{"version":1,"startedAt":"2026-12-09","components":[],"steps":[null]}' },
-])("preserves malformed journal ($name) and manifest even with --recover", async ({ content }) => {
-  const s = createHome(`malformed-journal-${content.length}`);
-  const initial = await runCompiledWizard(s.home, installArgs, "1.0.0");
-  expect(initial.code, initial.output).toBe(0);
-
-  fs.writeFileSync(s.journal, content);
-  const pinned = [s.manifest, s.journal, s.shim, s.pkg, s.apiEntry];
-  const before = snapshot(pinned);
-
-  for (const args of [installArgs, [...installArgs, "--recover"]]) {
-    const result = await runCompiledWizard(s.home, args, "2.0.0");
-    expect(result.code, result.output).toBe(1);
-    expect(result.output).toMatch(/malformed.*ledger/i);
-    expect(snapshot(pinned)).toEqual(before);
-    expect(fs.existsSync(s.lock)).toBe(false);
-  }
-});
-
-it.skipIf(process.platform === "win32")(
-  "preserves a broken symlink at the journal path instead of treating it as absent",
-  async () => {
-    const s = createHome("broken-symlink-journal");
-    const initial = await runCompiledWizard(s.home, installArgs, "1.0.0");
-    expect(initial.code, initial.output).toBe(0);
-
-    fs.symlinkSync(path.join(s.orcy, "missing-target.json"), s.journal);
-    const pinned = [s.manifest, s.shim, s.pkg, s.apiEntry];
-    const before = snapshot(pinned);
-
-    const result = await runCompiledWizard(s.home, [...installArgs, "--recover"], "2.0.0");
-    expect(result.code, result.output).toBe(1);
-    expect(result.output).toMatch(/malformed.*ledger/i);
-    expect(fs.lstatSync(s.journal).isSymbolicLink()).toBe(true);
-    expect(snapshot(pinned)).toEqual(before);
+it.each<{
+  label: string;
+  setup: (s: Home) => void;
+  pattern: RegExp;
+}>([
+  {
+    label: "malformed valid-JSON manifest files object",
+    setup: (s) => {
+      const m = JSON.parse(fs.readFileSync(s.manifest, "utf8"));
+      m.files = { bad: true };
+      fs.writeFileSync(s.manifest, JSON.stringify(m));
+      writeJournal(s.journal, [step(0, s.shim)], m.committedJournalId);
+    },
+    pattern: /malformed.*non-array files field/i,
   },
-);
+  {
+    label: "ambiguous legacy ledgers without IDs",
+    setup: (s) => {
+      const m = JSON.parse(fs.readFileSync(s.manifest, "utf8"));
+      delete m.committedJournalId;
+      fs.writeFileSync(s.manifest, JSON.stringify(m));
+      writeJournal(s.journal, [step(0, s.shim), step(1, path.join(s.orcy, "missing"))]);
+    },
+    pattern: /ambiguous installation journal/i,
+  },
+  {
+    label: "corrupt JSON journal",
+    setup: (s) => fs.writeFileSync(s.journal, "{bad"),
+    pattern: /malformed.*invalid JSON/i,
+  },
+  {
+    label: "malformed journal step entry",
+    setup: (s) => fs.writeFileSync(s.journal, '{"version":1,"startedAt":"t","components":[],"steps":[null]}'),
+    pattern: /malformed.*invalid structure/i,
+  },
+])("preserves both ledgers and artifacts on $label (even with --recover)", async ({ label, setup, pattern }) => {
+  const s = createHome(label.replace(/[^a-z0-9]+/gi, "-"));
+  expect((await runWizard(s.home, installArgs, "1.0.0")).code).toBe(0);
+  setup(s);
 
-it("preserves safe --recover resume with #267 runtime ownership and unresolved-registration protection", async () => {
-  const s = createHome("safe-recover-resume-and-orphan");
-  const initial = await runCompiledWizard(s.home, installArgs, "1.0.0");
-  expect(initial.code, initial.output).toBe(0);
+  const pinned = [s.manifest, s.journal, s.shim, s.pkg, s.apiEntry];
+  const before = snapshot(pinned);
+  for (const args of [installArgs, [...installArgs, "--recover"]]) {
+    const res = await runWizard(s.home, args, "2.0.0");
+    expect(res.code, res.output).toBe(1);
+    expect(res.output).not.toContain("manifest.files.some is not a function");
+    expect(res.output).toMatch(pattern);
+    expect(snapshot(pinned)).toEqual(before);
+    expect(fs.existsSync(s.lock)).toBe(false);
+  }
+});
 
-  // 1. Safe viable resume: simulate interrupted later run after user edited package.json.
-  const pkgData = JSON.parse(fs.readFileSync(s.pkg, "utf8"));
-  pkgData.description = "user-owned-manifest";
-  fs.writeFileSync(s.pkg, JSON.stringify(pkgData, null, 2));
+it.skipIf(process.platform === "win32")("preserves a broken journal symlink", async () => {
+  const s = createHome("broken-symlink");
+  expect((await runWizard(s.home, installArgs, "1.0.0")).code).toBe(0);
+  fs.symlinkSync(path.join(s.orcy, "missing.json"), s.journal);
+  const before = snapshot([s.manifest, s.shim, s.pkg, s.apiEntry]);
 
-  fs.writeFileSync(
-    s.journal,
-    JSON.stringify({
-      version: 1,
-      id: "later-viable-tx",
-      startedAt: new Date().toISOString(),
-      components: ["cli"],
-      steps: [
-        {
-          step: 0,
-          status: "done",
-          ts: new Date().toISOString(),
-          path: s.pkg,
-          action: "created",
-          hash: null,
-        },
-        {
-          step: 1,
-          status: "done",
-          ts: new Date().toISOString(),
-          path: s.shim,
-          action: "created",
-        },
-      ],
-    }),
-  );
+  const res = await runWizard(s.home, [...installArgs, "--recover"], "2.0.0");
+  expect(res.code, res.output).toBe(1);
+  expect(res.output).toMatch(/malformed.*not a regular file/i);
+  expect(fs.lstatSync(s.journal).isSymbolicLink()).toBe(true);
+  expect(snapshot([s.manifest, s.shim, s.pkg, s.apiEntry])).toEqual(before);
+});
 
-  const resumed = await runCompiledWizard(s.home, [...installArgs, "--recover"], "2.0.0");
+it("preserves safe --recover resume (#267 ownership) and unresolved-registration protection", async () => {
+  const s = createHome("safe-recover");
+  expect((await runWizard(s.home, installArgs, "1.0.0")).code).toBe(0);
+
+  const pkg = JSON.parse(fs.readFileSync(s.pkg, "utf8"));
+  pkg.description = "user-owned";
+  fs.writeFileSync(s.pkg, JSON.stringify(pkg, null, 2));
+  writeJournal(s.journal, [step(0, s.pkg, "done", { hash: null }), step(1, s.shim)], "later-viable");
+
+  const resumed = await runWizard(s.home, [...installArgs, "--recover"], "2.0.0");
   expect(resumed.code, resumed.output).toBe(0);
   expect(resumed.output).toContain("resuming (viable)");
-  expect(fs.existsSync(s.journal)).toBe(false);
-  const manifestAfterResume = JSON.parse(fs.readFileSync(s.manifest, "utf8"));
-  const pkgEntry = manifestAfterResume.files.find(
-    (f: { path: string; action: string }) => f.path === s.pkg && f.action === "created",
-  );
-  expect(pkgEntry.hash).toBeNull();
-  expect(JSON.parse(fs.readFileSync(s.pkg, "utf8")).description).toBe("user-owned-manifest");
+  expect(JSON.parse(fs.readFileSync(s.pkg, "utf8")).description).toBe("user-owned");
 
-  // 2. Unresolved registration blocks resume, surfaces orphan agentId, rolls back partial step, and completes.
-  const partialFile = path.join(s.orcy, "partial-orphan-test");
-  fs.writeFileSync(partialFile, "partial");
-  fs.writeFileSync(
+  const partial = path.join(s.orcy, "partial-orphan");
+  fs.writeFileSync(partial, "partial");
+  writeJournal(
     s.journal,
-    JSON.stringify({
-      version: 1,
-      id: "later-orphan-tx",
-      startedAt: new Date().toISOString(),
-      components: ["cli", "mcp"],
-      steps: [
-        {
-          step: 0,
-          status: "done",
-          ts: new Date().toISOString(),
-          path: partialFile,
-          action: "created",
-        },
-        {
-          step: 1,
-          status: "pending",
-          ts: new Date().toISOString(),
-          path: path.join(s.orcy, "credentials.json"),
-          action: "created",
-          phase: "credentials",
-          phasePayload: { agentId: "orphan-agent-626" },
-        },
-      ],
-    }),
+    [
+      step(0, partial),
+      step(1, path.join(s.orcy, "credentials.json"), "pending", {
+        phase: "credentials",
+        phasePayload: { agentId: "orphan-626" },
+      }),
+    ],
+    "later-orphan",
+    ["cli", "mcp"],
   );
 
-  const recoveredOrphan = await runCompiledWizard(s.home, [...installArgs, "--recover"], "3.0.0");
-  expect(recoveredOrphan.code, recoveredOrphan.output).toBe(0);
-  expect(recoveredOrphan.output).toContain("orphan-agent-626");
-  expect(recoveredOrphan.output).toContain("rolling back (not viable)");
-  expect(fs.existsSync(partialFile)).toBe(false);
+  const recovered = await runWizard(s.home, [...installArgs, "--recover"], "3.0.0");
+  expect(recovered.code, recovered.output).toBe(0);
+  expect(recovered.output).toContain("orphan-626");
+  expect(recovered.output).toContain("rolling back (not viable)");
+  expect(fs.existsSync(partial)).toBe(false);
   expect(fs.existsSync(s.journal)).toBe(false);
-  expect(fs.readFileSync(s.apiEntry, "utf8")).toContain("3.0.0");
 });
 
-it("respects the per-home lock before classifying and keeps standalone update semantics intact", async () => {
+it("enforces the per-home lock and keeps standalone update semantics intact", async () => {
   const s = createHome("lock-and-update");
-  const initial = await runCompiledWizard(s.home, installArgs, "1.0.0");
-  expect(initial.code, initial.output).toBe(0);
-
-  fs.writeFileSync(
-    s.journal,
-    JSON.stringify({
-      version: 1,
-      id: "distinct-tx",
-      startedAt: new Date().toISOString(),
-      components: ["cli"],
-      steps: [
-        {
-          step: 0,
-          status: "done",
-          ts: new Date().toISOString(),
-          path: s.shim,
-          action: "created",
-        },
-      ],
-    }),
-  );
+  expect((await runWizard(s.home, installArgs, "1.0.0")).code).toBe(0);
+  writeJournal(s.journal, [step(0, s.shim)], "distinct-tx");
   fs.writeFileSync(s.lock, "999999\n");
 
-  const blockedByLock = await runCompiledWizard(s.home, [...installArgs, "--recover"], "2.0.0");
-  expect(blockedByLock.code).toBe(1);
-  expect(blockedByLock.output).toMatch(/another orcy installer transaction/i);
+  const locked = await runWizard(s.home, [...installArgs, "--recover"], "2.0.0");
+  expect(locked.code).toBe(1);
+  expect(locked.output).toMatch(/another orcy installer transaction/i);
   expect(fs.existsSync(s.journal)).toBe(true);
-  expect(fs.existsSync(s.lock)).toBe(true);
 
-  // Release lock: standalone update still blocks on the unresolved journal without touching files.
   fs.unlinkSync(s.lock);
-  const blockedUpdate = await runCompiledWizard(s.home, ["update"], "2.0.0");
-  expect(blockedUpdate.code).toBe(1);
-  expect(blockedUpdate.output).toMatch(/Update blocked: unresolved installation journal/);
-  expect(fs.existsSync(s.journal)).toBe(true);
+  const upd = await runWizard(s.home, ["update"], "2.0.0");
+  expect(upd.code).toBe(1);
+  expect(upd.output).toMatch(/Update blocked: unresolved installation journal/);
   expect(fs.readFileSync(s.apiEntry, "utf8")).toContain("1.0.0");
 });

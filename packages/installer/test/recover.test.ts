@@ -171,174 +171,32 @@ describe("resolveAction — --recover dispatch", () => {
 });
 
 describe("T2.5 — both-files post-commit leftover requires durable commit proof", () => {
-  it("a journal whose id matches manifest.committedJournalId is cleared without recovery (no throw even without --recover)", async () => {
+  it("clears a journal whose id matches manifest.committedJournalId without --recover, and rejects mismatches", async () => {
     const { manifestPath } = await import("./helpers/setup.js");
     const binPath = path.join(orcyHome(), "bin", "orcy");
     fs.mkdirSync(path.dirname(binPath), { recursive: true });
     fs.writeFileSync(binPath, "bin", "utf-8");
     const txId = "committed-tx-001";
-    fs.writeFileSync(
-      manifestPath(),
-      JSON.stringify({
-        version: 1,
-        installedAt: new Date().toISOString(),
-        committedJournalId: txId,
-        components: ["cli"],
-        files: [{ path: binPath, action: "created" }],
-      }),
-      "utf-8",
-    );
-    fs.writeFileSync(
-      journalPath(),
-      JSON.stringify({
-        version: 1,
-        id: txId,
-        startedAt: new Date().toISOString(),
-        components: ["cli"],
-        steps: [
-          {
-            step: 0,
-            status: "done",
-            ts: new Date().toISOString(),
-            path: binPath,
-            action: "created",
-          },
-        ],
-      }),
-      "utf-8",
-    );
-
-    await expect(wizard(nonInteractive)).resolves.toBeUndefined();
-
-    expect(fs.existsSync(journalPath()), "stale journal cleared").toBe(false);
-  });
-
-  it("a distinct later journal with matching completed step and pending step is NOT finalized without --recover", async () => {
-    const { manifestPath } = await import("./helpers/setup.js");
-    const binPath = path.join(orcyHome(), "bin", "orcy");
-    fs.mkdirSync(path.dirname(binPath), { recursive: true });
-    fs.writeFileSync(binPath, "bin", "utf-8");
-    const manifestRaw = JSON.stringify({
+    const manifest = {
       version: 1,
       installedAt: new Date().toISOString(),
-      committedJournalId: "tx-committed-1",
+      committedJournalId: txId,
       components: ["cli"],
       files: [{ path: binPath, action: "created" }],
-    });
-    const journalRaw = JSON.stringify({
+    };
+    const journal = {
       version: 1,
-      id: "tx-later-2",
+      id: txId,
       startedAt: new Date().toISOString(),
       components: ["cli"],
-      steps: [
-        {
-          step: 0,
-          status: "done",
-          ts: new Date().toISOString(),
-          path: binPath,
-          action: "created",
-        },
-        {
-          step: 1,
-          status: "pending",
-          ts: new Date().toISOString(),
-          path: path.join(orcyHome(), "unfinished"),
-          action: "created",
-        },
-      ],
-    });
-    fs.writeFileSync(manifestPath(), manifestRaw, "utf-8");
-    fs.writeFileSync(journalPath(), journalRaw, "utf-8");
+      steps: [{ step: 0, status: "done" as const, ts: new Date().toISOString(), path: binPath, action: "created" as const }],
+    };
+    fs.writeFileSync(manifestPath(), JSON.stringify(manifest), "utf-8");
+    expect(isJournalCommitted(getContext(), { ...journal, id: "other-tx" })).toBe(false);
+    expect(isJournalCommitted(getContext(), { ...journal, id: undefined })).toBe(false);
 
-    await expect(wizard(nonInteractive)).rejects.toThrow(/stale installation journal/);
-    expect(fs.readFileSync(manifestPath(), "utf-8")).toBe(manifestRaw);
-    expect(fs.readFileSync(journalPath(), "utf-8")).toBe(journalRaw);
-  });
-
-  it("ambiguous legacy pair without IDs preserves both ledgers even with --recover", async () => {
-    const { manifestPath } = await import("./helpers/setup.js");
-    const binPath = path.join(orcyHome(), "bin", "orcy");
-    fs.mkdirSync(path.dirname(binPath), { recursive: true });
-    fs.writeFileSync(binPath, "bin", "utf-8");
-    const manifestRaw = JSON.stringify({
-      version: 1,
-      installedAt: new Date().toISOString(),
-      components: ["cli"],
-      files: [{ path: binPath, action: "created" }],
-    });
-    fs.writeFileSync(manifestPath(), manifestRaw, "utf-8");
-    seedJournal([{ path: binPath, action: "created" }]);
-    const journalRaw = fs.readFileSync(journalPath(), "utf-8");
-
-    await expect(wizard(nonInteractive)).rejects.toThrow(/ambiguous installation journal/);
-    await expect(wizard({ ...nonInteractive, recover: true })).rejects.toThrow(
-      /ambiguous installation journal/,
-    );
-    expect(fs.readFileSync(manifestPath(), "utf-8")).toBe(manifestRaw);
-    expect(fs.readFileSync(journalPath(), "utf-8")).toBe(journalRaw);
-    expect(fs.readFileSync(binPath, "utf-8")).toBe("bin");
-  });
-
-  it("malformed manifest files object preserves both ledgers and reports actionable error instead of TypeError", async () => {
-    const { manifestPath } = await import("./helpers/setup.js");
-    const binPath = path.join(orcyHome(), "bin", "orcy");
-    fs.mkdirSync(path.dirname(binPath), { recursive: true });
-    fs.writeFileSync(binPath, "bin", "utf-8");
-    const manifestRaw = JSON.stringify({
-      version: 1,
-      installedAt: new Date().toISOString(),
-      committedJournalId: "tx-1",
-      components: ["cli"],
-      files: { bad: true },
-    });
-    fs.writeFileSync(manifestPath(), manifestRaw, "utf-8");
-    fs.writeFileSync(
-      journalPath(),
-      JSON.stringify({
-        version: 1,
-        id: "tx-1",
-        startedAt: new Date().toISOString(),
-        components: ["cli"],
-        steps: [
-          {
-            step: 0,
-            status: "done",
-            ts: new Date().toISOString(),
-            path: binPath,
-            action: "created",
-          },
-        ],
-      }),
-      "utf-8",
-    );
-    const journalRaw = fs.readFileSync(journalPath(), "utf-8");
-
-    await expect(wizard(nonInteractive)).rejects.toThrow(/malformed installation ledger.*files/i);
-    await expect(wizard({ ...nonInteractive, recover: true })).rejects.toThrow(
-      /malformed installation ledger.*files/i,
-    );
-    expect(fs.readFileSync(manifestPath(), "utf-8")).toBe(manifestRaw);
-    expect(fs.readFileSync(journalPath(), "utf-8")).toBe(journalRaw);
-    expect(isJournalCommitted(getContext(), JSON.parse(journalRaw))).toBe(false);
-  });
-
-  it("malformed journal preserves both ledgers even with --recover", async () => {
-    const { manifestPath } = await import("./helpers/setup.js");
-    const manifestRaw = JSON.stringify({
-      version: 1,
-      installedAt: new Date().toISOString(),
-      committedJournalId: "tx-1",
-      components: ["cli"],
-      files: [],
-    });
-    fs.writeFileSync(manifestPath(), manifestRaw, "utf-8");
-    fs.writeFileSync(journalPath(), "{not-json", "utf-8");
-
-    await expect(wizard(nonInteractive)).rejects.toThrow(/malformed installation ledger/);
-    await expect(wizard({ ...nonInteractive, recover: true })).rejects.toThrow(
-      /malformed installation ledger/,
-    );
-    expect(fs.readFileSync(manifestPath(), "utf-8")).toBe(manifestRaw);
-    expect(fs.readFileSync(journalPath(), "utf-8")).toBe("{not-json");
+    fs.writeFileSync(journalPath(), JSON.stringify(journal), "utf-8");
+    await expect(wizard(nonInteractive)).resolves.toBeUndefined();
+    expect(fs.existsSync(journalPath()), "stale journal cleared").toBe(false);
   });
 });
