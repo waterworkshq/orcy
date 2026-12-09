@@ -2,8 +2,10 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import Fastify, { type FastifyInstance } from "fastify";
 import { createHmac } from "crypto";
 import { eq } from "drizzle-orm";
+import jwt from "jsonwebtoken";
 import { initTestDb, closeDb, getDb } from "../db/index.js";
 import { habitats, pipelineEvents, taskEvents } from "../db/schema/index.js";
+import { getJwtSecret } from "../middleware/jwt-verification.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as columnRepo from "../repositories/column.js";
 import * as missionRepo from "../repositories/mission.js";
@@ -17,12 +19,13 @@ import {
 import { ciCdWebhookRoutes } from "../routes/ciCdWebhooks.js";
 
 const WEBHOOK_SECRET = "test-cicd-webhook-secret";
+const GITLAB_TOKEN = "test-gitlab-cicd-token";
 
 function signPayload(payload: string, secret: string): string {
   return `sha256=${createHmac("sha256", secret).update(payload).digest("hex")}`;
 }
 
-describe("GitHub workflow_job webhook (served authenticated Fastify + SQL.js)", () => {
+describe("CI webhooks (served authenticated Fastify + SQL.js)", () => {
   let app: FastifyInstance | null = null;
   let habitatId: string;
   let taskId: string;
@@ -38,7 +41,7 @@ describe("GitHub workflow_job webhook (served authenticated Fastify + SQL.js)", 
       .set({
         ciCdSettings: {
           githubSecret: WEBHOOK_SECRET,
-          gitlabSecret: null,
+          gitlabSecret: GITLAB_TOKEN,
           taskPattern: "mission/([0-9a-f-]{36})",
         },
       })
@@ -107,6 +110,104 @@ describe("GitHub workflow_job webhook (served authenticated Fastify + SQL.js)", 
     });
   }
 
+  async function deliverCi(
+    server: FastifyInstance,
+    provider: "github" | "gitlab",
+    kind: "parent" | "job",
+    outcome: "success" | "failure",
+    runId = 6100,
+  ) {
+    const repo = "waterworkshq/orcy";
+    const branch = `mission/${taskId}`;
+    const sha = "deadbeef1234";
+    let res;
+    if (provider === "github") {
+      const status = { status: "completed", conclusion: outcome, head_branch: branch, head_sha: sha };
+      const repository = { full_name: repo };
+      const payload = kind === "parent"
+        ? { workflow_run: {
+            ...status, id: runId, name: "CI", repository,
+            html_url: `https://github.com/${repo}/actions/runs/${runId}`,
+          } }
+        : { repository, workflow_job: { ...status, id: 99, run_id: runId, name: "unit-tests" } };
+      res = await postGitHubCi(server, { action: "completed", ...payload },
+        kind === "parent" ? "workflow_run" : "workflow_job");
+    } else {
+      const status = outcome === "failure" ? "failed" : outcome;
+      const project = { path_with_namespace: repo, web_url: `https://gitlab.com/${repo}` };
+      const payload = kind === "parent"
+        ? { object_kind: "pipeline", object_attributes: { id: runId, status, ref: branch, sha } }
+        : {
+            object_kind: "build", pipeline_id: runId, build_status: status,
+            build_id: 99, build_name: "unit-tests", ref: branch, sha,
+          };
+      res = await server.inject({
+        method: "POST",
+        url: "/api/webhooks/gitlab-ci",
+        headers: { "x-gitlab-token": GITLAB_TOKEN },
+        payload: { ...payload, project },
+      });
+    }
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ status: "processed", taskId });
+  }
+
+  async function readPipelineEvents(server: FastifyInstance) {
+    const token = jwt.sign(
+      { sub: "user-1", username: "ci-test", role: "user" },
+      getJwtSecret(),
+      { issuer: "orcy", expiresIn: "5m" },
+    );
+    const res = await server.inject({
+      method: "GET",
+      url: `/api/tasks/${taskId}/pipeline-events`,
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(res.statusCode).toBe(200);
+    const rows = pipelineRepo.getByTaskId(taskId);
+    expect(res.json()).toEqual({ pipelineEvents: rows });
+    return rows;
+  }
+
+  describe.each(["github", "gitlab"] as const)("%s parent status authority", (provider) => {
+    it.each([
+      { first: "parent", second: "job", parentStatus: "failure", jobStatus: "success", firstStatus: "failure" },
+      { first: "job", second: "parent", parentStatus: "failure", jobStatus: "success", firstStatus: "queued" },
+      { first: "parent", second: "job", parentStatus: "success", jobStatus: "failure", firstStatus: "success" },
+    ] as const)("$first then $second with $parentStatus parent and $jobStatus job", async ({
+      first, second, parentStatus, jobStatus, firstStatus,
+    }) => {
+      app = await buildApp();
+      await deliverCi(app, provider, first, first === "parent" ? parentStatus : jobStatus);
+      const firstRows = await readPipelineEvents(app);
+      expect(firstRows).toEqual([expect.objectContaining({
+        taskId, provider, repo: "waterworkshq/orcy", runId: "6100", status: firstStatus,
+      })]);
+
+      await deliverCi(app, provider, second, second === "parent" ? parentStatus : jobStatus);
+      expect(await readPipelineEvents(app)).toEqual([expect.objectContaining({
+        id: firstRows[0].id, status: parentStatus,
+      })]);
+      const history = getDb().select().from(taskEvents).where(eq(taskEvents.taskId, taskId)).all();
+      expect(history.map((event) => event.metadata?.pipelineStatus).sort()).toEqual(
+        [parentStatus, jobStatus].sort(),
+      );
+    });
+  });
+
+  it("isolates matching repository and run IDs across providers", async () => {
+    app = await buildApp();
+    await deliverCi(app, "gitlab", "parent", "failure");
+    await deliverCi(app, "github", "job", "success");
+
+    const rows = await readPipelineEvents(app);
+    expect(rows).toHaveLength(2);
+    expect(rows).toEqual(expect.arrayContaining([
+      expect.objectContaining({ provider: "gitlab", status: "failure", runId: "6100", taskId }),
+      expect.objectContaining({ provider: "github", status: "queued", runId: "6100", taskId }),
+    ]));
+  });
+
   it("accepts official GitHub workflow_job payload with top-level repository and records normalized identity", async () => {
     app = await buildApp();
     const payload = {
@@ -138,7 +239,7 @@ describe("GitHub workflow_job webhook (served authenticated Fastify + SQL.js)", 
       provider: "github",
       repo: "waterworkshq/orcy",
       runId: "4242",
-      status: "success",
+      status: "queued",
       branch: `mission/${taskId}`,
       commitSha: "deadbeef1234",
     });
@@ -208,7 +309,7 @@ describe("GitHub workflow_job webhook (served authenticated Fastify + SQL.js)", 
     const rows = pipelineRepo.getByTaskId(taskId);
     expect(rows).toHaveLength(1);
     expect(rows[0].repo).toBe("legacy/repo");
-    expect(rows[0].status).toBe("failure");
+    expect(rows[0].status).toBe("queued");
   });
 
   it.each([
@@ -644,7 +745,7 @@ describe("GitHub workflow_job webhook (served authenticated Fastify + SQL.js)", 
 
     const ourRows = pipelineRepo.getByTaskId(taskId);
     expect(ourRows).toHaveLength(1);
-    expect(ourRows[0].status).toBe("success");
+    expect(ourRows[0].status).toBe("queued");
     expect(ourRows[0].commitSha).toBe("sha-2");
 
     const otherRows = pipelineRepo.getByTaskId(otherTask.id);
