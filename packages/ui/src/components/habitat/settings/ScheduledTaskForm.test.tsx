@@ -538,6 +538,7 @@ describe("ScheduledTaskForm", () => {
       ["2026-10-18T13:00:45.123Z", "2026-10-18T13:00"],
       ["2026-10-18T13:00", "2026-10-18T13:00"],
       ["2026-10-19", "2026-10-19T00:00"],
+      ["2026-12-11T24:00:00", "2026-12-12T00:00"],
     ])("shows %s as UTC wall time %s in the mounted control", (scheduledAt, wallTime) => {
       const input = renderOnce(scheduledAt);
       expect(input.value).toBe(wallTime);
@@ -592,6 +593,32 @@ describe("ScheduledTaskForm", () => {
       // Legacy rows can carry impossible dates the API rejects on save; the
       // control must not invent the Date-normalized (March) date for them.
       const stored = "2040-02-30T09:00:00Z";
+      const input = renderOnce(stored);
+      expect(input.value).toBe("");
+      fireEvent.change(screen.getByTestId("st-name"), { target: { value: "Renamed" } });
+      fireEvent.click(screen.getByTestId("st-submit"));
+      expect(mockOnSave).toHaveBeenCalledWith(
+        expect.objectContaining({ scheduledAt: stored }),
+      );
+    });
+
+    it("preserves the stored end-of-day value on an untouched save", () => {
+      const stored = "2026-12-11T24:00:00";
+      const input = renderOnce(stored);
+      expect(input.value).toBe("2026-12-12T00:00");
+      expect(input.validity.valid).toBe(true);
+      fireEvent.change(screen.getByTestId("st-name"), { target: { value: "Renamed" } });
+      fireEvent.click(screen.getByTestId("st-submit"));
+      expect(mockOnSave).toHaveBeenCalledWith(
+        expect.objectContaining({ scheduledAt: stored }),
+      );
+    });
+
+    it("leaves malformed end-of-day-adjacent times unchanged, like legacy values", () => {
+      // Only exact 24:00(:00) is accepted end-of-day; 24:30 is not a valid
+      // time the API accepts, so it keeps the previous blank-display behavior
+      // and an untouched save preserves the stored string verbatim.
+      const stored = "2026-12-11T24:30:00";
       const input = renderOnce(stored);
       expect(input.value).toBe("");
       fireEvent.change(screen.getByTestId("st-name"), { target: { value: "Renamed" } });
