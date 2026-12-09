@@ -23,6 +23,7 @@ export interface ExtractionRecoverySummary {
   staleAttempts: number;
   failedAttempts: number;
   childAttemptsCreated: number;
+  /** First-attempt replays that completed execution, including partial results. */
   firstAttemptsRecovered: number;
   firstAttemptsDeferred: number;
   runningWorkItems: number;
@@ -120,8 +121,9 @@ export function runExtractionReconciliationPass(): ExtractionRecoverySummary {
           continue;
         }
         firstAttemptAdmissions++;
-        const result = reconcilePendingExtractionFirstAttempt(work.id, () => { summary.firstAttemptsRecovered++; });
-        if (result?.kind === "failed" && result.stage === "first_attempt_admission") {
+        const result = reconcilePendingExtractionFirstAttempt(work.id);
+        if (result?.kind === "executed") summary.firstAttemptsRecovered++;
+        else if (result?.kind === "failed" && result.stage === "first_attempt_admission") {
           summary.unreplayableRecoveries++;
           logger.warn({ workItemId: work.id, attemptId: result.attempt?.id }, result.error);
         } else if (result?.kind === "failed") summary.failedRecoveries++;

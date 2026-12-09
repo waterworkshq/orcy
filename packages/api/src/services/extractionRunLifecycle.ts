@@ -544,7 +544,6 @@ function recordAdmissionFailure(
 /** Boot recovery of ordinary reservations created before first-attempt admission was atomic. */
 export function reconcilePendingExtractionFirstAttempt(
   workItemId: string,
-  onAttemptCreated: () => void,
 ): ExtractionRunDisposition | null {
   const db = getDb();
   const lease: FirstAttemptLease = {
@@ -571,7 +570,6 @@ export function reconcilePendingExtractionFirstAttempt(
   }, { behavior: "immediate" });
   if (admission?.kind !== "admitted") return admission;
 
-  onAttemptCreated();
   return executeExtractionAttempt(
     db, admission.frozen.policy, admission.workItem, admission.attempt,
     restoreBoundaryTokens(admission.workItem), admission.frozen.dryRun,

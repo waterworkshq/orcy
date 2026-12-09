@@ -256,6 +256,27 @@ describe("ordinary extraction first-attempt admission on file-backed SQLite", ()
     expect(runExtractionReconciliationPass().unreplayableRecoveries).toBe(0);
   });
 
+  it("counts completed first-attempt recovery separately from an admitted run interrupted during execution", async () => {
+    const interrupted = reserveOrphan(policy, "publish");
+    const healthy = reserveOrphan(policy, "publish", "2026-06-02T00:00:00.000Z");
+    getDb().run(sql`CREATE TRIGGER interrupt_recovered_execution BEFORE UPDATE OF status ON extraction_attempts
+      WHEN NEW.work_item_id = (SELECT id FROM extraction_work_items ORDER BY window_to LIMIT 1)
+      BEGIN SELECT RAISE(ABORT, 'recovered execution interrupted'); END`);
+    const result = runExtractionReconciliationPass();
+
+    closeDb();
+    await initDb(path);
+    const attempts = getDb().select().from(extractionAttempts).all();
+    expect(attempts).toHaveLength(2);
+    expect(attempts).toContainEqual(expect.objectContaining({
+      workItemId: interrupted.id, attemptNo: 1, status: "running",
+    }));
+    expect(attempts).toContainEqual(expect.objectContaining({
+      workItemId: healthy.id, attemptNo: 1, status: "succeeded",
+    }));
+    expect(result).toMatchObject({ firstAttemptsRecovered: 1, failedRecoveries: 1 });
+  });
+
   it.each(["global", "policy"])("defers boot recovery while the %s switch is off", async (switchName) => {
     const work = reserveOrphan(policy, "publish");
     closeDb();
