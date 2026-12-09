@@ -12,7 +12,7 @@
  *   1.  Resolve enabled policy; validate bounded window. Feature-off → `skipped`.
  *   2.  Capture each configured adapter's upper-bound token (before reservation).
  *   3.  Reserve logical work by `logical_work_key`.
- *   4.  Acquire a fenced attempt lease (atomic with ordinary reservation).
+ *   4.  Acquire a fenced attempt lease (atomic with new work reservation).
  *   5.  Collect each source up to its captured boundary; record warnings + completeness.
  *   6.  Apply source-specific privacy projection (catalog adapters already do this).
  *   7.  Invoke the pure built-in extractor over the normalized batch.
@@ -452,10 +452,20 @@ function extractTaskMissionLinks(
 
 type FirstAttemptLease = Omit<CreateAttemptInput, "workItemId" | "parentAttemptId">;
 
-function isPendingOrdinaryWork(work: ExtractionWorkItemRow): boolean {
+export function isPendingOrdinaryWork(work: ExtractionWorkItemRow): boolean {
   return work.status === "pending" && work.completedByAttemptId === null &&
     work.rerunGeneration === 0 && work.freshReason === null &&
     (work.deliveryMode === "manual" || work.deliveryMode === "scheduled");
+}
+
+function getLivePolicyForAdmission(
+  db: ExtractionDbClient,
+  policy: LearningLoopPolicyRow,
+  habitatId: string,
+) {
+  const live = getPolicyByIdWithClient(db, policy.id);
+  return live && live.habitatId === habitatId && live.extractorKey === policy.extractorKey &&
+    shouldRunExtraction(live) ? live : null;
 }
 
 function snapshotPolicy(policy: LearningLoopPolicyRow, dryRun: boolean) {
@@ -711,9 +721,7 @@ export function runExtraction(input: RunExtractionInput): ExtractionRunDispositi
   // B9 fix: Derive rerunGeneration monotonically from MAX(rerun_generation)+1
   // for this policy. Fresh-rerun allocation uses BEGIN IMMEDIATE so SQLite
   // reserves the write lock before read-MAX; a contending connection waits for
-  // the first allocation to commit, then reads the new MAX. V1 executes this
-  // synchronous better-sqlite3 path in one process; multi-process overlap is a
-  // separate hardening boundary and must be proved with worker processes.
+  // the first allocation to commit, then reads the new MAX.
   const extractorVersion = BUILTIN_EXTRACTOR_VERSION;
   const policyVersion = policy.version;
   const policySnapshotData = snapshotPolicy(policy, input.dryRun === true);
@@ -723,9 +731,11 @@ export function runExtraction(input: RunExtractionInput): ExtractionRunDispositi
   if (recovery) {
     workItem = recovery.workItem;
   } else if (input.isFreshRerun) {
-    // Reserve the writer lock before read-MAX, then allocate and reserve in the
-    // same transaction.
-    const allocResult = db.transaction((tx) => {
+    // Allocate generation and lineage with attempt 1 under the same writer lock.
+    const admission = db.transaction((tx) => {
+      if (!getLivePolicyForAdmission(tx, policy, habitatId)) {
+        return { kind: "skipped", reason: "disabled", policyId: policy.id } as const;
+      }
       const maxGenRow = tx
         .select({ maxGen: sql<number>`COALESCE(MAX(${extractionWorkItems.rerunGeneration}), 0)` })
         .from(extractionWorkItems)
@@ -775,19 +785,17 @@ export function runExtraction(input: RunExtractionInput): ExtractionRunDispositi
         policySnapshot: policySnapshotData,
       });
 
-      return reservation;
+      const work = reservation.workItem;
+      if (reservation.outcome === "already_exists") {
+        return { kind: "deduplicated", workItem: work, attempt: getLatestAttemptWithClient(tx, work.id) } as const;
+      }
+      return createFirstAttempt(tx, work, firstLease);
     }, { behavior: "immediate" });
 
-    if (allocResult.outcome === "already_exists") {
-      const latestAttempt = getLatestAttemptWithClient(db, allocResult.workItem.id);
-      return {
-        kind: "deduplicated",
-        workItem: allocResult.workItem,
-        attempt: latestAttempt,
-      };
-    }
-
-    workItem = allocResult.workItem;
+    if (admission.kind !== "admitted") return admission;
+    return executeExtractionAttempt(
+      db, policy, admission.workItem, admission.attempt, boundaryTokenMap, input.dryRun === true,
+    );
   } else {
     // Normal (non-fresh-rerun, non-boot-recovery) path.
     const logicalWorkKey = computeLogicalWorkKey({
@@ -804,9 +812,8 @@ export function runExtraction(input: RunExtractionInput): ExtractionRunDispositi
 
     // Reserve and acquire on the same connection before releasing the writer lock.
     const admission = db.transaction((tx) => {
-      const live = getPolicyByIdWithClient(tx, policy.id);
-      if (!live || live.habitatId !== habitatId || live.extractorKey !== policy.extractorKey ||
-          !shouldRunExtraction(live)) {
+      const live = getLivePolicyForAdmission(tx, policy, habitatId);
+      if (!live) {
         return { kind: "skipped", reason: "disabled", policyId: policy.id } as const;
       }
       const reservation = reserveWorkItemWithClient(tx, {
@@ -872,17 +879,9 @@ export function runExtraction(input: RunExtractionInput): ExtractionRunDispositi
   // Step 4 — acquire a fenced attempt lease.
   // -------------------------------------------------------------------------
 
-  const lease = {
-    workItemId: workItem.id,
-    deliveryMode: input.deliveryMode,
-    leaseOwner,
-    leaseExpiresAt,
-  };
-  const existingLatest = recovery ? null : getLatestAttemptWithClient(db, workItem.id);
-
   // The latest-parent check and child insert must share the writer lock. A
   // unique attempt number alone also permits two sequential children.
-  const attemptResult = recovery ? db.transaction((tx) => {
+  const attemptResult = db.transaction((tx) => {
     const currentWork = getWorkItemByIdWithClient(tx, workItem.id);
     const parent = getLatestAttemptWithClient(tx, workItem.id);
     if (!currentWork || (currentWork.status !== "pending" && currentWork.status !== "running") ||
@@ -897,15 +896,12 @@ export function runExtraction(input: RunExtractionInput): ExtractionRunDispositi
     if (!live || !shouldRunExtraction(live)) return "disabled" as const;
 
     return createAttemptWithClient(tx, {
-      ...lease,
+      ...firstLease,
+      workItemId: workItem.id,
       parentAttemptId: parent.id,
       leaseGeneration: parent.leaseGeneration + 1,
     });
-  }, { behavior: "immediate" }) : createAttemptWithClient(db, {
-    ...lease,
-    parentAttemptId: existingLatest?.id ?? null,
-    leaseGeneration: existingLatest ? existingLatest.leaseGeneration + 1 : 1,
-  });
+  }, { behavior: "immediate" });
 
   if (attemptResult === "disabled") {
     return { kind: "skipped", reason: "disabled", policyId: policy.id };
@@ -918,7 +914,7 @@ export function runExtraction(input: RunExtractionInput): ExtractionRunDispositi
     };
   }
   const attempt = attemptResult.attempt;
-  recovery?.onChildCreated();
+  recovery.onChildCreated();
   return executeExtractionAttempt(db, policy, workItem, attempt, boundaryTokenMap, input.dryRun === true);
 }
 

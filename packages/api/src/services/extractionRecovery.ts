@@ -13,13 +13,18 @@ import { terminalizeWorkItemWithClient } from "../repositories/extraction/workIt
 import { getChanges, type ExtractionDbClient } from "../repositories/extraction/types.js";
 import { resolveFrozenInputs } from "./extractionFrozenInputs.js";
 import { isLearningLoopGloballyEnabled, shouldRunExtraction } from "./extractionPolicyService.js";
-import { reconcilePendingExtractionFirstAttempt, runExtraction } from "./extractionRunLifecycle.js";
+import { isPendingOrdinaryWork, reconcilePendingExtractionFirstAttempt, runExtraction } from "./extractionRunLifecycle.js";
+
+// Reconciliation runs before listen(). Limit new first-attempt admissions,
+// including terminal diagnostics, while leaving persisted-parent recovery intact.
+const MAX_FIRST_ATTEMPT_ADMISSIONS_PER_BOOT = 8;
 
 export interface ExtractionRecoverySummary {
   staleAttempts: number;
   failedAttempts: number;
   childAttemptsCreated: number;
   firstAttemptsRecovered: number;
+  firstAttemptsDeferred: number;
   runningWorkItems: number;
   repairedWorkItems: number;
   skippedRecoveries: number;
@@ -74,6 +79,7 @@ export function runExtractionReconciliationPass(): ExtractionRecoverySummary {
     failedAttempts: 0,
     childAttemptsCreated: 0,
     firstAttemptsRecovered: 0,
+    firstAttemptsDeferred: 0,
     runningWorkItems: 0,
     repairedWorkItems: 0,
     skippedRecoveries: 0,
@@ -90,11 +96,30 @@ export function runExtractionReconciliationPass(): ExtractionRecoverySummary {
 
   const unfinalized = db.select().from(extractionWorkItems).where(activeWork).all();
   summary.runningWorkItems = unfinalized.length;
+  let firstAttemptAdmissions = 0;
   for (const row of unfinalized) {
     const work = { ...row, deliveryMode: row.deliveryMode as ExtractionWorkItemRow["deliveryMode"] };
     const latest = getLatestAttemptWithClient(db, work.id);
     if (!latest) {
+      if (!isPendingOrdinaryWork(work)) continue;
+      if (!isLearningLoopGloballyEnabled()) {
+        summary.skippedRecoveries++;
+        continue;
+      }
+      if (firstAttemptAdmissions >= MAX_FIRST_ATTEMPT_ADMISSIONS_PER_BOOT) {
+        summary.firstAttemptsDeferred++;
+        continue;
+      }
+
       try {
+        // A disabled policy must not consume a slot on every boot. Admission
+        // still rechecks both switches under the SQLite writer lock.
+        const live = work.policyId ? getPolicyByIdWithClient(db, work.policyId) : null;
+        if (live && !shouldRunExtraction(live)) {
+          summary.skippedRecoveries++;
+          continue;
+        }
+        firstAttemptAdmissions++;
         const result = reconcilePendingExtractionFirstAttempt(work.id, () => { summary.firstAttemptsRecovered++; });
         if (result?.kind === "failed" && result.stage === "first_attempt_admission") {
           summary.unreplayableRecoveries++;
@@ -192,7 +217,8 @@ export function runExtractionReconciliationPass(): ExtractionRecoverySummary {
     }
   }
 
-  if (summary.staleAttempts || summary.childAttemptsCreated || summary.firstAttemptsRecovered || summary.repairedWorkItems ||
+  if (summary.staleAttempts || summary.childAttemptsCreated || summary.firstAttemptsRecovered ||
+      summary.firstAttemptsDeferred || summary.repairedWorkItems ||
       summary.skippedRecoveries || summary.unreplayableRecoveries || summary.deduplicatedRecoveries ||
       summary.failedRecoveries) {
     logger.info(summary, "Extraction boot recovery reconciliation completed");

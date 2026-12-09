@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LearningLoopPolicyRow } from "@orcy/shared";
 import Database from "better-sqlite3";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import Fastify from "fastify";
 import { validatorCompiler } from "fastify-type-provider-zod";
 import jwt from "jsonwebtoken";
@@ -13,6 +13,7 @@ import { closeDb, getDb, initDb } from "../db/index.js";
 import { extractionAttempts, extractionWorkItems, habitats, users } from "../db/schema/index.js";
 import { registerErrorHandler } from "../errors/plugin.js";
 import { getJwtSecret } from "../middleware/jwt-verification.js";
+import { createAttemptWithClient } from "../repositories/extraction/attempts.js";
 import { createPolicyWithClient, updatePolicyWithClient } from "../repositories/extraction/policies.js";
 import { reserveWorkItemWithClient } from "../repositories/extraction/workItems.js";
 import { extractionRoutes } from "../routes/extraction.js";
@@ -119,6 +120,17 @@ function reserveOrphan(
   return reservation.workItem;
 }
 
+async function openHumanRoutes(policy: LearningLoopPolicyRow) {
+  const app = Fastify({ logger: false });
+  app.setValidatorCompiler(validatorCompiler);
+  await registerErrorHandler(app);
+  await app.register(extractionRoutes, { prefix: "/api" });
+  const [admin] = getDb().select().from(users).all();
+  const token = jwt.sign({ sub: admin!.id, username: admin!.username, role: "admin" }, getJwtSecret(), { issuer: "orcy" });
+  const prefix = `/api/habitats/${policy.habitatId}/extraction`;
+  return { app, prefix, headers: { authorization: `Bearer ${token}` } };
+}
+
 describe("ordinary extraction first-attempt admission on file-backed SQLite", () => {
   let dir: string;
   let path: string;
@@ -179,6 +191,55 @@ describe("ordinary extraction first-attempt admission on file-backed SQLite", ()
     ]);
   }, 15_000);
 
+  it("bounds orphan admission per boot and leaves later work retryable without bounding stale parents", async () => {
+    const db = getDb();
+    const backlog = Array.from({ length: 24 }, (_, i) => reserveOrphan(
+      policy, i % 3 === 0 ? "unknown" : "publish",
+      new Date(Date.parse(NOW) + i * 1000).toISOString(),
+    ));
+    const parentWork = reserveOrphan(policy, "publish", "2026-06-02T00:00:00.000Z");
+    const { attempt: parent } = createAttemptWithClient(db, {
+      workItemId: parentWork.id, deliveryMode: "scheduled", leaseOwner: "expired-fixture",
+      leaseGeneration: 1, leaseExpiresAt: "2020-01-01T00:00:00.000Z",
+    });
+    const legacyFresh = reserveOrphan(policy, "publish", "2026-06-03T00:00:00.000Z");
+    db.update(extractionWorkItems).set({ rerunGeneration: 1, freshReason: "Legacy fresh request" })
+      .where(eq(extractionWorkItems.id, legacyFresh.id)).run();
+
+    const restart = async () => {
+      closeDb();
+      await initDb(path);
+      return runExtractionReconciliationPass();
+    };
+    const first = await restart();
+    expect(first).toMatchObject({ firstAttemptsDeferred: 16, childAttemptsCreated: 1 });
+    expect(first.firstAttemptsRecovered + first.unreplayableRecoveries).toBe(8);
+    expect(first.firstAttemptsRecovered).toBeGreaterThan(0);
+    expect(first.unreplayableRecoveries).toBeGreaterThan(0);
+    const firstAttempts = getDb().select().from(extractionAttempts).all();
+    expect(firstAttempts).toHaveLength(10);
+    expect(firstAttempts).toContainEqual(expect.objectContaining({ workItemId: parentWork.id, parentAttemptId: parent.id }));
+    const deferred = backlog.find((work) => work.policySnapshot.dryRun === false &&
+      !firstAttempts.some((attempt) => attempt.workItemId === work.id))!;
+    expect(runExtraction({
+      habitatId: policy.habitatId, policy, deliveryMode: "manual", actorType: "human", actorId: "operator",
+      now: deferred.windowTo,
+    })).toMatchObject({ kind: "executed", workItem: { id: deferred.id }, attempt: { attemptNo: 1, parentAttemptId: null } });
+
+    expect(await restart()).toMatchObject({ firstAttemptsDeferred: 7, childAttemptsCreated: 0 });
+    expect(await restart()).toMatchObject({ firstAttemptsDeferred: 0, childAttemptsCreated: 0 });
+    const done = getDb().select().from(extractionAttempts).all();
+    expect(done).toHaveLength(26);
+    expect(done.filter((attempt) => attempt.error?.startsWith("Extraction admission failed"))).toHaveLength(8);
+    expect(done.some((attempt) => attempt.workItemId === legacyFresh.id)).toBe(false);
+    expect(getDb().select().from(extractionWorkItems).where(eq(extractionWorkItems.id, legacyFresh.id)).get())
+      .toMatchObject({ status: "pending", rerunGeneration: 1, freshReason: "Legacy fresh request" });
+    expect(await restart()).toMatchObject({
+      firstAttemptsDeferred: 0, firstAttemptsRecovered: 0, unreplayableRecoveries: 0, childAttemptsCreated: 0,
+    });
+    expect(getDb().select().from(extractionAttempts).all()).toEqual(done);
+  });
+
   it("rolls back the admission diagnostic if the work settlement fails, then repairs on reopen", async () => {
     const db = getDb();
     const work = reserveOrphan(policy, "invalid");
@@ -220,7 +281,7 @@ describe("ordinary extraction first-attempt admission on file-backed SQLite", ()
     ]);
   });
 
-  it("checks the live policy again if it changes during ordinary boundary capture", () => {
+  it.each([false, true])("checks the live policy again after boundary capture (fresh rerun: %s)", (isFreshRerun) => {
     const work = reserveOrphan(policy, "publish");
     const adapter = getAdapter("task_lifecycle_audit");
     const capture = adapter.captureBoundary.bind(adapter);
@@ -237,6 +298,7 @@ describe("ordinary extraction first-attempt admission on file-backed SQLite", ()
     try {
       expect(runExtraction({
         habitatId: policy.habitatId, policy, deliveryMode: "manual", actorType: "human", actorId: "test", now: NOW,
+        isFreshRerun, freshReason: isFreshRerun ? "Manual retry" : undefined,
       })).toMatchObject({ kind: "skipped", reason: "disabled" });
       expect(getDb().select().from(extractionAttempts).all()).toEqual([]);
       expect(getDb().select().from(extractionWorkItems).all()).toEqual([work]);
@@ -268,15 +330,8 @@ describe("ordinary extraction first-attempt admission on file-backed SQLite", ()
   it("retries failed human ensure and reports legacy admission outcomes through the human routes", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date(NOW));
-    const app = Fastify({ logger: false });
-    app.setValidatorCompiler(validatorCompiler);
-    await registerErrorHandler(app);
-    await app.register(extractionRoutes, { prefix: "/api" });
+    const { app, prefix, headers } = await openHumanRoutes(policy);
     const db = getDb();
-    const [admin] = db.select().from(users).all();
-    const token = jwt.sign({ sub: admin!.id, username: admin!.username, role: "admin" }, getJwtSecret(), { issuer: "orcy" });
-    const prefix = `/api/habitats/${policy.habitatId}/extraction`;
-    const headers = { authorization: `Bearer ${token}` };
     const ensure = () => app.inject({ method: "POST", url: `${prefix}/policies/${policy.id}/ensure`, headers });
     try {
       vi.setSystemTime(new Date("2026-05-31T00:00:00.000Z"));
@@ -332,6 +387,50 @@ describe("ordinary extraction first-attempt admission on file-backed SQLite", ()
       expect(duplicate.json().result).toMatchObject({
         kind: "deduplicated", attempt: { id: diagnostic?.id },
       });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("rolls a failed human fresh rerun back before allocating the next generation", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(NOW));
+    const { app, prefix, headers } = await openHumanRoutes(policy);
+    const url = `${prefix}/policies/${policy.id}/fresh-rerun`;
+    const rerun = (reason: string) => app.inject({ method: "POST", url, headers, payload: { reason } });
+    try {
+      const original = await app.inject({ method: "POST", url: `${prefix}/policies/${policy.id}/ensure`, headers });
+      expect(original.json().result.kind).toBe("executed");
+      const originalId = original.json().result.workItem.id;
+      const db = getDb();
+      db.run(sql`CREATE TRIGGER interrupt_fresh_attempt BEFORE INSERT ON extraction_attempts
+        BEGIN SELECT RAISE(ABORT, 'fresh first attempt interrupted'); END`);
+      expect((await rerun("Interrupted fresh request")).statusCode).toBe(500);
+      closeDb();
+      await initDb(path);
+      const reopened = getDb();
+      const interrupted = reopened.select().from(extractionWorkItems).all();
+      expect(reopened.select().from(extractionAttempts).all()).toHaveLength(1);
+      reopened.run(sql`DROP TRIGGER interrupt_fresh_attempt`);
+
+      const retry = await rerun("Retry after interruption");
+      expect(retry.statusCode).toBe(200);
+      expect(retry.json().result).toMatchObject({
+        kind: "executed",
+        workItem: { rerunGeneration: 1, supersedesWorkId: originalId, freshReason: "Retry after interruption" },
+        attempt: { attemptNo: 1, parentAttemptId: null, leaseGeneration: 1 },
+      });
+      expect(interrupted.map((work) => work.id)).toEqual([originalId]);
+      expect((await app.inject({ method: "POST", url, payload: { reason: "Anonymous" } })).statusCode).toBe(401);
+      expect((await rerun("")).statusCode).toBe(400);
+      expect((await rerun(" ")).json().result).toMatchObject({ kind: "failed", stage: "fresh_rerun_gate" });
+      const next = await rerun("Second authorized generation");
+      expect(next.json().result).toMatchObject({
+        kind: "executed",
+        workItem: { rerunGeneration: 2, supersedesWorkId: retry.json().result.workItem.id },
+        attempt: { attemptNo: 1, parentAttemptId: null },
+      });
+      expect(reopened.select().from(extractionAttempts).all()).toHaveLength(3);
     } finally {
       await app.close();
     }
