@@ -200,7 +200,7 @@ test('ready daemon remains manageable and an existing live PID is preserved', ()
   try {
     assert.match(readFileSync(join(home, '.orcy/logs/daemon.log'), 'utf8'), /No prior sessions to recover/);
     assert.match(run(home, ['status']).stdout, /running/);
-    const alreadyRunning = run(home, ['start', '--detach']);
+    const alreadyRunning = run(home, ['start', '--detach'], { ORCY_MAX_CONCURRENT: '9cores', ORCY_POLL_INTERVAL: 'bad' });
     assert.equal(alreadyRunning.status, 0);
     assert.match(alreadyRunning.stdout, /already running/);
     assert.equal(Number(readFileSync(pidFile(home), 'utf8')), pid);
@@ -518,4 +518,204 @@ test('start still rejects a missing --max-concurrent value', () => withHome((hom
   assert.equal(result.status, 1);
   assert.match(result.stderr, /option '--max-concurrent <n>' argument missing/);
   assert.equal(existsSync(pidFile(home)), false);
+}));
+
+async function waitForExit(pid: number): Promise<void> {
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    try { process.kill(pid, 0); } catch { return; }
+    await delay(25);
+  }
+  try { process.kill(pid, 'SIGKILL'); } catch {}
+  throw new Error(`process ${pid} did not exit after stop`);
+}
+
+test('foreground and detached start honor env settings without flags and preserve heartbeat/apiUrl priority', () => withHome(async (home) => {
+  const seenApiUrls: string[] = [];
+  let claimCount = 0;
+  let resolveClaims!: () => void;
+  const claimsReached = new Promise<void>((resolve) => { resolveClaims = resolve; });
+  const server = createServer((req, res) => {
+    req.resume();
+    seenApiUrls.push(`${req.method} ${req.url}`);
+    if (req.url === '/api/v1/daemon/sessions' && req.method === 'GET') {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ sessions: [], maxConcurrent: 20 }));
+      return;
+    }
+    if (req.url === '/api/v1/daemon/tasks/claim-next') {
+      claimCount++;
+      if (claimCount === 3) resolveClaims();
+      res.writeHead(204).end();
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ nextCheckInSeconds: 30 }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  mkdirSync(join(home, 'data'));
+  writeFileSync(join(home, 'data/credentials.json'), JSON.stringify({
+    daemonId: 'env-daemon',
+    daemonToken: 'env-token',
+    apiUrl: `http://127.0.0.1:${address.port}`,
+    habitatIds: ['hab-1'],
+    agents: [
+      { id: 'a1', name: 'agent-1', type: 'claude-code', apiKey: 'k1' },
+      { id: 'a2', name: 'agent-2', type: 'claude-code', apiKey: 'k2' },
+      { id: 'a3', name: 'agent-3', type: 'claude-code', apiKey: 'k3' },
+      { id: 'a4', name: 'agent-4', type: 'claude-code', apiKey: 'k4' },
+    ],
+    registeredAt: 'test',
+  }));
+  const intervalsFile = join(home, 'intervals.log');
+  const env = {
+    ...process.env,
+    HOME: home,
+    ORCY_DAEMON_DIR: join(home, 'data'),
+    ORCY_API_URL: 'http://127.0.0.1:1',
+    ORCY_MAX_CONCURRENT: '3',
+    ORCY_POLL_INTERVAL: '7',
+    ORCY_SESSION_TIMEOUT: '123',
+    ORCY_HEARTBEAT_INTERVAL: '99',
+    NODE_OPTIONS: `--import=${preload}`,
+    ORCY_TEST_RECORD_INTERVALS: intervalsFile,
+  };
+
+  // 1. Foreground without flags: verifies consumer claim count (3 of 4 agents), cap report, and consumer timers
+  const fg = spawn(process.execPath, [cli, 'daemon', 'start'], { env });
+  const fgClosed = new Promise<number | null>((resolve) => fg.once('close', resolve));
+  let fgStdout = '';
+  let fgStderr = '';
+  fg.stderr.on('data', (chunk) => { fgStderr += chunk; });
+  try {
+    await requestDeadline(new Promise<void>((resolve, reject) => {
+      fg.once('error', reject);
+      fg.once('close', () => reject(new Error(`foreground exited early: ${fgStderr}`)));
+      fg.stdout.on('data', (chunk) => {
+        fgStdout += chunk;
+        if (fgStdout.includes('Daemon running')) resolve();
+      });
+    }));
+    await requestDeadline(claimsReached);
+    fg.kill('SIGTERM');
+    assert.equal(await fgClosed, 0);
+    assert.equal(fgStderr, '');
+    assert.ok(fgStdout.includes('Effective polling cap: 3 (local: 3, registered: 20)\n'), fgStdout);
+    assert.equal(claimCount, 3);
+    assert.deepEqual(readFileSync(intervalsFile, 'utf8').trim().split('\n').map(Number), [123000, 7000, 30000]);
+    assert.equal(existsSync(pidFile(home)), false);
+
+    // 2. Detached child without flags: inherits env and records matching cap and timers
+    writeFileSync(intervalsFile, '');
+    claimCount = 0;
+    const det = await promisify(execFile)(process.execPath, [cli, 'daemon', 'start', '--detach'], { env, timeout: 10000 });
+    assert.match(det.stdout, /Daemon started/);
+    const pid = Number(readFileSync(pidFile(home), 'utf8'));
+    try {
+      const log = readFileSync(join(home, '.orcy/logs/daemon.log'), 'utf8');
+      assert.ok(log.includes('Effective polling cap: 3 (local: 3, registered: 20)\n'), log);
+      assert.deepEqual(readFileSync(intervalsFile, 'utf8').trim().split('\n').map(Number), [123000, 7000, 30000]);
+      assert.ok(seenApiUrls.includes('GET /api/v1/daemon/sessions'));
+    } finally {
+      assert.match(run(home, ['stop']).stdout, /Sent stop signal to daemon/);
+      await waitForExit(pid);
+    }
+    assert.equal(existsSync(pidFile(home)), false);
+  } finally {
+    if (fg.exitCode === null && fg.signalCode === null) fg.kill('SIGKILL');
+    await fgClosed;
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}));
+
+test('detached start applies mixed flag/env/default precedence and lets valid flags override bad env', () => withEmptySnapshot(async (home) => {
+  const intervalsFile = join(home, 'intervals.log');
+  const baseEnv = {
+    ...process.env,
+    HOME: home,
+    ORCY_DAEMON_DIR: join(home, 'data'),
+    NODE_OPTIONS: `--import=${preload}`,
+    ORCY_TEST_RECORD_INTERVALS: intervalsFile,
+  };
+
+  // Mixed: flag (--max-concurrent 2) + env (ORCY_POLL_INTERVAL=11) + default (timeout=600)
+  const mixedRes = await promisify(execFile)(process.execPath, [cli, 'daemon', 'start', '--detach', '--max-concurrent', '2'], {
+    env: { ...baseEnv, ORCY_POLL_INTERVAL: '11' },
+    timeout: 10000,
+  });
+  assert.match(mixedRes.stdout, /Daemon started/);
+  let pid = Number(readFileSync(pidFile(home), 'utf8'));
+  try {
+    const log = readFileSync(join(home, '.orcy/logs/daemon.log'), 'utf8');
+    assert.ok(log.includes('Effective polling cap: unknown (local: 2, registered: unavailable)\n'), log);
+    assert.deepEqual(readFileSync(intervalsFile, 'utf8').trim().split('\n').map(Number), [600000, 11000, 30000]);
+  } finally {
+    run(home, ['stop']);
+    await waitForExit(pid);
+  }
+
+  // Override bad lower-precedence env for all three settings
+  writeFileSync(intervalsFile, '');
+  writeFileSync(join(home, '.orcy/logs/daemon.log'), '');
+  const overrideRes = await promisify(execFile)(
+    process.execPath,
+    [cli, 'daemon', 'start', '--detach', '--max-concurrent', '5', '--poll-interval', '7', '--timeout', '45'],
+    {
+      env: {
+        ...baseEnv,
+        ORCY_MAX_CONCURRENT: '9cores',
+        ORCY_POLL_INTERVAL: '0',
+        ORCY_SESSION_TIMEOUT: 'bad',
+      },
+      timeout: 10000,
+    },
+  );
+  assert.match(overrideRes.stdout, /Daemon started/);
+  pid = Number(readFileSync(pidFile(home), 'utf8'));
+  try {
+    const log = readFileSync(join(home, '.orcy/logs/daemon.log'), 'utf8');
+    assert.doesNotMatch(log, /did not parse as a number/);
+    assert.ok(log.includes('Effective polling cap: unknown (local: 5, registered: unavailable)\n'), log);
+    assert.deepEqual(readFileSync(intervalsFile, 'utf8').trim().split('\n').map(Number), [45000, 7000, 30000]);
+  } finally {
+    run(home, ['stop']);
+    await waitForExit(pid);
+  }
+}));
+
+test('invalid effective env or flag settings fail cleanly before startup side effects', () => withHome((home) => {
+  for (const [args, env, pattern] of [
+    [['start'], { ORCY_MAX_CONCURRENT: '9cores' }, /ORCY_MAX_CONCURRENT/],
+    [['start', '--detach'], { ORCY_MAX_CONCURRENT: '1.5' }, /ORCY_MAX_CONCURRENT/],
+    [['start'], { ORCY_MAX_CONCURRENT: '-1' }, /ORCY_MAX_CONCURRENT/],
+    [['start'], { ORCY_POLL_INTERVAL: '0' }, /ORCY_POLL_INTERVAL/],
+    [['start', '--detach'], { ORCY_POLL_INTERVAL: 'bad' }, /ORCY_POLL_INTERVAL/],
+    [['start', '--poll-interval', '-3'], { ORCY_POLL_INTERVAL: '10' }, /--poll-interval/],
+    [['start'], { ORCY_SESSION_TIMEOUT: 'bad' }, /ORCY_SESSION_TIMEOUT/],
+    [['start', '--detach', '--timeout', '0'], { ORCY_SESSION_TIMEOUT: '100' }, /--timeout/],
+  ] as const) {
+    const result = run(home, [...args], { ...env });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, pattern);
+    assert.equal(existsSync(pidFile(home)), false);
+    assert.equal(existsSync(join(home, '.orcy/run/daemon.start.lock')), false);
+    assert.equal(existsSync(join(home, '.orcy/logs/daemon.log')), false);
+  }
+}));
+
+test('ORCY_MAX_CONCURRENT=0 starts cleanly in no-claim mode', () => withEmptySnapshot(async (home) => {
+  const result = await promisify(execFile)(process.execPath, [cli, 'daemon', 'start', '--detach'], {
+    env: { ...process.env, HOME: home, ORCY_DAEMON_DIR: join(home, 'data'), ORCY_MAX_CONCURRENT: '0' },
+    timeout: 10000,
+  });
+  assert.match(result.stdout, /Daemon started/);
+  let pid = Number(readFileSync(pidFile(home), 'utf8'));
+  try {
+    const log = readFileSync(join(home, '.orcy/logs/daemon.log'), 'utf8');
+    assert.ok(log.includes('Effective polling cap: 0 (local: 0, registered: unavailable)\n'), log);
+  } finally {
+    run(home, ['stop']);
+    await waitForExit(pid);
+  }
 }));
