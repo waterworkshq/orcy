@@ -652,4 +652,46 @@ describe("General Habitat settings cross-tab persistence via HabitatPage", () =>
     await screen.findByText("Fresh reopen draft");
   });
 
+  it("preserves a reopened failed General draft when an earlier Triage save completes", async () => {
+    const pending = deferred<Response>();
+    let habitat = makeHabitat({ id: "h1" });
+    let reads = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/automation-rules")) return Response.json([]);
+      if (url !== "/api/habitats/h1") throw new Error(`Unexpected request ${url}`);
+      if (init?.method !== "PATCH") {
+        reads++;
+        return Response.json({ habitat, columns: [], missions: [] });
+      }
+      const body = JSON.parse(String(init.body));
+      if ("triageSettings" in body) {
+        habitat = { ...habitat, ...body };
+        return pending.promise;
+      }
+      return Response.json({ error: "General save failed" }, { status: 500 });
+    });
+
+    renderHabitatPage();
+    await screen.findByText("Original Habitat");
+    fireEvent.click(screen.getByTitle("Habitat settings"));
+    fireEvent.click(screen.getByRole("button", { name: "Triage" }));
+    fireEvent.change(screen.getByLabelText("Min cluster size"), { target: { value: "5" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save Triage Settings" }));
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    fireEvent.click(screen.getByTitle("Habitat settings"));
+    fireEvent.change(screen.getByDisplayValue("Original Habitat"), { target: { value: "New draft" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("General save failed"));
+    const readsBeforeCompletion = reads;
+    await act(async () => pending.resolve(Response.json({ habitat })));
+    await waitFor(() => expect(reads).toBeGreaterThan(readsBeforeCompletion));
+
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(screen.getByDisplayValue("New draft")).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toContain("General save failed");
+  });
+
 });

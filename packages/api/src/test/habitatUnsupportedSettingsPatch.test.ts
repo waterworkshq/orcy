@@ -114,6 +114,11 @@ describe("published docs keep saying these settings cannot be changed from the a
     // No reader honors `autoCleanup` until daemon sessions clean up their own worktrees.
     expect(row).toContain("informational only until daemon sessions honor it");
 
-    expect(read("docs/API.md")).toContain("`gitWorktreeSettings` and `automationSettings` are dropped");
+    const api = read("docs/API.md");
+    const start = api.indexOf("### PATCH /habitats/:id\n");
+    const end = api.indexOf("### DELETE /habitats/:id\n", start);
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(end).toBeGreaterThan(start);
+    expect(api.slice(start, end)).toContain("`gitWorktreeSettings` and `automationSettings` are dropped");
   });
 });
