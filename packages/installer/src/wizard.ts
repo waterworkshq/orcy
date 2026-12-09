@@ -13,7 +13,6 @@ import { installService } from "./service-installer.js";
 import { addComponent, type ManifestEntry } from "./manifest.js";
 import {
   journalExists,
-  readJournal,
   createJournal,
   commitJournal,
   discardJournal,
@@ -25,8 +24,8 @@ import {
   rollbackJournal,
   isJournalViable,
   orphanedAgentIds,
-  isJournalCommitted,
 } from "./lifecycle.js";
+import { classifyWizardJournal, hasPathEntry } from "./ledger-validation.js";
 
 export interface WizardOptions {
   components?: string[];
@@ -155,28 +154,51 @@ async function runWizard(ctx: InstallContext, opts: WizardOptions): Promise<void
 
   let runtimeManifest: ManifestEntry | undefined;
 
-  // G2.2: stale-journal detection with viability-aware recovery.
-  // Interactive: offer resume / rollback / abort based on viability.
-  // Non-interactive + --recover: auto-recover (resume if viable, else rollback).
-  // Non-interactive without --recover: safe-by-default structured fail (P1.4).
-  if (journalExists()) {
-    const stale = readJournal();
-    // T2.5: both-files post-commit window — the commit's writeManifest finished
-    // (the manifest already contains the journal's done steps) but the journal
-    // unlink was interrupted. Finalize silently instead of offering recovery,
-    // which could roll back legitimately-committed artifacts.
-    if (stale && isJournalCommitted(ctx, stale)) {
+  // G2.2: stale-journal detection with commit-identity verification and viability-aware recovery.
+  // Committed leftover (matching committedJournalId): finalize safely.
+  // Malformed or ambiguous ledger: preserve both ledgers and fail with actionable guidance.
+  // Clearly interrupted journal: interactive select / --recover / safe-by-default fail (P1.4).
+  const jFile = journalPath();
+  const hasJournalSlot =
+    journalExists() || (typeof jFile === "string" && jFile.length > 0 && hasPathEntry(jFile));
+  if (hasJournalSlot) {
+    const classification = classifyWizardJournal(ctx, jFile);
+    if (classification.kind === "committed") {
+      // T2.5: both-files post-commit window — the commit's writeManifest finished
+      // with this transaction's committedJournalId, but the journal unlink was
+      // interrupted. Finalize silently instead of offering recovery, which could
+      // roll back legitimately-committed artifacts.
       console.log(
         "A previous install committed successfully but left a stale journal; clearing it.",
       );
       discardJournal();
-    } else {
-      const viable = stale ? isJournalViable(stale) : false;
+    } else if (classification.kind === "malformed" || classification.kind === "ambiguous") {
+      const mFile = path.join(ctx.orcyHome, "install-manifest.json");
+      const header =
+        classification.kind === "malformed"
+          ? "Error: malformed or unreadable installation ledger detected."
+          : "Error: ambiguous installation journal cannot be matched to the committed manifest.";
+      console.error(header);
+      console.error(`  Detail: ${classification.reason}`);
+      console.error(`  Journal: ${jFile}`);
+      console.error(`  Manifest: ${mFile}`);
+      console.error(
+        "  Both ledgers and installed artifacts were preserved without automatic rollback or removal.",
+      );
+      console.error(
+        "  To resolve: inspect and back up both files, verify your installation (`orcy-install verify`), reconcile or remove the stale journal manually, then re-run.",
+      );
+      throw new Error(
+        `${classification.kind === "malformed" ? "malformed installation ledger" : "ambiguous installation journal"} (${classification.reason}) — preserved ${jFile} and ${mFile}; inspect, verify, and remove the stale journal manually before retrying`,
+      );
+    } else if (classification.kind === "interrupted") {
+      const stale = classification.journal;
+      const viable = isJournalViable(stale);
       const runtimeStep = findRuntimeManifestStep(stale, ctx.orcyHome);
       // G2H.2: surface orphaned remote agents (a registerAgent POST that succeeded
       // but whose local credential write did not). The installer can't self-delete
       // them (the apiKey was never stored), so warn the user to clean them up.
-      const orphans = stale ? orphanedAgentIds(stale) : [];
+      const orphans = orphanedAgentIds(stale);
       if (orphans.length) {
         console.error(
           `\n⚠ Interrupted registration left ${orphans.length} orphaned remote agent(s): ${orphans.join(", ")}`,
@@ -187,15 +209,11 @@ async function runWizard(ctx: InstallContext, opts: WizardOptions): Promise<void
       }
       if (interactive) {
         console.log("\n⚠ A previous installation was interrupted.");
-        if (stale) {
-          const doneCount = stale.steps.filter((s) => s.status === "done").length;
-          const lastDone = stale.steps.toReversed().find((s) => s.status === "done");
-          console.log(`  Started: ${stale.startedAt}`);
-          console.log(`  Steps recorded: ${stale.steps.length} (${doneCount} completed)`);
-          if (lastDone) console.log(`  Last completed: ${lastDone.path} (${lastDone.action})`);
-        } else {
-          console.log("  (Journal is unreadable — treating as stale.)");
-        }
+        const doneCount = stale.steps.filter((s) => s.status === "done").length;
+        const lastDone = stale.steps.toReversed().find((s) => s.status === "done");
+        console.log(`  Started: ${stale.startedAt}`);
+        console.log(`  Steps recorded: ${stale.steps.length} (${doneCount} completed)`);
+        if (lastDone) console.log(`  Last completed: ${lastDone.path} (${lastDone.action})`);
         const { select } = await import("@clack/prompts");
         const options: { value: string; label: string; hint?: string }[] = [];
         if (viable) {
@@ -222,18 +240,16 @@ async function runWizard(ctx: InstallContext, opts: WizardOptions): Promise<void
           return;
         }
         if (choice === "rollback") {
-          if (stale) {
-            const { reversed, failed } = rollbackJournal(ctx, stale);
-            console.log(`  Rolled back ${reversed} step(s)${failed ? ` (${failed} failed)` : ""}.`);
-            // G2H.3: an incomplete rollback must NOT be discarded + continued over —
-            // the disk state is partly reversed; preserve the journal and abort so
-            // the user can retry/inspect rather than install over a half-cleaned state.
-            if (failed > 0) {
-              console.error(
-                "  Rollback incomplete — journal preserved. Re-run to retry or remove the journal manually.",
-              );
-              return;
-            }
+          const { reversed, failed } = rollbackJournal(ctx, stale);
+          console.log(`  Rolled back ${reversed} step(s)${failed ? ` (${failed} failed)` : ""}.`);
+          // G2H.3: an incomplete rollback must NOT be discarded + continued over —
+          // the disk state is partly reversed; preserve the journal and abort so
+          // the user can retry/inspect rather than install over a half-cleaned state.
+          if (failed > 0) {
+            console.error(
+              "  Rollback incomplete — journal preserved. Re-run to retry or remove the journal manually.",
+            );
+            return;
           }
           discardJournal();
         } else {
@@ -247,34 +263,30 @@ async function runWizard(ctx: InstallContext, opts: WizardOptions): Promise<void
           else discardJournal();
         } else {
           console.log("Stale journal detected — rolling back (not viable), then starting fresh.");
-          if (stale) {
-            const { reversed, failed } = rollbackJournal(ctx, stale);
-            console.log(`  Rolled back ${reversed} step(s)${failed ? ` (${failed} failed)` : ""}.`);
-            if (failed > 0) {
-              console.error(
-                "  Rollback incomplete — aborting recovery (journal preserved). Re-run to retry.",
-              );
-              return;
-            }
+          const { reversed, failed } = rollbackJournal(ctx, stale);
+          console.log(`  Rolled back ${reversed} step(s)${failed ? ` (${failed} failed)` : ""}.`);
+          if (failed > 0) {
+            console.error(
+              "  Rollback incomplete — aborting recovery (journal preserved). Re-run to retry.",
+            );
+            return;
           }
           discardJournal();
         }
       } else {
         console.error("Error: stale installation journal detected.");
-        console.error(`  Journal: ${journalPath()}`);
-        if (stale) {
-          const doneCount = stale.steps.filter((s) => s.status === "done").length;
-          console.error(`  Started: ${stale.startedAt}`);
-          console.error(`  Completed steps: ${doneCount}`);
-        }
+        console.error(`  Journal: ${jFile}`);
+        const doneCount = stale.steps.filter((s) => s.status === "done").length;
+        console.error(`  Started: ${stale.startedAt}`);
+        console.error(`  Completed steps: ${doneCount}`);
         console.error(
           "  To resolve: run with --recover, remove the journal file, or run interactively.",
         );
         throw new Error(
-          `stale installation journal detected — run with --recover, interactively, or remove ${journalPath()}`,
+          `stale installation journal detected — run with --recover, interactively, or remove ${jFile}`,
         );
       }
-    } // end T2.5 committed-else (recovery)
+    } // end classification
   }
 
   console.log("orcy -- Installation wizard\n");

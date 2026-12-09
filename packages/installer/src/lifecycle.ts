@@ -21,6 +21,12 @@ import { generateMcpServerBlock, readCredentials } from "./credentials.js";
 import { stopService, installService, uninstallManagedService, uninstallService } from "./service-installer.js";
 import { generateEnvFile } from "./env-bootstrap.js";
 import { installSkills, determineSkillsToInstall } from "./skill-installer.js";
+import {
+  hasMatchingCommittedSteps,
+  inspectLedgerFile,
+  isValidJournal,
+  isValidManifest,
+} from "./ledger-validation.js";
 
 const OLD_SENTINEL_START = "# >>> agent-kanban PATH >>>";
 const OLD_SENTINEL_END = "# <<< agent-kanban PATH <<<";
@@ -758,26 +764,27 @@ export function orphanedAgentIds(journal: Journal): string[] {
 
 /**
  * Detect the both-files post-commit window (T2.5): the commit's `writeManifest`
- * finished — the manifest already incorporates every one of the journal's `done`
- * steps — but the journal unlink was interrupted, so both files exist. In that
- * state the journal is a leftover, NOT an interrupted install, and recovery must
- * finalize (delete the journal) rather than offer rollback (which would reverse
- * legitimately-committed artifacts). Returns false when there is no manifest or
- * the journal has done work not yet reflected in the manifest.
+ * finished — publishing `committedJournalId` matching this journal's `id` and
+ * incorporating every one of the journal's `done` steps — but the journal unlink
+ * was interrupted, so both files exist. In that state the journal is a
+ * leftover, NOT an interrupted install, and recovery must finalize (delete the
+ * journal) rather than offer rollback (which would reverse legitimately-committed
+ * artifacts). Returns false when commit identity or ledger structure cannot be
+ * verified.
  */
 export function isJournalCommitted(ctx: InstallContext, journal: Journal): boolean {
-  const manifest = readManifest();
-  if (!manifest) return false;
-  const doneSteps = journal.steps.filter((s) => s.status === "done");
-  if (doneSteps.length === 0) return false;
-  const runtimeManifestPath = path.join(ctx.orcyHome, "package.json");
-  return doneSteps.every((s) => {
-    // A resumed runtime entry may have a newer hash than its committed entry.
-    const runtimeManifest = s.path === runtimeManifestPath && s.action === "created";
-    return manifest.files.some(
-      (m) => m.path === s.path && m.action === s.action && (!runtimeManifest || m.hash === s.hash),
-    );
-  });
+  if (!isValidJournal(journal) || typeof journal.id !== "string" || journal.id.length === 0) {
+    return false;
+  }
+  const mInspect = inspectLedgerFile(path.join(ctx.orcyHome, "install-manifest.json"));
+  if (mInspect.status !== "ok" || !isValidManifest(mInspect.data)) {
+    return false;
+  }
+  const manifest = mInspect.data;
+  if (manifest.committedJournalId !== journal.id) {
+    return false;
+  }
+  return hasMatchingCommittedSteps(ctx, journal, manifest);
 }
 
 export function listInstall(_ctx: InstallContext): void {

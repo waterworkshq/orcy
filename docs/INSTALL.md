@@ -130,6 +130,17 @@ finish and retry. An interrupted run can leave its lock behind. Remove it
 only after verifying that the installer and any child processes have
 stopped, then follow any journal recovery instructions on the next run.
 
+When `~/.orcy/install-journal.json` is present on disk, the installation wizard
+clears it automatically only when `~/.orcy/install-manifest.json` carries a
+matching `committedJournalId` (a post-commit leftover whose manifest write
+already completed). Clearly interrupted journals require interactive recovery
+(`Resume`, `Roll back`, or `Abort`) or `--recover` in non-interactive mode.
+If the journal lacks a transaction ID alongside an existing manifest, or if
+either `~/.orcy/install-journal.json` or `~/.orcy/install-manifest.json` is
+malformed or unreadable, the wizard preserves both ledgers and installed
+artifacts untouched and reports manual inspection and recovery guidance instead
+of automatically clearing or rolling back.
+
 If the service manager refuses setup, `orcy-install service install` exits
 with status 1. During wizard setup, a manager refusal leaves the packages
 installed and the wizard reports that service startup failed. After resolving
