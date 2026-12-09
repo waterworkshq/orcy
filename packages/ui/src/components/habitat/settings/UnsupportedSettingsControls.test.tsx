@@ -53,7 +53,6 @@ const EXECUTION_OFF =
 
 let stored: Record<string, unknown>;
 const patches: Array<Record<string, unknown>> = [];
-let inFlight = 0;
 
 /** The served `PATCH /habitats/:id` contract: both keys dropped, other keys persisted, 200 with the stored Habitat. */
 function serveHabitat(settings: { gitWorktreeSettings?: object | null; automationSettings?: object | null }) {
@@ -73,15 +72,10 @@ function serveHabitat(settings: { gitWorktreeSettings?: object | null; automatio
     if (url.endsWith("/automation-rules")) return json([]);
     if (url !== "/api/habitats/h1") throw new Error(`Unexpected request ${init?.method ?? "GET"} ${url}`);
     if (init?.method !== "PATCH") return json({ habitat: stored, columns: [], missions: [] });
-    inFlight += 1;
-    try {
-      const { gitWorktreeSettings, automationSettings, ...accepted } = JSON.parse(String(init.body));
-      patches.push({ gitWorktreeSettings, automationSettings });
-      stored = { ...stored, ...accepted };
-      return json({ habitat: stored });
-    } finally {
-      inFlight -= 1;
-    }
+    const { gitWorktreeSettings, automationSettings, ...accepted } = JSON.parse(String(init.body));
+    patches.push({ gitWorktreeSettings, automationSettings });
+    stored = { ...stored, ...accepted };
+    return json({ habitat: stored });
   });
 }
 
@@ -134,14 +128,11 @@ const executionSwitch = () =>
   screen.queryByRole("switch", { name: "Toggle automation action execution" });
 const executionNotice = () => screen.getByTestId("automation-execution-unavailable").textContent;
 
-/** Let an answered write and its continuation (toast, dialog update) land before reading. */
+/** Give the mocked response and its UI continuation time to settle. */
 async function settle() {
-  for (let quiet = 0; quiet < 5; quiet++) {
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    });
-    if (inFlight > 0) quiet = -1;
-  }
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  });
 }
 
 // The old controls' writes, performed only where the control is still mounted.
