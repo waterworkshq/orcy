@@ -61,7 +61,7 @@ export function getBottlenecks(habitatId: string, requestedDays = 30): Bottlenec
         severity: dwellSeverity(column.averageMinutes),
         signal: "dwell_time",
         confidence: column.confidence,
-        summary: `${column.columnName} averages ${Math.round(column.averageMinutes / 60)}h of dwell time.`,
+        summary: `${column.columnName} averages ${Math.round(column.averageMinutes / 60)}h per completed Mission stay.`,
         evidence: {
           sampleSize: column.sampleSize,
           averageMinutes: column.averageMinutes,
