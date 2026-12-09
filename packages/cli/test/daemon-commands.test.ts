@@ -24,36 +24,41 @@ vi.mock("node:child_process", () => ({
   spawn: mockSpawn,
 }));
 
-vi.mock("@orcy/daemon", () => ({
-  detectClis: mockDetectClis,
-  loadConfig: mockLoadConfig,
-  SUPPORTED_CLIS: [
-    { type: "claude-code", bin: "claude", versionArgs: ["--version"] },
-    { type: "codex", bin: "codex", versionArgs: ["--version"] },
-  ],
-  DaemonApiClient: vi.fn(function (this: any) {
-    this.register = mockDaemonRegister;
-    this.setDaemonToken = mockSetDaemonToken;
-  }),
-  Store: vi.fn(function (this: any) {
-    this.saveCredentials = mockStoreSave;
-    this.loadCredentials = mockStoreLoad;
-    this.init = vi.fn();
-  }),
-  PollLoop: vi.fn(function (this: any, options: any) {
-    mockPollLoopConfigs.push(options);
-    this.start = mockPollLoopStart;
-    this.stop = mockPollLoopStop;
-  }),
-  SessionManager: vi.fn(function (this: any) {
-    this.startTimeoutCheck = mockSessionManagerStartTimeout;
-    this.stopTimeoutCheck = mockSessionManagerStopTimeout;
-    this.shutdownAll = mockSessionManagerShutdown;
-    this.activeCount = 0;
-    this.activeSessions = [];
-  }),
-  recoverStartupSessions: mockRecoverStartupSessions,
-}));
+vi.mock("@orcy/daemon", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@orcy/daemon")>();
+  return {
+    DEFAULTS: actual.DEFAULTS,
+    resolveDaemonStartSettings: actual.resolveDaemonStartSettings,
+    detectClis: mockDetectClis,
+    loadConfig: mockLoadConfig,
+    SUPPORTED_CLIS: [
+      { type: "claude-code", bin: "claude", versionArgs: ["--version"] },
+      { type: "codex", bin: "codex", versionArgs: ["--version"] },
+    ],
+    DaemonApiClient: vi.fn(function (this: any) {
+      this.register = mockDaemonRegister;
+      this.setDaemonToken = mockSetDaemonToken;
+    }),
+    Store: vi.fn(function (this: any) {
+      this.saveCredentials = mockStoreSave;
+      this.loadCredentials = mockStoreLoad;
+      this.init = vi.fn();
+    }),
+    PollLoop: vi.fn(function (this: any, options: any) {
+      mockPollLoopConfigs.push(options);
+      this.start = mockPollLoopStart;
+      this.stop = mockPollLoopStop;
+    }),
+    SessionManager: vi.fn(function (this: any) {
+      this.startTimeoutCheck = mockSessionManagerStartTimeout;
+      this.stopTimeoutCheck = mockSessionManagerStopTimeout;
+      this.shutdownAll = mockSessionManagerShutdown;
+      this.activeCount = 0;
+      this.activeSessions = [];
+    }),
+    recoverStartupSessions: mockRecoverStartupSessions,
+  };
+});
 
 vi.mock("@orcy/shared", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@orcy/shared")>();
@@ -269,8 +274,93 @@ describe("daemon start", () => {
     expect(mockSpawn).toHaveBeenCalled();
     const [, args] = mockSpawn.mock.calls[0];
     expect(args[0]).toMatch(/index\.js$/);
-    expect(args.slice(1, 3)).toEqual(["daemon", "start"]);
+    expect(args.slice(1)).toEqual(["daemon", "start"]);
     expect(logs.join("\n")).toContain("Daemon started");
+  });
+
+  it("forwards only explicitly supplied flags on detached start and preserves env settings", async () => {
+    const saved = {
+      max: process.env.ORCY_MAX_CONCURRENT,
+      poll: process.env.ORCY_POLL_INTERVAL,
+      timeout: process.env.ORCY_SESSION_TIMEOUT,
+    };
+    process.env.ORCY_MAX_CONCURRENT = "9";
+    process.env.ORCY_POLL_INTERVAL = "7";
+    process.env.ORCY_SESSION_TIMEOUT = "123";
+    try {
+      const child = Object.assign(new EventEmitter(), { pid: 12345, unref: vi.fn(), send: vi.fn() });
+      mockSpawn.mockReturnValue(child);
+
+      createProgram().parse(["node", "orcy", "daemon", "start", "--detach", "--poll-interval", "12"]);
+      child.emit("message", "orcy-daemon-reserved");
+      child.emit("message", "orcy-daemon-ready");
+      await new Promise((r) => setTimeout(r, 50));
+
+      const [, args] = mockSpawn.mock.calls[0];
+      expect(args.slice(1)).toEqual(["daemon", "start", "--poll-interval", "12"]);
+    } finally {
+      if (saved.max === undefined) delete process.env.ORCY_MAX_CONCURRENT;
+      else process.env.ORCY_MAX_CONCURRENT = saved.max;
+      if (saved.poll === undefined) delete process.env.ORCY_POLL_INTERVAL;
+      else process.env.ORCY_POLL_INTERVAL = saved.poll;
+      if (saved.timeout === undefined) delete process.env.ORCY_SESSION_TIMEOUT;
+      else process.env.ORCY_SESSION_TIMEOUT = saved.timeout;
+    }
+  });
+
+  it("applies env config and keeps heartbeat at 30s and credential API URL priority", async () => {
+    const saved = {
+      api: process.env.ORCY_API_URL,
+      max: process.env.ORCY_MAX_CONCURRENT,
+      poll: process.env.ORCY_POLL_INTERVAL,
+      hb: process.env.ORCY_HEARTBEAT_INTERVAL,
+      timeout: process.env.ORCY_SESSION_TIMEOUT,
+    };
+    process.env.ORCY_API_URL = "http://env-should-not-win:9999";
+    process.env.ORCY_MAX_CONCURRENT = "9";
+    process.env.ORCY_POLL_INTERVAL = "7";
+    process.env.ORCY_HEARTBEAT_INTERVAL = "99";
+    process.env.ORCY_SESSION_TIMEOUT = "123";
+    mockStoreLoad.mockReturnValue({
+      daemonId: "daemon-abc",
+      daemonToken: "dt-xyz",
+      apiUrl: "http://creds-api:3000",
+      habitatIds: ["hab-1"],
+      agents: [{ id: "agent-1", name: "test-agent", type: "claude-code", apiKey: "key-1" }],
+      registeredAt: "2026-01-01T00:00:00Z",
+    });
+    mockRecoverStartupSessions.mockResolvedValue({
+      registeredLimit: 20, acknowledgedSessionIds: [], unacknowledgedSessionIds: [], timeout: undefined,
+    });
+
+    const origLog = console.log;
+    console.log = vi.fn();
+    try {
+      createProgram().parse(["node", "orcy", "daemon", "start"]);
+      await new Promise((r) => setTimeout(r, 100));
+
+      expect(mockPollLoopConfigs).toHaveLength(1);
+      expect(mockPollLoopConfigs[0].config).toMatchObject({
+        apiUrl: "http://creds-api:3000",
+        maxConcurrent: 9,
+        pollIntervalSeconds: 7,
+        heartbeatIntervalSeconds: 30,
+        sessionTimeoutSeconds: 123,
+        habitatIds: ["hab-1"],
+      });
+    } finally {
+      console.log = origLog;
+      if (saved.api === undefined) delete process.env.ORCY_API_URL;
+      else process.env.ORCY_API_URL = saved.api;
+      if (saved.max === undefined) delete process.env.ORCY_MAX_CONCURRENT;
+      else process.env.ORCY_MAX_CONCURRENT = saved.max;
+      if (saved.poll === undefined) delete process.env.ORCY_POLL_INTERVAL;
+      else process.env.ORCY_POLL_INTERVAL = saved.poll;
+      if (saved.hb === undefined) delete process.env.ORCY_HEARTBEAT_INTERVAL;
+      else process.env.ORCY_HEARTBEAT_INTERVAL = saved.hb;
+      if (saved.timeout === undefined) delete process.env.ORCY_SESSION_TIMEOUT;
+      else process.env.ORCY_SESSION_TIMEOUT = saved.timeout;
+    }
   });
 });
 

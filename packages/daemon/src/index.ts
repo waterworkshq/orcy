@@ -1,6 +1,11 @@
 #!/usr/bin/env node
 export { DaemonApiClient } from "./api-client.js";
-export { loadConfig, DEFAULTS } from "./config.js";
+export { loadConfig, resolveDaemonStartSettings, DEFAULTS } from "./config.js";
+export type {
+  DaemonStartConfigSource,
+  DaemonStartFlagOptions,
+  DaemonStartSettings,
+} from "./config.js";
 export { detectClis, SUPPORTED_CLIS } from "./detector.js";
 export { Store } from "./store.js";
 export { redact, redactObject } from "./redact.js";

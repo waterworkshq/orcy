@@ -38,6 +38,13 @@ if (process.env.ORCY_TEST_DELAY_RESERVED && process.send) {
   };
 }
 const original = childProcess.spawn;
+if (process.env.ORCY_TEST_RECORD_INTERVALS) {
+  const origSetInterval = globalThis.setInterval;
+  globalThis.setInterval = (fn, ms, ...rest) => {
+    fs.appendFileSync(process.env.ORCY_TEST_RECORD_INTERVALS, `${ms}\n`);
+    return origSetInterval(fn, ms, ...rest);
+  };
+}
 childProcess.spawn = (command, args, options) => {
   if (process.env.ORCY_TEST_SPAWN === 'error') return original('/nonexistent/orcy-test-node', args, options);
   if (process.env.ORCY_TEST_SPAWN === 'exit') return original(command, ['-e', 'process.exit(23)'], options);

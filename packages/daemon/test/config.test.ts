@@ -54,4 +54,94 @@ describe("config", () => {
     const { loadConfig } = await import("../src/config.js");
     expect(() => loadConfig()).toThrow("At least one habitat ID");
   });
+
+  describe("resolveDaemonStartSettings", () => {
+    it("uses built-in defaults when flags and env vars are absent", async () => {
+      const { resolveDaemonStartSettings } = await import("../src/config.js");
+      expect(resolveDaemonStartSettings({}, {})).toEqual({
+        maxConcurrent: 4,
+        maxConcurrentSource: "default",
+        pollIntervalSeconds: 30,
+        sessionTimeoutSeconds: 600,
+      });
+    });
+
+    it("reads concurrency, poll interval, and timeout from ORCY_* env vars", async () => {
+      const { resolveDaemonStartSettings } = await import("../src/config.js");
+      expect(
+        resolveDaemonStartSettings(
+          {},
+          {
+            ORCY_MAX_CONCURRENT: "9",
+            ORCY_POLL_INTERVAL: "7",
+            ORCY_SESSION_TIMEOUT: "123",
+          },
+        ),
+      ).toEqual({
+        maxConcurrent: 9,
+        maxConcurrentSource: "ORCY_MAX_CONCURRENT",
+        pollIntervalSeconds: 7,
+        sessionTimeoutSeconds: 123,
+      });
+    });
+
+    it("gives explicit CLI flags precedence over env vars and mixes independently", async () => {
+      const { resolveDaemonStartSettings } = await import("../src/config.js");
+      expect(
+        resolveDaemonStartSettings(
+          { pollInterval: "12" },
+          {
+            ORCY_MAX_CONCURRENT: "6",
+            ORCY_POLL_INTERVAL: "invalid",
+          },
+        ),
+      ).toEqual({
+        maxConcurrent: 6,
+        maxConcurrentSource: "ORCY_MAX_CONCURRENT",
+        pollIntervalSeconds: 12,
+        sessionTimeoutSeconds: 600,
+      });
+    });
+
+    it("allows valid CLI flags to override invalid lower-precedence env vars", async () => {
+      const { resolveDaemonStartSettings } = await import("../src/config.js");
+      expect(
+        resolveDaemonStartSettings(
+          { maxConcurrent: "2", pollInterval: "5", timeout: "45" },
+          {
+            ORCY_MAX_CONCURRENT: "invalid",
+            ORCY_POLL_INTERVAL: "0",
+            ORCY_SESSION_TIMEOUT: "-10",
+          },
+        ),
+      ).toEqual({
+        maxConcurrent: 2,
+        maxConcurrentSource: "--max-concurrent",
+        pollIntervalSeconds: 5,
+        sessionTimeoutSeconds: 45,
+      });
+    });
+
+    it("rejects invalid effective poll interval and timeout values with source diagnostics", async () => {
+      const { resolveDaemonStartSettings } = await import("../src/config.js");
+      expect(() =>
+        resolveDaemonStartSettings({}, { ORCY_POLL_INTERVAL: "0" }),
+      ).toThrow(/ORCY_POLL_INTERVAL/);
+      expect(() =>
+        resolveDaemonStartSettings({ pollInterval: "1.5" }, { ORCY_POLL_INTERVAL: "10" }),
+      ).toThrow(/--poll-interval/);
+      expect(() =>
+        resolveDaemonStartSettings({ pollInterval: "" }, {}),
+      ).toThrow(/--poll-interval/);
+      expect(() =>
+        resolveDaemonStartSettings({}, { ORCY_SESSION_TIMEOUT: "abc" }),
+      ).toThrow(/ORCY_SESSION_TIMEOUT/);
+      expect(() =>
+        resolveDaemonStartSettings({ timeout: "-5" }, { ORCY_SESSION_TIMEOUT: "100" }),
+      ).toThrow(/--timeout/);
+      expect(() =>
+        resolveDaemonStartSettings({}, { ORCY_POLL_INTERVAL: "2147484" }),
+      ).toThrow(/ORCY_POLL_INTERVAL/);
+    });
+  });
 });

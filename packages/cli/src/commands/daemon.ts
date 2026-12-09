@@ -8,6 +8,8 @@ import { ORCY_PATHS } from "@orcy/shared";
 import { withErrorHandling } from "../error-handler.js";
 import {
   loadConfig,
+  resolveDaemonStartSettings,
+  DEFAULTS,
   detectClis,
   SUPPORTED_CLIS,
   DaemonApiClient,
@@ -238,18 +240,24 @@ export function registerDaemonCommands(program: any) {
     .description("Start the daemon (blocks by default)")
     .option("--detach", "Run in background")
     .option("--api-url <url>", "API server URL override")
-    .option("--max-concurrent <n>", "Max concurrent sessions", "4")
-    .option("--poll-interval <sec>", "Poll interval in seconds", "30")
-    .option("--timeout <sec>", "Session inactivity timeout in seconds", "600")
+    .option("--max-concurrent <n>", "Max concurrent sessions (default: 4, or ORCY_MAX_CONCURRENT)")
+    .option("--poll-interval <sec>", "Poll interval in seconds (default: 30, or ORCY_POLL_INTERVAL)")
+    .option("--timeout <sec>", "Session inactivity timeout in seconds (default: 600, or ORCY_SESSION_TIMEOUT)")
     .action(
       withErrorHandling(
         async (options: {
           detach?: boolean;
           apiUrl?: string;
-          maxConcurrent: string;
-          pollInterval: string;
-          timeout: string;
+          maxConcurrent?: string;
+          pollInterval?: string;
+          timeout?: string;
         }) => {
+          const startSettings = resolveDaemonStartSettings({
+            maxConcurrent: options.maxConcurrent,
+            pollInterval: options.pollInterval,
+            timeout: options.timeout,
+          });
+
           if (options.detach) {
             const existingPid = readPid();
             if (existingPid && isRunning(existingPid)) {
@@ -261,9 +269,9 @@ export function registerDaemonCommands(program: any) {
             const args = [CLI_ENTRY, "daemon", "start"];
             const reservationToken = randomUUID();
             if (options.apiUrl) args.push("--api-url", options.apiUrl);
-            args.push("--max-concurrent", options.maxConcurrent);
-            args.push("--poll-interval", options.pollInterval);
-            args.push("--timeout", options.timeout);
+            if (options.maxConcurrent !== undefined) args.push("--max-concurrent", options.maxConcurrent);
+            if (options.pollInterval !== undefined) args.push("--poll-interval", options.pollInterval);
+            if (options.timeout !== undefined) args.push("--timeout", options.timeout);
 
             fs.mkdirSync(path.dirname(LOG_FILE), { recursive: true });
             const log = fs.openSync(LOG_FILE, "a");
@@ -364,10 +372,10 @@ export function registerDaemonCommands(program: any) {
             apiUrl: options.apiUrl ?? creds.apiUrl,
             registrationToken: null,
             name: os.hostname(),
-            maxConcurrent: parseInt(options.maxConcurrent, 10),
-            pollIntervalSeconds: parseInt(options.pollInterval, 10),
-            heartbeatIntervalSeconds: 30,
-            sessionTimeoutSeconds: parseInt(options.timeout, 10),
+            maxConcurrent: startSettings.maxConcurrent,
+            pollIntervalSeconds: startSettings.pollIntervalSeconds,
+            heartbeatIntervalSeconds: DEFAULTS.heartbeatIntervalSeconds,
+            sessionTimeoutSeconds: startSettings.sessionTimeoutSeconds,
             dataDir,
             habitatIds,
           };
@@ -408,7 +416,9 @@ export function registerDaemonCommands(program: any) {
           // Match the existing poll behavior: NaN and nonpositive values issue no claims.
           const localLimit = Math.max(0, config.maxConcurrent || 0);
           if (Number.isNaN(config.maxConcurrent)) {
-            console.warn("Warning: --max-concurrent did not parse as a number. The daemon will not claim work.");
+            console.warn(
+              `Warning: ${startSettings.maxConcurrentSource} did not parse as a number. The daemon will not claim work.`,
+            );
           }
           // Claim admission stops when the whole active-session count reaches the stored quota.
           const serverLimit = registeredLimit === undefined ? undefined : Math.max(0, Math.ceil(registeredLimit));
