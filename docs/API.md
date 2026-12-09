@@ -396,6 +396,8 @@ Update a habitat.
 }
 ```
 
+**Keys the request does not accept:** `gitWorktreeSettings` and `automationSettings` are dropped and keep their stored values, while the request still answers `200`. Other unlisted keys are dropped the same way. Read the returned `habitat` to confirm what was stored.
+
 ### DELETE /habitats/:id
 
 Delete a habitat and all its tasks.

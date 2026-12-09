@@ -158,7 +158,7 @@ For development setup, registering orcys, MCP configuration, and production depl
 
 ### Autonomous Mode
 
-Run a local daemon that lets AI CLIs work through your task backlog unattended. You can operate it from the CLI or set it up from the web UI via **Habitat Settings → Worktree** and the **Agents / Orcy Pod → Daemons** section.
+Run a local daemon that lets AI CLIs work through your task backlog unattended. You can operate it from the CLI or set it up from the web UI via the **Agents / Orcy Pod → Daemons** section. The daemon needs worktree settings saved for the Habitat: **Habitat Settings → Worktree** shows them, but they can’t be changed from that screen.
 
 ```bash
 orcy daemon detect                              # Check which CLIs are installed

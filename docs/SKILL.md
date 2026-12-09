@@ -1230,7 +1230,7 @@ The daemon is not an MCP tool. It is the runtime that can launch MCP-capable CLI
 Humans/operators can manage it in two ways:
 
 - CLI: `orcy daemon detect`, `orcy daemon register --habitat-ids <ids>`, `orcy daemon start --detach`, `orcy daemon status`, `orcy daemon stop`
-- UI: **Habitat Settings → Worktree** for repo settings, then **Agents / Orcy Pod → Daemons → Set Up Autonomous Mode** for detect/register/start
+- UI: **Agents / Orcy Pod → Daemons → Set Up Autonomous Mode** for detect/register/start. The Habitat needs worktree settings saved first: **Habitat Settings → Worktree** shows them, but they can’t be changed from that screen
 
 Agents spawned by the daemon still use the same Orcy workflow: inspect habitat/mission context, claim/start/update/submit tasks through MCP/API, and wait for human review.
 

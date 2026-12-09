@@ -15,9 +15,12 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-// Keep HabitatPage, HabitatSettingsDialog, GeneralTab, WorktreeTab,
-// useHabitatSettingsSaver, api.habitats, transport, Dialog, Button, ToggleSwitch,
-// and SessionStateProvider real; mock only unrelated sibling panels/tabs.
+// Keep HabitatPage, HabitatSettingsDialog, GeneralTab, TriageSettingsTab,
+// useHabitatSettingsSaver, api.habitats, transport, Dialog, Button and
+// SessionStateProvider real; mock only unrelated sibling panels/tabs.
+// The "other tab" is Triage: its settings are accepted by the served Habitat
+// PATCH. The Worktree save and the Automation execution toggle are not, so
+// they are no longer mounted (UnsupportedSettingsControls.test.tsx).
 vi.mock("../../../hooks/useSSE.js", () => ({ useSSE: () => {} }));
 vi.mock("../../../hooks/useSSENotifications.js", () => ({ useSSENotifications: () => {} }));
 vi.mock("../../../hooks/usePresence.js", () => ({ usePresence: () => {} }));
@@ -63,7 +66,6 @@ vi.mock("./IntegrationsTab.js", () => ({ IntegrationsTab: () => null }));
 vi.mock("./RepositoryTab.js", () => ({ RepositoryTab: () => null }));
 vi.mock("./PluginsTab.js", () => ({ PluginsTab: () => null }));
 vi.mock("./LearningLoopTab.js", () => ({ LearningLoopTab: () => null }));
-vi.mock("./TriageSettingsTab.js", () => ({ TriageSettingsTab: () => null }));
 vi.mock("./RoadmapSettingsTab.js", () => ({ RoadmapSettingsTab: () => null }));
 
 function makeHabitat(overrides: Partial<PublicHabitat> = {}): PublicHabitat {
@@ -208,12 +210,12 @@ describe("General Habitat settings cross-tab persistence via HabitatPage", () =>
       expect(screen.getByRole("alert").textContent).toContain("Database write failed");
     });
 
-    // Switch to another tab (Worktree) and save successfully.
-    fireEvent.click(screen.getByRole("button", { name: "Worktree" }));
-    fireEvent.change(screen.getByLabelText("Repository Path"), {
-      target: { value: "/tmp/orcy-repo" },
+    // Switch to another tab (Triage) and save successfully.
+    fireEvent.click(screen.getByRole("button", { name: "Triage" }));
+    fireEvent.change(screen.getByLabelText("Min cluster size"), {
+      target: { value: "5" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Save Worktree Settings" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save Triage Settings" }));
 
     await waitFor(() => {
       expect(patchBodies).toHaveLength(2);
@@ -251,10 +253,11 @@ describe("General Habitat settings cross-tab persistence via HabitatPage", () =>
     expect(patchBodies).toEqual([
       { name: "Retained Name", description: "Retained Description" },
       {
-        gitWorktreeSettings: {
-          repoPath: "/tmp/orcy-repo",
-          branchPrefix: "orcy/",
-          autoCleanup: true,
+        triageSettings: {
+          minClusterSize: 5,
+          clusterWindowDays: 7,
+          agentQualityThreshold: 40,
+          agentQualityMinSample: 5,
         },
       },
       { name: "Retained Name", description: "Retained Description" },
@@ -266,10 +269,8 @@ describe("General Habitat settings cross-tab persistence via HabitatPage", () =>
     expect(screen.getByDisplayValue("Retained Name")).toBeTruthy();
     expect(screen.getByDisplayValue("Retained Description")).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Worktree" }));
-    expect((screen.getByLabelText("Repository Path") as HTMLInputElement).value).toBe(
-      "/tmp/orcy-repo",
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Triage" }));
+    expect((screen.getByLabelText("Min cluster size") as HTMLInputElement).value).toBe("5");
   });
 
   it("closes the dialog on other-tab save success when no failed General draft exists", async () => {
@@ -307,11 +308,11 @@ describe("General Habitat settings cross-tab persistence via HabitatPage", () =>
     const initialGets = getCount;
 
     fireEvent.click(screen.getByTitle("Habitat settings"));
-    fireEvent.click(screen.getByRole("button", { name: "Worktree" }));
-    fireEvent.change(screen.getByLabelText("Repository Path"), {
-      target: { value: "/tmp/control-repo" },
+    fireEvent.click(screen.getByRole("button", { name: "Triage" }));
+    fireEvent.change(screen.getByLabelText("Min cluster size"), {
+      target: { value: "6" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Save Worktree Settings" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save Triage Settings" }));
 
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull();
@@ -321,10 +322,8 @@ describe("General Habitat settings cross-tab persistence via HabitatPage", () =>
     });
 
     fireEvent.click(screen.getByTitle("Habitat settings"));
-    fireEvent.click(screen.getByRole("button", { name: "Worktree" }));
-    expect((screen.getByLabelText("Repository Path") as HTMLInputElement).value).toBe(
-      "/tmp/control-repo",
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Triage" }));
+    expect((screen.getByLabelText("Min cluster size") as HTMLInputElement).value).toBe("6");
   });
 
   it.each(["cancel", "escape"] as const)(
@@ -375,13 +374,13 @@ describe("General Habitat settings cross-tab persistence via HabitatPage", () =>
         expect(screen.getByRole("alert").textContent).toContain("Save rejected");
       });
 
-      fireEvent.click(screen.getByRole("button", { name: "Worktree" }));
-      fireEvent.change(screen.getByLabelText("Repository Path"), {
-        target: { value: "/tmp/kept-worktree" },
+      fireEvent.click(screen.getByRole("button", { name: "Triage" }));
+      fireEvent.change(screen.getByLabelText("Min cluster size"), {
+        target: { value: "7" },
       });
-      fireEvent.click(screen.getByRole("button", { name: "Save Worktree Settings" }));
+      fireEvent.click(screen.getByRole("button", { name: "Save Triage Settings" }));
       await waitFor(() => {
-        expect(serverHabitat.gitWorktreeSettings?.repoPath).toBe("/tmp/kept-worktree");
+        expect(serverHabitat.triageSettings).toMatchObject({ minClusterSize: 7 });
       });
       expect(screen.getByRole("dialog")).toBeTruthy();
 
@@ -397,10 +396,8 @@ describe("General Habitat settings cross-tab persistence via HabitatPage", () =>
       fireEvent.click(screen.getByTitle("Habitat settings"));
       expect(screen.getByDisplayValue("Original Habitat")).toBeTruthy();
       expect(screen.queryByRole("alert")).toBeNull();
-      fireEvent.click(screen.getByRole("button", { name: "Worktree" }));
-      expect((screen.getByLabelText("Repository Path") as HTMLInputElement).value).toBe(
-        "/tmp/kept-worktree",
-      );
+      fireEvent.click(screen.getByRole("button", { name: "Triage" }));
+      expect((screen.getByLabelText("Min cluster size") as HTMLInputElement).value).toBe("7");
     },
   );
 
@@ -655,111 +652,8 @@ describe("General Habitat settings cross-tab persistence via HabitatPage", () =>
     await screen.findByText("Fresh reopen draft");
   });
 
-  it("keeps the failed General draft protected while its retry is pending when Automation action execution succeeds first", async () => {
-    const retryPatch = deferred<Response>();
-    let serverHabitat = makeHabitat({ id: "h1", name: "Original Habitat", description: "Original desc" });
-    let generalAttempt = 0;
-    let getCount = 0;
-
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-      const url = String(input);
-      if (url.endsWith("/automation-rules")) {
-        return new Response(JSON.stringify([]), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      if (url === "/api/habitats/h1" && (!init?.method || init.method === "GET")) {
-        getCount += 1;
-        return new Response(
-          JSON.stringify({ habitat: serverHabitat, columns: [], missions: [] }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        );
-      }
-      if (url === "/api/habitats/h1" && init?.method === "PATCH") {
-        const body = JSON.parse(String(init.body)) as Partial<PublicHabitat>;
-        if ("name" in body) {
-          generalAttempt += 1;
-          if (generalAttempt === 1) {
-            return new Response(JSON.stringify({ error: "Initial failure" }), {
-              status: 500,
-              headers: { "Content-Type": "application/json" },
-            });
-          }
-          if (generalAttempt === 2) {
-            return retryPatch.promise;
-          }
-        }
-        serverHabitat = { ...serverHabitat, ...body };
-        return new Response(JSON.stringify({ habitat: serverHabitat }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      throw new Error(`Unexpected request ${init?.method ?? "GET"} ${url}`);
-    });
-
-    renderHabitatPage();
-    await screen.findByText("Original Habitat");
-
-    fireEvent.click(screen.getByTitle("Habitat settings"));
-    fireEvent.change(screen.getByDisplayValue("Original Habitat"), {
-      target: { value: "Pending Retry Name" },
-    });
-    fireEvent.change(screen.getByDisplayValue("Original desc"), {
-      target: { value: "Pending Retry Desc" },
-    });
-
-    // Fail the first General save.
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => {
-      expect(screen.getByRole("alert").textContent).toContain("Initial failure");
-    });
-
-    // Start a retry and hold its PATCH while toggling Automation action execution.
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => {
-      expect(generalAttempt).toBe(2);
-    });
-    const getsBeforeAutomation = getCount;
-
-    fireEvent.click(screen.getByRole("button", { name: "Automation" }));
-    fireEvent.click(screen.getByRole("switch", { name: "Toggle automation action execution" }));
-
-    await waitFor(() => {
-      expect(serverHabitat.automationSettings).toEqual({ executeActions: false });
-      expect(getCount).toBeGreaterThan(getsBeforeAutomation);
-    });
-
-    // Dialog must remain open while General retry is still pending.
-    expect(screen.getByRole("dialog")).toBeTruthy();
-
-    // Return to General and fail the held retry PATCH.
-    fireEvent.click(screen.getByRole("button", { name: "General" }));
-    await act(async () => {
-      retryPatch.resolve(
-        new Response(JSON.stringify({ error: "Retry failure" }), {
-          status: 500,
-          headers: { "Content-Type": "application/json" },
-        }),
-      );
-    });
-
-    expect(screen.getByRole("dialog")).toBeTruthy();
-    expect(screen.getByDisplayValue("Pending Retry Name")).toBeTruthy();
-    expect(screen.getByDisplayValue("Pending Retry Desc")).toBeTruthy();
-    expect(screen.getByRole("alert").textContent).toContain("Retry failure");
-
-    // A subsequent retry that succeeds persists and closes normally.
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog")).toBeNull();
-    });
-    await screen.findByText("Pending Retry Name");
-  });
-
-  it("reads current failed General draft state when an earlier Automation operation completes afterward", async () => {
-    const automationPatch = deferred<Response>();
+  it("keeps a failed General draft when an earlier other-tab save settles after the dialog was reopened", async () => {
+    const otherTabPatch = deferred<Response>();
     let serverHabitat = makeHabitat({ id: "h1", name: "Original Habitat", description: "Original desc" });
     let failGeneral = true;
     let getCount = 0;
@@ -781,16 +675,19 @@ describe("General Habitat settings cross-tab persistence via HabitatPage", () =>
       }
       if (url === "/api/habitats/h1" && init?.method === "PATCH") {
         const body = JSON.parse(String(init.body)) as Partial<PublicHabitat>;
-        if ("automationSettings" in body) {
+        if ("triageSettings" in body) {
           serverHabitat = { ...serverHabitat, ...body };
-          return automationPatch.promise;
+          return otherTabPatch.promise;
         }
         if ("name" in body && failGeneral) {
           failGeneral = false;
-          return new Response(JSON.stringify({ error: "General failed while automation pending" }), {
-            status: 500,
-            headers: { "Content-Type": "application/json" },
-          });
+          return new Response(
+            JSON.stringify({ error: "General failed while another tab was pending" }),
+            {
+              status: 500,
+              headers: { "Content-Type": "application/json" },
+            },
+          );
         }
         serverHabitat = { ...serverHabitat, ...body };
         return new Response(JSON.stringify({ habitat: serverHabitat }), {
@@ -804,13 +701,20 @@ describe("General Habitat settings cross-tab persistence via HabitatPage", () =>
     renderHabitatPage();
     await screen.findByText("Original Habitat");
 
-    // Start an Automation toggle PATCH first and hold it in flight.
+    // Start another tab's save, then close the dialog while its PATCH is in flight.
+    // (The footer is disabled while a save is pending, so this is the only way
+    // two Habitat saves can overlap.)
     fireEvent.click(screen.getByTitle("Habitat settings"));
-    fireEvent.click(screen.getByRole("button", { name: "Automation" }));
-    fireEvent.click(screen.getByRole("switch", { name: "Toggle automation action execution" }));
+    fireEvent.click(screen.getByRole("button", { name: "Triage" }));
+    fireEvent.change(screen.getByLabelText("Min cluster size"), { target: { value: "5" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save Triage Settings" }));
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
 
-    // Switch to General, edit draft, and fail General save before Automation resolves.
-    fireEvent.click(screen.getByRole("button", { name: "General" }));
+    // Reopen, edit General, and fail its save before the other tab's save resolves.
+    fireEvent.click(screen.getByTitle("Habitat settings"));
     fireEvent.change(screen.getByDisplayValue("Original Habitat"), {
       target: { value: "Concurrent Name" },
     });
@@ -820,14 +724,14 @@ describe("General Habitat settings cross-tab persistence via HabitatPage", () =>
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => {
       expect(screen.getByRole("alert").textContent).toContain(
-        "General failed while automation pending",
+        "General failed while another tab was pending",
       );
     });
-    const getsBeforeAutomationComplete = getCount;
+    const getsBeforeOtherTabComplete = getCount;
 
-    // Complete the earlier Automation operation now.
+    // The earlier other-tab save settles now.
     await act(async () => {
-      automationPatch.resolve(
+      otherTabPatch.resolve(
         new Response(JSON.stringify({ habitat: serverHabitat }), {
           status: 200,
           headers: { "Content-Type": "application/json" },
@@ -836,13 +740,13 @@ describe("General Habitat settings cross-tab persistence via HabitatPage", () =>
     });
 
     await waitFor(() => {
-      expect(getCount).toBeGreaterThan(getsBeforeAutomationComplete);
+      expect(getCount).toBeGreaterThan(getsBeforeOtherTabComplete);
     });
     expect(screen.getByRole("dialog")).toBeTruthy();
     expect(screen.getByDisplayValue("Concurrent Name")).toBeTruthy();
     expect(screen.getByDisplayValue("Concurrent Desc")).toBeTruthy();
     expect(screen.getByRole("alert").textContent).toContain(
-      "General failed while automation pending",
+      "General failed while another tab was pending",
     );
 
     // Retrying General now succeeds, persists, and closes the dialog.
@@ -851,5 +755,6 @@ describe("General Habitat settings cross-tab persistence via HabitatPage", () =>
       expect(screen.queryByRole("dialog")).toBeNull();
     });
     await screen.findByText("Concurrent Name");
+    expect(serverHabitat.triageSettings).toMatchObject({ minClusterSize: 5 });
   });
 });

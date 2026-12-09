@@ -328,7 +328,7 @@ orcy serve stop               # Stop background process
 
 The web UI can also manage same-machine autonomous mode:
 
-1. Open **Habitat Settings → Worktree** and set the repository path, branch prefix, and cleanup preference.
+1. Open **Habitat Settings → Worktree** to see the saved repository path, branch prefix, and cleanup preference. They can’t be changed from that screen: saving worktree settings from the app isn’t available yet.
 2. Open **Agents** or the **Orcy Pod** drawer and use the **Daemons** section.
 3. Click **Set Up Autonomous Mode** to detect local CLIs, register daemon-owned agents, and start the in-process daemon engine.
 
@@ -350,7 +350,7 @@ orcy daemon status                     # Show daemon ID, agents, registration in
 The daemon lets AI CLIs work tasks autonomously without manual session management:
 
 1. **Ensure CLIs are installed** — `orcy daemon detect` or the UI setup wizard shows which CLIs are found
-2. **Configure habitat worktree settings** — each habitat needs `gitWorktreeSettings` (repo path, branch prefix) so the daemon knows where to create workspaces
+2. **Worktree settings must already be saved** — each habitat needs `gitWorktreeSettings` (repo path, branch prefix) so the daemon knows where to create workspaces. **Habitat Settings → Worktree** shows them, but they can’t be changed from that screen
 3. **Register the daemon** — `orcy daemon register --api-url http://localhost:4000 --habitat-ids <id1,id2>` or the UI setup wizard creates daemon identity and managed agents
 4. **Start the daemon** — `orcy daemon start` or the UI **Start** button begins the poll loop: claim tasks, spawn CLIs, monitor sessions, report progress
 5. **Monitor** — `orcy daemon status` shows CLI daemon state; the UI **Daemons** section shows online/offline state and active sessions

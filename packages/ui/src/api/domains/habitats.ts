@@ -7,7 +7,6 @@ import type {
   Anomaly,
   AnomalySettings,
   AutoAssignSettings,
-  AutomationSettings,
   PrioritizationSettings,
   TriageSettings,
   RoadmapSettings,
@@ -63,8 +62,6 @@ export const habitatsApi = {
       retrySettings?: import("../../types/index.js").RetryPolicy | null;
       anomalySettings?: AnomalySettingsUpdate | null;
       autoAssignSettings?: AutoAssignSettings | null;
-      automationSettings?: AutomationSettings | null;
-      gitWorktreeSettings?: import("../../types/index.js").GitWorktreeSettings | null;
       triageSettings?: TriageSettings | null;
       roadmapSettings?: RoadmapSettings | null;
       lifecycleSettings?: LifecycleSettings | null;
