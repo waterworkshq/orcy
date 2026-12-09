@@ -1,5 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import bcrypt from 'bcryptjs';
 import { updateTaskFixtureForTests } from "./helpers/taskFixtures.js";
+import { createHttpApplication } from '../httpApp.js';
 import { getDb, closeDb, initTestDb } from '../db/index.js';
 import * as habitatRepo from '../repositories/habitat.js';
 import * as taskRepo from '../repositories/task.js';
@@ -7,7 +9,7 @@ import * as missionRepo from '../repositories/mission.js';
 import * as agentRepo from '../repositories/agent.js';
 import * as columnRepo from '../repositories/column.js';
 import { eq } from 'drizzle-orm';
-import { taskEvents, tasks, columns as columnsTable, habitats, agents } from '../db/schema/index.js';
+import { taskEvents, tasks, columns as columnsTable, habitats, agents, users } from '../db/schema/index.js';
 import { getTasksByHabitatId } from '../repositories/task.js';
 import type { TaskListFilters } from '../repositories/task.js';
 
@@ -62,6 +64,20 @@ function createTask(overrides: { title: string; priority: 'low' | 'medium' | 'hi
     estimatedMinutes: overrides.estimatedMinutes ?? null,
     createdBy: 'test-user',
   });
+}
+
+const OFFSET_TASK_COUNT = 55;
+
+function offsetTaskTitle(i: number): string {
+  return `Offset Task ${String(i).padStart(3, '0')}`;
+}
+
+function seedOffsetTasks(count = OFFSET_TASK_COUNT) {
+  const created = [];
+  for (let i = 1; i <= count; i++) {
+    created.push(createTask({ title: offsetTaskTitle(i), priority: 'low' }));
+  }
+  return created;
 }
 
 describe('getTasksByHabitatId sort', () => {
@@ -318,5 +334,163 @@ describe('batch route auth fix', () => {
     );
     expect(batchContent).toContain('authPolicy: "local_actor"');
     expect(batchContent).not.toContain('import { agentAuth }');
+  });
+});
+
+describe('getTasksByHabitatId offset without limit', () => {
+  const titleSort: TaskListFilters = { sortBy: 'title', sortDirection: 'asc' };
+
+  it('honors offset-only inside the range and returns the remaining rows', () => {
+    seedOffsetTasks();
+
+    const result = getTasksByHabitatId(habitatId, { ...titleSort, offset: 50 });
+
+    expect(result.total).toBe(55);
+    expect(result.tasks.map(t => t.title)).toEqual([
+      offsetTaskTitle(51), offsetTaskTitle(52), offsetTaskTitle(53), offsetTaskTitle(54), offsetTaskTitle(55),
+    ]);
+  });
+
+  it('offset-only matches the unpaged tail and the limit+offset tail, same order', () => {
+    seedOffsetTasks();
+
+    const unpaged = getTasksByHabitatId(habitatId, titleSort);
+    const offsetOnly = getTasksByHabitatId(habitatId, { ...titleSort, offset: 50 });
+    const limitPlusOffset = getTasksByHabitatId(habitatId, { ...titleSort, limit: 5, offset: 50 });
+
+    expect(unpaged.tasks).toHaveLength(55);
+    expect(offsetOnly.tasks.map(t => t.title)).toEqual(unpaged.tasks.slice(50).map(t => t.title));
+    expect(limitPlusOffset.tasks.map(t => t.title)).toEqual(offsetOnly.tasks.map(t => t.title));
+    expect(limitPlusOffset.total).toBe(55);
+  });
+
+  it('returns no rows beyond the end, with the pre-pagination total', () => {
+    seedOffsetTasks();
+
+    for (const offset of [55, 999]) {
+      const result = getTasksByHabitatId(habitatId, { ...titleSort, offset });
+      expect(result.tasks).toEqual([]);
+      expect(result.total).toBe(55);
+    }
+  });
+
+  it('explicit offset 0 without limit is the full unpaged read', () => {
+    seedOffsetTasks();
+
+    const result = getTasksByHabitatId(habitatId, { ...titleSort, offset: 0 });
+
+    expect(result.total).toBe(55);
+    expect(result.tasks).toHaveLength(55);
+    expect(result.tasks[0]!.title).toBe(offsetTaskTitle(1));
+    expect(result.tasks[54]!.title).toBe(offsetTaskTitle(55));
+  });
+
+  it('reports total over all filtered matches before offset pagination', () => {
+    const created = seedOffsetTasks();
+    for (let i = 0; i < 10; i++) {
+      updateTaskFixtureForTests(created[i]!.id, { status: 'done' });
+    }
+
+    const result = getTasksByHabitatId(habitatId, { ...titleSort, status: 'done', offset: 7 });
+
+    expect(result.total).toBe(10);
+    expect(result.tasks.map(t => t.title)).toEqual([
+      offsetTaskTitle(8), offsetTaskTitle(9), offsetTaskTitle(10),
+    ]);
+  });
+
+  it('no-query read stays fully unpaged (no implicit default limit)', () => {
+    seedOffsetTasks();
+
+    const result = getTasksByHabitatId(habitatId);
+
+    expect(result.total).toBe(55);
+    expect(result.tasks).toHaveLength(55);
+  });
+
+  it('limit-only read is preserved', () => {
+    seedOffsetTasks();
+
+    const result = getTasksByHabitatId(habitatId, { ...titleSort, limit: 7 });
+
+    expect(result.total).toBe(55);
+    expect(result.tasks.map(t => t.title)).toEqual([1, 2, 3, 4, 5, 6, 7].map(offsetTaskTitle));
+  });
+});
+
+describe('GET /habitats/:habitatId/tasks offset without limit (served, authenticated)', () => {
+  let app: Awaited<ReturnType<typeof createHttpApplication>>;
+  let headers: { authorization: string };
+
+  beforeEach(async () => {
+    const db = getDb();
+    db.insert(users).values({
+      id: 'offset-owner', username: 'offset-owner', role: 'editor',
+      passwordHash: await bcrypt.hash('password', 4),
+    }).run();
+    db.update(habitats).set({ ownerUserId: 'offset-owner' }).where(eq(habitats.id, habitatId)).run();
+    seedOffsetTasks();
+
+    app = await createHttpApplication({ logger: false });
+    await app.installPluginRoutes([]);
+    await app.finalize();
+
+    const login = await app.inject({
+      method: 'POST', url: '/api/auth/login',
+      payload: { username: 'offset-owner', password: 'password' },
+    });
+    expect(login.statusCode).toBe(200);
+    headers = { authorization: `Bearer ${login.json().token}` };
+  });
+
+  afterEach(async () => {
+    if (app) await app.close();
+  });
+
+  const url = (qs: string) => `/api/v1/habitats/${habitatId}/tasks?${qs}`;
+
+  it('honors offset-only inside the range over >50 tasks', async () => {
+    const res = await app.inject({ method: 'GET', url: url('sortBy=title&sortDir=asc&offset=50'), headers });
+
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.total).toBe(55);
+    expect(body.tasks.map((t: { title: string }) => t.title)).toEqual([
+      offsetTaskTitle(51), offsetTaskTitle(52), offsetTaskTitle(53), offsetTaskTitle(54), offsetTaskTitle(55),
+    ]);
+  });
+
+  it('returns no rows beyond the end, with the pre-pagination total', async () => {
+    const res = await app.inject({ method: 'GET', url: url('sortBy=title&sortDir=asc&offset=999'), headers });
+
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.tasks).toEqual([]);
+    expect(body.total).toBe(55);
+  });
+
+  it('offset-only matches limit+offset; unpaged and limit-only reads are preserved', async () => {
+    const offsetOnly = await app.inject({ method: 'GET', url: url('sortBy=title&sortDir=asc&offset=50'), headers });
+    const limitPlusOffset = await app.inject({ method: 'GET', url: url('sortBy=title&sortDir=asc&limit=5&offset=50'), headers });
+
+    expect(offsetOnly.statusCode).toBe(200);
+    expect(limitPlusOffset.statusCode).toBe(200);
+    expect(offsetOnly.json().tasks.map((t: { title: string }) => t.title))
+      .toEqual(limitPlusOffset.json().tasks.map((t: { title: string }) => t.title));
+
+    const unpaged = await app.inject({ method: 'GET', url: url('sortBy=title&sortDir=asc'), headers });
+    expect(unpaged.json().total).toBe(55);
+    expect(unpaged.json().tasks).toHaveLength(55);
+
+    const limitOnly = await app.inject({ method: 'GET', url: url('sortBy=title&sortDir=asc&limit=7'), headers });
+    expect(limitOnly.json().total).toBe(55);
+    expect(limitOnly.json().tasks.map((t: { title: string }) => t.title))
+      .toEqual([1, 2, 3, 4, 5, 6, 7].map(offsetTaskTitle));
+  });
+
+  it('rejects unauthenticated requests', async () => {
+    const res = await app.inject({ method: 'GET', url: url('offset=50') });
+
+    expect(res.statusCode).toBe(401);
   });
 });

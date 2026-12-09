@@ -432,22 +432,22 @@ export function getTasksByHabitatId(
     orderByClauses = [priorityOrderExpr(tasks.priority), asc(tasks.createdAt)];
   }
 
+  const query = db
+    .select()
+    .from(tasks)
+    .where(where)
+    .orderBy(...(orderByClauses as any));
+
+  // SQLite requires LIMIT before OFFSET, and Drizzle drops a numeric limit
+  // of -1, so an offset-only read spells the unlimited limit as raw SQL
+  // (`LIMIT -1` = every remaining row). With neither limit nor offset the
+  // read stays fully unpaged for internal/UI full-list callers.
   const results =
     filters?.limit !== undefined
-      ? db
-          .select()
-          .from(tasks)
-          .where(where)
-          .orderBy(...(orderByClauses as any))
-          .limit(filters.limit)
-          .offset(filters?.offset ?? 0)
-          .all()
-      : db
-          .select()
-          .from(tasks)
-          .where(where)
-          .orderBy(...(orderByClauses as any))
-          .all();
+      ? query.limit(filters.limit).offset(filters?.offset ?? 0).all()
+      : filters?.offset !== undefined
+        ? query.limit(sql`-1` as any).offset(filters.offset).all()
+        : query.all();
 
   return { tasks: results, total };
 }
