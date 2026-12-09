@@ -16,7 +16,7 @@ export type LedgerInspectResult =
 export type WizardJournalClassification =
   | { kind: "absent" }
   | { kind: "committed"; journal: Journal; manifest: Manifest }
-  | { kind: "interrupted"; journal: Journal; manifest: Manifest | null }
+  | { kind: "interrupted"; journal: Journal; manifest: Manifest | null; allowRollback: boolean }
   | { kind: "ambiguous"; journal: Journal; manifest: Manifest; reason: string }
   | { kind: "malformed"; reason: string; journalFile: string; manifestFile: string };
 
@@ -154,6 +154,7 @@ export function hasMatchingCommittedSteps(
 export function classifyWizardJournal(
   ctx: InstallContext,
   journalFile: string,
+  isViable: (journal: Journal) => boolean,
 ): WizardJournalClassification {
   const manifestFile = path.join(ctx.orcyHome, "install-manifest.json");
   const jInspect = inspectLedgerFile(journalFile);
@@ -188,7 +189,7 @@ export function classifyWizardJournal(
     };
   }
   if (mInspect.status === "missing") {
-    return { kind: "interrupted", journal, manifest: null };
+    return { kind: "interrupted", journal, manifest: null, allowRollback: true };
   }
 
   const manifestIssue = describeManifestIssue(mInspect.data);
@@ -202,21 +203,38 @@ export function classifyWizardJournal(
   }
   const manifest = mInspect.data as Manifest;
 
-  // Without a journal transaction ID alongside an existing manifest, check
-  // whether the older commit contract positively proves this journal never
-  // committed (at least one done step is absent from manifest.files). If all
-  // done steps match (or there are none), durable ID is missing so we cannot
-  // distinguish a post-commit leftover from an interrupted run.
+  // For legacy pre-ID journals, only a completed {path, action} entry genuinely
+  // absent from manifest.files positively proves uncommitted work (a hash
+  // mismatch at an overlapping path alone does not). Even then, auto-rollback
+  // requires zero overlap with prior manifest entries unless viable resume
+  // avoids reversal altogether.
   if (typeof journal.id !== "string" || journal.id.length === 0) {
     const doneSteps = journal.steps.filter((s) => s.status === "done");
-    if (doneSteps.length > 0 && !hasMatchingCommittedSteps(ctx, journal, manifest)) {
-      return { kind: "interrupted", journal, manifest };
+    const matchesManifestPathAction = (s: Journal["steps"][number]) =>
+      manifest.files.some((m) => m.path === s.path && m.action === s.action);
+    const hasAbsentDonePathAction = doneSteps.some((s) => !matchesManifestPathAction(s));
+    if (!hasAbsentDonePathAction) {
+      return {
+        kind: "ambiguous",
+        journal,
+        manifest,
+        reason: `journal (${journalFile}) lacks a transaction id and has no uncommitted path/action entries absent from ${manifestFile}`,
+      };
+    }
+    const hasOverlappingDonePathAction = doneSteps.some(matchesManifestPathAction);
+    if (hasOverlappingDonePathAction && !isViable(journal)) {
+      return {
+        kind: "ambiguous",
+        journal,
+        manifest,
+        reason: `journal (${journalFile}) lacks a transaction id and mixes uncommitted work with prior entries in ${manifestFile}, so automatic rollback is unsafe`,
+      };
     }
     return {
-      kind: "ambiguous",
+      kind: "interrupted",
       journal,
       manifest,
-      reason: `journal (${journalFile}) lacks a transaction id alongside existing manifest (${manifestFile})`,
+      allowRollback: !hasOverlappingDonePathAction,
     };
   }
 
@@ -232,5 +250,5 @@ export function classifyWizardJournal(
     };
   }
 
-  return { kind: "interrupted", journal, manifest };
+  return { kind: "interrupted", journal, manifest, allowRollback: true };
 }

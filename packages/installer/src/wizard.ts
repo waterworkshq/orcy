@@ -162,7 +162,7 @@ async function runWizard(ctx: InstallContext, opts: WizardOptions): Promise<void
   const hasJournalSlot =
     journalExists() || (typeof jFile === "string" && jFile.length > 0 && hasPathEntry(jFile));
   if (hasJournalSlot) {
-    const classification = classifyWizardJournal(ctx, jFile);
+    const classification = classifyWizardJournal(ctx, jFile, isJournalViable);
     if (classification.kind === "committed") {
       // T2.5: both-files post-commit window — the commit's writeManifest finished
       // with this transaction's committedJournalId, but the journal unlink was
@@ -223,11 +223,13 @@ async function runWizard(ctx: InstallContext, opts: WizardOptions): Promise<void
             hint: "complete the install — done steps converge",
           });
         }
-        options.push({
-          value: "rollback",
-          label: "Roll back",
-          hint: "undo partial, then start fresh",
-        });
+        if (classification.allowRollback) {
+          options.push({
+            value: "rollback",
+            label: "Roll back",
+            hint: "undo partial, then start fresh",
+          });
+        }
         options.push({ value: "abort", label: "Abort" });
         const choice = await select({
           message: "How would you like to proceed?",

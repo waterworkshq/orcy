@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -149,6 +150,40 @@ it.each<{
       delete m.committedJournalId;
       fs.writeFileSync(s.manifest, JSON.stringify(m));
       writeJournal(s.journal, [step(0, s.shim), step(1, path.join(s.orcy, "unfinished"), "pending")]);
+    },
+    pattern: /ambiguous installation journal/i,
+  },
+  {
+    label: "legacy overlapping runtime hash mismatch with unresolved credentials",
+    setup: (s) => {
+      const m = JSON.parse(fs.readFileSync(s.manifest, "utf8"));
+      delete m.committedJournalId;
+      const pkgEntry = m.files.find((f: { path: string }) => f.path === s.pkg);
+      pkgEntry.hash = null;
+      fs.writeFileSync(s.manifest, JSON.stringify(m));
+      const userPkg = JSON.stringify({ private: true, description: "user-owned" });
+      fs.writeFileSync(s.pkg, userPkg);
+      const userHash = createHash("sha256").update(userPkg).digest("hex");
+      writeJournal(s.journal, [
+        step(0, s.pkg, "done", { hash: userHash }),
+        step(1, path.join(s.orcy, "credentials.json"), "pending", {
+          phase: "credentials",
+          phasePayload: { agentId: "orphan-legacy" },
+        }),
+      ]);
+    },
+    pattern: /ambiguous installation journal/i,
+  },
+  {
+    label: "legacy mixed uncommitted plus overlapping prior entry when nonviable",
+    setup: (s) => {
+      const m = JSON.parse(fs.readFileSync(s.manifest, "utf8"));
+      delete m.committedJournalId;
+      fs.writeFileSync(s.manifest, JSON.stringify(m));
+      writeJournal(s.journal, [
+        step(0, s.shim),
+        step(1, path.join(s.orcy, "uncommitted-but-missing")),
+      ]);
     },
     pattern: /ambiguous installation journal/i,
   },
