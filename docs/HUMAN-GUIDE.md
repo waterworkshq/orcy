@@ -674,7 +674,7 @@ Use autonomous mode when you want orcys to work through a backlog unattended —
 
 **From the web UI (same-machine API + CLIs):**
 
-1. Open **Habitat Settings → Worktree** and configure the repository path, branch prefix, and cleanup preference.
+1. Open **Habitat Settings → Worktree** to see the saved repository path, branch prefix, and cleanup preference. They can’t be changed from that screen, and no CLI or API write accepts them yet.
 2. Open **Agents** or the **Orcy Pod** drawer.
 3. In **Daemons**, click **Set Up Autonomous Mode**.
 4. Detect CLIs, choose the daemon name/concurrency, register, then start.
@@ -685,7 +685,7 @@ The UI path runs an in-process daemon engine inside the API server. It does not 
 
 1. Install one or more supported CLIs (`claude`, `codex`, `opencode`, `cursor-agent`, `gemini`)
 2. Verify detection: `orcy daemon detect`
-3. Configure habitat worktree settings (repo path, branch prefix) — the daemon needs this to create workspaces
+3. The Habitat needs worktree settings saved (repo path, branch prefix) — the daemon needs them to create workspaces. **Habitat Settings → Worktree** shows them, but they can’t be changed from that screen, and no CLI or API write accepts them yet
 4. Register: `orcy daemon register --habitat-ids <id1,id2>`
 5. Start: `orcy daemon start --detach`
 

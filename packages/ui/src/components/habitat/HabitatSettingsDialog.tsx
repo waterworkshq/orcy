@@ -16,7 +16,7 @@ import { AutomationTab, type AutomationTabHandle } from "./settings/AutomationTa
 import { ScheduledTasksTab } from "./settings/ScheduledTasksTab.js";
 import { ReviewRulesTab } from "./settings/ReviewRulesTab.js";
 import { IntegrationsTab } from "./settings/IntegrationsTab.js";
-import { WorktreeTab, type WorktreeTabHandle } from "./settings/WorktreeTab.js";
+import { WorktreeTab } from "./settings/WorktreeTab.js";
 import { RepositoryTab, type RepositoryTabHandle } from "./settings/RepositoryTab.js";
 import { PluginsTab } from "./settings/PluginsTab.js";
 import { LearningLoopTab } from "./settings/LearningLoopTab.js";
@@ -78,7 +78,6 @@ const SAVE_LABELS: Partial<Record<SettingsTab, string>> = {
   anomaly: "Save Anomaly Settings",
   auto_assign: "Save Auto-Assign Settings",
   prioritization: "Save Prioritization Rules",
-  worktree: "Save Worktree Settings",
   repository: "Save Repository",
   triage: "Save Triage Settings",
   roadmap: "Save Roadmap Settings",
@@ -170,7 +169,6 @@ export function HabitatSettingsDialog({
   const autoAssignRef = useRef<AutoAssignTabHandle>(null);
   const prioritizationRef = useRef<PrioritizationTabHandle>(null);
   const automationRef = useRef<AutomationTabHandle>(null);
-  const worktreeRef = useRef<WorktreeTabHandle>(null);
   const repositoryRef = useRef<RepositoryTabHandle>(null);
   const triageRef = useRef<TriageSettingsTabHandle>(null);
   const roadmapRef = useRef<RoadmapSettingsTabHandle>(null);
@@ -195,8 +193,6 @@ export function HabitatSettingsDialog({
         return prioritizationRef;
       case "automation":
         return automationRef;
-      case "worktree":
-        return worktreeRef;
       case "repository":
         return repositoryRef;
       case "triage":
@@ -317,7 +313,6 @@ export function HabitatSettingsDialog({
               ref={automationRef}
               habitatId={habitat.id}
               boardAutomationSettings={habitat.automationSettings}
-              onUpdate={handleOtherTabUpdate}
               onSavingChange={handleTabSavingChange}
             />
           </div>
@@ -328,13 +323,7 @@ export function HabitatSettingsDialog({
             <IntegrationsTab habitatId={habitat.id} />
           </div>
           <div className={activeTab !== "worktree" ? "hidden" : ""}>
-            <WorktreeTab
-              ref={worktreeRef}
-              habitatId={habitat.id}
-              boardGitWorktreeSettings={habitat.gitWorktreeSettings}
-              onUpdate={handleOtherTabUpdate}
-              onSavingChange={handleTabSavingChange}
-            />
+            <WorktreeTab boardGitWorktreeSettings={habitat.gitWorktreeSettings} />
           </div>
           <div className={activeTab !== "repository" ? "hidden" : ""}>
             <RepositoryTab
