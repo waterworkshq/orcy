@@ -1,8 +1,9 @@
-/** Boot-only reconciliation of stale leases and incomplete extraction finalization. */
+/** Boot reconciliation and finite continuation of deferred first attempts. */
 import { and, eq, isNull, lt, sql } from "drizzle-orm";
 import type { ExtractionWorkItemRow } from "@orcy/shared";
-import { getDb } from "../db/index.js";
+import { getDb, isDatabaseInitialized } from "../db/index.js";
 import { extractedFindings, extractionAttempts, extractionWorkItems } from "../db/schema/extraction.js";
+import { isSqliteError } from "../errors/sqlite.js";
 import { logger } from "../lib/logger.js";
 import {
   BOOT_RECOVERY_LEASE_EXPIRED,
@@ -13,25 +14,34 @@ import { terminalizeWorkItemWithClient } from "../repositories/extraction/workIt
 import { getChanges, type ExtractionDbClient } from "../repositories/extraction/types.js";
 import { resolveFrozenInputs } from "./extractionFrozenInputs.js";
 import { isLearningLoopGloballyEnabled, shouldRunExtraction } from "./extractionPolicyService.js";
-import { isPendingOrdinaryWork, reconcilePendingExtractionFirstAttempt, runExtraction } from "./extractionRunLifecycle.js";
+import {
+  isPendingOrdinaryWork,
+  reconcilePendingExtractionFirstAttempt,
+  runExtraction,
+  type ExtractionRunDisposition,
+} from "./extractionRunLifecycle.js";
 
 // Reconciliation runs before listen(). Limit new first-attempt admissions,
 // including terminal diagnostics, while leaving persisted-parent recovery intact.
 const MAX_FIRST_ATTEMPT_ADMISSIONS_PER_BOOT = 8;
+const DEFERRED_FIRST_ATTEMPT_DELAY_MS = 25;
 
-export interface ExtractionRecoverySummary {
-  staleAttempts: number;
-  failedAttempts: number;
-  childAttemptsCreated: number;
+interface FirstAttemptRecoveryCounts {
   /** First-attempt replays that completed execution, including partial results. */
   firstAttemptsRecovered: number;
-  firstAttemptsDeferred: number;
-  runningWorkItems: number;
-  repairedWorkItems: number;
   skippedRecoveries: number;
   unreplayableRecoveries: number;
   deduplicatedRecoveries: number;
   failedRecoveries: number;
+}
+
+export interface ExtractionRecoverySummary extends FirstAttemptRecoveryCounts {
+  staleAttempts: number;
+  failedAttempts: number;
+  childAttemptsCreated: number;
+  firstAttemptsDeferred: number;
+  runningWorkItems: number;
+  repairedWorkItems: number;
 }
 
 const activeWork = and(
@@ -71,7 +81,23 @@ function hasCommittedFindings(db: ExtractionDbClient, attemptId: string): boolea
     .all().length > 0;
 }
 
-export function runExtractionReconciliationPass(): ExtractionRecoverySummary {
+function recordFirstAttemptOutcome(
+  counts: FirstAttemptRecoveryCounts,
+  workItemId: string,
+  result: ExtractionRunDisposition | null,
+): void {
+  if (result?.kind === "executed") counts.firstAttemptsRecovered++;
+  else if (result?.kind === "failed" && result.stage === "first_attempt_admission") {
+    counts.unreplayableRecoveries++;
+    logger.warn({ workItemId, attemptId: result.attempt?.id }, result.error);
+  } else if (result?.kind === "failed") counts.failedRecoveries++;
+  else if (result?.kind === "skipped") counts.skippedRecoveries++;
+  else if (result?.kind === "deduplicated") counts.deduplicatedRecoveries++;
+}
+
+export function runExtractionReconciliationPass(
+  onFirstAttemptDeferred?: (workItemId: string) => void,
+): ExtractionRecoverySummary {
   const db = getDb();
   const now = new Date().toISOString();
   const stale = findStaleRunningAttempts(db, now);
@@ -109,6 +135,7 @@ export function runExtractionReconciliationPass(): ExtractionRecoverySummary {
       }
       if (firstAttemptAdmissions >= MAX_FIRST_ATTEMPT_ADMISSIONS_PER_BOOT) {
         summary.firstAttemptsDeferred++;
+        onFirstAttemptDeferred?.(work.id);
         continue;
       }
 
@@ -121,14 +148,7 @@ export function runExtractionReconciliationPass(): ExtractionRecoverySummary {
           continue;
         }
         firstAttemptAdmissions++;
-        const result = reconcilePendingExtractionFirstAttempt(work.id);
-        if (result?.kind === "executed") summary.firstAttemptsRecovered++;
-        else if (result?.kind === "failed" && result.stage === "first_attempt_admission") {
-          summary.unreplayableRecoveries++;
-          logger.warn({ workItemId: work.id, attemptId: result.attempt?.id }, result.error);
-        } else if (result?.kind === "failed") summary.failedRecoveries++;
-        else if (result?.kind === "skipped") summary.skippedRecoveries++;
-        else if (result?.kind === "deduplicated") summary.deduplicatedRecoveries++;
+        recordFirstAttemptOutcome(summary, work.id, reconcilePendingExtractionFirstAttempt(work.id));
       } catch (err) {
         summary.failedRecoveries++;
         logger.error({ err, workItemId: work.id }, "Failed to reconcile extraction first attempt");
@@ -226,4 +246,75 @@ export function runExtractionReconciliationPass(): ExtractionRecoverySummary {
     logger.info(summary, "Extraction boot recovery reconciliation completed");
   }
   return summary;
+}
+
+/** Admit each deferred startup reservation at most once, after listen succeeds. */
+export function startDeferredExtractionRecovery(workItemIds: readonly string[]): (() => void) | undefined {
+  if (workItemIds.length === 0) return;
+  const db = getDb();
+  let backlog = workItemIds;
+  let nextIndex = 0;
+  let timer: NodeJS.Timeout | undefined;
+  const counts = {
+    queued: backlog.length,
+    firstAttemptsRecovered: 0,
+    skippedRecoveries: 0,
+    unreplayableRecoveries: 0,
+    deduplicatedRecoveries: 0,
+    contendedRecoveries: 0,
+    failedRecoveries: 0,
+  };
+
+  function stop(): void {
+    clearTimeout(timer);
+    timer = undefined;
+    backlog = [];
+  }
+
+  function scheduleNext(): void {
+    timer = setTimeout(runNext, DEFERRED_FIRST_ATTEMPT_DELAY_MS).unref();
+  }
+
+  function runNext(): void {
+    if (!isDatabaseInitialized() || getDb() !== db) {
+      stop();
+      return;
+    }
+
+    const workItemId = backlog[nextIndex++]!;
+    try {
+      if (!isLearningLoopGloballyEnabled()) {
+        counts.skippedRecoveries++;
+      } else {
+        // This unit is synchronous. Restore the connection's normal wait
+        // before yielding so only background writes decline a busy writer.
+        const priorTimeout = db.get<{ timeout: number }>(sql`PRAGMA busy_timeout`)!.timeout;
+        db.run(sql`PRAGMA busy_timeout = 0`);
+        try {
+          const result = reconcilePendingExtractionFirstAttempt(workItemId);
+          if (result) recordFirstAttemptOutcome(counts, workItemId, result);
+          else counts.skippedRecoveries++;
+        } finally {
+          db.run(sql`PRAGMA busy_timeout = ${sql.raw(String(priorTimeout))}`);
+        }
+      }
+    } catch (err) {
+      const cause = isSqliteError(err) ? err : err instanceof Error ? err.cause : undefined;
+      if (isSqliteError(cause) && /^SQLITE_(BUSY|LOCKED)/.test(cause.code)) {
+        counts.contendedRecoveries++;
+      } else {
+        counts.failedRecoveries++;
+        logger.error({ err, workItemId }, "Failed to reconcile deferred extraction first attempt");
+      }
+    }
+
+    if (nextIndex < backlog.length) scheduleNext();
+    else {
+      stop();
+      logger.info(counts, "Deferred extraction first-attempt recovery completed");
+    }
+  }
+
+  scheduleNext();
+  return stop;
 }

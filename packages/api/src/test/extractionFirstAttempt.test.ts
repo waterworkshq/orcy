@@ -18,7 +18,11 @@ import { createPolicyWithClient, updatePolicyWithClient } from "../repositories/
 import { reserveWorkItemWithClient } from "../repositories/extraction/workItems.js";
 import { extractionRoutes } from "../routes/extraction.js";
 import { BUILTIN_EXTRACTOR_KEY, BUILTIN_EXTRACTOR_VERSION } from "../services/extractionExtractors.js";
-import { runExtractionReconciliationPass, type ExtractionRecoverySummary } from "../services/extractionRecovery.js";
+import {
+  runExtractionReconciliationPass,
+  startDeferredExtractionRecovery,
+  type ExtractionRecoverySummary,
+} from "../services/extractionRecovery.js";
 import { computeLogicalWorkKey, runExtraction, type ExtractionRunDisposition } from "../services/extractionRunLifecycle.js";
 import { runExtractionScan } from "../services/extractionScheduler.js";
 import { getAdapter } from "../services/extractionSourceCatalog/index.js";
@@ -270,6 +274,65 @@ describe("ordinary extraction first-attempt admission on file-backed SQLite", ()
       firstAttemptsDeferred: 0, firstAttemptsRecovered: 0, unreplayableRecoveries: 0, childAttemptsCreated: 0,
     });
     expect(getDb().select().from(extractionAttempts).all()).toEqual(done);
+  });
+
+  it("paces the startup backlog through contention and a live disable, then cancels remaining work on stop", async () => {
+    const db = getDb();
+    for (let i = 0; i < 12; i++) {
+      reserveOrphan(policy, "publish", new Date(Date.parse(NOW) + i * 1000).toISOString());
+    }
+    const deferred: string[] = [];
+    expect(runExtractionReconciliationPass((id) => deferred.push(id))).toMatchObject({
+      firstAttemptsRecovered: 8, firstAttemptsDeferred: 4,
+    });
+    expect(deferred).toHaveLength(4);
+    const [contended, disabled, recovered, cancelled] = deferred;
+    const later = reserveOrphan(policy, "publish", "2026-06-04T00:00:00.000Z");
+    const attempts = () => getDb().select().from(extractionAttempts).all();
+    const timeout = db.get<{ timeout: number }>(sql`PRAGMA busy_timeout`)!.timeout;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const writer = new Database(path);
+    const stop = startDeferredExtractionRecovery(deferred);
+    try {
+      expect(attempts()).toHaveLength(8);
+      writer.exec("BEGIN IMMEDIATE");
+      vi.advanceTimersToNextTimer();
+      expect(attempts()).toHaveLength(8);
+      expect(db.get<{ timeout: number }>(sql`PRAGMA busy_timeout`)?.timeout).toBe(timeout);
+      writer.exec("COMMIT");
+
+      const disabledPolicy = updatePolicyWithClient(db, {
+        policyId: policy.id, expectedVersion: policy.version, enabled: false,
+      }).policy;
+      vi.advanceTimersToNextTimer();
+      expect(attempts()).toHaveLength(8);
+      updatePolicyWithClient(db, { policyId: policy.id, expectedVersion: disabledPolicy.version, enabled: true });
+
+      vi.advanceTimersToNextTimer();
+      const beforeStop = attempts();
+      expect(beforeStop).toHaveLength(9);
+      expect(beforeStop).toContainEqual(expect.objectContaining({
+        workItemId: recovered, attemptNo: 1, status: "succeeded",
+      }));
+      const untouched = [contended, disabled, cancelled, later.id];
+      expect(beforeStop.filter((attempt) => untouched.includes(attempt.workItemId))).toEqual([]);
+      stop?.();
+      closeDb();
+      expect(vi.getTimerCount()).toBe(0);
+      vi.runAllTimers();
+      vi.useRealTimers();
+
+      await initDb(path);
+      expect(attempts()).toEqual(beforeStop);
+      expect(runExtractionReconciliationPass()).toMatchObject({
+        firstAttemptsRecovered: 4, firstAttemptsDeferred: 0,
+      });
+      expect(attempts()).toHaveLength(13);
+      expect(attempts().every((attempt) => attempt.attemptNo === 1)).toBe(true);
+    } finally {
+      stop?.();
+      writer.close();
+    }
   });
 
   it("rolls back the admission diagnostic if the work settlement fails, then repairs on reopen", async () => {
