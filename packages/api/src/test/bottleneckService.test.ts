@@ -63,16 +63,16 @@ function createFixture() {
 
 function addMoveEvent(
   id: string,
-  taskId: string,
+  missionId: string,
   fromColumnId: string | null,
   toColumnId: string | null,
   timestamp: string,
 ) {
   getDb()
-    .insert(taskEvents)
+    .insert(missionEvents)
     .values({
       id,
-      taskId,
+      missionId,
       actorType: "human",
       actorId: "user-1",
       action: "moved",
@@ -88,18 +88,18 @@ function addMoveEvent(
 
 describe("bottleneckService", () => {
   it("reports dwell-time and WIP bottlenecks", () => {
-    const { habitat, todo, doing, done, mission } = createFixture();
+    const { habitat, todo, doing, done } = createFixture();
     [30, 36, 48].forEach((duration, index) => {
-      const task = taskRepo.createTask({
-        missionId: mission.id,
+      const mission = missionRepo.createMission({
+        habitatId: habitat.id,
+        columnId: done.id,
         title: `Slow ${index}`,
-        priority: "medium",
         createdBy: "user-1",
       });
       const enter = hoursAgo(100 - index * 10);
       const leave = new Date(new Date(enter).getTime() + duration * 60 * 60 * 1000).toISOString();
-      addMoveEvent(`enter-${index}`, task.id, todo.id, doing.id, enter);
-      addMoveEvent(`leave-${index}`, task.id, doing.id, done.id, leave);
+      addMoveEvent(`enter-${index}`, mission.id, todo.id, doing.id, enter);
+      addMoveEvent(`leave-${index}`, mission.id, doing.id, done.id, leave);
     });
     missionRepo.createMission({
       habitatId: habitat.id,

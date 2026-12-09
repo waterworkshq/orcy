@@ -21,7 +21,7 @@ import Fastify, { type FastifyInstance } from "fastify";
 import { serializerCompiler, validatorCompiler } from "fastify-type-provider-zod";
 import jwt from "jsonwebtoken";
 import { closeDb, getDb, initTestDb } from "../db/index.js";
-import { taskEvents, users } from "../db/schema/index.js";
+import { missionEvents, users } from "../db/schema/index.js";
 import { registerErrorHandler } from "../errors/plugin.js";
 import { setJwtSecret } from "../middleware/jwt-verification.js";
 import { habitatAnalyticsRoutes } from "../routes/board-analytics.js";
@@ -31,7 +31,6 @@ import * as habitatRepo from "../repositories/habitat.js";
 import * as memberRepo from "../repositories/teamMember.js";
 import * as missionRepo from "../repositories/mission.js";
 import * as orgRepo from "../repositories/organization.js";
-import * as taskRepo from "../repositories/task.js";
 import * as teamRepo from "../repositories/team.js";
 
 /** Test-only signing key — never the runtime fallback, and never the ambient `JWT_SECRET`. */
@@ -205,43 +204,36 @@ describe("GET /habitats/:habitatId/bottlenecks served contract", () => {
 
   it("applies the requested lookback window to the served findings", async () => {
     const doneColumnId = columnRepo.createColumn({ habitatId: populatedHabitatId, name: "Done", order: 2 }).id;
-    const windowMission = missionRepo.createMission({
-      habitatId: populatedHabitatId,
-      columnId: populatedColumnId,
-      title: "Window Mission",
-      createdBy: "user-1",
-    });
-
-    // Three finished 48h dwell samples live 21-25 days ago: inside the 30-day
-    // lookback (60-day event window) and outside the 7-day lookback (14 days).
+    // The three Doing exits are 21 days old, outside the seven-day report.
     for (let index = 0; index < 3; index += 1) {
-      const task = taskRepo.createTask({
-        missionId: windowMission.id,
-        title: `Window Task ${index}`,
-        priority: "medium",
+      const mission = missionRepo.createMission({
+        habitatId: populatedHabitatId,
+        columnId: doneColumnId,
+        title: `Window Mission ${index}`,
         createdBy: "user-1",
       });
-      const events = [
-        { fromColumnId: null, toColumnId: populatedTodoColumnId, timestamp: daysAgo(25) },
-        { fromColumnId: populatedTodoColumnId, toColumnId: populatedColumnId, timestamp: daysAgo(23) },
-        { fromColumnId: populatedColumnId, toColumnId: doneColumnId, timestamp: daysAgo(21) },
-      ];
-      for (const [eventIndex, event] of events.entries()) {
-        getDb()
-          .insert(taskEvents)
-          .values({
-            id: `window-${index}-${eventIndex}`,
-            taskId: task.id,
-            actorType: "human",
-            actorId: "user-1",
-            action: "moved",
-            ...event,
-            fromStatus: null,
-            toStatus: null,
-            metadata: {},
-          })
-          .run();
-      }
+      getDb().insert(missionEvents).values([
+        {
+          id: `window-entry-${index}`,
+          missionId: mission.id,
+          actorType: "human",
+          actorId: "user-1",
+          action: "moved",
+          fromColumnId: populatedTodoColumnId,
+          toColumnId: populatedColumnId,
+          timestamp: daysAgo(23),
+        },
+        {
+          id: `window-exit-${index}`,
+          missionId: mission.id,
+          actorType: "human",
+          actorId: "user-1",
+          action: "moved",
+          fromColumnId: populatedColumnId,
+          toColumnId: doneColumnId,
+          timestamp: daysAgo(21),
+        },
+      ]).run();
     }
 
     const [shortWindow, longWindow] = await Promise.all([
@@ -264,12 +256,12 @@ describe("GET /habitats/:habitatId/bottlenecks served contract", () => {
 
     expect(shortBody.bottlenecks.map((item) => item.signal)).toEqual(["wip_exceeded"]);
     const longDwell = longBody.bottlenecks.filter((item) => item.signal === "dwell_time");
-    expect(longDwell.map((item) => item.columnId)).toEqual([populatedTodoColumnId, populatedColumnId]);
+    expect(longDwell.map((item) => item.columnId)).toEqual([populatedColumnId]);
     expect(longDwell.every((item) => item.severity === "medium")).toBe(true);
     expect(shortBody.warnings.some((warning) => warning.message.startsWith("Column Done"))).toBe(true);
     expect(longBody.warnings.some((warning) => warning.message.startsWith("Column Done"))).toBe(true);
     expect(shortBody.warnings.some((warning) => warning.message.startsWith("Column Todo"))).toBe(true);
-    expect(longBody.warnings.some((warning) => warning.message.startsWith("Column Todo"))).toBe(false);
+    expect(longBody.warnings.some((warning) => warning.message.startsWith("Column Todo"))).toBe(true);
   });
 
   it("serves the same wrapper to an authenticated agent", async () => {

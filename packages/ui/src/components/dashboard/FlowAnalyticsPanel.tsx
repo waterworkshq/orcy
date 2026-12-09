@@ -1,6 +1,6 @@
 import { AlertTriangle, GitBranch, Loader2 } from "lucide-react";
 import { useBottlenecks, useCumulativeFlow } from "../../lib/useHabitatData.js";
-import { Card, CardContent, CardHeader, CardTitle } from "../ui/Card.js";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../ui/Card.js";
 import { WarningList } from "../ui/WarningList.js";
 import type { BottleneckResponse, CumulativeFlowResponse } from "../../types/index.js";
 
@@ -67,6 +67,7 @@ export function FlowAnalyticsData({
           <CardTitle className="flex items-center gap-2">
             <AlertTriangle className="h-4 w-4 text-[var(--agent-orange)]" /> Bottlenecks
           </CardTitle>
+          <CardDescription>Dwell time counts each Mission stay that ended in this window.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
           {bottlenecks.bottlenecks.length === 0 ? (

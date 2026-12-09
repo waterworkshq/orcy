@@ -3,7 +3,6 @@ import { closeDb, getDb, initTestDb } from "../db/index.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as columnRepo from "../repositories/column.js";
 import * as missionRepo from "../repositories/mission.js";
-import * as taskRepo from "../repositories/task.js";
 import { getTimeInColumnSummary } from "../services/timeInColumnService.js";
 import {
   agents,
@@ -56,16 +55,16 @@ function createFixture() {
 
 function addMoveEvent(
   id: string,
-  taskId: string,
+  missionId: string,
   fromColumnId: string | null,
   toColumnId: string | null,
   timestamp: string,
 ) {
   getDb()
-    .insert(taskEvents)
+    .insert(missionEvents)
     .values({
       id,
-      taskId,
+      missionId,
       actorType: "human",
       actorId: "user-1",
       action: "moved",
@@ -81,19 +80,19 @@ function addMoveEvent(
 
 describe("timeInColumnService", () => {
   it("computes average, median, p90, and confidence from completed dwell samples", () => {
-    const { habitat, todo, doing, done, mission } = createFixture();
+    const { habitat, todo, doing, done } = createFixture();
     const durations = [2, 4, 8];
     durations.forEach((duration, index) => {
-      const task = taskRepo.createTask({
-        missionId: mission.id,
-        title: `Task ${index}`,
-        priority: "medium",
+      const mission = missionRepo.createMission({
+        habitatId: habitat.id,
+        columnId: done.id,
+        title: `Mission ${index}`,
         createdBy: "user-1",
       });
-      const enter = hoursAgo(20 - index * 5);
+      const enter = hoursAgo(30 - index * 5);
       const leave = new Date(new Date(enter).getTime() + duration * 60 * 60 * 1000).toISOString();
-      addMoveEvent(`enter-${index}`, task.id, todo.id, doing.id, enter);
-      addMoveEvent(`leave-${index}`, task.id, doing.id, done.id, leave);
+      addMoveEvent(`enter-${index}`, mission.id, todo.id, doing.id, enter);
+      addMoveEvent(`leave-${index}`, mission.id, doing.id, done.id, leave);
     });
 
     const summary = getTimeInColumnSummary(habitat.id, 7);
@@ -106,6 +105,37 @@ describe("timeInColumnService", () => {
       p90Minutes: 480,
       confidence: "low",
     });
+  });
+
+  it("orders stored instants in UTC and keeps the original entry across a same-column move", () => {
+    const { habitat, todo, doing, done, mission } = createFixture();
+    addMoveEvent("entry", mission.id, todo.id, doing.id, "2026-06-05T07:00:00-02:00");
+    addMoveEvent("no-op", mission.id, doing.id, doing.id, "2026-06-05T10:00:00Z");
+    addMoveEvent("exit", mission.id, doing.id, done.id, "2026-06-05 11:00:00");
+    addMoveEvent("future-exit", mission.id, done.id, todo.id, "2026-06-05T12:00:00.001Z");
+
+    const summary = getTimeInColumnSummary(habitat.id, 7);
+    expect(summary.columns.find((column) => column.columnId === doing.id)).toMatchObject({
+      sampleSize: 1,
+      averageMinutes: 120,
+      confidence: "insufficient_data",
+    });
+    expect(summary.columns.find((column) => column.columnId === done.id)?.sampleSize).toBe(0);
+  });
+
+  it.each([
+    ["simultaneous", "2026-06-05T07:00:00-02:00", "done"],
+    ["incomplete", "2026-06-05T10:00:00Z", null],
+  ])("does not pair across %s movement evidence", (_case, timestamp, destination) => {
+    const { habitat, todo, doing, done, mission } = createFixture();
+    addMoveEvent("entry", mission.id, todo.id, doing.id, "2026-06-05 09:00:00");
+    addMoveEvent("gap", mission.id, doing.id, destination === null ? null : done.id, timestamp);
+    addMoveEvent("unpaired-exit", mission.id, doing.id, done.id, "2026-06-05T10:30:00Z");
+    addMoveEvent("re-entry", mission.id, done.id, doing.id, "2026-06-05T11:00:00Z");
+    addMoveEvent("proven-exit", mission.id, doing.id, done.id, "2026-06-05T11:30:00Z");
+
+    expect(getTimeInColumnSummary(habitat.id, 7).columns.find((column) => column.columnId === doing.id))
+      .toMatchObject({ sampleSize: 1, averageMinutes: 30 });
   });
 
   it("marks columns insufficient when there are fewer than three dwell samples", () => {

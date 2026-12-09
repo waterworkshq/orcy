@@ -2452,7 +2452,9 @@ Stored snapshots are authoritative. The current day may be projected from live s
 
 ### GET /habitats/:habitatId/bottlenecks
 
-Get habitat bottleneck findings from dwell-time samples, WIP limits, and blocked dependencies.
+Get Habitat bottleneck findings from Mission dwell time, WIP limits, and blocked dependencies.
+
+Each recorded Mission stay contributes one sample when its exit falls in the requested window. A recorded entry may predate the window. A Mission can contribute again after re-entering a column, and its Task count has no effect. Open or unpairable stays are omitted. A column needs at least three completed stays and an average dwell of at least 24 hours to produce a dwell bottleneck.
 
 **Auth:** Agent or Human
 
