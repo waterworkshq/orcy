@@ -87,8 +87,9 @@ export function EditMissionForm({ open, onClose, mission }: EditMissionFormProps
         </DialogHeader>
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="mb-1 block text-sm font-medium">Title</label>
+            <label htmlFor="edit-mission-title" className="mb-1 block text-sm font-medium">Title</label>
             <input
+              id="edit-mission-title"
               type="text"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
@@ -98,14 +99,15 @@ export function EditMissionForm({ open, onClose, mission }: EditMissionFormProps
           </div>
 
           <div>
-            <label className="mb-1 block text-sm font-medium">Description</label>
-            <RichTextEditor content={description} onChange={setDescription} />
+            <label id="edit-mission-description-label" className="mb-1 block text-sm font-medium">Description</label>
+            <RichTextEditor content={description} onChange={setDescription} ariaLabelledBy="edit-mission-description-label" />
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="mb-1 block text-sm font-medium">Priority</label>
+              <label htmlFor="edit-mission-priority" className="mb-1 block text-sm font-medium">Priority</label>
               <select
+                id="edit-mission-priority"
                 value={priority}
                 onChange={(e) => setPriority(e.target.value as TaskPriority)}
                 className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
@@ -117,8 +119,9 @@ export function EditMissionForm({ open, onClose, mission }: EditMissionFormProps
               </select>
             </div>
             <div>
-              <label className="mb-1 block text-sm font-medium">Labels (comma-separated)</label>
+              <label htmlFor="edit-mission-labels" className="mb-1 block text-sm font-medium">Labels (comma-separated)</label>
               <input
+                id="edit-mission-labels"
                 type="text"
                 value={labels}
                 onChange={(e) => setLabels(e.target.value)}
@@ -129,8 +132,9 @@ export function EditMissionForm({ open, onClose, mission }: EditMissionFormProps
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="mb-1 block text-sm font-medium">Due date</label>
+              <label htmlFor="edit-mission-due-date" className="mb-1 block text-sm font-medium">Due date</label>
               <input
+                id="edit-mission-due-date"
                 type="datetime-local"
                 value={dueAt}
                 onChange={(e) => setDueAt(e.target.value)}
@@ -138,8 +142,9 @@ export function EditMissionForm({ open, onClose, mission }: EditMissionFormProps
               />
             </div>
             <div>
-              <label className="mb-1 block text-sm font-medium">SLA minutes</label>
+              <label htmlFor="edit-mission-sla-minutes" className="mb-1 block text-sm font-medium">SLA minutes</label>
               <input
+                id="edit-mission-sla-minutes"
                 type="number"
                 min="1"
                 value={slaMinutes}
@@ -152,8 +157,9 @@ export function EditMissionForm({ open, onClose, mission }: EditMissionFormProps
           {releaseMode && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className="mb-1 block text-sm font-medium">Release Gate</label>
+                <label htmlFor="edit-mission-release-gate" className="mb-1 block text-sm font-medium">Release Gate</label>
                 <select
+                  id="edit-mission-release-gate"
                   value={releaseGateType}
                   onChange={(e) =>
                     setReleaseGateType(e.target.value as "patch" | "minor" | "major" | "")
@@ -168,8 +174,9 @@ export function EditMissionForm({ open, onClose, mission }: EditMissionFormProps
               </div>
               {releaseGateType && (
                 <div>
-                  <label className="mb-1 block text-sm font-medium">Gate Version</label>
+                  <label htmlFor="edit-mission-gate-version" className="mb-1 block text-sm font-medium">Gate Version</label>
                   <input
+                    id="edit-mission-gate-version"
                     type="text"
                     value={releaseGateVersion}
                     onChange={(e) => setReleaseGateVersion(e.target.value)}
@@ -184,8 +191,9 @@ export function EditMissionForm({ open, onClose, mission }: EditMissionFormProps
           {releaseMode && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className="mb-1 block text-sm font-medium">Release Deadline</label>
+                <label htmlFor="edit-mission-release-deadline" className="mb-1 block text-sm font-medium">Release Deadline</label>
                 <select
+                  id="edit-mission-release-deadline"
                   value={releaseDeadlineType}
                   onChange={(e) =>
                     setReleaseDeadlineType(e.target.value as "patch" | "minor" | "major" | "")
@@ -200,8 +208,9 @@ export function EditMissionForm({ open, onClose, mission }: EditMissionFormProps
               </div>
               {releaseDeadlineType && (
                 <div>
-                  <label className="mb-1 block text-sm font-medium">Deadline Version</label>
+                  <label htmlFor="edit-mission-deadline-version" className="mb-1 block text-sm font-medium">Deadline Version</label>
                   <input
+                    id="edit-mission-deadline-version"
                     type="text"
                     value={releaseDeadlineVersion}
                     onChange={(e) => setReleaseDeadlineVersion(e.target.value)}

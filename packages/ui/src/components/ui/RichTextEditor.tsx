@@ -17,6 +17,8 @@ interface RichTextEditorProps {
   placeholder?: string;
   minHeight?: string;
   editable?: boolean;
+  /** Id of the visible label naming the editable element (aria-labelledby). */
+  ariaLabelledBy?: string;
 }
 
 export function RichTextEditor({
@@ -25,6 +27,7 @@ export function RichTextEditor({
   placeholder = 'Write something...',
   minHeight = '120px',
   editable = true,
+  ariaLabelledBy,
 }: RichTextEditorProps) {
   const editor = useEditor({
     extensions: [
@@ -57,6 +60,7 @@ export function RichTextEditor({
     editorProps: {
       attributes: {
         class: 'rte-editor',
+        ...(ariaLabelledBy ? { 'aria-labelledby': ariaLabelledBy } : {}),
       },
     },
   });
