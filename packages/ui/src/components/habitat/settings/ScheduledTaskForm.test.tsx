@@ -499,6 +499,148 @@ describe("ScheduledTaskForm", () => {
     expect(titleHints.textContent).toContain("Sprint 7 — 2026-05-19");
   });
 
+  describe("one-time Run At UTC wall time (issue #249)", () => {
+    const ORIGINAL_TZ = process.env.TZ;
+    const onceExisting = (scheduledAt: string): ScheduledTask => ({
+      ...mockExisting,
+      scheduleType: "once",
+      cronExpression: null,
+      scheduledAt,
+    });
+    const renderOnce = (scheduledAt: string) => {
+      render(
+        <ScheduledTaskForm
+          existing={onceExisting(scheduledAt)}
+          templates={[]}
+          saving={false}
+          onSave={mockOnSave}
+          onCancel={mockOnCancel}
+        />,
+      );
+      return screen.getByTestId("st-scheduled-at") as HTMLInputElement;
+    };
+
+    beforeEach(() => {
+      // The Run At field is UTC wall time; a non-UTC zone must not shift it.
+      process.env.TZ = "Asia/Kolkata";
+    });
+
+    afterEach(() => {
+      if (ORIGINAL_TZ === undefined) delete process.env.TZ;
+      else process.env.TZ = ORIGINAL_TZ;
+    });
+
+    it.each([
+      ["2026-10-18T15:00:00+02:00", "2026-10-18T13:00"],
+      ["2026-10-18T11:00:00-02:00", "2026-10-18T13:00"],
+      ["2026-10-18T01:30:00+05:30", "2026-10-17T20:00"],
+      ["2026-10-18T13:00:00.000Z", "2026-10-18T13:00"],
+      ["2026-10-18T13:00:45.123Z", "2026-10-18T13:00"],
+      ["2026-10-18T13:00", "2026-10-18T13:00"],
+      ["2026-10-19", "2026-10-19T00:00"],
+      ["2026-12-11T24:00:00", "2026-12-12T00:00"],
+      ["0026-12-11T24:00:00", "0026-12-12T00:00"],
+    ])("shows %s as UTC wall time %s in the mounted control", (scheduledAt, wallTime) => {
+      const input = renderOnce(scheduledAt);
+      expect(input.value).toBe(wallTime);
+      expect(input.validity.valid).toBe(true);
+    });
+
+    it("preserves the stored instant and precision on a metadata-only save", () => {
+      const stored = "2026-10-18T15:00:45.123+02:00";
+      renderOnce(stored);
+      fireEvent.change(screen.getByTestId("st-name"), { target: { value: "Renamed" } });
+      fireEvent.click(screen.getByTestId("st-submit"));
+      expect(mockOnSave).toHaveBeenCalledWith(
+        expect.objectContaining({ name: "Renamed", scheduledAt: stored }),
+      );
+    });
+
+    it("preserves a UI-origin naive value unchanged on an untouched save", () => {
+      renderOnce("2026-10-18T13:00");
+      fireEvent.change(screen.getByTestId("st-name"), { target: { value: "Renamed" } });
+      fireEvent.click(screen.getByTestId("st-submit"));
+      expect(mockOnSave).toHaveBeenCalledWith(
+        expect.objectContaining({ scheduledAt: "2026-10-18T13:00" }),
+      );
+    });
+
+    it("preserves the stored value when the time is edited away and back to the shown minute", () => {
+      const stored = "2026-10-18T13:00:45.123Z";
+      const input = renderOnce(stored);
+      fireEvent.change(input, { target: { value: "2026-10-18T14:00" } });
+      fireEvent.change(input, { target: { value: "2026-10-18T13:00" } });
+      fireEvent.click(screen.getByTestId("st-submit"));
+      expect(mockOnSave).toHaveBeenCalledWith(
+        expect.objectContaining({ scheduledAt: stored }),
+      );
+    });
+
+    it("leaves non-ISO legacy values unchanged instead of browser-local parsing them", () => {
+      // No portable timezone guarantee exists for these forms, so the control
+      // keeps its previous (blank) display and an untouched save preserves the
+      // stored string verbatim rather than a browser-zone-shifted instant.
+      const stored = "Jan 2 2020 UTC";
+      const input = renderOnce(stored);
+      expect(input.value).toBe("");
+      fireEvent.change(screen.getByTestId("st-name"), { target: { value: "Renamed" } });
+      fireEvent.click(screen.getByTestId("st-submit"));
+      expect(mockOnSave).toHaveBeenCalledWith(
+        expect.objectContaining({ scheduledAt: stored }),
+      );
+    });
+
+    it("passes impossible calendar dates through instead of showing a normalized day", () => {
+      // Legacy rows can carry impossible dates the API rejects on save; the
+      // control must not invent the Date-normalized (March) date for them.
+      const stored = "2040-02-30T09:00:00Z";
+      const input = renderOnce(stored);
+      expect(input.value).toBe("");
+      fireEvent.change(screen.getByTestId("st-name"), { target: { value: "Renamed" } });
+      fireEvent.click(screen.getByTestId("st-submit"));
+      expect(mockOnSave).toHaveBeenCalledWith(
+        expect.objectContaining({ scheduledAt: stored }),
+      );
+    });
+
+    it("preserves the stored end-of-day value on an untouched save", () => {
+      const stored = "2026-12-11T24:00:00";
+      const input = renderOnce(stored);
+      expect(input.value).toBe("2026-12-12T00:00");
+      expect(input.validity.valid).toBe(true);
+      fireEvent.change(screen.getByTestId("st-name"), { target: { value: "Renamed" } });
+      fireEvent.click(screen.getByTestId("st-submit"));
+      expect(mockOnSave).toHaveBeenCalledWith(
+        expect.objectContaining({ scheduledAt: stored }),
+      );
+    });
+
+    it("leaves malformed end-of-day-adjacent times unchanged, like legacy values", () => {
+      // Only exact 24:00(:00) is accepted end-of-day; 24:30 is not a valid
+      // time the API accepts, so it keeps the previous blank-display behavior
+      // and an untouched save preserves the stored string verbatim.
+      const stored = "2026-12-11T24:30:00";
+      const input = renderOnce(stored);
+      expect(input.value).toBe("");
+      fireEvent.change(screen.getByTestId("st-name"), { target: { value: "Renamed" } });
+      fireEvent.click(screen.getByTestId("st-submit"));
+      expect(mockOnSave).toHaveBeenCalledWith(
+        expect.objectContaining({ scheduledAt: stored }),
+      );
+    });
+
+    it("sends a deliberate edit as the chosen UTC wall time", () => {
+      const input = renderOnce("2026-10-18T15:00:00+02:00");
+      fireEvent.change(input, { target: { value: "2026-10-19T09:30" } });
+      fireEvent.click(screen.getByTestId("st-submit"));
+      // The API reads this offsetless value as UTC wall time (existing route tests
+      // cover the resulting instant and one-shot entitlement checks).
+      expect(mockOnSave).toHaveBeenCalledWith(
+        expect.objectContaining({ scheduledAt: "2026-10-19T09:30" }),
+      );
+    });
+  });
+
   it("form submits correctly with token hints present", () => {
     render(
       <ScheduledTaskForm

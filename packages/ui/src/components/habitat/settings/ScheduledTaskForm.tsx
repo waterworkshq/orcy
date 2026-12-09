@@ -70,6 +70,62 @@ function TokenHints({ testId }: { testId: string }) {
   );
 }
 
+/**
+ * UTC wall-clock text (`YYYY-MM-DDTHH:mm`) a `datetime-local` control can show.
+ * The API reads an offsetless ISO value as UTC wall time, so naive values keep
+ * their components; zoned ISO values and ISO date-only values (UTC midnight)
+ * are converted to their UTC instant. The one accepted end-of-day form,
+ * `24:00` (optionally `:00`), is the next UTC midnight, matching the instant
+ * `parseScheduledAt` computes. Anything else is returned unchanged:
+ * non-ISO offsetless forms have no portable timezone guarantee (a browser-local
+ * `Date` parse could shift them), and an untouched save preserves them verbatim.
+ */
+const twoDigits = (n: number): string => String(n).padStart(2, '0');
+
+function formatUtcWall(date: Date): string {
+  const year = String(date.getUTCFullYear()).padStart(4, '0');
+  return `${year}-${twoDigits(date.getUTCMonth() + 1)}-${twoDigits(date.getUTCDate())}T${twoDigits(date.getUTCHours())}:${twoDigits(date.getUTCMinutes())}`;
+}
+
+function utcWallTimeValue(value: string | null | undefined): string {
+  if (!value) return '';
+  const trimmed = value.trim();
+  // Mirror parseScheduledAt: pass impossible calendar dates (e.g. Feb 30, which
+  // legacy rows can carry) through unchanged before any slice or Date
+  // construction, since Date silently normalizes them to a different day.
+  const calendar = /^(\d{4})-(\d{2})-(\d{2})/.exec(trimmed);
+  if (calendar) {
+    const year = Number(calendar[1]);
+    const month = Number(calendar[2]);
+    const day = Number(calendar[3]);
+    const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+    const maxDay = month === 2 ? (leap ? 29 : 28) : [4, 6, 9, 11].includes(month) ? 30 : 31;
+    if (month < 1 || month > 12 || day < 1 || day > maxDay) return value;
+  }
+  const naive = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?$/i.exec(trimmed);
+  if (naive) {
+    if (naive[4] === '24') {
+      const endOfDay = naive[5] === '00' &&
+        (naive[6] === undefined || /^0+$/.test(naive[6])) &&
+        (naive[7] === undefined || /^0+$/.test(naive[7]));
+      if (!endOfDay) return value;
+      // Build from the ISO text, not Date.UTC, which maps years 0000-0099
+      // into the 1900s; setUTCDate then rolls over month/year boundaries.
+      const nextMidnight = new Date(`${naive[1]}-${naive[2]}-${naive[3]}T00:00:00Z`);
+      nextMidnight.setUTCDate(nextMidnight.getUTCDate() + 1);
+      return formatUtcWall(nextMidnight);
+    }
+    if (Number(naive[4]) > 24) return value;
+    return `${trimmed.slice(0, 10)}T${trimmed.slice(11, 16)}`;
+  }
+  const zonedDateTime = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/i.test(trimmed);
+  const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(trimmed);
+  if (!zonedDateTime && !dateOnly) return value;
+  const date = new Date(trimmed);
+  if (Number.isNaN(date.getTime())) return value;
+  return formatUtcWall(date);
+}
+
 function priorityOptions(): { value: TaskPriority; label: string }[] {
   return [
     { value: 'low', label: 'Low' },
@@ -93,6 +149,9 @@ export function ScheduledTaskForm({
   const [cronExpression, setCronExpression] = useState('');
   const [intervalMinutes, setIntervalMinutes] = useState('60');
   const [scheduledAt, setScheduledAt] = useState('');
+  // The displayed UTC wall time the control was seeded with. A save that still
+  // shows it is untouched, so the stored value (seconds/offset included) is sent back.
+  const [scheduledAtBaseline, setScheduledAtBaseline] = useState('');
   const [timezone, setTimezone] = useState('UTC');
   const [missionTitle, setMissionTitle] = useState('');
   const [missionDescription, setMissionDescription] = useState('');
@@ -109,7 +168,9 @@ export function ScheduledTaskForm({
       setScheduleType(existing.scheduleType);
       setCronExpression(existing.cronExpression ?? '');
       setIntervalMinutes(existing.intervalMinutes?.toString() ?? '60');
-      setScheduledAt(existing.scheduledAt ?? '');
+      const wallTime = utcWallTimeValue(existing.scheduledAt);
+      setScheduledAt(wallTime);
+      setScheduledAtBaseline(wallTime);
       setTimezone(existing.timezone);
       setMissionTitle(existing.missionTitle);
       setMissionDescription(existing.missionDescription);
@@ -166,7 +227,9 @@ export function ScheduledTaskForm({
       scheduleType,
       cronExpression: scheduleType === 'cron' ? cronExpression.trim() : null,
       intervalMinutes: scheduleType === 'interval' ? parseInt(intervalMinutes, 10) : null,
-      scheduledAt: scheduleType === 'once' ? scheduledAt : null,
+      scheduledAt: scheduleType === 'once'
+        ? (existing && scheduledAt === scheduledAtBaseline ? existing.scheduledAt : scheduledAt)
+        : null,
       timezone,
       missionTitle: missionTitle.trim(),
       missionDescription: missionDescription.trim(),
