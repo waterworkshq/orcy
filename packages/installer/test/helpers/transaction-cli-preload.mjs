@@ -5,7 +5,7 @@ import path from "node:path";
 import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 
-const { HOME, FIXTURE_RELEASE, FIXTURE_PAUSE, FIXTURE_BARRIER } = process.env;
+const { HOME, FIXTURE_RELEASE, FIXTURE_PAUSE, FIXTURE_BARRIER, FIXTURE_VANISH_AFTER_CHECK } = process.env;
 const journalPath = path.join(HOME, ".orcy", "install-journal.json");
 
 function pauseAt(stage) {
@@ -20,6 +20,16 @@ function pauseAt(stage) {
 }
 
 const unlink = fs.unlinkSync;
+const exists = fs.existsSync;
+let vanished = false;
+fs.existsSync = function (file) {
+  const present = exists(file);
+  if (present && !vanished && FIXTURE_VANISH_AFTER_CHECK && file === FIXTURE_VANISH_AFTER_CHECK) {
+    vanished = true;
+    unlink(file);
+  }
+  return present;
+};
 fs.unlinkSync = function (file) {
   if (file === journalPath) {
     pauseAt("unlink");
