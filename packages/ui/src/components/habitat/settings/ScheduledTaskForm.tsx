@@ -70,6 +70,26 @@ function TokenHints({ testId }: { testId: string }) {
   );
 }
 
+/**
+ * UTC wall-clock text (`YYYY-MM-DDTHH:mm`) a `datetime-local` control can show.
+ * The API reads an offsetless ISO value as UTC wall time, so naive values keep
+ * their components; zoned values are converted to their UTC instant. Anything
+ * unparseable is returned unchanged so an untouched save preserves it verbatim.
+ */
+const twoDigits = (n: number): string => String(n).padStart(2, '0');
+
+function utcWallTimeValue(value: string | null | undefined): string {
+  if (!value) return '';
+  const trimmed = value.trim();
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/i.test(trimmed)) {
+    return `${trimmed.slice(0, 10)}T${trimmed.slice(11, 16)}`;
+  }
+  const date = new Date(trimmed);
+  if (Number.isNaN(date.getTime())) return value;
+  const year = String(date.getUTCFullYear()).padStart(4, '0');
+  return `${year}-${twoDigits(date.getUTCMonth() + 1)}-${twoDigits(date.getUTCDate())}T${twoDigits(date.getUTCHours())}:${twoDigits(date.getUTCMinutes())}`;
+}
+
 function priorityOptions(): { value: TaskPriority; label: string }[] {
   return [
     { value: 'low', label: 'Low' },
@@ -93,6 +113,9 @@ export function ScheduledTaskForm({
   const [cronExpression, setCronExpression] = useState('');
   const [intervalMinutes, setIntervalMinutes] = useState('60');
   const [scheduledAt, setScheduledAt] = useState('');
+  // The displayed UTC wall time the control was seeded with. A save that still
+  // shows it is untouched, so the stored value (seconds/offset included) is sent back.
+  const [scheduledAtBaseline, setScheduledAtBaseline] = useState('');
   const [timezone, setTimezone] = useState('UTC');
   const [missionTitle, setMissionTitle] = useState('');
   const [missionDescription, setMissionDescription] = useState('');
@@ -109,7 +132,9 @@ export function ScheduledTaskForm({
       setScheduleType(existing.scheduleType);
       setCronExpression(existing.cronExpression ?? '');
       setIntervalMinutes(existing.intervalMinutes?.toString() ?? '60');
-      setScheduledAt(existing.scheduledAt ?? '');
+      const wallTime = utcWallTimeValue(existing.scheduledAt);
+      setScheduledAt(wallTime);
+      setScheduledAtBaseline(wallTime);
       setTimezone(existing.timezone);
       setMissionTitle(existing.missionTitle);
       setMissionDescription(existing.missionDescription);
@@ -166,7 +191,9 @@ export function ScheduledTaskForm({
       scheduleType,
       cronExpression: scheduleType === 'cron' ? cronExpression.trim() : null,
       intervalMinutes: scheduleType === 'interval' ? parseInt(intervalMinutes, 10) : null,
-      scheduledAt: scheduleType === 'once' ? scheduledAt : null,
+      scheduledAt: scheduleType === 'once'
+        ? (existing && scheduledAt === scheduledAtBaseline ? existing.scheduledAt : scheduledAt)
+        : null,
       timezone,
       missionTitle: missionTitle.trim(),
       missionDescription: missionDescription.trim(),
