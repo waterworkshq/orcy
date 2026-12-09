@@ -55,6 +55,7 @@ describe("EditMissionForm visible labels as accessible names (#256)", () => {
     expect(screen.getByLabelText("Title")).toHaveProperty("value", "Original title");
     const description = screen.getByRole("textbox", { name: "Description" });
     expect(description.getAttribute("contenteditable")).toBe("true");
+    expect(description.getAttribute("aria-multiline")).toBe("true");
     expect(description).toHaveTextContent("desc");
     expect(screen.getByLabelText("Description")).toBe(description);
     expect(screen.getByLabelText("Priority")).toHaveProperty("value", "high");
@@ -96,6 +97,23 @@ describe("EditMissionForm visible labels as accessible names (#256)", () => {
     priority.addEventListener("click", priorityClick);
     priorityLabel.click();
     expect(priorityClick).toHaveBeenCalledTimes(1);
+  });
+
+  it("clicking the Description label focuses the rich-text editor", () => {
+    renderForm();
+    fireEvent.click(screen.getByText("Description", { selector: "label" }));
+    expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Description" }));
+  });
+
+  it("field ids are unique per form instance", () => {
+    habitatMode.value = "feature";
+    renderForm();
+    renderForm();
+    const titles = screen.getAllByLabelText("Title");
+    expect(titles).toHaveLength(2);
+    expect(titles[0].id).not.toBe(titles[1].id);
+    const titleLabels = screen.getAllByText("Title", { selector: "label" }) as HTMLLabelElement[];
+    expect(titleLabels.map((label) => label.control)).toEqual(titles);
   });
 
   it("editing through the label-found Title control preserves the save payload", async () => {
