@@ -202,10 +202,16 @@ export function classifyWizardJournal(
   }
   const manifest = mInspect.data as Manifest;
 
-  // Without a journal transaction ID alongside an existing manifest, the
-  // wizard cannot prove whether the journal already committed or belongs to a
-  // separate interrupted operation.
+  // Without a journal transaction ID alongside an existing manifest, check
+  // whether the older commit contract positively proves this journal never
+  // committed (at least one done step is absent from manifest.files). If all
+  // done steps match (or there are none), durable ID is missing so we cannot
+  // distinguish a post-commit leftover from an interrupted run.
   if (typeof journal.id !== "string" || journal.id.length === 0) {
+    const doneSteps = journal.steps.filter((s) => s.status === "done");
+    if (doneSteps.length > 0 && !hasMatchingCommittedSteps(ctx, journal, manifest)) {
+      return { kind: "interrupted", journal, manifest };
+    }
     return {
       kind: "ambiguous",
       journal,

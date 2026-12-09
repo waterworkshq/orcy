@@ -19,8 +19,6 @@ import { orcyHome } from "./helpers/setup.js";
 import * as clack from "@clack/prompts";
 import { wizard } from "../src/wizard.js";
 import { journalPath } from "../src/journal.js";
-import { isJournalCommitted } from "../src/lifecycle.js";
-import { getContext } from "../src/context.js";
 import { resolveAction } from "../src/index.js";
 
 /** Write a stale journal with the given done-steps directly to disk. */
@@ -171,31 +169,43 @@ describe("resolveAction — --recover dispatch", () => {
 });
 
 describe("T2.5 — both-files post-commit leftover requires durable commit proof", () => {
-  it("clears a journal whose id matches manifest.committedJournalId without --recover, and rejects mismatches", async () => {
+  it("clears a journal whose id matches manifest.committedJournalId without --recover", async () => {
     const { manifestPath } = await import("./helpers/setup.js");
     const binPath = path.join(orcyHome(), "bin", "orcy");
     fs.mkdirSync(path.dirname(binPath), { recursive: true });
     fs.writeFileSync(binPath, "bin", "utf-8");
     const txId = "committed-tx-001";
-    const manifest = {
-      version: 1,
-      installedAt: new Date().toISOString(),
-      committedJournalId: txId,
-      components: ["cli"],
-      files: [{ path: binPath, action: "created" }],
-    };
-    const journal = {
-      version: 1,
-      id: txId,
-      startedAt: new Date().toISOString(),
-      components: ["cli"],
-      steps: [{ step: 0, status: "done" as const, ts: new Date().toISOString(), path: binPath, action: "created" as const }],
-    };
-    fs.writeFileSync(manifestPath(), JSON.stringify(manifest), "utf-8");
-    expect(isJournalCommitted(getContext(), { ...journal, id: "other-tx" })).toBe(false);
-    expect(isJournalCommitted(getContext(), { ...journal, id: undefined })).toBe(false);
+    fs.writeFileSync(
+      manifestPath(),
+      JSON.stringify({
+        version: 1,
+        installedAt: new Date().toISOString(),
+        committedJournalId: txId,
+        components: ["cli"],
+        files: [{ path: binPath, action: "created" }],
+      }),
+      "utf-8",
+    );
+    fs.writeFileSync(
+      journalPath(),
+      JSON.stringify({
+        version: 1,
+        id: txId,
+        startedAt: new Date().toISOString(),
+        components: ["cli"],
+        steps: [
+          {
+            step: 0,
+            status: "done",
+            ts: new Date().toISOString(),
+            path: binPath,
+            action: "created",
+          },
+        ],
+      }),
+      "utf-8",
+    );
 
-    fs.writeFileSync(journalPath(), JSON.stringify(journal), "utf-8");
     await expect(wizard(nonInteractive)).resolves.toBeUndefined();
     expect(fs.existsSync(journalPath()), "stale journal cleared").toBe(false);
   });

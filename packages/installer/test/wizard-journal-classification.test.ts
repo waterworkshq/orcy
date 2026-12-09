@@ -143,12 +143,12 @@ it.each<{
     pattern: /malformed.*non-array files field/i,
   },
   {
-    label: "ambiguous legacy ledgers without IDs",
+    label: "ambiguous legacy shared-prefix ledgers without IDs",
     setup: (s) => {
       const m = JSON.parse(fs.readFileSync(s.manifest, "utf8"));
       delete m.committedJournalId;
       fs.writeFileSync(s.manifest, JSON.stringify(m));
-      writeJournal(s.journal, [step(0, s.shim), step(1, path.join(s.orcy, "missing"))]);
+      writeJournal(s.journal, [step(0, s.shim), step(1, path.join(s.orcy, "unfinished"), "pending")]);
     },
     pattern: /ambiguous installation journal/i,
   },
@@ -190,6 +190,29 @@ it.skipIf(process.platform === "win32")("preserves a broken journal symlink", as
   expect(res.output).toMatch(/malformed.*not a regular file/i);
   expect(fs.lstatSync(s.journal).isSymbolicLink()).toBe(true);
   expect(snapshot([s.manifest, s.shim, s.pkg, s.apiEntry])).toEqual(before);
+});
+
+it("allows viable --recover resume for a pre-ID journal with an uncommitted on-disk artifact", async () => {
+  const s = createHome("legacy-clearly-interrupted");
+  expect((await runWizard(s.home, installArgs, "1.0.0")).code).toBe(0);
+  const m = JSON.parse(fs.readFileSync(s.manifest, "utf8"));
+  delete m.committedJournalId;
+  fs.writeFileSync(s.manifest, JSON.stringify(m));
+
+  const newArtifact = path.join(s.orcy, "uncommitted-pre-id-artifact");
+  fs.writeFileSync(newArtifact, "in-flight");
+  writeJournal(s.journal, [step(0, newArtifact)]);
+
+  const blocked = await runWizard(s.home, installArgs, "2.0.0");
+  expect(blocked.code).toBe(1);
+  expect(blocked.output).toMatch(/stale installation journal/i);
+  expect(fs.existsSync(s.journal)).toBe(true);
+
+  const resumed = await runWizard(s.home, [...installArgs, "--recover"], "2.0.0");
+  expect(resumed.code, resumed.output).toBe(0);
+  expect(resumed.output).toContain("resuming (viable)");
+  expect(fs.existsSync(s.journal)).toBe(false);
+  expect(fs.readFileSync(s.apiEntry, "utf8")).toContain("2.0.0");
 });
 
 it("preserves safe --recover resume (#267 ownership) and unresolved-registration protection", async () => {
