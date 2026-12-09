@@ -47,6 +47,7 @@ function runWizard(
   args: string[],
   release = "1.0.0",
   pause = "",
+  extraEnv: Record<string, string> = {},
 ): Promise<{ code: number | null; output: string }> {
   const child = spawn(process.execPath, ["--import", preload, entry, ...args], {
     cwd: home,
@@ -57,6 +58,7 @@ function runWizard(
       FIXTURE_RELEASE: release,
       FIXTURE_PAUSE: pause,
       FIXTURE_BARRIER: path.join(home, pause || "noop"),
+      ...extraEnv,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -248,6 +250,27 @@ it("allows viable --recover resume for a pre-ID journal with an uncommitted on-d
   expect(resumed.output).toContain("resuming (viable)");
   expect(fs.existsSync(s.journal)).toBe(false);
   expect(fs.readFileSync(s.apiEntry, "utf8")).toContain("2.0.0");
+});
+
+it("blocks auto-rollback when a mixed pre-ID journal loses viability after classification", async () => {
+  const s = createHome("mixed-loses-viability");
+  expect((await runWizard(s.home, installArgs, "1.0.0")).code).toBe(0);
+  const m = JSON.parse(fs.readFileSync(s.manifest, "utf8"));
+  delete m.committedJournalId;
+  fs.writeFileSync(s.manifest, JSON.stringify(m));
+
+  const newArtifact = path.join(s.orcy, "vanishing-artifact");
+  fs.writeFileSync(newArtifact, "transient");
+  writeJournal(s.journal, [step(0, s.pkg), step(1, newArtifact)]);
+
+  const pinned = [s.manifest, s.journal, s.pkg, s.apiEntry];
+  const before = snapshot(pinned);
+  const res = await runWizard(s.home, [...installArgs, "--recover"], "2.0.0", "", {
+    FIXTURE_VANISH_AFTER_CHECK: newArtifact,
+  });
+  expect(res.code, res.output).toBe(1);
+  expect(res.output).toMatch(/ambiguous installation journal/i);
+  expect(snapshot(pinned)).toEqual(before);
 });
 
 it("preserves safe --recover resume (#267 ownership) and unresolved-registration protection", async () => {

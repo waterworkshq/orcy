@@ -136,6 +136,31 @@ async function askSkillRoots(interactive: boolean): Promise<string[]> {
   return (selected as string[]) || [];
 }
 
+function failPreservedLedger(
+  kind: "malformed" | "ambiguous",
+  reason: string,
+  jFile: string,
+  mFile: string,
+): never {
+  const header =
+    kind === "malformed"
+      ? "Error: malformed or unreadable installation ledger detected."
+      : "Error: ambiguous installation journal cannot be matched to the committed manifest.";
+  console.error(header);
+  console.error(`  Detail: ${reason}`);
+  console.error(`  Journal: ${jFile}`);
+  console.error(`  Manifest: ${mFile}`);
+  console.error(
+    "  Both ledgers and installed artifacts were preserved without automatic rollback or removal.",
+  );
+  console.error(
+    "  To resolve: inspect and back up both files, verify your installation (`orcy-install verify`), reconcile or remove the stale journal manually, then re-run.",
+  );
+  throw new Error(
+    `${kind === "malformed" ? "malformed installation ledger" : "ambiguous installation journal"} (${reason}) — preserved ${jFile} and ${mFile}; inspect, verify, and remove the stale journal manually before retrying`,
+  );
+}
+
 export async function wizard(opts: WizardOptions = {}): Promise<void> {
   const ctx = getContext();
   await withInstallTransaction(ctx.homeDir, () => runWizard(ctx, opts));
@@ -159,6 +184,7 @@ async function runWizard(ctx: InstallContext, opts: WizardOptions): Promise<void
   // Malformed or ambiguous ledger: preserve both ledgers and fail with actionable guidance.
   // Clearly interrupted journal: interactive select / --recover / safe-by-default fail (P1.4).
   const jFile = journalPath();
+  const mFile = path.join(ctx.orcyHome, "install-manifest.json");
   const hasJournalSlot =
     journalExists() || (typeof jFile === "string" && jFile.length > 0 && hasPathEntry(jFile));
   if (hasJournalSlot) {
@@ -173,28 +199,12 @@ async function runWizard(ctx: InstallContext, opts: WizardOptions): Promise<void
       );
       discardJournal();
     } else if (classification.kind === "malformed" || classification.kind === "ambiguous") {
-      const mFile = path.join(ctx.orcyHome, "install-manifest.json");
-      const header =
-        classification.kind === "malformed"
-          ? "Error: malformed or unreadable installation ledger detected."
-          : "Error: ambiguous installation journal cannot be matched to the committed manifest.";
-      console.error(header);
-      console.error(`  Detail: ${classification.reason}`);
-      console.error(`  Journal: ${jFile}`);
-      console.error(`  Manifest: ${mFile}`);
-      console.error(
-        "  Both ledgers and installed artifacts were preserved without automatic rollback or removal.",
-      );
-      console.error(
-        "  To resolve: inspect and back up both files, verify your installation (`orcy-install verify`), reconcile or remove the stale journal manually, then re-run.",
-      );
-      throw new Error(
-        `${classification.kind === "malformed" ? "malformed installation ledger" : "ambiguous installation journal"} (${classification.reason}) — preserved ${jFile} and ${mFile}; inspect, verify, and remove the stale journal manually before retrying`,
-      );
+      failPreservedLedger(classification.kind, classification.reason, jFile, mFile);
     } else if (classification.kind === "interrupted") {
       const stale = classification.journal;
       const viable = isJournalViable(stale);
       const runtimeStep = findRuntimeManifestStep(stale, ctx.orcyHome);
+      const nonViableOverlapReason = `journal (${jFile}) lacks a transaction id and mixes uncommitted work with prior entries in ${mFile}, so automatic rollback is unsafe`;
       // G2H.2: surface orphaned remote agents (a registerAgent POST that succeeded
       // but whose local credential write did not). The installer can't self-delete
       // them (the apiKey was never stored), so warn the user to clean them up.
@@ -208,6 +218,9 @@ async function runWizard(ctx: InstallContext, opts: WizardOptions): Promise<void
         );
       }
       if (interactive) {
+        if (!viable && !classification.allowRollback) {
+          failPreservedLedger("ambiguous", nonViableOverlapReason, jFile, mFile);
+        }
         console.log("\n⚠ A previous installation was interrupted.");
         const doneCount = stale.steps.filter((s) => s.status === "done").length;
         const lastDone = stale.steps.toReversed().find((s) => s.status === "done");
@@ -242,6 +255,9 @@ async function runWizard(ctx: InstallContext, opts: WizardOptions): Promise<void
           return;
         }
         if (choice === "rollback") {
+          if (!classification.allowRollback) {
+            failPreservedLedger("ambiguous", nonViableOverlapReason, jFile, mFile);
+          }
           const { reversed, failed } = rollbackJournal(ctx, stale);
           console.log(`  Rolled back ${reversed} step(s)${failed ? ` (${failed} failed)` : ""}.`);
           // G2H.3: an incomplete rollback must NOT be discarded + continued over —
@@ -264,6 +280,9 @@ async function runWizard(ctx: InstallContext, opts: WizardOptions): Promise<void
           if (runtimeStep) runtimeManifest = toManifestEntry(runtimeStep);
           else discardJournal();
         } else {
+          if (!classification.allowRollback) {
+            failPreservedLedger("ambiguous", nonViableOverlapReason, jFile, mFile);
+          }
           console.log("Stale journal detected — rolling back (not viable), then starting fresh.");
           const { reversed, failed } = rollbackJournal(ctx, stale);
           console.log(`  Rolled back ${reversed} step(s)${failed ? ` (${failed} failed)` : ""}.`);
