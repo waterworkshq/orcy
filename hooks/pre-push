@@ -42,6 +42,7 @@ pushing_main=false
 while read -r local_ref local_sha remote_ref remote_sha; do
   if [ "$remote_ref" = "refs/heads/main" ]; then
     pushing_main=true
+    # An empty "$@" expands to nothing on every Bash, 3.2 included.
     set -- "$@" "$local_sha"
   fi
 done
@@ -67,16 +68,19 @@ for candidate in "$@"; do
     block "candidate $candidate is not checked out in $repo_root (HEAD is $head_sha). Check out the candidate and push from that checkout."
 done
 
-# GIT_OPTIONAL_LOCKS=0: inspect the index, never rewrite it.
-dirty="$(GIT_OPTIONAL_LOCKS=0 git -C "$repo_root" status --porcelain --untracked-files=normal)" ||
-  block "cannot read the status of $repo_root."
+# GIT_OPTIONAL_LOCKS=0: inspect the index, never rewrite it. Git only warns,
+# and still exits 0, when it cannot open a directory, so stderr counts too.
+dirty="$(GIT_OPTIONAL_LOCKS=0 git -C "$repo_root" status --porcelain --untracked-files=normal 2>&1)" ||
+  block "cannot read the status of $repo_root: $dirty"
 [ -z "$dirty" ] ||
-  block "$repo_root has uncommitted changes, so the checks could not describe candidate $head_sha. Commit or set them aside, then push again:
+  block "$repo_root has uncommitted changes or a directory git cannot read, so the checks could not describe candidate $head_sha. Commit or set changes aside, or make the directory readable, then push again:
 $dirty"
 
 # Status never inspects tracked files flagged skip-worktree or assume-unchanged
 # (a sparse checkout sets the former), so their content cannot be verified.
-hidden="$(git -C "$repo_root" ls-files -v | grep -E '^[a-zS]' || true)"
+tracked="$(git -C "$repo_root" ls-files -v)" ||
+  block "cannot read the tracked files of $repo_root."
+hidden="$(printf '%s\n' "$tracked" | grep -E '^[a-zS]' || true)"
 [ -z "$hidden" ] ||
   block "tracked files in $repo_root are hidden from git status (skip-worktree or assume-unchanged), so their content cannot be verified:
 $hidden"

@@ -92,11 +92,12 @@ function withRepo(t, run) {
     return run({
       root,
       repo,
+      env,
       gitIn,
       git: (...args) => gitIn(repo, ...args),
       head: () => gitIn(repo, "rev-parse", "HEAD"),
       /** Runs the hook the way git does, with the given stdin lines. */
-      hook: (input, cwd = repo) => sh("bash", [HOOK, "origin", "git@remote:repo.git"], { cwd, input }),
+      hook: (input, options = {}) => sh("bash", [HOOK, "origin", "git@remote:repo.git"], { input, ...options }),
       /** A real `git push` from `cwd`, so git feeds the hook its ref lines. */
       push: (cwd, ...refs) => sh("git", ["push", "-q", "origin", ...refs], { cwd }),
       /** Installs the committed hook the way a contributor does. */
@@ -137,7 +138,7 @@ test("a dirty marker cannot make a failing commit pass", (t) =>
 
     const dirty = r.hook(mainUpdate(candidate));
     assert.equal(dirty.status, 1, dirty.stderr);
-    assert.match(dirty.stderr, /BLOCKED — .* has uncommitted changes, so .* candidate/);
+    assert.match(dirty.stderr, /BLOCKED — .* has uncommitted changes.*candidate/);
     assert.ok(dirty.stderr.includes(`candidate ${candidate}`), dirty.stderr);
     assert.match(dirty.stderr, / M gate-migration/);
     assert.deepEqual(r.calls(), []);
@@ -266,10 +267,52 @@ test("a repository without a working tree is refused", (t) =>
   withRepo(t, (r) => {
     const bare = join(r.root, "bare.git");
     r.git("clone", "-q", "--bare", r.repo, bare);
-    const result = r.hook(mainUpdate(r.head()), bare);
+    const result = r.hook(mainUpdate(r.head()), { cwd: bare });
     assert.equal(result.status, 1, result.stderr);
     assert.match(result.stderr, /BLOCKED — .* has none/);
     assert.deepEqual(r.calls(), []);
+  }));
+
+test("a tracked-file listing that cannot be read blocks instead of reading as clean", (t) =>
+  withRepo(t, (r) => {
+    // Seen by the hook alone: the real git, except that listing the index fails.
+    const shim = join(r.root, "unreadable-index");
+    mkdirSync(shim);
+    writeFileSync(
+      join(shim, "git"),
+      [
+        "#!/bin/sh",
+        'case "$*" in *ls-files*) echo "fatal: unreadable index" >&2; exit 128 ;; esac',
+        // The shell resolves `git` through PATH again: drop this directory from it.
+        'PATH="${PATH#*:}" exec git "$@"',
+        "",
+      ].join("\n"),
+    );
+    chmodSync(join(shim, "git"), 0o755);
+
+    const result = r.hook(mainUpdate(r.head()), { env: { ...r.env, PATH: `${shim}:${r.env.PATH}` } });
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /BLOCKED — cannot read the tracked files/);
+    assert.deepEqual(r.calls(), []);
+  }));
+
+test("a directory git cannot open blocks instead of reading as clean", (t) =>
+  withRepo(t, (r) => {
+    const secret = join(r.repo, "secret");
+    mkdirSync(secret);
+    writeFileSync(join(secret, "new-test.ts"), "");
+    // Root reads it anyway; then it is refused as a plain untracked directory.
+    const unreadable = process.getuid?.() !== 0;
+    if (unreadable) chmodSync(secret, 0o000);
+    try {
+      const result = r.hook(mainUpdate(r.head()));
+      assert.equal(result.status, 1, result.stderr);
+      assert.match(result.stderr, /BLOCKED — .* has uncommitted changes or a directory git cannot read/);
+      if (unreadable) assert.match(result.stderr, /could not open directory 'secret\/'/);
+      assert.deepEqual(r.calls(), []);
+    } finally {
+      chmodSync(secret, 0o755); // let the throwaway tree be removed
+    }
   }));
 
 test("a blocked push leaves local and remote refs and local changes as they were", (t) =>
