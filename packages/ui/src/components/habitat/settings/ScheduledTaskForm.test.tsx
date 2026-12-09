@@ -574,6 +574,20 @@ describe("ScheduledTaskForm", () => {
       );
     });
 
+    it("leaves non-ISO legacy values unchanged instead of browser-local parsing them", () => {
+      // No portable timezone guarantee exists for these forms, so the control
+      // keeps its previous (blank) display and an untouched save preserves the
+      // stored string verbatim rather than a browser-zone-shifted instant.
+      const stored = "Jan 2 2020 UTC";
+      const input = renderOnce(stored);
+      expect(input.value).toBe("");
+      fireEvent.change(screen.getByTestId("st-name"), { target: { value: "Renamed" } });
+      fireEvent.click(screen.getByTestId("st-submit"));
+      expect(mockOnSave).toHaveBeenCalledWith(
+        expect.objectContaining({ scheduledAt: stored }),
+      );
+    });
+
     it("sends a deliberate edit as the chosen UTC wall time", () => {
       const input = renderOnce("2026-10-18T15:00:00+02:00");
       fireEvent.change(input, { target: { value: "2026-10-19T09:30" } });

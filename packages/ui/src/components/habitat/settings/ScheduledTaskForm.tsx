@@ -73,8 +73,10 @@ function TokenHints({ testId }: { testId: string }) {
 /**
  * UTC wall-clock text (`YYYY-MM-DDTHH:mm`) a `datetime-local` control can show.
  * The API reads an offsetless ISO value as UTC wall time, so naive values keep
- * their components; zoned values are converted to their UTC instant. Anything
- * unparseable is returned unchanged so an untouched save preserves it verbatim.
+ * their components; zoned ISO values and ISO date-only values (UTC midnight)
+ * are converted to their UTC instant. Anything else is returned unchanged:
+ * non-ISO offsetless forms have no portable timezone guarantee (a browser-local
+ * `Date` parse could shift them), and an untouched save preserves them verbatim.
  */
 const twoDigits = (n: number): string => String(n).padStart(2, '0');
 
@@ -84,6 +86,9 @@ function utcWallTimeValue(value: string | null | undefined): string {
   if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/i.test(trimmed)) {
     return `${trimmed.slice(0, 10)}T${trimmed.slice(11, 16)}`;
   }
+  const zonedDateTime = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/i.test(trimmed);
+  const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(trimmed);
+  if (!zonedDateTime && !dateOnly) return value;
   const date = new Date(trimmed);
   if (Number.isNaN(date.getTime())) return value;
   const year = String(date.getUTCFullYear()).padStart(4, '0');
