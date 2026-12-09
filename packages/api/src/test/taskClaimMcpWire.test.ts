@@ -775,6 +775,47 @@ describe("local MCP Task metadata update — served MCP wire", () => {
   }, 60_000);
 });
 
+async function verifyIsolatedApprovalRefusal(title: string, reviewerName: string): Promise<void> {
+  // Isolate the refusal fixture's synthetic reviewer lifetime so preceding
+  // wire cases cannot consume its credential-scoped rolling rate-limit window.
+  const isolatedReviewer = seedAgent(reviewerName, "backend");
+  const isolatedMcp = await connectMcp(proxy.url, isolatedReviewer);
+  try {
+    const taskId = await submitTwoReviewerTask(title, claimantMcp, isolatedReviewer.id);
+    // reviewer-1 records a real partial decision with a healthy lookup.
+    const partial = await isolatedMcp.callTool({ action: "approve", taskId });
+    expect(partial.isError).toBeFalsy();
+    expect(toolJson(partial)).toMatchObject({
+      success: true,
+      task: { id: taskId, status: "submitted", assignedAgentName: "claim-mcp-agent" },
+    });
+    expect(reviewDecisionCount(taskId)).toBe(1);
+
+    // Re-approving after consuming the row is refused by authorization: the
+    // reviewer projection is no longer pending.
+    const decisionsBefore = reviewDecisionCount(taskId);
+    const approvalsBefore = proxy.approvals;
+    const lookupsBefore = proxy.lookups;
+    proxy.lookupStatus = 503;
+    proxy.armed = true;
+    const refused = await isolatedMcp.callTool({ action: "approve", taskId });
+    expect(refused.isError).toBe(true);
+    expect(refused.content[0].text).toContain("403");
+
+    // The POST was attempted once and refused; no lookup ran and no decision
+    // was written. The acknowledged partial receipt remains the state.
+    expect(proxy.approvals - approvalsBefore).toBe(1);
+    expect(proxy.lookups - lookupsBefore).toBe(0);
+    expect(reviewDecisionCount(taskId)).toBe(decisionsBefore);
+    expect(taskRow(taskId).status).toBe("submitted");
+    expect(requirementRow(taskId).approvedGeneration).toBeNull();
+  } finally {
+    proxy.armed = false;
+    proxy.lookupStatus = 503;
+    isolatedMcp.child.kill("SIGTERM");
+  }
+}
+
 describe("local MCP Task approval receipts — served MCP wire", () => {
   function approvalCall(
     server: McpServer,
@@ -918,87 +959,8 @@ describe("local MCP Task approval receipts — served MCP wire", () => {
     expect(reviewDecisionCount(taskId)).toBe(2);
   }, 60_000);
 
-  async function verifyIsolatedApprovalRefusal(title: string, reviewerName: string): Promise<void> {
-    // Isolate the refusal fixture's synthetic reviewer lifetime so preceding
-    // wire cases cannot consume its credential-scoped rolling rate-limit window.
-    const isolatedReviewer = seedAgent(reviewerName, "backend");
-    const isolatedMcp = await connectMcp(proxy.url, isolatedReviewer);
-    try {
-      const taskId = await submitTwoReviewerTask(title, claimantMcp, isolatedReviewer.id);
-      // reviewer-1 records a real partial decision with a healthy lookup.
-      const partial = await isolatedMcp.callTool({ action: "approve", taskId });
-      expect(partial.isError).toBeFalsy();
-      expect(toolJson(partial)).toMatchObject({
-        success: true,
-        task: { id: taskId, status: "submitted", assignedAgentName: "claim-mcp-agent" },
-      });
-      expect(reviewDecisionCount(taskId)).toBe(1);
-
-      // Re-approving after consuming the row is refused by authorization: the
-      // reviewer projection is no longer pending.
-      const decisionsBefore = reviewDecisionCount(taskId);
-      const approvalsBefore = proxy.approvals;
-      const lookupsBefore = proxy.lookups;
-      proxy.lookupStatus = 503;
-      proxy.armed = true;
-      const refused = await isolatedMcp.callTool({ action: "approve", taskId });
-      expect(refused.isError).toBe(true);
-      expect(refused.content[0].text).toContain("403");
-
-      // The POST was attempted once and refused; no lookup ran and no decision
-      // was written. The acknowledged partial receipt remains the state.
-      expect(proxy.approvals - approvalsBefore).toBe(1);
-      expect(proxy.lookups - lookupsBefore).toBe(0);
-      expect(reviewDecisionCount(taskId)).toBe(decisionsBefore);
-      expect(taskRow(taskId).status).toBe("submitted");
-      expect(requirementRow(taskId).approvedGeneration).toBeNull();
-    } finally {
-      proxy.armed = false;
-      proxy.lookupStatus = 503;
-      isolatedMcp.child.kill("SIGTERM");
-    }
-  }
-
   it("a genuine decision refusal stays an error, performs no lookup and adds no decision", async () => {
     await verifyIsolatedApprovalRefusal("approval-refused", "approval-refusal-mcp-reviewer");
-  }, 60_000);
-
-  it("preceding reviewer traffic exhausting its rolling quota cannot consume the approval-refusal identity's quota", async () => {
-    const saturatedReviewer = seedAgent("approval-prior-saturated-reviewer", "backend");
-    const saturatedTaskId = seedTask("approval-prior-saturated-target");
-    let rateLimitedStatus = 0;
-    for (let i = 0; i < 65; i++) {
-      const res = await fetch(`${proxy.url}/api/tasks/${saturatedTaskId}/approve`, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          "x-agent-api-key": saturatedReviewer.apiKey,
-        },
-        body: "{}",
-      });
-      if (res.status === 429) {
-        rateLimitedStatus = res.status;
-        expect(res.headers.get("x-ratelimit-remaining")).toBe("0");
-        break;
-      }
-      expect(res.status).toBe(403);
-    }
-    expect(rateLimitedStatus).toBe(429);
-
-    await verifyIsolatedApprovalRefusal(
-      "approval-refused-after-prior-saturation",
-      "approval-refusal-isolated-pin",
-    );
-
-    const stillLimited = await fetch(`${proxy.url}/api/tasks/${saturatedTaskId}/approve`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "x-agent-api-key": saturatedReviewer.apiKey,
-      },
-      body: "{}",
-    });
-    expect(stillLimited.status).toBe(429);
   }, 60_000);
 });
 
@@ -1101,5 +1063,58 @@ describe("local MCP Task rejection receipts — served MCP wire", () => {
     expect(proxy.lookups - lookupsBefore).toBe(0);
     expect(taskRepo.getTaskById(taskId)).toEqual(before);
     expect(reviewDecisionCount(taskId)).toBe(decisionsBefore);
+  }, 60_000);
+});
+
+describe("local MCP Task approval-refusal quota isolation — served MCP wire", () => {
+  it("preceding shared-rival traffic exhausting its rolling quota cannot consume the approval-refusal identity's quota", async () => {
+    const saturatedTaskId = seedTask("approval-rival-saturated-target");
+    let limit = 0;
+    let rateLimitedStatus = 0;
+    // Run at the end of the file (after every rival-using case) and record at
+    // least (limit + 1) fresh requests on the file-wide `rival` identity so
+    // earlier timestamps expiring cannot reopen `rival`'s window during control.
+    for (let i = 0; ; i++) {
+      const res = await fetch(`${proxy.url}/api/tasks/${saturatedTaskId}/approve`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-agent-api-key": rival.apiKey,
+        },
+        body: "{}",
+      });
+      if (i === 0) {
+        limit = Number(res.headers.get("x-ratelimit-limit"));
+        expect(limit).toBeGreaterThan(0);
+      }
+      if (res.status === 429) {
+        rateLimitedStatus = res.status;
+        expect(res.headers.get("x-ratelimit-remaining")).toBe("0");
+      } else {
+        expect(res.status).toBe(403);
+      }
+      if (i >= limit && rateLimitedStatus === 429) {
+        break;
+      }
+      if (i > limit + 5) {
+        throw new Error(`Expected 429 from perAgentRateLimit within ${limit + 5} requests`);
+      }
+    }
+    expect(rateLimitedStatus).toBe(429);
+
+    await verifyIsolatedApprovalRefusal(
+      "approval-refused-after-rival-saturation",
+      "approval-refusal-isolated-pin",
+    );
+
+    const stillLimited = await fetch(`${proxy.url}/api/tasks/${saturatedTaskId}/approve`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-agent-api-key": rival.apiKey,
+      },
+      body: "{}",
+    });
+    expect(stillLimited.status).toBe(429);
   }, 60_000);
 });
