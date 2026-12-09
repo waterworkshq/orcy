@@ -336,8 +336,19 @@ the push**.
 
 **Local prevention (pre-push hook).** A checkout-local `.git/hooks/pre-push`
 hook runs the focused migration suites before any push to `refs/heads/main`
-and blocks the push on failure. The hook's source is committed at
-`hooks/pre-push`; install it into your checkout with
+and blocks the push on failure. The suites read the working tree of the
+checkout the push starts from, so the hook runs them only when that checkout
+is the commit being pushed: its `HEAD` is the proposed commit, it holds
+nothing staged, modified, or untracked, and no tracked file is hidden from
+`git status` by `skip-worktree` or `assume-unchanged` (a sparse checkout sets
+the former). Anything else is blocked with the reason rather than tested
+against content Git will not push: a commit that is not checked out, a
+checkout with uncommitted or hidden files, a deletion, or a repository with no
+working tree at all. A pass names the commit it verified, so a gate that
+names none comes from a stale install. Ignored files (installed dependencies,
+build output) are the checkout's own and are not rebuilt; the hosted workflow
+below remains the clean-environment verification. The hook's source is
+committed at `hooks/pre-push`; install it into your checkout with
 `bash scripts/install-hooks.sh` — `.git/hooks/` is never tracked by git
 itself, so installation is per-machine and idempotent. Until installed, a
 checkout's only main-push protections are the post-push CI workflow and the
