@@ -41,7 +41,7 @@ vi.mock("../src/verify.js", () => ({ verify: vi.fn() }));
 vi.mock("../src/lifecycle.js", () => ({
   updateInstall: vi.fn(), listInstall: vi.fn(), serviceStatus: vi.fn(),
   uninstallAll: (...args: unknown[]) => { state.effects.push(["uninstallAll", ...args]); return { agentDeletion: "none", hadFailure: false }; },
-  rollbackJournal: vi.fn(), isJournalViable: vi.fn(), orphanedAgentIds: vi.fn(), isJournalCommitted: vi.fn(),
+  rollbackJournal: vi.fn(), isJournalViable: vi.fn(), orphanedAgentIds: vi.fn(),
 }));
 vi.mock("../src/service-installer.js", () => ({
   installService: (...args: unknown[]) => state.effects.push(["installService", ...args]),

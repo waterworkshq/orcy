@@ -136,7 +136,10 @@ matching `committedJournalId` (a post-commit leftover whose manifest write
 already completed). Clearly interrupted journals require interactive recovery
 (`Resume`, `Roll back`, or `Abort`) or `--recover` in non-interactive mode.
 If a journal lacks a transaction ID alongside an existing manifest and cannot
-prove uncommitted work via entries absent from that manifest, or if either
+prove uncommitted work via entries absent from that manifest — or if its
+completed entries overlap committed manifest entries (withholding automatic
+rollback: viable resume is allowed when safe, while non-viable overlapping
+journals are held for manual reconciliation) — or if either
 `~/.orcy/install-journal.json` or `~/.orcy/install-manifest.json` is malformed
 or unreadable, the wizard preserves both ledgers and installed artifacts
 untouched and reports manual inspection and recovery guidance instead of
