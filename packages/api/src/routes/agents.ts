@@ -34,7 +34,7 @@ export async function agentRoutes(fastify: FastifyInstance): Promise<void> {
     },
   );
 
-  /** POST /agents - Register a new agent. Auth: registration policy. Returns { agent, apiKey } */
+  /** POST /agents - Register a new agent. Auth: registration policy. Returns { agent, apiKey, apiUrl? } */
   fastify.post<{ Body: CreateAgentInput }>(
     "/agents",
     { config: { authPolicy: "registration" } },
@@ -45,7 +45,7 @@ export async function agentRoutes(fastify: FastifyInstance): Promise<void> {
       }
 
       const { agent, plainApiKey } = agentService.createAgent(parsed.data);
-      const apiUrl = normalizeAgentApiUrl(getBaseUrl()) ?? undefined;
+      const apiUrl = normalizeAgentApiUrl(getBaseUrl() || process.env.ORCY_BASE_URL) ?? undefined;
       reply.code(201).send(
         apiUrl ? { agent, apiKey: plainApiKey, apiUrl } : { agent, apiKey: plainApiKey },
       );

@@ -16,7 +16,9 @@ export function normalizeAgentApiUrl(raw: string | null | undefined): string | n
     if (parsed.username || parsed.password || parsed.search || parsed.hash) {
       return null;
     }
-    const pathname = parsed.pathname.replace(/\/+$/, "").replace(/\/(?:app|api)$/i, "");
+    const pathname = parsed.pathname
+      .replace(/\/+$/, "")
+      .replace(/(?:\/(?:app|api))+$/i, "");
     return `${parsed.origin}${pathname}`;
   } catch {
     return null;

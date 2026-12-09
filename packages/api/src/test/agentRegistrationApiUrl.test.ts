@@ -61,7 +61,8 @@ describe("POST /api/agents explicit apiUrl semantics", () => {
     expect(body.apiUrl).toBe("https://orcy.example.com");
   });
 
-  it("falls back to ORCY_BASE_URL and strips accidental /app suffix", async () => {
+  it("falls back to ORCY_BASE_URL when ORCY_PUBLIC_URL is unset or empty and strips /app suffix", async () => {
+    vi.stubEnv("ORCY_PUBLIC_URL", "");
     vi.stubEnv("ORCY_BASE_URL", "https://legacy.example.com:8443/app/");
 
     const res = await app!.inject({
