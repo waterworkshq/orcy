@@ -204,15 +204,17 @@ export function classifyWizardJournal(
   }
   const manifest = mInspect.data as Manifest;
 
+  const doneSteps = journal.steps.filter((s) => s.status === "done");
+  const matchesManifestPathAction = (s: Journal["steps"][number]) =>
+    manifest.files.some((m) => m.path === s.path && m.action === s.action);
+  const hasOverlappingDonePathAction = doneSteps.some(matchesManifestPathAction);
+
   // For legacy pre-ID journals, only a completed {path, action} entry genuinely
   // absent from manifest.files positively proves uncommitted work (a hash
   // mismatch at an overlapping path alone does not). Even then, auto-rollback
   // requires zero overlap with prior manifest entries unless viable resume
   // avoids reversal altogether.
   if (typeof journal.id !== "string" || journal.id.length === 0) {
-    const doneSteps = journal.steps.filter((s) => s.status === "done");
-    const matchesManifestPathAction = (s: Journal["steps"][number]) =>
-      manifest.files.some((m) => m.path === s.path && m.action === s.action);
     const hasAbsentDonePathAction = doneSteps.some((s) => !matchesManifestPathAction(s));
     if (!hasAbsentDonePathAction) {
       return {
@@ -222,7 +224,6 @@ export function classifyWizardJournal(
         reason: `journal (${journalFile}) lacks a transaction id and has no uncommitted path/action entries absent from ${manifestFile}`,
       };
     }
-    const hasOverlappingDonePathAction = doneSteps.some(matchesManifestPathAction);
     if (hasOverlappingDonePathAction && !isViable(journal)) {
       return {
         kind: "ambiguous",
@@ -251,5 +252,10 @@ export function classifyWizardJournal(
     };
   }
 
-  return { kind: "interrupted", journal, manifest, allowRollback: true };
+  return {
+    kind: "interrupted",
+    journal,
+    manifest,
+    allowRollback: !hasOverlappingDonePathAction,
+  };
 }

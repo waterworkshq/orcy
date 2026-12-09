@@ -136,8 +136,23 @@ async function askSkillRoots(interactive: boolean): Promise<string[]> {
   return (selected as string[]) || [];
 }
 
+function warnOrphanedAgents(stale: Parameters<typeof orphanedAgentIds>[0]): void {
+  // G2H.2: surface orphaned remote agents (a registerAgent POST that succeeded
+  // but whose local credential write did not). The installer can't self-delete
+  // them (the apiKey was never stored), so warn the user to clean them up.
+  const orphans = orphanedAgentIds(stale);
+  if (orphans.length) {
+    console.error(
+      `\n⚠ Interrupted registration left ${orphans.length} orphaned remote agent(s): ${orphans.join(", ")}`,
+    );
+    console.error(
+      "  These were created on the API but never activated locally. Delete them via the admin API/UI.",
+    );
+  }
+}
+
 function failPreservedLedger(
-  kind: "malformed" | "ambiguous",
+  kind: "malformed" | "ambiguous" | "overlap",
   reason: string,
   jFile: string,
   mFile: string,
@@ -145,7 +160,9 @@ function failPreservedLedger(
   const header =
     kind === "malformed"
       ? "Error: malformed or unreadable installation ledger detected."
-      : "Error: ambiguous installation journal cannot be matched to the committed manifest.";
+      : kind === "overlap"
+        ? "Error: installation journal overlaps committed manifest entries; automatic rollback blocked."
+        : "Error: ambiguous installation journal cannot be matched to the committed manifest.";
   console.error(header);
   console.error(`  Detail: ${reason}`);
   console.error(`  Journal: ${jFile}`);
@@ -158,8 +175,14 @@ function failPreservedLedger(
       ? "  To resolve: inspect and back up both files, reconcile or remove the malformed ledger manually, then re-run."
       : "  To resolve: inspect and back up both files, verify your installation (`orcy-install verify`), reconcile or remove the stale journal manually, then re-run.",
   );
+  const errorLabel =
+    kind === "malformed"
+      ? "malformed installation ledger"
+      : kind === "overlap"
+        ? "installation journal rollback blocked on overlapping committed entries"
+        : "ambiguous installation journal";
   throw new Error(
-    `${kind === "malformed" ? "malformed installation ledger" : "ambiguous installation journal"} (${reason}) — preserved ${jFile} and ${mFile}; ${kind === "malformed" ? "inspect and repair or remove the malformed ledger" : "inspect, verify, and remove the stale journal"} manually before retrying`,
+    `${errorLabel} (${reason}) — preserved ${jFile} and ${mFile}; ${kind === "malformed" ? "inspect and repair or remove the malformed ledger" : "inspect, verify, and remove the stale journal"} manually before retrying`,
   );
 }
 
@@ -201,27 +224,20 @@ async function runWizard(ctx: InstallContext, opts: WizardOptions): Promise<void
       );
       discardJournal();
     } else if (classification.kind === "malformed" || classification.kind === "ambiguous") {
+      if (classification.kind === "ambiguous") warnOrphanedAgents(classification.journal);
       failPreservedLedger(classification.kind, classification.reason, jFile, mFile);
     } else if (classification.kind === "interrupted") {
       const stale = classification.journal;
       const viable = isJournalViable(stale);
       const runtimeStep = findRuntimeManifestStep(stale, ctx.orcyHome);
-      const nonViableOverlapReason = `journal (${jFile}) lacks a transaction id and mixes uncommitted work with prior entries in ${mFile}, so automatic rollback is unsafe`;
-      // G2H.2: surface orphaned remote agents (a registerAgent POST that succeeded
-      // but whose local credential write did not). The installer can't self-delete
-      // them (the apiKey was never stored), so warn the user to clean them up.
-      const orphans = orphanedAgentIds(stale);
-      if (orphans.length) {
-        console.error(
-          `\n⚠ Interrupted registration left ${orphans.length} orphaned remote agent(s): ${orphans.join(", ")}`,
-        );
-        console.error(
-          "  These were created on the API but never activated locally. Delete them via the admin API/UI.",
-        );
-      }
+      const nonViableOverlapKind = stale.id ? "overlap" : "ambiguous";
+      const nonViableOverlapReason = stale.id
+        ? `journal (${jFile}) completed entries overlap committed entries in ${mFile}, so automatic rollback is unsafe`
+        : `journal (${jFile}) lacks a transaction id and mixes uncommitted work with prior entries in ${mFile}, so automatic rollback is unsafe`;
+      warnOrphanedAgents(stale);
       if (interactive) {
         if (!viable && !classification.allowRollback) {
-          failPreservedLedger("ambiguous", nonViableOverlapReason, jFile, mFile);
+          failPreservedLedger(nonViableOverlapKind, nonViableOverlapReason, jFile, mFile);
         }
         console.log("\n⚠ A previous installation was interrupted.");
         const doneCount = stale.steps.filter((s) => s.status === "done").length;
@@ -258,7 +274,7 @@ async function runWizard(ctx: InstallContext, opts: WizardOptions): Promise<void
         }
         if (choice === "rollback") {
           if (!classification.allowRollback) {
-            failPreservedLedger("ambiguous", nonViableOverlapReason, jFile, mFile);
+            failPreservedLedger(nonViableOverlapKind, nonViableOverlapReason, jFile, mFile);
           }
           const { reversed, failed } = rollbackJournal(ctx, stale);
           console.log(`  Rolled back ${reversed} step(s)${failed ? ` (${failed} failed)` : ""}.`);
@@ -283,7 +299,7 @@ async function runWizard(ctx: InstallContext, opts: WizardOptions): Promise<void
           else discardJournal();
         } else {
           if (!classification.allowRollback) {
-            failPreservedLedger("ambiguous", nonViableOverlapReason, jFile, mFile);
+            failPreservedLedger(nonViableOverlapKind, nonViableOverlapReason, jFile, mFile);
           }
           console.log("Stale journal detected — rolling back (not viable), then starting fresh.");
           const { reversed, failed } = rollbackJournal(ctx, stale);

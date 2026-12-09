@@ -281,6 +281,46 @@ it("blocks auto-rollback when a mixed pre-ID journal loses viability after class
   expect(snapshot(pinned)).toEqual(before);
 });
 
+it.each([true, false])(
+  "refuses automatic rollback on nonviable overlapping entries while preserving orphan diagnostics (modernId=%s)",
+  async (withId) => {
+    const s = createHome(`nonviable-overlap-${withId}`);
+    expect((await runWizard(s.home, installArgs, "1.0.0")).code).toBe(0);
+    if (!withId) {
+      const m = JSON.parse(fs.readFileSync(s.manifest, "utf8"));
+      delete m.committedJournalId;
+      fs.writeFileSync(s.manifest, JSON.stringify(m));
+    }
+    writeJournal(
+      s.journal,
+      [
+        step(0, s.shim),
+        step(1, path.join(s.orcy, "credentials.json"), "pending", {
+          phase: "credentials",
+          phasePayload: { agentId: "orphan-overlap-626" },
+        }),
+      ],
+      withId ? "distinct-overlap-tx" : undefined,
+    );
+
+    const pinned = [s.manifest, s.journal, s.shim, s.pkg, s.apiEntry];
+    const before = snapshot(pinned);
+    const blocked = await runWizard(s.home, installArgs, "2.0.0");
+    expect(blocked.code).toBe(1);
+    expect(blocked.output).toMatch(withId ? /stale installation journal/i : /ambiguous installation journal/i);
+    expect(blocked.output).toContain("orphan-overlap-626");
+    expect(snapshot(pinned)).toEqual(before);
+
+    const recover = await runWizard(s.home, [...installArgs, "--recover"], "2.0.0");
+    expect(recover.code).toBe(1);
+    expect(recover.output).toMatch(
+      withId ? /overlaps committed manifest entries/i : /ambiguous installation journal/i,
+    );
+    expect(recover.output).toContain("orphan-overlap-626");
+    expect(snapshot(pinned)).toEqual(before);
+  },
+);
+
 it("preserves safe --recover resume (#267 ownership) and unresolved-registration protection", async () => {
   const s = createHome("safe-recover");
   expect((await runWizard(s.home, installArgs, "1.0.0")).code).toBe(0);
