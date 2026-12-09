@@ -83,6 +83,18 @@ const twoDigits = (n: number): string => String(n).padStart(2, '0');
 function utcWallTimeValue(value: string | null | undefined): string {
   if (!value) return '';
   const trimmed = value.trim();
+  // Mirror parseScheduledAt: pass impossible calendar dates (e.g. Feb 30, which
+  // legacy rows can carry) through unchanged before any slice or Date
+  // construction, since Date silently normalizes them to a different day.
+  const calendar = /^(\d{4})-(\d{2})-(\d{2})/.exec(trimmed);
+  if (calendar) {
+    const year = Number(calendar[1]);
+    const month = Number(calendar[2]);
+    const day = Number(calendar[3]);
+    const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+    const maxDay = month === 2 ? (leap ? 29 : 28) : [4, 6, 9, 11].includes(month) ? 30 : 31;
+    if (month < 1 || month > 12 || day < 1 || day > maxDay) return value;
+  }
   if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/i.test(trimmed)) {
     return `${trimmed.slice(0, 10)}T${trimmed.slice(11, 16)}`;
   }

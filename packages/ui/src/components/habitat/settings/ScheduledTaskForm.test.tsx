@@ -588,6 +588,19 @@ describe("ScheduledTaskForm", () => {
       );
     });
 
+    it("passes impossible calendar dates through instead of showing a normalized day", () => {
+      // Legacy rows can carry impossible dates the API rejects on save; the
+      // control must not invent the Date-normalized (March) date for them.
+      const stored = "2040-02-30T09:00:00Z";
+      const input = renderOnce(stored);
+      expect(input.value).toBe("");
+      fireEvent.change(screen.getByTestId("st-name"), { target: { value: "Renamed" } });
+      fireEvent.click(screen.getByTestId("st-submit"));
+      expect(mockOnSave).toHaveBeenCalledWith(
+        expect.objectContaining({ scheduledAt: stored }),
+      );
+    });
+
     it("sends a deliberate edit as the chosen UTC wall time", () => {
       const input = renderOnce("2026-10-18T15:00:00+02:00");
       fireEvent.change(input, { target: { value: "2026-10-19T09:30" } });
