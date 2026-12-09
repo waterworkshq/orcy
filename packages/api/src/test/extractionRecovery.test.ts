@@ -19,7 +19,7 @@ import { join } from "node:path";
 import { closeDb, getDb, initDb, initTestDb } from "../db/index.js";
 import { v4 as uuid } from "uuid";
 import { columns, extractionAttempts, extractionWorkItems, habitats, missions, taskEvents, tasks } from "../db/schema/index.js";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import {
   createAttemptWithClient,
   getLatestAttemptWithClient,
@@ -39,7 +39,7 @@ import { getWorkItemByIdWithClient, reserveWorkItemWithClient } from "../reposit
 import { getAdapter } from "../services/extractionSourceCatalog/index.js";
 import * as extractors from "../services/extractionExtractors.js";
 import { runExtractionReconciliationPass } from "../services/extractionRecovery.js";
-import { runExtraction } from "../services/extractionRunLifecycle.js";
+import { onExtractionRunCompleted, runExtraction } from "../services/extractionRunLifecycle.js";
 
 const ENV_FLAG = "ORCY_LEARNING_LOOP_ENABLED";
 let savedEnvFlag: string | undefined;
@@ -186,6 +186,61 @@ describe("Learning Loop boot recovery", () => {
     expect(summary.repairedWorkItems).toBe(0);
   });
 
+  it.each(["scheduled", "manual"] as const)(
+    "retries the same %s work after an interrupted first insert and database reopen",
+    async (deliveryMode) => {
+      const dir = mkdtempSync(join(tmpdir(), "orcy-extraction-first-attempt-"));
+      const path = join(dir, "recovery.sqlite");
+      closeDb();
+      try {
+        await initDb(path);
+        const db = getDb();
+        setupHabitat(db);
+        const policy = setupPolicy(db);
+        const input = {
+          habitatId: policy.habitatId, policy, deliveryMode, actorId: "test",
+          actorType: deliveryMode === "scheduled" ? "system" as const : "human" as const,
+          now: "2026-06-01T00:00:00.000Z",
+        };
+        db.run(sql`CREATE TRIGGER interrupt_first_attempt BEFORE INSERT ON extraction_attempts
+          BEGIN SELECT RAISE(ABORT, 'first attempt interrupted'); END`);
+        expect(() => runExtraction(input)).toThrow(expect.objectContaining({
+          details: expect.objectContaining({
+            causeCode: "SQLITE_CONSTRAINT_TRIGGER",
+            causeMessage: "first attempt interrupted",
+          }),
+        }));
+        closeDb();
+
+        await initDb(path);
+        const reopened = getDb();
+        const interruptedWork = reopened.select().from(extractionWorkItems).all();
+        expect(reopened.select().from(extractionAttempts).all()).toEqual([]);
+        reopened.run(sql`DROP TRIGGER interrupt_first_attempt`);
+
+        // A distinct window works on the same policy even on the broken base.
+        const healthy = runExtraction({ ...input, now: "2026-06-02T00:00:00.000Z" });
+        expect(healthy.kind).toBe("executed");
+
+        const retry = runExtraction(input);
+        expect(retry).toMatchObject({
+          kind: "executed",
+          attempt: { attemptNo: 1, parentAttemptId: null, leaseGeneration: 1 },
+        });
+        expect(interruptedWork).toEqual([]);
+        expect(runExtraction(input)).toMatchObject({
+          kind: "deduplicated",
+          attempt: { id: "attempt" in retry ? retry.attempt?.id : undefined },
+        });
+        expect(reopened.select().from(extractionWorkItems).all()).toHaveLength(2);
+        expect(reopened.select().from(extractionAttempts).all()).toHaveLength(2);
+      } finally {
+        closeDb();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("resumes after the stale failure commits and the database is reopened", async () => {
     const dir = mkdtempSync(join(tmpdir(), "orcy-extraction-restart-"));
     const path = join(dir, "recovery.sqlite");
@@ -219,6 +274,73 @@ describe("Learning Loop boot recovery", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("replays a pending manual dry run using only its frozen inputs", () => {
+    const db = getDb();
+    seedTaskEvidence(db);
+    const work = makeWorkItem(db, {
+      deliveryMode: "manual",
+      windowFrom: "2019-12-31T08:00:00.000Z",
+      windowTo: "2020-01-01T08:00:00.000Z",
+      sourceBoundaryTokens: { task_lifecycle_audit: "2020-01-01T05:00:00.000Z" },
+    });
+    const config = { detector: { mode: "original" } };
+    db.update(extractionWorkItems).set({ policySnapshot: { ...work.policySnapshot, config, dryRun: true } })
+      .where(eq(extractionWorkItems.id, work.id)).run();
+    addTaskEvent(db, 6);
+    expect(updatePolicyWithClient(db, {
+      policyId: work.policyId!, expectedVersion: work.policyVersion,
+      sourceTypes: ["mission_lifecycle_audit"], config: { detector: { mode: "edited" } },
+    }).outcome).toBe("updated");
+
+    const adapter = getAdapter("task_lifecycle_audit");
+    const capture = vi.spyOn(adapter, "captureBoundary");
+    const extract = vi.spyOn(extractors, "runBuiltinExtractor");
+    runExtractionReconciliationPass();
+
+    expect(capture).not.toHaveBeenCalled();
+    expect(extract).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ policyConfig: config }));
+    expect(getLatestAttemptWithClient(db, work.id)).toMatchObject({
+      deliveryMode: "boot_recovery", attemptNo: 1, parentAttemptId: null, leaseGeneration: 1,
+      candidateCount: 1, persistedCount: 0,
+      sourceSnapshot: [expect.objectContaining({ sourceType: "task_lifecycle_audit", observationCount: 3 })],
+    });
+    expect(getFindingsByHabitatWithClient(db, work.habitatId)).toHaveLength(0);
+  });
+
+  it.each(["scheduled", "manual"] as const)(
+    "records one admission failure for a legacy %s reservation with unknown intent",
+    (deliveryMode) => {
+      const db = getDb();
+      const work = makeWorkItem(db, { deliveryMode });
+      const adapter = getAdapter("task_lifecycle_audit");
+      const capture = vi.spyOn(adapter, "captureBoundary");
+      const collect = vi.spyOn(adapter, "collect");
+      const extract = vi.spyOn(extractors, "runBuiltinExtractor");
+      const complete = vi.fn();
+      const unsubscribe = onExtractionRunCompleted(complete);
+      try {
+        expect(runExtractionReconciliationPass().unreplayableRecoveries).toBe(1);
+        expect(runExtractionReconciliationPass().unreplayableRecoveries).toBe(0);
+        const attempt = getLatestAttemptWithClient(db, work.id);
+        expect(attempt).toMatchObject({
+          status: "failed", attemptNo: 1, parentAttemptId: null, leaseGeneration: 1,
+          candidateCount: 0, persistedCount: 0, deduplicatedCount: 0, sourceSnapshot: [],
+          error: expect.stringMatching(/admission.*fresh rerun/i),
+        });
+        expect(getWorkItemByIdWithClient(db, work.id)).toMatchObject({
+          status: "failed", completedByAttemptId: attempt?.id, policySnapshot: work.policySnapshot,
+        });
+        expect(capture).not.toHaveBeenCalled();
+        expect(collect).not.toHaveBeenCalled();
+        expect(extract).not.toHaveBeenCalled();
+        expect(complete).not.toHaveBeenCalled();
+        expect(getFindingsByHabitatWithClient(db, work.habitatId)).toHaveLength(0);
+      } finally {
+        unsubscribe();
+      }
+    },
+  );
 
   // -------------------------------------------------------------------------
   // 2. Stale running attempt → marked failed + child attempt created

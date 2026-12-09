@@ -1,8 +1,6 @@
 /** Boot-only reconciliation of stale leases and incomplete extraction finalization. */
 import { and, eq, isNull, lt, sql } from "drizzle-orm";
-import { z } from "zod";
-import type { ExtractionWorkItemRow, LearningLoopPolicyRow } from "@orcy/shared";
-import { EXTRACTION_SOURCE_TYPES } from "@orcy/shared";
+import type { ExtractionWorkItemRow } from "@orcy/shared";
 import { getDb } from "../db/index.js";
 import { extractedFindings, extractionAttempts, extractionWorkItems } from "../db/schema/extraction.js";
 import { logger } from "../lib/logger.js";
@@ -13,14 +11,15 @@ import {
 import { getPolicyByIdWithClient } from "../repositories/extraction/policies.js";
 import { terminalizeWorkItemWithClient } from "../repositories/extraction/workItems.js";
 import { getChanges, type ExtractionDbClient } from "../repositories/extraction/types.js";
-import { BUILTIN_EXTRACTOR_KEY, BUILTIN_EXTRACTOR_VERSION } from "./extractionExtractors.js";
+import { resolveFrozenInputs } from "./extractionFrozenInputs.js";
 import { isLearningLoopGloballyEnabled, shouldRunExtraction } from "./extractionPolicyService.js";
-import { runExtraction } from "./extractionRunLifecycle.js";
+import { reconcilePendingExtractionFirstAttempt, runExtraction } from "./extractionRunLifecycle.js";
 
 export interface ExtractionRecoverySummary {
   staleAttempts: number;
   failedAttempts: number;
   childAttemptsCreated: number;
+  firstAttemptsRecovered: number;
   runningWorkItems: number;
   repairedWorkItems: number;
   skippedRecoveries: number;
@@ -66,49 +65,6 @@ function hasCommittedFindings(db: ExtractionDbClient, attemptId: string): boolea
     .all().length > 0;
 }
 
-const replaySnapshot = z.object({
-  schedule: z.string(),
-  windowSeconds: z.number(),
-  lookbackSeconds: z.number(),
-  sourceTypes: z.array(z.enum(EXTRACTION_SOURCE_TYPES)).min(1),
-  minConfidence: z.number().nullable(),
-  minSampleSize: z.number().nullable(),
-  config: z.record(z.string(), z.unknown()).optional(),
-  dryRun: z.boolean().optional(),
-});
-const replayTokens = z.partialRecord(z.enum(EXTRACTION_SOURCE_TYPES), z.string());
-
-function resolveFrozenInputs(
-  work: ExtractionWorkItemRow,
-  live: LearningLoopPolicyRow,
-): { policy: LearningLoopPolicyRow; dryRun: boolean } | null {
-  if (live.habitatId !== work.habitatId || live.extractorKey !== work.extractorKey ||
-      work.extractorKey !== BUILTIN_EXTRACTOR_KEY || work.extractorVersion !== BUILTIN_EXTRACTOR_VERSION) {
-    return null;
-  }
-  if (!(Date.parse(work.windowFrom) < Date.parse(work.windowTo))) return null;
-
-  const snapshot = replaySnapshot.safeParse(work.policySnapshot);
-  const tokens = replayTokens.safeParse(work.sourceBoundaryTokens);
-  if (!snapshot.success || !tokens.success ||
-      Object.keys(tokens.data).some((source) => !snapshot.data.sourceTypes.some((type) => type === source))) {
-    return null;
-  }
-  const { config, dryRun, ...frozen } = snapshot.data;
-  if (config !== undefined && dryRun !== undefined) {
-    return { policy: { ...live, ...frozen, config, version: work.policyVersion }, dryRun };
-  }
-
-  // Older work recorded neither config nor dry-run intent. Served scheduled
-  // delivery always persisted; the policy version CAS proves config unchanged.
-  if (config === undefined && dryRun === undefined &&
-      work.deliveryMode === "scheduled" && live.version === work.policyVersion) {
-    return { policy: { ...live, ...frozen }, dryRun: false };
-  }
-
-  return null;
-}
-
 export function runExtractionReconciliationPass(): ExtractionRecoverySummary {
   const db = getDb();
   const now = new Date().toISOString();
@@ -117,6 +73,7 @@ export function runExtractionReconciliationPass(): ExtractionRecoverySummary {
     staleAttempts: stale.length,
     failedAttempts: 0,
     childAttemptsCreated: 0,
+    firstAttemptsRecovered: 0,
     runningWorkItems: 0,
     repairedWorkItems: 0,
     skippedRecoveries: 0,
@@ -136,7 +93,22 @@ export function runExtractionReconciliationPass(): ExtractionRecoverySummary {
   for (const row of unfinalized) {
     const work = { ...row, deliveryMode: row.deliveryMode as ExtractionWorkItemRow["deliveryMode"] };
     const latest = getLatestAttemptWithClient(db, work.id);
-    if (!latest || latest.status === "running") continue;
+    if (!latest) {
+      try {
+        const result = reconcilePendingExtractionFirstAttempt(work.id, () => { summary.firstAttemptsRecovered++; });
+        if (result?.kind === "failed" && result.stage === "first_attempt_admission") {
+          summary.unreplayableRecoveries++;
+          logger.warn({ workItemId: work.id, attemptId: result.attempt?.id }, result.error);
+        } else if (result?.kind === "failed") summary.failedRecoveries++;
+        else if (result?.kind === "skipped") summary.skippedRecoveries++;
+        else if (result?.kind === "deduplicated") summary.deduplicatedRecoveries++;
+      } catch (err) {
+        summary.failedRecoveries++;
+        logger.error({ err, workItemId: work.id }, "Failed to reconcile extraction first attempt");
+      }
+      continue;
+    }
+    if (latest.status === "running") continue;
 
     // Settlement and child reservation both check the latest attempt under
     // SQLite's writer lock; a losing pass cannot settle a winner's work.
@@ -177,7 +149,7 @@ export function runExtractionReconciliationPass(): ExtractionRecoverySummary {
         continue;
       }
 
-      const frozen = live ? resolveFrozenInputs(work, live) : null;
+      const frozen = live ? resolveFrozenInputs(work, live, true) : null;
       if (!frozen) {
         if (settle("failed")) {
           summary.unreplayableRecoveries++;
@@ -220,7 +192,7 @@ export function runExtractionReconciliationPass(): ExtractionRecoverySummary {
     }
   }
 
-  if (summary.staleAttempts || summary.childAttemptsCreated || summary.repairedWorkItems ||
+  if (summary.staleAttempts || summary.childAttemptsCreated || summary.firstAttemptsRecovered || summary.repairedWorkItems ||
       summary.skippedRecoveries || summary.unreplayableRecoveries || summary.deduplicatedRecoveries ||
       summary.failedRecoveries) {
     logger.info(summary, "Extraction boot recovery reconciliation completed");
