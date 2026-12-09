@@ -95,6 +95,15 @@ function recordFirstAttemptOutcome(
   else if (result?.kind === "deduplicated") counts.deduplicatedRecoveries++;
 }
 
+function isWriteContention(error: unknown): boolean {
+  const seen = new Set<Error>();
+  for (let cause = error; cause instanceof Error && !seen.has(cause); cause = cause.cause) {
+    if (isSqliteError(cause) && /^SQLITE_(BUSY|LOCKED)(_|$)/.test(cause.code)) return true;
+    seen.add(cause);
+  }
+  return false;
+}
+
 export function runExtractionReconciliationPass(
   onFirstAttemptDeferred?: (workItemId: string) => void,
 ): ExtractionRecoverySummary {
@@ -178,8 +187,14 @@ export function runExtractionReconciliationPass(
       continue;
     }
 
-    if (hasCommittedFindings(db, latest.id)) {
-      const status = latest.persistedCount > 0 && latest.candidateCount > latest.persistedCount
+    // Deferred first attempts commit progress with each write. A later run
+    // can advance a finding's last-seen pointer after a committed recurrence.
+    const deferredProgress = latest.deliveryMode === "boot_recovery" && latest.parentAttemptId === null
+      ? latest.persistedCount + latest.deduplicatedCount
+      : 0;
+    if (deferredProgress > 0 || hasCommittedFindings(db, latest.id)) {
+      const committedCount = deferredProgress || latest.persistedCount;
+      const status = committedCount > 0 && latest.candidateCount > committedCount
         ? "partial" : "succeeded";
       if (settle(status)) summary.repairedWorkItems++;
       continue;
@@ -291,7 +306,7 @@ export function startDeferredExtractionRecovery(workItemIds: readonly string[]):
         const priorTimeout = db.get<{ timeout: number }>(sql`PRAGMA busy_timeout`)!.timeout;
         db.run(sql`PRAGMA busy_timeout = 0`);
         try {
-          const result = reconcilePendingExtractionFirstAttempt(workItemId);
+          const result = reconcilePendingExtractionFirstAttempt(workItemId, { recordDeferredProgress: true });
           if (result) recordFirstAttemptOutcome(counts, workItemId, result);
           else counts.skippedRecoveries++;
         } finally {
@@ -299,8 +314,7 @@ export function startDeferredExtractionRecovery(workItemIds: readonly string[]):
         }
       }
     } catch (err) {
-      const cause = isSqliteError(err) ? err : err instanceof Error ? err.cause : undefined;
-      if (isSqliteError(cause) && /^SQLITE_(BUSY|LOCKED)/.test(cause.code)) {
+      if (isWriteContention(err)) {
         counts.contendedRecoveries++;
       } else {
         counts.failedRecoveries++;

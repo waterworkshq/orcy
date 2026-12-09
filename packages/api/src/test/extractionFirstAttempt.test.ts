@@ -10,8 +10,12 @@ import { validatorCompiler } from "fastify-type-provider-zod";
 import jwt from "jsonwebtoken";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeDb, getDb, initDb } from "../db/index.js";
-import { extractedFindings, extractionAttempts, extractionWorkItems, habitats, learningLoopPolicies, users } from "../db/schema/index.js";
+import {
+  columns, extractedFindings, extractionAttempts, extractionWorkItems, habitats,
+  learningLoopPolicies, missions, taskEvents, tasks, users,
+} from "../db/schema/index.js";
 import { registerErrorHandler } from "../errors/plugin.js";
+import { logger } from "../lib/logger.js";
 import { getJwtSecret } from "../middleware/jwt-verification.js";
 import { createAttemptWithClient } from "../repositories/extraction/attempts.js";
 import { createPolicyWithClient, updatePolicyWithClient } from "../repositories/extraction/policies.js";
@@ -331,6 +335,113 @@ describe("ordinary extraction first-attempt admission on file-backed SQLite", ()
       expect(attempts().every((attempt) => attempt.attemptNo === 1)).toBe(true);
     } finally {
       stop?.();
+      writer.close();
+    }
+  });
+
+  it.each([
+    { commits: 0, recurrence: false, interruption: "busy" },
+    { commits: 1, recurrence: false, interruption: "busy" },
+    { commits: 1, recurrence: true, interruption: "busy" },
+    { commits: 0, recurrence: false, interruption: "progress fence" },
+  ])("accounts for $commits committed deferred findings on $interruption (recurrence: $recurrence)", async ({
+    commits, recurrence, interruption,
+  }) => {
+    const db = getDb();
+    db.insert(columns).values({ id: "column", habitatId: policy.habitatId, name: "Todo", order: 0 }).run();
+    db.insert(missions).values({
+      id: "mission", habitatId: policy.habitatId, columnId: "column", title: "Mission", createdBy: "fixture",
+    }).run();
+    db.insert(tasks).values({ id: "task", missionId: "mission", title: "Task", createdBy: "fixture" }).run();
+    // Five events emit a lesson and a convention, with different identities.
+    for (const hour of [17, 18, 19, 20, 21]) {
+      db.insert(taskEvents).values({
+        id: `event-${hour}`, taskId: "task", action: "created", actorType: "human", actorId: "fixture",
+        timestamp: `2026-05-31T${hour}:00:00.000Z`,
+      }).run();
+    }
+    const runAt = (now: string) => runExtraction({
+      habitatId: policy.habitatId, policy, deliveryMode: "manual", actorType: "human", actorId: "fixture", now,
+    });
+    if (recurrence) {
+      expect(runAt("2026-05-31T23:59:59.000Z")).toMatchObject({ kind: "executed", candidates: { persisted: 2 } });
+    }
+    const work = reserveOrphan(policy, "publish");
+    const busy = interruption === "busy";
+    if (!busy) {
+      db.run(sql`CREATE TRIGGER block_deferred_progress BEFORE UPDATE OF candidate_count ON extraction_attempts
+        WHEN OLD.status = 'running' AND NEW.status = 'running'
+        BEGIN SELECT RAISE(IGNORE); END`);
+    }
+    const writer = new Database(path);
+    const transact = db.transaction.bind(db);
+    let encounteredWriteContention = false;
+    let candidateWrites = 0;
+    const transaction = vi.spyOn(db, "transaction").mockImplementation((callback, config) => {
+      if (!busy || config?.behavior === "immediate" || candidateWrites++ !== commits) return transact(callback, config);
+      // Hold a real writer lock only across the candidate write, after
+      // admission commits. Release it before execution can finalize.
+      writer.exec("BEGIN IMMEDIATE");
+      try {
+        return transact(callback, config);
+      } catch (err) {
+        encounteredWriteContention = true;
+        // Some drivers wrap the repository or native SQLite error again.
+        if (commits && !recurrence) throw new Error("Candidate write interrupted", { cause: err });
+        throw err;
+      } finally {
+        writer.exec("ROLLBACK");
+      }
+    });
+    const info = vi.spyOn(logger, "info");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const stop = startDeferredExtractionRecovery([work.id]);
+    try {
+      vi.runAllTimers();
+      expect(encounteredWriteContention).toBe(busy);
+      expect(info).toHaveBeenCalledWith(expect.objectContaining({
+        firstAttemptsRecovered: 0, contendedRecoveries: Number(busy), failedRecoveries: Number(!busy),
+      }), "Deferred extraction first-attempt recovery completed");
+      const interrupted = db.select().from(extractionAttempts).where(eq(extractionAttempts.workItemId, work.id)).get();
+      expect(interrupted).toMatchObject({
+        attemptNo: 1, status: "running", candidateCount: commits ? 2 : 0,
+        persistedCount: recurrence ? 0 : commits, deduplicatedCount: recurrence ? commits : 0,
+      });
+      expect(db.select().from(extractedFindings).all()).toHaveLength(recurrence ? 2 : commits);
+      if (recurrence) {
+        expect(runAt("2026-06-01T00:00:01.000Z")).toMatchObject({
+          kind: "executed", candidates: { deduplicated: 2 },
+        });
+      }
+      const committed = db.select().from(extractedFindings).all();
+      // A subsequent run can advance all recurrence pointers before boot.
+      if (recurrence) {
+        expect(committed.some((row) =>
+          row.firstAttemptId === interrupted!.id || row.lastSeenAttemptId === interrupted!.id)).toBe(false);
+      }
+
+      db.update(extractionAttempts).set({ leaseExpiresAt: "2020-01-01T00:00:00.000Z" })
+        .where(eq(extractionAttempts.id, interrupted!.id)).run();
+      closeDb();
+      await initDb(path);
+      const restarted = getDb();
+      const summary = runExtractionReconciliationPass();
+      if (commits) {
+        expect(summary).toMatchObject({ childAttemptsCreated: 0, repairedWorkItems: 1, failedRecoveries: 0 });
+        expect(restarted.select().from(extractionWorkItems).where(eq(extractionWorkItems.id, work.id)).get())
+          .toMatchObject({ status: "partial", completedByAttemptId: interrupted!.id });
+        expect(restarted.select().from(extractedFindings).all()).toEqual(committed);
+      } else {
+        expect(summary).toMatchObject({ childAttemptsCreated: 1, failedRecoveries: 0 });
+        expect(restarted.select().from(extractionAttempts).all()).toContainEqual(expect.objectContaining({
+          workItemId: work.id, attemptNo: 2, parentAttemptId: interrupted!.id, status: "succeeded", persistedCount: 2,
+        }));
+        expect(restarted.select().from(extractedFindings).all()).toHaveLength(2);
+      }
+    } finally {
+      stop?.();
+      transaction.mockRestore();
+      info.mockRestore();
       writer.close();
     }
   });

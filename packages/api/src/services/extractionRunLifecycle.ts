@@ -38,6 +38,7 @@ import {
   BOOT_RECOVERY_LEASE_EXPIRED,
   createAttemptWithClient,
   type CreateAttemptInput,
+  recordDeferredAttemptProgressWithClient,
   terminalizeAttemptWithClient,
   getLatestAttemptWithClient,
 } from "../repositories/extraction/attempts.js";
@@ -544,6 +545,7 @@ function recordAdmissionFailure(
 /** Boot recovery of ordinary reservations created before first-attempt admission was atomic. */
 export function reconcilePendingExtractionFirstAttempt(
   workItemId: string,
+  options?: { recordDeferredProgress: boolean },
 ): ExtractionRunDisposition | null {
   const db = getDb();
   const lease: FirstAttemptLease = {
@@ -578,7 +580,7 @@ export function reconcilePendingExtractionFirstAttempt(
 
   return executeExtractionAttempt(
     db, admission.frozen.policy, admission.workItem, admission.attempt,
-    restoreBoundaryTokens(admission.workItem), admission.frozen.dryRun,
+    restoreBoundaryTokens(admission.workItem), admission.frozen.dryRun, options?.recordDeferredProgress,
   );
 }
 
@@ -929,6 +931,7 @@ function executeExtractionAttempt(
   attempt: ExtractionAttemptRow,
   boundaryTokenMap: ReadonlyMap<string, SourceBoundaryToken | null>,
   dryRun: boolean,
+  recordDeferredProgress = false,
 ): ExtractionRunDisposition {
   const { habitatId, extractorVersion, windowFrom, windowTo } = workItem;
   const { leaseOwner, leaseGeneration } = attempt;
@@ -1146,9 +1149,17 @@ function executeExtractionAttempt(
     };
 
     try {
-      const result = db.transaction((tx) =>
-        persistCandidateWithClient(tx, persistInput),
-      );
+      const result = db.transaction((tx) => {
+        const write = persistCandidateWithClient(tx, persistInput);
+        if (recordDeferredProgress && write.outcome !== "fence_mismatch") {
+          recordDeferredAttemptProgressWithClient(tx, persistInput, {
+            candidateCount: candidates.length,
+            persistedCount: persisted + Number(write.outcome === "created"),
+            deduplicatedCount: deduplicated + Number(write.outcome === "recurrence"),
+          });
+        }
+        return write;
+      });
 
       if (result.outcome === "fence_mismatch") {
         // Stale fence — cannot persist. This attempt lost ownership.
@@ -1165,6 +1176,9 @@ function executeExtractionAttempt(
         persisted++;
       }
     } catch (err) {
+      // Deferred writes do not wait for a busy SQLite writer. Keep the attempt
+      // recoverable instead of treating a failed write as a rejected candidate.
+      if (recordDeferredProgress) throw err;
       // Per-finding persistence failure: roll back that finding and continue.
       // The transaction rollback ensures no partial rows.
       logger.warn(

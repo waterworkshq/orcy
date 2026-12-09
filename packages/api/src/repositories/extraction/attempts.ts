@@ -54,6 +54,30 @@ export interface TerminalizeAttemptInput {
   sourceSnapshot?: Record<string, unknown>[];
 }
 
+type AttemptFence = Pick<TerminalizeAttemptInput, "attemptId" | "workItemId" | "leaseOwner" | "leaseGeneration">;
+
+function runningAttemptFence(input: AttemptFence) {
+  return and(
+    eq(extractionAttempts.id, input.attemptId),
+    eq(extractionAttempts.workItemId, input.workItemId),
+    eq(extractionAttempts.status, "running"),
+    eq(extractionAttempts.leaseOwner, input.leaseOwner),
+    eq(extractionAttempts.leaseGeneration, input.leaseGeneration),
+  );
+}
+
+/** Record deferred progress in the same transaction as the corresponding finding write. */
+export function recordDeferredAttemptProgressWithClient(
+  db: ExtractionDbClient,
+  fence: AttemptFence,
+  counts: { candidateCount: number; persistedCount: number; deduplicatedCount: number },
+): void {
+  db.update(extractionAttempts).set(counts).where(runningAttemptFence(fence)).run();
+  if (getChanges(db) !== 1) {
+    throw new Error("Extraction attempt lost ownership while recording deferred progress");
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Create attempt with monotonic attempt number
 // ---------------------------------------------------------------------------
@@ -211,15 +235,7 @@ export function terminalizeAttemptWithClient(
   try {
     db.update(extractionAttempts)
       .set(updates)
-      .where(
-        and(
-          eq(extractionAttempts.id, input.attemptId),
-          eq(extractionAttempts.workItemId, input.workItemId),
-          eq(extractionAttempts.status, "running"),
-          eq(extractionAttempts.leaseOwner, input.leaseOwner),
-          eq(extractionAttempts.leaseGeneration, input.leaseGeneration),
-        ),
-      )
+      .where(runningAttemptFence(input))
       .run();
   } catch (err) {
     throw repositoryUpdateError("extractionAttempt", err as Error, input.attemptId);
