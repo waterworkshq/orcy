@@ -5,14 +5,14 @@
  * Mirrors `automationAttemptLifecycle.attemptRuleRun`'s disciplined step
  * ordering and discriminated disposition. Every production path — scheduled
  * scan, manual `ensure`, human-only reason-required `fresh_rerun`, `dry_run`,
- * and boot recovery — flows through `runExtraction`. No extraction ever
+ * and boot recovery — uses the same fenced execution. No extraction ever
  * routes through Automation Rules.
  *
  * The 9-step canonical run flow (architecture §Canonical run flow):
  *   1.  Resolve enabled policy; validate bounded window. Feature-off → `skipped`.
  *   2.  Capture each configured adapter's upper-bound token (before reservation).
- *   3.  Reserve logical work by `logical_work_key`. Duplicate → `deduplicated`.
- *   4.  Acquire a fenced attempt lease (monotonic attempt_no, lease generation).
+ *   3.  Reserve logical work by `logical_work_key`.
+ *   4.  Acquire a fenced attempt lease (atomic with new work reservation).
  *   5.  Collect each source up to its captured boundary; record warnings + completeness.
  *   6.  Apply source-specific privacy projection (catalog adapters already do this).
  *   7.  Invoke the pure built-in extractor over the normalized batch.
@@ -37,6 +37,8 @@ import { logger } from "../lib/logger.js";
 import {
   BOOT_RECOVERY_LEASE_EXPIRED,
   createAttemptWithClient,
+  type CreateAttemptInput,
+  recordDeferredAttemptProgressWithClient,
   terminalizeAttemptWithClient,
   getLatestAttemptWithClient,
 } from "../repositories/extraction/attempts.js";
@@ -46,6 +48,7 @@ import {
   terminalizeWorkItemWithClient,
 } from "../repositories/extraction/workItems.js";
 import { getPolicyByIdWithClient } from "../repositories/extraction/policies.js";
+import type { ExtractionDbClient } from "../repositories/extraction/types.js";
 import {
   persistCandidateWithClient,
   type CitationInput,
@@ -64,6 +67,7 @@ import {
   type SourceWindowRequest,
 } from "./extractionSourceCatalog/index.js";
 import {
+  isLearningLoopGloballyEnabled,
   shouldRunExtraction,
   validatePolicyWindow,
   validateSourceTypes,
@@ -72,6 +76,7 @@ import {
   runBuiltinExtractor,
   BUILTIN_EXTRACTOR_VERSION,
 } from "./extractionExtractors.js";
+import { resolveFrozenInputs } from "./extractionFrozenInputs.js";
 import { validateCandidate } from "./extractionValidator.js";
 import type {
   ExtractionCandidate,
@@ -446,6 +451,139 @@ function extractTaskMissionLinks(
   return links;
 }
 
+type FirstAttemptLease = Omit<CreateAttemptInput, "workItemId" | "parentAttemptId">;
+
+export function isPendingOrdinaryWork(work: ExtractionWorkItemRow): boolean {
+  return work.status === "pending" && work.completedByAttemptId === null &&
+    work.rerunGeneration === 0 && work.freshReason === null &&
+    (work.deliveryMode === "manual" || work.deliveryMode === "scheduled");
+}
+
+function getLivePolicyForAdmission(
+  db: ExtractionDbClient,
+  policy: LearningLoopPolicyRow,
+  habitatId: string,
+) {
+  const live = getPolicyByIdWithClient(db, policy.id);
+  return live && live.habitatId === habitatId && live.extractorKey === policy.extractorKey &&
+    shouldRunExtraction(live) ? live : null;
+}
+
+function snapshotPolicy(policy: LearningLoopPolicyRow, dryRun: boolean) {
+  return {
+    schedule: policy.schedule,
+    windowSeconds: policy.windowSeconds,
+    lookbackSeconds: policy.lookbackSeconds,
+    sourceTypes: policy.sourceTypes,
+    minConfidence: policy.minConfidence,
+    minSampleSize: policy.minSampleSize,
+    config: policy.config,
+    dryRun,
+  };
+}
+
+function restoreBoundaryTokens(work: ExtractionWorkItemRow): Map<string, SourceBoundaryToken> {
+  const tokens = new Map<string, SourceBoundaryToken>();
+  for (const [sourceType, highWaterMark] of Object.entries(work.sourceBoundaryTokens ?? {})) {
+    if (typeof highWaterMark === "string") {
+      tokens.set(sourceType, {
+        sourceType: sourceType as ExtractionSourceType,
+        highWaterMark,
+        capturedAt: work.createdAt,
+      });
+    }
+  }
+  return tokens;
+}
+
+function resolveFrozenFirstAttemptInputs(work: ExtractionWorkItemRow, live: LearningLoopPolicyRow | null) {
+  const frozen = live ? resolveFrozenInputs(work, live) : null;
+  if (!frozen) return null;
+  try {
+    validatePolicyWindow(frozen.policy);
+  } catch {
+    return null;
+  }
+  const windowMs = Date.parse(work.windowTo) - Date.parse(work.windowFrom);
+  return windowMs <= frozen.policy.lookbackSeconds * 1000 ? frozen : null;
+}
+
+/** Call under the writer lock after confirming the work has no attempts. */
+function createFirstAttempt(db: ExtractionDbClient, workItem: ExtractionWorkItemRow, lease: FirstAttemptLease) {
+  const result = createAttemptWithClient(db, { ...lease, workItemId: workItem.id });
+  const rows = { workItem, attempt: result.attempt };
+  return result.outcome === "created"
+    ? { kind: "admitted", ...rows } as const
+    : { kind: "deduplicated", ...rows } as const;
+}
+
+/** Persist the admission failure in run history without executing extraction. */
+function recordAdmissionFailure(
+  db: ExtractionDbClient,
+  work: ExtractionWorkItemRow,
+  lease: FirstAttemptLease,
+  error = "Extraction admission failed: original inputs or run intent cannot be verified. An authorized human can request a fresh rerun once the policy is enabled.",
+): ExtractionRunDisposition {
+  const result = createFirstAttempt(db, work, lease);
+  if (result.kind === "deduplicated") return result;
+  const attempt = terminalizeAttemptWithClient(db, {
+    ...lease,
+    workItemId: work.id,
+    attemptId: result.attempt.id,
+    status: "failed",
+    error,
+  });
+  const settled = terminalizeWorkItemWithClient(db, {
+    workItemId: work.id, attemptId: result.attempt.id, status: "failed",
+  });
+  if (attempt.outcome !== "terminalized" || settled.outcome !== "terminalized") {
+    throw new Error("Could not settle extraction admission failure");
+  }
+  return { kind: "failed", stage: "first_attempt_admission", error, workItem: settled.workItem, attempt: attempt.attempt };
+}
+
+/** Boot recovery of ordinary reservations created before first-attempt admission was atomic. */
+export function reconcilePendingExtractionFirstAttempt(
+  workItemId: string,
+  options?: { recordDeferredProgress: boolean },
+): ExtractionRunDisposition | null {
+  const db = getDb();
+  const lease: FirstAttemptLease = {
+    deliveryMode: "boot_recovery",
+    leaseOwner: makeLeaseOwner("system", "boot_recovery"),
+    leaseExpiresAt: new Date(Date.now() + DEFAULT_LEASE_SECONDS * 1000).toISOString(),
+    leaseGeneration: 1,
+  };
+  const admission = db.transaction((tx) => {
+    const work = getWorkItemByIdWithClient(tx, workItemId);
+    if (!work) return null;
+    const latest = getLatestAttemptWithClient(tx, work.id);
+    if (latest) return { kind: "deduplicated", workItem: work, attempt: latest } as const;
+    if (!isPendingOrdinaryWork(work)) return null;
+
+    const live = work.policyId ? getPolicyByIdWithClient(tx, work.policyId) : null;
+    if (!isLearningLoopGloballyEnabled() || (live && !shouldRunExtraction(live))) {
+      return { kind: "skipped", reason: "disabled", policyId: work.policyId } as const;
+    }
+    if (!live) {
+      return recordAdmissionFailure(
+        tx, work, lease,
+        "Extraction admission failed: the original policy is unavailable. An authorized human can start new extraction work under an enabled replacement policy.",
+      );
+    }
+    const frozen = resolveFrozenFirstAttemptInputs(work, live);
+    if (!frozen) return recordAdmissionFailure(tx, work, lease);
+
+    return { ...createFirstAttempt(tx, work, lease), frozen };
+  }, { behavior: "immediate" });
+  if (admission?.kind !== "admitted") return admission;
+
+  return executeExtractionAttempt(
+    db, admission.frozen.policy, admission.workItem, admission.attempt,
+    restoreBoundaryTokens(admission.workItem), admission.frozen.dryRun, options?.recordDeferredProgress,
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Canonical seam — runExtraction
 // ---------------------------------------------------------------------------
@@ -537,25 +675,13 @@ export function runExtraction(input: RunExtractionInput): ExtractionRunDispositi
   // policy snapshot as the original run. Recomputing would collect different
   // data under the old logical-work identity.
   let window: { windowFrom: string; windowTo: string };
-  const boundaryTokenMap = new Map<string, SourceBoundaryToken | null>();
+  const boundaryTokenMap = recovery
+    ? restoreBoundaryTokens(recovery.workItem)
+    : new Map<string, SourceBoundaryToken | null>();
 
   if (recovery) {
     const stored = recovery.workItem;
     window = { windowFrom: stored.windowFrom, windowTo: stored.windowTo };
-
-    // Reconstruct boundary tokens from the stored serialized map.
-    const storedTokens = stored.sourceBoundaryTokens as Record<string, unknown> | null;
-    if (storedTokens && typeof storedTokens === "object") {
-      for (const [sourceType, hwm] of Object.entries(storedTokens)) {
-        if (typeof hwm === "string") {
-          boundaryTokenMap.set(sourceType, {
-            sourceType: sourceType as ExtractionSourceType,
-            highWaterMark: hwm,
-            capturedAt: stored.createdAt,
-          });
-        }
-      }
-    }
   } else {
     window = computeWindow(policy, nowIso);
     // I3 fix: Store tokens in a Map keyed by sourceType so capture failures
@@ -588,6 +714,12 @@ export function runExtraction(input: RunExtractionInput): ExtractionRunDispositi
 
   const serializedTokens = serializeBoundaryTokens(boundaryTokens);
 
+  const leaseOwner = makeLeaseOwner(input.actorType, input.actorId);
+  const leaseExpiresAt = new Date(
+    Date.parse(nowIso) + DEFAULT_LEASE_SECONDS * 1000,
+  ).toISOString();
+  const firstLease = { deliveryMode: input.deliveryMode, leaseOwner, leaseExpiresAt, leaseGeneration: 1 };
+
   // -------------------------------------------------------------------------
   // Step 3 — reserve logical work by `logical_work_key`.
   // -------------------------------------------------------------------------
@@ -595,33 +727,21 @@ export function runExtraction(input: RunExtractionInput): ExtractionRunDispositi
   // B9 fix: Derive rerunGeneration monotonically from MAX(rerun_generation)+1
   // for this policy. Fresh-rerun allocation uses BEGIN IMMEDIATE so SQLite
   // reserves the write lock before read-MAX; a contending connection waits for
-  // the first allocation to commit, then reads the new MAX. V1 executes this
-  // synchronous better-sqlite3 path in one process; multi-process overlap is a
-  // separate hardening boundary and must be proved with worker processes.
-  let rerunGeneration = 0;
-  let supersedesWorkId = input.supersedesWorkId ?? null;
-
+  // the first allocation to commit, then reads the new MAX.
   const extractorVersion = BUILTIN_EXTRACTOR_VERSION;
   const policyVersion = policy.version;
-  const policySnapshotData = {
-    schedule: policy.schedule,
-    windowSeconds: policy.windowSeconds,
-    lookbackSeconds: policy.lookbackSeconds,
-    sourceTypes: policy.sourceTypes,
-    minConfidence: policy.minConfidence,
-    minSampleSize: policy.minSampleSize,
-    config: policy.config,
-    dryRun: input.dryRun === true,
-  };
+  const policySnapshotData = snapshotPolicy(policy, input.dryRun === true);
 
   let workItem: ExtractionWorkItemRow;
 
   if (recovery) {
     workItem = recovery.workItem;
   } else if (input.isFreshRerun) {
-    // Reserve the writer lock before read-MAX, then allocate and reserve in the
-    // same transaction.
-    const allocResult = db.transaction((tx) => {
+    // Allocate generation and lineage with attempt 1 under the same writer lock.
+    const admission = db.transaction((tx) => {
+      if (!getLivePolicyForAdmission(tx, policy, habitatId)) {
+        return { kind: "skipped", reason: "disabled", policyId: policy.id } as const;
+      }
       const maxGenRow = tx
         .select({ maxGen: sql<number>`COALESCE(MAX(${extractionWorkItems.rerunGeneration}), 0)` })
         .from(extractionWorkItems)
@@ -671,22 +791,17 @@ export function runExtraction(input: RunExtractionInput): ExtractionRunDispositi
         policySnapshot: policySnapshotData,
       });
 
-      return { reservation, rerunGeneration: gen, supersedesWorkId: supersedes };
+      const work = reservation.workItem;
+      if (reservation.outcome === "already_exists") {
+        return { kind: "deduplicated", workItem: work, attempt: getLatestAttemptWithClient(tx, work.id) } as const;
+      }
+      return createFirstAttempt(tx, work, firstLease);
     }, { behavior: "immediate" });
 
-    rerunGeneration = allocResult.rerunGeneration;
-    supersedesWorkId = allocResult.supersedesWorkId;
-
-    if (allocResult.reservation.outcome === "already_exists") {
-      const latestAttempt = getLatestAttemptForWorkItem(db, allocResult.reservation.workItem.id);
-      return {
-        kind: "deduplicated",
-        workItem: allocResult.reservation.workItem,
-        attempt: latestAttempt,
-      };
-    }
-
-    workItem = allocResult.reservation.workItem;
+    if (admission.kind !== "admitted") return admission;
+    return executeExtractionAttempt(
+      db, policy, admission.workItem, admission.attempt, boundaryTokenMap, input.dryRun === true,
+    );
   } else {
     // Normal (non-fresh-rerun, non-boot-recovery) path.
     const logicalWorkKey = computeLogicalWorkKey({
@@ -698,60 +813,81 @@ export function runExtraction(input: RunExtractionInput): ExtractionRunDispositi
       windowTo: window.windowTo,
       sourceTypes: policy.sourceTypes,
       sourceBoundaryTokens: serializedTokens,
-      rerunGeneration,
+      rerunGeneration: 0,
     });
 
-    const reservation = reserveWorkItemWithClient(db, {
-      habitatId,
-      policyId: policy.id,
-      extractorKey: policy.extractorKey,
-      extractorVersion,
-      policyVersion,
-      windowFrom: window.windowFrom,
-      windowTo: window.windowTo,
-      sourceBoundaryTokens: serializedTokens,
-      logicalWorkKey,
-      deliveryMode: input.deliveryMode,
-      rerunGeneration,
-      supersedesWorkId,
-      freshReason: null,
-      policySnapshot: policySnapshotData,
-    });
+    // Reserve and acquire on the same connection before releasing the writer lock.
+    const admission = db.transaction((tx) => {
+      const live = getLivePolicyForAdmission(tx, policy, habitatId);
+      if (!live) {
+        return { kind: "skipped", reason: "disabled", policyId: policy.id } as const;
+      }
+      const reservation = reserveWorkItemWithClient(tx, {
+        habitatId,
+        policyId: policy.id,
+        extractorKey: policy.extractorKey,
+        extractorVersion,
+        policyVersion,
+        ...window,
+        sourceBoundaryTokens: serializedTokens,
+        logicalWorkKey,
+        deliveryMode: input.deliveryMode,
+        supersedesWorkId: input.supersedesWorkId ?? null,
+        policySnapshot: policySnapshotData,
+      });
+      const work = reservation.workItem;
+      if (reservation.outcome === "created") {
+        return createFirstAttempt(tx, work, firstLease);
+      }
 
-    if (reservation.outcome === "already_exists") {
-      // Duplicate scheduled/manual ensure → deduplicated.
-      // Return the existing work item and its latest attempt, if any.
-      const latestAttempt = getLatestAttemptForWorkItem(db, reservation.workItem.id);
-      return {
-        kind: "deduplicated",
-        workItem: reservation.workItem,
-        attempt: latestAttempt,
-      };
-    }
+      const latest = getLatestAttemptWithClient(tx, work.id);
+      if (latest || !isPendingOrdinaryWork(work)) {
+        return { kind: "deduplicated", workItem: work, attempt: latest } as const;
+      }
 
-    workItem = reservation.workItem;
+      // A matching key excludes both policy ID and dry-run intent. Check the
+      // persisted envelope and require explicit, equivalent frozen inputs.
+      const mismatch = {
+        kind: "failed", workItem: work, attempt: null,
+        stage: "first_attempt_intent_mismatch",
+        error: "Pending extraction has different frozen inputs or intent. Retry the original request or wait for boot recovery.",
+      } as const;
+      if (work.policyId !== policy.id || work.habitatId !== habitatId ||
+          work.extractorKey !== policy.extractorKey || work.extractorVersion !== extractorVersion ||
+          work.policyVersion !== policyVersion || work.windowFrom !== window.windowFrom ||
+          work.windowTo !== window.windowTo ||
+          canonicalStringify(work.sourceBoundaryTokens) !== canonicalStringify(serializedTokens)) {
+        return mismatch;
+      }
+
+      const frozen = resolveFrozenFirstAttemptInputs(work, live);
+      if (!frozen) return recordAdmissionFailure(tx, work, firstLease);
+      if (canonicalStringify(snapshotPolicy(frozen.policy, frozen.dryRun)) !== canonicalStringify(policySnapshotData)) {
+        return mismatch;
+      }
+
+      return { ...createFirstAttempt(tx, work, firstLease), frozen };
+    }, { behavior: "immediate" });
+
+    if (admission.kind !== "admitted") return admission;
+    const frozen = "frozen" in admission ? admission.frozen : undefined;
+    return executeExtractionAttempt(
+      db,
+      frozen?.policy ?? policy,
+      admission.workItem,
+      admission.attempt,
+      frozen ? restoreBoundaryTokens(admission.workItem) : boundaryTokenMap,
+      frozen?.dryRun ?? (input.dryRun === true),
+    );
   }
 
   // -------------------------------------------------------------------------
   // Step 4 — acquire a fenced attempt lease.
   // -------------------------------------------------------------------------
 
-  const leaseOwner = makeLeaseOwner(input.actorType, input.actorId);
-  const leaseExpiresAt = new Date(
-    Date.parse(nowIso) + DEFAULT_LEASE_SECONDS * 1000,
-  ).toISOString();
-
-  const lease = {
-    workItemId: workItem.id,
-    deliveryMode: input.deliveryMode,
-    leaseOwner,
-    leaseExpiresAt,
-  };
-  const existingLatest = recovery ? null : getLatestAttemptForWorkItem(db, workItem.id);
-
   // The latest-parent check and child insert must share the writer lock. A
   // unique attempt number alone also permits two sequential children.
-  const attemptResult = recovery ? db.transaction((tx) => {
+  const attemptResult = db.transaction((tx) => {
     const currentWork = getWorkItemByIdWithClient(tx, workItem.id);
     const parent = getLatestAttemptWithClient(tx, workItem.id);
     if (!currentWork || (currentWork.status !== "pending" && currentWork.status !== "running") ||
@@ -766,15 +902,12 @@ export function runExtraction(input: RunExtractionInput): ExtractionRunDispositi
     if (!live || !shouldRunExtraction(live)) return "disabled" as const;
 
     return createAttemptWithClient(tx, {
-      ...lease,
+      ...firstLease,
+      workItemId: workItem.id,
       parentAttemptId: parent.id,
       leaseGeneration: parent.leaseGeneration + 1,
     });
-  }, { behavior: "immediate" }) : createAttemptWithClient(db, {
-    ...lease,
-    parentAttemptId: existingLatest?.id ?? null,
-    leaseGeneration: existingLatest ? existingLatest.leaseGeneration + 1 : 1,
-  });
+  }, { behavior: "immediate" });
 
   if (attemptResult === "disabled") {
     return { kind: "skipped", reason: "disabled", policyId: policy.id };
@@ -787,8 +920,22 @@ export function runExtraction(input: RunExtractionInput): ExtractionRunDispositi
     };
   }
   const attempt = attemptResult.attempt;
-  recovery?.onChildCreated();
-  const leaseGeneration = attempt.leaseGeneration;
+  recovery.onChildCreated();
+  return executeExtractionAttempt(db, policy, workItem, attempt, boundaryTokenMap, input.dryRun === true);
+}
+
+function executeExtractionAttempt(
+  db: ExtractionDbClient,
+  policy: LearningLoopPolicyRow,
+  workItem: ExtractionWorkItemRow,
+  attempt: ExtractionAttemptRow,
+  boundaryTokenMap: ReadonlyMap<string, SourceBoundaryToken | null>,
+  dryRun: boolean,
+  recordDeferredProgress = false,
+): ExtractionRunDisposition {
+  const { habitatId, extractorVersion, windowFrom, windowTo } = workItem;
+  const { leaseOwner, leaseGeneration } = attempt;
+  const adapters = selectAdapters(new Set(policy.sourceTypes));
 
   // -------------------------------------------------------------------------
   // Step 5 — collect each source up to its captured boundary.
@@ -816,8 +963,8 @@ export function runExtraction(input: RunExtractionInput): ExtractionRunDispositi
     try {
       const request: SourceWindowRequest = {
         habitatId,
-        windowFrom: window.windowFrom,
-        windowTo: window.windowTo,
+        windowFrom,
+        windowTo,
         boundaryToken: token,
       };
       batch = adapter.collect(request);
@@ -928,7 +1075,7 @@ export function runExtraction(input: RunExtractionInput): ExtractionRunDispositi
   // -------------------------------------------------------------------------
 
   // dry_run: persist NO findings, but terminalize the attempt with diagnostics.
-  if (input.dryRun) {
+  if (dryRun) {
     const outcome = extractorPartial || sourceSnapshots.some((s) => s.completeness === "partial")
       ? "partial"
       : "succeeded";
@@ -1002,9 +1149,17 @@ export function runExtraction(input: RunExtractionInput): ExtractionRunDispositi
     };
 
     try {
-      const result = db.transaction((tx) =>
-        persistCandidateWithClient(tx, persistInput),
-      );
+      const result = db.transaction((tx) => {
+        const write = persistCandidateWithClient(tx, persistInput);
+        if (recordDeferredProgress && write.outcome !== "fence_mismatch") {
+          recordDeferredAttemptProgressWithClient(tx, persistInput, {
+            candidateCount: candidates.length,
+            persistedCount: persisted + Number(write.outcome === "created"),
+            deduplicatedCount: deduplicated + Number(write.outcome === "recurrence"),
+          });
+        }
+        return write;
+      });
 
       if (result.outcome === "fence_mismatch") {
         // Stale fence — cannot persist. This attempt lost ownership.
@@ -1021,6 +1176,9 @@ export function runExtraction(input: RunExtractionInput): ExtractionRunDispositi
         persisted++;
       }
     } catch (err) {
+      // Deferred writes do not wait for a busy SQLite writer. Keep the attempt
+      // recoverable instead of treating a failed write as a rejected candidate.
+      if (recordDeferredProgress) throw err;
       // Per-finding persistence failure: roll back that finding and continue.
       // The transaction rollback ensures no partial rows.
       logger.warn(
@@ -1195,14 +1353,6 @@ function terminalizeFailed(
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-/** Get the latest attempt for a work item, or null. */
-function getLatestAttemptForWorkItem(
-  db: ReturnType<typeof getDb>,
-  workItemId: string,
-): ExtractionAttemptRow | null {
-  return getLatestAttemptWithClient(db, workItemId);
-}
 
 /**
  * Compute the most-restrictive visibility from a list.

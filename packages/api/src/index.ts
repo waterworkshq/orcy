@@ -24,7 +24,7 @@ import { startAllSchedulers } from "./services/scheduler.js";
 import { initSkillHooks } from "./services/habitatSkillService.js";
 import { initWorkflowService } from "./services/workflowService.js";
 import { runRecoveryReconciliationPass } from "./services/workflow/recoveryCoordinator.js";
-import { runExtractionReconciliationPass } from "./services/extractionRecovery.js";
+import { runExtractionReconciliationPass, startDeferredExtractionRecovery } from "./services/extractionRecovery.js";
 import { initWikiScheduler } from "./services/wikiSchedulerService.js";
 import { getDeferredEnforcement, initDb } from "./db/index.js";
 import {
@@ -47,6 +47,9 @@ const HOST = process.env.HOST ?? "127.0.0.1";
 
 let occurrenceRecoveryHandle: NodeJS.Timeout | undefined;
 let creationDispatchHandle: { stop: () => void } | undefined;
+let deferredExtractionWorkIds: string[] = [];
+let stopDeferredExtractionRecovery: (() => void) | undefined;
+let shuttingDown = false;
 
 // The entire HTTP surface (root plugins/hooks, both API prefix groups,
 // realtime, remote participant API, root redirect, optional UI) is owned by
@@ -102,6 +105,9 @@ const app = await createHttpApplication({
 });
 
 const shutdown = async () => {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  stopDeferredExtractionRecovery?.();
   await app.close();
   process.exit(0);
 };
@@ -169,6 +175,7 @@ if (recovery) {
   }, 60 * 60_000);
 
   app.onClose(async () => {
+    stopDeferredExtractionRecovery?.();
     schedulers.stop();
     clearInterval(healthSnapshotInterval);
     creationDispatchHandle?.stop();
@@ -235,10 +242,9 @@ if (recovery) {
   }
 
   try {
-    // Boot-only extraction recovery: reconcile stale running attempts whose
-    // lease has expired (mark failed + one fenced child attempt) and repair
-    // work items whose finalization failed after candidate commit.
-    runExtractionReconciliationPass();
+    // Recover stale attempts and incomplete finalization before listen.
+    // Retain ordinary first-attempt overflow for the post-listen continuation.
+    runExtractionReconciliationPass((workItemId) => deferredExtractionWorkIds.push(workItemId));
   } catch (err) {
     app.log.error({ err }, "Failed to reconcile extraction stale leases at boot");
   }
@@ -281,6 +287,10 @@ try {
   await app.finalize();
   await app.listen({ port: PORT, host: HOST });
   app.log.info(`Orcy API running at http://${HOST}:${PORT}`);
+  if (!recovery && !shuttingDown) {
+    stopDeferredExtractionRecovery = startDeferredExtractionRecovery(deferredExtractionWorkIds);
+    deferredExtractionWorkIds = [];
+  }
 } catch (err) {
   app.log.error(err);
   process.exit(1);
