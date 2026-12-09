@@ -193,9 +193,11 @@ export function runExtractionReconciliationPass(
       ? latest.persistedCount + latest.deduplicatedCount
       : 0;
     if (deferredProgress > 0 || hasCommittedFindings(db, latest.id)) {
-      const committedCount = deferredProgress || latest.persistedCount;
-      const status = committedCount > 0 && latest.candidateCount > committedCount
-        ? "partial" : "succeeded";
+      // Deferred progress proves which writes committed. Completion and source
+      // diagnostics are recorded only by terminalization.
+      const incomplete = deferredProgress > 0 ||
+        (latest.persistedCount > 0 && latest.candidateCount > latest.persistedCount);
+      const status = incomplete ? "partial" : "succeeded";
       if (settle(status)) summary.repairedWorkItems++;
       continue;
     }

@@ -344,6 +344,8 @@ describe("ordinary extraction first-attempt admission on file-backed SQLite", ()
     { commits: 1, recurrence: false, interruption: "busy" },
     { commits: 1, recurrence: true, interruption: "busy" },
     { commits: 0, recurrence: false, interruption: "progress fence" },
+    { commits: 1, recurrence: false, interruption: "terminalization after validation" },
+    { commits: 2, recurrence: false, interruption: "terminalization after all writes" },
   ])("accounts for $commits committed deferred findings on $interruption (recurrence: $recurrence)", async ({
     commits, recurrence, interruption,
   }) => {
@@ -366,13 +368,24 @@ describe("ordinary extraction first-attempt admission on file-backed SQLite", ()
     if (recurrence) {
       expect(runAt("2026-05-31T23:59:59.000Z")).toMatchObject({ kind: "executed", candidates: { persisted: 2 } });
     }
-    const work = reserveOrphan(policy, "publish");
     const busy = interruption === "busy";
-    if (!busy) {
+    const rejectedByValidator = interruption === "terminalization after validation";
+    if (rejectedByValidator) {
+      // The lesson passes (0.60 confidence), while the convention (0.55) is rejected.
+      policy = updatePolicyWithClient(db, {
+        policyId: policy.id, expectedVersion: policy.version, minConfidence: 0.58,
+      }).policy;
+    }
+    if (interruption.startsWith("terminalization")) {
+      db.run(sql`CREATE TRIGGER interrupt_deferred_terminalization BEFORE UPDATE OF status ON extraction_attempts
+        WHEN NEW.status = 'succeeded'
+        BEGIN SELECT RAISE(ABORT, 'deferred terminalization interrupted'); END`);
+    } else if (!busy) {
       db.run(sql`CREATE TRIGGER block_deferred_progress BEFORE UPDATE OF candidate_count ON extraction_attempts
         WHEN OLD.status = 'running' AND NEW.status = 'running'
         BEGIN SELECT RAISE(IGNORE); END`);
     }
+    const work = reserveOrphan(policy, "publish");
     const writer = new Database(path);
     const transact = db.transaction.bind(db);
     let encounteredWriteContention = false;
@@ -431,6 +444,20 @@ describe("ordinary extraction first-attempt admission on file-backed SQLite", ()
         expect(restarted.select().from(extractionWorkItems).where(eq(extractionWorkItems.id, work.id)).get())
           .toMatchObject({ status: "partial", completedByAttemptId: interrupted!.id });
         expect(restarted.select().from(extractedFindings).all()).toEqual(committed);
+        if (rejectedByValidator) {
+          // The same two emitted candidates can still produce a successful
+          // terminal result when the one rejected candidate is intentional.
+          restarted.run(sql`DROP TRIGGER interrupt_deferred_terminalization`);
+          const healthy = reserveOrphan(policy, "publish", "2026-06-01T00:00:01.000Z");
+          const stopHealthy = startDeferredExtractionRecovery([healthy.id]);
+          try {
+            vi.runAllTimers();
+            expect(restarted.select().from(extractionAttempts).where(eq(extractionAttempts.workItemId, healthy.id)).get())
+              .toMatchObject({ status: "succeeded", candidateCount: 2, deduplicatedCount: 1 });
+          } finally {
+            stopHealthy?.();
+          }
+        }
       } else {
         expect(summary).toMatchObject({ childAttemptsCreated: 1, failedRecoveries: 0 });
         expect(restarted.select().from(extractionAttempts).all()).toContainEqual(expect.objectContaining({
