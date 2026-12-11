@@ -625,11 +625,14 @@ export async function uninstallAll(
     for (const f of dataFiles) {
       const fp = path.join(ctx.orcyHome, f);
       try {
-        if (fs.existsSync(fp)) fs.unlinkSync(fp);
+        // Unconditional unlink: existsSync returns false not only for absent
+        // files but also when stat fails (EACCES) or the path is a dangling
+        // symlink — guarding on it would mask those failures as removals.
+        fs.unlinkSync(fp);
         removed.push(f);
       } catch (e) {
-        // A file that vanished between the existence check and unlink is
-        // already absent — the purge goal for it is met.
+        // Genuinely absent (or vanished before unlink): the purge goal for
+        // this target is already met.
         if ((e as NodeJS.ErrnoException)?.code === "ENOENT") {
           removed.push(f);
         } else {

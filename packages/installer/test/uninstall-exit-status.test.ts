@@ -234,4 +234,24 @@ describe("uninstall command exit status (F3)", () => {
     expect(fs.existsSync(path.join(orcyHome(), "credentials.json"))).toBe(false);
     expect(fs.existsSync(manifestPath())).toBe(false);
   });
+
+  it("dangling-symlink purge target: link removed, exit 0, manifest removed", async () => {
+    globalThis.fetch = vi.fn(
+      async () => new Response(null, { status: 204 }),
+    ) as typeof globalThis.fetch;
+    const dbPath = path.join(orcyHome(), "orcy.db");
+    fs.unlinkSync(dbPath);
+    fs.symlinkSync(path.join(orcyHome(), "missing-target"), dbPath);
+    // Premise: existsSync follows the link and reports false even though the
+    // link itself is present — guarding unlink behind it would leave the
+    // link behind while claiming removal and deleting the manifest.
+    expect(fs.existsSync(dbPath)).toBe(false);
+    expect(fs.lstatSync(dbPath, { throwIfNoEntry: false })).toBeTruthy();
+
+    await runUninstallCommand({ yes: true, purge: true });
+
+    expect(process.exitCode).toBe(0);
+    expect(fs.lstatSync(dbPath, { throwIfNoEntry: false })).toBeUndefined();
+    expect(fs.existsSync(manifestPath())).toBe(false);
+  });
 });
