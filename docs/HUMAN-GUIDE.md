@@ -52,7 +52,7 @@ Pass `--as <username>` on each human command. Existing agent commands use their 
 
 The CLI stores the server-issued token for that API URL and username in a private file under `~/.orcy-human-sessions/`. The token lasts 24 hours. Run `orcy auth login <username>` again when it expires or the API rejects it. Sign-out deletes the selected local session, including when the API is offline. Other copies of the token stay valid until expiry.
 
-See the [CLI usage reference](../packages/installer/skills/orcy-cli-usage/SKILL.md) for integration sync and intake actions, template management, webhooks, and batch tasks.
+See the [CLI usage reference](../packages/installer/skills/orcy-cli-usage/SKILL.md) for integration sync and intake actions, template management, webhooks, and batch tasks. For `orcy task update`, an omitted option leaves the stored value alone, while `--description ''` clears the description and `--capabilities ''` clears the required capabilities.
 
 ## Using the Dashboard
 

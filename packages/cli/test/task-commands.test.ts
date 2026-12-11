@@ -15,13 +15,14 @@ import { Command } from "commander";
 import { ApiClientError } from "@orcy/shared";
 
 const mockPost = vi.hoisted(() => vi.fn());
+const mockPatch = vi.hoisted(() => vi.fn());
 
 vi.mock("../src/client.js", () => ({
   api: {
     get: vi.fn(),
     post: mockPost,
     put: vi.fn(),
-    patch: vi.fn(),
+    patch: mockPatch,
     delete: vi.fn(),
   },
 }));
@@ -38,6 +39,7 @@ function createProgram() {
 beforeEach(() => {
   vi.clearAllMocks();
   mockPost.mockResolvedValue({ task: { id: "t" } });
+  mockPatch.mockResolvedValue({ task: { id: "t" } });
 });
 
 describe("orcy task start — execution token payload", () => {
@@ -413,5 +415,56 @@ describe("orcy task create-in-mission — publication payload and outcome report
     const result = await run("--attempt-key", "resume-1");
     expect(result.exited).toBe(true);
     expect(result.stderr).toEqual([answeredWithRefusal, reported]);
+  });
+});
+
+/**
+ * `orcy task update` distinguishes an omitted option from an explicit clear:
+ * `--description ''` sends an empty description and `--capabilities ''` sends
+ * an empty capabilities array, while an omitted option sends no field at all.
+ * The served schema and repository already accept both empty values; only the
+ * CLI payload construction dropped them.
+ */
+describe("orcy task update — explicit clear payload", () => {
+  function updateBody(...args: string[]) {
+    createProgram().parse(["node", "orcy", "task", "update", "task-1", ...args]);
+    expect(mockPatch).toHaveBeenCalledTimes(1);
+    const [path, body] = mockPatch.mock.calls[0];
+    expect(path).toBe("/api/tasks/task-1");
+    return body;
+  }
+
+  it("sends an empty description for an explicit clear", () => {
+    expect(updateBody("--description", "")).toEqual({ description: "" });
+  });
+
+  it("sends an empty capabilities array for an explicit clear", () => {
+    expect(updateBody("--capabilities", "")).toEqual({ requiredCapabilities: [] });
+  });
+
+  it("sends both fields when both are explicitly cleared", () => {
+    expect(updateBody("--description", "", "--capabilities", "")).toEqual({
+      description: "",
+      requiredCapabilities: [],
+    });
+  });
+
+  it("sends a nonempty replacement description verbatim", () => {
+    expect(updateBody("--description", "New description")).toEqual({
+      description: "New description",
+    });
+  });
+
+  it("still sends comma-separated capabilities as a trimmed list", () => {
+    expect(updateBody("--capabilities", "typescript, postgresql")).toEqual({
+      requiredCapabilities: ["typescript", "postgresql"],
+    });
+  });
+
+  it("omits description and capabilities when their options are omitted", () => {
+    const body = updateBody("--title", "Updated title");
+    expect(body).toEqual({ title: "Updated title" });
+    expect("description" in body).toBe(false);
+    expect("requiredCapabilities" in body).toBe(false);
   });
 });

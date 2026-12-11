@@ -218,9 +218,14 @@ orcy task get-context <taskId>
 
 ### Update Task
 
+An option that is omitted leaves the stored value alone. For `--description` and `--capabilities`, an empty value is an explicit clear: `--description ''` clears the description and `--capabilities ''` clears the required capabilities. `--title ''` and `--priority ''` leave the stored value unchanged, `--estimated-minutes ''` is refused as an invalid estimate, and `--domain ''` sends an empty domain.
+
 ```bash
 orcy task update <taskId> --title "Updated title" --priority critical
 orcy task update <taskId> --description "New description" --version 3
+orcy task update <taskId> --description ''
+orcy task update <taskId> --capabilities ''
+orcy task update <taskId> --domain backend --capabilities "typescript,postgresql" --estimated-minutes 120
 ```
 
 ### Submit Task
