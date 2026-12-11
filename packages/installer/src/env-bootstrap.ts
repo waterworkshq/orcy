@@ -21,6 +21,23 @@ function normalizeEnvKey(rawKey: string): string {
   return rawKey.trim().replace(/^export\s+/, "");
 }
 
+// A secret counts as present only when its dotenv-effective value is
+// non-empty: whitespace-only and quote-only (`""` / `''`) values read back
+// as empty, so they are treated as missing and regenerated below. Present
+// values are still stored verbatim — this only judges presence.
+function hasSecretValue(value: string | undefined): boolean {
+  if (!value) return false;
+  let effective = value.trim();
+  if (
+    effective.length >= 2 &&
+    ((effective.startsWith('"') && effective.endsWith('"')) ||
+      (effective.startsWith("'") && effective.endsWith("'")))
+  ) {
+    effective = effective.slice(1, -1).trim();
+  }
+  return effective.length > 0;
+}
+
 export function generateEnvFile(ctx: InstallContext, config: EnvConfig): void {
   const envPath = path.join(ctx.orcyHome, ".env");
 
@@ -36,10 +53,12 @@ export function generateEnvFile(ctx: InstallContext, config: EnvConfig): void {
         if (key) entries[key] = line.slice(idx + 1);
       }
     }
-    const hadSecrets = Boolean(entries["JWT_SECRET"] && entries["ORCY_REGISTRATION_TOKEN"]);
+    const hadSecrets =
+      hasSecretValue(entries["JWT_SECRET"]) &&
+      hasSecretValue(entries["ORCY_REGISTRATION_TOKEN"]);
     // Secrets are preserved — generated only if absent, never regenerated.
-    if (!entries["JWT_SECRET"]) entries["JWT_SECRET"] = generateSecret(64);
-    if (!entries["ORCY_REGISTRATION_TOKEN"])
+    if (!hasSecretValue(entries["JWT_SECRET"])) entries["JWT_SECRET"] = generateSecret(64);
+    if (!hasSecretValue(entries["ORCY_REGISTRATION_TOKEN"]))
       entries["ORCY_REGISTRATION_TOKEN"] = generateSecret(32);
     // Managed endpoint fields always reflect the install intent (G2H.1: an update
     // with a changed port/host must reach .env, not no-op because secrets exist).

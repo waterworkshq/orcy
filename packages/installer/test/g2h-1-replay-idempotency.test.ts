@@ -157,6 +157,44 @@ describe("G2H.1 — env replay updates managed endpoint fields, preserves secret
     expect(readRegistrationToken()).toBe("token-keep-me");
   });
 
+  it("treats blank and quote-only secret values as missing, but preserves quoted values", () => {
+    const envPath = path.join(orcyHome(), ".env");
+    // dotenv reads whitespace-only and `""` values back as empty: those are
+    // missing secrets, not present ones to persist.
+    fs.writeFileSync(
+      envPath,
+      ["PORT=9999", "JWT_SECRET = ", 'ORCY_REGISTRATION_TOKEN=""'].join("\n") + "\n",
+      { mode: 0o600 },
+    );
+
+    generateEnvFile(getContext(), { port: 4000, host: "127.0.0.1" });
+
+    let lines = fs.readFileSync(envPath, "utf-8").trim().split("\n");
+    expect(lines.find((l) => l.startsWith("JWT_SECRET="))).toMatch(
+      /^JWT_SECRET=[0-9a-f]{128}$/,
+    );
+    expect(lines.find((l) => l.startsWith("ORCY_REGISTRATION_TOKEN="))).toMatch(
+      /^ORCY_REGISTRATION_TOKEN=[0-9a-f]{64}$/,
+    );
+
+    // A quoted non-empty value is present and preserved verbatim.
+    fs.writeFileSync(
+      envPath,
+      ["PORT=9999", 'JWT_SECRET="quoted-keep-me"', "ORCY_REGISTRATION_TOKEN=token-keep-me"].join(
+        "\n",
+      ) + "\n",
+      { mode: 0o600 },
+    );
+    generateEnvFile(getContext(), { port: 4000, host: "127.0.0.1" });
+    lines = fs.readFileSync(envPath, "utf-8").trim().split("\n");
+    expect(lines.filter((l) => l.startsWith("JWT_SECRET"))).toEqual([
+      'JWT_SECRET="quoted-keep-me"',
+    ]);
+    expect(lines.filter((l) => l.startsWith("ORCY_REGISTRATION_TOKEN"))).toEqual([
+      "ORCY_REGISTRATION_TOKEN=token-keep-me",
+    ]);
+  });
+
   it("generates secrets that are absent from an existing .env", () => {
     const envPath = path.join(orcyHome(), ".env");
     fs.writeFileSync(envPath, "PORT=9999\nCUSTOM_KEEP=keepme\n", { mode: 0o600 });
