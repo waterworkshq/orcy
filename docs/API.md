@@ -477,14 +477,15 @@ and comments; `comments` selects comments; `columns` and `templates` select
 their respective domains; Habitat settings carry the Habitat identity.
 `missions` also selects `comments`, because comments cannot outlive replaced
 Missions; an omitted comments domain is not preserved when Missions are
-replaced. Requesting `comments` without `missions` or `missions` without
-`columns` returns `400`, because those artifacts cannot be imported
-coherently. Unknown section names also return `400`; `webhooks` is accepted
-but inert because it is not a portable v3 domain. An empty `include=` selects
-only Habitat settings. Every other unselected domain is omitted, which means
-preserve-on-replacement rather than delete. Partial artifacts remain subject
-to the existing linked-domain preflight guards. The v2 branch keeps its
-existing behavior, including accepting unknown section names.
+replaced. Requesting `comments` without `missions`, `missions` without
+`columns`, or `columns` without `missions` returns `400`, because those
+artifacts cannot be imported coherently. Unknown section names also return
+`400`; `webhooks` is accepted but inert because it is not a portable v3
+domain. An empty `include=` selects only Habitat settings. Every other
+unselected domain is omitted, which means preserve-on-replacement rather than
+delete. Partial artifacts remain subject to the existing linked-domain
+preflight guards. The v2 branch keeps its existing behavior, including
+accepting unknown section names.
 
 **Auth:** Human JWT required. The v3 replacement selection also requires
 Habitat access: a team non-member receives `403`, a missing Habitat returns
@@ -610,9 +611,13 @@ Import an export document into an existing Habitat. Returns the same
 canonical shape as `POST /habitats/import`, and raises the request collection
 cap to 16,384 per collection in the same way.
 
-Use a served v3 manifest with `mode: "replacement"` for a complete portable
+Use a served v3 manifest with `mode: "replacement"` for the supported portable
 round trip, including dependencies, checklist subtasks, and exact Task and
-Mission comments. Replacement uses the existing v3 replacement identity
+Mission comments. This preserves the portable structural state; it is not a
+complete Habitat clone. Column `autoAdvance` and `requiresClaim` behavior is
+not carried and returns to schema defaults. Template `tasksTemplate` and
+`workflowTemplate` definitions are not carried. Task and Mission execution
+state resets under the import rules. Replacement uses the existing v3 replacement identity
 behavior: `identityPolicy: "remap"` allocates fresh IDs while retaining the
 target Habitat. Declared `replace` domains are reconstructed; omitted domains
 are preserved. A v3 manifest with `mode: "new"` is rejected with `400` on this

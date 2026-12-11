@@ -217,6 +217,8 @@ describe("served replacement-declared v3 Habitat export", () => {
     const { habitatId } = seedPopulatedHabitat();
     for (const testCase of [
       { include: "comments", message: "requires include=missions" },
+      { include: "columns", message: "include=columns requires include=missions" },
+      { include: "columns,templates", message: "include=columns requires include=missions" },
       { include: "missions", message: "requires include=columns" },
       { include: "missions,comments", message: "requires include=columns" },
       { include: "missionz", message: "Unknown v3 export include section" },
@@ -274,17 +276,27 @@ describe("served replacement-declared v3 Habitat export", () => {
     const { habitatId } = seedPopulatedHabitat();
     const response = await getExport(
       habitatId,
-      "?format=v3&mode=replacement&include=columns",
+      "?format=v3&mode=replacement&include=templates",
     );
     expect(response.statusCode, response.body).toBe(200);
     const manifest = response.json();
     expect(manifest).toMatchObject({ version: 3, mode: "replacement", identityPolicy: "remap" });
     expect(manifest.domains.habitatSettings.disposition).toBe("replace");
-    expect(manifest.domains.columns.disposition).toBe("replace");
-    expect(manifest.domains.columns.data.length).toBeGreaterThan(0);
-    for (const omitted of ["missions", "tasks", "subtasks", "dependencies", "comments", "templates"]) {
+    expect(manifest.domains.templates.disposition).toBe("replace");
+    expect(manifest.domains.templates.data.length).toBeGreaterThan(0);
+    for (const omitted of ["missions", "tasks", "subtasks", "dependencies", "comments", "columns"]) {
       expect(manifest.domains).not.toHaveProperty(omitted);
     }
+
+    const targetId = createTarget("Templates partial target");
+    const imported = await replaceHabitat(targetId, manifest);
+    expect(imported.statusCode, imported.body).toBe(201);
+    expect(templateRepo.getTemplatesByHabitatId(targetId).map((template) => template.name)).toContain(
+      "Round-trip template",
+    );
+    expect(missionRepo.getMissionsByHabitatId(targetId).missions.map((mission) => mission.title)).toContain(
+      "Old Target Mission",
+    );
   });
 
   it("batches Task subtask and comment reads for served v3 export", async () => {

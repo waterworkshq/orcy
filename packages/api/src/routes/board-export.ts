@@ -68,6 +68,11 @@ export async function habitatExportRoutes(fastify: FastifyInstance): Promise<voi
             "v3 export include=missions requires include=columns because Mission columnName resolution uses the artifact's columns domain",
           );
         }
+        if (selected.has("columns") && !selected.has("missions")) {
+          throw badRequest(
+            "v3 export include=columns requires include=missions because replacing Columns cannot coexist with preserved Missions",
+          );
+        }
         await requireHabitatAccess(request, _reply);
         const manifest = exportHabitatManifest(request.params.habitatId, {
           mode: "replacement",
