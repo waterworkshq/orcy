@@ -550,4 +550,37 @@ describe("Compact remote webhook failure visibility", () => {
     ]);
   });
 
+  it("still reports and continues when both unavailable-secret settlement writes fail", async () => {
+    const { habitat, pod, endpoint: setupEndpoint, input, received } = setupDispatch();
+    endpointRepo.disableRemoteWebhookEndpoint(setupEndpoint.id);
+    forgetEndpointPlaintextSecret(setupEndpoint.id);
+    const endpoint = addEncryptedEndpoint(habitat.id, pod.id, "original-encryption-key-0123456789ab");
+    forgetEndpointPlaintextSecret(endpoint.id);
+    const second = addEncryptedEndpoint(habitat.id, pod.id, "changed-encryption-key-0123456789ab");
+    forgetEndpointPlaintextSecret(second.id);
+    // Reject both the primary write (fixed reason) and the fallback write
+    // (repository error message): settlement cannot be persisted, so the
+    // row stays pending, but reporting and later endpoints must still run.
+    getDb().run(sql`CREATE TRIGGER reject_both_secret_status BEFORE UPDATE ON remote_webhook_deliveries WHEN NEW.response_body IN ('no secret registered', 'Failed to update remoteWebhookDelivery') BEGIN SELECT RAISE(ABORT, 'remote ledger unavailable'); END`);
+    fetchMock.mockResolvedValue(new Response("accepted", { status: 202 }));
+
+    const result = await withJwtSecret("changed-encryption-key-0123456789ab", () => dispatchCompactRemoteEvent(input));
+
+    expect(result).toEqual({ dispatched: 1, failed: 1, skipped: 0 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(received).toEqual([{
+      type: "webhook.delivery_failed",
+      data: { habitatId: habitat.id, endpointId: endpoint.id, endpointUrl: endpoint.url, error: "no secret registered" },
+    }]);
+    expect(notifications(habitat.id)).toEqual([
+      expect.objectContaining({ payload: { endpointUrl: endpoint.url, error: "no secret registered" } }),
+    ]);
+    expect(deliveryRepo.listRemoteWebhookDeliveriesForEndpoint(endpoint.id)).toEqual([
+      expect.objectContaining({ status: "pending", statusCode: null, responseBody: null, attempts: 0 }),
+    ]);
+    expect(deliveryRepo.listRemoteWebhookDeliveriesForEndpoint(second.id)).toEqual([
+      expect.objectContaining({ status: "success", statusCode: 202, responseBody: "accepted", attempts: 1 }),
+    ]);
+  });
+
 });

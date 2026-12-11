@@ -126,13 +126,23 @@ export async function dispatchCompactRemoteEvent(
       } catch (err) {
         // Mirror the HTTP/transport settlement fallback: a failed status
         // write must not skip the failure report or abort later endpoints.
-        deliveryRepo.updateRemoteWebhookDeliveryStatus(
-          delivery.id,
-          "failed",
-          null,
-          (err as Error).message,
-          1,
-        );
+        // The fallback write can fail for the same reason as the first
+        // (e.g. the store is unavailable); settlement is already lost then,
+        // so contain it too and let the report below still run.
+        try {
+          deliveryRepo.updateRemoteWebhookDeliveryStatus(
+            delivery.id,
+            "failed",
+            null,
+            (err as Error).message,
+            1,
+          );
+        } catch (fallbackErr) {
+          logger.warn(
+            { err: fallbackErr, habitatId: input.habitatId, endpointId: endpoint.id },
+            "Remote webhook failure settlement fallback failed",
+          );
+        }
       }
       result.failed += 1;
       reportDeliveryFailure(input.habitatId, endpoint, failureReason);
