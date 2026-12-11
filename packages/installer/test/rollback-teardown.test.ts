@@ -16,9 +16,10 @@ import path from "node:path";
 import "./helpers/setup.js";
 import { orcyHome, tempHome, setExecHook, execLog } from "./helpers/setup.js";
 import { getContext, type InstallContext } from "../src/context.js";
-import { rollbackJournal } from "../src/lifecycle.js";
+import { rollbackJournal, isJournalViable } from "../src/lifecycle.js";
 import { wizard } from "../src/wizard.js";
 import { journalPath, type Journal } from "../src/journal.js";
+import { classifyWizardJournal } from "../src/ledger-validation.js";
 
 function managerError(status: number, stderr: string): Error {
   return Object.assign(new Error(`exit ${status}`), { status, stderr });
@@ -312,5 +313,88 @@ describe("wizard --recover with unconfirmed teardown", () => {
     expect(fs.readFileSync(journalPath(), "utf-8")).toBe(journalRaw);
     for (const f of Object.values(files)) expect(fs.existsSync(f), f).toBe(true);
     expect(fs.existsSync(path.join(orcyHome(), "install-manifest.json"))).toBe(false);
+  });
+});
+
+/**
+ * Locks the invariant that makes the fixed-path rollback teardown safe: a
+ * committed manifest referencing the service definition also references the
+ * wrapper (installService records the wrapper before the definition), so a
+ * wrapper-only interrupted journal overlaps the manifest, classification
+ * withholds rollback (`allowRollback: false`), and the wizard preserves
+ * both ledgers instead of tearing down the prior installation's service.
+ */
+describe("ledger-overlap gate for wrapper-only journals", () => {
+  function seedCommittedManifest(files: ServiceFiles): string {
+    const manifestPath = path.join(orcyHome(), "install-manifest.json");
+    const raw = JSON.stringify({
+      version: 1,
+      installedAt: "2024-01-01T00:00:00Z",
+      committedJournalId: "prior-tx",
+      components: ["api"],
+      files: [
+        { path: files.wrapper, action: "created" },
+        { path: files.defn, action: "created" },
+        { path: files.apiEntry, action: "created" },
+      ],
+    });
+    fs.writeFileSync(manifestPath, raw, "utf-8");
+    return raw;
+  }
+
+  function seedWrapperOnlyJournal(files: ServiceFiles): string {
+    const journal: Journal = {
+      version: 1,
+      id: "tx-wrapper-only",
+      startedAt: "2024-01-01T00:00:00Z",
+      components: ["api"],
+      steps: [
+        { step: 0, status: "done", ts: "t", path: files.wrapper, action: "created" },
+        {
+          step: 1,
+          status: "done",
+          ts: "t",
+          path: path.join(orcyHome(), "missing-recorded.txt"),
+          action: "created",
+        },
+      ],
+    };
+    const raw = JSON.stringify(journal, null, 2);
+    fs.writeFileSync(journalPath(), raw, "utf-8");
+    return raw;
+  }
+
+  it("classification withholds rollback when the journal overlaps the committed manifest", () => {
+    const files = seedServiceFiles("linux");
+    seedCommittedManifest(files);
+    seedWrapperOnlyJournal(files);
+
+    const classification = classifyWizardJournal(getContext(), journalPath(), isJournalViable);
+
+    expect(classification.kind).toBe("interrupted");
+    if (classification.kind === "interrupted") {
+      expect(classification.allowRollback).toBe(false);
+    }
+  });
+
+  it("wizard --recover preserves the prior service instead of rolling back", async () => {
+    const files = seedServiceFiles("linux");
+    const manifestRaw = seedCommittedManifest(files);
+    const journalRaw = seedWrapperOnlyJournal(files);
+
+    await expect(
+      wizard({
+        components: ["cli"],
+        mcpClients: [] as string[],
+        patchFiles: [] as string[],
+        skillRoots: [] as string[],
+        interactive: false,
+        recover: true,
+      }),
+    ).rejects.toThrow(/rollback blocked/);
+
+    expect(fs.readFileSync(journalPath(), "utf-8")).toBe(journalRaw);
+    expect(fs.readFileSync(path.join(orcyHome(), "install-manifest.json"), "utf-8")).toBe(manifestRaw);
+    for (const f of Object.values(files)) expect(fs.existsSync(f), f).toBe(true);
   });
 });
