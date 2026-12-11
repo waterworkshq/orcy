@@ -80,7 +80,8 @@ export type DriveOutcome =
   | "no_op_task_terminal"
   | "no_op_session_active";
 
-const TERMINAL_SESSION_STATUSES = new Set(["completed", "failed", "released", "lost"]);
+/** Session states the recovery drives read as "ended". The daemon session PATCH shares the list to recognize an already-accepted row. */
+export const TERMINAL_SESSION_STATUSES = new Set(["completed", "failed", "released", "lost"]);
 
 /** Heartbeat freshness classification — numeric comparison, conservative on bad data. */
 export type HeartbeatStaleness =

@@ -18,7 +18,7 @@ import { badRequest, notFound, forbidden, conflict } from "../errors.js";
 import * as daemonEngine from "../services/daemonEngine.js";
 import { daemonStopIntentRef } from "../services/daemonOwnerWitness.js";
 import { recoverDaemonStop } from "../services/daemonVerifiedRecovery.js";
-import { driveDaemonSessionOutcome } from "../services/daemonSessionRecovery.js";
+import { driveDaemonSessionOutcome, TERMINAL_SESSION_STATUSES } from "../services/daemonSessionRecovery.js";
 
 export async function daemonRoutes(fastify: FastifyInstance): Promise<void> {
   // Heterogeneous module: routes declare policy individually; this applier
@@ -141,6 +141,11 @@ export async function daemonRoutes(fastify: FastifyInstance): Promise<void> {
       }
 
       const updates = parsed.data;
+      // First-accepted rule: a status write that meets a terminal row leaves the
+      // accepted record as it is. The monotonic fence already ignores the status;
+      // the progress such a write carries is skipped too. The drive still runs:
+      // a lost acknowledgement may have cut off the accepted write's task-side effects.
+      const keptTerminal = updates.status !== undefined && TERMINAL_SESSION_STATUSES.has(session.status);
       let updated = session;
       if (updates.status) {
         updated =
@@ -162,10 +167,11 @@ export async function daemonRoutes(fastify: FastifyInstance): Promise<void> {
       }
 
       if (
-        updates.lastProgress ||
-        updates.pid !== undefined ||
-        updates.workdir ||
-        updates.cliSessionId
+        !keptTerminal &&
+        (updates.lastProgress ||
+          updates.pid !== undefined ||
+          updates.workdir ||
+          updates.cliSessionId)
       ) {
         updated = daemonRepo.updateSessionProgress(session.id, updates) ?? updated;
       }
