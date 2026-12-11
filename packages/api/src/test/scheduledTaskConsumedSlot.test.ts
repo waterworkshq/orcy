@@ -10,7 +10,7 @@ import type { ScheduledTask } from "../models/index.js";
 import * as columnRepo from "../repositories/column.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as scheduledTaskRepo from "../repositories/scheduledTask.js";
-import { markOccurrenceRejectedWithClient } from "../repositories/scheduledOccurrences.js";
+import * as occurrenceRepo from "../repositories/scheduledOccurrences.js";
 import { reserveScheduledOccurrence } from "../repositories/scheduledOccurrenceReservation.js";
 import { scheduledTaskRoutes } from "../routes/scheduledTasks.js";
 import { processDueTasks } from "../services/scheduledTaskService.js";
@@ -48,6 +48,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await app.close();
   closeDb();
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
@@ -195,7 +196,7 @@ describe("recurring schedules with a consumed next slot", () => {
         const reservation = reserveScheduledOccurrence({ scheduleId: schedule.id, nextRunAt: SECOND });
         expect(reservation.outcome).toBe("created");
         if (reservation.outcome !== "created") throw new Error("Reservation fixture failed");
-        expect(markOccurrenceRejectedWithClient(getDb(), reservation.occurrence.id, {
+        expect(occurrenceRepo.markOccurrenceRejectedWithClient(getDb(), reservation.occurrence.id, {
           leaseOwner: null,
           result: { reason: "test_failure" },
         }).outcome).toBe("transitioned");
@@ -255,6 +256,31 @@ describe("recurring schedules with a consumed next slot", () => {
     expect(response.statusCode, response.body).toBe(200);
     expect(response.json().scheduledTask).toMatchObject({ enabled: true, runCount: 1, nextRunAt: SECOND });
     expect(occurrenceSlots(schedule.id)).toEqual([FIRST]);
+  });
+
+  it("does not misclassify an occupied-slot lookup failure as an invalid schedule", async () => {
+    const schedule = await create("Occupied lookup failure");
+    const before = scheduledTaskRepo.getScheduledTaskById(schedule.id)!;
+    const originalLookup = occurrenceRepo.getOccurrenceByScheduleAndDueWithClient;
+    let lookups = 0;
+    vi.spyOn(occurrenceRepo, "getOccurrenceByScheduleAndDueWithClient").mockImplementation(
+      (db, scheduleId, scheduledFor) => {
+        lookups += 1;
+        if (lookups === 2) throw new Error("occupied lookup exploded");
+        return originalLookup(db, scheduleId, scheduledFor);
+      },
+    );
+
+    const response = await app.inject({
+      method: "POST",
+      url: `/api/v1/scheduled-tasks/${schedule.id}/run`,
+      headers,
+      payload: { expectedScheduledFor: FIRST },
+    });
+    expect(response.statusCode, response.body).toBe(500);
+    expect(response.json()).not.toMatchObject({ code: "SCHEDULE_RUN_INVALID" });
+    expect(scheduledTaskRepo.getScheduledTaskById(schedule.id)).toEqual(before);
+    expect(occurrenceSlots(schedule.id)).toEqual([]);
   });
 
   it("fails closed at the occupied-slot scan cap without changing the pointer or adding an occurrence", async () => {

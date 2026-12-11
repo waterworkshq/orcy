@@ -75,6 +75,12 @@ export function calculateNextRun(
   return new Date((referenceDate?.getTime() ?? Date.now()) + 60_000).toISOString();
 }
 
+class NextRunCalculationError extends Error {
+  constructor(cause: unknown) {
+    super("Next schedule run calculation failed", { cause });
+  }
+}
+
 const MAX_OCCUPIED_SLOTS_TO_SKIP = 1000;
 
 /**
@@ -89,13 +95,18 @@ export function calculateNextEligibleRun(
 ): string {
   let reference = referenceDate;
   for (let skipped = 0; skipped <= MAX_OCCUPIED_SLOTS_TO_SKIP; skipped++) {
-    const nextRunAt = calculateNextRun(
-      schedule.scheduleType,
-      schedule.cronExpression,
-      schedule.intervalMinutes,
-      schedule.timezone,
-      reference,
-    );
+    let nextRunAt: string;
+    try {
+      nextRunAt = calculateNextRun(
+        schedule.scheduleType,
+        schedule.cronExpression,
+        schedule.intervalMinutes,
+        schedule.timezone,
+        reference,
+      );
+    } catch (error) {
+      throw new NextRunCalculationError(error);
+    }
     if (schedule.scheduleType === "once" ||
         !getOccurrenceByScheduleAndDueWithClient(db, schedule.id, nextRunAt)) {
       return nextRunAt;
@@ -207,8 +218,10 @@ export function runScheduledTaskNow(
       nextRunAt = calculateNextEligibleRun(schedule,
         new Date(Math.max(Date.now(), dueInstant)), db);
     } catch (error) {
-      if (isAppError(error)) throw error;
-      throw new AppError(400, "SCHEDULE_RUN_INVALID", "The next schedule run is outside the supported date range");
+      if (error instanceof NextRunCalculationError) {
+        throw new AppError(400, "SCHEDULE_RUN_INVALID", "The next schedule run is outside the supported date range");
+      }
+      throw error;
     }
     if (schedule.scheduleType !== "once" &&
         (!Number.isFinite(Date.parse(nextRunAt)) || Date.parse(nextRunAt) <= Math.max(Date.now(), dueInstant))) {
