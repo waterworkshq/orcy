@@ -113,8 +113,11 @@ export function readRegistrationToken(): string | null {
     const idx = line.indexOf("=");
     if (idx > 0 && normalizeEnvKey(line.slice(0, idx)) === "ORCY_REGISTRATION_TOKEN") {
       // dotenv keeps the last occurrence of a duplicated key, so keep
-      // scanning: the effective token is the last match (or null if empty).
-      token = effectiveEnvValue(line.slice(idx + 1)) || null;
+      // scanning: the effective token is the last match (or null if blank).
+      // Presence is judged trimmed (as in hasSecretValue) but the returned
+      // value is preserved verbatim, quoted whitespace included.
+      const value = effectiveEnvValue(line.slice(idx + 1));
+      token = value.trim().length > 0 ? value : null;
     }
   }
   return token;
