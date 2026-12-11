@@ -164,6 +164,18 @@ describe("G2H.1 — env replay updates managed endpoint fields, preserves secret
     expect(readRegistrationToken()).toBeNull();
   });
 
+  it("readRegistrationToken returns the last duplicated assignment, as dotenv does", () => {
+    const envPath = path.join(orcyHome(), ".env");
+    // dotenv keeps the last occurrence of a duplicated key, so the reader
+    // returns the second line's value — not the stale first one.
+    fs.writeFileSync(
+      envPath,
+      "ORCY_REGISTRATION_TOKEN=stale\nORCY_REGISTRATION_TOKEN=fresh\n",
+      { mode: 0o600 },
+    );
+    expect(readRegistrationToken()).toBe("fresh");
+  });
+
   it("treats blank and quote-only secret values as missing, but preserves quoted values", () => {
     const envPath = path.join(orcyHome(), ".env");
     // dotenv reads whitespace-only and `""` values back as empty: those are

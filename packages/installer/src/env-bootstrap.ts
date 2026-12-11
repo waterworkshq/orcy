@@ -108,11 +108,14 @@ export function readRegistrationToken(): string | null {
   const envPath = ORCY_PATHS.envFile;
   if (!fs.existsSync(envPath)) return null;
   const lines = fs.readFileSync(envPath, "utf-8").split("\n");
+  let token: string | null = null;
   for (const line of lines) {
     const idx = line.indexOf("=");
     if (idx > 0 && normalizeEnvKey(line.slice(0, idx)) === "ORCY_REGISTRATION_TOKEN") {
-      return effectiveEnvValue(line.slice(idx + 1)).trim() || null;
+      // dotenv keeps the last occurrence of a duplicated key, so keep
+      // scanning: the effective token is the last match (or null if empty).
+      token = effectiveEnvValue(line.slice(idx + 1)).trim() || null;
     }
   }
-  return null;
+  return token;
 }
