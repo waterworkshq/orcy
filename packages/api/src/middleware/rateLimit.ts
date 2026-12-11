@@ -10,14 +10,13 @@ import { formatEffectivePolicy, resolveEffectiveAuthPolicy } from '../authPolicy
 
 interface RateLimitEntry {
   timestamps: number[];
-  classifiedLimit?: number;
-  classifiedAt?: number;
-  classificationContext?: string;
+  classifications: Map<string, { limit: number; classifiedAt: number }>;
 }
 
 const DEFAULT_AGENT_LIMIT = 60;
 const DEFAULT_HUMAN_LIMIT = 500;
 const WINDOW_MS = 60_000;
+const MAX_CLASSIFICATION_CONTEXTS_PER_BUCKET = 8;
 
 const store = new Map<string, RateLimitEntry>();
 
@@ -120,7 +119,7 @@ export async function perAgentRateLimit(
 
   let entry = store.get(key);
   if (!entry) {
-    entry = { timestamps: [] };
+    entry = { timestamps: [], classifications: new Map() };
     store.set(key, entry);
   }
 
@@ -131,21 +130,20 @@ export async function perAgentRateLimit(
   // refuses without credential work; expiry forces one reclassification even
   // when sustained refusals have kept the bucket exhausted.
   const context = classificationContext(request);
-  const canReuse =
-    context !== undefined &&
-    entry.classificationContext === context &&
-    entry.classifiedLimit !== undefined &&
-    entry.classifiedAt !== undefined &&
-    now - entry.classifiedAt <= WINDOW_MS;
+  for (const [cachedContext, cached] of entry.classifications) {
+    if (now - cached.classifiedAt > WINDOW_MS) entry.classifications.delete(cachedContext);
+  }
+  const remembered = context === undefined ? undefined : entry.classifications.get(context);
   let limit: number;
-  if (canReuse) {
-    limit = entry.classifiedLimit!;
+  if (remembered !== undefined) {
+    limit = remembered.limit;
   } else {
     limit = getLimit(request);
-    if (context !== undefined) {
-      entry.classifiedLimit = limit;
-      entry.classifiedAt = now;
-      entry.classificationContext = context;
+    if (
+      context !== undefined &&
+      entry.classifications.size < MAX_CLASSIFICATION_CONTEXTS_PER_BUCKET
+    ) {
+      entry.classifications.set(context, { limit, classifiedAt: now });
     }
   }
 

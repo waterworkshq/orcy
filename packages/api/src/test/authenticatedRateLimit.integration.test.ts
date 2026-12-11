@@ -320,6 +320,23 @@ describe("authenticated local API rate limits", () => {
     });
     expect(invalidHuman.statusCode).toBe(401);
     expect(invalidHuman.headers["x-ratelimit-limit"]).toBe("60");
+
+    // Alternating contexts must not evict one another. On returning to the
+    // agent route, only the guard performs its key lookup; no reclassification.
+    const lookup = vi.spyOn(agentService, "getAgentByApiKey");
+    const repeatedAgent = await app.inject({
+      method: "POST",
+      url: `${prefix}/agents/${agent.id}/heartbeat`,
+      headers: {
+        ...bearer(human),
+        ...agentKey(agent.apiKey),
+        "content-type": "application/json",
+      },
+      payload: "{}",
+    });
+    expect(repeatedAgent.statusCode).toBe(200);
+    expect(repeatedAgent.headers["x-ratelimit-limit"]).toBe("7");
+    expect(lookup).toHaveBeenCalledTimes(1);
   });
 
   it("does not classify credentials on a non-admission registration route", async () => {
@@ -365,6 +382,85 @@ describe("authenticated local API rate limits", () => {
     expect(pluginAgent.statusCode).toBe(200);
     expect(pluginAgent.headers["x-ratelimit-limit"]).toBe("7");
     expect(pluginAgent.headers.deprecation).toBe("true");
+  });
+
+  it("classifies alternating agent policies once per context per minute", async () => {
+    const agent = agentFixture(7);
+    const heartbeat = () => app.inject({
+      method: "POST",
+      url: `/api/v1/agents/${agent.id}/heartbeat`,
+      headers: { ...agentKey(agent.apiKey), "content-type": "application/json" },
+      payload: "{}",
+    });
+    const list = () => listAgents("/api/v1", agentKey(agent.apiKey));
+    const lookup = vi.spyOn(agentService, "getAgentByApiKey");
+
+    expect((await heartbeat()).statusCode).toBe(200);
+    expect(lookup).toHaveBeenCalledTimes(2);
+    expect((await list()).statusCode).toBe(200);
+    expect(lookup).toHaveBeenCalledTimes(4);
+    expect((await heartbeat()).statusCode).toBe(200);
+    expect(lookup).toHaveBeenCalledTimes(5);
+    expect((await list()).statusCode).toBe(200);
+    expect(lookup).toHaveBeenCalledTimes(6);
+
+    const classifiedAt = Date.now();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(classifiedAt + 60_001);
+    expect((await heartbeat()).statusCode).toBe(200);
+    expect(lookup).toHaveBeenCalledTimes(8);
+    expect((await list()).statusCode).toBe(200);
+    expect(lookup).toHaveBeenCalledTimes(10);
+  });
+
+  it("refuses an exhausted bucket alternating policies without classification lookups", async () => {
+    const agent = agentFixture(2);
+    const heartbeat = () => app.inject({
+      method: "POST",
+      url: `/api/v1/agents/${agent.id}/heartbeat`,
+      headers: { ...agentKey(agent.apiKey), "content-type": "application/json" },
+      payload: "{}",
+    });
+    expect((await heartbeat()).statusCode).toBe(200);
+    expect((await listAgents("/api/v1", agentKey(agent.apiKey))).statusCode).toBe(200);
+
+    const lookup = vi.spyOn(agentService, "getAgentByApiKey");
+    expect((await heartbeat()).statusCode).toBe(429);
+    expect((await listAgents("/api/v1", agentKey(agent.apiKey))).statusCode).toBe(429);
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
+  it("bounds remembered contexts when a fixed agent key carries rotating Bearer values", async () => {
+    const agent = agentFixture();
+    const contextSizes: number[] = [];
+    const originalSet = Map.prototype.set;
+    vi.spyOn(Map.prototype, "set").mockImplementation(function (
+      this: Map<unknown, unknown>,
+      key: unknown,
+      value: unknown,
+    ) {
+      const result = originalSet.call(this, key, value);
+      if (value !== null && typeof value === "object" && "classifiedAt" in value) {
+        contextSizes.push(this.size);
+      }
+      return result;
+    });
+
+    for (let request = 0; request < 12; request += 1) {
+      const response = await app.inject({
+        method: "PATCH",
+        url: `/api/v1/agents/${agent.id}`,
+        headers: {
+          ...bearer(humanToken("admin")),
+          ...agentKey(agent.apiKey),
+          "content-type": "application/json",
+        },
+        payload: "{}",
+      });
+      expect(response.statusCode).toBe(200);
+    }
+    expect(contextSizes.length).toBeGreaterThan(0);
+    expect(Math.max(...contextSizes)).toBeLessThanOrEqual(8);
   });
 
   it("refreshes an exhausted cached agent tier after at most one minute", async () => {
