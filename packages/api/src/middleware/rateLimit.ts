@@ -10,7 +10,7 @@ import { formatEffectivePolicy, resolveEffectiveAuthPolicy } from '../authPolicy
 
 interface RateLimitEntry {
   timestamps: number[];
-  classifications: Map<string, { limit: number; classifiedAt: number }>;
+  classifications: Map<string, { limit: number; classifiedAt: number; evictable: boolean }>;
 }
 
 const DEFAULT_AGENT_LIMIT = 60;
@@ -45,7 +45,9 @@ function getKey(request: FastifyRequest): string {
   return `ip:${request.ip}`;
 }
 
-function classificationContext(request: FastifyRequest): string | undefined {
+function classificationContext(
+  request: FastifyRequest,
+): { key: string; evictable: boolean } | undefined {
   const url = request.routeOptions?.url ?? '';
   if (url !== '/api' && !url.startsWith('/api/') && url !== '/api/v1' && !url.startsWith('/api/v1/')) {
     return undefined;
@@ -64,7 +66,12 @@ function classificationContext(request: FastifyRequest): string | undefined {
       : policy === 'local_actor'
         ? apiKey ?? authorization
         : apiKey;
-  return JSON.stringify([`local:${formatEffectivePolicy(policy)}`, credential ?? null]);
+  return {
+    key: JSON.stringify([`local:${formatEffectivePolicy(policy)}`, credential ?? null]),
+    // Only additional Bearer contexts on an agent-keyed bucket are evictable.
+    // Agent/local-actor key contexts perform DB reads and are always retained.
+    evictable: policy === 'human' && apiKey !== undefined && authorization !== undefined,
+  };
 }
 
 function getLimit(request: FastifyRequest): number {
@@ -133,17 +140,26 @@ export async function perAgentRateLimit(
   for (const [cachedContext, cached] of entry.classifications) {
     if (now - cached.classifiedAt > WINDOW_MS) entry.classifications.delete(cachedContext);
   }
-  const remembered = context === undefined ? undefined : entry.classifications.get(context);
+  const remembered = context === undefined ? undefined : entry.classifications.get(context.key);
   let limit: number;
   if (remembered !== undefined) {
     limit = remembered.limit;
   } else {
     limit = getLimit(request);
-    if (
-      context !== undefined &&
-      entry.classifications.size < MAX_CLASSIFICATION_CONTEXTS_PER_BUCKET
-    ) {
-      entry.classifications.set(context, { limit, classifiedAt: now });
+    if (context !== undefined) {
+      if (context.evictable) {
+        const boundedContexts = [...entry.classifications.entries()]
+          .filter(([, cached]) => cached.evictable);
+        if (boundedContexts.length >= MAX_CLASSIFICATION_CONTEXTS_PER_BUCKET) {
+          const oldestContext = boundedContexts[0]?.[0];
+          if (oldestContext !== undefined) entry.classifications.delete(oldestContext);
+        }
+      }
+      entry.classifications.set(context.key, {
+        limit,
+        classifiedAt: now,
+        evictable: context.evictable,
+      });
     }
   }
 

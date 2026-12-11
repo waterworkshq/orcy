@@ -431,7 +431,7 @@ describe("authenticated local API rate limits", () => {
   });
 
   it("bounds remembered contexts when a fixed agent key carries rotating Bearer values", async () => {
-    const agent = agentFixture();
+    const agent = agentFixture(1);
     const contextSizes: number[] = [];
     const originalSet = Map.prototype.set;
     vi.spyOn(Map.prototype, "set").mockImplementation(function (
@@ -446,12 +446,14 @@ describe("authenticated local API rate limits", () => {
       return result;
     });
 
+    let latestBearer = "";
     for (let request = 0; request < 12; request += 1) {
+      latestBearer = humanToken("admin");
       const response = await app.inject({
         method: "PATCH",
         url: `/api/v1/agents/${agent.id}`,
         headers: {
-          ...bearer(humanToken("admin")),
+          ...bearer(latestBearer),
           ...agentKey(agent.apiKey),
           "content-type": "application/json",
         },
@@ -461,6 +463,52 @@ describe("authenticated local API rate limits", () => {
     }
     expect(contextSizes.length).toBeGreaterThan(0);
     expect(Math.max(...contextSizes)).toBeLessThanOrEqual(8);
+
+    // The newest context survives capacity eviction: its repeat performs only
+    // the real guard's JWT verification, not a second classifier verification.
+    const verify = vi.spyOn(jwt, "verify");
+    const repeated = await app.inject({
+      method: "PATCH",
+      url: `/api/v1/agents/${agent.id}`,
+      headers: {
+        ...bearer(latestBearer),
+        ...agentKey(agent.apiKey),
+        "content-type": "application/json",
+      },
+      payload: "{}",
+    });
+    expect(repeated.statusCode).toBe(200);
+    expect(verify).toHaveBeenCalledTimes(1);
+
+    const agentRequest = () => app.inject({
+      method: "POST",
+      url: `/api/v1/agents/${agent.id}/heartbeat`,
+      headers: { ...agentKey(agent.apiKey), "content-type": "application/json" },
+      payload: "{}",
+    });
+    const lookup = vi.spyOn(agentService, "getAgentByApiKey");
+    expect((await agentRequest()).statusCode).toBe(429);
+    expect(lookup).toHaveBeenCalledTimes(1);
+    expect((await agentRequest()).statusCode).toBe(429);
+    expect(lookup).toHaveBeenCalledTimes(1);
+
+    // Churn every additional Bearer slot. The key's own agent context is not
+    // evictable, so the next refusal still performs no classification lookup.
+    for (let request = 0; request < 8; request += 1) {
+      const churned = await app.inject({
+        method: "PATCH",
+        url: `/api/v1/agents/${agent.id}`,
+        headers: {
+          ...bearer(humanToken("admin")),
+          ...agentKey(agent.apiKey),
+          "content-type": "application/json",
+        },
+        payload: "{}",
+      });
+      expect(churned.statusCode).toBe(200);
+    }
+    expect((await agentRequest()).statusCode).toBe(429);
+    expect(lookup).toHaveBeenCalledTimes(1);
   });
 
   it("refreshes an exhausted cached agent tier after at most one minute", async () => {
