@@ -175,6 +175,7 @@ describe("CI log artifact truth and run ordering (served Fastify + SQL.js)", () 
       id?: number;
       status: string;
       sha?: string;
+      updated_at?: string;
     },
   ) {
     const runId = overrides.id ?? 2001;
@@ -189,6 +190,7 @@ describe("CI log artifact truth and run ordering (served Fastify + SQL.js)", () 
           status: overrides.status,
           ref: `mission/${taskId}`,
           sha: overrides.sha ?? "gl-sha-1",
+          ...(overrides.updated_at !== undefined ? { updated_at: overrides.updated_at } : {}),
         },
         project: {
           path_with_namespace: "waterworkshq/orcy",
@@ -633,5 +635,180 @@ describe("CI log artifact truth and run ordering (served Fastify + SQL.js)", () 
     expect(ok1).toBe(true);
     expect(ok2).toBe(true);
     expect(taskRepo.getTaskById(taskId)!.artifacts).toHaveLength(2);
+  });
+
+  it("accepts a terminal retry with strictly newer provider updated_at on GitLab and on GitHub without run_attempt", async () => {
+    app = await buildApp();
+
+    // GitLab job retry keeps the same pipeline id while updated_at advances: failed -> running -> success
+    await postGitLabPipeline(app, {
+      id: 8001,
+      status: "failed",
+      sha: "gl-try-1",
+      updated_at: "2026-01-01T10:00:00Z",
+    });
+    await postGitLabPipeline(app, {
+      id: 8001,
+      status: "running",
+      sha: "gl-try-2",
+      updated_at: "2026-01-01T10:05:00Z",
+    });
+    await postGitLabPipeline(app, {
+      id: 8001,
+      status: "success",
+      sha: "gl-try-2",
+      updated_at: "2026-01-01T10:10:00Z",
+    });
+
+    // GitHub without run_attempt: failure -> in_progress -> success with strictly newer updated_at
+    await postGitHubRun(app, {
+      id: 8002,
+      status: "completed",
+      conclusion: "failure",
+      head_sha: "gh-try-1",
+      updated_at: "2026-01-01T11:00:00Z",
+    });
+    await postGitHubRun(app, {
+      id: 8002,
+      status: "in_progress",
+      conclusion: null,
+      head_sha: "gh-try-2",
+      updated_at: "2026-01-01T11:05:00Z",
+    });
+    await postGitHubRun(app, {
+      id: 8002,
+      status: "completed",
+      conclusion: "success",
+      head_sha: "gh-try-2",
+      updated_at: "2026-01-01T11:10:00Z",
+    });
+
+    const rows = await readPipelineEvents(app);
+    expect(rows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ provider: "gitlab", runId: "8001", status: "success", commitSha: "gl-try-2" }),
+        expect.objectContaining({ provider: "github", runId: "8002", status: "success", commitSha: "gh-try-2" }),
+      ]),
+    );
+
+    const artifacts = taskRepo.getTaskById(taskId)!.artifacts;
+    expect(artifacts.map((a) => ({ url: a.url, description: a.description }))).toEqual([
+      { url: "https://gitlab.com/waterworkshq/orcy/-/pipelines/8001", description: "Pipeline passed" },
+      { url: "https://github.com/waterworkshq/orcy/actions/runs/8002", description: "CI passed" },
+    ]);
+  });
+
+  it("rejects terminal progress when stored row lacks timestamp, incoming timestamp is older/equal, or attempt says same/older", async () => {
+    app = await buildApp();
+
+    // 1. Stored row without timestamp rejects incoming in_progress even if incoming carries a timestamp
+    await postGitLabPipeline(app, { id: 8101, status: "failed", sha: "gl-no-ts" });
+    await postGitLabPipeline(app, {
+      id: 8101,
+      status: "running",
+      sha: "gl-with-ts",
+      updated_at: "2026-01-01T10:05:00Z",
+    });
+
+    // 2. Stored row with timestamp rejects equal and older incoming timestamps
+    await postGitLabPipeline(app, {
+      id: 8102,
+      status: "failed",
+      sha: "gl-ts-1",
+      updated_at: "2026-01-01T10:05:00Z",
+    });
+    await postGitLabPipeline(app, {
+      id: 8102,
+      status: "running",
+      sha: "gl-ts-eq",
+      updated_at: "2026-01-01T10:05:00Z",
+    });
+    await postGitLabPipeline(app, {
+      id: 8102,
+      status: "running",
+      sha: "gl-ts-old",
+      updated_at: "2026-01-01T10:01:00Z",
+    });
+
+    // 3. Same explicit run_attempt (1 === 1) rejects terminal regression even with newer updated_at
+    await postGitHubRun(app, {
+      id: 8103,
+      status: "completed",
+      conclusion: "failure",
+      head_sha: "gh-a1",
+      run_attempt: 1,
+      updated_at: "2026-01-01T10:00:00Z",
+    });
+    await postGitHubRun(app, {
+      id: 8103,
+      status: "in_progress",
+      conclusion: null,
+      head_sha: "gh-a1-late",
+      run_attempt: 1,
+      updated_at: "2026-01-01T10:05:00Z",
+    });
+
+    // 4. Older explicit run_attempt (1 < 2) is rejected even with newer updated_at
+    await postGitHubRun(app, {
+      id: 8104,
+      status: "completed",
+      conclusion: "success",
+      head_sha: "gh-a2",
+      run_attempt: 2,
+      updated_at: "2026-01-01T10:10:00Z",
+    });
+    await postGitHubRun(app, {
+      id: 8104,
+      status: "completed",
+      conclusion: "failure",
+      head_sha: "gh-a1-old",
+      run_attempt: 1,
+      updated_at: "2026-01-01T10:20:00Z",
+    });
+
+    const rows = await readPipelineEvents(app);
+    expect(rows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ runId: "8101", status: "failure", commitSha: "gl-no-ts" }),
+        expect.objectContaining({ runId: "8102", status: "failure", commitSha: "gl-ts-1" }),
+        expect.objectContaining({ runId: "8103", status: "failure", commitSha: "gh-a1" }),
+        expect.objectContaining({ runId: "8104", status: "success", commitSha: "gh-a2" }),
+      ]),
+    );
+  });
+
+  it("accepts a newer attempt queued delivery on a legacy non-terminal (in_progress, metadata null) row", async () => {
+    app = await buildApp();
+
+    const legacyInProgress = pipelineRepo.createPipelineEvent({
+      taskId,
+      provider: "github",
+      repo: "waterworkshq/orcy",
+      runId: "8201",
+      status: "in_progress",
+      branch: `mission/${taskId}`,
+      commitSha: "legacy-sha-1",
+    });
+    expect(legacyInProgress.metadata ?? null).toBeNull();
+
+    await postGitHubRun(app, {
+      id: 8201,
+      status: "queued",
+      conclusion: null,
+      head_sha: "rerun-sha-2",
+      run_attempt: 2,
+    });
+    expect(pipelineRepo.getById(legacyInProgress.id)?.status).toBe("queued");
+    expect(pipelineRepo.getById(legacyInProgress.id)?.commitSha).toBe("rerun-sha-2");
+
+    await postGitHubRun(app, {
+      id: 8201,
+      status: "completed",
+      conclusion: "success",
+      head_sha: "rerun-sha-2",
+      run_attempt: 2,
+    });
+    expect(pipelineRepo.getById(legacyInProgress.id)?.status).toBe("success");
+    expect(taskRepo.getTaskById(taskId)!.artifacts.map((a) => a.description)).toEqual(["CI passed"]);
   });
 });

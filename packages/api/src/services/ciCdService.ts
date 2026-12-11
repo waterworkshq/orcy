@@ -264,7 +264,7 @@ function evaluateParentUpdate(
           isNewAttempt: true,
         };
       }
-    } else if (TERMINAL_PIPELINE_STATUSES.has(existing.status) && incomingAttempt >= 2) {
+    } else if (incomingAttempt >= 2) {
       return {
         apply: true,
         nextAttempt: incomingAttempt,
@@ -282,6 +282,14 @@ function evaluateParentUpdate(
     return { apply: false, reason: "stale_timestamp" };
   }
 
+  const sameExplicitAttempt =
+    incomingAttempt !== null && stored.attempt !== null && incomingAttempt === stored.attempt;
+  const hasStrictlyNewerTimestamp =
+    !sameExplicitAttempt &&
+    stored.providerUpdatedAtMs !== null &&
+    incomingUpdatedAtMs !== null &&
+    incomingUpdatedAtMs > stored.providerUpdatedAtMs;
+
   const nextAttempt = incomingAttempt ?? stored.attempt;
   const nextUpdatedAt =
     incomingUpdatedAt !== null &&
@@ -294,10 +302,21 @@ function evaluateParentUpdate(
     if (incomingStatus === existing.status) {
       return { apply: false, reason: "exact_replay" };
     }
+    if (hasStrictlyNewerTimestamp) {
+      return {
+        apply: true,
+        nextAttempt,
+        nextUpdatedAt,
+        isNewAttempt: false,
+      };
+    }
     return { apply: false, reason: "stale_progress" };
   }
 
-  if (PIPELINE_PROGRESS_RANK[incomingStatus] < PIPELINE_PROGRESS_RANK[existing.status]) {
+  if (
+    !hasStrictlyNewerTimestamp &&
+    PIPELINE_PROGRESS_RANK[incomingStatus] < PIPELINE_PROGRESS_RANK[existing.status]
+  ) {
     return { apply: false, reason: "stale_progress" };
   }
 
