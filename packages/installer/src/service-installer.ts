@@ -336,6 +336,16 @@ function uninstallSystemd(ctx: InstallContext, manifestFiles?: readonly Manifest
           throw new Error(`The original path ${original} is occupied.`, { cause: error });
         }
         fs.renameSync(backup, original);
+        // The verified backup is home again; its staging record has served
+        // its purpose. Dropping it lets a retry restage the (possibly since
+        // edited) unit instead of failing on a stale identity. A failed
+        // delete is harmless: the retained record still matches the
+        // restored file, so a retry can restage it.
+        try {
+          fs.unlinkSync(recordPath);
+        } catch {
+          console.warn(`Could not remove staging record ${recordPath}.`);
+        }
       } catch (restoreError) {
         console.error(`Could not restore ${backup}: ${restoreError}. Inspect the backup before retrying.`);
       }

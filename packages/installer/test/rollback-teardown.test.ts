@@ -138,6 +138,12 @@ describe("rollbackJournal service-teardown gate", () => {
     expect(fs.readFileSync(files.defn, "utf-8")).toBe("service-definition\n");
     expect(fs.existsSync(files.wrapper)).toBe(true);
     expect(fs.existsSync(files.apiEntry)).toBe(true);
+    // No staging leftovers: the restored unit's record was dropped with it.
+    expect(fs.readdirSync(path.dirname(files.defn))).toEqual(["orcy-api.service"]);
+
+    // Editing the unit between attempts must not strand the retry on the
+    // stale staging identity.
+    fs.writeFileSync(files.defn, "edited-definition\n", "utf-8");
 
     setExecHook(null);
     const retried = rollbackJournal(ctxFor("linux"), journalFor(files));

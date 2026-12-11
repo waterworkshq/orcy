@@ -254,6 +254,8 @@ describe.skipIf(process.platform === "win32")("wizard --recover teardown at the 
     expect(first.status, first.output).toBe(1);
     expect(first.output).toMatch(/Rollback incomplete/);
     expectPreserved(s);
+    // The staged unit was restored and its staging record dropped with it.
+    expect(fs.readdirSync(path.dirname(s.defn))).toEqual(["orcy-api.service"]);
 
     s.liftFault();
     const retry = s.run();
