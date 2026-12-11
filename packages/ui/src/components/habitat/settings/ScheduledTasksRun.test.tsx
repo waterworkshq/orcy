@@ -152,7 +152,7 @@ it("does not resolve A from an unmatched rejected occurrence response", async ()
   await waitFor(() => expect(run).toHaveBeenNthCalledWith(2, "schedule-1", A));
 });
 
-it.each([[400, "SCHEDULE_RUN_INVALID"], [409, "SCHEDULE_RUN_REJECTED"], [409, "SCHEDULE_RUN_CONFLICT"]] as const)("resolves known rolled-back admission %s/%s rather than retaining an impossible retry", async (status, code) => {
+it.each([[400, "SCHEDULE_RUN_INVALID"], [409, "SCHEDULE_RUN_REJECTED"], [409, "SCHEDULE_RUN_CONFLICT"], [409, "SCHEDULE_SLOTS_EXHAUSTED"]] as const)("resolves known rolled-back admission %s/%s rather than retaining an impossible retry", async (status, code) => {
   run.mockRejectedValueOnce(new ApiError("Fresh admission rejected", status, { code }));
   setup();
   fireEvent.click(await screen.findByRole("button", { name: "Run" }));

@@ -15,7 +15,7 @@ const { mockGetScheduledTaskById, mockGetScheduledTasksByHabitatId, mockCreateSc
   mockCreateScheduledTask: vi.fn<() => any>(() => null),
   mockUpdateScheduledTask: vi.fn<() => any>(() => null),
   mockDeleteScheduledTask: vi.fn<() => any>(() => false),
-  mockCalculateNextRun: vi.fn<() => string>(() => '2026-01-01T01:00:00.000Z'),
+  mockCalculateNextRun: vi.fn<(scheduleType: string, cronExpression: string | null, intervalMinutes: number | null, timezone: string) => string>(() => '2026-01-01T01:00:00.000Z'),
   mockExecuteScheduledTask: vi.fn<(id: string) => any>(() => ({ success: false, error: 'not found' })),
 }));
 
@@ -68,6 +68,9 @@ vi.mock('../repositories/scheduledTask.js', () => ({
 
 vi.mock('../services/scheduledTaskService.js', () => ({
   calculateNextRun: mockCalculateNextRun,
+  calculateNextEligibleRun: (schedule: any) => mockCalculateNextRun(
+    schedule.scheduleType, schedule.cronExpression, schedule.intervalMinutes, schedule.timezone,
+  ),
   executeScheduledTask: mockExecuteScheduledTask,
   // Wiring-only fake of the manual service's current-row authorization seam.
   // scheduledTaskManualRun.test uses real HTTP, SQL.js and the actual writer.

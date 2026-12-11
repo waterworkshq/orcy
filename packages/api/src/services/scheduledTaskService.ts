@@ -75,6 +75,48 @@ export function calculateNextRun(
   return new Date((referenceDate?.getTime() ?? Date.now()) + 60_000).toISOString();
 }
 
+class NextRunCalculationError extends Error {
+  constructor(cause: unknown) {
+    super("Next schedule run calculation failed", { cause });
+  }
+}
+
+const MAX_OCCUPIED_SLOTS_TO_SKIP = 1000;
+
+/**
+ * Computes the next future recurring coordinate that has not already been
+ * reserved. Advancing from each occupied candidate preserves no-backfill
+ * semantics while avoiding a pointer that polling cannot consume again.
+ */
+export function calculateNextEligibleRun(
+  schedule: Pick<ScheduledTask, "id" | "scheduleType" | "cronExpression" | "intervalMinutes" | "timezone">,
+  referenceDate = new Date(),
+  db: ReturnType<typeof getDb> = getDb(),
+): string {
+  let reference = referenceDate;
+  for (let skipped = 0; skipped <= MAX_OCCUPIED_SLOTS_TO_SKIP; skipped++) {
+    let nextRunAt: string;
+    try {
+      nextRunAt = calculateNextRun(
+        schedule.scheduleType,
+        schedule.cronExpression,
+        schedule.intervalMinutes,
+        schedule.timezone,
+        reference,
+      );
+    } catch (error) {
+      throw new NextRunCalculationError(error);
+    }
+    if (schedule.scheduleType === "once" ||
+        !getOccurrenceByScheduleAndDueWithClient(db, schedule.id, nextRunAt)) {
+      return nextRunAt;
+    }
+    reference = new Date(nextRunAt);
+  }
+  throw new AppError(409, "SCHEDULE_SLOTS_EXHAUSTED",
+    "Too many consecutive already-reserved schedule slots to compute the next run");
+}
+
 /** Atomically claims and runs a scheduled task, creating a mission (and its tasks) from the stored template, then publishes an SSE event. Returns `skipped` when another worker already claimed the run. */
 export function executeScheduledTask(id: string): {
   success: boolean;
@@ -173,10 +215,13 @@ export function runScheduledTaskNow(
     const requestedAt = new Date().toISOString();
     let nextRunAt: string;
     try {
-      nextRunAt = calculateNextRun(schedule.scheduleType, schedule.cronExpression, schedule.intervalMinutes, schedule.timezone,
-        new Date(Math.max(Date.now(), dueInstant)));
-    } catch {
-      throw new AppError(400, "SCHEDULE_RUN_INVALID", "The next schedule run is outside the supported date range");
+      nextRunAt = calculateNextEligibleRun(schedule,
+        new Date(Math.max(Date.now(), dueInstant)), db);
+    } catch (error) {
+      if (error instanceof NextRunCalculationError) {
+        throw new AppError(400, "SCHEDULE_RUN_INVALID", "The next schedule run is outside the supported date range");
+      }
+      throw error;
     }
     if (schedule.scheduleType !== "once" &&
         (!Number.isFinite(Date.parse(nextRunAt)) || Date.parse(nextRunAt) <= Math.max(Date.now(), dueInstant))) {
@@ -250,13 +295,8 @@ type ExecuteScheduledTaskResult = {
 function executeScheduledTaskViaPublication(schedule: ScheduledTask): ExecuteScheduledTaskResult {
   const id = schedule.id;
 
-  // 1. Compute the advance target (same calculation as the legacy path).
-  const advanceTarget = calculateNextRun(
-    schedule.scheduleType,
-    schedule.cronExpression,
-    schedule.intervalMinutes,
-    schedule.timezone,
-  );
+  // 1. Compute the next unconsumed advance target from now (no backfill).
+  const advanceTarget = calculateNextEligibleRun(schedule);
 
   // 2. Reserve the occurrence. This owns the schedule advance + one-shot
   //    disable + occurrence insert + coordination-attempt reservation in

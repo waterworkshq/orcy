@@ -128,7 +128,8 @@ function ScheduledTasksView({ habitatId, credential }: ScheduledTasksTabProps & 
       const definitive = err instanceof ApiError && typeof code === 'string' &&
         ((err.status === 400 && code === 'SCHEDULE_RUN_INVALID') ||
           (err.status === 409 && ['SCHEDULE_RUN_STALE', 'SCHEDULE_DISABLED', 'ONCE_SCHEDULE_CONSUMED',
-            'ONCE_SCHEDULE_HISTORY_UNKNOWN', 'SCHEDULE_RUN_REJECTED', 'SCHEDULE_RUN_CONFLICT'].includes(code)));
+            'ONCE_SCHEDULE_HISTORY_UNKNOWN', 'SCHEDULE_RUN_REJECTED', 'SCHEDULE_RUN_CONFLICT',
+            'SCHEDULE_SLOTS_EXHAUSTED'].includes(code)));
       if (definitive) {
         try {
           await invalidateScheduledTasks(true);
