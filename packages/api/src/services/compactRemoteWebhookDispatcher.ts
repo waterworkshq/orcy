@@ -102,8 +102,12 @@ export async function dispatchCompactRemoteEvent(
     }
     if (!secret) {
       // No secret registered (e.g., endpoint was re-enabled after disable
-      // without re-registering). Skip with a delivery record so the host
-      // can see the gap.
+      // without re-registering, or the stored secret cannot be decrypted
+      // after an empty-cache restart). Skip with a delivery record so the
+      // host can see the gap, and report it like other delivery failures:
+      // the fixed reason carries no secret material, and reporting faults
+      // are contained by reportDeliveryFailure so settlement stands.
+      const failureReason = "no secret registered";
       const delivery = deliveryRepo.createRemoteWebhookDelivery({
         endpointId: endpoint.id,
         habitatId: input.habitatId,
@@ -115,10 +119,11 @@ export async function dispatchCompactRemoteEvent(
         delivery.id,
         "failed",
         null,
-        "no secret registered",
+        failureReason,
         1,
       );
       result.failed += 1;
+      reportDeliveryFailure(input.habitatId, endpoint, failureReason);
       continue;
     }
 
