@@ -5,7 +5,7 @@ import type { ScheduledTask } from "../models/index.js";
 import * as scheduledTaskRepo from "../repositories/scheduledTask.js";
 import { getOccurrenceByScheduleAndDueWithClient } from "../repositories/scheduledOccurrences.js";
 import { badRequest, conflictWithCode, notFound } from "../errors.js";
-import { calculateNextRun } from "./scheduledTaskService.js";
+import { calculateNextEligibleRun } from "./scheduledTaskService.js";
 import { parseScheduledAt, validateScheduleConfiguration } from "./scheduledTaskConfiguration.js";
 
 // Timing, operational, and future fields retain the entitlement evidence path.
@@ -75,8 +75,7 @@ export function editScheduledTask(
           effective.scheduleType === "once" && input.scheduledAt !== undefined) {
         update.nextRunAt = effective.scheduleType === "once"
           ? parseScheduledAt(effective.scheduledAt!).toISOString()
-          : calculateNextRun(effective.scheduleType, effective.cronExpression,
-              effective.intervalMinutes, effective.timezone);
+          : calculateNextEligibleRun(effective, new Date(), db);
       }
     }
     if (!consumed && effective.scheduleType === "once" && update.nextRunAt !== undefined &&

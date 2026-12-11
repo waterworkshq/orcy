@@ -303,18 +303,53 @@ export function deleteScheduledTaskWithClient(
 // ---------------------------------------------------------------------------
 
 /**
- * Result of the due-only and manual schedule-advance primitives. Expected
- * CAS decisions return this closed union; unexpected database failures throw.
+ * Result of the schedule-advance primitives. Expected CAS decisions return
+ * this closed union; unexpected database failures throw.
  *
- * - `advanced: true`  — this call's CAS UPDATE matched exactly one row: the
- *                       schedule moved forward (`runCount + 1`, `lastRunAt`
- *                       stamped, `nextRunAt` set to the advance target).
+ * - `advanced: true`  — this call's CAS UPDATE matched exactly one row and
+ *                       moved `nextRunAt` to the advance target. Fresh-run
+ *                       primitives also increment `runCount` and stamp
+ *                       `lastRunAt`; consumed-slot recovery deliberately does not.
  * - `advanced: false` — the function's CAS predicate matched zero rows:
  *                       the schedule is missing, disabled, or no longer
  *                       satisfies that function's due/coordinate condition.
  *                       No mutation.
  */
 export type ScheduleAdvanceResult = { advanced: true } | { advanced: false };
+
+/**
+ * Moves a recurring schedule off a terminal occurrence that already owns the
+ * current coordinate. Unlike a fresh reservation, recovery MUST NOT increment
+ * runCount or stamp lastRunAt: the existing occurrence already accounts for it.
+ * The exact-coordinate CAS makes competing recovery polls pointer-only and
+ * idempotent. Never opens a transaction or emits external effects.
+ */
+export function advanceSchedulePastConsumedOccurrenceWithClient(
+  db: ReturnType<typeof getDb>,
+  id: string,
+  nextRunAt: string,
+  scheduledFor: string,
+  now: string = new Date().toISOString(),
+): ScheduleAdvanceResult {
+  let affected: number;
+  try {
+    db.update(scheduledTasks)
+      .set({ nextRunAt, updatedAt: now })
+      .where(
+        and(
+          eq(scheduledTasks.id, id),
+          eq(scheduledTasks.enabled, true),
+          eq(scheduledTasks.nextRunAt, scheduledFor),
+          lte(scheduledTasks.nextRunAt, now),
+        ),
+      )
+      .run();
+    affected = db.get<{ n: number }>(sql`SELECT changes() AS n`)?.n ?? 0;
+  } catch (err) {
+    throw repositoryUpdateError("scheduledTask", err as Error, id);
+  }
+  return affected === 1 ? { advanced: true } : { advanced: false };
+}
 
 /**
  * Atomically advances a due schedule exactly once: a compare-and-set UPDATE

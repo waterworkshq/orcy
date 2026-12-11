@@ -33,9 +33,10 @@
  * an occurrence, no disable without an advance. The occurrence UNIQUE index
  * (`uq_scheduled_occurrences_schedule_due`) is the idempotency gate: a
  * concurrent same-`(scheduleId, scheduledFor)` reservation surfaces as
- * `{ outcome: "already_exists", advanced: false }` — the winner already
- * advanced the schedule; the loser no-ops the advance (re-advancing would
- * double-count).
+ * `already_exists`. Normally the winner already advanced the schedule and
+ * the loser no-ops. If a terminal occurrence still owns the live pointer,
+ * polling instead performs a pointer-only recovery CAS: no new occurrence,
+ * execution, runCount increment, or lastRunAt update.
  *
  * # T9A-02 — lost-race atomicity (no dangling `reserved` occurrence)
  *
@@ -78,7 +79,7 @@ import {
   type ScheduleRevisionJson,
   type ManualScheduledTrigger,
 } from "./scheduledOccurrences.js";
-import { advanceScheduleOnceWithClient, advanceScheduleManuallyWithClient, disableScheduleWithClient } from "./scheduledTask.js";
+import { advanceScheduleOnceWithClient, advanceScheduleManuallyWithClient, advanceSchedulePastConsumedOccurrenceWithClient, disableScheduleWithClient } from "./scheduledTask.js";
 import { reserveAttemptWithClient } from "./taskCreationAttempts.js";
 import { stableStringify, stableHash } from "@orcy/shared";
 
@@ -257,13 +258,15 @@ export interface ReserveScheduledOccurrenceInput {
  *                      occurrence that this reservation didn't claim); the
  *                      lost-race case now surfaces as the typed `lost_race`
  *                      branch (the tx rolls back, no occurrence persists).
- * - `already_exists` — a concurrent reservation already committed a row for
- *                      this `(scheduleId, scheduledFor)`. The winner advanced
- *                      the schedule; this call no-ops the advance
- *                      (`advanced: false`). The stored occurrence is returned
- *                      UNCHANGED in its current state (reserved / publishing /
- *                      published / rejected) — Phase 3 reads this state to
- *                      decide whether to resume, replay, or no-op.
+ * - `already_exists` — a reservation already committed a row for this
+ *                      `(scheduleId, scheduledFor)`. Normally this no-ops
+ *                      (`advanced: false`). A terminal recurring occurrence
+ *                      still at the live due pointer instead advances only
+ *                      that pointer (`advanced: true` when this call wins the
+ *                      recovery CAS), without counting or executing it again.
+ *                      The stored occurrence is returned UNCHANGED in its
+ *                      current state; nonterminal publication/recovery stays
+ *                      with Phase 3.
  * - `lost_race`      — T9A-02: a FRESH occurrence insert lost the schedule-
  *                      advance CAS to a concurrent different-`scheduledFor`
  *                      reservation. The reservation tx ROLLED BACK — no
@@ -286,7 +289,7 @@ export interface ReserveScheduledOccurrenceInput {
  */
 export type ReserveScheduledOccurrenceResult =
   | { outcome: "created"; occurrence: ScheduledOccurrenceRow; advanced: true }
-  | { outcome: "already_exists"; occurrence: ScheduledOccurrenceRow; advanced: false }
+  | { outcome: "already_exists"; occurrence: ScheduledOccurrenceRow; advanced: boolean }
   | { outcome: "lost_race" }
   | {
       outcome: "rejected";
@@ -310,11 +313,12 @@ export type ReserveScheduledOccurrenceResult =
  *   1. Read the schedule (decision support). Reject if missing.
  *   2. Compute `scheduledFor` (default `schedule.nextRunAt`).
  *   3. Idempotent replay pre-check: if an occurrence already exists for
- *      `(scheduleId, scheduledFor)`, return `already_exists` (the winner
- *      advanced; no-op). This check PRECEDES the schedule due-check so a
- *      same-key retry against a schedule whose `nextRunAt` has already
- *      advanced (the winner moved it forward) still resolves as
- *      `already_exists`, not as `rejected: schedule_not_due`.
+ *      `(scheduleId, scheduledFor)`, return `already_exists`. A terminal
+ *      recurring occurrence still at the live pointer recovers that pointer
+ *      with an exact-coordinate CAS and no execution/count; other existing
+ *      occurrences no-op. This check PRECEDES the schedule due-check so a
+ *      same-key retry still resolves as `already_exists`, not a bogus
+ *      `rejected: schedule_not_due`.
  *   4. For a FRESH pair: require an enabled schedule. Polling requires the
  *      slot to be due (`nextRunAt <= now`); manual admission instead requires
  *      the exact current coordinate (`nextRunAt === scheduledFor`), even if
@@ -369,16 +373,24 @@ export function reserveScheduledOccurrenceWithClient(
 
   const scheduledFor = input.scheduledFor ?? schedule.nextRunAt;
 
-  // 2. Idempotent replay pre-check: if an occurrence already exists for this
-  //    (scheduleId, scheduledFor), return `already_exists` WITHOUT checking
-  //    the schedule's due state. This MUST precede the schedule_not_due
-  //    check: a same-key retry arrives after the winning reservation
-  //    advanced the schedule (so nextRunAt > now), but the occurrence exists
-  //    and the caller needs `already_exists` (not a bogus `rejected`). The
-  //    UNIQUE index in step 4 is still the race defender for the window
-  //    between this read and the INSERT.
+  // 2. Idempotent replay pre-check. This MUST precede schedule_not_due:
+  //    a same-key retry after the winner advanced still needs already_exists.
+  //    A terminal occurrence left at the live pointer is the stale-pointer
+  //    recovery case below. The UNIQUE index remains the insert-race defender.
   const existing = getOccurrenceByScheduleAndDueWithClient(db, input.scheduleId, scheduledFor);
   if (existing) {
+    // A terminal occurrence can still own the live pointer after an older edit
+    // or enable rewound it. Recover the pointer without executing or counting
+    // that occurrence again. Nonterminal occurrences remain owned by the
+    // publication/lease-recovery path, preserving reserved-crash recovery.
+    if (input.admission !== "manual" && schedule.scheduleType !== "once" &&
+        (existing.state === "published" || existing.state === "rejected") &&
+        schedule.nextRunAt === scheduledFor && scheduledFor <= now && input.nextRunAt > scheduledFor) {
+      const recovery = advanceSchedulePastConsumedOccurrenceWithClient(
+        db, input.scheduleId, input.nextRunAt, scheduledFor, now,
+      );
+      return { outcome: "already_exists", occurrence: existing, advanced: recovery.advanced };
+    }
     return { outcome: "already_exists", occurrence: existing, advanced: false };
   }
 
