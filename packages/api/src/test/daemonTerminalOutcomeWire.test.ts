@@ -182,8 +182,8 @@ async function waitFor<T>(read: () => T, accepts: (value: T) => boolean, timeout
   }
 }
 
-/** Claims through the authenticated route, starts the Task, and runs the fixture worker until it exits on its own. */
-async function runWorker(fixture: Fixture, agent: Agent) {
+/** Claims through the authenticated route, starts the Task and launches the fixture worker, which then waits for its exit marker. */
+async function startWorker(fixture: Fixture, agent: Agent) {
   seedTask(fixture, `task for ${agent.type}`);
   const claim = await fixture.apiClient.claimNext(agent.id, fixture.habitatId);
   if (!claim?.daemonSessionId) throw new Error("fixture claim was refused");
@@ -191,9 +191,19 @@ async function runWorker(fixture: Fixture, agent: Agent) {
   const session = await fixture.manager.startSession(claim, agent.id, agent.apiKey, agent.type, fixture.adapterPath, claim.daemonSessionId);
   await waitFor(() => sessionRow(session.id)?.status, (status) => status === "running", 5_000);
   taskStateMachine.startTask(taskId, agent.id);
+  return { taskId, sessionId: session.id, token: taskRepo.getTaskById(taskId)!.executionToken! };
+}
+
+/** Lets the worker exit and waits until the daemon has tried to deliver its outcome. */
+async function finishWorker(fixture: Fixture) {
   writeFileSync(fixture.exitMarker, "");
   await waitFor(() => fixture.completed.length, (count) => count > 0, 5_000);
-  return { taskId, sessionId: session.id, token: taskRepo.getTaskById(taskId)!.executionToken! };
+}
+
+async function runWorker(fixture: Fixture, agent: Agent) {
+  const started = await startWorker(fixture, agent);
+  await finishWorker(fixture);
+  return started;
 }
 
 async function claimStatus(fixture: Fixture, agent: Agent): Promise<number> {
@@ -309,24 +319,57 @@ describe("standalone daemon terminal outcome", () => {
     }
   }, 30_000);
 
-  it("delivers a failed outcome the API refused at first for its length", async () => {
+  it("settles its session on the first attempt when the worker printed more than the API accepts", async () => {
     const fixture = await standUpDaemon("terminal-over-long", {
       terminalIntents: { retryIntervalMs: 100 },
       workerLine: '"x".repeat(10_001) + " key=" + process.env.ORCY_API_KEY',
-      workerExitCode: 1,
+    });
+    try {
+      const [worker, idle] = fixture.agents as Agent[];
+      const { taskId, sessionId } = await runWorker(fixture, worker!);
+      seedTask(fixture, "next task for the idle agent");
+
+      // The first write is already within the API's bound, so nothing is left to retry.
+      await waitFor(() => fixture.proxy.answers, (answers) => answers.length >= 1, 5_000);
+      expect(fixture.proxy.answers).toEqual(["completed:200"]);
+      expect(fixture.proxy.requests).toHaveLength(1);
+      expect(sessionRow(sessionId)).toMatchObject({ status: "completed" });
+      expect(sessionRow(sessionId)!.lastProgress).toHaveLength(10_000);
+      expect(taskRepo.getTaskById(taskId)).toMatchObject({ status: "pending", executionToken: null });
+      expect(await claimStatus(fixture, idle!)).toBe(200);
+      expect(fixture.events).toEqual([]);
+      expect(JSON.parse(retained(fixture))).toEqual([]);
+    } finally {
+      await tearDown(fixture);
+    }
+  }, 30_000);
+
+  it.each([
+    ["echoes its execution token", undefined],
+    ["prints more than 10,000 characters", '"x".repeat(10_001) + " key=" + process.env.ORCY_API_KEY'],
+  ])("sends on the first attempt the same progress it records when the worker %s", async (_case, workerLine) => {
+    const fixture = await standUpDaemon(`terminal-first-send-${workerLine === undefined ? "token" : "long"}`, {
+      terminalIntents: NO_RETRY_SOON,
+      workerLine,
     });
     try {
       const [worker] = fixture.agents as Agent[];
-      const { taskId, sessionId } = await runWorker(fixture, worker!);
+      // The API takes the first write but its acknowledgement is lost, so the record stays to be compared with it.
+      fixture.proxy.arm("lose-ack");
+      const { token, sessionId } = await runWorker(fixture, worker!);
 
-      // The first write carried more progress than the API accepts; the retry carries the capped record.
-      // (The row changes when the API commits; the proxy records the answer a moment later.)
-      await waitFor(() => fixture.proxy.answers, (answers) => answers.length >= 2, 5_000);
-      expect(fixture.proxy.answers).toEqual(["failed:400", "failed:200"]);
-      expect(sessionRow(sessionId)).toMatchObject({ status: "failed" });
-      expect(sessionRow(sessionId)!.lastProgress).toHaveLength(10_000);
-      expect(taskRepo.getTaskById(taskId)).toMatchObject({ status: "failed", executionToken: null });
-      expect(JSON.parse(retained(fixture))).toEqual([]);
+      const first = fixture.proxy.requests[0]!;
+      const recorded = JSON.parse(retained(fixture))[0] as { lastProgress?: string | null };
+      expect(first.lastProgress).toBe(recorded.lastProgress);
+      for (const secret of [worker!.apiKey, token]) {
+        expect(JSON.stringify(first.lastProgress)).not.toContain(secret);
+      }
+      expect(String(first.lastProgress).length).toBeLessThanOrEqual(10_000);
+      expect(sessionRow(sessionId)!.lastProgress).toBe(recorded.lastProgress);
+
+      // The replay of that record is the same text again.
+      expect(await fixture.manager.replayTerminalIntents()).toEqual([]);
+      expect(fixture.proxy.requests[1]!.lastProgress).toBe(recorded.lastProgress);
     } finally {
       await tearDown(fixture);
     }
@@ -389,6 +432,35 @@ describe("standalone daemon terminal outcome", () => {
       expect(taskRepo.getTaskById(taskId)?.status).toBe("failed");
       expect(JSON.parse(retained(fixture))).toEqual([]);
       expect(fixture.events.join("\n")).toMatch(/lost/);
+    } finally {
+      await tearDown(fixture);
+    }
+  }, 30_000);
+
+  it("reports when the API had already ended the session before the worker exited", async () => {
+    const fixture = await standUpDaemon("terminal-ended-earlier", { terminalIntents: NO_RETRY_SOON });
+    try {
+      const [worker] = fixture.agents as Agent[];
+      const { taskId, sessionId } = await startWorker(fixture, worker!);
+
+      // The daemon goes silent past the ghost sweep's ten minutes while its worker still runs: the sweep ends the session itself.
+      getDb().update(daemonInstances)
+        .set({ lastHeartbeatAt: new Date(Date.now() - 11 * 60_000).toISOString() })
+        .where(eq(daemonInstances.id, fixture.daemonId)).run();
+      sweepDaemonSessionOutcomes();
+      const accepted = sessionRow(sessionId)!;
+      expect(accepted.status).toBe("lost");
+
+      // The first attempt meets that row: the earlier result is kept and the daemon says so.
+      await finishWorker(fixture);
+      expect(fixture.completed).toEqual([`${sessionId} completed`]);
+      expect(sessionRow(sessionId)).toEqual(accepted);
+      expect(taskRepo.getTaskById(taskId)?.status).toBe("failed");
+      expect(eventsFor(taskId, "failed")).toHaveLength(1);
+      expect(fixture.events).toEqual([
+        `warn: Session outcome not applied: session ${sessionId} (task ${taskId}) already ended lost on the API, so the recorded completed was dropped.`,
+      ]);
+      expect(JSON.parse(retained(fixture))).toEqual([]);
     } finally {
       await tearDown(fixture);
     }

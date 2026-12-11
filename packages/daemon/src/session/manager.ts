@@ -214,7 +214,8 @@ export class SessionManager implements ISessionManager {
 
   async releaseSession(
     sessionId: string,
-    release = (id: string) => this.sessionUpdater.updateSession(id, { status: "released" }),
+    release = (id: string): Promise<SessionUpdateReceipt | void> =>
+      this.sessionUpdater.updateSession(id, { status: "released" }),
   ): Promise<void> {
     const session = this.sessions.get(sessionId);
     if (!session) return;
@@ -357,28 +358,34 @@ export class SessionManager implements ISessionManager {
    * Writes a terminal status the daemon already knows: every exit, process
    * error, timeout and release. With outcome retention the status is recorded
    * before this attempt, so one the API does not acknowledge is retried and
-   * replayed at the next start instead of being forgotten. Without it the write
-   * stays best-effort, as for the embedded engine.
+   * replayed at the next start instead of being forgotten. The progress is
+   * sanitized once and the same value is recorded and sent first, so the first
+   * attempt and every retry carry the same text. Without retention the write is
+   * exactly what it was, as for the embedded engine.
    */
   private async settleTerminal(
     session: ActiveSession,
     status: SessionStatus,
     lastProgress?: string | null,
-    send: (sessionId: string) => Promise<SessionUpdateReceipt | void> = (sessionId) =>
-      this.sessionUpdater.updateSession(
-        sessionId,
-        lastProgress === undefined ? { status } : { status, lastProgress },
-      ),
+    release?: (sessionId: string) => Promise<SessionUpdateReceipt | void>,
   ): Promise<void> {
     const sessionId = session.daemonSessionId ?? session.id;
-    this.terminalIntents?.retain(sessionId, session.taskId, status, lastProgress, this.executionTokens.get(session));
+    const progress = this.terminalIntents
+      ? this.terminalIntents.retain(sessionId, session.taskId, status, lastProgress, this.executionTokens.get(session))
+      : lastProgress;
+    let receipt: SessionUpdateReceipt | void;
     try {
-      await send(sessionId);
+      receipt = await (release
+        ? release(sessionId)
+        : this.sessionUpdater.updateSession(
+            sessionId,
+            progress === undefined ? { status } : { status, lastProgress: progress },
+          ));
     } catch (error) {
       if (this.terminalIntents?.unacknowledged(sessionId)) this.scheduleTerminalRetry();
       throw error;
     }
-    this.terminalIntents?.discharge(sessionId);
+    this.terminalIntents?.delivered(sessionId, receipt);
   }
 
   private scheduleTerminalRetry(): void {

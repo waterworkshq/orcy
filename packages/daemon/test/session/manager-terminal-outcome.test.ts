@@ -35,6 +35,7 @@ interface SpawnCallbacks {
 }
 
 const SESSION = "daemon-session-1";
+const EXECUTION_TOKEN = "11111111-2222-4333-8444-555555555555";
 
 function makeMockChild() {
   const child = new EventEmitter() as unknown as ChildProcess;
@@ -53,7 +54,7 @@ function makeClaim(worktreeSettings: ClaimResult["worktreeSettings"] = { repoPat
       priority: "high",
       requiredDomain: null,
       requiredCapabilities: [],
-      executionToken: "11111111-2222-4333-8444-555555555555",
+      executionToken: EXECUTION_TOKEN,
     },
     worktreeSettings,
   };
@@ -163,6 +164,46 @@ describe("SessionManager terminal outcomes", () => {
     expect(updateSessionMock).toHaveBeenCalledTimes(1);
   });
 
+  it("sends first the same progress it records, with the execution token removed and the length capped", async () => {
+    manager = build({ terminalIntents: {} });
+    updateSessionMock.mockResolvedValueOnce(undefined);
+    updateSessionMock.mockRejectedValueOnce(new Error("api down"));
+    await start();
+    // A leaky worker: it echoes the execution token from its prompt and prints far more than the API accepts.
+    const printed = `token=${EXECUTION_TOKEN} ${"y".repeat(10_100)}`;
+    callbacks.onStdout(`${printed}\n`);
+    await callbacks.onExit(0, null);
+
+    const sent = (updateSessionMock.mock.calls[1]![1] as { lastProgress: string }).lastProgress;
+    expect(printed.length).toBeGreaterThan(10_000);
+    expect(sent.length).toBeLessThanOrEqual(10_000);
+    expect(sent).not.toContain(EXECUTION_TOKEN);
+    expect(sent).toContain("token=[REDACTED]");
+    expect(record()[0]!.lastProgress).toBe(sent);
+
+    updateSessionMock.mockClear();
+    await manager.replayTerminalIntents();
+    expect(updateSessionMock.mock.calls[0]![1]).toEqual({ status: "completed", lastProgress: sent });
+  });
+
+  it("reports when the first attempt itself meets an earlier terminal result", async () => {
+    manager = build({ terminalIntents: {} });
+    updateSessionMock.mockResolvedValueOnce(undefined);
+    // The sweep had already ended the session as lost before the worker exited.
+    updateSessionMock.mockResolvedValueOnce({ status: "lost" });
+    await start();
+    await callbacks.onExit(0, null);
+
+    expect(manager.activeCount).toBe(0);
+    expect(record()).toEqual([]);
+    expect(events).toEqual([
+      { level: "warn", message: expect.stringContaining("already ended lost on the API, so the recorded completed was dropped") },
+    ]);
+
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(updateSessionMock).toHaveBeenCalledTimes(2);
+  });
+
   it("retains a release the API does not acknowledge at stop, and replays it as it was sent", async () => {
     manager = build({ terminalIntents: {} });
     await start();
@@ -259,9 +300,13 @@ describe("SessionManager terminal outcomes", () => {
     updateSessionMock.mockResolvedValueOnce(undefined);
     updateSessionMock.mockRejectedValueOnce(new Error("api down"));
     const session = await start();
-    await callbacks.onExit(0, null);
+    // Without retention the worker's progress is sent exactly as it was, however long.
+    const printed = "z".repeat(10_100);
+    callbacks.onStdout(`${printed}\n`);
+    await callbacks.onExit(1, null);
 
-    expect(updateSessionMock).toHaveBeenLastCalledWith(SESSION, { status: "completed", lastProgress: session.lastProgress });
+    expect(session.lastProgress).toBe(printed);
+    expect(updateSessionMock).toHaveBeenLastCalledWith(SESSION, { status: "failed", lastProgress: printed });
     expect(existsSync(join(dataDir, TERMINAL_INTENT_FILE))).toBe(false);
 
     await vi.advanceTimersByTimeAsync(120_000);

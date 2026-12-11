@@ -27,6 +27,8 @@ export interface DaemonFaultProxy {
   claims: Array<{ taskId: string; sessionId: string }>;
   /** `${status}:${httpStatus}` for every terminal PATCH the API itself answered, in order. */
   answers: string[];
+  /** The body of every terminal PATCH the daemon sent, in order, faults included. */
+  requests: Array<{ status: string; lastProgress?: unknown }>;
   arm(mode: FaultPlan["mode"], count?: number): void;
   readonly url: string;
   listen(): Promise<void>;
@@ -38,6 +40,7 @@ export function createDaemonFaultProxy(upstreamBaseUrl: string): DaemonFaultProx
   const faults: string[] = [];
   const claims: Array<{ taskId: string; sessionId: string }> = [];
   const answers: string[] = [];
+  const requests: Array<{ status: string; lastProgress?: unknown }> = [];
   const server = createServer(async (incoming, outgoing) => {
     try {
       const chunks: Buffer[] = [];
@@ -48,6 +51,7 @@ export function createDaemonFaultProxy(upstreamBaseUrl: string): DaemonFaultProx
       const status = body.length ? (JSON.parse(body.toString("utf8")) as { status?: string }).status : undefined;
       const terminal = method === "PATCH" && Boolean(status) && TERMINAL_SESSION_STATUSES.has(status!);
       let fault: FaultPlan["mode"] | undefined;
+      if (terminal) requests.push({ status: status as string, lastProgress: (JSON.parse(body.toString("utf8")) as { lastProgress?: unknown }).lastProgress });
       if (terminal && plan && plan.count > 0) {
         fault = plan.mode;
         plan.count -= 1;
@@ -82,6 +86,7 @@ export function createDaemonFaultProxy(upstreamBaseUrl: string): DaemonFaultProx
     faults,
     claims,
     answers,
+    requests,
     arm(mode, count = 1) {
       plan = { mode, count };
     },

@@ -65,6 +65,32 @@ function scrub(progress: string, executionToken?: string): string {
   return executionToken ? progress.split(executionToken).join("[REDACTED]") : progress;
 }
 
+/**
+ * The progress of an outcome as the daemon keeps and sends it: the claim's
+ * execution token removed, credentials redacted, and no longer than the API
+ * accepts. `undefined` and `null` pass through, so an outcome that carries no
+ * progress does not clear what the session row already has and one that
+ * cleared it clears it again on a retry.
+ */
+export function retainedProgress(
+  lastProgress: string | null | undefined,
+  executionToken?: string,
+): string | null | undefined {
+  return typeof lastProgress === "string"
+    ? redact(scrub(lastProgress, executionToken)).slice(0, API_LAST_PROGRESS_LIMIT)
+    : lastProgress;
+}
+
+/**
+ * The record as this module keeps it, whether it was just retained or read
+ * back from disk: only the fields it needs, with its progress sanitized.
+ */
+function sanitized(intent: TerminalIntent, executionToken?: string): TerminalIntent {
+  const { sessionId, taskId, status, recordedAt } = intent;
+  const lastProgress = retainedProgress(intent.lastProgress, executionToken);
+  return { sessionId, taskId, status, recordedAt, ...(lastProgress === undefined ? {} : { lastProgress }) };
+}
+
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -101,8 +127,9 @@ export class TerminalIntentLog {
   /**
    * Records an outcome ahead of its first delivery. A record that cannot be
    * written is reported and skipped: the outcome is still sent once, it just
-   * cannot be retried. The progress is kept free of credentials, including the
-   * claim's `executionToken` should the worker have echoed it.
+   * cannot be retried. Returns the progress to send first — the value the
+   * record holds, with the claim's `executionToken` removed should the worker
+   * have echoed it — so the first send and every retry carry the same text.
    */
   retain(
     sessionId: string,
@@ -110,40 +137,51 @@ export class TerminalIntentLog {
     status: SessionStatus,
     lastProgress?: string | null,
     executionToken?: string,
-  ): void {
-    if (status === "starting" || status === "running") return;
+  ): string | null | undefined {
+    const progress = retainedProgress(lastProgress, executionToken);
+    if (status === "starting" || status === "running") return progress;
     // A session's own earlier record is replaced, never duplicated.
     this.intents = this.intents.filter((intent) => intent.sessionId !== sessionId);
     const oldest = this.intents[0];
     if (this.intents.length >= MAX_TERMINAL_INTENTS && oldest) {
       this.giveUp(oldest, `only ${MAX_TERMINAL_INTENTS} outcomes are kept and a newer one arrived`);
     }
-    const progress = lastProgress == null
-      ? lastProgress
-      : redact(scrub(lastProgress, executionToken)).slice(0, API_LAST_PROGRESS_LIMIT);
-    const intent: TerminalIntent = {
+    const intent = sanitized({
       sessionId,
       taskId,
       status,
       recordedAt: new Date(this.now()).toISOString(),
-      // Absent, not null, when the outcome carries no progress: its update must not clear what the row already has.
       ...(progress === undefined ? {} : { lastProgress: progress }),
-    };
+    });
     this.intents = [...this.intents, intent];
-    if (this.save(this.intents)) return;
+    if (this.save(this.intents)) return progress;
     this.intents.pop();
     this.report(
       "error",
       `Session outcome unresolved: ${status} for session ${sessionId} (task ${taskId}) could not be recorded. ` +
         "It will be sent once and cannot be retried.",
     );
+    return progress;
   }
 
-  /** Forgets an outcome the API acknowledged. */
-  discharge(sessionId: string): void {
-    if (!this.intents.some((intent) => intent.sessionId === sessionId)) return;
-    this.intents = this.intents.filter((intent) => intent.sessionId !== sessionId);
+  /**
+   * Forgets an outcome the API took. Returns, and reports, when the session had
+   * already ended with a different terminal status: the first accepted result
+   * is kept and the recorded one was not applied.
+   */
+  delivered(sessionId: string, receipt: SessionUpdateReceipt | void): boolean {
+    const intent = this.intents.find((candidate) => candidate.sessionId === sessionId);
+    if (!intent) return false;
+    this.intents = this.intents.filter((candidate) => candidate !== intent);
     this.save(this.intents);
+    // First accepted wins: a status the API already ended the session with is kept, the recorded one is not applied.
+    if (typeof receipt !== "object" || receipt.status === intent.status) return false;
+    this.report(
+      "warn",
+      `Session outcome not applied: session ${sessionId} (task ${intent.taskId}) already ended ` +
+        `${receipt.status} on the API, so the recorded ${intent.status} was dropped.`,
+    );
+    return true;
   }
 
   /** Reports an outcome the API did not acknowledge. Returns whether anything is still recorded for the session. */
@@ -186,15 +224,7 @@ export class TerminalIntentLog {
         }
         continue;
       }
-      this.discharge(intent.sessionId);
-      // First accepted wins: a status the API already ended the session with is kept, the recorded one is not applied.
-      if (typeof receipt === "object" && receipt.status !== intent.status) {
-        this.report(
-          "warn",
-          `Session outcome not applied: session ${intent.sessionId} (task ${intent.taskId}) already ended ` +
-            `${receipt.status} on the API, so the recorded ${intent.status} was dropped.`,
-        );
-      } else {
+      if (!this.delivered(intent.sessionId, receipt)) {
         this.report(
           "info",
           `Session outcome acknowledged: ${intent.status} for session ${intent.sessionId} (task ${intent.taskId}).`,
@@ -229,13 +259,16 @@ export class TerminalIntentLog {
       );
       return;
     }
-    this.intents = entries.filter(isTerminalIntent);
-    if (this.intents.length !== entries.length) {
+    const loaded = entries.filter(isTerminalIntent);
+    if (loaded.length !== entries.length) {
       this.report(
         "error",
-        `Session outcomes unresolved: ${entries.length - this.intents.length} unreadable entries in ${this.path} will not be retried.`,
+        `Session outcomes unresolved: ${entries.length - loaded.length} unreadable entries in ${this.path} will not be retried.`,
       );
     }
+    // Whatever wrote the file, what is replayed from it is redacted and capped like a fresh record.
+    this.intents = loaded.map((intent) => sanitized(intent));
+    if (JSON.stringify(this.intents) !== JSON.stringify(loaded)) this.save(this.intents);
     for (const intent of this.intents) {
       if (this.now() - Date.parse(intent.recordedAt) >= TERMINAL_INTENT_RETENTION_MS) {
         this.giveUp(intent, `${RETENTION_HOURS} hours passed without an acknowledgement`);

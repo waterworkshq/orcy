@@ -147,6 +147,50 @@ describe("TerminalIntentLog", () => {
     }
   });
 
+  it("scrubs and caps a hand-written record before replaying it", async () => {
+    const agentKey = "123e4567-e89b-12d3-a456-426614174000-0123456789abcdef0123456789abcdef";
+    const daemonToken = `daemon-${"a".repeat(48)}`;
+    writeFileSync(join(dataDir, TERMINAL_INTENT_FILE), JSON.stringify([
+      { ...recorded("failed", `key=${agentKey} daemon=${daemonToken}`), apiKey: "not-a-field-of-the-record" },
+      recorded("completed", "x".repeat(10_001)),
+      recorded("released", null),
+    ]));
+    const intents = log();
+
+    // Scrubbed as soon as it is read, so nothing waits for a replay to make the record safe.
+    expect(intents.pending.map((intent) => intent.lastProgress)).toEqual(["key=[REDACTED] daemon=[REDACTED]", "x".repeat(10_000), null]);
+    const stored = readFileSync(join(dataDir, TERMINAL_INTENT_FILE), "utf8");
+    expect(stored).not.toContain(agentKey);
+    expect(stored).not.toContain(daemonToken);
+    expect(stored).not.toContain("not-a-field-of-the-record");
+
+    const sent: unknown[] = [];
+    expect(await intents.flush(async (intent) => { sent.push(terminalIntentUpdates(intent)); })).toEqual([]);
+    expect(sent).toEqual([
+      { status: "failed", lastProgress: "key=[REDACTED] daemon=[REDACTED]" },
+      { status: "completed", lastProgress: "x".repeat(10_000) },
+      { status: "released", lastProgress: null },
+    ]);
+    expect(events.map((event) => event.level)).toEqual(["info", "info", "info"]);
+  });
+
+  it("reports when the first attempt itself meets an earlier terminal result", () => {
+    const intents = log();
+    intents.retain("daemon-session-1", "task-1", "completed", "done");
+    // The API took the outcome as sent: nothing to report, nothing left to retry.
+    expect(intents.delivered("daemon-session-1", { status: "completed" })).toBe(false);
+    expect(intents.delivered("daemon-session-1", undefined)).toBe(false);
+    expect(intents.pending).toEqual([]);
+    expect(events).toEqual([]);
+
+    intents.retain("daemon-session-2", "task-2", "completed", "done");
+    expect(intents.delivered("daemon-session-2", { status: "lost" })).toBe(true);
+    expect(intents.pending).toEqual([]);
+    expect(messages("warn")).toEqual([
+      "Session outcome not applied: session daemon-session-2 (task task-2) already ended lost on the API, so the recorded completed was dropped.",
+    ]);
+  });
+
   it("reports when the API kept an earlier terminal result instead of the recorded one", async () => {
     const intents = log();
     intents.retain("daemon-session-1", "task-1", "completed", "done");
@@ -169,6 +213,20 @@ describe("TerminalIntentLog", () => {
       "Session outcome not acknowledged yet: completed for session daemon-session-1 (task task-1). " +
         "It is retried while the daemon runs and replayed at the next start.",
     ]);
+  });
+
+  it("hands back the same sanitized progress it records, for the first send", () => {
+    const intents = log();
+    const agentKey = "123e4567-e89b-12d3-a456-426614174000-0123456789abcdef0123456789abcdef";
+    const executionToken = "11111111-2222-4333-8444-555555555555";
+
+    const progress = intents.retain("daemon-session-1", "task-1", "failed", `key=${agentKey} token=${executionToken} ${"y".repeat(10_100)}`, executionToken);
+
+    expect(progress).toHaveLength(10_000);
+    expect(progress).toContain("key=[REDACTED] token=[REDACTED]");
+    expect(intents.pending[0]!.lastProgress).toBe(progress);
+    expect(intents.retain("daemon-session-2", "task-2", "completed", null)).toBeNull();
+    expect(intents.retain("daemon-session-3", "task-3", "released")).toBeUndefined();
   });
 
   it("keeps credentials, the execution token and over-long progress out of the record", () => {
