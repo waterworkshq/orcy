@@ -75,6 +75,8 @@ export function calculateNextRun(
   return new Date((referenceDate?.getTime() ?? Date.now()) + 60_000).toISOString();
 }
 
+const MAX_OCCUPIED_SLOTS_TO_SKIP = 1000;
+
 /**
  * Computes the next future recurring coordinate that has not already been
  * reserved. Advancing from each occupied candidate preserves no-backfill
@@ -86,7 +88,7 @@ export function calculateNextEligibleRun(
   db: ReturnType<typeof getDb> = getDb(),
 ): string {
   let reference = referenceDate;
-  for (;;) {
+  for (let skipped = 0; skipped <= MAX_OCCUPIED_SLOTS_TO_SKIP; skipped++) {
     const nextRunAt = calculateNextRun(
       schedule.scheduleType,
       schedule.cronExpression,
@@ -100,6 +102,8 @@ export function calculateNextEligibleRun(
     }
     reference = new Date(nextRunAt);
   }
+  throw new AppError(409, "SCHEDULE_SLOTS_EXHAUSTED",
+    "Too many consecutive already-reserved schedule slots to compute the next run");
 }
 
 /** Atomically claims and runs a scheduled task, creating a mission (and its tasks) from the stored template, then publishes an SSE event. Returns `skipped` when another worker already claimed the run. */
@@ -202,7 +206,8 @@ export function runScheduledTaskNow(
     try {
       nextRunAt = calculateNextEligibleRun(schedule,
         new Date(Math.max(Date.now(), dueInstant)), db);
-    } catch {
+    } catch (error) {
+      if (isAppError(error)) throw error;
       throw new AppError(400, "SCHEDULE_RUN_INVALID", "The next schedule run is outside the supported date range");
     }
     if (schedule.scheduleType !== "once" &&

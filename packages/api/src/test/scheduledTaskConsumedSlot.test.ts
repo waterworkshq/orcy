@@ -257,6 +257,57 @@ describe("recurring schedules with a consumed next slot", () => {
     expect(occurrenceSlots(schedule.id)).toEqual([FIRST]);
   });
 
+  it("fails closed at the occupied-slot scan cap without changing the pointer or adding an occurrence", async () => {
+    const schedule = await create("Exhausted slot scan");
+    const occupiedRows = Array.from({ length: 1001 }, (_, index) => ({
+      id: `occupied-${index}`,
+      scheduledTaskId: schedule.id,
+      scheduledFor: new Date(Date.parse(FIRST) + (index + 1) * 60_000).toISOString(),
+      ordinal: index,
+      state: "published" as const,
+    }));
+    for (let offset = 0; offset < occupiedRows.length; offset += 100) {
+      getDb().insert(scheduledOccurrences).values(occupiedRows.slice(offset, offset + 100)).run();
+    }
+    const before = scheduledTaskRepo.getScheduledTaskById(schedule.id)!;
+    expect(occurrenceSlots(schedule.id)).toHaveLength(1001);
+
+    const manual = await app.inject({
+      method: "POST",
+      url: `/api/v1/scheduled-tasks/${schedule.id}/run`,
+      headers,
+      payload: { expectedScheduledFor: FIRST },
+    });
+    expect(manual.statusCode, manual.body).toBe(409);
+    expect(manual.json()).toMatchObject({ code: "SCHEDULE_SLOTS_EXHAUSTED" });
+
+    vi.setSystemTime(new Date(FIRST));
+    const edited = await app.inject({
+      method: "PATCH",
+      url: `/api/v1/scheduled-tasks/${schedule.id}`,
+      headers,
+      payload: { cronExpression: "* * * * *" },
+    });
+    expect(edited.statusCode, edited.body).toBe(409);
+    expect(edited.json()).toMatchObject({ code: "SCHEDULE_SLOTS_EXHAUSTED" });
+
+    const enabled = await app.inject({
+      method: "POST", url: `/api/v1/scheduled-tasks/${schedule.id}/enable`, headers,
+    });
+    expect(enabled.statusCode, enabled.body).toBe(409);
+    expect(enabled.json()).toMatchObject({ code: "SCHEDULE_SLOTS_EXHAUSTED" });
+    expect(scheduledTaskRepo.getScheduledTaskById(schedule.id)).toEqual(before);
+    expect(occurrenceSlots(schedule.id)).toHaveLength(1001);
+
+    const healthy = await create("Healthy row after exhausted scan");
+    vi.setSystemTime(new Date("2026-10-18T12:01:05.000Z"));
+    expect(processDueTasks()).toEqual({ executed: 1, failed: 1 });
+    expect(scheduledTaskRepo.getScheduledTaskById(schedule.id)).toEqual(before);
+    expect(occurrenceSlots(schedule.id)).toHaveLength(1001);
+    expect(scheduledTaskRepo.getScheduledTaskById(healthy.id)).toMatchObject({ runCount: 1, nextRunAt: SECOND });
+    expect(occurrenceSlots(healthy.id)).toEqual([FIRST]);
+  });
+
   it("a changed cadence skips a consumed candidate and does not backfill it", async () => {
     const schedule = await create("Changed cadence", {
       scheduleType: "interval",
