@@ -616,6 +616,8 @@ Rate limiting is a custom in-process middleware (`packages/api/src/middleware/ra
 
 **What it bounds.** `preHandler` runs after a route's declared schema is validated and before the handler. The limiter therefore bounds how often a handler, and any parsing the handler does itself, is reached. It does not bound the work that declared-schema validation does, and on a route that declares a schema that work runs before authentication. The request collection cap (see [Input Validation](#input-validation)) is what bounds validation work; it runs ahead of the limiter on every scope.
 
+**How the tier is selected.** The local `/api/v1` and `/api` scope limiter runs before the route's authentication guard. For those local API URLs, including their plugin-route namespaces, it classifies the presented credential read-only through the same agent-key lookup and JWT verification helpers used by the guards: a recognized agent uses its configured `rateLimitPerMinute` or 60, and a recognized human uses 500. Classification adds at most one indexed agent-key read and no human database read; it never sets the request principal or audit actor, sends a response, or throws. Any malformed, unknown, failed, or unclassifiable credential falls back to 60. The later guard remains the sole identity-admission authority, so a verified credential that authentication or object authorization refuses still consumes its recognized role bucket and keeps the normal refusal. `/sse` does not perform this pre-admission classification, and its admission and limiter ordering are unchanged.
+
 | Dimension | Value |
 |-----------|-------|
 | Window | 60 seconds (sliding) |

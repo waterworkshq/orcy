@@ -4,6 +4,8 @@ import { agents } from '../db/schema/index.js';
 import { eq } from 'drizzle-orm';
 import { logger } from '../lib/logger.js';
 import { rateLimited } from '../errors.js';
+import * as agentService from '../services/agentService.js';
+import { extractAndVerifyJwt } from './jwt-verification.js';
 
 interface RateLimitEntry {
   timestamps: number[];
@@ -41,9 +43,31 @@ function getKey(request: FastifyRequest): string {
 }
 
 function getLimit(request: FastifyRequest): number {
-  if (request.agent) return getAgentRateLimit(request.agent.id);
-  if (request.user) return DEFAULT_HUMAN_LIMIT;
-  return DEFAULT_AGENT_LIMIT;
+  try {
+    if (request.agent) return getAgentRateLimit(request.agent.id);
+    if (request.user) return DEFAULT_HUMAN_LIMIT;
+
+    // The local API scope limiter runs before the route's admission guard.
+    // Classify the presented credential read-only so the role tier is known
+    // without authenticating early or changing the guard's refusal behavior.
+    const url = request.routeOptions.url ?? '';
+    if (url !== '/api' && !url.startsWith('/api/') && url !== '/api/v1' && !url.startsWith('/api/v1/')) {
+      return DEFAULT_AGENT_LIMIT;
+    }
+
+    const apiKey = request.headers['x-agent-api-key'] as string | undefined;
+    if (apiKey) {
+      const agent = agentService.getAgentByApiKey(apiKey);
+      return agent?.rateLimitPerMinute ?? DEFAULT_AGENT_LIMIT;
+    }
+
+    const { user } = extractAndVerifyJwt(request, { allowBearer: true });
+    return user ? DEFAULT_HUMAN_LIMIT : DEFAULT_AGENT_LIMIT;
+  } catch (err) {
+    // Classification is never admission and must never create a new refusal.
+    logger.warn({ err }, 'Failed to classify request rate limit, using default');
+    return DEFAULT_AGENT_LIMIT;
+  }
 }
 
 function cleanup(): void {
