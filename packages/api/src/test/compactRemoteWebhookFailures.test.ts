@@ -30,6 +30,11 @@ import {
   registerEndpointPlaintextSecret,
   type RemoteEventDispatchInput,
 } from "../services/compactRemoteWebhookDispatcher.js";
+import {
+  buildCompactRemoteWebhookPayload,
+  signCompactRemoteWebhookPayload,
+} from "../services/compactRemoteWebhookPayload.js";
+import { encryptSecret } from "../services/secretCrypto.js";
 
 const fetchMock = vi.fn<typeof fetch>();
 const unsubscribers: Array<() => void> = [];
@@ -73,6 +78,43 @@ function addEndpoint(habitatId: string, podId: string) {
   endpointRepo.approveRemoteWebhookEndpoint(endpoint.id, "admin-1");
   endpointRepo.enableRemoteWebhookEndpoint(endpoint.id, "admin-1");
   registerEndpointPlaintextSecret(endpoint.id, "orcy_test_secret");
+  endpointIds.push(endpoint.id);
+  return endpoint;
+}
+
+function withJwtSecret<T>(value: string, fn: () => T): T {
+  const previous = process.env.JWT_SECRET;
+  const restore = () => {
+    if (previous === undefined) delete process.env.JWT_SECRET;
+    else process.env.JWT_SECRET = previous;
+  };
+  process.env.JWT_SECRET = value;
+  try {
+    const result = fn();
+    // Hold the value until an async dispatch settles, not just until it starts.
+    if (result instanceof Promise) return result.finally(restore) as T;
+    restore();
+    return result;
+  } catch (err) {
+    restore();
+    throw err;
+  }
+}
+
+// An enabled endpoint whose persisted secret was encrypted under `jwtSecret`,
+// with an empty plaintext cache — the post-restart state. The caller controls
+// the dispatch-time JWT_SECRET to make the stored secret decryptable or not.
+function addEncryptedEndpoint(habitatId: string, podId: string, jwtSecret: string) {
+  const encryptedSecret = withJwtSecret(jwtSecret, () => encryptSecret("orcy_stored_signing_secret"));
+  const endpoint = endpointRepo.createRemoteWebhookEndpoint({
+    habitatId,
+    remotePodId: podId,
+    url: `https://example.com/webhook/${endpointIds.length}`,
+    events: ["task.assigned"],
+    encryptedSecret,
+  });
+  endpointRepo.approveRemoteWebhookEndpoint(endpoint.id, "admin-1");
+  endpointRepo.enableRemoteWebhookEndpoint(endpoint.id, "admin-1");
   endpointIds.push(endpoint.id);
   return endpoint;
 }
@@ -362,6 +404,183 @@ describe("Compact remote webhook failure visibility", () => {
     expect(ids).toContain("op-admin");        // scoped operator
     expect(ids).not.toContain("other-admin"); // unrelated global admin — the old getAdmins() behavior, now gone
     expect(ids).toContain(gh.participantId);  // habitat-targeted remote pool preserved
+  });
+
+  it("reports an unavailable signing secret once, records one failed delivery, and makes no send request", async () => {
+    const { habitat, pod, endpoint: setupEndpoint, input, received } = setupDispatch();
+    endpointRepo.disableRemoteWebhookEndpoint(setupEndpoint.id);
+    forgetEndpointPlaintextSecret(setupEndpoint.id);
+    // Empty-cache restart with a changed encryption key: the persisted secret
+    // cannot be decrypted, so no send is possible.
+    const endpoint = addEncryptedEndpoint(habitat.id, pod.id, "original-encryption-key-0123456789ab");
+    forgetEndpointPlaintextSecret(endpoint.id);
+
+    const result = await withJwtSecret("changed-encryption-key-0123456789ab", () => dispatchCompactRemoteEvent(input));
+
+    expect(result).toEqual({ dispatched: 0, failed: 1, skipped: 0 });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(deliveryRepo.listRemoteWebhookDeliveriesForEndpoint(endpoint.id)).toEqual([
+      expect.objectContaining({ status: "failed", statusCode: null, responseBody: "no secret registered", attempts: 1 }),
+    ]);
+    expect(received).toEqual([{
+      type: "webhook.delivery_failed",
+      data: { habitatId: habitat.id, endpointId: endpoint.id, endpointUrl: endpoint.url, error: "no secret registered" },
+    }]);
+    const events = notifications(habitat.id);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      eventType: "webhook.delivery_failed",
+      severity: "warning",
+      sourceId: endpoint.id,
+      targetType: "habitat",
+      targetId: habitat.id,
+      payload: { endpointUrl: endpoint.url, error: "no secret registered" },
+    });
+    const deliveries = getDb().select().from(notificationDeliveries).where(eq(notificationDeliveries.eventId, events[0].id)).all();
+    expect(deliveries.map((row) => row.recipientId).sort()).toEqual(getAdmins().map((admin) => admin.id).sort());
+    const serialized = JSON.stringify(received) + JSON.stringify(events) + JSON.stringify(deliveries);
+    expect(serialized).not.toContain("orcy_stored_signing_secret");
+    expect(serialized).not.toContain("original-encryption-key");
+    expect(serialized).not.toContain("changed-encryption-key");
+    expect(serialized).not.toContain("aes:");
+  });
+
+  it("keeps the failed ledger row when SSE reporting throws for an unavailable signing secret", async () => {
+    const { habitat, pod, endpoint: setupEndpoint, input, received } = setupDispatch();
+    endpointRepo.disableRemoteWebhookEndpoint(setupEndpoint.id);
+    forgetEndpointPlaintextSecret(setupEndpoint.id);
+    const endpoint = addEncryptedEndpoint(habitat.id, pod.id, "original-encryption-key-0123456789ab");
+    forgetEndpointPlaintextSecret(endpoint.id);
+    unsubscribers.push(sseBroadcaster.subscribe(habitat.id, () => { throw new Error("subscriber failed"); }));
+
+    const result = await withJwtSecret("changed-encryption-key-0123456789ab", () => dispatchCompactRemoteEvent(input));
+
+    expect(result).toEqual({ dispatched: 0, failed: 1, skipped: 0 });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(received).toHaveLength(1);
+    expect(notifications(habitat.id)).toEqual([
+      expect.objectContaining({ payload: { endpointUrl: endpoint.url, error: "no secret registered" } }),
+    ]);
+    expect(deliveryRepo.listRemoteWebhookDeliveriesForEndpoint(endpoint.id)).toEqual([
+      expect.objectContaining({ status: "failed", statusCode: null, responseBody: "no secret registered", attempts: 1 }),
+    ]);
+  });
+
+  it("keeps the failed ledger row and SSE signal when notification reporting throws for an unavailable signing secret", async () => {
+    const { habitat, pod, endpoint: setupEndpoint, input, received } = setupDispatch();
+    endpointRepo.disableRemoteWebhookEndpoint(setupEndpoint.id);
+    forgetEndpointPlaintextSecret(setupEndpoint.id);
+    const endpoint = addEncryptedEndpoint(habitat.id, pod.id, "original-encryption-key-0123456789ab");
+    forgetEndpointPlaintextSecret(endpoint.id);
+    getDb().run(sql`CREATE TRIGGER reject_notification_delivery BEFORE INSERT ON notification_deliveries BEGIN SELECT RAISE(ABORT, 'notification storage unavailable'); END`);
+
+    const result = await withJwtSecret("changed-encryption-key-0123456789ab", () => dispatchCompactRemoteEvent(input));
+
+    expect(result).toEqual({ dispatched: 0, failed: 1, skipped: 0 });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(received).toEqual([{
+      type: "webhook.delivery_failed",
+      data: { habitatId: habitat.id, endpointId: endpoint.id, endpointUrl: endpoint.url, error: "no secret registered" },
+    }]);
+    expect(notifications(habitat.id)).toEqual([]);
+    expect(deliveryRepo.listRemoteWebhookDeliveriesForEndpoint(endpoint.id)).toEqual([
+      expect.objectContaining({ status: "failed", statusCode: null, responseBody: "no secret registered", attempts: 1 }),
+    ]);
+  });
+
+  it("sends normally for a decryptable stored secret after an empty-cache restart", async () => {
+    const { habitat, pod, endpoint: setupEndpoint, input, received } = setupDispatch();
+    endpointRepo.disableRemoteWebhookEndpoint(setupEndpoint.id);
+    forgetEndpointPlaintextSecret(setupEndpoint.id);
+    const endpoint = addEncryptedEndpoint(habitat.id, pod.id, "original-encryption-key-0123456789ab");
+    forgetEndpointPlaintextSecret(endpoint.id);
+    fetchMock.mockResolvedValue(new Response("accepted", { status: 202 }));
+
+    const result = await withJwtSecret("original-encryption-key-0123456789ab", () => dispatchCompactRemoteEvent(input));
+
+    expect(result).toEqual({ dispatched: 1, failed: 0, skipped: 0 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const init = fetchMock.mock.calls[0][1] as RequestInit;
+    const headers = init.headers as Record<string, string>;
+    const expectedSignature = signCompactRemoteWebhookPayload(
+      buildCompactRemoteWebhookPayload(input.payload),
+      "orcy_stored_signing_secret",
+    );
+    expect(headers["X-Orcy-Remote-Webhook-Signature"]).toBe(expectedSignature);
+    expect(JSON.stringify(init)).not.toContain("orcy_stored_signing_secret");
+    expect(received).toEqual([]);
+    expect(notifications(habitat.id)).toEqual([]);
+    expect(deliveryRepo.listRemoteWebhookDeliveriesForEndpoint(endpoint.id)).toEqual([
+      expect.objectContaining({ status: "success", statusCode: 202, responseBody: "accepted", attempts: 1 }),
+    ]);
+  });
+
+  it("keeps the unavailable-secret report when its status write fails and continues to the next endpoint", async () => {
+    const { habitat, pod, endpoint: setupEndpoint, input, received } = setupDispatch();
+    endpointRepo.disableRemoteWebhookEndpoint(setupEndpoint.id);
+    forgetEndpointPlaintextSecret(setupEndpoint.id);
+    const endpoint = addEncryptedEndpoint(habitat.id, pod.id, "original-encryption-key-0123456789ab");
+    forgetEndpointPlaintextSecret(endpoint.id);
+    // Decryptable under the dispatch-time key: proves the loop reaches the
+    // next endpoint after the first endpoint's settlement write fails.
+    const second = addEncryptedEndpoint(habitat.id, pod.id, "changed-encryption-key-0123456789ab");
+    forgetEndpointPlaintextSecret(second.id);
+    // Reject only the missing-secret settlement write (matched on its fixed
+    // reason); the null-status fallback write can still settle it once,
+    // mirroring the HTTP branch contract.
+    getDb().run(sql`CREATE TRIGGER reject_secret_status BEFORE UPDATE ON remote_webhook_deliveries WHEN NEW.response_body = 'no secret registered' BEGIN SELECT RAISE(ABORT, 'remote ledger unavailable'); END`);
+    fetchMock.mockResolvedValue(new Response("accepted", { status: 202 }));
+
+    const result = await withJwtSecret("changed-encryption-key-0123456789ab", () => dispatchCompactRemoteEvent(input));
+
+    expect(result).toEqual({ dispatched: 1, failed: 1, skipped: 0 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(received).toEqual([{
+      type: "webhook.delivery_failed",
+      data: { habitatId: habitat.id, endpointId: endpoint.id, endpointUrl: endpoint.url, error: "no secret registered" },
+    }]);
+    expect(notifications(habitat.id)).toEqual([
+      expect.objectContaining({ payload: { endpointUrl: endpoint.url, error: "no secret registered" } }),
+    ]);
+    expect(deliveryRepo.listRemoteWebhookDeliveriesForEndpoint(endpoint.id)).toEqual([
+      expect.objectContaining({ status: "failed", statusCode: null, responseBody: "Failed to update remoteWebhookDelivery", attempts: 1 }),
+    ]);
+    expect(deliveryRepo.listRemoteWebhookDeliveriesForEndpoint(second.id)).toEqual([
+      expect.objectContaining({ status: "success", statusCode: 202, responseBody: "accepted", attempts: 1 }),
+    ]);
+  });
+
+  it("still reports and continues when both unavailable-secret settlement writes fail", async () => {
+    const { habitat, pod, endpoint: setupEndpoint, input, received } = setupDispatch();
+    endpointRepo.disableRemoteWebhookEndpoint(setupEndpoint.id);
+    forgetEndpointPlaintextSecret(setupEndpoint.id);
+    const endpoint = addEncryptedEndpoint(habitat.id, pod.id, "original-encryption-key-0123456789ab");
+    forgetEndpointPlaintextSecret(endpoint.id);
+    const second = addEncryptedEndpoint(habitat.id, pod.id, "changed-encryption-key-0123456789ab");
+    forgetEndpointPlaintextSecret(second.id);
+    // Reject both the primary write (fixed reason) and the fallback write
+    // (repository error message): settlement cannot be persisted, so the
+    // row stays pending, but reporting and later endpoints must still run.
+    getDb().run(sql`CREATE TRIGGER reject_both_secret_status BEFORE UPDATE ON remote_webhook_deliveries WHEN NEW.response_body IN ('no secret registered', 'Failed to update remoteWebhookDelivery') BEGIN SELECT RAISE(ABORT, 'remote ledger unavailable'); END`);
+    fetchMock.mockResolvedValue(new Response("accepted", { status: 202 }));
+
+    const result = await withJwtSecret("changed-encryption-key-0123456789ab", () => dispatchCompactRemoteEvent(input));
+
+    expect(result).toEqual({ dispatched: 1, failed: 1, skipped: 0 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(received).toEqual([{
+      type: "webhook.delivery_failed",
+      data: { habitatId: habitat.id, endpointId: endpoint.id, endpointUrl: endpoint.url, error: "no secret registered" },
+    }]);
+    expect(notifications(habitat.id)).toEqual([
+      expect.objectContaining({ payload: { endpointUrl: endpoint.url, error: "no secret registered" } }),
+    ]);
+    expect(deliveryRepo.listRemoteWebhookDeliveriesForEndpoint(endpoint.id)).toEqual([
+      expect.objectContaining({ status: "pending", statusCode: null, responseBody: null, attempts: 0 }),
+    ]);
+    expect(deliveryRepo.listRemoteWebhookDeliveriesForEndpoint(second.id)).toEqual([
+      expect.objectContaining({ status: "success", statusCode: 202, responseBody: "accepted", attempts: 1 }),
+    ]);
   });
 
 });

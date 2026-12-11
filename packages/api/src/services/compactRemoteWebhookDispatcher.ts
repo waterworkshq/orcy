@@ -102,8 +102,12 @@ export async function dispatchCompactRemoteEvent(
     }
     if (!secret) {
       // No secret registered (e.g., endpoint was re-enabled after disable
-      // without re-registering). Skip with a delivery record so the host
-      // can see the gap.
+      // without re-registering, or the stored secret cannot be decrypted
+      // after an empty-cache restart). Skip with a delivery record so the
+      // host can see the gap, and report it like other delivery failures:
+      // the fixed reason carries no secret material, and reporting faults
+      // are contained by reportDeliveryFailure so settlement stands.
+      const failureReason = "no secret registered";
       const delivery = deliveryRepo.createRemoteWebhookDelivery({
         endpointId: endpoint.id,
         habitatId: input.habitatId,
@@ -111,14 +115,37 @@ export async function dispatchCompactRemoteEvent(
         payload: JSON.stringify({ error: "no secret registered for endpoint" }),
         signature: "",
       });
-      deliveryRepo.updateRemoteWebhookDeliveryStatus(
-        delivery.id,
-        "failed",
-        null,
-        "no secret registered",
-        1,
-      );
+      try {
+        deliveryRepo.updateRemoteWebhookDeliveryStatus(
+          delivery.id,
+          "failed",
+          null,
+          failureReason,
+          1,
+        );
+      } catch (err) {
+        // Mirror the HTTP/transport settlement fallback: a failed status
+        // write must not skip the failure report or abort later endpoints.
+        // The fallback write can fail for the same reason as the first
+        // (e.g. the store is unavailable); settlement is already lost then,
+        // so contain it too and let the report below still run.
+        try {
+          deliveryRepo.updateRemoteWebhookDeliveryStatus(
+            delivery.id,
+            "failed",
+            null,
+            (err as Error).message,
+            1,
+          );
+        } catch (fallbackErr) {
+          logger.warn(
+            { err: fallbackErr, habitatId: input.habitatId, endpointId: endpoint.id },
+            "Remote webhook failure settlement fallback failed",
+          );
+        }
+      }
       result.failed += 1;
+      reportDeliveryFailure(input.habitatId, endpoint, failureReason);
       continue;
     }
 
