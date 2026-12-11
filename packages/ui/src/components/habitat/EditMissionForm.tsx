@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { useId, useLayoutEffect, useRef } from "react";
 import {
   releaseAuthoringEnabled,
   titleReady,
@@ -16,6 +16,7 @@ import {
 import { Button } from "../ui/Button.js";
 import { RichTextEditor } from "../ui/RichTextEditor.js";
 import { notify } from "../../lib/toast.js";
+import { useSessionLiveness } from "../../lib/sessionState.js";
 import { useUpdateMission, useHabitat } from "../../lib/useHabitatData.js";
 import { isVersionConflict } from "../../lib/habitatMutations.js";
 import type { MissionWithProgress, TaskPriority } from "../../types/index.js";
@@ -24,6 +25,8 @@ interface EditMissionFormProps {
   open: boolean;
   onClose: () => void;
   mission: MissionWithProgress;
+  /** Identifies the parent's current Edit opening; changes end the prior presentation. */
+  presentationId?: number;
 }
 
 /**
@@ -32,7 +35,22 @@ interface EditMissionFormProps {
  * The PATCH route/schema/service/repo already support every field (incl. release-gate
  * and release-deadline). A 409 VERSION_CONFLICT surfaces a refresh hint.
  */
-export function EditMissionForm({ open, onClose, mission }: EditMissionFormProps) {
+export function EditMissionForm({ open, onClose, mission, presentationId }: EditMissionFormProps) {
+  const isSessionActive = useSessionLiveness();
+  // A save continuation may toast/close only for the presentation that
+  // started it. Dismissing, reopening, a new parent presentation, switching
+  // mission, or unmounting ends that presentation; the mutation and its
+  // cache reconciliation in useUpdateMission are unaffected.
+  const presentationRef = useRef(0);
+  const presentationKeyRef = useRef({ open, missionId: mission.id, presentationId });
+  useLayoutEffect(() => {
+    const prev = presentationKeyRef.current;
+    if (prev.open !== open || prev.missionId !== mission.id || prev.presentationId !== presentationId) {
+      presentationKeyRef.current = { open, missionId: mission.id, presentationId };
+      presentationRef.current++;
+    }
+  }, [open, mission.id, presentationId]);
+  useLayoutEffect(() => () => { presentationRef.current++; }, []);
   const {
     draft,
     title,
@@ -69,11 +87,15 @@ export function EditMissionForm({ open, onClose, mission }: EditMissionFormProps
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!titleReady(draft) || baselineVersion === undefined || baselineMissionId !== mission.id) return;
+    const presentation = presentationRef.current;
+    const isCurrentPresentation = () => presentationRef.current === presentation && isSessionActive();
     try {
       await updateMission.mutateAsync(updateMissionInputFromDraft(draft, baselineVersion, releaseMode, baselineDueAt));
+      if (!isCurrentPresentation()) return;
       notify.success("Mission updated");
       onClose();
     } catch (err) {
+      if (!isCurrentPresentation()) return;
       if (isVersionConflict(err)) notify.error("This mission was edited elsewhere — refresh and try again");
       else notify.error((err as Error).message || "Failed to update mission");
     }
