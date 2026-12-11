@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
 import * as habitatService from "../services/habitatService.js";
+import { exportHabitatManifest } from "../services/habitatManifestExporter.js";
 import { exportQuerySchema, importHabitatSchema } from "../models/schemas.js";
 import { requireHabitatAccess } from "../middleware/team.js";
 import * as anomalyService from "../services/anomalyService.js";
@@ -28,6 +29,7 @@ import { applyDeclaredAuthPolicies } from "../authPolicy.js";
 import { BOARD_REQUEST_COLLECTION_CAP } from "../middleware/requestCollectionCap.js";
 
 const habitatIdParamsSchema = z.object({ habitatId: z.string() });
+const V3_EXPORT_SECTIONS = new Set(["columns", "missions", "comments", "templates", "webhooks"]);
 
 // Permissive body schema for the two import routes. Accepts BOTH:
 //   - v1/v2 inputs via the legacy `importHabitatSchema` (which carries the
@@ -48,6 +50,39 @@ export async function habitatExportRoutes(fastify: FastifyInstance): Promise<voi
     },
     async (request, _reply) => {
       const include = request.query.include.split(",");
+      if (request.query.format === "v3") {
+        const selected = new Set(include.filter((section) => section.length > 0));
+        const unknown = [...selected].filter((section) => !V3_EXPORT_SECTIONS.has(section));
+        if (unknown.length > 0) {
+          throw badRequest(
+            `Unknown v3 export include section(s): ${unknown.join(", ")}. Supported sections: columns, missions, comments, templates, webhooks.`,
+          );
+        }
+        if (selected.has("comments") && !selected.has("missions")) {
+          throw badRequest(
+            "v3 export include=comments requires include=missions because comments cannot outlive replaced Missions or resolve without them",
+          );
+        }
+        if (selected.has("missions") && !selected.has("columns")) {
+          throw badRequest(
+            "v3 export include=missions requires include=columns because Mission columnName resolution uses the artifact's columns domain",
+          );
+        }
+        if (selected.has("columns") && !selected.has("missions")) {
+          throw badRequest(
+            "v3 export include=columns requires include=missions because replacing Columns cannot coexist with preserved Missions",
+          );
+        }
+        await requireHabitatAccess(request, _reply);
+        const manifest = exportHabitatManifest(request.params.habitatId, {
+          mode: "replacement",
+          include,
+        });
+        if (!manifest) {
+          throw notFound("Habitat not found");
+        }
+        return manifest;
+      }
       const result = habitatService.exportHabitat(request.params.habitatId, include);
       if (!result) {
         throw notFound("Habitat not found");
@@ -293,6 +328,7 @@ async function handleManifestImportRequest(
           manifestDigest,
           identityMap: pipelineResult.identityMap,
           preparedDomains: pipelineResult.preparedDomains,
+          nativeCommentParents: true,
           guard: pipelineResult.guard,
           governanceDecisions: pipelineResult.governanceDecisions,
           authority: {

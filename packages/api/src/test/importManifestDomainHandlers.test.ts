@@ -47,7 +47,7 @@ import {
 import {
   templatesHandler,
 } from "../services/importManifest/domainHandlers/templates.js";
-import type { DomainEnvelope, DomainDisposition } from "../services/importManifest/types.js";
+import type { DomainEnvelope, DomainDisposition, TaskPortable } from "../services/importManifest/types.js";
 import type {
   ManifestContext,
   CrossDomainState,
@@ -840,6 +840,35 @@ describe("comments handler", () => {
       expect(result.resolved.comments[0].taskServerId).toBe("task-1");
       expect(result.resolved.comments[0].parentCommentServerId).toBeNull();
       expect(result.resolved.comments[1].parentCommentServerId).toBe("comment-1");
+    }
+  });
+  it("rejects a reply whose explicit parent owner differs", () => {
+    const idMap = createIdentityMap();
+    idMap.sourceToServer.set("t1", "task-1");
+    idMap.sourceToServer.set("t2", "task-2");
+    idMap.sourceToServer.set("c1", "comment-1");
+    idMap.sourceToServer.set("c2", "comment-2");
+    const tasksData: TaskPortable[] = [
+      { sourceId: "t1", missionSourceId: "m1", title: "One", description: "", priority: "medium", requiredDomain: null, requiredCapabilities: [] },
+      { sourceId: "t2", missionSourceId: "m1", title: "Two", description: "", priority: "medium", requiredDomain: null, requiredCapabilities: [] },
+    ];
+    const ctx = baseCtx({ crossDomainState: { tasksEnvelope: envelope(tasksData) } });
+    const validated = {
+      comments: [
+        { ...goodComment, parentRef: { kind: "task" as const, sourceId: "t1" } },
+        {
+          ...goodComment,
+          sourceId: "c2",
+          parentCommentSourceId: "c1",
+          parentRef: { kind: "task" as const, sourceId: "t2" },
+        },
+      ],
+    };
+    const prepared = commentsHandler.prepare(validated, ctx, idMap);
+    const result = commentsHandler.resolveReferences(prepared, ctx, idMap);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.errors.map((error) => error.kind)).toContain("mismatched_parent_comment");
     }
   });
 });

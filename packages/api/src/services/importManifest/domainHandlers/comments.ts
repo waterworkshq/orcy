@@ -1,5 +1,5 @@
 /**
- * comments domain handler — Mission comments (free-form text on Tasks).
+ * comments domain handler — portable Task and Mission comments.
  *
  * # Validation rules (accumulate, never first-error)
  *
@@ -22,15 +22,13 @@
  * Rewrites each comment's `taskSourceId` → the task's server ID (from the
  * idMap, populated by the tasks handler's prepare) and `parentCommentSourceId`
  * → the parent comment's server ID (from the idMap, populated by THIS
- * handler's prepare). ALSO rewrites each comment's parent-mission via a
- * cross-domain lookup against `crossDomainState.tasksEnvelope` (the
- * portable v2 comment is task-scoped; the v3 schema's `missionComments`
- * table is mission-scoped — the resolution bridges the two). Accumulates
- * unresolved-reference errors.
+ * handler's prepare). Explicit native parentRef values resolve to their exact
+ * Task or Mission. Without parentRef, legacy comments retain the historical
+ * cross-domain task-to-Mission projection. Accumulates unresolved-reference errors.
  *
  * @see packages/api/src/services/importManifest/types.ts for CommentPortable.
  */
-import type { CommentPortable, DomainEnvelope } from "../types.js";
+import type { CommentParentRef, CommentPortable, DomainEnvelope } from "../types.js";
 import type {
   AppliedDomain,
   ApplyContext,
@@ -51,6 +49,7 @@ import {
   validationOk,
 } from "../domainHandler.js";
 import { missionComments } from "../../../db/schema/habitat.js";
+import { taskComments } from "../../../db/schema/task.js";
 import type { TaskPublicationDbClient } from "../../../repositories/taskPublication.js";
 
 // ---------------------------------------------------------------------------
@@ -62,6 +61,7 @@ const AUTHOR_TYPES = new Set(["human", "agent", "remote_human", "remote_orcy"]);
 export interface ValidatedComment {
   sourceId: string;
   taskSourceId: string;
+  parentRef?: CommentParentRef;
   parentCommentSourceId: string | null;
   content: string;
   author: { resolvedActorId: string | null; importedAttribution: string };
@@ -79,6 +79,8 @@ export interface PreparedComment {
   commentServerId: string;
   /** The source Task's sourceId (rewritten to a server id in resolveReferences). */
   taskSourceId: string;
+  /** Native v3's explicit parent. Absent preserves the legacy Mission projection. */
+  parentRef?: CommentParentRef;
   /** The resolved Task server id (null until resolveReferences runs). */
   taskServerId: string | null;
   /** The source parent-comment's sourceId (rewritten in resolveReferences). */
@@ -150,7 +152,33 @@ export function validateComments(
       );
     }
 
-    if (typeof e.taskSourceId !== "string" || e.taskSourceId.length === 0) {
+    let parentRef: CommentParentRef | undefined;
+    if (e.parentRef !== undefined) {
+      const candidate = e.parentRef;
+      if (candidate === null || typeof candidate !== "object" || Array.isArray(candidate)) {
+        errs.push(
+          domainError("comments", "invalid_parent_ref", `comments[${i}].parentRef must be a plain object`, {
+            fieldPath: [...fieldPathBase, "parentRef"],
+          }),
+        );
+      } else {
+        const ref = candidate as Record<string, unknown>;
+        if ((ref.kind !== "task" && ref.kind !== "mission") || typeof ref.sourceId !== "string" || ref.sourceId.length === 0) {
+          errs.push(
+            domainError(
+              "comments",
+              "invalid_parent_ref",
+              `comments[${i}].parentRef requires kind task|mission and a non-empty sourceId`,
+              { fieldPath: [...fieldPathBase, "parentRef"] },
+            ),
+          );
+        } else {
+          parentRef = { kind: ref.kind, sourceId: ref.sourceId };
+        }
+      }
+    }
+
+    if (parentRef?.kind !== "mission" && (typeof e.taskSourceId !== "string" || e.taskSourceId.length === 0)) {
       errs.push(
         domainError(
           "comments",
@@ -268,7 +296,8 @@ export function validateComments(
 
     validated.push({
       sourceId: e.sourceId as string,
-      taskSourceId: e.taskSourceId as string,
+      taskSourceId: (e.taskSourceId ?? "") as string,
+      ...(parentRef === undefined ? {} : { parentRef }),
       parentCommentSourceId: (e.parentCommentSourceId ?? null) as string | null,
       content: e.content as string,
       author: {
@@ -303,6 +332,7 @@ export function prepareComments(
       sourceId: c.sourceId,
       commentServerId,
       taskSourceId: c.taskSourceId,
+      ...(c.parentRef === undefined ? {} : { parentRef: c.parentRef }),
       taskServerId: null,
       parentCommentSourceId: c.parentCommentSourceId,
       parentCommentServerId: null,
@@ -345,17 +375,34 @@ export function resolveCommentsReferences(
     }
   }
 
+  const taskSourceIds = new Set(taskToMissionSourceId.keys());
+  const missionSourceIds = new Set<string>();
+  const missionsEnv = ctx.crossDomainState?.missionsEnvelope;
+  if (missionsEnv && Array.isArray(missionsEnv.data)) {
+    for (const mission of missionsEnv.data as Array<{ sourceId?: unknown }>) {
+      if (typeof mission.sourceId === "string") missionSourceIds.add(mission.sourceId);
+    }
+  }
+  const commentsBySourceId = new Map(prepared.comments.map((comment) => [comment.sourceId, comment]));
+
   const resolvedComments: PreparedComment[] = prepared.comments.map((c) => {
-    const taskServerId = idMap.sourceToServer.get(c.taskSourceId);
-    if (taskServerId === undefined) {
-      errors.push(
-        domainError(
-          "comments",
-          "unresolved_task_source_id",
-          `comment '${c.sourceId}' references unknown taskSourceId '${c.taskSourceId}'`,
-          { sourceId: c.sourceId, actual: c.taskSourceId },
-        ),
-      );
+    let taskServerId: string | undefined;
+    if (c.parentRef?.kind !== "mission") {
+      const taskSourceId = c.parentRef?.kind === "task" ? c.parentRef.sourceId : c.taskSourceId;
+      taskServerId =
+        c.parentRef !== undefined && !taskSourceIds.has(taskSourceId)
+          ? undefined
+          : idMap.sourceToServer.get(taskSourceId);
+      if (taskServerId === undefined) {
+        errors.push(
+          domainError(
+            "comments",
+            "unresolved_task_source_id",
+            `comment '${c.sourceId}' references unknown taskSourceId '${taskSourceId}'`,
+            { sourceId: c.sourceId, actual: taskSourceId },
+          ),
+        );
+      }
     }
 
     let parentCommentServerId: string | null = null;
@@ -372,6 +419,22 @@ export function resolveCommentsReferences(
         );
       } else {
         parentCommentServerId = resolved;
+        if (c.parentRef !== undefined) {
+          const parent = commentsBySourceId.get(c.parentCommentSourceId);
+          if (
+            parent?.parentRef?.kind !== c.parentRef.kind ||
+            parent.parentRef.sourceId !== c.parentRef.sourceId
+          ) {
+            errors.push(
+              domainError(
+                "comments",
+                "mismatched_parent_comment",
+                `comment '${c.sourceId}' and its parent must share the same explicit ${c.parentRef.kind} parent`,
+                { sourceId: c.sourceId, actual: c.parentCommentSourceId },
+              ),
+            );
+          }
+        }
       }
     }
 
@@ -380,32 +443,51 @@ export function resolveCommentsReferences(
     // (e.g. a malformed manifest with no tasks envelope), the comment
     // resolves to missionServerId: null and apply surfaces the gap.
     let missionServerId: string | null = null;
-    const missionSourceId = taskToMissionSourceId.get(c.taskSourceId);
-    if (missionSourceId !== undefined) {
-      const resolved = idMap.sourceToServer.get(missionSourceId);
-      if (resolved !== undefined) {
-        missionServerId = resolved;
-      } else {
+    if (c.parentRef?.kind === "mission") {
+      const resolved = missionSourceIds.has(c.parentRef.sourceId)
+        ? idMap.sourceToServer.get(c.parentRef.sourceId)
+        : undefined;
+      if (resolved === undefined) {
         errors.push(
           domainError(
             "comments",
-            "unresolved_mission_for_task",
-            `comment '${c.sourceId}' parent task '${c.taskSourceId}' has unresolved missionSourceId '${missionSourceId}'`,
-            { sourceId: c.sourceId, actual: missionSourceId },
+            "unresolved_mission_source_id",
+            `comment '${c.sourceId}' references unknown missionSourceId '${c.parentRef.sourceId}'`,
+            { sourceId: c.sourceId, actual: c.parentRef.sourceId },
+          ),
+        );
+      } else {
+        missionServerId = resolved;
+      }
+    } else if (c.parentRef === undefined) {
+      // Legacy path: preserve the historical task-to-Mission projection.
+      const missionSourceId = taskToMissionSourceId.get(c.taskSourceId);
+      if (missionSourceId !== undefined) {
+        const resolved = idMap.sourceToServer.get(missionSourceId);
+        if (resolved !== undefined) {
+          missionServerId = resolved;
+        } else {
+          errors.push(
+            domainError(
+              "comments",
+              "unresolved_mission_for_task",
+              `comment '${c.sourceId}' parent task '${c.taskSourceId}' has unresolved missionSourceId '${missionSourceId}'`,
+              { sourceId: c.sourceId, actual: missionSourceId },
+            ),
+          );
+        }
+      } else if (tasksEnv !== undefined) {
+        // tasks envelope WAS populated but the lookup failed — surface as an
+        // error so the apply phase can either skip or fail loudly.
+        errors.push(
+          domainError(
+            "comments",
+            "unresolved_task_for_mission_lookup",
+            `comment '${c.sourceId}' references task '${c.taskSourceId}' which is not present in the tasks envelope`,
+            { sourceId: c.sourceId, actual: c.taskSourceId },
           ),
         );
       }
-    } else if (tasksEnv !== undefined) {
-      // tasks envelope WAS populated but the lookup failed — surface as an
-      // error so the apply phase can either skip or fail loudly.
-      errors.push(
-        domainError(
-          "comments",
-          "unresolved_task_for_mission_lookup",
-          `comment '${c.sourceId}' references task '${c.taskSourceId}' which is not present in the tasks envelope`,
-          { sourceId: c.sourceId, actual: c.taskSourceId },
-        ),
-      );
     }
 
     return {
@@ -427,12 +509,10 @@ export function resolveCommentsReferences(
 // ---------------------------------------------------------------------------
 
 /**
- * Writes the comment rows for `mode:"new"` imports. Each prepared
- * {@link PreparedComment} becomes one INSERT into `mission_comments` on the
- * caller-owned tx client. Comments in v3 are MISSION-scoped — the
- * `resolveCommentsReferences` phase bridges the v2 portable's task-scoped
- * `taskSourceId` into a mission server id (cross-domain lookup against
- * `crossDomainState.tasksEnvelope` + the idMap).
+ * Writes comment rows for `mode:"new"` imports on the caller-owned tx.
+ * Explicit native Task parents insert into `task_comments`; explicit Mission
+ * parents insert into `mission_comments`. Without parentRef, the legacy
+ * task-to-Mission projection remains unchanged.
  *
  * # Topological-order INSERT (the self-referential FK fix — T10C cold-review Finding 2)
  *
@@ -505,7 +585,12 @@ export function applyComments(
     // only on skip.
     for (let i = 0; i < remaining.length;) {
       const c = remaining[i];
-      if (c.missionServerId === null) {
+      if (c.parentRef?.kind === "task" && c.taskServerId === null) {
+        throw new Error(
+          `comments.apply: comment '${c.sourceId}' has unresolved taskServerId — resolveReferences did not run or failed`,
+        );
+      }
+      if (c.parentRef?.kind !== "task" && c.missionServerId === null) {
         throw new Error(
           `comments.apply: comment '${c.sourceId}' has unresolved missionServerId — resolveReferences did not run or failed`,
         );
@@ -519,21 +604,36 @@ export function applyComments(
           ? c.author.resolvedActorId
           : `imported:${c.author.importedAttribution}`;
 
-      tx.insert(missionComments)
-        .values({
-          id: c.commentServerId,
-          missionId: c.missionServerId,
-          parentId: c.parentCommentServerId,
-          authorType: c.authorType,
-          authorId,
-          content: c.content,
-          // `createdAt` carries the portable's `authoredAt` so the row's
-          // timestamp matches the source intent. `updatedAt` matches
-          // `createdAt` (no follow-up edits during apply).
-          createdAt: c.authoredAt,
-          updatedAt: c.authoredAt,
-        })
-        .run();
+      if (c.parentRef?.kind === "task") {
+        tx.insert(taskComments)
+          .values({
+            id: c.commentServerId,
+            taskId: c.taskServerId!,
+            parentId: c.parentCommentServerId,
+            authorType: c.authorType,
+            authorId,
+            content: c.content,
+            createdAt: c.authoredAt,
+            updatedAt: c.authoredAt,
+          })
+          .run();
+      } else {
+        tx.insert(missionComments)
+          .values({
+            id: c.commentServerId,
+            missionId: c.missionServerId!,
+            parentId: c.parentCommentServerId,
+            authorType: c.authorType,
+            authorId,
+            content: c.content,
+            // `createdAt` carries the portable's `authoredAt` so the row's
+            // timestamp matches the source intent. `updatedAt` matches
+            // `createdAt` (no follow-up edits during apply).
+            createdAt: c.authoredAt,
+            updatedAt: c.authoredAt,
+          })
+          .run();
+      }
       insertedIds.add(c.commentServerId);
       committedServerIds.push(c.commentServerId);
       remaining.splice(i, 1);

@@ -115,6 +115,7 @@ import {
   missionComments,
   missions,
   missionTemplates,
+  taskComments,
   taskDependencies,
   taskSubtasks,
   tasks as tasksTable,
@@ -1145,8 +1146,9 @@ function buildRestoreContext(prepared: PreparedImport): {
  * `missions` cascades to mission_deps. `tasks` deletes via parent mission
  * IDs (the tasks table has no habitatId column).
  *
- * For `comments` (mission-scoped via missionComments.missionId), delete via
- * parent mission IDs.
+ * For `comments`, delete Mission comments via parent mission IDs. Explicit
+ * native Task-parent artifacts also delete Task comments via those missions;
+ * legacy artifacts retain the Mission-only cleanup behavior.
  *
  * # F1 (tasks scoped-delete)
  *
@@ -1178,6 +1180,7 @@ function scopedDeleteDomain(
   targetHabitatId: string,
   restore?: { missionIds: Set<string>; taskIds: Set<string> },
   custodyActor?: CustodyActor,
+  includeExplicitTaskComments = false,
 ): void {
   switch (domainName) {
     case "columns":
@@ -1336,6 +1339,17 @@ function scopedDeleteDomain(
           .map((r) => r.id);
         if (missionIds.length > 0) {
           tx.delete(missionComments).where(inArray(missionComments.missionId, missionIds)).run();
+          if (includeExplicitTaskComments) {
+            const taskIds = tx
+              .select({ id: tasksTable.id })
+              .from(tasksTable)
+              .where(inArray(tasksTable.missionId, missionIds))
+              .all()
+              .map((row) => row.id);
+            if (taskIds.length > 0) {
+              tx.delete(taskComments).where(inArray(taskComments.taskId, taskIds)).run();
+            }
+          }
         }
       }
       return;
@@ -1887,6 +1901,7 @@ export function publishImportAggregateWithClient(
               targetHabitatId,
               isRestore ? restoreContext : undefined,
               custodyActor,
+              domainName === "comments" && prepared.nativeCommentParents === true,
             );
           }
         }
@@ -2009,8 +2024,8 @@ export function publishImportAggregateWithClient(
       //     without this pass split, they would INSERT before tasks exist +
       //     fail with `FOREIGN KEY constraint failed` under better-sqlite3's
       //     always-ON FK enforcement; see execution-run drift M3.5).
-      //     `comments` + `templates` do NOT FK on tasks (comments bridge to
-      //     `missionComments.missionId`; templates write `missionTemplates`
+      //     `comments` may FK on tasks (explicit native Task parents) and
+      //     Mission comments ride in the same pass; templates write `missionTemplates`
       //     only) but ride here to preserve the canonical
       //     MANIFEST_DOMAIN_NAMES order with minimal disturbance. Same
       //     disposition semantics as PASS 2a (replace/preserve/reset).

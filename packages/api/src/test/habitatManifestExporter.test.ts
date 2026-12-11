@@ -31,6 +31,7 @@ import {
   missions as missionsTable,
   missionTemplates,
   taskCreationAttempts,
+  taskComments,
   taskCreationEnvelopes,
   taskDependencies,
   taskEvents,
@@ -346,19 +347,17 @@ describe("exportHabitatManifest — round-trip through prepareImport + publishIm
     expect(newDep.dependsOn).toHaveLength(1);
     expect(newDep.dependsOn[0].taskId).toBe(newAlphaTask1.id);
 
-    // Comments: 1 comment survives. The v3 import path writes task-scoped
-    // portable comments into the mission-scoped `missionComments` table
-    // (bridged via the task's parent mission — see comments.apply).
+    // Comments: the native v3 explicit Task parent preserves ownership.
     const db = getDb();
-    const newMissionComments = db
+    const newTaskComments = db
       .select()
-      .from(missionComments)
-      .where(eq(missionComments.missionId, newAlpha.id))
+      .from(taskComments)
+      .where(eq(taskComments.taskId, newAlphaTask1.id))
       .all();
-    expect(newMissionComments).toHaveLength(1);
-    expect(newMissionComments[0].content).toBe("First comment");
-    expect(newMissionComments[0].authorType).toBe("human");
-    expect(newMissionComments[0].authorId).toBe("user-1");
+    expect(newTaskComments).toHaveLength(1);
+    expect(newTaskComments[0].content).toBe("First comment");
+    expect(newTaskComments[0].authorType).toBe("human");
+    expect(newTaskComments[0].authorId).toBe("user-1");
 
     // Templates: 1 default template survives.
     const newTemplates = templateRepo

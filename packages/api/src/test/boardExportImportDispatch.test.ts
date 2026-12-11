@@ -77,6 +77,7 @@ import {
   missionTemplates,
   taskCreationAttempts,
   taskCreationEnvelopes,
+  taskComments,
   taskDependencies,
   taskEvents,
   tasks as tasksTable,
@@ -1080,14 +1081,13 @@ describe("T10C cold-review Finding 3 — full-shape HTTP round-trip with FK ON",
     expect(newDep.dependsOn).toHaveLength(1);
     expect(newDep.dependsOn[0].taskId).toBe(newAlphaTask1.id);
 
-    // Comments: 2 survive (parent + child). The parent-child pair survived
-    // the topological-sort applyComments fix (Finding 2). Query directly
-    // from missionComments (the v3 table).
+    // Comments: 2 survive (parent + child) under the exact remapped Task.
+    // The topological-sort applyComments fix (Finding 2) preserves their link.
     const db = getDb();
     const newComments = db
       .select()
-      .from(missionComments)
-      .where(eq(missionComments.missionId, newAlpha.id))
+      .from(taskComments)
+      .where(eq(taskComments.taskId, newAlphaTask1.id))
       .all();
     expect(newComments).toHaveLength(2);
     const childComment = newComments.find((c) => c.parentId !== null);

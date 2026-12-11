@@ -300,17 +300,28 @@ export interface DependencyPortable {
 }
 
 /**
- * A Mission comment (free-form text attached to a Task). Per the C4
+ * A portable Task or Mission comment. Per the C4
  * absorption table, the v2 `authorId` is RESOLVED at apply time:
  * `author.resolvedActorId` carries a local actor id when known, OR
  * `author.importedAttribution` carries the original (free-form) attribution
  * string for documentation.
  */
+export interface CommentParentRef {
+  kind: "task" | "mission";
+  sourceId: string;
+}
+
 export interface CommentPortable {
   sourceId: string;
   /** The parent Task's structural source ID (NOT a title — the B3
    *  correction). */
   taskSourceId: string;
+  /**
+   * Native v3's explicit comment parent. When omitted, legacy callers retain
+   * the historical task-to-Mission projection. Mission comments use an empty
+   * legacy taskSourceId placeholder and carry their true parent here.
+   */
+  parentRef?: CommentParentRef;
   /** Optional parent comment's structural source ID (for threaded comments). */
   parentCommentSourceId: string | null;
   /** The comment body (markdown). */
