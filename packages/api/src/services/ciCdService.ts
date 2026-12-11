@@ -313,10 +313,7 @@ function evaluateParentUpdate(
     return { apply: false, reason: "stale_progress" };
   }
 
-  if (
-    !hasStrictlyNewerTimestamp &&
-    PIPELINE_PROGRESS_RANK[incomingStatus] < PIPELINE_PROGRESS_RANK[existing.status]
-  ) {
+  if (PIPELINE_PROGRESS_RANK[incomingStatus] < PIPELINE_PROGRESS_RANK[existing.status]) {
     return { apply: false, reason: "stale_progress" };
   }
 

@@ -840,4 +840,31 @@ describe("CI log artifact truth and run ordering (served Fastify + SQL.js)", () 
     ]);
     expect(taskRepo.getTaskById(taskId)!.artifacts.map((a) => a.description)).toEqual(["CI running"]);
   });
+
+  it("does not regress non-terminal in_progress to queued even with a newer updated_at", async () => {
+    app = await buildApp();
+
+    await postGitLabPipeline(app, {
+      id: 8401,
+      status: "running",
+      sha: "gl-running",
+      updated_at: "2026-01-01T10:00:00Z",
+    });
+    // States mapped to "queued" (such as manual/waiting_for_resource) with a newer timestamp
+    // must not regress a non-terminal in_progress run back to queued.
+    await postGitLabPipeline(app, {
+      id: 8401,
+      status: "manual",
+      sha: "gl-manual",
+      updated_at: "2026-01-01T10:05:00Z",
+    });
+
+    const rows = await readPipelineEvents(app);
+    expect(rows).toEqual([
+      expect.objectContaining({ runId: "8401", status: "in_progress", commitSha: "gl-running" }),
+    ]);
+    expect(taskRepo.getTaskById(taskId)!.artifacts.map((a) => a.description)).toEqual([
+      "Pipeline running",
+    ]);
+  });
 });
