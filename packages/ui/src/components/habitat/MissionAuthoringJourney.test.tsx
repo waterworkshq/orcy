@@ -225,12 +225,15 @@ describe("Mission edit stale save (real MissionDetailPage)", () => {
   let patchWrites: Array<Record<string, unknown>>;
   let patchMode: "hold-success" | "hold-conflict" | "success" | "conflict";
   let settlePatch: (() => void) | undefined;
+  let patchSettlers: Array<() => void>;
 
   beforeEach(() => {
     serverMission = { ...base };
     patchWrites = [];
     patchMode = "success";
-    settlePatch = undefined;
+    patchSettlers = [];
+    // Settles the oldest held PATCH, so concurrent held saves settle in order.
+    settlePatch = () => { patchSettlers.shift()?.(); };
     localStorage.removeItem("orcy_token");
     vi.stubGlobal("EventSource", FakeEventSource);
     fetchMock.mockImplementation(async (input, init) => {
@@ -245,8 +248,8 @@ describe("Mission edit stale save (real MissionDetailPage)", () => {
         };
         const conflict = () => new Response(
           JSON.stringify({ error: "Version conflict", code: "VERSION_CONFLICT" }), { status: 409 });
-        if (patchMode === "hold-success") return new Promise<Response>((resolve) => { settlePatch = () => resolve(success()); });
-        if (patchMode === "hold-conflict") return new Promise<Response>((resolve) => { settlePatch = () => resolve(conflict()); });
+        if (patchMode === "hold-success") return new Promise<Response>((resolve) => { patchSettlers.push(() => resolve(success())); });
+        if (patchMode === "hold-conflict") return new Promise<Response>((resolve) => { patchSettlers.push(() => resolve(conflict())); });
         return patchMode === "conflict" ? conflict() : success();
       }
       if (url === "/api/missions/m1/details") {
@@ -318,7 +321,7 @@ describe("Mission edit stale save (real MissionDetailPage)", () => {
     expect(notify.success).not.toHaveBeenCalled();
   });
 
-  it("reopened editor's Save is not held by the abandoned save's pending state", async () => {
+  it("reopened editor's Save is enabled while the abandoned PATCH is held and sends its own PATCH", async () => {
     patchMode = "hold-success";
     renderPage();
     await screen.findAllByText("Original");
@@ -326,10 +329,21 @@ describe("Mission edit stale save (real MissionDetailPage)", () => {
     await dismissAndReopenWithSecondDraft();
     const saveButton = screen.getByRole("button", { name: "Save Changes" }) as HTMLButtonElement;
     expect(saveButton.disabled).toBe(false);
+    // A save from the reopened editor goes out while the first PATCH is held.
+    save();
+    await waitFor(() => expect(patchWrites).toHaveLength(2));
+    expect(patchWrites[1]).toMatchObject({ title: "Second draft", version: 3 });
+    // Settling the abandoned first save is silent and keeps the new draft open.
     await act(async () => { settlePatch?.(); });
     expect(screen.getByRole("dialog", { name: "Edit mission" })).toBeTruthy();
     expect((screen.getByDisplayValue("Second draft") as HTMLInputElement).value).toBe("Second draft");
     expect(notify.success).not.toHaveBeenCalled();
+    expect(notify.error).not.toHaveBeenCalled();
+    // Settling the reopened editor's own save closes it with the success toast.
+    await act(async () => { settlePatch?.(); });
+    await waitFor(() => expect(notify.success).toHaveBeenCalledTimes(1));
+    expect(notify.success).toHaveBeenCalledWith("Mission updated");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(notify.error).not.toHaveBeenCalled();
   });
 
