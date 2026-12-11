@@ -531,6 +531,23 @@ Create a new Habitat from an export document or import manifest.
 **Request:** A legacy `HabitatExportData` payload (see `GET /habitats/:id/export`)
 or a v3 manifest with `mode: "new"`.
 
+For legacy v1/v2 imports on both this route and `POST /habitats/:id/import`, the
+attempt identity combines the parsed legacy content, import mode, replacement
+target, and authenticated actor. Content is hashed in a canonical form with
+object keys sorted recursively, so whitespace and key-order changes still replay;
+new imports have no replacement-target component. An exact retry returns its own
+existing receipt. Different content, mode, replacement target, or actor identifies
+a different attempt; identical bytes are not a create-another-copy feature.
+
+A timestamp-keyed attempt recorded before this content-identity rule replays only
+when its recomputed base resolved-manifest digest, mode, remap policy, mapped
+actor, replacement target, and receipt evidence match the request. Complete
+evidence for a different request proceeds under the new identity. Missing or
+otherwise insufficient historical evidence, and any mismatch in an existing
+current-format row, returns **409 `LEGACY_IMPORT_ATTEMPT_CONFLICT`** before
+reservation or other import writes. The bounded error does not reveal the other
+attempt's Habitat.
+
 For a new Habitat, a `blocks` reference to another Mission and that Mission's
 reciprocal `dependsOn` reference describe one edge. Either declaration is
 sufficient. Legacy exports refer to Missions by title, while v3 manifests use

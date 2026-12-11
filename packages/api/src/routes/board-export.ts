@@ -7,12 +7,13 @@ import { exportQuerySchema, importHabitatSchema } from "../models/schemas.js";
 import { requireHabitatAccess } from "../middleware/team.js";
 import * as anomalyService from "../services/anomalyService.js";
 import { redactSensitiveHeaders } from "../config/integrationSecurity.js";
-import { notFound, badRequest } from "../errors.js";
+import { notFound, badRequest, conflictWithCode } from "../errors.js";
 import { getDb } from "../db/index.js";
 import {
   computeManifestDigest,
   prepareImport,
   runPreflightPipeline,
+  LegacyImportAttemptConflictError,
   type PrepareImportOutcome,
   type PreparedImport,
 } from "../services/importManifest/preflightImport.js";
@@ -283,6 +284,13 @@ async function handleManifestImportRequest(
   } catch (err) {
     if (err instanceof AmbiguousLegacyTitleError) {
       throw ambiguousLegacyTitleErrorToAppError(err);
+    }
+    if (err instanceof LegacyImportAttemptConflictError) {
+      throw conflictWithCode(
+        "LEGACY_IMPORT_ATTEMPT_CONFLICT",
+        "Legacy import attempt identity cannot be established safely; no import was performed.",
+        { reason: err.reason },
+      );
     }
     throw err;
   }
