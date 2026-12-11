@@ -41,5 +41,6 @@ export interface PipelineEvent {
   status: PipelineEventStatus;
   branch: string;
   commitSha: string | null;
+  metadata?: Record<string, unknown> | null;
   createdAt: string;
 }
