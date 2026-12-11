@@ -285,7 +285,9 @@ async function runWizard(ctx: InstallContext, opts: WizardOptions): Promise<void
             console.error(
               "  Rollback incomplete — journal preserved. Re-run to retry or remove the journal manually.",
             );
-            return;
+            throw new Error(
+              "Rollback incomplete — journal preserved. Re-run to retry or remove the journal manually.",
+            );
           }
           discardJournal();
         } else {
@@ -308,7 +310,9 @@ async function runWizard(ctx: InstallContext, opts: WizardOptions): Promise<void
             console.error(
               "  Rollback incomplete — aborting recovery (journal preserved). Re-run to retry.",
             );
-            return;
+            throw new Error(
+              "Rollback incomplete — aborting recovery (journal preserved). Re-run to retry.",
+            );
           }
           discardJournal();
         }
