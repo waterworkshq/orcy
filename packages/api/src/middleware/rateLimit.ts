@@ -52,7 +52,20 @@ function classificationContext(request: FastifyRequest): string | undefined {
     return undefined;
   }
   const policy = resolveEffectiveAuthPolicy(request.routeOptions?.config);
-  return policy === undefined ? undefined : `local:${formatEffectivePolicy(policy)}`;
+  if (policy === undefined) return undefined;
+
+  // A human-only route's bucket can still be keyed by a stray agent header.
+  // Include the credential that actually determines the tier so another
+  // Bearer value cannot inherit a cached classification in that bucket.
+  const apiKey = request.headers['x-agent-api-key'];
+  const authorization = request.headers.authorization;
+  const credential =
+    policy === 'human'
+      ? authorization
+      : policy === 'local_actor'
+        ? apiKey ?? authorization
+        : apiKey;
+  return JSON.stringify([`local:${formatEffectivePolicy(policy)}`, credential ?? null]);
 }
 
 function getLimit(request: FastifyRequest): number {
@@ -114,22 +127,18 @@ export async function perAgentRateLimit(
   entry.timestamps = entry.timestamps.filter(ts => ts > windowStart);
 
   // Reuse only the same local policy context's fresh classification. SSE and
-  // other scopes neither consume nor overwrite it. Once the known limit is
-  // exhausted, refuse without repeating credential work even after its age
-  // has crossed the refresh boundary.
+  // other scopes neither consume nor overwrite it. An exhausted fresh bucket
+  // refuses without credential work; expiry forces one reclassification even
+  // when sustained refusals have kept the bucket exhausted.
   const context = classificationContext(request);
   const canReuse =
     context !== undefined &&
     entry.classificationContext === context &&
-    entry.classifiedLimit !== undefined;
-  let limit: number;
-  if (canReuse && entry.timestamps.length >= entry.classifiedLimit!) {
-    limit = entry.classifiedLimit!;
-  } else if (
-    canReuse &&
+    entry.classifiedLimit !== undefined &&
     entry.classifiedAt !== undefined &&
-    now - entry.classifiedAt <= WINDOW_MS
-  ) {
+    now - entry.classifiedAt <= WINDOW_MS;
+  let limit: number;
+  if (canReuse) {
     limit = entry.classifiedLimit!;
   } else {
     limit = getLimit(request);

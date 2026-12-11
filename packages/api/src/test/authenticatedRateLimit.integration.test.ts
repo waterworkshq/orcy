@@ -305,6 +305,21 @@ describe("authenticated local API rate limits", () => {
     });
     expect(agentOnly.statusCode).toBe(200);
     expect(agentOnly.headers["x-ratelimit-limit"]).toBe("7");
+
+    // The raw bucket key is still the stray agent key on the human-only
+    // route. A different invalid Bearer must not inherit its cached human tier.
+    const invalidHuman = await app.inject({
+      method: "PATCH",
+      url: `${prefix}/agents/${agent.id}`,
+      headers: {
+        ...bearer(`invalid-${randomUUID()}`),
+        ...agentKey(agent.apiKey),
+        "content-type": "application/json",
+      },
+      payload: "{}",
+    });
+    expect(invalidHuman.statusCode).toBe(401);
+    expect(invalidHuman.headers["x-ratelimit-limit"]).toBe("60");
   });
 
   it("does not classify credentials on a non-admission registration route", async () => {
@@ -352,17 +367,42 @@ describe("authenticated local API rate limits", () => {
     expect(pluginAgent.headers.deprecation).toBe("true");
   });
 
-  it("refreshes a cached agent tier after at most one minute", async () => {
-    const agent = agentFixture(7);
-    expectHeaders(await listAgents("/api/v1", agentKey(agent.apiKey)), 7, 6);
-    agentRepo.updateAgent(agent.id, { rateLimitPerMinute: 9 });
-
-    // A live bucket reuses its classification instead of reading every time.
-    expectHeaders(await listAgents("/api/v1", agentKey(agent.apiKey)), 7, 5);
+  it("refreshes an exhausted cached agent tier after at most one minute", async () => {
+    const agent = agentFixture(1);
+    expectHeaders(await listAgents("/api/v1", agentKey(agent.apiKey)), 1, 0);
+    const classifiedAt = Date.now();
 
     vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(Date.now() + 60_001);
+    vi.setSystemTime(classifiedAt + 30_000);
+    // Keep a recent refused timestamp so the bucket is still exhausted when
+    // the classification expires; stale reuse would incorrectly stay at 429.
+    expect((await listAgents("/api/v1", agentKey(agent.apiKey))).statusCode).toBe(429);
+    agentRepo.updateAgent(agent.id, { rateLimitPerMinute: 9 });
+
+    vi.setSystemTime(classifiedAt + 60_001);
+    expect(Date.now() - classifiedAt).toBe(60_001);
+    expect(agentRepo.getAgentById(agent.id)?.rateLimitPerMinute).toBe(9);
+    expectHeaders(await listAgents("/api/v1", agentKey(agent.apiKey)), 9, 7);
+    vi.useRealTimers();
+  });
+
+  it("applies a lowered agent limit to an exhausted bucket past the classification boundary", async () => {
+    const agent = agentFixture(9);
     expectHeaders(await listAgents("/api/v1", agentKey(agent.apiKey)), 9, 8);
+    const classifiedAt = Date.now();
+
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(classifiedAt + 30_000);
+    agentRepo.updateAgent(agent.id, { rateLimitPerMinute: 2 });
+    for (let request = 0; request < 10; request += 1) {
+      await listAgents("/api/v1", agentKey(agent.apiKey));
+    }
+
+    vi.setSystemTime(classifiedAt + 60_001);
+    const response = await listAgents("/api/v1", agentKey(agent.apiKey));
+    expect(response.statusCode).toBe(429);
+    expectHeaders(response, 2, 0);
+    expect(Number(response.headers["retry-after"])).toBeGreaterThan(0);
     vi.useRealTimers();
   });
 });
