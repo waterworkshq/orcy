@@ -6,9 +6,13 @@ import { logger } from '../lib/logger.js';
 import { rateLimited } from '../errors.js';
 import * as agentService from '../services/agentService.js';
 import { extractAndVerifyJwt } from './jwt-verification.js';
+import { formatEffectivePolicy, resolveEffectiveAuthPolicy } from '../authPolicy.js';
 
 interface RateLimitEntry {
   timestamps: number[];
+  classifiedLimit?: number;
+  classifiedAt?: number;
+  classificationContext?: string;
 }
 
 const DEFAULT_AGENT_LIMIT = 60;
@@ -42,27 +46,38 @@ function getKey(request: FastifyRequest): string {
   return `ip:${request.ip}`;
 }
 
+function classificationContext(request: FastifyRequest): string | undefined {
+  const url = request.routeOptions?.url ?? '';
+  if (url !== '/api' && !url.startsWith('/api/') && url !== '/api/v1' && !url.startsWith('/api/v1/')) {
+    return undefined;
+  }
+  const policy = resolveEffectiveAuthPolicy(request.routeOptions?.config);
+  return policy === undefined ? undefined : `local:${formatEffectivePolicy(policy)}`;
+}
+
 function getLimit(request: FastifyRequest): number {
   try {
     if (request.agent) return getAgentRateLimit(request.agent.id);
     if (request.user) return DEFAULT_HUMAN_LIMIT;
 
     // The local API scope limiter runs before the route's admission guard.
-    // Classify the presented credential read-only so the role tier is known
+    // Classify only a credential accepted by the route's policy, read-only and
     // without authenticating early or changing the guard's refusal behavior.
-    const url = request.routeOptions.url ?? '';
-    if (url !== '/api' && !url.startsWith('/api/') && url !== '/api/v1' && !url.startsWith('/api/v1/')) {
-      return DEFAULT_AGENT_LIMIT;
-    }
-
+    if (classificationContext(request) === undefined) return DEFAULT_AGENT_LIMIT;
+    const policy = resolveEffectiveAuthPolicy(request.routeOptions.config);
     const apiKey = request.headers['x-agent-api-key'] as string | undefined;
-    if (apiKey) {
+
+    if ((policy === 'agent' || policy === 'local_actor') && apiKey) {
       const agent = agentService.getAgentByApiKey(apiKey);
       return agent?.rateLimitPerMinute ?? DEFAULT_AGENT_LIMIT;
     }
+    if (policy === 'agent') return DEFAULT_AGENT_LIMIT;
 
-    const { user } = extractAndVerifyJwt(request, { allowBearer: true });
-    return user ? DEFAULT_HUMAN_LIMIT : DEFAULT_AGENT_LIMIT;
+    if (policy === 'human' || policy === 'local_actor') {
+      const { user } = extractAndVerifyJwt(request, { allowBearer: true });
+      return user ? DEFAULT_HUMAN_LIMIT : DEFAULT_AGENT_LIMIT;
+    }
+    return DEFAULT_AGENT_LIMIT;
   } catch (err) {
     // Classification is never admission and must never create a new refusal.
     logger.warn({ err }, 'Failed to classify request rate limit, using default');
@@ -87,7 +102,6 @@ export async function perAgentRateLimit(
   reply: FastifyReply
 ): Promise<void> {
   const key = getKey(request);
-  const limit = getLimit(request);
   const now = Date.now();
   const windowStart = now - WINDOW_MS;
 
@@ -98,6 +112,34 @@ export async function perAgentRateLimit(
   }
 
   entry.timestamps = entry.timestamps.filter(ts => ts > windowStart);
+
+  // Reuse only the same local policy context's fresh classification. SSE and
+  // other scopes neither consume nor overwrite it. Once the known limit is
+  // exhausted, refuse without repeating credential work even after its age
+  // has crossed the refresh boundary.
+  const context = classificationContext(request);
+  const canReuse =
+    context !== undefined &&
+    entry.classificationContext === context &&
+    entry.classifiedLimit !== undefined;
+  let limit: number;
+  if (canReuse && entry.timestamps.length >= entry.classifiedLimit!) {
+    limit = entry.classifiedLimit!;
+  } else if (
+    canReuse &&
+    entry.classifiedAt !== undefined &&
+    now - entry.classifiedAt <= WINDOW_MS
+  ) {
+    limit = entry.classifiedLimit!;
+  } else {
+    limit = getLimit(request);
+    if (context !== undefined) {
+      entry.classifiedLimit = limit;
+      entry.classifiedAt = now;
+      entry.classificationContext = context;
+    }
+  }
+
   entry.timestamps.push(now);
 
   const remaining = Math.max(0, limit - entry.timestamps.length);

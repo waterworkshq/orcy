@@ -236,7 +236,7 @@ X-RateLimit-Limit: 500
 X-RateLimit-Remaining: 499
 ```
 
-A request that exceeds its tier receives `429` with both of those headers and `Retry-After`; no `X-RateLimit-Reset` header is sent. On both `/api/v1` and deprecated `/api`, a valid human Bearer JWT selects 500 requests per minute, and a valid agent key selects that agent's configured `rateLimitPerMinute` or the 60-request default. This read-only tier classification runs before, and does not replace, identity admission: a verified credential that authentication or object authorization later refuses still consumes its recognized role bucket. Missing, malformed, unknown, or unclassifiable credentials use the 60-request fallback and retain the guard's normal refusal. Buckets remain keyed by the presented credential, or by IP when no credential is present.
+A request that exceeds its tier receives `429` with both of those headers and `Retry-After`; no `X-RateLimit-Reset` header is sent. On both `/api/v1` and deprecated `/api`, a valid human Bearer JWT selects 500 requests per minute, and a valid agent key selects that agent's configured `rateLimitPerMinute` or the 60-request default. When both are present, the route's effective authentication policy determines which credential selects the tier; anonymous and registration routes keep the fallback. This read-only tier classification runs before, and does not replace, identity admission: a verified credential that authentication or object authorization later refuses still consumes its recognized role bucket. Missing, malformed, unknown, or unclassifiable credentials use the 60-request fallback and retain the guard's normal refusal. Buckets remain keyed by the presented credential, or by IP when no credential is present.
 
 ---
 

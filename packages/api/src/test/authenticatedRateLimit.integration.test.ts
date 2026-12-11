@@ -67,11 +67,18 @@ beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "orcy-authenticated-rate-limit-"));
   await initDb(join(dir, "http.sqlite"));
   app = await createHttpApplication({ logger: false });
-  await app.installPluginRoutes([]);
+  await app.installPluginRoutes([{
+    pluginId: "rate-limit-fixture",
+    routeId: "status",
+    method: "GET",
+    path: "/status",
+    handler: () => ({ status: 200, body: { ok: true } }),
+  }]);
   await app.finalize();
 }, 120_000);
 
 afterEach(async () => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   try {
     await app?.close();
@@ -194,8 +201,10 @@ describe("authenticated local API rate limits", () => {
 
     expect((await injectHeartbeat()).statusCode).toBe(200);
     const heartbeat = vi.spyOn(agentService, "heartbeat");
+    const lookup = vi.spyOn(agentService, "getAgentByApiKey");
     const flooded = await injectHeartbeat();
     expect(flooded.statusCode).toBe(429);
+    expect(lookup).not.toHaveBeenCalled();
     expect(heartbeat).not.toHaveBeenCalled();
   });
 
@@ -205,7 +214,7 @@ describe("authenticated local API rate limits", () => {
     expectHeaders(response, 60, 59);
   });
 
-  it.each(PREFIXES)("counts a verified human in the human tier when an agent-only guard refuses it on %s", async (prefix) => {
+  it.each(PREFIXES)("keeps a credential outside the route policy on the fallback tier on %s", async (prefix) => {
     const agent = agentFixture();
     const response = await app.inject({
       method: "POST",
@@ -215,8 +224,8 @@ describe("authenticated local API rate limits", () => {
     });
     expect(response.statusCode).toBe(401);
     expect(response.json()).toMatchObject({ code: "UNAUTHORIZED" });
-    expect(response.headers["x-ratelimit-limit"]).toBe("500");
-    expect(response.headers["x-ratelimit-remaining"]).toBe("499");
+    expect(response.headers["x-ratelimit-limit"]).toBe("60");
+    expect(response.headers["x-ratelimit-remaining"]).toBe("59");
   });
 
   it("falls back without throwing when credential classification fails", async () => {
@@ -244,15 +253,116 @@ describe("authenticated local API rate limits", () => {
       return prepare.mock.calls.map(([sql]) => sql).filter((sql) => sql.includes('from "agents"'));
     };
 
-    // Agent: one key lookup in classification, the same guard lookup, then
-    // the route's list read. Classification adds exactly the first one.
-    const agentReads = await read(agentKey(agent.apiKey));
-    expect(agentReads).toHaveLength(3);
-    expect(agentReads.slice(0, 2).every((sql) => sql.includes('"api_key"'))).toBe(true);
+    // First agent request: one key lookup in classification, the same guard
+    // lookup, then the route's list read.
+    const firstAgentReads = await read(agentKey(agent.apiKey));
+    expect(firstAgentReads).toHaveLength(3);
+    expect(firstAgentReads.slice(0, 2).every((sql) => sql.includes('"api_key"'))).toBe(true);
 
-    // Human: JWT verification is non-DB; only the route's list read remains.
-    const humanReads = await read(bearer(human));
-    expect(humanReads).toHaveLength(1);
-    expect(humanReads[0]).not.toContain('"api_key"');
+    // Following request: the fresh bucket classification is reused, leaving
+    // only the unchanged guard lookup and route read.
+    const followingAgentReads = await read(agentKey(agent.apiKey));
+    expect(followingAgentReads).toHaveLength(2);
+    expect(followingAgentReads[0]).toContain('"api_key"');
+    expect(followingAgentReads[1]).not.toContain('"api_key"');
+
+    // Human: JWT verification is non-DB on both requests; only the route read.
+    const firstHumanReads = await read(bearer(human));
+    const followingHumanReads = await read(bearer(human));
+    expect(firstHumanReads).toHaveLength(1);
+    expect(followingHumanReads).toHaveLength(1);
+    expect(firstHumanReads[0]).not.toContain('"api_key"');
+  });
+
+  it.each(PREFIXES)("uses the route policy for dual-credential requests on %s", async (prefix) => {
+    const agent = agentFixture(7);
+    const human = humanToken("admin");
+
+    const humanOnly = await app.inject({
+      method: "PATCH",
+      url: `${prefix}/agents/${agent.id}`,
+      headers: {
+        ...bearer(human),
+        ...agentKey(agent.apiKey),
+        "content-type": "application/json",
+      },
+      payload: "{}",
+    });
+    expect(humanOnly.statusCode).toBe(200);
+    expect(humanOnly.headers["x-ratelimit-limit"]).toBe("500");
+
+    // The local-actor/agent guard gives the key precedence; do not globally
+    // prefer Bearer and strand an admitted agent on the human tier.
+    const agentOnly = await app.inject({
+      method: "POST",
+      url: `${prefix}/agents/${agent.id}/heartbeat`,
+      headers: {
+        ...bearer(human),
+        ...agentKey(agent.apiKey),
+        "content-type": "application/json",
+      },
+      payload: "{}",
+    });
+    expect(agentOnly.statusCode).toBe(200);
+    expect(agentOnly.headers["x-ratelimit-limit"]).toBe("7");
+  });
+
+  it("does not classify credentials on a non-admission registration route", async () => {
+    const agent = agentFixture(7);
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/v1/agents",
+      headers: {
+        ...agentKey(agent.apiKey),
+        "x-registration-token": process.env.ORCY_REGISTRATION_TOKEN!,
+        "content-type": "application/json",
+      },
+      payload: JSON.stringify({ name: `registered-${randomUUID()}`, type: "claude-code", domain: "fullstack" }),
+    });
+    expect(response.statusCode).toBe(201);
+    expectHeaders(response, 60, 59);
+  });
+
+  it("keeps SSE at the fallback tier while plugin routes use role tiers", async () => {
+    const human = humanToken();
+    const realtime = await app.inject({
+      method: "GET",
+      url: `/sse/habitats/${randomUUID()}/stream`,
+      headers: bearer(human),
+    });
+    expect(realtime.statusCode).toBe(404);
+    expect(realtime.headers["x-ratelimit-limit"]).toBe("60");
+
+    const pluginHuman = await app.inject({
+      method: "GET",
+      url: "/api/v1/plugins/rate-limit-fixture/status",
+      headers: bearer(human),
+    });
+    expect(pluginHuman.statusCode).toBe(200);
+    expect(pluginHuman.headers["x-ratelimit-limit"]).toBe("500");
+
+    const agent = agentFixture(7);
+    const pluginAgent = await app.inject({
+      method: "GET",
+      url: "/api/plugins/rate-limit-fixture/status",
+      headers: agentKey(agent.apiKey),
+    });
+    expect(pluginAgent.statusCode).toBe(200);
+    expect(pluginAgent.headers["x-ratelimit-limit"]).toBe("7");
+    expect(pluginAgent.headers.deprecation).toBe("true");
+  });
+
+  it("refreshes a cached agent tier after at most one minute", async () => {
+    const agent = agentFixture(7);
+    expectHeaders(await listAgents("/api/v1", agentKey(agent.apiKey)), 7, 6);
+    agentRepo.updateAgent(agent.id, { rateLimitPerMinute: 9 });
+
+    // A live bucket reuses its classification instead of reading every time.
+    expectHeaders(await listAgents("/api/v1", agentKey(agent.apiKey)), 7, 5);
+
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 60_001);
+    expectHeaders(await listAgents("/api/v1", agentKey(agent.apiKey)), 9, 8);
+    vi.useRealTimers();
   });
 });
