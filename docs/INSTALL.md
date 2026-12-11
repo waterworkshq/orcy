@@ -152,7 +152,9 @@ teardown is denied or cannot be confirmed, recovery reverses nothing: the
 service definition, wrapper, runtime and the original journal stay in place,
 the run reports an incomplete rollback and exits nonzero without starting a
 fresh install. Resolve the service-manager error and run the same recovery
-command again; it retries from the retained state.
+command again; it retries from the retained state. More generally, a
+recovery whose rollback is incomplete for any reason keeps the journal, does
+not start a fresh install, and exits nonzero.
 
 If the service manager refuses setup, `orcy-install service install` exits
 with status 1. During wizard setup, a manager refusal leaves the packages
