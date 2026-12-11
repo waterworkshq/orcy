@@ -255,7 +255,7 @@ describe("mounted Habitat Settings for writes the served route discards", () => 
       expect(screen.getByText(`Auto Cleanup: ${shown}`)).toBeTruthy();
       expect(
         screen.getByText(
-          "When On, successful daemon sessions remove their clean owned worktree while preserving the branch and any uncommitted or unverified workspaces.",
+          "When On, successful daemon sessions remove their clean owned worktree while preserving the branch and any uncommitted or unverified workspaces; ignored files such as build output are removed with the worktree.",
         ),
       ).toBeTruthy();
     },

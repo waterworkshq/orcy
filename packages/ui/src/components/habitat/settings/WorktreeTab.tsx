@@ -70,7 +70,7 @@ export function WorktreeTab({ boardGitWorktreeSettings: settings }: WorktreeTabP
           <div>
             <p className="text-sm font-medium">Auto Cleanup: {savedSwitch(settings.autoCleanup)}</p>
             <p className="text-xs text-muted-foreground">
-              When On, successful daemon sessions remove their clean owned worktree while preserving the branch and any uncommitted or unverified workspaces.
+              When On, successful daemon sessions remove their clean owned worktree while preserving the branch and any uncommitted or unverified workspaces; ignored files such as build output are removed with the worktree.
             </p>
           </div>
         </>

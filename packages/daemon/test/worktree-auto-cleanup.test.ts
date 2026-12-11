@@ -271,6 +271,65 @@ process.exit(0);
     });
   });
 
+  it("removes a completed session's worktree when it holds only ignored files and preserves the branch SHA", async () => {
+    const taskId = "33333334-2222-4333-8444-555555555555";
+    const ignoredRepo = join(rootDir, "repo-ignored");
+    initRepo(ignoredRepo);
+    writeFileSync(join(ignoredRepo, ".gitignore"), "node_modules/\n.env\ndist/\n", "utf8");
+    git(["add", ".gitignore"], ignoredRepo);
+    git(["commit", "-m", "add gitignore"], ignoredRepo);
+
+    const ignoredCli = join(rootDir, "cli-ignored-only.mjs");
+    writeFileSync(
+      ignoredCli,
+      `#!/usr/bin/env node
+import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+writeFileSync(".env", "SECRET=1\\n", "utf8");
+mkdirSync("node_modules/pkg", { recursive: true });
+writeFileSync("node_modules/pkg/index.js", "x\\n", "utf8");
+mkdirSync("dist", { recursive: true });
+writeFileSync("dist/bundle.js", "built\\n", "utf8");
+writeFileSync("work.txt", "committed\\n", "utf8");
+execFileSync("git", ["add", "work.txt"]);
+execFileSync("git", ["commit", "-m", "agent work"]);
+process.exit(0);
+`,
+      { mode: 0o755 },
+    );
+
+    const completions: Array<Record<string, unknown>> = [];
+    const manager = new SessionManager({
+      sessionUpdater: { async updateSession() {} },
+      apiUrl: "http://127.0.0.1:0",
+      dataDir,
+      sessionTimeoutSeconds: 30,
+      onSessionComplete: (session) => {
+        completions.push({ status: session.status, worktreeCleanup: session.worktreeCleanup });
+      },
+    });
+
+    const session = await manager.startSession(
+      makeClaim(taskId, ignoredRepo, true),
+      "agent-1",
+      "key-1",
+      "claude-code",
+      ignoredCli,
+      "sess-ignored-only",
+    );
+    await waitForIdle(manager);
+
+    const mainSha = git(["rev-parse", "main"], ignoredRepo).trim();
+    const branchSha = git(["rev-parse", `refs/heads/task/${taskId}`], ignoredRepo).trim();
+    expect(existsSync(session.workdir)).toBe(false);
+    expect(git(["worktree", "list", "--porcelain"], ignoredRepo)).not.toContain(session.workdir);
+    expect(branchSha).not.toBe(mainSha);
+    expect(completions[0]).toMatchObject({
+      status: "completed",
+      worktreeCleanup: { outcome: "removed", reason: "cleaned" },
+    });
+  });
+
   it("preserves workspace when ownership cannot be established (wrong branch, foreign repo, or symlink)", async () => {
     const taskId = "44444444-2222-4333-8444-555555555555";
     const branchSwitchCli = join(rootDir, "cli-branch.mjs");

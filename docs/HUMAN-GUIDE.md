@@ -730,7 +730,7 @@ Sessions are isolated per task. Each session gets:
 - MCP config injected with the managed agent's API key
 - The CLI's native task prompt (task title + description)
 
-Sessions exit on task completion (exit code 0), failure (non-zero), or timeout. The daemon reports the outcome to the API and moves on to the next task. When the Habitat's worktree settings enable Auto Cleanup (`autoCleanup: true`), a successful session removes its own clean, verified worktree directory (preserving the Task branch and any uncommitted or unverified workspaces) and logs the cleanup result or failure.
+Sessions exit on task completion (exit code 0), failure (non-zero), or timeout. The daemon reports the outcome to the API and moves on to the next task. When the Habitat's worktree settings enable Auto Cleanup (`autoCleanup: true`), a successful session removes its own clean, verified worktree directory (preserving the Task branch and any uncommitted or unverified workspaces; ignored files such as build output are removed with the worktree) and logs the cleanup result or failure.
 
 ## Editing Wiki Pages
 
