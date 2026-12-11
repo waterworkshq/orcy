@@ -21,21 +21,27 @@ function normalizeEnvKey(rawKey: string): string {
   return rawKey.trim().replace(/^export\s+/, "");
 }
 
+// The dotenv-effective value of a raw .env value: surrounding whitespace is
+// dropped and one pair of matching surrounding quotes is unwrapped, the way
+// the API's dotenv loader reads it. Shared by both readers in this file.
+function effectiveEnvValue(rawValue: string): string {
+  const trimmed = rawValue.trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    return trimmed.slice(1, -1);
+  }
+  return trimmed;
+}
+
 // A secret counts as present only when its dotenv-effective value is
 // non-empty: whitespace-only and quote-only (`""` / `''`) values read back
 // as empty, so they are treated as missing and regenerated below. Present
 // values are still stored verbatim — this only judges presence.
 function hasSecretValue(value: string | undefined): boolean {
-  if (!value) return false;
-  let effective = value.trim();
-  if (
-    effective.length >= 2 &&
-    ((effective.startsWith('"') && effective.endsWith('"')) ||
-      (effective.startsWith("'") && effective.endsWith("'")))
-  ) {
-    effective = effective.slice(1, -1).trim();
-  }
-  return effective.length > 0;
+  return value !== undefined && effectiveEnvValue(value).trim().length > 0;
 }
 
 export function generateEnvFile(ctx: InstallContext, config: EnvConfig): void {
@@ -105,7 +111,7 @@ export function readRegistrationToken(): string | null {
   for (const line of lines) {
     const idx = line.indexOf("=");
     if (idx > 0 && normalizeEnvKey(line.slice(0, idx)) === "ORCY_REGISTRATION_TOKEN") {
-      return line.slice(idx + 1).trim() || null;
+      return effectiveEnvValue(line.slice(idx + 1)).trim() || null;
     }
   }
   return null;

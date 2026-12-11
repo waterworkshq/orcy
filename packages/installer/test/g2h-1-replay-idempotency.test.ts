@@ -155,6 +155,13 @@ describe("G2H.1 — env replay updates managed endpoint fields, preserves secret
       mode: 0o600,
     });
     expect(readRegistrationToken()).toBe("token-keep-me");
+
+    // Quoted values read back unquoted, as the API's dotenv loader sees them;
+    // a quote-only value is absent, not a literal two-character token.
+    fs.writeFileSync(envPath, 'ORCY_REGISTRATION_TOKEN="token-keep-me"\n', { mode: 0o600 });
+    expect(readRegistrationToken()).toBe("token-keep-me");
+    fs.writeFileSync(envPath, 'ORCY_REGISTRATION_TOKEN=""\n', { mode: 0o600 });
+    expect(readRegistrationToken()).toBeNull();
   });
 
   it("treats blank and quote-only secret values as missing, but preserves quoted values", () => {
