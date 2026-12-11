@@ -64,6 +64,7 @@
  *      input shape this adapter consumes).
  */
 import type { TaskPriority } from "@orcy/shared";
+import { digestCanonicalValue } from "./manifestIdentity.js";
 import {
   synthesizeStructuralSourceId,
   detectAmbiguousTitleRefs,
@@ -158,20 +159,66 @@ export interface AdaptedManifest {
   warnings: string[];
 }
 
+/** Effective caller authority persisted on the import-attempt row. */
+export interface LegacyAttemptAuthority {
+  type: "human" | "agent" | "system";
+  id: string;
+}
+
 /**
  * Optional parameters for the adapter. The adapter is PURE — these are
- * caller-supplied identifiers the input alone cannot provide.
+ * caller-supplied identifiers and intent the legacy input cannot provide.
  *
- * - `manifestId`: the import-attempt key (caller-supplied stable id). If
- *   omitted, the adapter derives a stable id from the input
- *   (`legacy-adapted:<version>:<exportedAt>`). M4's preflight typically
- *   supplies a request-scoped id.
+ * - `manifestId`: an explicit import-attempt key, retained for internal
+ *   callers that deliberately pin identity.
  * - `mode`: the import mode. Defaults to `"new"` (the route decides — the
  *   adapter does not infer mode from the input shape).
+ * - `targetHabitatId`: the live replacement target; ignored for mode new.
+ * - `authority`: the mapped actor identity supplied by preflight.
  */
 export interface AdaptOptions {
   manifestId?: string;
   mode?: "new" | "replacement";
+  targetHabitatId?: string | null;
+  authority?: LegacyAttemptAuthority;
+}
+
+// ===========================================================================
+// Legacy attempt identity (current + historical)
+// ===========================================================================
+
+/**
+ * Reproduces the pre-content-identity rule byte-for-byte for historical lookup.
+ * Legacy inputs without exportedAt used the same epoch fallback as the adapter.
+ */
+export function legacyTimestampManifestId(input: unknown): string | null {
+  const root = asRecord(input);
+  if (!root) return null;
+  const version = readField(root, "version");
+  if (version !== 1 && version !== 2) return null;
+  const exportedAt = asString(root.exportedAt) ?? "1970-01-01T00:00:00.000Z";
+  return `legacy-adapted:${version}:${exportedAt}`;
+}
+
+/**
+ * Hashes the canonical parsed legacy payload (object keys sorted recursively),
+ * not its serialization, together with effective mode, replacement target and
+ * mapped actor. Whitespace and key-order-only retries therefore replay, while
+ * content or intent changes identify a different attempt.
+ */
+function deriveLegacyAttemptManifestId(
+  rootRecord: Record<string, unknown>,
+  options?: AdaptOptions,
+): string {
+  const version = readField(rootRecord, "version") ?? "unknown";
+  const mode = options?.mode ?? "new";
+  const digest = digestCanonicalValue({
+    content: rootRecord,
+    mode,
+    replacementTarget: mode === "replacement" ? (options?.targetHabitatId ?? null) : null,
+    authority: options?.authority ?? null,
+  });
+  return `legacy-adapted:${version}:${digest}`;
 }
 
 // ===========================================================================
@@ -565,10 +612,8 @@ function adaptFromHabitatShape(args: HabitatShapeInput): AdaptedManifest {
     domains.templates = { disposition: "replace", data: templatesPortable };
   }
 
-  const manifestId =
-    options?.manifestId ??
-    `legacy-adapted:${readField(rootRecord, "version") ?? "unknown"}:${exportedAt}`;
   const mode = options?.mode ?? "new";
+  const manifestId = options?.manifestId ?? deriveLegacyAttemptManifestId(rootRecord, options);
 
   const manifest: HabitatImportManifest = {
     version: 3,

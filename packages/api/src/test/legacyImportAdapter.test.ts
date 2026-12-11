@@ -24,6 +24,7 @@ import {
   adaptV1,
   adaptV2,
   adaptUnknown,
+  legacyTimestampManifestId,
   UnknownManifestVersion,
   AmbiguousLegacyTitleError,
   type AdaptedManifest,
@@ -420,11 +421,38 @@ describe("adaptV2 — v2 → v3 happy path", () => {
     expect(adapted.manifest.identityPolicy).toBe("remap");
   });
 
-  it("derives a stable manifestId from the input when no override is provided", () => {
-    const a = adaptV2(v2Fixture());
-    const b = adaptV2(v2Fixture());
+  it("derives canonical content identity and retains the base timestamp rule for historical lookup", () => {
+    const options: AdaptOptions = {
+      mode: "new",
+      targetHabitatId: null,
+      authority: { type: "human", id: "actor-1" },
+    };
+    const input = v2Fixture() as Record<string, unknown>;
+    const a = adaptV2(input, options);
+    const b = adaptV2(input, options);
     expect(a.manifest.manifestId).toBe(b.manifest.manifestId);
-    expect(a.manifest.manifestId).toBe(`legacy-adapted:2:${exportedAt}`);
+    expect(a.manifest.manifestId).toMatch(/^legacy-adapted:2:[a-f0-9]{64}$/);
+    expect(a.manifest.manifestId).not.toBe(`legacy-adapted:2:${exportedAt}`);
+    expect(legacyTimestampManifestId(input)).toBe(`legacy-adapted:2:${exportedAt}`);
+
+    const reordered = {
+      habitat: input.habitat,
+      exportedAt: input.exportedAt,
+      version: input.version,
+    };
+    expect(adaptV2(reordered, options).manifest.manifestId).toBe(a.manifest.manifestId);
+    const different = v2Fixture({ columns: [v2Column({ name: "Different content" })] });
+    expect(adaptV2(different, options).manifest.manifestId).not.toBe(a.manifest.manifestId);
+  });
+
+  it("uses the base epoch fallback for v1 and v2 historical input without exportedAt", () => {
+    const v2 = v2Fixture() as Record<string, unknown>;
+    delete v2.exportedAt;
+    expect(legacyTimestampManifestId(v2)).toBe("legacy-adapted:2:1970-01-01T00:00:00.000Z");
+
+    const v1 = v1Fixture() as Record<string, unknown>;
+    delete v1.exportedAt;
+    expect(legacyTimestampManifestId(v1)).toBe("legacy-adapted:1:1970-01-01T00:00:00.000Z");
   });
 });
 

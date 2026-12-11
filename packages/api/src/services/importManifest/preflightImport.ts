@@ -72,7 +72,7 @@
  * @see repositories/scheduledOccurrenceReservation.ts:624 for the BEGIN
  *      IMMEDIATE reservation precedent (`reserveScheduledOccurrence`).
  */
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { eq, inArray, sql } from "drizzle-orm";
 import type { AuditActorRef, AuditSource, CausalContext } from "@orcy/shared";
 
@@ -95,6 +95,7 @@ import type {
 import { completeAttemptWithClient } from "../../repositories/taskPublication.js";
 import { reserveAttemptWithClient } from "../../repositories/taskCreationAttempts.js";
 import {
+  getImportAttemptWithClient,
   markImportAttemptRejectedWithClient,
   reserveImportAttemptWithClient,
   setImportAttemptCoordinationAttemptIdWithClient,
@@ -116,7 +117,10 @@ import {
   AmbiguousLegacyTitleError,
   UnknownManifestVersion,
   adaptUnknown,
+  legacyTimestampManifestId,
+  type AdaptOptions,
 } from "./legacyAdapter.js";
+import { digestCanonicalValue } from "./manifestIdentity.js";
 import {
   MANIFEST_DOMAIN_NAMES,
   type ColumnPortable,
@@ -357,6 +361,19 @@ export type PrepareImportOutcome =
   | { outcome: "feature_disabled" }
   | { outcome: "already_exists"; attempt: ImportAttemptRow };
 
+/** A pre-reservation legacy identity refusal; no import effects have occurred. */
+export class LegacyImportAttemptConflictError extends Error {
+  constructor(
+    readonly reason:
+      | "current_attempt_mismatch"
+      | "insufficient_historical_evidence"
+      | "historical_digest_unavailable",
+  ) {
+    super("Legacy import attempt identity cannot be established safely");
+    this.name = "LegacyImportAttemptConflictError";
+  }
+}
+
 // ===========================================================================
 // Internal: the handler registry (MANIFEST_DOMAIN_NAMES iteration order)
 // ===========================================================================
@@ -504,17 +521,20 @@ export interface AdaptedInput {
  * @throws {UnknownManifestVersion} when `version` is not 1, 2, or 3.
  * @throws {AmbiguousLegacyTitleError} when M2's ambiguity detector fires.
  */
-export function detectAndAdaptInput(rawManifest: unknown): AdaptedInput {
+export function detectAndAdaptInput(
+  rawManifest: unknown,
+  legacyOptions?: AdaptOptions,
+): AdaptedInput {
   if (rawManifest !== null && typeof rawManifest === "object" && !Array.isArray(rawManifest)) {
     const version = (rawManifest as { version?: unknown }).version;
     if (version === 3) {
       // Identity passthrough — already v3. The strict zod schema parse in
-      // step 3 verifies the shape.
+      // step 3 verifies the shape. Legacy options never reach native v3.
       const manifest = rawManifest as HabitatImportManifest;
       return { manifest, warnings: [], wasLegacyInput: false };
     }
     if (version === 1 || version === 2) {
-      const adapted = adaptUnknown(rawManifest);
+      const adapted = adaptUnknown(rawManifest, legacyOptions);
       return { manifest: adapted.manifest, warnings: adapted.warnings, wasLegacyInput: true };
     }
     throw new UnknownManifestVersion(version);
@@ -1254,33 +1274,13 @@ function capturePublicationGuard(
 // ===========================================================================
 
 /**
- * Canonical stable stringify — recursively sorts object keys so the digest is
- * deterministic regardless of property-enumeration order. The output is NOT
- * valid JSON (the implementation uses minimal separators for determinism);
- * the digest is over the BYTES of this string.
- */
-function canonicalStableStringify(value: unknown): string {
-  if (value === null || typeof value !== "object") return JSON.stringify(value);
-  if (Array.isArray(value)) {
-    return "[" + value.map(canonicalStableStringify).join(",") + "]";
-  }
-  const obj = value as Record<string, unknown>;
-  const keys = Object.keys(obj).toSorted();
-  return (
-    "{" +
-    keys.map((k) => JSON.stringify(k) + ":" + canonicalStableStringify(obj[k])).join(",") +
-    "}"
-  );
-}
-
-/**
  * Computes the SHA-256 manifest digest — the prepared basis. Stamped on the
  * `import_attempts.manifest_digest` column at reservation + on the
  * {@link ImportPublicationGuard.manifestDigest}. T10B re-computes in-tx +
  * verifies the prepared basis didn't drift between preflight + commit.
  */
 export function computeManifestDigest(manifest: HabitatImportManifest): string {
-  return createHash("sha256").update(canonicalStableStringify(manifest)).digest("hex");
+  return digestCanonicalValue(manifest);
 }
 
 /**
@@ -1315,6 +1315,81 @@ export function computeManifestSummary(
     governingPolicy: mode === "new" ? "installation" : "persisted_habitat",
     actor: { actorType: actor.type, actorId: actorIdOrDefault(actor) },
   };
+}
+
+interface LegacyAttemptExpectedEvidence {
+  manifestDigest: string;
+  mode: "new" | "replacement";
+  targetHabitatId: string | null;
+  actorType: "human" | "agent" | "system";
+  actorId: string;
+}
+
+type LegacyAttemptEvidenceComparison = "match" | "different" | "insufficient";
+
+/**
+ * Compares only durable request evidence. Terminal fields are checked for
+ * receipt completeness too, so an exact historical replay never depends on a
+ * partially written row. A complete mismatch is a different historical request.
+ */
+function compareLegacyAttemptEvidence(
+  attempt: ImportAttemptRow,
+  expected: LegacyAttemptExpectedEvidence,
+): LegacyAttemptEvidenceComparison {
+  const requiredStrings = [
+    attempt.id,
+    attempt.manifestDigest,
+    attempt.mode,
+    attempt.identityPolicy,
+    attempt.actorType,
+    attempt.actorId,
+    attempt.state,
+  ];
+  if (requiredStrings.some((value) => typeof value !== "string" || value.length === 0)) {
+    return "insufficient";
+  }
+  if (
+    (attempt.state === "reserved" || attempt.state === "publishing") &&
+    (typeof attempt.attemptId !== "string" || attempt.attemptId.length === 0)
+  ) {
+    return "insufficient";
+  }
+  if (attempt.state === "published") {
+    if (
+      typeof attempt.createdHabitatId !== "string" ||
+      attempt.createdHabitatId.length === 0 ||
+      attempt.result?.kind !== "import_published" ||
+      attempt.result.habitatId !== attempt.createdHabitatId
+    ) {
+      return "insufficient";
+    }
+  }
+  if (attempt.state === "rejected") {
+    if (
+      typeof attempt.rejectionReason !== "string" ||
+      attempt.rejectionReason.length === 0 ||
+      attempt.result?.reason !== attempt.rejectionReason
+    ) {
+      return "insufficient";
+    }
+  }
+
+  if (
+    attempt.manifestDigest !== expected.manifestDigest ||
+    attempt.mode !== expected.mode ||
+    attempt.identityPolicy !== "remap" ||
+    attempt.actorType !== expected.actorType ||
+    attempt.actorId !== expected.actorId
+  ) {
+    return "different";
+  }
+  if (expected.mode === "replacement") {
+    if (typeof attempt.habitatId !== "string" || attempt.habitatId.length === 0) {
+      return "insufficient";
+    }
+    if (attempt.habitatId !== expected.targetHabitatId) return "different";
+  }
+  return "match";
 }
 
 /** Converts the manifest's lineage to the JSON shape persisted on the row. */
@@ -1882,14 +1957,24 @@ export function runPreflightPipeline(
  *         catches + maps to a 400).
  * @throws {AmbiguousLegacyTitleError} when M2's ambiguity detector fires
  *         (caller catches + maps to a 400).
- * @throws {Error} for infrastructure failures (retryable transport). Every
- *         expected domain decision is a closed discriminated-union branch.
+ * @throws {LegacyImportAttemptConflictError} when legacy replay evidence is
+ *         insufficient or a current-format row mismatches (caller maps to 409).
+ * @throws {Error} for infrastructure failures (retryable transport).
  */
 export function prepareImport(input: PrepareImportInput): PrepareImportOutcome {
   // 1. Version detection + adapter dispatch + strict v3 schema parse.
   let adapted: AdaptedInput;
   try {
-    adapted = detectAndAdaptInput(input.rawManifest);
+    const legacyOptions: AdaptOptions = {
+      ...(input.manifestId !== undefined ? { manifestId: input.manifestId } : {}),
+      mode: input.mode,
+      targetHabitatId: input.habitatId,
+      authority: {
+        type: actorTypeToImport(input.actor.type),
+        id: actorIdOrDefault(input.actor),
+      },
+    };
+    adapted = detectAndAdaptInput(input.rawManifest, legacyOptions);
   } catch (err) {
     // Pre-reservation failure — no import attempt to terminalize. Re-throw
     // for the caller (route maps UnknownManifestVersion + AmbiguousLegacyTitle
@@ -1932,6 +2017,54 @@ export function prepareImport(input: PrepareImportInput): PrepareImportOutcome {
   const manifestDigest = computeManifestDigest(resolvedManifest);
   const manifestSummary = computeManifestSummary(resolvedManifest, input.actor, mode);
 
+  // Legacy replay is evidence-gated BEFORE a reservation can write. Native v3
+  // retains its existing manifestId reservation, expiry and replay fencing.
+  const expectedLegacyEvidence: LegacyAttemptExpectedEvidence = {
+    manifestDigest,
+    mode,
+    targetHabitatId,
+    actorType: actorTypeToImport(input.actor.type),
+    actorId: actorIdOrDefault(input.actor),
+  };
+  if (adapted.wasLegacyInput) {
+    const currentAttempt = getImportAttemptWithClient(getDb(), resolvedManifest.manifestId);
+    if (currentAttempt) {
+      if (compareLegacyAttemptEvidence(currentAttempt, expectedLegacyEvidence) !== "match") {
+        throw new LegacyImportAttemptConflictError("current_attempt_mismatch");
+      }
+      return { outcome: "already_exists", attempt: currentAttempt };
+    }
+
+    // An explicitly pinned internal id is not a production legacy identity and
+    // must not trigger historical reconciliation.
+    if (input.manifestId === undefined) {
+      const historicalId = legacyTimestampManifestId(input.rawManifest);
+      if (historicalId !== null && historicalId !== resolvedManifest.manifestId) {
+        const historicalAttempt = getImportAttemptWithClient(getDb(), historicalId);
+        if (historicalAttempt) {
+          let historicalDigest: string;
+          try {
+            historicalDigest = computeManifestDigest({ ...resolvedManifest, manifestId: historicalId });
+          } catch {
+            throw new LegacyImportAttemptConflictError("historical_digest_unavailable");
+          }
+          const comparison = compareLegacyAttemptEvidence(historicalAttempt, {
+            ...expectedLegacyEvidence,
+            manifestDigest: historicalDigest,
+          });
+          if (comparison === "insufficient") {
+            throw new LegacyImportAttemptConflictError("insufficient_historical_evidence");
+          }
+          if (comparison === "match") {
+            return { outcome: "already_exists", attempt: historicalAttempt };
+          }
+          // Complete, different historical evidence belongs to another request;
+          // reserve this request under its content-and-intent identity below.
+        }
+      }
+    }
+  }
+
   // 6. Reserve (BEGIN IMMEDIATE tx).
   const reservation = reserveImportAttempt({
     id: resolvedManifest.manifestId,
@@ -1944,6 +2077,13 @@ export function prepareImport(input: PrepareImportInput): PrepareImportOutcome {
     actor: input.actor,
   });
   if (reservation.outcome === "already_exists") {
+    // A same-id winner may have committed between the read and reservation.
+    if (
+      adapted.wasLegacyInput &&
+      compareLegacyAttemptEvidence(reservation.attempt, expectedLegacyEvidence) !== "match"
+    ) {
+      throw new LegacyImportAttemptConflictError("current_attempt_mismatch");
+    }
     return { outcome: "already_exists", attempt: reservation.attempt };
   }
   const importAttempt = reservation.attempt;
