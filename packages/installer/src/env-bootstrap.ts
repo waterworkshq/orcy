@@ -20,15 +20,19 @@ export function generateEnvFile(ctx: InstallContext, config: EnvConfig): void {
   if (fs.existsSync(envPath)) {
     const existing = fs.readFileSync(envPath, "utf-8");
     const lines = existing.split("\n");
-    const hadSecrets =
-      lines.filter((l) => l.startsWith("JWT_SECRET=") || l.startsWith("ORCY_REGISTRATION_TOKEN="))
-        .length >= 2;
     backupFile(envPath);
     const entries: Record<string, string> = {};
     for (const line of lines) {
       const idx = line.indexOf("=");
-      if (idx > 0) entries[line.slice(0, idx)] = line.slice(idx + 1);
+      if (idx > 0) {
+        // Match the API's dotenv parser: whitespace around the key (including
+        // before `=`) and an optional `export` prefix do not change the key, so
+        // a padded assignment is the same entry — not a missing secret.
+        const key = line.slice(0, idx).trim().replace(/^export\s+/, "");
+        if (key) entries[key] = line.slice(idx + 1);
+      }
     }
+    const hadSecrets = Boolean(entries["JWT_SECRET"] && entries["ORCY_REGISTRATION_TOKEN"]);
     // Secrets are preserved — generated only if absent, never regenerated.
     if (!entries["JWT_SECRET"]) entries["JWT_SECRET"] = generateSecret(64);
     if (!entries["ORCY_REGISTRATION_TOKEN"])

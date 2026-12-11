@@ -102,4 +102,63 @@ describe("G2H.1 — env replay updates managed endpoint fields, preserves secret
     expect(after).toContain("JWT_SECRET=secret-keep-me");
     expect(after).toContain("ORCY_REGISTRATION_TOKEN=token-keep-me");
   });
+
+  it("preserves secrets written with whitespace before `=` (valid dotenv) without appending replacements", () => {
+    const envPath = path.join(orcyHome(), ".env");
+    // The API's dotenv loader accepts whitespace before `=`; the replay reader
+    // must recognise those assignments as the same keys, not as missing secrets.
+    fs.writeFileSync(
+      envPath,
+      [
+        "PORT =9999",
+        "HOST=0.0.0.0",
+        "  export JWT_SECRET =secret-keep-me",
+        "ORCY_REGISTRATION_TOKEN\t=token-keep-me",
+        "CUSTOM_KEEP=keepme",
+      ].join("\n") + "\n",
+      { mode: 0o600 },
+    );
+
+    generateEnvFile(getContext(), { port: 4000, host: "127.0.0.1" });
+
+    const after = fs.readFileSync(envPath, "utf-8");
+    const lines = after.trim().split("\n");
+    // Exactly one canonical line per key, carrying the original effective value
+    // — no generated replacement appended alongside the padded original.
+    expect(lines.filter((l) => l.startsWith("JWT_SECRET"))).toEqual([
+      "JWT_SECRET=secret-keep-me",
+    ]);
+    expect(lines.filter((l) => l.startsWith("ORCY_REGISTRATION_TOKEN"))).toEqual([
+      "ORCY_REGISTRATION_TOKEN=token-keep-me",
+    ]);
+    // Managed endpoint fields still take the update intent, once each.
+    expect(lines.filter((l) => l.startsWith("PORT"))).toEqual(["PORT=4000"]);
+    expect(lines.filter((l) => l.startsWith("HOST"))).toEqual(["HOST=127.0.0.1"]);
+    expect(lines.filter((l) => l.startsWith("ORCY_API_URL"))).toEqual([
+      "ORCY_API_URL=http://127.0.0.1:4000",
+    ]);
+    // Untouched settings survive, and the pre-replay backup still exists.
+    expect(after).toContain("CUSTOM_KEEP=keepme");
+    expect(fs.readdirSync(orcyHome()).some((f) => f.startsWith(".env.bak."))).toBe(true);
+
+    // Repeating the replay is idempotent: byte-identical result, secrets intact.
+    generateEnvFile(getContext(), { port: 4000, host: "127.0.0.1" });
+    expect(fs.readFileSync(envPath, "utf-8")).toBe(after);
+  });
+
+  it("generates secrets that are absent from an existing .env", () => {
+    const envPath = path.join(orcyHome(), ".env");
+    fs.writeFileSync(envPath, "PORT=9999\nCUSTOM_KEEP=keepme\n", { mode: 0o600 });
+
+    generateEnvFile(getContext(), { port: 4000, host: "127.0.0.1" });
+
+    const after = fs.readFileSync(envPath, "utf-8");
+    const lines = after.trim().split("\n");
+    const jwt = lines.find((l) => l.startsWith("JWT_SECRET="));
+    const token = lines.find((l) => l.startsWith("ORCY_REGISTRATION_TOKEN="));
+    expect(jwt).toMatch(/^JWT_SECRET=[0-9a-f]{128}$/);
+    expect(token).toMatch(/^ORCY_REGISTRATION_TOKEN=[0-9a-f]{64}$/);
+    expect(after).toContain("PORT=4000");
+    expect(after).toContain("CUSTOM_KEEP=keepme");
+  });
 });
