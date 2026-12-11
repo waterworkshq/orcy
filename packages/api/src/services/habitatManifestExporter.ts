@@ -51,14 +51,17 @@
  * @see packages/api/src/services/importManifest/domainHandlers/*.ts for the
  *      per-domain validate requirements the emission MUST satisfy.
  */
-import { inArray } from "drizzle-orm";
+import { asc, inArray } from "drizzle-orm";
 
 import { getDb } from "../db/index.js";
-import { missionComments as missionCommentsTable, taskDependencies } from "../db/schema/index.js";
+import {
+  missionComments as missionCommentsTable,
+  taskDependencies,
+  taskSubtasks as taskSubtasksTable,
+} from "../db/schema/index.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as missionRepo from "../repositories/mission.js";
 import * as taskRepo from "../repositories/task.js";
-import * as subtaskRepo from "../repositories/subtask.js";
 import * as commentRepo from "../repositories/comment.js";
 import * as templateRepo from "../repositories/template.js";
 import type { Column, Habitat, Mission, MissionTemplate, Task } from "../models/index.js";
@@ -120,7 +123,7 @@ export function exportHabitatManifest(
   const include = options?.include;
   const selected = (section: string) => include === undefined || include.includes(section);
   const includeMissions = selected("missions");
-  const includeComments = selected("comments");
+  const includeComments = selected("comments") || includeMissions;
 
   // -------- Source reads (PURE — repository composition) ---------------
   const habitatResult = habitatRepo.getHabitatWithColumnsAndTasks(habitatId);
@@ -145,12 +148,18 @@ export function exportHabitatManifest(
   }
   const allTasks = missionList.flatMap((m) => tasksByMission.get(m.id) ?? []);
 
-  // Read subtasks + comments per task; preserve task order.
+  // Read subtasks + comments in bounded batches; preserve per-Task order.
+  const taskIds = allTasks.map((task) => task.id);
   const subtasksByTask = new Map<string, TaskSubtask[]>();
   const commentsByTask = new Map<string, TaskComment[]>();
-  for (const task of allTasks) {
-    subtasksByTask.set(task.id, subtaskRepo.getSubtasksByTaskId(task.id));
-    commentsByTask.set(task.id, commentRepo.getAllCommentsByTaskId(task.id));
+  for (const [taskId, rows] of Map.groupBy(readSubtaskRows(taskIds), (row) => row.taskId)) {
+    subtasksByTask.set(taskId, rows);
+  }
+  for (let i = 0; i < taskIds.length; i += EXPORT_READ_BATCH_SIZE) {
+    const rows = commentRepo.getAllCommentsByTaskIds(taskIds.slice(i, i + EXPORT_READ_BATCH_SIZE));
+    for (const [taskId, history] of Map.groupBy(rows, (row) => row.taskId)) {
+      commentsByTask.set(taskId, history);
+    }
   }
 
   const missionCommentsByMission = new Map<string, MissionCommentRow[]>();
@@ -452,6 +461,22 @@ function emitTemplate(template: MissionTemplate): TemplatePortable {
 // ---------------------------------------------------------------------------
 
 const EXPORT_READ_BATCH_SIZE = 500;
+
+function readSubtaskRows(taskIds: string[]): TaskSubtask[] {
+  const db = getDb();
+  const rows: TaskSubtask[] = [];
+  for (let i = 0; i < taskIds.length; i += EXPORT_READ_BATCH_SIZE) {
+    rows.push(
+      ...db
+        .select()
+        .from(taskSubtasksTable)
+        .where(inArray(taskSubtasksTable.taskId, taskIds.slice(i, i + EXPORT_READ_BATCH_SIZE)))
+        .orderBy(asc(taskSubtasksTable.taskId), asc(taskSubtasksTable.order))
+        .all(),
+    );
+  }
+  return rows;
+}
 
 function readMissionCommentRows(missionIds: string[]): MissionCommentRow[] {
   const db = getDb();

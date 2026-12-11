@@ -242,6 +242,8 @@ export interface PreparedImport {
   identityMap: IdentityMap;
   /** The resolved prepared graph (every cross-domain reference rewritten). */
   preparedDomains: PreparedDomains;
+  /** Native v3 comments span both stores. Undefined preserves legacy cleanup. */
+  nativeCommentParents?: boolean;
   /** The publication-target snapshot T10B re-verifies in-tx. */
   guard: ImportPublicationGuard;
   /**
@@ -2008,6 +2010,7 @@ export function prepareImport(input: PrepareImportInput): PrepareImportOutcome {
       manifestDigest,
       identityMap: pipelineResult.identityMap,
       preparedDomains: pipelineResult.preparedDomains,
+      nativeCommentParents: !adapted.wasLegacyInput,
       guard: pipelineResult.guard,
       governanceDecisions: pipelineResult.governanceDecisions,
       authority: {

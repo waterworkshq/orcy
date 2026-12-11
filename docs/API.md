@@ -472,14 +472,20 @@ their existing import behavior, including the ambiguous-title refusal; use
 v3 when comment ownership must survive duplicate titles.
 
 For v3, `include` selects portable domains without inventing destructive
-empty domains: `missions` selects Missions, Tasks, subtasks, and dependencies;
-`comments` selects comments; `columns` and `templates` select their respective
-domains; Habitat settings carry the Habitat identity. Every unselected domain
-is omitted, which means preserve-on-replacement rather than delete. Webhooks
-are not a portable v3 domain and are preserved. Partial artifacts remain
-subject to the existing linked-domain preflight guards.
+empty domains: `missions` selects Missions, Tasks, subtasks, dependencies,
+and comments; `comments` selects comments; `columns` and `templates` select
+their respective domains; Habitat settings carry the Habitat identity.
+`missions` also selects `comments`, because comments cannot outlive replaced
+Missions; an omitted comments domain is not preserved when Missions are
+replaced. Every other unselected domain is omitted, which means
+preserve-on-replacement rather than delete. Webhooks are not a portable v3
+domain and are preserved. Partial artifacts remain subject to the existing
+linked-domain preflight guards.
 
-**Auth:** Human JWT required.
+**Auth:** Human JWT required. The v3 replacement selection also requires
+Habitat access: a team non-member receives `403`, a missing Habitat returns
+`404`, and a personal Habitat remains readable. The v2 branch keeps its
+existing authorization behavior.
 
 **Query Parameters:**
 

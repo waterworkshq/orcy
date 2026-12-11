@@ -5,7 +5,7 @@
  * native SQLite, including exact Task/Mission comment ownership for duplicate
  * Task titles and the legacy v2 compatibility controls.
  */
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,9 +21,12 @@ import * as commentRepo from "../repositories/comment.js";
 import * as dependencyRepo from "../repositories/dependency.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as missionCommentRepo from "../repositories/featureComment.js";
+import * as memberRepo from "../repositories/teamMember.js";
 import * as missionRepo from "../repositories/mission.js";
+import * as orgRepo from "../repositories/organization.js";
 import * as subtaskRepo from "../repositories/subtask.js";
 import * as taskRepo from "../repositories/task.js";
+import * as teamRepo from "../repositories/team.js";
 import * as templateRepo from "../repositories/template.js";
 import { createHabitat } from "../services/habitatService.js";
 import { exportHabitatManifest } from "../services/habitatManifestExporter.js";
@@ -210,6 +213,38 @@ describe("served replacement-declared v3 Habitat export", () => {
     expect((await app.inject({ method: "GET", url: `/api/habitats/${habitatId}/export` })).statusCode).toBe(401);
   });
 
+  it("enforces Habitat access only for v3 while leaving v2 authorization unchanged", async () => {
+    const memberId = randomUUID();
+    const outsiderId = randomUUID();
+    getDb()
+      .insert(users)
+      .values([
+        { id: memberId, username: `member-${memberId}`, passwordHash: "x", role: "editor" },
+        { id: outsiderId, username: `outsider-${outsiderId}`, passwordHash: "x", role: "editor" },
+      ])
+      .run();
+    const org = orgRepo.createOrganization({ name: "Export Org", slug: randomUUID() });
+    const team = teamRepo.createTeam({ organizationId: org.id, name: "Export Team", slug: randomUUID() });
+    memberRepo.addMember({ teamId: team.id, userId: memberId, role: "member" });
+    const teamHabitat = habitatRepo.createHabitat({ name: "Team Export", teamId: team.id });
+    const { habitat: personalHabitat } = createHabitat({ name: "Personal Export", defaultColumns: true });
+    const tokenFor = (userId: string) => ({
+      authorization: `Bearer ${jwt.sign({ sub: userId, username: `user-${userId}`, role: "editor" }, getJwtSecret(), { issuer: "orcy", expiresIn: "1h" })}`,
+    });
+    const read = (habitatId: string, userId: string, query = "") =>
+      app.inject({
+        method: "GET",
+        url: `/api/habitats/${habitatId}/export${query}`,
+        headers: tokenFor(userId),
+      });
+
+    expect((await read(teamHabitat.id, memberId, "?format=v3&mode=replacement")).statusCode).toBe(200);
+    expect((await read(teamHabitat.id, outsiderId, "?format=v3&mode=replacement")).statusCode).toBe(403);
+    expect((await read(teamHabitat.id, outsiderId)).statusCode).toBe(200);
+    expect((await read(randomUUID(), memberId, "?format=v3&mode=replacement")).statusCode).toBe(404);
+    expect((await read(personalHabitat.id, outsiderId, "?format=v3&mode=replacement")).statusCode).toBe(200);
+  });
+
   it("declares only selected domains for replacement and never fabricates empty child dispositions", async () => {
     const { habitatId } = seedPopulatedHabitat();
     const response = await getExport(
@@ -224,6 +259,21 @@ describe("served replacement-declared v3 Habitat export", () => {
     expect(manifest.domains.columns.data.length).toBeGreaterThan(0);
     for (const omitted of ["missions", "tasks", "subtasks", "dependencies", "comments", "templates"]) {
       expect(manifest.domains).not.toHaveProperty(omitted);
+    }
+  });
+
+  it("batches Task subtask and comment reads for served v3 export", async () => {
+    const { habitatId } = seedPopulatedHabitat();
+    const sqlite = (getDb() as unknown as { $client: import("better-sqlite3").Database }).$client;
+    const prepare = vi.spyOn(sqlite, "prepare");
+    try {
+      const response = await getExport(habitatId, "?format=v3&mode=replacement");
+      expect(response.statusCode, response.body).toBe(200);
+      const queries = prepare.mock.calls.map(([sql]) => sql);
+      expect(queries.filter((sql) => sql.includes('from "task_comments"'))).toHaveLength(1);
+      expect(queries.filter((sql) => sql.includes('from "task_subtasks"'))).toHaveLength(1);
+    } finally {
+      prepare.mockRestore();
     }
   });
 
@@ -330,6 +380,145 @@ describe("served replacement-declared v3 Habitat export", () => {
     });
   });
 });
+
+describe("native v3 comment disposition safety", () => {
+  it("carries comments with Missions and replaces the target comments coherently", async () => {
+    const source = seedPopulatedHabitat("Missions-only source");
+    const targetId = createTarget("Missions-only target");
+    const oldMission = missionRepo.getMissionsByHabitatId(targetId).missions[0]!;
+    const oldTask = taskRepo.getTasksByMissionId(oldMission.id)[0]!;
+    commentRepo.createComment({
+      taskId: oldTask.id,
+      content: "target-task-comment",
+      authorType: "human",
+      authorId: adminId,
+    });
+    missionCommentRepo.createComment({
+      missionId: oldMission.id,
+      content: "target-mission-comment",
+      authorType: "human",
+      authorId: adminId,
+    });
+
+    const missionsOnly = await getExport(source.habitatId, "?format=v3&mode=replacement&include=missions");
+    expect(missionsOnly.statusCode, missionsOnly.body).toBe(200);
+    expect(missionsOnly.json().domains.comments.data).toHaveLength(4);
+    expect(missionsOnly.json().domains).not.toHaveProperty("columns");
+
+    const exported = await getExport(
+      source.habitatId,
+      "?format=v3&mode=replacement&include=columns,missions",
+    );
+    expect(exported.statusCode, exported.body).toBe(200);
+    expect(exported.json().domains.comments.data).toHaveLength(4);
+    const response = await replaceHabitat(targetId, exported.json());
+    expect(response.statusCode, response.body).toBe(201);
+    expect(commentRepo.getCommentsByTaskId(oldTask.id).comments).toEqual([]);
+    expect(missionCommentRepo.getCommentsByMissionId(oldMission.id).comments).toEqual([]);
+
+    const alpha = missionRepo
+      .getMissionsByHabitatId(targetId)
+      .missions.find((mission) => mission.title === "Mission Alpha")!;
+    const intendedTask = taskRepo
+      .getTasksByMissionId(alpha.id)
+      .find((task) => task.description === "same-mission-intended")!;
+    expect(commentRepo.getCommentsByTaskId(intendedTask.id).comments.map((comment) => comment.content)).toEqual([
+      "same-mission-comment",
+    ]);
+    expect(missionCommentRepo.getCommentsByMissionId(alpha.id).comments.map((comment) => comment.content).toSorted()).toEqual([
+      "mission-child-comment",
+      "mission-parent-comment",
+    ]);
+  });
+
+  it("clears both comment stores on native comments reset while preserving Tasks", async () => {
+    const source = seedPopulatedHabitat("Comment reset source");
+    const targetId = createTarget("Comment reset target");
+    const oldMission = missionRepo.getMissionsByHabitatId(targetId).missions[0]!;
+    const oldTask = taskRepo.getTasksByMissionId(oldMission.id)[0]!;
+    commentRepo.createComment({
+      taskId: oldTask.id,
+      content: "reset-task-comment",
+      authorType: "human",
+      authorId: adminId,
+    });
+    missionCommentRepo.createComment({
+      missionId: oldMission.id,
+      content: "reset-mission-comment",
+      authorType: "human",
+      authorId: adminId,
+    });
+
+    const exported = await getExport(source.habitatId, "?format=v3&mode=replacement");
+    expect(exported.statusCode, exported.body).toBe(200);
+    const manifest = exported.json();
+    manifest.manifestId = `${manifest.manifestId}:comments-reset`;
+    manifest.domains = {
+      habitatSettings: manifest.domains.habitatSettings,
+      comments: { disposition: "reset", data: [] },
+    };
+    const response = await replaceHabitat(targetId, manifest);
+    expect(response.statusCode, response.body).toBe(201);
+    expect(taskRepo.getTaskById(oldTask.id)).not.toBeNull();
+    expect(commentRepo.getCommentsByTaskId(oldTask.id).comments).toEqual([]);
+    expect(missionCommentRepo.getCommentsByMissionId(oldMission.id).comments).toEqual([]);
+  });
+  it("treats the explicit Task parent as authoritative over the legacy reference", async () => {
+    const source = seedPopulatedHabitat("Explicit parent source");
+    const targetId = createTarget("Explicit parent target");
+    const exported = await getExport(source.habitatId, "?format=v3&mode=replacement");
+    expect(exported.statusCode, exported.body).toBe(200);
+    const manifest = exported.json();
+    const comment = manifest.domains.comments.data.find(
+      (entry: { content: string }) => entry.content === "same-mission-comment",
+    );
+    comment.taskSourceId = source.sameMissionSiblingId;
+    const response = await replaceHabitat(targetId, manifest);
+    expect(response.statusCode, response.body).toBe(201);
+
+    const alpha = missionRepo
+      .getMissionsByHabitatId(targetId)
+      .missions.find((mission) => mission.title === "Mission Alpha")!;
+    const alphaTasks = taskRepo.getTasksByMissionId(alpha.id);
+    const intended = alphaTasks.find((task) => task.description === "same-mission-intended")!;
+    const sibling = alphaTasks.find((task) => task.description === "same-mission-sibling")!;
+    expect(commentRepo.getCommentsByTaskId(intended.id).comments.map((entry) => entry.content)).toEqual([
+      "same-mission-comment",
+    ]);
+    expect(commentRepo.getCommentsByTaskId(sibling.id).comments).toEqual([]);
+  });
+
+  it("rejects cross-domain parent IDs during preflight without writes", async () => {
+    const source = seedPopulatedHabitat("Cross-domain parent source");
+    const exported = await getExport(source.habitatId, "?format=v3&mode=replacement");
+    expect(exported.statusCode, exported.body).toBe(200);
+
+    for (const testCase of [
+      { content: "same-mission-comment", parentId: source.alphaId, error: "unresolved_task_source_id" },
+      { content: "mission-parent-comment", parentId: source.otherMissionIntendedId, error: "unresolved_mission_source_id" },
+    ]) {
+      const targetId = createTarget(`Cross-domain target ${testCase.error}`);
+      const before = {
+        habitats: getDb().select().from(habitats).all().length,
+        missions: getDb().select().from(missions).all().length,
+        tasks: getDb().select().from(tasks).all().length,
+      };
+      const manifest = structuredClone(exported.json());
+      manifest.manifestId = `${manifest.manifestId}:${testCase.error}`;
+      const comment = manifest.domains.comments.data.find(
+        (entry: { content: string }) => entry.content === testCase.content,
+      );
+      comment.parentRef.sourceId = testCase.parentId;
+      const response = await replaceHabitat(targetId, manifest);
+      expect(response.statusCode, response.body).toBe(422);
+      expect(response.body).toContain(testCase.error);
+      expect(getDb().select().from(habitats).all()).toHaveLength(before.habitats);
+      expect(getDb().select().from(missions).all()).toHaveLength(before.missions);
+      expect(getDb().select().from(tasks).all()).toHaveLength(before.tasks);
+    }
+  });
+});
+
 
 describe("legacy Habitat export/import compatibility controls", () => {
   it("keeps the v2 replacement guards, typed ambiguity refusal, and settings-only outcome", async () => {

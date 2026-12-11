@@ -375,17 +375,31 @@ export function resolveCommentsReferences(
     }
   }
 
+  const taskSourceIds = new Set(taskToMissionSourceId.keys());
+  const missionSourceIds = new Set<string>();
+  const missionsEnv = ctx.crossDomainState?.missionsEnvelope;
+  if (missionsEnv && Array.isArray(missionsEnv.data)) {
+    for (const mission of missionsEnv.data as Array<{ sourceId?: unknown }>) {
+      if (typeof mission.sourceId === "string") missionSourceIds.add(mission.sourceId);
+    }
+  }
+  const commentsBySourceId = new Map(prepared.comments.map((comment) => [comment.sourceId, comment]));
+
   const resolvedComments: PreparedComment[] = prepared.comments.map((c) => {
     let taskServerId: string | undefined;
     if (c.parentRef?.kind !== "mission") {
-      taskServerId = idMap.sourceToServer.get(c.taskSourceId);
+      const taskSourceId = c.parentRef?.kind === "task" ? c.parentRef.sourceId : c.taskSourceId;
+      taskServerId =
+        c.parentRef !== undefined && !taskSourceIds.has(taskSourceId)
+          ? undefined
+          : idMap.sourceToServer.get(taskSourceId);
       if (taskServerId === undefined) {
         errors.push(
           domainError(
             "comments",
             "unresolved_task_source_id",
-            `comment '${c.sourceId}' references unknown taskSourceId '${c.taskSourceId}'`,
-            { sourceId: c.sourceId, actual: c.taskSourceId },
+            `comment '${c.sourceId}' references unknown taskSourceId '${taskSourceId}'`,
+            { sourceId: c.sourceId, actual: taskSourceId },
           ),
         );
       }
@@ -406,7 +420,7 @@ export function resolveCommentsReferences(
       } else {
         parentCommentServerId = resolved;
         if (c.parentRef !== undefined) {
-          const parent = prepared.comments.find((candidate) => candidate.sourceId === c.parentCommentSourceId);
+          const parent = commentsBySourceId.get(c.parentCommentSourceId);
           if (
             parent?.parentRef?.kind !== c.parentRef.kind ||
             parent.parentRef.sourceId !== c.parentRef.sourceId
@@ -430,7 +444,9 @@ export function resolveCommentsReferences(
     // resolves to missionServerId: null and apply surfaces the gap.
     let missionServerId: string | null = null;
     if (c.parentRef?.kind === "mission") {
-      const resolved = idMap.sourceToServer.get(c.parentRef.sourceId);
+      const resolved = missionSourceIds.has(c.parentRef.sourceId)
+        ? idMap.sourceToServer.get(c.parentRef.sourceId)
+        : undefined;
       if (resolved === undefined) {
         errors.push(
           domainError(

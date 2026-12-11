@@ -1901,11 +1901,7 @@ export function publishImportAggregateWithClient(
               targetHabitatId,
               isRestore ? restoreContext : undefined,
               custodyActor,
-              domainName === "comments" &&
-                (prepared.manifest.domains.comments?.data.some(
-                  (comment) => comment.parentRef?.kind === "task",
-                ) ??
-                  false),
+              domainName === "comments" && prepared.nativeCommentParents === true,
             );
           }
         }

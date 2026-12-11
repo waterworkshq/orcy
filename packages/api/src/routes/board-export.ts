@@ -50,6 +50,7 @@ export async function habitatExportRoutes(fastify: FastifyInstance): Promise<voi
     async (request, _reply) => {
       const include = request.query.include.split(",");
       if (request.query.format === "v3") {
+        await requireHabitatAccess(request, _reply);
         const manifest = exportHabitatManifest(request.params.habitatId, {
           mode: "replacement",
           include,
@@ -304,6 +305,7 @@ async function handleManifestImportRequest(
           manifestDigest,
           identityMap: pipelineResult.identityMap,
           preparedDomains: pipelineResult.preparedDomains,
+          nativeCommentParents: true,
           guard: pipelineResult.guard,
           governanceDecisions: pipelineResult.governanceDecisions,
           authority: {
