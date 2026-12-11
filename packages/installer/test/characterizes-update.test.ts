@@ -8,6 +8,8 @@ import {
   createAgentConfigDir,
   defaultSkillRoot,
   tempHome,
+  orcyHome,
+  manifestPath,
 } from "./helpers/setup.js";
 import { wizard } from "../src/wizard.js";
 import { getContext } from "../src/context.js";
@@ -53,5 +55,73 @@ describe("update", () => {
     expect(countEntries((e) => e.action === "merged-json")).toBe(mergedBefore);
     expect(countEntries((e) => e.action === "copied")).toBe(copiedBefore);
     expect(readManifest()).not.toBeNull();
+  });
+
+  it("update replay preserves secrets written with whitespace before `=`", async () => {
+    await wizard({
+      components: ["api"],
+      mcpClients: [],
+      patchFiles: [],
+      skillRoots: [],
+      interactive: false,
+    });
+    const intent = (
+      JSON.parse(fs.readFileSync(manifestPath(), "utf-8")) as {
+        intent?: { apiConfig?: { port: number; host: string } };
+      }
+    ).intent?.apiConfig;
+    expect(intent, "precondition: install recorded endpoint intent").toBeDefined();
+
+    const envPath = path.join(orcyHome(), ".env");
+    fs.writeFileSync(
+      envPath,
+      [
+        "PORT=9999",
+        "HOST=0.0.0.0",
+        "JWT_SECRET =secret-keep-me",
+        "ORCY_REGISTRATION_TOKEN\t=token-keep-me",
+      ].join("\n") + "\n",
+      { mode: 0o600 },
+    );
+
+    await updateInstall(getContext());
+
+    const lines = fs.readFileSync(envPath, "utf-8").trim().split("\n");
+    // Effective secrets unchanged: exactly one canonical line each, no
+    // generated replacement appended alongside the padded original.
+    expect(lines.filter((l) => l.startsWith("JWT_SECRET"))).toEqual([
+      "JWT_SECRET=secret-keep-me",
+    ]);
+    expect(lines.filter((l) => l.startsWith("ORCY_REGISTRATION_TOKEN"))).toEqual([
+      "ORCY_REGISTRATION_TOKEN=token-keep-me",
+    ]);
+    // Managed endpoint fields took the recorded intent.
+    expect(lines.filter((l) => l.startsWith("PORT"))).toEqual([`PORT=${intent!.port}`]);
+    expect(lines.filter((l) => l.startsWith("ORCY_API_URL"))).toEqual([
+      `ORCY_API_URL=http://${intent!.host}:${intent!.port}`,
+    ]);
+  });
+
+  it("older manifests without endpoint intent leave .env untouched on update", async () => {
+    await wizard({
+      components: ["api"],
+      mcpClients: [],
+      patchFiles: [],
+      skillRoots: [],
+      interactive: false,
+    });
+    // Simulate an older install: no recorded intent.
+    const mp = manifestPath();
+    const manifest = JSON.parse(fs.readFileSync(mp, "utf-8")) as Record<string, unknown>;
+    delete manifest["intent"];
+    fs.writeFileSync(mp, JSON.stringify(manifest, null, 2));
+
+    const envPath = path.join(orcyHome(), ".env");
+    const seeded = "PORT=9999\nJWT_SECRET =secret-keep-me\nORCY_REGISTRATION_TOKEN=token-keep-me\n";
+    fs.writeFileSync(envPath, seeded, { mode: 0o600 });
+
+    await updateInstall(getContext());
+
+    expect(fs.readFileSync(envPath, "utf-8")).toBe(seeded);
   });
 });

@@ -16,7 +16,7 @@ import { orcyHome } from "./helpers/setup.js";
 import { getContext } from "../src/context.js";
 import { record, readManifest } from "../src/manifest.js";
 import { installSkills } from "../src/skill-installer.js";
-import { generateEnvFile } from "../src/env-bootstrap.js";
+import { generateEnvFile, readRegistrationToken } from "../src/env-bootstrap.js";
 
 describe("G2H.1 — dedup metadata merge (record upserts, not first-wins)", () => {
   it("re-record with a changed hash refreshes the entry instead of dropping it", () => {
@@ -101,5 +101,138 @@ describe("G2H.1 — env replay updates managed endpoint fields, preserves secret
     // Secrets preserved (not regenerated).
     expect(after).toContain("JWT_SECRET=secret-keep-me");
     expect(after).toContain("ORCY_REGISTRATION_TOKEN=token-keep-me");
+  });
+
+  it("preserves secrets written with whitespace before `=` (valid dotenv) without appending replacements", () => {
+    const envPath = path.join(orcyHome(), ".env");
+    // The API's dotenv loader accepts whitespace before `=`; the replay reader
+    // must recognise those assignments as the same keys, not as missing secrets.
+    fs.writeFileSync(
+      envPath,
+      [
+        "PORT =9999",
+        "HOST=0.0.0.0",
+        "  export JWT_SECRET =secret-keep-me",
+        "ORCY_REGISTRATION_TOKEN\t=token-keep-me",
+        "CUSTOM_KEEP=keepme",
+      ].join("\n") + "\n",
+      { mode: 0o600 },
+    );
+
+    generateEnvFile(getContext(), { port: 4000, host: "127.0.0.1" });
+
+    const after = fs.readFileSync(envPath, "utf-8");
+    const lines = after.trim().split("\n");
+    // Exactly one canonical line per key, carrying the original effective value
+    // — no generated replacement appended alongside the padded original.
+    expect(lines.filter((l) => l.startsWith("JWT_SECRET"))).toEqual([
+      "JWT_SECRET=secret-keep-me",
+    ]);
+    expect(lines.filter((l) => l.startsWith("ORCY_REGISTRATION_TOKEN"))).toEqual([
+      "ORCY_REGISTRATION_TOKEN=token-keep-me",
+    ]);
+    // Managed endpoint fields still take the update intent, once each.
+    expect(lines.filter((l) => l.startsWith("PORT"))).toEqual(["PORT=4000"]);
+    expect(lines.filter((l) => l.startsWith("HOST"))).toEqual(["HOST=127.0.0.1"]);
+    expect(lines.filter((l) => l.startsWith("ORCY_API_URL"))).toEqual([
+      "ORCY_API_URL=http://127.0.0.1:4000",
+    ]);
+    // Untouched settings survive, and the pre-replay backup still exists.
+    expect(after).toContain("CUSTOM_KEEP=keepme");
+    expect(fs.readdirSync(orcyHome()).some((f) => f.startsWith(".env.bak."))).toBe(true);
+
+    // Repeating the replay is idempotent: byte-identical result, secrets intact.
+    generateEnvFile(getContext(), { port: 4000, host: "127.0.0.1" });
+    expect(fs.readFileSync(envPath, "utf-8")).toBe(after);
+  });
+
+  it("readRegistrationToken recognises padded and export-prefixed assignments", () => {
+    const envPath = path.join(orcyHome(), ".env");
+    fs.writeFileSync(envPath, "ORCY_REGISTRATION_TOKEN\t=token-keep-me\n", { mode: 0o600 });
+    expect(readRegistrationToken()).toBe("token-keep-me");
+
+    fs.writeFileSync(envPath, "  export ORCY_REGISTRATION_TOKEN =token-keep-me\n", {
+      mode: 0o600,
+    });
+    expect(readRegistrationToken()).toBe("token-keep-me");
+
+    // Quoted values read back unquoted, as the API's dotenv loader sees them;
+    // a quote-only value is absent, not a literal two-character token.
+    fs.writeFileSync(envPath, 'ORCY_REGISTRATION_TOKEN="token-keep-me"\n', { mode: 0o600 });
+    expect(readRegistrationToken()).toBe("token-keep-me");
+    // Whitespace inside quotes is part of the dotenv-effective value.
+    fs.writeFileSync(envPath, 'ORCY_REGISTRATION_TOKEN=" token-keep-me "\n', { mode: 0o600 });
+    expect(readRegistrationToken()).toBe(" token-keep-me ");
+    // A whitespace-only value is absent, even though preserved verbatim above.
+    fs.writeFileSync(envPath, 'ORCY_REGISTRATION_TOKEN=" "\n', { mode: 0o600 });
+    expect(readRegistrationToken()).toBeNull();
+    fs.writeFileSync(envPath, 'ORCY_REGISTRATION_TOKEN=""\n', { mode: 0o600 });
+    expect(readRegistrationToken()).toBeNull();
+  });
+
+  it("readRegistrationToken returns the last duplicated assignment, as dotenv does", () => {
+    const envPath = path.join(orcyHome(), ".env");
+    // dotenv keeps the last occurrence of a duplicated key, so the reader
+    // returns the second line's value — not the stale first one.
+    fs.writeFileSync(
+      envPath,
+      "ORCY_REGISTRATION_TOKEN=stale\nORCY_REGISTRATION_TOKEN=fresh\n",
+      { mode: 0o600 },
+    );
+    expect(readRegistrationToken()).toBe("fresh");
+  });
+
+  it("treats blank and quote-only secret values as missing, but preserves quoted values", () => {
+    const envPath = path.join(orcyHome(), ".env");
+    // dotenv reads whitespace-only and `""` values back as empty: those are
+    // missing secrets, not present ones to persist.
+    fs.writeFileSync(
+      envPath,
+      ["PORT=9999", "JWT_SECRET = ", 'ORCY_REGISTRATION_TOKEN=""'].join("\n") + "\n",
+      { mode: 0o600 },
+    );
+
+    generateEnvFile(getContext(), { port: 4000, host: "127.0.0.1" });
+
+    let lines = fs.readFileSync(envPath, "utf-8").trim().split("\n");
+    expect(lines.find((l) => l.startsWith("JWT_SECRET="))).toMatch(
+      /^JWT_SECRET=[0-9a-f]{128}$/,
+    );
+    expect(lines.find((l) => l.startsWith("ORCY_REGISTRATION_TOKEN="))).toMatch(
+      /^ORCY_REGISTRATION_TOKEN=[0-9a-f]{64}$/,
+    );
+
+    // A quoted non-empty value is present and preserved verbatim.
+    fs.writeFileSync(
+      envPath,
+      ["PORT=9999", 'JWT_SECRET="quoted-keep-me"', "ORCY_REGISTRATION_TOKEN=token-keep-me"].join(
+        "\n",
+      ) + "\n",
+      { mode: 0o600 },
+    );
+    generateEnvFile(getContext(), { port: 4000, host: "127.0.0.1" });
+    lines = fs.readFileSync(envPath, "utf-8").trim().split("\n");
+    expect(lines.filter((l) => l.startsWith("JWT_SECRET"))).toEqual([
+      'JWT_SECRET="quoted-keep-me"',
+    ]);
+    expect(lines.filter((l) => l.startsWith("ORCY_REGISTRATION_TOKEN"))).toEqual([
+      "ORCY_REGISTRATION_TOKEN=token-keep-me",
+    ]);
+  });
+
+  it("generates secrets that are absent from an existing .env", () => {
+    const envPath = path.join(orcyHome(), ".env");
+    fs.writeFileSync(envPath, "PORT=9999\nCUSTOM_KEEP=keepme\n", { mode: 0o600 });
+
+    generateEnvFile(getContext(), { port: 4000, host: "127.0.0.1" });
+
+    const after = fs.readFileSync(envPath, "utf-8");
+    const lines = after.trim().split("\n");
+    const jwt = lines.find((l) => l.startsWith("JWT_SECRET="));
+    const token = lines.find((l) => l.startsWith("ORCY_REGISTRATION_TOKEN="));
+    expect(jwt).toMatch(/^JWT_SECRET=[0-9a-f]{128}$/);
+    expect(token).toMatch(/^ORCY_REGISTRATION_TOKEN=[0-9a-f]{64}$/);
+    expect(after).toContain("PORT=4000");
+    expect(after).toContain("CUSTOM_KEEP=keepme");
   });
 });

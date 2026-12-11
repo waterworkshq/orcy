@@ -119,6 +119,13 @@ Development mode may seed `admin` / `admin123`; production installs do not rely 
 | `orcy-install service uninstall` | Remove the auto-start service and its wrapper |
 
 Updates merge Orcy's runtime dependencies into `~/.orcy/package.json`.
+When a manifest recorded endpoint intent, `orcy-install update` replays it
+into `~/.orcy/.env` (backing the previous file up first): the managed
+`PORT`/`HOST`/`ORCY_API_URL` values follow the intent, while existing
+`JWT_SECRET` and `ORCY_REGISTRATION_TOKEN` values are preserved — including
+assignments written with whitespace before `=`, which the API's dotenv
+loader accepts — and secrets that are missing are generated. Older manifests
+without recorded intent do not replay the endpoint and leave `.env` alone.
 Uninstall retains a preexisting or user-edited manifest and removes an
 unchanged manifest with a matching installer hash. Older installer versions
 could record a fresh hash after merging earlier user edits. A matching legacy
