@@ -279,6 +279,13 @@ describe("Mission edit stale save (real MissionDetailPage)", () => {
     await openEdit();
     fireEvent.change(screen.getByDisplayValue("Original"), { target: { value: "Second draft" } });
   }
+  async function dismissWithoutReopen() {
+    fireEvent.change(screen.getByDisplayValue("Original"), { target: { value: "First draft" } });
+    save();
+    await waitFor(() => expect(patchWrites).toHaveLength(1));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  }
 
   it("stale success leaves the reopened form open with its draft and reports nothing", async () => {
     patchMode = "hold-success";
@@ -310,6 +317,35 @@ describe("Mission edit stale save (real MissionDetailPage)", () => {
     expect(screen.getByRole("dialog", { name: "Edit mission" })).toBeTruthy();
     expect((screen.getByDisplayValue("Second draft") as HTMLInputElement).value).toBe("Second draft");
     expect(notify.success).not.toHaveBeenCalled();
+    expect(notify.error).not.toHaveBeenCalled();
+  });
+
+  it("dismissed without reopen: a late conflict still reports its toast and no dialog is open", async () => {
+    patchMode = "hold-conflict";
+    renderPage();
+    await screen.findAllByText("Original");
+    await openEdit();
+    await dismissWithoutReopen();
+    await act(async () => { settlePatch?.(); });
+    await waitFor(() => expect(notify.error).toHaveBeenCalledWith(
+      "This mission was edited elsewhere — refresh and try again"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(notify.success).not.toHaveBeenCalled();
+  });
+
+  it("dismissed without reopen: a late success still reports its toast and no dialog is open", async () => {
+    patchMode = "hold-success";
+    renderPage();
+    await screen.findAllByText("Original");
+    await openEdit();
+    await dismissWithoutReopen();
+    await act(async () => { settlePatch?.(); });
+    await waitFor(() => expect(notify.success).toHaveBeenCalledWith("Mission updated"));
+    await waitFor(() => {
+      const data = client.getQueryData<{ mission: MissionWithProgress }>(queryKeys.missions.details("m1"));
+      expect(data?.mission.title).toBe("First draft");
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(notify.error).not.toHaveBeenCalled();
   });
 

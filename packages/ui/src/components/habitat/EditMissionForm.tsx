@@ -37,20 +37,27 @@ interface EditMissionFormProps {
  */
 export function EditMissionForm({ open, onClose, mission, presentationId }: EditMissionFormProps) {
   const isSessionActive = useSessionLiveness();
-  // A save continuation may toast/close only for the presentation that
-  // started it. Dismissing, reopening, a new parent presentation, switching
-  // mission, or unmounting ends that presentation; the mutation and its
-  // cache reconciliation in useUpdateMission are unaffected.
+  // A save continuation acts for its starting presentation. It is superseded
+  // only while a newer presentation is showing (reopened, or another Mission
+  // with Edit open); if its presentation was merely dismissed and nothing
+  // newer is open, it still reports its outcome but does not close anything.
+  // The mutation and its cache reconciliation are unaffected either way.
   const presentationRef = useRef(0);
   const presentationKeyRef = useRef({ open, missionId: mission.id, presentationId });
+  const openRef = useRef(open);
+  const mountedRef = useRef(true);
   useLayoutEffect(() => {
     const prev = presentationKeyRef.current;
     if (prev.open !== open || prev.missionId !== mission.id || prev.presentationId !== presentationId) {
       presentationKeyRef.current = { open, missionId: mission.id, presentationId };
       presentationRef.current++;
     }
+    openRef.current = open;
   }, [open, mission.id, presentationId]);
-  useLayoutEffect(() => () => { presentationRef.current++; }, []);
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; presentationRef.current++; };
+  }, []);
   const {
     draft,
     title,
@@ -88,14 +95,21 @@ export function EditMissionForm({ open, onClose, mission, presentationId }: Edit
     e.preventDefault();
     if (!titleReady(draft) || baselineVersion === undefined || baselineMissionId !== mission.id) return;
     const presentation = presentationRef.current;
-    const isCurrentPresentation = () => presentationRef.current === presentation && isSessionActive();
+    // "current": still this presentation; "report-only": it ended and no
+    // newer presentation is showing; "silent": superseded by a newer showing.
+    const continuation = () => {
+      if (!isSessionActive() || !mountedRef.current) return "silent";
+      if (presentationRef.current === presentation) return "current";
+      return openRef.current ? "silent" : "report-only";
+    };
     try {
       await updateMission.mutateAsync(updateMissionInputFromDraft(draft, baselineVersion, releaseMode, baselineDueAt));
-      if (!isCurrentPresentation()) return;
+      const outcome = continuation();
+      if (outcome === "silent") return;
       notify.success("Mission updated");
-      onClose();
+      if (outcome === "current") onClose();
     } catch (err) {
-      if (!isCurrentPresentation()) return;
+      if (continuation() === "silent") return;
       if (isVersionConflict(err)) notify.error("This mission was edited elsewhere — refresh and try again");
       else notify.error((err as Error).message || "Failed to update mission");
     }
