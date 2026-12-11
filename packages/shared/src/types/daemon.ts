@@ -82,9 +82,22 @@ export interface ActiveSession {
   lastProgress: string | null;
 }
 
+/**
+ * Resolves once a session update is stored. A standalone client also accepts an
+ * abort `signal` and reports the status the API's session row holds afterwards,
+ * so a repeated terminal write can tell that an earlier terminal result was kept.
+ */
+export interface SessionUpdateReceipt {
+  status: string;
+}
+
 /** Strategy interface for writing session updates back to storage. Implemented by `InProcessSessionUpdater`; injected into {@link ISessionManager}. */
 export interface ISessionUpdater {
-  updateSession(sessionId: string, updates: Record<string, unknown>): Promise<void>;
+  updateSession(
+    sessionId: string,
+    updates: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<SessionUpdateReceipt | void>;
 }
 
 /** Core seam interface for owning and supervising sessions. Implemented by `SessionManager` in the daemon package; constructed via `createSessionManager`. */
@@ -131,4 +144,22 @@ export interface IPollLoop {
   start(): void;
   stop(): void;
   readonly isRunning: boolean;
+}
+
+/** Session states that end a session. Once the API accepts one, the session row keeps it. */
+export type TerminalSessionStatus = Exclude<SessionStatus, "starting" | "running">;
+
+/**
+ * A terminal outcome the standalone daemon recorded before delivering it and the API has not acknowledged yet.
+ * Carries no credential and no execution token: a replay is fenced by the session row's own epoch.
+ */
+export interface TerminalIntent {
+  /** Session row the outcome is written to. */
+  sessionId: string;
+  taskId: string;
+  status: TerminalSessionStatus;
+  /** Last progress the session reported, redacted and capped to the API's limit. Absent when the outcome carries none. */
+  lastProgress?: string | null;
+  /** ISO time the session reached its terminal state. Retries stop a day after it. */
+  recordedAt: string;
 }

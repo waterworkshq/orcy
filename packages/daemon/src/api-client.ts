@@ -1,4 +1,4 @@
-import type { DaemonConfig, RegisteredDaemon, ClaimResult, DetectedCli } from "./types.js";
+import type { DaemonConfig, RegisteredDaemon, ClaimResult, DetectedCli, SessionUpdateReceipt } from "./types.js";
 
 export interface ActiveDaemonSession {
   id: string;
@@ -123,7 +123,16 @@ export class DaemonApiClient {
     return (await res.json()) as ClaimResult;
   }
 
-  async updateSession(sessionId: string, updates: Record<string, unknown>, signal?: AbortSignal): Promise<void> {
+  /**
+   * Sends a session update. Resolves with the status the API's session row holds
+   * afterwards, so a repeated terminal write can tell that an earlier terminal
+   * result was kept. A non-2xx answer rejects with an error carrying its `status`.
+   */
+  async updateSession(
+    sessionId: string,
+    updates: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<SessionUpdateReceipt | undefined> {
     this.requireToken();
     const res = await fetch(`${this.baseUrl}/api/v1/daemon/sessions/${sessionId}`, {
       method: "PATCH",
@@ -137,8 +146,12 @@ export class DaemonApiClient {
 
     if (!res.ok) {
       const body = await res.text();
-      throw new Error(`Session update failed (${res.status}): ${body}`);
+      throw Object.assign(new Error(`Session update failed (${res.status}): ${body}`), { status: res.status });
     }
+
+    // An acknowledgement without a JSON body (a 204, an empty answer) is still an acknowledgement.
+    const body = (await res.json().catch(() => null)) as { session?: { status?: unknown } } | null;
+    return typeof body?.session?.status === "string" ? { status: body.session.status } : undefined;
   }
 
   async getActiveSessions(): Promise<ActiveDaemonSession[]> {

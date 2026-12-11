@@ -28,6 +28,7 @@ export { spawnCli, terminateProcess } from "./session/spawner.js";
 export { SessionManager } from "./session/manager.js";
 export { PollLoop } from "./poll-loop.js";
 export { recoverSessions, recoverStartupSessions } from "./recovery.js";
+export { TerminalIntentLog, TERMINAL_INTENT_FILE } from "./terminal-intent.js";
 export type { RecoveredSession } from "./recovery.js";
 export type {
   DaemonConfig,
@@ -45,6 +46,11 @@ export type {
   SessionStatus,
   ActiveSession,
   ISessionUpdater,
+  TerminalIntent,
+  TerminalIntentEvent,
+  TerminalIntentOptions,
+  TerminalSessionStatus,
+  SessionUpdateReceipt,
 } from "./types.js";
 export type { SpawnedProcess, SpawnCallbacks } from "./session/spawner.js";
 export type { PollLoopDeps } from "./poll-loop.js";

@@ -12,6 +12,8 @@ import { spawnCli, terminateProcess } from "./spawner.js";
 import { getAdapter } from "./adapters.js";
 import { validateWorktreeConfig, createWorkdir } from "../workdir.js";
 import { WorkdirError } from "../workdir.js";
+import type { SessionUpdateReceipt, TerminalIntentOptions } from "../types.js";
+import { TerminalIntentLog, terminalIntentUpdates } from "../terminal-intent.js";
 import { redact } from "../redact.js";
 
 interface ManagerDeps {
@@ -20,6 +22,12 @@ interface ManagerDeps {
   dataDir: string;
   sessionTimeoutSeconds: number;
   onSessionComplete?: (session: ActiveSession) => void;
+  /**
+   * Standalone daemon only: retains a terminal outcome the API has not
+   * acknowledged and retries it. Absent for the embedded engine, whose terminal
+   * writes stay best-effort.
+   */
+  terminalIntents?: TerminalIntentOptions;
 }
 
 /** {@link ISessionManager} implementation that owns the live session map, spawns CLIs via {@link spawnCli}, and reconciles state through {@link ISessionUpdater}. */
@@ -36,6 +44,12 @@ export class SessionManager implements ISessionManager {
   private sessionTimeoutSeconds: number;
   private onSessionComplete?: (session: ActiveSession) => void;
   private timeoutTimer: ReturnType<typeof setInterval> | null = null;
+  private terminalIntents: TerminalIntentLog | null;
+  /** Claim epoch of each live session, kept only to keep it out of a retained outcome. */
+  private executionTokens = new WeakMap<ActiveSession, string>();
+  private terminalRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  private terminalRetriesStopped = false;
+  private terminalFlushInFlight = false;
 
   constructor(deps: ManagerDeps) {
     this.sessionUpdater = deps.sessionUpdater;
@@ -43,6 +57,7 @@ export class SessionManager implements ISessionManager {
     this.dataDir = deps.dataDir;
     this.sessionTimeoutSeconds = deps.sessionTimeoutSeconds;
     this.onSessionComplete = deps.onSessionComplete;
+    this.terminalIntents = deps.terminalIntents ? new TerminalIntentLog(deps.dataDir, deps.terminalIntents) : null;
   }
 
   get activeCount(): number {
@@ -132,6 +147,7 @@ export class SessionManager implements ISessionManager {
       lastProgress: null,
     };
 
+    this.executionTokens.set(session, claim.task.executionToken ?? "");
     this.sessions.set(sessionId, session);
 
     try {
@@ -208,13 +224,17 @@ export class SessionManager implements ISessionManager {
     this.children.delete(sessionId);
 
     try {
-      await release(session.daemonSessionId ?? sessionId);
+      await this.settleTerminal(session, "released", undefined, release);
     } catch {}
     this.sessions.delete(sessionId);
   }
 
   async shutdownAll(release?: (sessionId: string) => Promise<void>): Promise<void> {
     this.stopTimeoutCheck();
+    // Retries end with this process; anything still owed is replayed at the next start.
+    this.terminalRetriesStopped = true;
+    if (this.terminalRetryTimer) clearTimeout(this.terminalRetryTimer);
+    this.terminalRetryTimer = null;
 
     const activeIds = [...this.sessions.keys()].filter((id) => {
       const s = this.sessions.get(id)!;
@@ -247,10 +267,7 @@ export class SessionManager implements ISessionManager {
     this.children.delete(sessionId);
 
     try {
-      await this.sessionUpdater.updateSession(session.daemonSessionId ?? sessionId, {
-        status: "failed",
-        lastProgress: reason,
-      });
+      await this.settleTerminal(session, "failed", reason);
     } catch {}
     this.sessions.delete(sessionId);
   }
@@ -270,15 +287,14 @@ export class SessionManager implements ISessionManager {
       session.status = "failed";
       this.children.delete(sessionId);
 
-      this.sessionUpdater
-        .updateSession(session.daemonSessionId ?? sessionId, {
-          status: "failed",
-          lastProgress: `Session timed out after ${this.sessionTimeoutSeconds}s of inactivity`,
-        })
-        .then(
-          () => {},
-          () => {},
-        );
+      this.settleTerminal(
+        session,
+        "failed",
+        `Session timed out after ${this.sessionTimeoutSeconds}s of inactivity`,
+      ).then(
+        () => {},
+        () => {},
+      );
 
       try {
         this.onSessionComplete?.(session);
@@ -323,10 +339,7 @@ export class SessionManager implements ISessionManager {
     session.status = newStatus;
 
     try {
-      await this.sessionUpdater.updateSession(session.daemonSessionId ?? sessionId, {
-        status: newStatus,
-        lastProgress: session.lastProgress,
-      });
+      await this.settleTerminal(session, newStatus, session.lastProgress);
     } catch {}
 
     try {
@@ -338,5 +351,67 @@ export class SessionManager implements ISessionManager {
 
   private async handleProcessError(sessionId: string, error: Error): Promise<void> {
     await this.failSession(sessionId, error.message);
+  }
+
+  /**
+   * Writes a terminal status the daemon already knows: every exit, process
+   * error, timeout and release. With outcome retention the status is recorded
+   * before this attempt, so one the API does not acknowledge is retried and
+   * replayed at the next start instead of being forgotten. Without it the write
+   * stays best-effort, as for the embedded engine.
+   */
+  private async settleTerminal(
+    session: ActiveSession,
+    status: SessionStatus,
+    lastProgress?: string | null,
+    send: (sessionId: string) => Promise<SessionUpdateReceipt | void> = (sessionId) =>
+      this.sessionUpdater.updateSession(
+        sessionId,
+        lastProgress === undefined ? { status } : { status, lastProgress },
+      ),
+  ): Promise<void> {
+    const sessionId = session.daemonSessionId ?? session.id;
+    this.terminalIntents?.retain(sessionId, session.taskId, status, lastProgress, this.executionTokens.get(session));
+    try {
+      await send(sessionId);
+    } catch (error) {
+      if (this.terminalIntents?.unacknowledged(sessionId)) this.scheduleTerminalRetry();
+      throw error;
+    }
+    this.terminalIntents?.discharge(sessionId);
+  }
+
+  private scheduleTerminalRetry(): void {
+    if (this.terminalRetryTimer || this.terminalRetriesStopped) return;
+    this.terminalRetryTimer = setTimeout(() => {
+      this.terminalRetryTimer = null;
+      void this.retryTerminalIntents();
+    }, this.terminalIntents?.retryIntervalMs);
+    // A pending retry must never keep the daemon process alive.
+    this.terminalRetryTimer.unref();
+  }
+
+  private async retryTerminalIntents(): Promise<void> {
+    if (this.terminalFlushInFlight) return;
+    this.terminalFlushInFlight = true;
+    try {
+      await this.replayTerminalIntents();
+    } finally {
+      this.terminalFlushInFlight = false;
+    }
+    if (this.terminalIntents?.pending.length) this.scheduleTerminalRetry();
+  }
+
+  /**
+   * Delivers the terminal outcomes this daemon still owes the API: each retry
+   * while it runs, and the replay that precedes startup recovery. Returns the
+   * sessions the API has not acknowledged; they stay recorded for the next pass
+   * or the next start.
+   */
+  async replayTerminalIntents(): Promise<string[]> {
+    if (!this.terminalIntents) return [];
+    return this.terminalIntents.flush((intent, signal) =>
+      this.sessionUpdater.updateSession(intent.sessionId, terminalIntentUpdates(intent), signal),
+    );
   }
 }
