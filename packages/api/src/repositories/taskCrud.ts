@@ -256,18 +256,85 @@ export function deleteTask(id: string): void {
   db.delete(tasks).where(eq(tasks.id, id)).run();
 }
 
+export interface AddArtifactOptions {
+  /**
+   * Optional predicate selecting existing artifacts that represent the same
+   * logical artifact (e.g. a CI run log for a specific run and role). When
+   * supplied, matching entries converge to a single updated artifact in-place
+   * instead of appending duplicates; non-matching entries are untouched.
+   */
+  matchExisting?: (existing: Artifact) => boolean;
+}
+
 export function addArtifact(
   taskId: string,
   artifact: { type: string; url: string; description: string; createdAt?: string },
+  options?: AddArtifactOptions,
 ): boolean {
-  const task = getTaskById(taskId);
-  if (!task) return false;
-  const now = new Date().toISOString();
-  const newArtifact = { ...artifact, createdAt: artifact.createdAt ?? now } as Artifact;
-  const updated = [...task.artifacts, newArtifact];
   const db = getDb();
-  db.update(tasks).set({ artifacts: updated, updatedAt: now }).where(eq(tasks.id, taskId)).run();
-  return true;
+  const normalized = normalizeTaskId(taskId);
+
+  return db.transaction(
+    (tx) => {
+      const task = tx.select().from(tasks).where(eq(tasks.id, normalized)).get();
+      if (!task) return false;
+      const now = new Date().toISOString();
+      const matchExisting = options?.matchExisting;
+
+      if (!matchExisting) {
+        const newArtifact = { ...artifact, createdAt: artifact.createdAt ?? now } as Artifact;
+        const updated = [...task.artifacts, newArtifact];
+        tx.update(tasks).set({ artifacts: updated, updatedAt: now }).where(eq(tasks.id, task.id)).run();
+        return true;
+      }
+
+      const firstMatchIdx = task.artifacts.findIndex(matchExisting);
+      if (firstMatchIdx === -1) {
+        const newArtifact = { ...artifact, createdAt: artifact.createdAt ?? now } as Artifact;
+        const updated = [...task.artifacts, newArtifact];
+        tx.update(tasks).set({ artifacts: updated, updatedAt: now }).where(eq(tasks.id, task.id)).run();
+        return true;
+      }
+
+      const existingMatch = task.artifacts[firstMatchIdx];
+      let matchCount = 0;
+      for (const item of task.artifacts) {
+        if (matchExisting(item)) matchCount++;
+      }
+
+      if (
+        matchCount === 1 &&
+        existingMatch.type === artifact.type &&
+        existingMatch.url === artifact.url &&
+        existingMatch.description === artifact.description &&
+        (artifact.createdAt === undefined || existingMatch.createdAt === artifact.createdAt)
+      ) {
+        return true;
+      }
+
+      const replacement = {
+        ...artifact,
+        createdAt: artifact.createdAt ?? existingMatch.createdAt ?? now,
+      } as Artifact;
+
+      const updated: Artifact[] = [];
+      let replaced = false;
+      for (const item of task.artifacts) {
+        if (matchExisting(item)) {
+          if (!replaced) {
+            updated.push(replacement);
+            replaced = true;
+          }
+        } else {
+          updated.push(item);
+        }
+      }
+
+      tx.update(tasks).set({ artifacts: updated, updatedAt: now }).where(eq(tasks.id, task.id)).run();
+      return true;
+    },
+    { behavior: "immediate" },
+  );
 }
 
 export function getMissionIdForTask(taskId: string): string | null {

@@ -18,6 +18,7 @@ export function createPipelineEvent(pe: {
   status: PipelineEvent["status"];
   branch: string;
   commitSha?: string | null;
+  metadata?: Record<string, unknown> | null;
 }): PipelineEvent {
   const db = getDb();
   const id = uuid();
@@ -34,6 +35,7 @@ export function createPipelineEvent(pe: {
         status: pe.status,
         branch: pe.branch,
         commitSha: pe.commitSha ?? null,
+        ...(pe.metadata !== undefined ? { metadata: pe.metadata } : {}),
         createdAt: now,
       })
       .run();
@@ -134,6 +136,7 @@ export function updatePipelineEvent(
   updates: {
     status?: PipelineEvent["status"];
     commitSha?: string;
+    metadata?: Record<string, unknown> | null;
   },
 ): PipelineEvent | null {
   const db = getDb();
@@ -141,6 +144,7 @@ export function updatePipelineEvent(
 
   if (updates.status !== undefined) setValues.status = updates.status;
   if (updates.commitSha !== undefined) setValues.commitSha = updates.commitSha;
+  if (updates.metadata !== undefined) setValues.metadata = updates.metadata;
 
   if (Object.keys(setValues).length === 0) return getById(id);
 

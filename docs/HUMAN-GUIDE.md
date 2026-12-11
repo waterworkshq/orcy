@@ -458,6 +458,8 @@ One-time setup per habitat:
 
 **Upgrade note:** after upgrading Orcy, PR/MR webhooks stop linking and approving until step 2 is done — an empty allowlist refuses everything by design (fail-closed). Release and CI/CD webhooks are not affected. Anyone who can edit habitat settings can change the allowlist: on team habitats that is any team member (see the settings-authority note in SECURITY.md); on personal habitats any logged-in human.
 
+**CI/CD log links on Tasks:** Verified GitHub `workflow_run` and GitLab `pipeline` webhooks keep a single `log` artifact per run and workflow role on the Task (shown in the Task modal's Artifacts section as `<name> queued`, `<name> running`, `<name> passed`, `<name> failed`, or `<name> cancelled`). Delayed progress webhooks cannot overwrite a completed run, while a genuine provider rerun (such as a newer GitHub `run_attempt`) updates the run and its log link as it progresses. User-added and unrelated artifacts are kept intact.
+
 ## Task Lifecycle
 
 ```

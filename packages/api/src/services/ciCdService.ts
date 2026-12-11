@@ -59,6 +59,8 @@ interface GitHubWorkflowRunEvent {
     head_sha: string;
     repository: { full_name: string };
     html_url: string;
+    run_attempt?: number;
+    updated_at?: string;
   };
 }
 
@@ -73,6 +75,7 @@ interface GitHubWorkflowJobEvent {
     head_branch: string | null;
     head_sha?: string;
     run_id: number;
+    run_attempt?: number;
     repository?: { full_name?: string };
     html_url?: string;
   };
@@ -85,6 +88,8 @@ interface GitLabPipelineEvent {
     status: string;
     ref: string;
     sha: string;
+    updated_at?: string;
+    run_attempt?: number;
   };
   project: {
     path_with_namespace: string;
@@ -130,6 +135,180 @@ function mapGitLabStatus(status: string): PipelineEventStatus {
   return map[status] ?? "queued";
 }
 
+const PIPELINE_STATUS_LABELS: Record<PipelineEventStatus, string> = {
+  queued: "queued",
+  in_progress: "running",
+  success: "passed",
+  failure: "failed",
+  cancelled: "cancelled",
+};
+
+const CI_LOG_STATUS_SUFFIXES = new Set(Object.values(PIPELINE_STATUS_LABELS));
+
+const TERMINAL_PIPELINE_STATUSES = new Set<PipelineEventStatus>([
+  "success",
+  "failure",
+  "cancelled",
+]);
+
+const PIPELINE_PROGRESS_RANK: Record<PipelineEventStatus, number> = {
+  queued: 0,
+  in_progress: 1,
+  success: 2,
+  failure: 2,
+  cancelled: 2,
+};
+
+function parsePositiveInt(value: unknown): number | null {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 ? value : null;
+}
+
+function parseTimestampMs(value: unknown): number | null {
+  if (typeof value !== "string" || value.trim().length === 0) return null;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+interface CiRunOrderingMeta {
+  attempt: number | null;
+  providerUpdatedAt: string | null;
+  providerUpdatedAtMs: number | null;
+}
+
+function extractCiRunMeta(metadata: Record<string, unknown> | null | undefined): CiRunOrderingMeta {
+  if (!metadata || typeof metadata !== "object") {
+    return { attempt: null, providerUpdatedAt: null, providerUpdatedAtMs: null };
+  }
+  const ci = metadata.ciRun;
+  const source = ci && typeof ci === "object" ? (ci as Record<string, unknown>) : metadata;
+  const providerUpdatedAt =
+    typeof source.providerUpdatedAt === "string" && source.providerUpdatedAt.trim().length > 0
+      ? source.providerUpdatedAt
+      : null;
+  return {
+    attempt: parsePositiveInt(source.attempt),
+    providerUpdatedAt,
+    providerUpdatedAtMs: parseTimestampMs(providerUpdatedAt),
+  };
+}
+
+function buildCiRunMetadata(
+  existingMetadata: Record<string, unknown> | null | undefined,
+  attempt: number | null,
+  providerUpdatedAt: string | null,
+  replaceTimestamp = false,
+): Record<string, unknown> | undefined {
+  const base = existingMetadata && typeof existingMetadata === "object" ? { ...existingMetadata } : {};
+  const prevCi =
+    base.ciRun && typeof base.ciRun === "object" ? { ...(base.ciRun as Record<string, unknown>) } : {};
+
+  if (attempt !== null) {
+    prevCi.attempt = attempt;
+  }
+  if (replaceTimestamp) {
+    if (providerUpdatedAt !== null) {
+      prevCi.providerUpdatedAt = providerUpdatedAt;
+    } else {
+      delete prevCi.providerUpdatedAt;
+    }
+  } else if (providerUpdatedAt !== null) {
+    prevCi.providerUpdatedAt = providerUpdatedAt;
+  }
+
+  if (Object.keys(prevCi).length === 0) {
+    return existingMetadata ?? undefined;
+  }
+  base.ciRun = prevCi;
+  return base;
+}
+
+function normalizeCiRunUrl(url: string): string {
+  return url.replace(/(\/actions\/runs\/\d+)\/attempts\/\d+$/, "$1");
+}
+
+function isCiLogArtifactForRunAndRole(
+  existing: { type: string; url: string; description: string },
+  url: string,
+  roleName: string,
+): boolean {
+  if (existing.type !== "log") return false;
+  if (normalizeCiRunUrl(existing.url) !== normalizeCiRunUrl(url)) return false;
+  const prefix = `${roleName} `;
+  if (!existing.description.startsWith(prefix)) return false;
+  return CI_LOG_STATUS_SUFFIXES.has(existing.description.slice(prefix.length));
+}
+
+type ParentUpdateDecision =
+  | { apply: true; nextAttempt: number | null; nextUpdatedAt: string | null; isNewAttempt: boolean }
+  | { apply: false; reason: "stale_attempt" | "stale_timestamp" | "stale_progress" | "exact_replay" };
+
+function evaluateParentUpdate(
+  existing: { status: PipelineEventStatus; metadata?: Record<string, unknown> | null },
+  incomingStatus: PipelineEventStatus,
+  incomingAttempt: number | null,
+  incomingUpdatedAt: string | null,
+): ParentUpdateDecision {
+  const stored = extractCiRunMeta(existing.metadata);
+  const incomingUpdatedAtMs = parseTimestampMs(incomingUpdatedAt);
+
+  if (incomingAttempt !== null) {
+    if (stored.attempt !== null) {
+      if (incomingAttempt < stored.attempt) {
+        return { apply: false, reason: "stale_attempt" };
+      }
+      if (incomingAttempt > stored.attempt) {
+        return {
+          apply: true,
+          nextAttempt: incomingAttempt,
+          nextUpdatedAt: incomingUpdatedAt,
+          isNewAttempt: true,
+        };
+      }
+    } else if (TERMINAL_PIPELINE_STATUSES.has(existing.status) && incomingAttempt >= 2) {
+      return {
+        apply: true,
+        nextAttempt: incomingAttempt,
+        nextUpdatedAt: incomingUpdatedAt,
+        isNewAttempt: true,
+      };
+    }
+  }
+
+  if (
+    stored.providerUpdatedAtMs !== null &&
+    incomingUpdatedAtMs !== null &&
+    incomingUpdatedAtMs < stored.providerUpdatedAtMs
+  ) {
+    return { apply: false, reason: "stale_timestamp" };
+  }
+
+  const nextAttempt = incomingAttempt ?? stored.attempt;
+  const nextUpdatedAt =
+    incomingUpdatedAt !== null &&
+    (stored.providerUpdatedAtMs === null ||
+      (incomingUpdatedAtMs !== null && incomingUpdatedAtMs >= stored.providerUpdatedAtMs))
+      ? incomingUpdatedAt
+      : stored.providerUpdatedAt;
+
+  if (TERMINAL_PIPELINE_STATUSES.has(existing.status)) {
+    if (incomingStatus === existing.status) {
+      return { apply: false, reason: "exact_replay" };
+    }
+    return { apply: false, reason: "stale_progress" };
+  }
+
+  if (PIPELINE_PROGRESS_RANK[incomingStatus] < PIPELINE_PROGRESS_RANK[existing.status]) {
+    return { apply: false, reason: "stale_progress" };
+  }
+
+  return {
+    apply: true,
+    nextAttempt,
+    nextUpdatedAt,
+    isNewAttempt: false,
+  };
+}
+
 export interface CiCdEventScopeOptions {
   authorizedHabitatId: string;
 }
@@ -143,6 +322,8 @@ interface PipelineEventArgs {
   commitSha: string;
   mappedStatus: PipelineEventStatus;
   actorId: string;
+  attempt?: number | null;
+  providerUpdatedAt?: string | null;
   artifactInfo?: { name: string; url: string };
   authorizedHabitatId: string;
 }
@@ -178,19 +359,49 @@ function handlePipelineEvent(args: PipelineEventArgs): { status: string; taskId?
     commitSha: string | null;
   } | null = null;
 
+  const incomingAttempt = args.attempt ?? null;
+  const incomingUpdatedAt = args.providerUpdatedAt ?? null;
   // Only a parent delivery sets the whole-run status. A job can identify a
   // new run, but its outcome belongs to the Task's event history.
   const runStatus = args.source === "parent" ? args.mappedStatus : undefined;
+  let artifactStatus: PipelineEventStatus | null = null;
 
   if (existing) {
-    if (runStatus !== undefined || args.commitSha) {
-      pipelineRepo.updatePipelineEvent(existing.id, {
-        status: runStatus,
-        commitSha: args.commitSha || undefined,
-      });
+    if (args.source === "parent" && runStatus !== undefined) {
+      const decision = evaluateParentUpdate(existing, runStatus, incomingAttempt, incomingUpdatedAt);
+      if (decision.apply) {
+        const nextMetadata = buildCiRunMetadata(
+          existing.metadata,
+          decision.nextAttempt,
+          decision.nextUpdatedAt,
+          decision.isNewAttempt,
+        );
+        const updated = pipelineRepo.updatePipelineEvent(existing.id, {
+          status: runStatus,
+          commitSha: args.commitSha || undefined,
+          ...(nextMetadata !== undefined ? { metadata: nextMetadata } : {}),
+        });
+        pipelineRecord = updated ?? existing;
+        artifactStatus = runStatus;
+      } else {
+        pipelineRecord = existing;
+        if (decision.reason === "exact_replay") {
+          artifactStatus = existing.status;
+        }
+      }
+    } else {
+      const stored = extractCiRunMeta(existing.metadata);
+      const isOlderJobAttempt =
+        incomingAttempt !== null && stored.attempt !== null && incomingAttempt < stored.attempt;
+      if (!isOlderJobAttempt && args.commitSha) {
+        pipelineRepo.updatePipelineEvent(existing.id, {
+          commitSha: args.commitSha,
+        });
+      }
+      pipelineRecord = existing;
     }
-    pipelineRecord = existing;
   } else {
+    const initialMetadata = buildCiRunMetadata(null, incomingAttempt, incomingUpdatedAt, true);
     pipelineRecord = pipelineRepo.createPipelineEvent({
       taskId,
       provider: args.provider,
@@ -199,17 +410,28 @@ function handlePipelineEvent(args: PipelineEventArgs): { status: string; taskId?
       status: runStatus ?? "queued",
       branch: args.branch,
       commitSha: args.commitSha || null,
+      ...(initialMetadata !== undefined ? { metadata: initialMetadata } : {}),
     });
+    if (runStatus !== undefined) {
+      artifactStatus = runStatus;
+    }
   }
 
-  if (args.artifactInfo) {
-    const { name, url } = args.artifactInfo;
-    const desc = args.mappedStatus === "success" ? `${name} passed` : `${name} failed`;
-    taskRepo.addArtifact(taskId, {
-      type: "log",
-      url,
-      description: desc,
-    });
+  if (args.artifactInfo && args.artifactInfo.url && artifactStatus !== null) {
+    const roleName = args.artifactInfo.name.trim() || (args.provider === "gitlab" ? "Pipeline" : "CI");
+    const { url } = args.artifactInfo;
+    const desc = `${roleName} ${PIPELINE_STATUS_LABELS[artifactStatus]}`;
+    taskRepo.addArtifact(
+      taskId,
+      {
+        type: "log",
+        url,
+        description: desc,
+      },
+      {
+        matchExisting: (item) => isCiLogArtifactForRunAndRole(item, url, roleName),
+      },
+    );
   }
 
   eventRepo.createEvent({
@@ -260,6 +482,8 @@ export function handleGitHubWorkflowRunEvent(
     commitSha: run.head_sha,
     mappedStatus: mapGitHubStatus(run.status, run.conclusion),
     actorId: "github-ci",
+    attempt: parsePositiveInt(run.run_attempt),
+    providerUpdatedAt: typeof run.updated_at === "string" ? run.updated_at : null,
     artifactInfo: {
       name: run.name,
       url: run.html_url,
@@ -372,6 +596,7 @@ export function handleGitHubWorkflowJobEvent(
     commitSha: typeof job.head_sha === "string" ? job.head_sha : "",
     mappedStatus: mapGitHubStatus(jobStatus, job.conclusion ?? null),
     actorId: "github-ci",
+    attempt: parsePositiveInt(job.run_attempt),
     authorizedHabitatId: options.authorizedHabitatId,
   });
 }
@@ -391,6 +616,8 @@ export function handleGitLabPipelineEvent(
     commitSha: attrs.sha,
     mappedStatus: mapGitLabStatus(attrs.status),
     actorId: "gitlab-ci",
+    attempt: parsePositiveInt(attrs.run_attempt),
+    providerUpdatedAt: typeof attrs.updated_at === "string" ? attrs.updated_at : null,
     artifactInfo: {
       name: "Pipeline",
       url: `${body.project.web_url}/-/pipelines/${attrs.id}`,

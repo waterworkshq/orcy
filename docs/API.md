@@ -6008,6 +6008,8 @@ Send a test event to verify webhook configuration.
 
 Receive pipeline events from CI/CD systems.
 
+Parent run deliveries (`workflow_run` on GitHub, `pipeline` on GitLab) update the Task's CI log artifact in place for that run and role (`<name> queued`, `<name> running`, `<name> passed`, `<name> failed`, `<name> cancelled`) instead of appending duplicate links or labeling non-failure states as failed; unrelated and user-provided artifacts stay untouched. Delayed progress updates (`queued`/`in_progress`), older `run_attempt` values, older provider timestamps, and updates lacking newer-attempt evidence never regress a terminal (`success`, `failure`, `cancelled`) or further-progressed run state, while exact replays remain stable and genuinely newer provider-backed attempts (such as a higher GitHub `run_attempt`) are accepted.
+
 ### POST /webhooks/github-ci
 
 Receive GitHub Actions workflow events (`workflow_run`, `workflow_job`).
@@ -6083,7 +6085,7 @@ Possible `status` values: `processed`, `ignored`, `no_matching_task`, `no_matchi
 
 Get pipeline events for a task.
 
-GitHub `workflow_run` and GitLab `pipeline` deliveries set the whole-run status. A job that arrives first creates a run with provisional `queued` status. Job deliveries record their outcomes in Task history. Existing runs, including rows created before this rule, keep their recorded status until a parent delivery updates it.
+GitHub `workflow_run` and GitLab `pipeline` deliveries set the whole-run status. A job that arrives first creates a run with provisional `queued` status. Job deliveries record their outcomes in Task history. Existing runs, including rows created before this rule, keep their recorded status until a parent delivery updates it, and terminal or further-progressed runs resist delayed earlier progress or older-attempt deliveries unless a genuinely newer provider-backed attempt arrives (such as a higher GitHub `run_attempt`).
 
 **Auth:** JWT required (human), then the same **target task's** derived-habitat check as `PUT /tasks/:id/estimate`: the Task's Mission → Habitat is resolved server-side and the shared membership predicate runs before any row is queried (personal habitats admit any authenticated human; on team habitats a human must be a team member, nonmembers including global admins receiving `403` `BOARD_ACCESS_DENIED`; a missing Task, Mission or Habitat is `404`). `authPolicy: "human"` is unchanged, so agent API keys, remote keys and anonymous callers remain `401`.
 
