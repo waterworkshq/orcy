@@ -343,7 +343,7 @@ interface PipelineEventArgs {
   actorId: string;
   attempt?: number | null;
   providerUpdatedAt?: string | null;
-  artifactInfo?: { name: string; url: string };
+  artifactInfo?: { name?: unknown; url?: unknown };
   authorizedHabitatId: string;
 }
 
@@ -436,9 +436,15 @@ function handlePipelineEvent(args: PipelineEventArgs): { status: string; taskId?
     }
   }
 
-  if (args.artifactInfo && args.artifactInfo.url && artifactStatus !== null) {
-    const roleName = args.artifactInfo.name.trim() || (args.provider === "gitlab" ? "Pipeline" : "CI");
-    const { url } = args.artifactInfo;
+  if (
+    args.artifactInfo &&
+    typeof args.artifactInfo.url === "string" &&
+    args.artifactInfo.url.trim().length > 0 &&
+    artifactStatus !== null
+  ) {
+    const rawName = typeof args.artifactInfo.name === "string" ? args.artifactInfo.name.trim() : "";
+    const roleName = rawName || (args.provider === "gitlab" ? "Pipeline" : "CI");
+    const url = args.artifactInfo.url;
     const desc = `${roleName} ${PIPELINE_STATUS_LABELS[artifactStatus]}`;
     taskRepo.addArtifact(
       taskId,

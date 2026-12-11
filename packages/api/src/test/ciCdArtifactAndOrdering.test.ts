@@ -91,6 +91,7 @@ describe("CI log artifact truth and run ordering (served Fastify + SQL.js)", () 
     overrides: {
       id?: number;
       name?: string;
+      omitName?: boolean;
       status: string;
       conclusion: string | null;
       head_sha?: string;
@@ -104,7 +105,7 @@ describe("CI log artifact truth and run ordering (served Fastify + SQL.js)", () 
       action: overrides.status === "completed" ? "completed" : overrides.status,
       workflow_run: {
         id: runId,
-        name: overrides.name ?? "CI",
+        ...(overrides.omitName ? {} : { name: overrides.name ?? "CI" }),
         status: overrides.status,
         conclusion: overrides.conclusion,
         head_branch: `mission/${taskId}`,
@@ -810,5 +811,33 @@ describe("CI log artifact truth and run ordering (served Fastify + SQL.js)", () 
     });
     expect(pipelineRepo.getById(legacyInProgress.id)?.status).toBe("success");
     expect(taskRepo.getTaskById(taskId)!.artifacts.map((a) => a.description)).toEqual(["CI passed"]);
+  });
+
+  it("defaults missing workflow_run.name to CI without throwing and rejects older-timestamp failure over newer retry", async () => {
+    app = await buildApp();
+
+    // Missing workflow_run.name falls back cleanly to "CI"
+    await postGitHubRun(app, {
+      id: 8301,
+      omitName: true,
+      status: "in_progress",
+      conclusion: null,
+      updated_at: "2026-01-01T10:05:00Z",
+    });
+
+    // Older-timestamp failure (10:00) arriving after newer retry running (10:05) must NOT overwrite it
+    await postGitHubRun(app, {
+      id: 8301,
+      omitName: true,
+      status: "completed",
+      conclusion: "failure",
+      updated_at: "2026-01-01T10:00:00Z",
+    });
+
+    const rows = await readPipelineEvents(app);
+    expect(rows).toEqual([
+      expect.objectContaining({ runId: "8301", status: "in_progress" }),
+    ]);
+    expect(taskRepo.getTaskById(taskId)!.artifacts.map((a) => a.description)).toEqual(["CI running"]);
   });
 });
