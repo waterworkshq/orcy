@@ -2101,7 +2101,7 @@ A stale journal offers interactive **resume / rollback / abort** (non-interactiv
 
 ### Active-step rollback
 
-`rollbackJournal` reverses `done` steps newest-first. If the partial install recorded a service artifact, the service is stopped and uninstalled *before* files are reversed (otherwise the unit is deleted under a live process). A rollback with any reversal failure preserves the journal and aborts rather than installing over a half-cleaned state.
+`rollbackJournal` reverses `done` steps newest-first. If the partial install recorded a service artifact, teardown is confirmed *before* any file is reversed (otherwise the unit is deleted under a live process): the strict managed teardown must succeed — a clean stop/disable or bootout, or a manager-confirmed absent service — on both the systemd and launchd paths. A denied or ambiguous manager result reverses nothing: the service definition, wrapper, runtime and the original journal are preserved, recovery reports an incomplete rollback and stops before any fresh install begins (the non-interactive `--recover` command exits nonzero), and re-running the same command after the manager fault is lifted retries safely from the retained state. A rollback with any reversal failure likewise preserves the journal and aborts rather than installing over a half-cleaned state.
 
 ### Unresolved registration blocks resume
 

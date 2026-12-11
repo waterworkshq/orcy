@@ -647,17 +647,25 @@ export async function uninstallAll(
 /**
  * Actively reverse a stale journal's `done` steps to return disk state to
  * pre-install. Unlike `uninstallAll` (which reverses a committed manifest),
- * this operates on an in-flight journal and does NOT stop/disable the service
- * or delete the journal file (the caller decides both).
+ * this operates on an in-flight journal and does NOT delete the journal file
+ * (the caller decides that).
  *
  * Best-effort: each step is reversed in isolation; a failure increments `failed`
  * but does not abort the loop. The caller MUST treat `failed > 0` as incomplete
  * (the wizard aborts rather than discarding the journal in that case — G2H.3).
  *
  * G2H.3: if the partial install recorded a service artifact (it started the
- * service), stop + uninstall the service BEFORE reversing files — mirrors
+ * service), tear the service down BEFORE reversing files — mirrors
  * uninstallAll's B1 order. Without this, reversal deletes the unit/wrapper
  * while the service is still alive.
+ *
+ * Teardown must be CONFIRMED before any file is reversed: either the strict
+ * managed teardown (`uninstallManagedService`, which only succeeds on a clean
+ * stop/disable/bootout or a manager-confirmed absent service) completes, or
+ * rollback reverses nothing and reports every done step as failed, so the
+ * caller preserves the service definition, wrapper, runtime and the original
+ * journal and a later retry can resume from that retained state. A denied or
+ * ambiguous manager result is never treated as "service gone".
  */
 const SERVICE_ARTIFACT_SUFFIXES = ["orcy-api-wrapper", "orcy-api.service", "ai.orcy.api.plist"];
 
@@ -671,15 +679,13 @@ export function rollbackJournal(
     SERVICE_ARTIFACT_SUFFIXES.some((suf) => s.path.endsWith(suf)),
   );
   if (hasServiceStep) {
-    try {
-      stopService(ctx);
-    } catch (e) {
-      console.warn(`    Could not stop service during rollback: ${e}`);
-    }
-    try {
-      uninstallService(ctx);
-    } catch (e) {
-      console.warn(`    Could not uninstall service during rollback: ${e}`);
+    if (!uninstallManagedService(ctx)) {
+      console.error(
+        "    Could not confirm service teardown during rollback — no files were reversed; " +
+          "the service definition, wrapper, runtime and journal are preserved. " +
+          "Resolve the service error and retry recovery.",
+      );
+      return { reversed: 0, failed: doneSteps.length };
     }
   }
   let reversed = 0;

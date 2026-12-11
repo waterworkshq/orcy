@@ -145,6 +145,15 @@ or unreadable, the wizard preserves both ledgers and installed artifacts
 untouched and reports manual inspection and recovery guidance instead of
 automatically clearing or rolling back.
 
+When recovery rolls back an interrupted install that recorded service
+artifacts, the wizard first confirms service teardown — a successful
+stop/disable or bootout, or a service the manager confirms is absent. If
+teardown is denied or cannot be confirmed, recovery reverses nothing: the
+service definition, wrapper, runtime and the original journal stay in place,
+the run reports an incomplete rollback and exits nonzero without starting a
+fresh install. Resolve the service-manager error and run the same recovery
+command again; it retries from the retained state.
+
 If the service manager refuses setup, `orcy-install service install` exits
 with status 1. During wizard setup, a manager refusal leaves the packages
 installed and the wizard reports that service startup failed. After resolving
