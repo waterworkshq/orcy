@@ -158,21 +158,29 @@ export function registerTaskCommands(program: any) {
     .description("Update task fields")
     .argument("<taskId>", "Task UUID")
     .option("--title <title>", "New title")
-    .option("--description <desc>", "New description")
+    .option("--description <desc>", "New description (an empty value clears it)")
     .option("--priority <priority>", "New priority")
     .option("--domain <domain>", "New required domain")
-    .option("--capabilities <caps>", "New comma-separated required capabilities")
+    .option(
+      "--capabilities <caps>",
+      "New comma-separated required capabilities (an empty value clears them)",
+    )
     .option("--estimated-minutes <n>", "New estimated minutes")
     .option("--version <n>", "Optimistic locking version")
     .action(
       withErrorHandling(async (taskId: string, options: any) => {
         const body: Record<string, any> = {};
         if (options.title) body.title = options.title;
-        if (options.description) body.description = options.description;
+        // An option passed with an empty value is an explicit clear, not an
+        // omission: only `undefined` (option not given) leaves the field alone.
+        if (options.description !== undefined) body.description = options.description;
         if (options.priority) body.priority = options.priority;
         if (options.domain !== undefined) body.requiredDomain = options.domain;
-        if (options.capabilities)
-          body.requiredCapabilities = options.capabilities.split(",").map((s: string) => s.trim());
+        if (options.capabilities !== undefined)
+          body.requiredCapabilities =
+            options.capabilities.trim() === ""
+              ? []
+              : options.capabilities.split(",").map((s: string) => s.trim());
         if (options.estimatedMinutes !== undefined)
           body.estimatedMinutes = Number(options.estimatedMinutes);
         if (options.version !== undefined) body.version = Number(options.version);
