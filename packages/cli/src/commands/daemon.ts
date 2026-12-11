@@ -467,13 +467,11 @@ export function registerDaemonCommands(program: any) {
             const timer = setTimeout(() => deadline.abort(), SHUTDOWN_DEADLINE_MS);
             const unacknowledged = new Set<string>();
             const release = async (sessionId: string) => {
+              // Keep the ID if the API does not acknowledge the release. The rejection must
+              // also reach the session manager, which then keeps the outcome for the next start.
               unacknowledged.add(sessionId);
-              try {
-                await apiClient.updateSession(sessionId, { status: "released" }, deadline.signal);
-                unacknowledged.delete(sessionId);
-              } catch {
-                // Keep the ID if the API did not acknowledge the release.
-              }
+              await apiClient.updateSession(sessionId, { status: "released" }, deadline.signal);
+              unacknowledged.delete(sessionId);
             };
             const [unknownClaims] = await Promise.all([
               pollLoop.drainClaims(release, deadline.signal),

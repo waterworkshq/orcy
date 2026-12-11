@@ -158,31 +158,21 @@ describe("DaemonApiClient", () => {
       expect(body.status).toBe("running");
     });
 
-    it("reports the status the session row holds afterwards, so a kept terminal result is visible", async () => {
+    it("reports the row status, accepts an acknowledgement without a body, and carries the HTTP status on its error", async () => {
       client.setDaemonToken("my-token");
       mockFetch.mockResolvedValueOnce(jsonResponse({ session: { id: "s1", status: "lost" } }));
-
       await expect(client.updateSession("s1", { status: "completed" })).resolves.toEqual({ status: "lost" });
-    });
 
-    it("still resolves when the API acknowledges without a JSON body", async () => {
-      client.setDaemonToken("my-token");
       mockFetch.mockResolvedValueOnce({
         ok: true,
         status: 204,
         json: () => Promise.reject(new SyntaxError("Unexpected end of JSON input")),
       } as any);
-
       await expect(client.updateSession("s1", { status: "released" })).resolves.toBeUndefined();
-    });
 
-    it("carries the HTTP status on its error, so a final refusal can be told from a transient one", async () => {
-      client.setDaemonToken("my-token");
       mockFetch.mockResolvedValueOnce(jsonResponse({ error: "not found" }, 404));
-
       const error = await client.updateSession("s1", {}).catch((reason: unknown) => reason);
-      expect(error).toMatchObject({ status: 404 });
-      expect((error as Error).message).toContain("Session update failed (404)");
+      expect(error).toMatchObject({ status: 404, message: expect.stringContaining("Session update failed (404)") });
     });
 
     it("throws on error", async () => {

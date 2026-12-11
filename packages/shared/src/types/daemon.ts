@@ -158,8 +158,8 @@ export interface TerminalIntent {
   sessionId: string;
   taskId: string;
   status: TerminalSessionStatus;
-  /** Last progress the session reported, redacted and capped to the API's limit. Absent when the outcome carries none. */
-  lastProgress?: string | null;
+  /** Last progress the session reported, redacted and capped to the API's limit. Absent when the session reported none: the API refuses `null`, and leaving it out keeps what the session row already has. */
+  lastProgress?: string;
   /** ISO time the session reached its terminal state. Retries stop a day after it. */
   recordedAt: string;
 }

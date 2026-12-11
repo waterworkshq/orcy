@@ -44,11 +44,13 @@ export function terminalIntentUpdates(intent: TerminalIntent): Record<string, un
 
 function isTerminalIntent(value: unknown): value is TerminalIntent {
   if (value === null || typeof value !== "object") return false;
-  const { sessionId, taskId, status, lastProgress, recordedAt } = value as Partial<TerminalIntent>;
+  const { sessionId, taskId, status, lastProgress, recordedAt } = value as Record<string, unknown>;
   return typeof sessionId === "string" &&
     sessionId.length > 0 &&
     typeof taskId === "string" &&
-    TERMINAL_STATUSES.has(status as string) &&
+    typeof status === "string" &&
+    TERMINAL_STATUSES.has(status) &&
+    // A `null` is tolerated in a record this process did not write; it is dropped when the record is read.
     (lastProgress === undefined || lastProgress === null || typeof lastProgress === "string") &&
     typeof recordedAt === "string" &&
     Number.isFinite(Date.parse(recordedAt));
@@ -68,17 +70,16 @@ function scrub(progress: string, executionToken?: string): string {
 /**
  * The progress of an outcome as the daemon keeps and sends it: the claim's
  * execution token removed, credentials redacted, and no longer than the API
- * accepts. `undefined` and `null` pass through, so an outcome that carries no
- * progress does not clear what the session row already has and one that
- * cleared it clears it again on a retry.
+ * accepts. No text (`undefined` or `null`) stays no text: the API refuses a
+ * `null`, and leaving the field out keeps the progress the session row already has.
  */
 export function retainedProgress(
   lastProgress: string | null | undefined,
   executionToken?: string,
-): string | null | undefined {
+): string | undefined {
   return typeof lastProgress === "string"
     ? redact(scrub(lastProgress, executionToken)).slice(0, API_LAST_PROGRESS_LIMIT)
-    : lastProgress;
+    : undefined;
 }
 
 /**

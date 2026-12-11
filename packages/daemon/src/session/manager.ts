@@ -212,6 +212,10 @@ export class SessionManager implements ISessionManager {
     return terminateProcess(child);
   }
 
+  /**
+   * Stops a session and releases it. A `release` the API does not acknowledge
+   * must reject: the outcome then stays recorded and replays at the next start.
+   */
   async releaseSession(
     sessionId: string,
     release = (id: string): Promise<SessionUpdateReceipt | void> =>

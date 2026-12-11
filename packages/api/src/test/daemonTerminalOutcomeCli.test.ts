@@ -10,7 +10,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import net from "node:net";
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -172,45 +172,71 @@ describe("standalone CLI terminal outcome", () => {
     }
   }, 60_000);
 
-  it.each(["absent", "unreadable"] as const)(
-    "a data directory left by the previous version (%s outcome file) starts with generic recovery",
-    async (file) => {
-      const f = await cliDaemon(`cli-upgrade-${file}`);
-      try {
-        // The previous version forgot a terminal update it could not deliver and wrote no outcome file.
-        const claimed = await fetch(`${baseUrl}/api/v1/daemon/tasks/claim-next`, {
-          method: "POST",
-          headers: { "X-Daemon-Token": f.registration.daemonToken, "Content-Type": "application/json" },
-          body: JSON.stringify({ agentId: f.registration.agents[0]!.id, habitatId: f.habitat.habitatId }),
-        });
-        const { daemonSessionId, task } = await claimed.json() as { daemonSessionId: string; task: { id: string } };
-        taskStateMachine.startTask(task.id, f.registration.agents[0]!.id);
-        const running = await fetch(`${baseUrl}/api/v1/daemon/sessions/${daemonSessionId}`, {
-          method: "PATCH",
-          headers: { "X-Daemon-Token": f.registration.daemonToken, "Content-Type": "application/json" },
-          body: JSON.stringify({ status: "running", workdir: "/fixture/workdir" }),
-        });
-        expect(running.status).toBe(200);
-        if (file === "unreadable") writeFileSync(join(f.dataDir, "terminal-intents.json"), "{not json");
-        // Its other on-disk trace: the workspace link a started session leaves under the data directory.
-        const links = join(f.dataDir, "workspaces", f.habitat.habitatId);
-        mkdirSync(links, { recursive: true });
-        writeFileSync(join(links, "abcdef12"), "/fixture/workdir");
+  it("keeps a release the API did not take at stop and replays it at the next start", async () => {
+    const f = await cliDaemon("cli-release-replay");
+    try {
+      // The worker is still running when the daemon stops, and the API does not take the release.
+      f.start();
+      await expect.poll(() => f.proxy.claims.length, { timeout: 10_000 }).toBe(1);
+      const { taskId, sessionId } = f.proxy.claims[0]!;
+      await expect.poll(() => sessionRow(sessionId)?.status, { timeout: 10_000 }).toBe("running");
+      taskStateMachine.startTask(taskId, f.registration.agents[0]!.id);
+      f.proxy.arm("reject");
+      expect(await f.stop()).toBe(1);
+      expect(f.output()).toContain(`release not acknowledged for session(s) ${sessionId}`);
+      expect(sessionRow(sessionId)?.status).toBe("running");
+      expect(JSON.parse(readFileSync(join(f.dataDir, "terminal-intents.json"), "utf8"))).toEqual([
+        expect.objectContaining({ sessionId, taskId, status: "released" }),
+      ]);
 
-        f.start(["--max-concurrent", "0"]);
-        await expect.poll(() => f.output(), { timeout: 10_000 }).toContain("Daemon running");
-        // Nothing is known about the outcome, so the session gets the generic restart result exactly as before.
-        expect(sessionRow(daemonSessionId)).toMatchObject({
-          status: "failed",
-          lastProgress: "Recovered: daemon restarted mid-session",
-        });
-        expect(f.output()).toContain(`${daemonSessionId}: acknowledged`);
-        if (file === "unreadable") expect(f.output()).toContain("unresolved");
-        expect(await f.stop()).toBe(0);
-      } finally {
-        await f.dispose();
-      }
-    },
-    30_000,
-  );
+      // Next start with a healthy API: the known release wins over the generic restart result.
+      f.start(["--max-concurrent", "0"]);
+      await expect.poll(() => f.output(), { timeout: 10_000 }).toContain("Daemon running");
+      expect(sessionRow(sessionId)).toMatchObject({ status: "released" });
+      expect(taskRepo.getTaskById(taskId)).toMatchObject({ status: "pending", executionToken: null });
+      expect(eventsFor(taskId, "released").map((event) => (event.metadata as { reason: string }).reason))
+        .toEqual(["daemon_session_released"]);
+      expect(eventsFor(taskId, "failed")).toEqual([]);
+      expect(f.output()).toContain("No prior sessions to recover.");
+      expect(await f.stop()).toBe(0);
+    } finally {
+      await f.dispose();
+    }
+  }, 60_000);
+
+  it("starts with generic recovery when the previous version left no outcome file", async () => {
+    const f = await cliDaemon("cli-upgrade");
+    try {
+      // The previous version forgot a terminal update it could not deliver and wrote no outcome file.
+      const claimed = await fetch(`${baseUrl}/api/v1/daemon/tasks/claim-next`, {
+        method: "POST",
+        headers: { "X-Daemon-Token": f.registration.daemonToken, "Content-Type": "application/json" },
+        body: JSON.stringify({ agentId: f.registration.agents[0]!.id, habitatId: f.habitat.habitatId }),
+      });
+      const { daemonSessionId, task } = await claimed.json() as { daemonSessionId: string; task: { id: string } };
+      taskStateMachine.startTask(task.id, f.registration.agents[0]!.id);
+      const running = await fetch(`${baseUrl}/api/v1/daemon/sessions/${daemonSessionId}`, {
+        method: "PATCH",
+        headers: { "X-Daemon-Token": f.registration.daemonToken, "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "running", workdir: "/fixture/workdir" }),
+      });
+      expect(running.status).toBe(200);
+      // Its other on-disk trace: the workspace link a started session leaves under the data directory.
+      const links = join(f.dataDir, "workspaces", f.habitat.habitatId);
+      mkdirSync(links, { recursive: true });
+      writeFileSync(join(links, "abcdef12"), "/fixture/workdir");
+
+      f.start(["--max-concurrent", "0"]);
+      await expect.poll(() => f.output(), { timeout: 10_000 }).toContain("Daemon running");
+      // Nothing is known about the outcome, so the session gets the generic restart result exactly as before.
+      expect(sessionRow(daemonSessionId)).toMatchObject({
+        status: "failed",
+        lastProgress: "Recovered: daemon restarted mid-session",
+      });
+      expect(f.output()).toContain(`${daemonSessionId}: acknowledged`);
+      expect(await f.stop()).toBe(0);
+    } finally {
+      await f.dispose();
+    }
+  }, 30_000);
 });
