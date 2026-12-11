@@ -77,6 +77,46 @@ describe("orcy_triage dispatch", () => {
     expect(result.hint).toContain("investigate");
   });
 
+  it("top_issues reflects the server's corrected counts and ranking verbatim", async () => {
+    // The evidence count is built server-side (source Pulse once plus each
+    // distinct corroborating Pulse once per finding); the MCP handler must
+    // surface the REST order/counts unchanged so both surfaces agree.
+    const serverClusters = [
+      {
+        clusterKey: "canonical-with-corroboration",
+        signalCount: 2,
+        statuses: ["open"],
+        findingKinds: ["bug"],
+        status: "awaiting_triage" as const,
+      },
+      {
+        clusterKey: "legacy-cluster",
+        signalCount: 1,
+        statuses: ["open"],
+        findingKinds: ["bug"],
+        status: "awaiting_triage" as const,
+      },
+    ];
+    let seenHabitatId: string | undefined;
+    let seenLimit: number | undefined;
+    const client = createMockClient({
+      getTopTriageClusters: async (habitatId: string, limit: number) => {
+        seenHabitatId = habitatId;
+        seenLimit = limit;
+        return { clusters: serverClusters };
+      },
+    });
+
+    const result = await triageTopIssues(client, { habitatId: "hab-1", limit: 1 });
+
+    expect(seenHabitatId).toBe("hab-1");
+    expect(seenLimit).toBe(1);
+    expect(result.clusters).toEqual(serverClusters);
+    expect(result.clusters[0].clusterKey).toBe("canonical-with-corroboration");
+    expect(result.clusters[0].signalCount).toBe(2);
+    expect(result.clusters[1].signalCount).toBe(1);
+  });
+
   it("AC-FINDING-9: investigate returns cluster context for a specified clusterKey", async () => {
     const client = createMockClient({
       getTriageClusterFindings: async () => ({
