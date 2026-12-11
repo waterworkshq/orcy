@@ -29,6 +29,7 @@ import { applyDeclaredAuthPolicies } from "../authPolicy.js";
 import { BOARD_REQUEST_COLLECTION_CAP } from "../middleware/requestCollectionCap.js";
 
 const habitatIdParamsSchema = z.object({ habitatId: z.string() });
+const V3_EXPORT_SECTIONS = new Set(["columns", "missions", "comments", "templates", "webhooks"]);
 
 // Permissive body schema for the two import routes. Accepts BOTH:
 //   - v1/v2 inputs via the legacy `importHabitatSchema` (which carries the
@@ -50,6 +51,23 @@ export async function habitatExportRoutes(fastify: FastifyInstance): Promise<voi
     async (request, _reply) => {
       const include = request.query.include.split(",");
       if (request.query.format === "v3") {
+        const selected = new Set(include.filter((section) => section.length > 0));
+        const unknown = [...selected].filter((section) => !V3_EXPORT_SECTIONS.has(section));
+        if (unknown.length > 0) {
+          throw badRequest(
+            `Unknown v3 export include section(s): ${unknown.join(", ")}. Supported sections: columns, missions, comments, templates, webhooks.`,
+          );
+        }
+        if (selected.has("comments") && !selected.has("missions")) {
+          throw badRequest(
+            "v3 export include=comments requires include=missions because comments cannot outlive replaced Missions or resolve without them",
+          );
+        }
+        if (selected.has("missions") && !selected.has("columns")) {
+          throw badRequest(
+            "v3 export include=missions requires include=columns because Mission columnName resolution uses the artifact's columns domain",
+          );
+        }
         await requireHabitatAccess(request, _reply);
         const manifest = exportHabitatManifest(request.params.habitatId, {
           mode: "replacement",

@@ -477,10 +477,14 @@ and comments; `comments` selects comments; `columns` and `templates` select
 their respective domains; Habitat settings carry the Habitat identity.
 `missions` also selects `comments`, because comments cannot outlive replaced
 Missions; an omitted comments domain is not preserved when Missions are
-replaced. Every other unselected domain is omitted, which means
-preserve-on-replacement rather than delete. Webhooks are not a portable v3
-domain and are preserved. Partial artifacts remain subject to the existing
-linked-domain preflight guards.
+replaced. Requesting `comments` without `missions` or `missions` without
+`columns` returns `400`, because those artifacts cannot be imported
+coherently. Unknown section names also return `400`; `webhooks` is accepted
+but inert because it is not a portable v3 domain. An empty `include=` selects
+only Habitat settings. Every other unselected domain is omitted, which means
+preserve-on-replacement rather than delete. Partial artifacts remain subject
+to the existing linked-domain preflight guards. The v2 branch keeps its
+existing behavior, including accepting unknown section names.
 
 **Auth:** Human JWT required. The v3 replacement selection also requires
 Habitat access: a team non-member receives `403`, a missing Habitat returns

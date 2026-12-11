@@ -213,6 +213,31 @@ describe("served replacement-declared v3 Habitat export", () => {
     expect((await app.inject({ method: "GET", url: `/api/habitats/${habitatId}/export` })).statusCode).toBe(401);
   });
 
+  it("validates v3 include selections while leaving v2 unknown names accepted", async () => {
+    const { habitatId } = seedPopulatedHabitat();
+    for (const testCase of [
+      { include: "comments", message: "requires include=missions" },
+      { include: "missions", message: "requires include=columns" },
+      { include: "missions,comments", message: "requires include=columns" },
+      { include: "missionz", message: "Unknown v3 export include section" },
+    ]) {
+      const response = await getExport(
+        habitatId,
+        `?format=v3&mode=replacement&include=${testCase.include}`,
+      );
+      expect(response.statusCode, `${testCase.include}: ${response.body}`).toBe(400);
+      expect(response.body).toContain(testCase.message);
+    }
+
+    const settingsOnly = await getExport(habitatId, "?format=v3&mode=replacement&include=");
+    expect(settingsOnly.statusCode, settingsOnly.body).toBe(200);
+    expect(Object.keys(settingsOnly.json().domains)).toEqual(["habitatSettings"]);
+
+    const legacyUnknown = await getExport(habitatId, "?include=missionz");
+    expect(legacyUnknown.statusCode, legacyUnknown.body).toBe(200);
+    expect(legacyUnknown.json().version).toBe(2);
+  });
+
   it("enforces Habitat access only for v3 while leaving v2 authorization unchanged", async () => {
     const memberId = randomUUID();
     const outsiderId = randomUUID();
@@ -401,9 +426,8 @@ describe("native v3 comment disposition safety", () => {
     });
 
     const missionsOnly = await getExport(source.habitatId, "?format=v3&mode=replacement&include=missions");
-    expect(missionsOnly.statusCode, missionsOnly.body).toBe(200);
-    expect(missionsOnly.json().domains.comments.data).toHaveLength(4);
-    expect(missionsOnly.json().domains).not.toHaveProperty("columns");
+    expect(missionsOnly.statusCode, missionsOnly.body).toBe(400);
+    expect(missionsOnly.body).toContain("requires include=columns");
 
     const exported = await getExport(
       source.habitatId,
