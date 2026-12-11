@@ -4,14 +4,19 @@ import { agents } from '../db/schema/index.js';
 import { eq } from 'drizzle-orm';
 import { logger } from '../lib/logger.js';
 import { rateLimited } from '../errors.js';
+import * as agentService from '../services/agentService.js';
+import { extractAndVerifyJwt } from './jwt-verification.js';
+import { formatEffectivePolicy, resolveEffectiveAuthPolicy } from '../authPolicy.js';
 
 interface RateLimitEntry {
   timestamps: number[];
+  classifications: Map<string, { limit: number; classifiedAt: number; evictable: boolean }>;
 }
 
 const DEFAULT_AGENT_LIMIT = 60;
 const DEFAULT_HUMAN_LIMIT = 500;
 const WINDOW_MS = 60_000;
+const MAX_CLASSIFICATION_CONTEXTS_PER_BUCKET = 8;
 
 const store = new Map<string, RateLimitEntry>();
 
@@ -40,10 +45,63 @@ function getKey(request: FastifyRequest): string {
   return `ip:${request.ip}`;
 }
 
+function classificationContext(
+  request: FastifyRequest,
+): { key: string; evictable: boolean } | undefined {
+  const url = request.routeOptions?.url ?? '';
+  if (url !== '/api' && !url.startsWith('/api/') && url !== '/api/v1' && !url.startsWith('/api/v1/')) {
+    return undefined;
+  }
+  const policy = resolveEffectiveAuthPolicy(request.routeOptions?.config);
+  if (policy === undefined) return undefined;
+
+  // A human-only route's bucket can still be keyed by a stray agent header.
+  // Include the credential that actually determines the tier so another
+  // Bearer value cannot inherit a cached classification in that bucket.
+  const apiKey = request.headers['x-agent-api-key'];
+  const authorization = request.headers.authorization;
+  const credential =
+    policy === 'human'
+      ? authorization
+      : policy === 'local_actor'
+        ? apiKey ?? authorization
+        : apiKey;
+  return {
+    key: JSON.stringify([`local:${formatEffectivePolicy(policy)}`, credential ?? null]),
+    // Only additional Bearer contexts on an agent-keyed bucket are evictable.
+    // Agent/local-actor key contexts perform DB reads and are always retained.
+    evictable: policy === 'human' && apiKey !== undefined && authorization !== undefined,
+  };
+}
+
 function getLimit(request: FastifyRequest): number {
-  if (request.agent) return getAgentRateLimit(request.agent.id);
-  if (request.user) return DEFAULT_HUMAN_LIMIT;
-  return DEFAULT_AGENT_LIMIT;
+  try {
+    if (request.agent) return getAgentRateLimit(request.agent.id);
+    if (request.user) return DEFAULT_HUMAN_LIMIT;
+
+    // The local API scope limiter runs before the route's admission guard.
+    // Classify only a credential accepted by the route's policy, read-only and
+    // without authenticating early or changing the guard's refusal behavior.
+    if (classificationContext(request) === undefined) return DEFAULT_AGENT_LIMIT;
+    const policy = resolveEffectiveAuthPolicy(request.routeOptions.config);
+    const apiKey = request.headers['x-agent-api-key'] as string | undefined;
+
+    if ((policy === 'agent' || policy === 'local_actor') && apiKey) {
+      const agent = agentService.getAgentByApiKey(apiKey);
+      return agent?.rateLimitPerMinute ?? DEFAULT_AGENT_LIMIT;
+    }
+    if (policy === 'agent') return DEFAULT_AGENT_LIMIT;
+
+    if (policy === 'human' || policy === 'local_actor') {
+      const { user } = extractAndVerifyJwt(request, { allowBearer: true });
+      return user ? DEFAULT_HUMAN_LIMIT : DEFAULT_AGENT_LIMIT;
+    }
+    return DEFAULT_AGENT_LIMIT;
+  } catch (err) {
+    // Classification is never admission and must never create a new refusal.
+    logger.warn({ err }, 'Failed to classify request rate limit, using default');
+    return DEFAULT_AGENT_LIMIT;
+  }
 }
 
 function cleanup(): void {
@@ -63,17 +121,48 @@ export async function perAgentRateLimit(
   reply: FastifyReply
 ): Promise<void> {
   const key = getKey(request);
-  const limit = getLimit(request);
   const now = Date.now();
   const windowStart = now - WINDOW_MS;
 
   let entry = store.get(key);
   if (!entry) {
-    entry = { timestamps: [] };
+    entry = { timestamps: [], classifications: new Map() };
     store.set(key, entry);
   }
 
   entry.timestamps = entry.timestamps.filter(ts => ts > windowStart);
+
+  // Reuse only the same local policy context's fresh classification. SSE and
+  // other scopes neither consume nor overwrite it. An exhausted fresh bucket
+  // refuses without credential work; expiry forces one reclassification even
+  // when sustained refusals have kept the bucket exhausted.
+  const context = classificationContext(request);
+  for (const [cachedContext, cached] of entry.classifications) {
+    if (now - cached.classifiedAt > WINDOW_MS) entry.classifications.delete(cachedContext);
+  }
+  const remembered = context === undefined ? undefined : entry.classifications.get(context.key);
+  let limit: number;
+  if (remembered !== undefined) {
+    limit = remembered.limit;
+  } else {
+    limit = getLimit(request);
+    if (context !== undefined) {
+      if (context.evictable) {
+        const boundedContexts = [...entry.classifications.entries()]
+          .filter(([, cached]) => cached.evictable);
+        if (boundedContexts.length >= MAX_CLASSIFICATION_CONTEXTS_PER_BUCKET) {
+          const oldestContext = boundedContexts[0]?.[0];
+          if (oldestContext !== undefined) entry.classifications.delete(oldestContext);
+        }
+      }
+      entry.classifications.set(context.key, {
+        limit,
+        classifiedAt: now,
+        evictable: context.evictable,
+      });
+    }
+  }
+
   entry.timestamps.push(now);
 
   const remaining = Math.max(0, limit - entry.timestamps.length);
