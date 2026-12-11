@@ -452,14 +452,32 @@ Mission breakdown.
 
 ### GET /habitats/:id/export
 
-Export a versioned snapshot of a Habitat. The portable document uses the
-canonical Habitat/Mission vocabulary (`habitat.columns`,
-`habitat.missions`, `habitat.comments`, `habitat.templates`,
-`habitat.webhooks`) so the same export shape round-trips through
-import. The response masks embedded userinfo in webhook URLs and redacts
-sensitive webhook headers. Unselected sections are empty arrays.
-Selecting `comments` includes the full Task comment history even when
-`missions` is omitted.
+Export a versioned snapshot of a Habitat. With no format selection, the
+response remains the compatible v2 document using the canonical
+Habitat/Mission vocabulary (`habitat.columns`, `habitat.missions`,
+`habitat.comments`, `habitat.templates`, `habitat.webhooks`). The response
+masks embedded userinfo in webhook URLs and redacts sensitive webhook
+headers. Unselected v2 sections are empty arrays. Selecting `comments`
+includes the full Task comment history even when `missions` is omitted.
+
+An authorized operator can explicitly request a replacement-declared v3
+manifest with `format=v3&mode=replacement`. This pair is required together;
+invalid formats, unsupported modes, or either parameter used without the
+other returns `400`. The v3 response declares Habitat settings, columns,
+Missions, Tasks, subtasks, dependencies, comments, and templates with
+`disposition: "replace"` and `identityPolicy: "remap"`. Its source IDs and
+explicit comment `parentRef` values preserve exact Task and Mission comment
+ownership even when Tasks share a title. Legacy v2 title-based comments keep
+their existing import behavior, including the ambiguous-title refusal; use
+v3 when comment ownership must survive duplicate titles.
+
+For v3, `include` selects portable domains without inventing destructive
+empty domains: `missions` selects Missions, Tasks, subtasks, and dependencies;
+`comments` selects comments; `columns` and `templates` select their respective
+domains; Habitat settings carry the Habitat identity. Every unselected domain
+is omitted, which means preserve-on-replacement rather than delete. Webhooks
+are not a portable v3 domain and are preserved. Partial artifacts remain
+subject to the existing linked-domain preflight guards.
 
 **Auth:** Human JWT required.
 
@@ -467,7 +485,9 @@ Selecting `comments` includes the full Task comment history even when
 
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
-| `include` | csv | `columns,missions,comments,templates,webhooks` | Comma-separated list of export sections |
+| `include` | csv | `columns,missions,comments,templates,webhooks` | Comma-separated list of export sections; v3 omits unselected portable domains |
+| `format` | `full` \| `missions-only` \| `v3` | `full` | `v3` selects the manifest exporter; other values retain their legacy behavior |
+| `mode` | `replacement` | — | Required with `format=v3`; declares replacement with remapped identities |
 
 **Response `200`:**
 
@@ -576,10 +596,18 @@ with explicit IDs, then retry.
 
 ### POST /habitats/:id/import
 
-Import an export document into an existing Habitat. Deletes the existing
-Habitat data first, then reconstructs from the export. Returns the same
+Import an export document into an existing Habitat. Returns the same
 canonical shape as `POST /habitats/import`, and raises the request collection
 cap to 16,384 per collection in the same way.
+
+Use a served v3 manifest with `mode: "replacement"` for a complete portable
+round trip, including dependencies, checklist subtasks, and exact Task and
+Mission comments. Replacement uses the existing v3 replacement identity
+behavior: `identityPolicy: "remap"` allocates fresh IDs while retaining the
+target Habitat. Declared `replace` domains are reconstructed; omitted domains
+are preserved. A v3 manifest with `mode: "new"` is rejected with `400` on this
+route without changing stored rows. Legacy partial and settings-only v2
+imports retain their existing outcomes and linked-domain preflight guards.
 
 **Response `400` — `AMBIGUOUS_LEGACY_TITLE`:** The same bounded error and
 remediation described for [`POST /habitats/import`](#post-habitatsimport)

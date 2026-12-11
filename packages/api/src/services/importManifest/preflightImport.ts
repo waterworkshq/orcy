@@ -80,6 +80,7 @@ import { getDb } from "../../db/index.js";
 import {
   columns,
   habitats,
+  missionComments,
   missionDependencies,
   missionTemplates,
   missions,
@@ -740,11 +741,11 @@ export function validateCrossDomainDispositions(
  * is non-null. For `mode:"new"` the snapshot stays null (no existing habitat
  * to read).
  *
- * # Mission comments
+ * # Task and Mission comments
  *
- * The portable `comments` domain carries task-scoped comments only (per the
- * {@link CommentPortable} shape). Mission comments are NOT in the portable
- * set + are excluded from the snapshot.
+ * The portable `comments` domain carries both kinds. Legacy task-scoped
+ * comments retain their Mission projection; native explicit parentRef values
+ * snapshot both stores so replacement identity checks cover every comment.
  *
  * # Global templates
  *
@@ -807,7 +808,7 @@ function readExistingHabitatSnapshot(habitatId: string): ExistingHabitatSnapshot
     });
   }
 
-  // Comments (task-scoped only — see docstring).
+  // Legacy and explicit native Task comments.
   const existingComments =
     taskIds.length > 0
       ? db.select().from(taskComments).where(inArray(taskComments.taskId, taskIds)).all()
@@ -815,6 +816,18 @@ function readExistingHabitatSnapshot(habitatId: string): ExistingHabitatSnapshot
   for (const c of existingComments) {
     entitiesBySourceKey.set(c.id, {
       serverId: c.id,
+      domain: "comments",
+    });
+  }
+
+  // Native v3 Mission comments use the same domain with an explicit parentRef.
+  const existingMissionComments =
+    missionIds.length > 0
+      ? db.select().from(missionComments).where(inArray(missionComments.missionId, missionIds)).all()
+      : [];
+  for (const comment of existingMissionComments) {
+    entitiesBySourceKey.set(comment.id, {
+      serverId: comment.id,
       domain: "comments",
     });
   }

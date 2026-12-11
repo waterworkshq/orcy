@@ -21,11 +21,22 @@ const importArtifactSchema = z.object({
   description: z.string(),
 });
 
-export const exportQuerySchema = z.object({
-  include: z.string().optional().default("columns,missions,comments,templates,webhooks"),
-  format: z.enum(["full", "missions-only"]).optional().default("full"),
-  status: z.string().optional(),
-});
+export const exportQuerySchema = z
+  .object({
+    include: z.string().optional().default("columns,missions,comments,templates,webhooks"),
+    format: z.enum(["full", "missions-only", "v3"]).optional().default("full"),
+    mode: z.enum(["replacement"]).optional(),
+    status: z.string().optional(),
+  })
+  .superRefine((query, ctx) => {
+    if ((query.format === "v3") !== (query.mode === "replacement")) {
+      ctx.addIssue({
+        code: "custom",
+        message: "Replacement-declared v3 export requires exactly format=v3&mode=replacement",
+        path: [query.format === "v3" ? "mode" : "format"],
+      });
+    }
+  });
 
 export const createMissionSchema = z.object({
   title: z.string().min(1).max(500),

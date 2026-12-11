@@ -499,10 +499,11 @@ describe("portable Habitat export comment completeness (#239)", () => {
     expect(importBody.importedCounts.comments).toBe(1001);
 
     const newMissions = missionRepo.getMissionsByHabitatId(importBody.habitatId).missions;
+    const importedTask = taskRepo.getTasksByMissionId(newMissions[0]!.id)[0]!;
     const storedComments = getDb()
       .select()
-      .from(missionComments)
-      .where(eq(missionComments.missionId, newMissions[0]!.id))
+      .from(taskComments)
+      .where(eq(taskComments.taskId, importedTask.id))
       .all();
     expect(storedComments).toHaveLength(1001);
 

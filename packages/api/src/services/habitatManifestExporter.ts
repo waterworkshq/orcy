@@ -54,7 +54,7 @@
 import { inArray } from "drizzle-orm";
 
 import { getDb } from "../db/index.js";
-import { taskDependencies } from "../db/schema/index.js";
+import { missionComments as missionCommentsTable, taskDependencies } from "../db/schema/index.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as missionRepo from "../repositories/mission.js";
 import * as taskRepo from "../repositories/task.js";
@@ -63,6 +63,7 @@ import * as commentRepo from "../repositories/comment.js";
 import * as templateRepo from "../repositories/template.js";
 import type { Column, Habitat, Mission, MissionTemplate, Task } from "../models/index.js";
 import type { Comment as TaskComment } from "../repositories/comment.js";
+import type { MissionCommentRow } from "../repositories/featureComment.js";
 import type { Subtask as TaskSubtask } from "../repositories/subtask.js";
 
 import { maskSecretSettings } from "./habitatService.js";
@@ -95,6 +96,8 @@ export interface ExportHabitatManifestOptions {
   mode?: "new" | "replacement";
   /** Identity policy the resulting manifest declares. Default: `"remap"`. */
   identityPolicy?: "remap" | "restore";
+  /** Legacy section names to select. Omit to select every portable domain. */
+  include?: readonly string[];
 }
 
 /**
@@ -114,12 +117,19 @@ export function exportHabitatManifest(
   habitatId: string,
   options?: ExportHabitatManifestOptions,
 ): HabitatImportManifest | null {
+  const include = options?.include;
+  const selected = (section: string) => include === undefined || include.includes(section);
+  const includeMissions = selected("missions");
+  const includeComments = selected("comments");
+
   // -------- Source reads (PURE — repository composition) ---------------
   const habitatResult = habitatRepo.getHabitatWithColumnsAndTasks(habitatId);
   if (!habitatResult) return null;
   const { habitat, columns } = habitatResult;
 
-  const { missions: missionList } = missionRepo.getMissionsByHabitatId(habitatId);
+  const missionList = includeMissions || includeComments
+    ? missionRepo.getMissionsByHabitatId(habitatId).missions
+    : [];
   const templates = templateRepo
     .getTemplatesByHabitatId(habitatId)
     .filter((t) => t.habitatId === habitatId);
@@ -141,6 +151,16 @@ export function exportHabitatManifest(
   for (const task of allTasks) {
     subtasksByTask.set(task.id, subtaskRepo.getSubtasksByTaskId(task.id));
     commentsByTask.set(task.id, commentRepo.getAllCommentsByTaskId(task.id));
+  }
+
+  const missionCommentsByMission = new Map<string, MissionCommentRow[]>();
+  if (includeComments) {
+    for (const [missionId, rows] of Map.groupBy(
+      readMissionCommentRows(missionList.map((mission) => mission.id)),
+      (row) => row.missionId,
+    )) {
+      missionCommentsByMission.set(missionId, rows);
+    }
   }
 
   // Read task-level dependency edges directly from the join table. The
@@ -194,7 +214,12 @@ export function exportHabitatManifest(
 
   const commentsEnvelope: DomainEnvelope<CommentPortable[]> = {
     disposition: "replace",
-    data: allTasks.flatMap((t) => (commentsByTask.get(t.id) ?? []).map((c) => emitComment(c))),
+    data: [
+      ...allTasks.flatMap((t) => (commentsByTask.get(t.id) ?? []).map((c) => emitComment(c))),
+      ...missionList.flatMap((mission) =>
+        (missionCommentsByMission.get(mission.id) ?? []).map((comment) => emitMissionComment(comment)),
+      ),
+    ],
   };
 
   const templatesEnvelope: DomainEnvelope<TemplatePortable[]> = {
@@ -211,13 +236,17 @@ export function exportHabitatManifest(
     lineage,
     domains: {
       habitatSettings,
-      columns: columnsEnvelope,
-      missions: missionsEnvelope,
-      tasks: tasksEnvelope,
-      subtasks: subtasksEnvelope,
-      dependencies: dependenciesEnvelope,
-      comments: commentsEnvelope,
-      templates: templatesEnvelope,
+      ...(selected("columns") ? { columns: columnsEnvelope } : {}),
+      ...(includeMissions
+        ? {
+            missions: missionsEnvelope,
+            tasks: tasksEnvelope,
+            subtasks: subtasksEnvelope,
+            dependencies: dependenciesEnvelope,
+          }
+        : {}),
+      ...(includeComments ? { comments: commentsEnvelope } : {}),
+      ...(selected("templates") ? { templates: templatesEnvelope } : {}),
     },
   };
 }
@@ -351,6 +380,24 @@ function emitComment(comment: TaskComment): CommentPortable {
   return {
     sourceId: comment.id,
     taskSourceId: comment.taskId,
+    parentRef: { kind: "task", sourceId: comment.taskId },
+    parentCommentSourceId: comment.parentId,
+    content: comment.content,
+    author: {
+      resolvedActorId: comment.authorId,
+      importedAttribution: comment.authorId,
+    },
+    authorType: comment.authorType,
+    authoredAt: comment.createdAt,
+  };
+}
+
+/** Emits a Mission comment with an explicit parent, leaving legacy adaptation untouched. */
+function emitMissionComment(comment: MissionCommentRow): CommentPortable {
+  return {
+    sourceId: comment.id,
+    taskSourceId: "",
+    parentRef: { kind: "mission", sourceId: comment.missionId },
     parentCommentSourceId: comment.parentId,
     content: comment.content,
     author: {
@@ -403,6 +450,23 @@ function emitTemplate(template: MissionTemplate): TemplatePortable {
 // ---------------------------------------------------------------------------
 // Read helpers
 // ---------------------------------------------------------------------------
+
+const EXPORT_READ_BATCH_SIZE = 500;
+
+function readMissionCommentRows(missionIds: string[]): MissionCommentRow[] {
+  const db = getDb();
+  const rows: MissionCommentRow[] = [];
+  for (let i = 0; i < missionIds.length; i += EXPORT_READ_BATCH_SIZE) {
+    rows.push(
+      ...db
+        .select()
+        .from(missionCommentsTable)
+        .where(inArray(missionCommentsTable.missionId, missionIds.slice(i, i + EXPORT_READ_BATCH_SIZE)))
+        .all(),
+    );
+  }
+  return rows;
+}
 
 /**
  * Reads every task-level dependency edge for the given task ids, directly

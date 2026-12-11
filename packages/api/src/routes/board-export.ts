@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
 import * as habitatService from "../services/habitatService.js";
+import { exportHabitatManifest } from "../services/habitatManifestExporter.js";
 import { exportQuerySchema, importHabitatSchema } from "../models/schemas.js";
 import { requireHabitatAccess } from "../middleware/team.js";
 import * as anomalyService from "../services/anomalyService.js";
@@ -48,6 +49,16 @@ export async function habitatExportRoutes(fastify: FastifyInstance): Promise<voi
     },
     async (request, _reply) => {
       const include = request.query.include.split(",");
+      if (request.query.format === "v3") {
+        const manifest = exportHabitatManifest(request.params.habitatId, {
+          mode: "replacement",
+          include,
+        });
+        if (!manifest) {
+          throw notFound("Habitat not found");
+        }
+        return manifest;
+      }
       const result = habitatService.exportHabitat(request.params.habitatId, include);
       if (!result) {
         throw notFound("Habitat not found");
