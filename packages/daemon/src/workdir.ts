@@ -227,12 +227,29 @@ function hasInProgressGitOperation(worktreePath: string): boolean {
   );
 }
 
+function isSafePathSegment(segment: string): boolean {
+  return (
+    segment.length > 0 &&
+    segment !== "." &&
+    segment !== ".." &&
+    !segment.includes(sep) &&
+    !segment.includes("/") &&
+    !segment.includes("\\")
+  );
+}
+
 function removeOwnedWorkspaceLink(workspace: OwnedWorktree): void {
-  if (!workspace.habitatId || !workspace.taskId) return;
-  const linkPath = join(getWorkspacesBase(workspace.dataDir), workspace.habitatId, workspace.taskId.slice(0, 8));
+  const taskSegment = workspace.taskId.slice(0, 8);
+  if (!isSafePathSegment(workspace.habitatId) || !isSafePathSegment(taskSegment)) return;
+  const workspacesBase = resolve(getWorkspacesBase(workspace.dataDir));
+  const linkPath = resolve(workspacesBase, workspace.habitatId, taskSegment);
+  if (!linkPath.startsWith(workspacesBase + sep)) return;
   try {
     if (!existsSync(linkPath)) return;
     if (lstatSync(linkPath).isSymbolicLink()) return;
+    const realBase = safeRealpath(workspacesBase);
+    const realLink = safeRealpath(linkPath);
+    if (!realBase || !realLink || !realLink.startsWith(realBase + sep)) return;
     const target = readFileSync(linkPath, "utf-8").trim();
     if (target === workspace.worktreePath) {
       rmSync(linkPath, { force: true });
@@ -257,6 +274,8 @@ export function cleanupOwnedWorkdir(workspace: OwnedWorktree): WorktreeCleanupSt
     !workspace.worktreePath.startsWith("/") ||
     !workspace.taskId ||
     !workspace.habitatId ||
+    !isSafePathSegment(workspace.habitatId) ||
+    !isSafePathSegment(workspace.taskId.slice(0, 8)) ||
     !workspace.branch ||
     !SAFE_BRANCH_RE.test(workspace.branch)
   ) {

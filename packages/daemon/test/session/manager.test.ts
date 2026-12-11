@@ -675,5 +675,48 @@ describe("SessionManager", () => {
         }),
       );
     });
+
+    it("never exceeds the 10000-char lastProgress cap even when cleanup message leaves a 1-2 char budget", async () => {
+      validateWorktreeConfigMock.mockReturnValue(null);
+      createWorkdirMock.mockReturnValue({
+        path: "/tmp/workdir",
+        branch: "task/task-001",
+        worktreePath: "/tmp/workdir",
+      });
+
+      const longCleanupMessage = "W".repeat(9997); // leaves budget = 10000 - 9997 - 1 = 2
+      cleanupOwnedWorkdirMock.mockReturnValueOnce({
+        outcome: "removed",
+        reason: "cleaned",
+        message: longCleanupMessage,
+      });
+
+      let capturedOnStdout: (data: string) => void = () => {};
+      let capturedOnExit: (code: number | null, signal: NodeJS.Signals | null) => void = () => {};
+      spawnMock.mockImplementation((...args: unknown[]) => {
+        const callbacks = (args as any[])[9] as {
+          onStdout: typeof capturedOnStdout;
+          onExit: typeof capturedOnExit;
+        };
+        capturedOnStdout = callbacks.onStdout;
+        capturedOnExit = callbacks.onExit;
+        return { pid: 111, child: makeMockChild(111) };
+      });
+
+      const session = await manager.startSession(
+        makeClaim(),
+        "agent-1",
+        "key",
+        "claude-code",
+        "/bin/claude",
+        "ds-cap",
+      );
+      capturedOnStdout("ABCDEFGHIJ");
+      capturedOnExit(0, null);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(session.lastProgress).toBe(`AB\n${longCleanupMessage}`);
+      expect(session.lastProgress!.length).toBe(10_000);
+    });
   });
 });

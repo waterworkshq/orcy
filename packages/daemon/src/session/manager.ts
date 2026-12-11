@@ -35,7 +35,11 @@ function formatCompletionProgress(existing: string | null, cleanupMessage: strin
   const budget = MAX_LAST_PROGRESS_CHARS - safeCleanup.length - separator.length;
   if (budget <= 0) return safeCleanup;
   const clippedExisting =
-    safeExisting.length > budget ? `${safeExisting.slice(0, Math.max(0, budget - 3))}...` : safeExisting;
+    safeExisting.length > budget
+      ? budget > 3
+        ? `${safeExisting.slice(0, budget - 3)}...`
+        : safeExisting.slice(0, budget)
+      : safeExisting;
   return clippedExisting ? `${clippedExisting}${separator}${safeCleanup}` : safeCleanup;
 }
 

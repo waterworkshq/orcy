@@ -346,6 +346,26 @@ process.exit(0);
       reason: "unverified_ownership",
     });
     expect(existsSync(join(victimDir, "keep.txt"))).toBe(true);
+
+    // Traversal segments in habitatId/taskId must fail closed before joining workspace link paths.
+    const traversalClaim = makeClaim("aaaaaaaa-1111-4333-8444-555555555555", repoDir, true);
+    const traversalWorkdir = createWorkdir(traversalClaim, dataDir);
+    const escapedTarget = join(rootDir, traversalClaim.task.id.slice(0, 8));
+    writeFileSync(escapedTarget, traversalWorkdir.worktreePath, "utf8");
+    const traversalAttempt = cleanupOwnedWorkdir({
+      worktreePath: traversalWorkdir.worktreePath,
+      repoPath: repoDir,
+      branch: traversalWorkdir.branch,
+      habitatId: "../..",
+      taskId: traversalClaim.task.id,
+      dataDir,
+    });
+    expect(traversalAttempt).toMatchObject({
+      outcome: "preserved",
+      reason: "unverified_ownership",
+    });
+    expect(existsSync(escapedTarget)).toBe(true);
+    expect(existsSync(traversalWorkdir.worktreePath)).toBe(true);
   });
 
   it("reports cleanup failures without breaking session finality", async () => {
