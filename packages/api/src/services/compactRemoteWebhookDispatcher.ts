@@ -115,13 +115,25 @@ export async function dispatchCompactRemoteEvent(
         payload: JSON.stringify({ error: "no secret registered for endpoint" }),
         signature: "",
       });
-      deliveryRepo.updateRemoteWebhookDeliveryStatus(
-        delivery.id,
-        "failed",
-        null,
-        failureReason,
-        1,
-      );
+      try {
+        deliveryRepo.updateRemoteWebhookDeliveryStatus(
+          delivery.id,
+          "failed",
+          null,
+          failureReason,
+          1,
+        );
+      } catch (err) {
+        // Mirror the HTTP/transport settlement fallback: a failed status
+        // write must not skip the failure report or abort later endpoints.
+        deliveryRepo.updateRemoteWebhookDeliveryStatus(
+          delivery.id,
+          "failed",
+          null,
+          (err as Error).message,
+          1,
+        );
+      }
       result.failed += 1;
       reportDeliveryFailure(input.habitatId, endpoint, failureReason);
       continue;
