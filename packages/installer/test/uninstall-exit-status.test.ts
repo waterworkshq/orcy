@@ -173,4 +173,65 @@ describe("uninstall command exit status (F3)", () => {
     for (const f of dataFiles()) expect(fs.existsSync(f)).toBe(true);
     expect(fs.existsSync(manifestPath())).toBe(true);
   });
+
+  it.each([".env", "orcy.db", "credentials.json"])(
+    "purge deletion failure for %s: exit 1, file named, no success claim for it, manifest kept; retry after lifting the fault exits 0",
+    async (name) => {
+      globalThis.fetch = vi.fn(
+        async () => new Response(null, { status: 204 }),
+      ) as typeof globalThis.fetch;
+      const targetPath = path.join(orcyHome(), name);
+      const lines: string[] = [];
+      const capture = (...args: unknown[]) => {
+        lines.push(args.map(String).join(" "));
+      };
+      const spies = [
+        vi.spyOn(console, "log").mockImplementation(capture),
+        vi.spyOn(console, "error").mockImplementation(capture),
+        vi.spyOn(console, "warn").mockImplementation(capture),
+      ];
+      try {
+        REMOV.failPath = targetPath;
+        await runUninstallCommand({ yes: true, purge: true });
+        REMOV.failPath = null;
+
+        expect(process.exitCode).toBe(1);
+        expect(fs.existsSync(targetPath), "failed target remains").toBe(true);
+        for (const f of dataFiles()) {
+          if (f !== targetPath) expect(fs.existsSync(f), `${f} removed`).toBe(false);
+        }
+        expect(fs.existsSync(manifestPath()), "manifest kept for retry").toBe(true);
+        const output = lines.join("\n");
+        expect(output).toContain(`Could not remove ${targetPath}`);
+        const removedLine = lines.find((l) => l.includes("Removed:")) ?? "";
+        expect(removedLine).not.toContain(name);
+
+        // Retry with the fault lifted, as a fresh process would run it.
+        lines.length = 0;
+        process.exitCode = 0;
+        await runUninstallCommand({ yes: true, purge: true });
+
+        expect(process.exitCode).toBe(0);
+        expect(fs.existsSync(targetPath), "retry removes the remaining file").toBe(false);
+        expect(fs.existsSync(manifestPath()), "retry completes and removes the manifest").toBe(false);
+      } finally {
+        REMOV.failPath = null;
+        for (const spy of spies) spy.mockRestore();
+      }
+    },
+  );
+
+  it("already-absent purge target: exit 0 and manifest removed", async () => {
+    globalThis.fetch = vi.fn(
+      async () => new Response(null, { status: 204 }),
+    ) as typeof globalThis.fetch;
+    fs.unlinkSync(path.join(orcyHome(), "orcy.db"));
+
+    await runUninstallCommand({ yes: true, purge: true });
+
+    expect(process.exitCode).toBe(0);
+    expect(fs.existsSync(path.join(orcyHome(), ".env"))).toBe(false);
+    expect(fs.existsSync(path.join(orcyHome(), "credentials.json"))).toBe(false);
+    expect(fs.existsSync(manifestPath())).toBe(false);
+  });
 });

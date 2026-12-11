@@ -195,6 +195,17 @@ the purge. An unknown or non-JSON `409` body keeps the legacy behavior (warn
 and continue per the purge decision) — the refusal-preservation contract
 does not cover untyped refusals.
 
+### Uninstall safety: purge deletion failures
+
+If `uninstall --purge` cannot remove one of `.env`, `orcy.db`, or
+`credentials.json` (for example, permissions or a file held by another
+process), the console names the file it could not remove, does not list it
+as removed, the command exits `1`, and the install manifest is kept for
+retry. Files already removed stay removed — there is no rollback. Resolve
+the cause and run the same command again: the retry removes the remaining
+file and, when everything else succeeds, exits `0` and removes the manifest.
+A purge target that is already absent is not a failure.
+
 ---
 
 ## Developer Setup (from source)
