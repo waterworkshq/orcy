@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { resolve } from "node:path";
 import type { ChildProcess } from "node:child_process";
 import type {
   ActiveSession,
@@ -7,12 +8,40 @@ import type {
   CliType,
   ISessionManager,
   ISessionUpdater,
+  WorktreeCleanupStatus,
 } from "../types.js";
 import { spawnCli, terminateProcess } from "./spawner.js";
 import { getAdapter } from "./adapters.js";
-import { validateWorktreeConfig, createWorkdir } from "../workdir.js";
+import { validateWorktreeConfig, createWorkdir, cleanupOwnedWorkdir } from "../workdir.js";
 import { WorkdirError } from "../workdir.js";
 import { redact } from "../redact.js";
+
+const MAX_LAST_PROGRESS_CHARS = 10_000;
+
+interface SessionWorkspace {
+  worktreePath: string;
+  repoPath: string;
+  branch: string;
+  autoCleanup: boolean;
+  habitatId: string;
+  taskId: string;
+}
+
+function formatCompletionProgress(existing: string | null, cleanupMessage: string): string {
+  const safeCleanup = redact(cleanupMessage).slice(0, MAX_LAST_PROGRESS_CHARS);
+  if (!existing) return safeCleanup;
+  const safeExisting = redact(existing);
+  const separator = "\n";
+  const budget = MAX_LAST_PROGRESS_CHARS - safeCleanup.length - separator.length;
+  if (budget <= 0) return safeCleanup;
+  const clippedExisting =
+    safeExisting.length > budget
+      ? budget > 3
+        ? `${safeExisting.slice(0, budget - 3)}...`
+        : safeExisting.slice(0, budget)
+      : safeExisting;
+  return clippedExisting ? `${clippedExisting}${separator}${safeCleanup}` : safeCleanup;
+}
 
 interface ManagerDeps {
   sessionUpdater: ISessionUpdater;
@@ -30,6 +59,7 @@ export class SessionManager implements ISessionManager {
   // durable history.
   private sessions: Map<string, ActiveSession> = new Map();
   private children: Map<string, ChildProcess> = new Map();
+  private workspaces: Map<string, SessionWorkspace> = new Map();
   private sessionUpdater: ISessionUpdater;
   private apiUrl: string;
   private dataDir: string;
@@ -133,6 +163,16 @@ export class SessionManager implements ISessionManager {
     };
 
     this.sessions.set(sessionId, session);
+    if (claim.worktreeSettings) {
+      this.workspaces.set(sessionId, {
+        worktreePath: workdirResult.worktreePath,
+        repoPath: resolve(claim.worktreeSettings.repoPath),
+        branch: workdirResult.branch,
+        autoCleanup: claim.worktreeSettings.autoCleanup === true,
+        habitatId: claim.task.habitatId,
+        taskId: claim.task.id,
+      });
+    }
 
     try {
       const spawned = spawnCli(
@@ -183,6 +223,7 @@ export class SessionManager implements ISessionManager {
         } catch {}
       }
       this.sessions.delete(sessionId);
+      this.workspaces.delete(sessionId);
       throw err;
     }
 
@@ -211,6 +252,7 @@ export class SessionManager implements ISessionManager {
       await release(session.daemonSessionId ?? sessionId);
     } catch {}
     this.sessions.delete(sessionId);
+    this.workspaces.delete(sessionId);
   }
 
   async shutdownAll(release?: (sessionId: string) => Promise<void>): Promise<void> {
@@ -253,6 +295,7 @@ export class SessionManager implements ISessionManager {
       });
     } catch {}
     this.sessions.delete(sessionId);
+    this.workspaces.delete(sessionId);
   }
 
   private checkTimeouts(): void {
@@ -284,6 +327,7 @@ export class SessionManager implements ISessionManager {
         this.onSessionComplete?.(session);
       } finally {
         this.sessions.delete(sessionId);
+        this.workspaces.delete(sessionId);
       }
     }
   }
@@ -322,6 +366,15 @@ export class SessionManager implements ISessionManager {
 
     session.status = newStatus;
 
+    const workspace = this.workspaces.get(sessionId);
+    this.workspaces.delete(sessionId);
+
+    if (newStatus === "completed") {
+      const cleanup = this.cleanupCompletedSessionWorkspace(session, workspace);
+      session.worktreeCleanup = cleanup;
+      session.lastProgress = formatCompletionProgress(session.lastProgress, cleanup.message);
+    }
+
     try {
       await this.sessionUpdater.updateSession(session.daemonSessionId ?? sessionId, {
         status: newStatus,
@@ -333,6 +386,43 @@ export class SessionManager implements ISessionManager {
       this.onSessionComplete?.(session);
     } finally {
       this.sessions.delete(sessionId);
+    }
+  }
+
+  private cleanupCompletedSessionWorkspace(
+    session: ActiveSession,
+    workspace: SessionWorkspace | undefined,
+  ): WorktreeCleanupStatus {
+    if (!workspace || session.workdir !== workspace.worktreePath) {
+      return {
+        outcome: "preserved",
+        reason: "unverified_ownership",
+        message: `Worktree preserved (ownership could not be verified): ${session.workdir}`,
+      };
+    }
+    if (!workspace.autoCleanup) {
+      return {
+        outcome: "preserved",
+        reason: "auto_cleanup_disabled",
+        message: `Worktree preserved (auto-cleanup disabled): ${workspace.worktreePath}`,
+      };
+    }
+    try {
+      return cleanupOwnedWorkdir({
+        worktreePath: workspace.worktreePath,
+        repoPath: workspace.repoPath,
+        branch: workspace.branch,
+        habitatId: workspace.habitatId,
+        taskId: workspace.taskId,
+        dataDir: this.dataDir,
+      });
+    } catch (err) {
+      const detail = redact(err instanceof Error ? err.message : String(err));
+      return {
+        outcome: "failed",
+        reason: "remove_failed",
+        message: `Worktree cleanup failed for ${workspace.worktreePath}: ${detail}`,
+      };
     }
   }
 

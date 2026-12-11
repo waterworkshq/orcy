@@ -111,8 +111,7 @@ describe("published docs keep saying these settings cannot be changed from the a
     expect(row).toContain("**Known limitation.**");
     expect(row).toContain("`gitWorktreeSettings`");
     expect(row).toContain("`automationSettings.executeActions`");
-    // No reader honors `autoCleanup` until daemon sessions clean up their own worktrees.
-    expect(row).toContain("informational only until daemon sessions honor it");
+    expect(row).toContain("successful daemon sessions honor `autoCleanup: true`");
 
     const api = read("docs/API.md");
     const start = api.indexOf("### PATCH /habitats/:id\n");

@@ -9,6 +9,7 @@ import type {
 import { InProcessSessionUpdater } from "./services/inProcessSessionUpdater.js";
 import { InProcessClaimStrategy } from "./services/inProcessClaimStrategy.js";
 import type { InProcessClaimDeps } from "./services/inProcessClaimStrategy.js";
+import { logger } from "./lib/logger.js";
 
 interface DaemonFactoryModule {
   createSessionManager(deps: {
@@ -59,6 +60,34 @@ export function getSessionManager(daemonId: string, dataDir: string): ISessionMa
     apiUrl: "",
     dataDir,
     sessionTimeoutSeconds: 600,
+    onSessionComplete: (session) => {
+      const cleanup = session.worktreeCleanup;
+      if (!cleanup) return;
+      if (cleanup.outcome === "failed") {
+        logger.warn(
+          {
+            daemonId,
+            sessionId: session.id,
+            taskId: session.taskId,
+            workdir: session.workdir,
+            cleanupReason: cleanup.reason,
+          },
+          cleanup.message,
+        );
+      } else {
+        logger.info(
+          {
+            daemonId,
+            sessionId: session.id,
+            taskId: session.taskId,
+            workdir: session.workdir,
+            cleanupOutcome: cleanup.outcome,
+            cleanupReason: cleanup.reason,
+          },
+          cleanup.message,
+        );
+      }
+    },
   });
   sessionManagers.set(daemonId, sm);
   return sm;
