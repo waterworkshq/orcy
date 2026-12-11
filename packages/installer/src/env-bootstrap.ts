@@ -14,6 +14,13 @@ export interface EnvConfig {
   host: string;
 }
 
+// Match the API's dotenv parser: whitespace around the key (including before
+// `=`) and an optional `export` prefix do not change the key. Shared by both
+// .env readers in this file so they cannot drift apart again.
+function normalizeEnvKey(rawKey: string): string {
+  return rawKey.trim().replace(/^export\s+/, "");
+}
+
 export function generateEnvFile(ctx: InstallContext, config: EnvConfig): void {
   const envPath = path.join(ctx.orcyHome, ".env");
 
@@ -25,10 +32,7 @@ export function generateEnvFile(ctx: InstallContext, config: EnvConfig): void {
     for (const line of lines) {
       const idx = line.indexOf("=");
       if (idx > 0) {
-        // Match the API's dotenv parser: whitespace around the key (including
-        // before `=`) and an optional `export` prefix do not change the key, so
-        // a padded assignment is the same entry — not a missing secret.
-        const key = line.slice(0, idx).trim().replace(/^export\s+/, "");
+        const key = normalizeEnvKey(line.slice(0, idx));
         if (key) entries[key] = line.slice(idx + 1);
       }
     }
@@ -81,7 +85,7 @@ export function readRegistrationToken(): string | null {
   const lines = fs.readFileSync(envPath, "utf-8").split("\n");
   for (const line of lines) {
     const idx = line.indexOf("=");
-    if (idx > 0 && line.slice(0, idx) === "ORCY_REGISTRATION_TOKEN") {
+    if (idx > 0 && normalizeEnvKey(line.slice(0, idx)) === "ORCY_REGISTRATION_TOKEN") {
       return line.slice(idx + 1).trim() || null;
     }
   }

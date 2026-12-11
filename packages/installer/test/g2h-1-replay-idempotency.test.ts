@@ -16,7 +16,7 @@ import { orcyHome } from "./helpers/setup.js";
 import { getContext } from "../src/context.js";
 import { record, readManifest } from "../src/manifest.js";
 import { installSkills } from "../src/skill-installer.js";
-import { generateEnvFile } from "../src/env-bootstrap.js";
+import { generateEnvFile, readRegistrationToken } from "../src/env-bootstrap.js";
 
 describe("G2H.1 — dedup metadata merge (record upserts, not first-wins)", () => {
   it("re-record with a changed hash refreshes the entry instead of dropping it", () => {
@@ -144,6 +144,17 @@ describe("G2H.1 — env replay updates managed endpoint fields, preserves secret
     // Repeating the replay is idempotent: byte-identical result, secrets intact.
     generateEnvFile(getContext(), { port: 4000, host: "127.0.0.1" });
     expect(fs.readFileSync(envPath, "utf-8")).toBe(after);
+  });
+
+  it("readRegistrationToken recognises padded and export-prefixed assignments", () => {
+    const envPath = path.join(orcyHome(), ".env");
+    fs.writeFileSync(envPath, "ORCY_REGISTRATION_TOKEN\t=token-keep-me\n", { mode: 0o600 });
+    expect(readRegistrationToken()).toBe("token-keep-me");
+
+    fs.writeFileSync(envPath, "  export ORCY_REGISTRATION_TOKEN =token-keep-me\n", {
+      mode: 0o600,
+    });
+    expect(readRegistrationToken()).toBe("token-keep-me");
   });
 
   it("generates secrets that are absent from an existing .env", () => {
