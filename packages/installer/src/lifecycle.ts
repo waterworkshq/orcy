@@ -621,13 +621,29 @@ export async function uninstallAll(
   // D1: purge or preserve user data files (.env, orcy.db, credentials.json).
   const dataFiles = [".env", "orcy.db", "credentials.json"];
   if (willPurge) {
+    const removed: string[] = [];
     for (const f of dataFiles) {
       const fp = path.join(ctx.orcyHome, f);
       try {
-        if (fs.existsSync(fp)) fs.unlinkSync(fp);
-      } catch {}
+        // Unconditional unlink: existsSync returns false not only for absent
+        // files but also when stat fails (EACCES) or the path is a dangling
+        // symlink — guarding on it would mask those failures as removals.
+        fs.unlinkSync(fp);
+        removed.push(f);
+      } catch (e) {
+        // Genuinely absent (or vanished before unlink): the purge goal for
+        // this target is already met.
+        if ((e as NodeJS.ErrnoException)?.code === "ENOENT") {
+          removed.push(f);
+        } else {
+          // Report the failure truthfully: name the file, keep the manifest
+          // for retry (hadFailure), and never claim it was removed.
+          hadFailure = true;
+          console.warn(`    Could not remove ${fp}: ${e}`);
+        }
+      }
     }
-    console.log("    Removed: .env, orcy.db, credentials.json");
+    if (removed.length) console.log(`    Removed: ${removed.join(", ")}`);
   } else {
     console.log("    Preserved: .env, orcy.db, credentials.json");
   }
