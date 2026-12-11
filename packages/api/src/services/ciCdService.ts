@@ -88,8 +88,8 @@ interface GitLabPipelineEvent {
     status: string;
     ref: string;
     sha: string;
-    updated_at?: string;
-    run_attempt?: number;
+    created_at?: string;
+    finished_at?: string | null;
   };
   project: {
     path_with_namespace: string;
@@ -299,9 +299,6 @@ function evaluateParentUpdate(
       : stored.providerUpdatedAt;
 
   if (TERMINAL_PIPELINE_STATUSES.has(existing.status)) {
-    if (incomingStatus === existing.status) {
-      return { apply: false, reason: "exact_replay" };
-    }
     if (hasStrictlyNewerTimestamp) {
       return {
         apply: true,
@@ -309,6 +306,9 @@ function evaluateParentUpdate(
         nextUpdatedAt,
         isNewAttempt: false,
       };
+    }
+    if (incomingStatus === existing.status) {
+      return { apply: false, reason: "exact_replay" };
     }
     return { apply: false, reason: "stale_progress" };
   }
@@ -638,8 +638,7 @@ export function handleGitLabPipelineEvent(
     commitSha: attrs.sha,
     mappedStatus: mapGitLabStatus(attrs.status),
     actorId: "gitlab-ci",
-    attempt: parsePositiveInt(attrs.run_attempt),
-    providerUpdatedAt: typeof attrs.updated_at === "string" ? attrs.updated_at : null,
+    providerUpdatedAt: typeof attrs.finished_at === "string" ? attrs.finished_at : null,
     artifactInfo: {
       name: "Pipeline",
       url: `${body.project.web_url}/-/pipelines/${attrs.id}`,

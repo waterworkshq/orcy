@@ -176,10 +176,12 @@ describe("CI log artifact truth and run ordering (served Fastify + SQL.js)", () 
       id?: number;
       status: string;
       sha?: string;
-      updated_at?: string;
+      finished_at?: string | null;
+      created_at?: string;
     },
   ) {
     const runId = overrides.id ?? 2001;
+    const finishedAt = overrides.finished_at ?? null;
     const res = await server.inject({
       method: "POST",
       url: "/api/webhooks/gitlab-ci",
@@ -188,10 +190,14 @@ describe("CI log artifact truth and run ordering (served Fastify + SQL.js)", () 
         object_kind: "pipeline",
         object_attributes: {
           id: runId,
-          status: overrides.status,
           ref: `mission/${taskId}`,
           sha: overrides.sha ?? "gl-sha-1",
-          ...(overrides.updated_at !== undefined ? { updated_at: overrides.updated_at } : {}),
+          status: overrides.status,
+          detailed_status: overrides.status,
+          created_at: overrides.created_at ?? "2026-01-01T09:00:00.000Z",
+          finished_at: finishedAt,
+          duration: finishedAt ? 60 : null,
+          queued_duration: 10,
         },
         project: {
           path_with_namespace: "waterworkshq/orcy",
@@ -638,27 +644,31 @@ describe("CI log artifact truth and run ordering (served Fastify + SQL.js)", () 
     expect(taskRepo.getTaskById(taskId)!.artifacts).toHaveLength(2);
   });
 
-  it("accepts a terminal retry with strictly newer provider updated_at on GitLab and on GitHub without run_attempt", async () => {
+  it("accepts a terminal retry with strictly newer finished_at on documented GitLab payload and updated_at on GitHub without run_attempt", async () => {
     app = await buildApp();
 
-    // GitLab job retry keeps the same pipeline id while updated_at advances: failed -> running -> success
+    // Documented GitLab Pipeline Hook: job retry keeps the same pipeline id, emits failed (finished_at),
+    // transient running (finished_at: null), then success with a strictly later finished_at.
     await postGitLabPipeline(app, {
       id: 8001,
       status: "failed",
       sha: "gl-try-1",
-      updated_at: "2026-01-01T10:00:00Z",
+      finished_at: "2026-01-01T10:00:00.000Z",
     });
     await postGitLabPipeline(app, {
       id: 8001,
       status: "running",
-      sha: "gl-try-2",
-      updated_at: "2026-01-01T10:05:00Z",
+      sha: "gl-try-running",
+      finished_at: null,
     });
+    expect(taskRepo.getTaskById(taskId)!.artifacts.map((a) => a.description)).toEqual([
+      "Pipeline failed",
+    ]);
     await postGitLabPipeline(app, {
       id: 8001,
       status: "success",
       sha: "gl-try-2",
-      updated_at: "2026-01-01T10:10:00Z",
+      finished_at: "2026-01-01T10:10:00.000Z",
     });
 
     // GitHub without run_attempt: failure -> in_progress -> success with strictly newer updated_at
@@ -699,36 +709,48 @@ describe("CI log artifact truth and run ordering (served Fastify + SQL.js)", () 
     ]);
   });
 
-  it("rejects terminal progress when stored row lacks timestamp, incoming timestamp is older/equal, or attempt says same/older", async () => {
+  it("rejects terminal replacement when stored row lacks timestamp, incoming timestamp is older/equal, or attempt says same/older", async () => {
     app = await buildApp();
 
-    // 1. Stored row without timestamp rejects incoming in_progress even if incoming carries a timestamp
-    await postGitLabPipeline(app, { id: 8101, status: "failed", sha: "gl-no-ts" });
+    // 1. Stored row without finished_at rejects incoming terminal and running deliveries
+    await postGitLabPipeline(app, { id: 8101, status: "failed", sha: "gl-no-ts", finished_at: null });
+    await postGitLabPipeline(app, {
+      id: 8101,
+      status: "success",
+      sha: "gl-with-ts",
+      finished_at: "2026-01-01T10:05:00.000Z",
+    });
     await postGitLabPipeline(app, {
       id: 8101,
       status: "running",
-      sha: "gl-with-ts",
-      updated_at: "2026-01-01T10:05:00Z",
+      sha: "gl-running-late",
+      finished_at: null,
     });
 
-    // 2. Stored row with timestamp rejects equal and older incoming timestamps
+    // 2. Stored terminal row with finished_at rejects equal and older finished_at, and running (finished_at: null)
+    await postGitLabPipeline(app, {
+      id: 8102,
+      status: "success",
+      sha: "gl-ts-1",
+      finished_at: "2026-01-01T10:05:00.000Z",
+    });
     await postGitLabPipeline(app, {
       id: 8102,
       status: "failed",
-      sha: "gl-ts-1",
-      updated_at: "2026-01-01T10:05:00Z",
-    });
-    await postGitLabPipeline(app, {
-      id: 8102,
-      status: "running",
       sha: "gl-ts-eq",
-      updated_at: "2026-01-01T10:05:00Z",
+      finished_at: "2026-01-01T10:05:00.000Z",
+    });
+    await postGitLabPipeline(app, {
+      id: 8102,
+      status: "failed",
+      sha: "gl-ts-old",
+      finished_at: "2026-01-01T10:01:00.000Z",
     });
     await postGitLabPipeline(app, {
       id: 8102,
       status: "running",
-      sha: "gl-ts-old",
-      updated_at: "2026-01-01T10:01:00Z",
+      sha: "gl-ts-null",
+      finished_at: null,
     });
 
     // 3. Same explicit run_attempt (1 === 1) rejects terminal regression even with newer updated_at
@@ -771,7 +793,7 @@ describe("CI log artifact truth and run ordering (served Fastify + SQL.js)", () 
     expect(rows).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ runId: "8101", status: "failure", commitSha: "gl-no-ts" }),
-        expect.objectContaining({ runId: "8102", status: "failure", commitSha: "gl-ts-1" }),
+        expect.objectContaining({ runId: "8102", status: "success", commitSha: "gl-ts-1" }),
         expect.objectContaining({ runId: "8103", status: "failure", commitSha: "gh-a1" }),
         expect.objectContaining({ runId: "8104", status: "success", commitSha: "gh-a2" }),
       ]),
@@ -841,30 +863,49 @@ describe("CI log artifact truth and run ordering (served Fastify + SQL.js)", () 
     expect(taskRepo.getTaskById(taskId)!.artifacts.map((a) => a.description)).toEqual(["CI running"]);
   });
 
-  it("does not regress non-terminal in_progress to queued even with a newer updated_at", async () => {
+  it("does not regress non-terminal in_progress to queued even with a newer provider timestamp", async () => {
     app = await buildApp();
 
+    // GitLab states not in map (such as manual or waiting_for_resource) fall back to queued
     await postGitLabPipeline(app, {
       id: 8401,
       status: "running",
       sha: "gl-running",
-      updated_at: "2026-01-01T10:00:00Z",
+      finished_at: null,
     });
-    // States mapped to "queued" (such as manual/waiting_for_resource) with a newer timestamp
-    // must not regress a non-terminal in_progress run back to queued.
     await postGitLabPipeline(app, {
       id: 8401,
       status: "manual",
       sha: "gl-manual",
+      finished_at: null,
+    });
+
+    // GitHub in_progress followed by queued even with a strictly newer updated_at stays in_progress
+    await postGitHubRun(app, {
+      id: 8402,
+      status: "in_progress",
+      conclusion: null,
+      head_sha: "gh-running",
+      updated_at: "2026-01-01T10:00:00Z",
+    });
+    await postGitHubRun(app, {
+      id: 8402,
+      status: "queued",
+      conclusion: null,
+      head_sha: "gh-queued",
       updated_at: "2026-01-01T10:05:00Z",
     });
 
     const rows = await readPipelineEvents(app);
-    expect(rows).toEqual([
-      expect.objectContaining({ runId: "8401", status: "in_progress", commitSha: "gl-running" }),
-    ]);
+    expect(rows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ provider: "gitlab", runId: "8401", status: "in_progress", commitSha: "gl-running" }),
+        expect.objectContaining({ provider: "github", runId: "8402", status: "in_progress", commitSha: "gh-running" }),
+      ]),
+    );
     expect(taskRepo.getTaskById(taskId)!.artifacts.map((a) => a.description)).toEqual([
       "Pipeline running",
+      "CI running",
     ]);
   });
 });
