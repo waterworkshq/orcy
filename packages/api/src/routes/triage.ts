@@ -724,7 +724,18 @@ export async function triageRoutes(fastify: FastifyInstance): Promise<void> {
           statuses: new Set<string>(),
           findingKinds: new Set<string>(),
         };
-        entry.signalCount += 1 + f.corroboratingPulseIds.length;
+        // Count the source Pulse once per finding plus each distinct
+        // corroborating Pulse once. Legacy projections may repeat the
+        // source (or a corroboration) in corroboratingPulseIds; canonical
+        // projections exclude the source. Non-string entries are not Pulse
+        // identities and never count.
+        const evidenceIds = new Set<string>([f.pulseId]);
+        for (const corroboratingId of f.corroboratingPulseIds) {
+          if (typeof corroboratingId === "string" && corroboratingId !== f.pulseId) {
+            evidenceIds.add(corroboratingId);
+          }
+        }
+        entry.signalCount += evidenceIds.size;
         entry.statuses.add(f.status);
         entry.findingKinds.add(f.findingKind);
         byCluster.set(f.clusterKey, entry);

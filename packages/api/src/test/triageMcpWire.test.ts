@@ -569,6 +569,95 @@ describe("orcy_triage — served MCP wire (six-action restoration)", () => {
     expect(payload.clusters.map((c: any) => c.clusterKey)).toContain(seededClusterKey);
   }, 60_000);
 
+  it("top_issues: legacy source-repeat counts once and MCP agrees with REST on the same fixture", async () => {
+    const seedWireFinding = (input: {
+      clusterKey: string;
+      corroboratingPulseIds: string[];
+      createdAt: string;
+    }): string => {
+      const pulse = pulseRepo.createPulse({
+        habitatId,
+        scope: "habitat",
+        fromType: "agent",
+        fromId: mcpAgentId,
+        signalType: "finding",
+        subject: input.clusterKey,
+        metadata: { findingKind: "bug" },
+      });
+      const corroboratingPulseIds = input.corroboratingPulseIds.map((id) =>
+        id === "<source>" ? pulse.id : id,
+      );
+      getDb()
+        .insert(findingTriage)
+        .values({
+          id: crypto.randomUUID(),
+          habitatId,
+          pulseId: pulse.id,
+          clusterKey: input.clusterKey,
+          findingKind: "bug",
+          status: "open",
+          corroboratingPulseIds: JSON.stringify(corroboratingPulseIds),
+          createdAt: input.createdAt,
+        })
+        .run();
+      return pulse.id;
+    };
+    const corroborator = pulseRepo.createPulse({
+      habitatId,
+      scope: "habitat",
+      fromType: "agent",
+      fromId: mcpAgentId,
+      signalType: "finding",
+      subject: "wire corroborator",
+      metadata: { findingKind: "bug" },
+    });
+    // Newest first: under the old count the legacy cluster (source repeated
+    // in its projection) tied the genuinely larger canonical cluster at 2.
+    seedWireFinding({
+      clusterKey: "wire-legacy-count-cluster",
+      corroboratingPulseIds: ["<source>"],
+      createdAt: "2099-01-03T00:00:00.000Z",
+    });
+    seedWireFinding({
+      clusterKey: "wire-canonical-count-cluster",
+      corroboratingPulseIds: [corroborator.id],
+      createdAt: "2099-01-02T00:00:00.000Z",
+    });
+    seedWireFinding({
+      clusterKey: "wire-single-count-cluster",
+      corroboratingPulseIds: [],
+      createdAt: "2099-01-01T00:00:00.000Z",
+    });
+
+    const ours = new Set([
+      "wire-legacy-count-cluster",
+      "wire-canonical-count-cluster",
+      "wire-single-count-cluster",
+    ]);
+    const mcpResult = await callTriage({ action: "top_issues", habitatId, limit: 100 });
+    expect(mcpResult.isError, mcpResult?.content?.[0]?.text).toBeFalsy();
+    const mcpClusters = (parseToolPayload(mcpResult).clusters as any[]).filter((c) =>
+      ours.has(c.clusterKey),
+    );
+
+    const restRes = await fetch(
+      `${baseUrl}/api/triage/clusters/top?habitatId=${habitatId}&limit=100`,
+      { headers: { "x-agent-api-key": mcpAgentKey } },
+    );
+    expect(restRes.status).toBe(200);
+    const restClusters = ((await restRes.json()) as any).clusters.filter((c: any) =>
+      ours.has(c.clusterKey),
+    );
+
+    // Same fixture, same corrected counts and ranking on both surfaces.
+    expect(mcpClusters).toEqual(restClusters);
+    const byKey = new Map(mcpClusters.map((c: any) => [c.clusterKey, c.signalCount]));
+    expect(byKey.get("wire-legacy-count-cluster")).toBe(1);
+    expect(byKey.get("wire-single-count-cluster")).toBe(1);
+    expect(byKey.get("wire-canonical-count-cluster")).toBe(2);
+    expect(mcpClusters[0].clusterKey).toBe("wire-canonical-count-cluster");
+  }, 60_000);
+
   it("resolution_lookup: real read returns the seeded historical resolution", async () => {
     const result = await callTriage({
       action: "resolution_lookup",

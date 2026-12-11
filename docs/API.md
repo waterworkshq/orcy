@@ -7974,7 +7974,7 @@ Proactive lookup of historical resolutions by clusterKey.
 
 #### GET /triage/clusters/top
 
-Top unresolved clusters for the UI/MCP summary. Aggregated from open/triaged finding-triage records grouped by clusterKey, joined with active cluster-mission status.
+Top unresolved clusters for the UI/MCP summary. Aggregated from open/triaged finding-triage records grouped by clusterKey, joined with active cluster-mission status. `signalCount` counts each eligible finding's source Pulse once plus each distinct additional corroborating Pulse once (a legacy projection that repeats the source Pulse in its corroborating array counts it once), summed across the cluster's findings.
 
 | Query Param | Required | Description |
 |-------------|----------|-------------|
