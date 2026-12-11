@@ -305,6 +305,32 @@ describe("Mission edit stale save (real MissionDetailPage)", () => {
     expect((screen.getByDisplayValue("Second draft") as HTMLInputElement).value).toBe("Second draft");
     expect(notify.success).not.toHaveBeenCalled();
     expect(notify.error).not.toHaveBeenCalled();
+    // The reopened draft still carries the baseline captured at reopen (v3),
+    // so its next save conflicts against the server's v4 and reports in place.
+    patchMode = "conflict";
+    save();
+    await waitFor(() => expect(patchWrites).toHaveLength(2));
+    expect(patchWrites[1]).toMatchObject({ title: "Second draft", version: 3 });
+    await waitFor(() => expect(notify.error).toHaveBeenCalledWith(
+      "This mission was edited elsewhere — refresh and try again"));
+    expect(screen.getByRole("dialog", { name: "Edit mission" })).toBeTruthy();
+    expect((screen.getByDisplayValue("Second draft") as HTMLInputElement).value).toBe("Second draft");
+    expect(notify.success).not.toHaveBeenCalled();
+  });
+
+  it("reopened editor's Save is not held by the abandoned save's pending state", async () => {
+    patchMode = "hold-success";
+    renderPage();
+    await screen.findAllByText("Original");
+    await openEdit();
+    await dismissAndReopenWithSecondDraft();
+    const saveButton = screen.getByRole("button", { name: "Save Changes" }) as HTMLButtonElement;
+    expect(saveButton.disabled).toBe(false);
+    await act(async () => { settlePatch?.(); });
+    expect(screen.getByRole("dialog", { name: "Edit mission" })).toBeTruthy();
+    expect((screen.getByDisplayValue("Second draft") as HTMLInputElement).value).toBe("Second draft");
+    expect(notify.success).not.toHaveBeenCalled();
+    expect(notify.error).not.toHaveBeenCalled();
   });
 
   it("stale conflict leaves the reopened form open with its draft and reports nothing", async () => {
