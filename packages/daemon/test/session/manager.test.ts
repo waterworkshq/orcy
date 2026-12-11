@@ -5,12 +5,14 @@ const {
   spawnMock,
   updateSessionMock,
   createWorkdirMock,
+  cleanupOwnedWorkdirMock,
   validateWorktreeConfigMock,
   terminateProcessMock,
 } = vi.hoisted(() => ({
   spawnMock: vi.fn(),
   updateSessionMock: vi.fn(),
   createWorkdirMock: vi.fn(),
+  cleanupOwnedWorkdirMock: vi.fn(),
   validateWorktreeConfigMock: vi.fn(),
   terminateProcessMock: vi.fn(() => true),
 }));
@@ -27,6 +29,7 @@ vi.mock("../../src/session/spawner.js", () => ({
 vi.mock("../../src/workdir.js", () => ({
   validateWorktreeConfig: validateWorktreeConfigMock,
   createWorkdir: createWorkdirMock,
+  cleanupOwnedWorkdir: cleanupOwnedWorkdirMock,
   WorkdirError: class extends Error {},
 }));
 
@@ -84,6 +87,11 @@ describe("SessionManager", () => {
     updateSessionMock.mockReset().mockResolvedValue(undefined);
     validateWorktreeConfigMock.mockReset();
     createWorkdirMock.mockReset();
+    cleanupOwnedWorkdirMock.mockReset().mockReturnValue({
+      outcome: "removed",
+      reason: "cleaned",
+      message: "Worktree removed: /tmp/workdir",
+    });
   });
 
   describe("activeCount", () => {
@@ -587,6 +595,85 @@ describe("SessionManager", () => {
         .map((call) => (call[1] as { status?: string }).status)
         .filter((s): s is string => typeof s === "string");
       expect(statuses).not.toContain("failed");
+    });
+  });
+
+  describe("worktree auto-cleanup on completion", () => {
+    it("invokes cleanupOwnedWorkdir on exit 0 when autoCleanup is true and skips it when false or failed", async () => {
+      validateWorktreeConfigMock.mockReturnValue(null);
+      createWorkdirMock.mockReturnValue({
+        path: "/tmp/workdir",
+        branch: "task/task-001",
+        worktreePath: "/tmp/workdir",
+      });
+
+      let capturedOnExit: (code: number | null, signal: NodeJS.Signals | null) => void = () => {};
+      spawnMock.mockImplementation((...args: unknown[]) => {
+        const callbacks = (args as any[])[9] as { onExit: typeof capturedOnExit };
+        capturedOnExit = callbacks.onExit;
+        return { pid: 111, child: makeMockChild(111) };
+      });
+
+      const session1 = await manager.startSession(
+        makeClaim(),
+        "agent-1",
+        "key",
+        "claude-code",
+        "/bin/claude",
+        "ds-1",
+      );
+      capturedOnExit(0, null);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(cleanupOwnedWorkdirMock).toHaveBeenCalledTimes(1);
+      expect(session1.worktreeCleanup).toMatchObject({ outcome: "removed", reason: "cleaned" });
+
+      cleanupOwnedWorkdirMock.mockClear();
+      const disabledClaim = makeClaim();
+      disabledClaim.worktreeSettings.autoCleanup = false;
+      const session2 = await manager.startSession(
+        disabledClaim,
+        "agent-1",
+        "key",
+        "claude-code",
+        "/bin/claude",
+        "ds-2",
+      );
+      capturedOnExit(0, null);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(cleanupOwnedWorkdirMock).not.toHaveBeenCalled();
+      expect(session2.worktreeCleanup).toMatchObject({
+        outcome: "preserved",
+        reason: "auto_cleanup_disabled",
+      });
+
+      cleanupOwnedWorkdirMock.mockImplementationOnce(() => {
+        throw new Error("unexpected git error");
+      });
+      const session3 = await manager.startSession(
+        makeClaim(),
+        "agent-1",
+        "key",
+        "claude-code",
+        "/bin/claude",
+        "ds-3",
+      );
+      capturedOnExit(0, null);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(session3.status).toBe("completed");
+      expect(session3.worktreeCleanup).toMatchObject({
+        outcome: "failed",
+        reason: "remove_failed",
+      });
+      expect(updateSessionMock).toHaveBeenLastCalledWith(
+        "ds-3",
+        expect.objectContaining({
+          status: "completed",
+          lastProgress: expect.stringContaining("Worktree cleanup failed"),
+        }),
+      );
     });
   });
 });

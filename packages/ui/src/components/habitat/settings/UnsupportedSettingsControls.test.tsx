@@ -238,8 +238,6 @@ describe("mounted Habitat Settings for writes the served route discards", () => 
     },
   );
 
-  // `autoCleanup` has no reader in the API or the daemon, so the tab states
-  // the stored value and nothing about what it does.
   it.each([
     { stored: "true", settings: SAVED_WORKTREE, shown: "On" },
     { stored: "false", settings: { ...SAVED_WORKTREE, autoCleanup: false }, shown: "Off" },
@@ -249,13 +247,17 @@ describe("mounted Habitat Settings for writes the served route discards", () => 
       shown: "Not set",
     },
   ])(
-    "shows a saved autoCleanup of $stored as stored and promises nothing for it",
+    "shows a saved autoCleanup of $stored as stored and describes daemon cleanup behavior",
     async ({ settings, shown }) => {
       serveHabitat({ gitWorktreeSettings: settings });
       await openSettings("Worktree");
 
       expect(screen.getByText(`Auto Cleanup: ${shown}`)).toBeTruthy();
-      expect(screen.getByText("Saved preference only. Nothing in orcy reads it.")).toBeTruthy();
+      expect(
+        screen.getByText(
+          "When On, successful daemon sessions remove their clean owned worktree while preserving the branch and any uncommitted or unverified workspaces.",
+        ),
+      ).toBeTruthy();
     },
   );
 });

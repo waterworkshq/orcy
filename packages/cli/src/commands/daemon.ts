@@ -398,6 +398,17 @@ export function registerDaemonCommands(program: any) {
               console.log(
                 `Session ${session.id} ${session.status} (${elapsed}s) — task: ${session.taskTitle}`,
               );
+              if (session.worktreeCleanup) {
+                if (session.worktreeCleanup.outcome === "failed") {
+                  console.error(
+                    `Session ${session.id} worktree cleanup failed: ${session.worktreeCleanup.message}`,
+                  );
+                } else {
+                  console.log(
+                    `Session ${session.id} worktree ${session.worktreeCleanup.outcome}: ${session.worktreeCleanup.message}`,
+                  );
+                }
+              }
             },
           });
 

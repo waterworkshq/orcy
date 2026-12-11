@@ -63,6 +63,24 @@ export interface RegisteredAgent {
   binPath?: string;
 }
 
+/** High-level disposition of a completed session's worktree cleanup step. */
+export type WorktreeCleanupOutcome = "removed" | "preserved" | "failed";
+
+/** Detailed reason explaining {@link WorktreeCleanupStatus.outcome}. */
+export type WorktreeCleanupReason =
+  | "cleaned"
+  | "auto_cleanup_disabled"
+  | "uncommitted_changes"
+  | "unverified_ownership"
+  | "remove_failed";
+
+/** Operator-visible outcome of automatic worktree cleanup after session completion. */
+export interface WorktreeCleanupStatus {
+  outcome: WorktreeCleanupOutcome;
+  reason: WorktreeCleanupReason;
+  message: string;
+}
+
 /** Live snapshot of a session owned by {@link ISessionManager}. Iterated by the poll loop and reported via heartbeats. */
 export interface ActiveSession {
   id: string;
@@ -80,6 +98,7 @@ export interface ActiveSession {
   startedAt: number;
   lastProgressAt: number;
   lastProgress: string | null;
+  worktreeCleanup?: WorktreeCleanupStatus;
 }
 
 /** Strategy interface for writing session updates back to storage. Implemented by `InProcessSessionUpdater`; injected into {@link ISessionManager}. */

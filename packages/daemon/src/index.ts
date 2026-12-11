@@ -18,10 +18,12 @@ export {
 export {
   createWorkdir,
   validateWorktreeConfig,
+  cleanupOwnedWorkdir,
   removeWorkdir,
   gcWorkdirs,
   WorkdirError,
 } from "./workdir.js";
+export type { OwnedWorktree } from "./workdir.js";
 export { generateMcpConfig, generateEnv, writeMcpConfig, MCP_SERVER_NAME } from "./mcp-config.js";
 export { getAdapter, getAllAdapters } from "./session/adapters.js";
 export { spawnCli, terminateProcess } from "./session/spawner.js";
@@ -44,6 +46,9 @@ export type {
   SpawnOptions,
   SessionStatus,
   ActiveSession,
+  WorktreeCleanupOutcome,
+  WorktreeCleanupReason,
+  WorktreeCleanupStatus,
   ISessionUpdater,
 } from "./types.js";
 export type { SpawnedProcess, SpawnCallbacks } from "./session/spawner.js";

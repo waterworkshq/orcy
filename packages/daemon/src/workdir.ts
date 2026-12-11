@@ -1,10 +1,36 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, statSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { homedir } from "node:os";
-import type { ClaimResult, WorkdirResult, WorkdirGcOptions } from "./types.js";
+import type {
+  ClaimResult,
+  WorkdirResult,
+  WorkdirGcOptions,
+  WorktreeCleanupStatus,
+} from "./types.js";
 import { WorkdirError } from "@orcy/shared";
+import { redact } from "./redact.js";
 export { WorkdirError } from "@orcy/shared";
+
+/** Ownership descriptor required to safely verify and auto-clean a session's git worktree. */
+export interface OwnedWorktree {
+  worktreePath: string;
+  repoPath: string;
+  branch: string;
+  habitatId: string;
+  taskId: string;
+  dataDir?: string;
+}
 
 const SAFE_BRANCH_RE = /^[a-zA-Z0-9._/-]+$/;
 
@@ -147,6 +173,205 @@ export function validateWorktreeConfig(claim: ClaimResult): string | null {
   return null;
 }
 
+interface WorktreeListEntry {
+  path: string;
+  branch?: string;
+  bare?: boolean;
+}
+
+function parseWorktreeListPorcelain(output: string): WorktreeListEntry[] {
+  const entries: WorktreeListEntry[] = [];
+  let current: WorktreeListEntry | null = null;
+  for (const rawLine of output.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) {
+      if (current) {
+        entries.push(current);
+        current = null;
+      }
+      continue;
+    }
+    if (line.startsWith("worktree ")) {
+      if (current) entries.push(current);
+      current = { path: line.slice("worktree ".length) };
+    } else if (current) {
+      if (line.startsWith("branch ")) {
+        current.branch = line.slice("branch ".length);
+      } else if (line === "bare") {
+        current.bare = true;
+      }
+    }
+  }
+  if (current) entries.push(current);
+  return entries;
+}
+
+function safeRealpath(targetPath: string): string | null {
+  try {
+    return realpathSync(targetPath);
+  } catch {
+    return null;
+  }
+}
+
+function hasInProgressGitOperation(worktreePath: string): boolean {
+  const rawGitDir = gitExec(["rev-parse", "--git-dir"], worktreePath).trim();
+  const gitDir = resolve(worktreePath, rawGitDir);
+  return (
+    existsSync(join(gitDir, "MERGE_HEAD")) ||
+    existsSync(join(gitDir, "REBASE_HEAD")) ||
+    existsSync(join(gitDir, "CHERRY_PICK_HEAD")) ||
+    existsSync(join(gitDir, "REVERT_HEAD")) ||
+    existsSync(join(gitDir, "rebase-merge")) ||
+    existsSync(join(gitDir, "rebase-apply"))
+  );
+}
+
+function removeOwnedWorkspaceLink(workspace: OwnedWorktree): void {
+  if (!workspace.habitatId || !workspace.taskId) return;
+  const linkPath = join(getWorkspacesBase(workspace.dataDir), workspace.habitatId, workspace.taskId.slice(0, 8));
+  try {
+    if (!existsSync(linkPath)) return;
+    if (lstatSync(linkPath).isSymbolicLink()) return;
+    const target = readFileSync(linkPath, "utf-8").trim();
+    if (target === workspace.worktreePath) {
+      rmSync(linkPath, { force: true });
+    }
+  } catch {}
+}
+
+/**
+ * Verifies workspace ownership and cleanliness, then removes only the owned
+ * clean git worktree while preserving its Task branch and any uncommitted or
+ * unverified workspaces.
+ */
+export function cleanupOwnedWorkdir(workspace: OwnedWorktree): WorktreeCleanupStatus {
+  const unverified = (detail: string): WorktreeCleanupStatus => ({
+    outcome: "preserved",
+    reason: "unverified_ownership",
+    message: `Worktree preserved (ownership could not be verified: ${detail}): ${workspace.worktreePath}`,
+  });
+
+  if (
+    !workspace.worktreePath ||
+    !workspace.worktreePath.startsWith("/") ||
+    !workspace.taskId ||
+    !workspace.habitatId ||
+    !workspace.branch ||
+    !SAFE_BRANCH_RE.test(workspace.branch)
+  ) {
+    return unverified("invalid workspace descriptor");
+  }
+
+  let repoPath: string;
+  let expectedPath: string;
+  try {
+    repoPath = validateRepoPath(workspace.repoPath);
+    expectedPath = computeWorktreePath(repoPath, workspace.taskId);
+  } catch {
+    return unverified("invalid repository path");
+  }
+
+  const resolvedWorktree = resolve(workspace.worktreePath);
+  if (resolvedWorktree !== expectedPath) {
+    return unverified("path does not match task workspace");
+  }
+
+  if (!existsSync(repoPath) || !existsSync(resolvedWorktree)) {
+    return unverified("workspace or repository path does not exist");
+  }
+
+  try {
+    if (lstatSync(resolvedWorktree).isSymbolicLink()) {
+      return unverified("workspace path is a symlink");
+    }
+  } catch {
+    return unverified("workspace stat failed");
+  }
+
+  const realWorktree = safeRealpath(resolvedWorktree);
+  const realRepo = safeRealpath(repoPath);
+  const realParent = safeRealpath(resolve(repoPath, ".."));
+  if (
+    !realWorktree ||
+    !realRepo ||
+    !realParent ||
+    realWorktree === realRepo ||
+    realWorktree === realParent ||
+    !realWorktree.startsWith(realParent + sep)
+  ) {
+    return unverified("workspace escapes repository parent directory");
+  }
+
+  let entries: WorktreeListEntry[];
+  let worktreeTopLevel: string | null;
+  let worktreeCommonDir: string | null;
+  let repoCommonDir: string | null;
+  try {
+    entries = parseWorktreeListPorcelain(gitExec(["worktree", "list", "--porcelain"], repoPath));
+    worktreeTopLevel = safeRealpath(gitExec(["rev-parse", "--show-toplevel"], resolvedWorktree).trim());
+    worktreeCommonDir = safeRealpath(
+      resolve(resolvedWorktree, gitExec(["rev-parse", "--git-common-dir"], resolvedWorktree).trim()),
+    );
+    repoCommonDir = safeRealpath(
+      resolve(repoPath, gitExec(["rev-parse", "--git-common-dir"], repoPath).trim()),
+    );
+  } catch {
+    return unverified("git worktree inspection failed");
+  }
+
+  const linkedEntry = entries
+    .slice(1)
+    .find((entry) => safeRealpath(entry.path) === realWorktree);
+  if (!linkedEntry || linkedEntry.bare || linkedEntry.branch !== `refs/heads/${workspace.branch}`) {
+    return unverified("worktree is not registered to the expected repository and task branch");
+  }
+
+  if (worktreeTopLevel !== realWorktree || !worktreeCommonDir || worktreeCommonDir !== repoCommonDir) {
+    return unverified("worktree git common dir does not match repository");
+  }
+
+  let dirty = false;
+  try {
+    const statusOut = gitExec(["status", "--porcelain", "--untracked-files=all"], resolvedWorktree);
+    dirty = statusOut.trim().length > 0 || hasInProgressGitOperation(resolvedWorktree);
+  } catch (err) {
+    const detail = redact(err instanceof Error ? err.message : String(err));
+    return {
+      outcome: "failed",
+      reason: "remove_failed",
+      message: `Worktree cleanup failed for ${resolvedWorktree}: ${detail}`,
+    };
+  }
+
+  if (dirty) {
+    return {
+      outcome: "preserved",
+      reason: "uncommitted_changes",
+      message: `Worktree preserved (uncommitted changes): ${resolvedWorktree}`,
+    };
+  }
+
+  try {
+    gitExec(["worktree", "remove", resolvedWorktree], repoPath);
+  } catch (err) {
+    const detail = redact(err instanceof Error ? err.message : String(err));
+    return {
+      outcome: "failed",
+      reason: "remove_failed",
+      message: `Worktree cleanup failed for ${resolvedWorktree}: ${detail}`,
+    };
+  }
+
+  removeOwnedWorkspaceLink({ ...workspace, worktreePath: resolvedWorktree });
+
+  return {
+    outcome: "removed",
+    reason: "cleaned",
+    message: `Worktree removed: ${resolvedWorktree} (branch ${workspace.branch} preserved)`,
+  };
+}
+
 /** Tears down a worktree (and its branch) for a completed or released session; returns `true` on best-effort success. */
 export function removeWorkdir(workdirPath: string, repoPath: string): boolean {
   try {
@@ -156,7 +381,7 @@ export function removeWorkdir(workdirPath: string, repoPath: string): boolean {
       if (existsSync(workdirPath)) {
         const parentDir = resolve(repoPath, "..");
         const resolved = resolve(workdirPath);
-        if (resolved.startsWith(parentDir + sep) || resolved === parentDir) {
+        if (resolved.startsWith(parentDir + sep)) {
           rmSync(resolved, { recursive: true, force: true });
         }
       }

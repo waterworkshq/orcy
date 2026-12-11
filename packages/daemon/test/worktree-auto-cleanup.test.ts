@@ -1,0 +1,479 @@
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { execFileSync } from "node:child_process";
+import { SessionManager, createWorkdir, cleanupOwnedWorkdir } from "../src/index.js";
+import type { ClaimResult } from "../src/types.js";
+
+function git(args: string[], cwd: string): string {
+  return execFileSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+}
+
+function initRepo(repoPath: string): void {
+  mkdirSync(repoPath, { recursive: true });
+  git(["init", "-b", "main"], repoPath);
+  git(["config", "user.email", "test@orcy.local"], repoPath);
+  git(["config", "user.name", "Orcy Test"], repoPath);
+  writeFileSync(join(repoPath, "README.md"), "# test\n", "utf8");
+  git(["add", "."], repoPath);
+  git(["commit", "-m", "init"], repoPath);
+}
+
+function makeClaim(
+  taskId: string,
+  repoPath: string,
+  autoCleanup: boolean,
+  branchPrefix = "task/",
+): ClaimResult {
+  return {
+    daemonSessionId: `ds-${taskId.slice(0, 8)}`,
+    task: {
+      id: taskId,
+      title: `Task ${taskId}`,
+      description: null,
+      missionId: "mission-1",
+      habitatId: "habitat-1",
+      priority: "high",
+      requiredDomain: null,
+      requiredCapabilities: [],
+      executionToken: `tok-${taskId.slice(0, 8)}`,
+    },
+    worktreeSettings: {
+      repoPath,
+      branchPrefix,
+      autoCleanup,
+    },
+  };
+}
+
+async function waitForIdle(manager: SessionManager, timeoutMs = 5000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (manager.activeCount > 0 && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  await new Promise((resolve) => setTimeout(resolve, 25));
+}
+
+describe("daemon worktree auto-cleanup (real Git)", () => {
+  let rootDir: string;
+  let repoDir: string;
+  let dataDir: string;
+  let exitZeroCli: string;
+  let exitOneCli: string;
+  let commitCli: string;
+  let dirtyCli: string;
+
+  beforeEach(() => {
+    rootDir = mkdtempSync(join(tmpdir(), "orcy-wt-autoclean-"));
+    repoDir = join(rootDir, "repo");
+    dataDir = join(rootDir, "data");
+    initRepo(repoDir);
+
+    exitZeroCli = join(rootDir, "cli-ok.mjs");
+    writeFileSync(exitZeroCli, "#!/usr/bin/env node\nconsole.log('Done.');\nprocess.exit(0);\n", {
+      mode: 0o755,
+    });
+
+    exitOneCli = join(rootDir, "cli-fail.mjs");
+    writeFileSync(exitOneCli, "#!/usr/bin/env node\nconsole.error('Failed.');\nprocess.exit(1);\n", {
+      mode: 0o755,
+    });
+
+    commitCli = join(rootDir, "cli-commit.mjs");
+    writeFileSync(
+      commitCli,
+      `#!/usr/bin/env node
+import { execFileSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
+writeFileSync("deliverable.txt", "committed work\\n", "utf8");
+execFileSync("git", ["add", "deliverable.txt"]);
+execFileSync("git", ["commit", "-m", "agent commit"]);
+console.log("Committed.");
+process.exit(0);
+`,
+      { mode: 0o755 },
+    );
+
+    dirtyCli = join(rootDir, "cli-dirty.mjs");
+    writeFileSync(
+      dirtyCli,
+      `#!/usr/bin/env node
+import { writeFileSync } from "node:fs";
+writeFileSync("uncommitted.txt", "wip\\n", "utf8");
+console.log("Left uncommitted file.");
+process.exit(0);
+`,
+      { mode: 0o755 },
+    );
+  });
+
+  afterEach(() => {
+    try {
+      rmSync(rootDir, { recursive: true, force: true });
+    } catch {}
+  });
+
+  it("removes clean owned worktree on completion when autoCleanup is true, preserves task branch SHA, and lets a second session for the same task succeed", async () => {
+    const taskId = "11111111-2222-4333-8444-555555555555";
+    const updates: Array<Record<string, unknown>> = [];
+    const completions: Array<Record<string, unknown>> = [];
+    const manager = new SessionManager({
+      sessionUpdater: {
+        async updateSession(id, data) {
+          updates.push({ id, ...data });
+        },
+      },
+      apiUrl: "http://127.0.0.1:0",
+      dataDir,
+      sessionTimeoutSeconds: 30,
+      onSessionComplete: (session) => {
+        completions.push({
+          id: session.id,
+          status: session.status,
+          worktreeCleanup: session.worktreeCleanup,
+          lastProgress: session.lastProgress,
+        });
+      },
+    });
+
+    const first = await manager.startSession(
+      makeClaim(taskId, repoDir, true),
+      "agent-1",
+      "key-1",
+      "claude-code",
+      commitCli,
+      "sess-1",
+    );
+    await waitForIdle(manager);
+
+    expect(existsSync(first.workdir)).toBe(false);
+    expect(existsSync(join(dataDir, "workspaces", "habitat-1", taskId.slice(0, 8)))).toBe(false);
+    expect(git(["worktree", "list", "--porcelain"], repoDir)).not.toContain(first.workdir);
+    const branchShaAfterFirst = git(["rev-parse", `task/${taskId}`], repoDir).trim();
+    const mainSha = git(["rev-parse", "main"], repoDir).trim();
+    expect(branchShaAfterFirst).not.toBe(mainSha);
+
+    expect(completions[0]).toMatchObject({
+      id: "sess-1",
+      status: "completed",
+      worktreeCleanup: { outcome: "removed", reason: "cleaned" },
+    });
+    expect(updates.at(-1)).toMatchObject({
+      id: "sess-1",
+      status: "completed",
+      lastProgress: expect.stringContaining("Worktree removed:"),
+    });
+
+    const second = await manager.startSession(
+      makeClaim(taskId, repoDir, true),
+      "agent-1",
+      "key-1",
+      "claude-code",
+      exitZeroCli,
+      "sess-2",
+    );
+    expect(second.workdir).toBe(first.workdir);
+    expect(existsSync(join(second.workdir, "deliverable.txt"))).toBe(true);
+    await waitForIdle(manager);
+
+    expect(existsSync(second.workdir)).toBe(false);
+    expect(git(["rev-parse", `task/${taskId}`], repoDir).trim()).toBe(branchShaAfterFirst);
+    expect(completions[1]).toMatchObject({
+      id: "sess-2",
+      status: "completed",
+      worktreeCleanup: { outcome: "removed", reason: "cleaned" },
+    });
+  });
+
+  it("preserves worktree when autoCleanup is false or non-boolean", async () => {
+    const cases: Array<{ label: string; rawSetting: boolean; prefix: string }> = [
+      { label: "false", rawSetting: false, prefix: "22222221" },
+      { label: "undefined", rawSetting: undefined as unknown as boolean, prefix: "22222222" },
+      { label: "string-true", rawSetting: "true" as unknown as boolean, prefix: "22222223" },
+    ];
+    for (const { label, rawSetting, prefix } of cases) {
+      const taskId = `${prefix}-0000-4333-8444-555555555555`;
+      const subRepo = join(rootDir, `case-${label}`, "repo");
+      initRepo(subRepo);
+      const completions: Array<Record<string, unknown>> = [];
+      const manager = new SessionManager({
+        sessionUpdater: { async updateSession() {} },
+        apiUrl: "http://127.0.0.1:0",
+        dataDir,
+        sessionTimeoutSeconds: 30,
+        onSessionComplete: (session) => {
+          completions.push({ status: session.status, worktreeCleanup: session.worktreeCleanup });
+        },
+      });
+
+      const session = await manager.startSession(
+        makeClaim(taskId, subRepo, rawSetting),
+        "agent-1",
+        "key-1",
+        "claude-code",
+        exitZeroCli,
+        `sess-${taskId}`,
+      );
+      await waitForIdle(manager);
+
+      expect(existsSync(session.workdir)).toBe(true);
+      expect(git(["worktree", "list", "--porcelain"], subRepo)).toContain(session.workdir);
+      expect(completions[0]).toMatchObject({
+        status: "completed",
+        worktreeCleanup: { outcome: "preserved", reason: "auto_cleanup_disabled" },
+      });
+    }
+  });
+
+  it("preserves worktree and dirty files when uncommitted work exists", async () => {
+    const taskId = "33333333-2222-4333-8444-555555555555";
+    const updates: Array<Record<string, unknown>> = [];
+    const manager = new SessionManager({
+      sessionUpdater: {
+        async updateSession(id, data) {
+          updates.push({ id, ...data });
+        },
+      },
+      apiUrl: "http://127.0.0.1:0",
+      dataDir,
+      sessionTimeoutSeconds: 30,
+    });
+
+    const session = await manager.startSession(
+      makeClaim(taskId, repoDir, true),
+      "agent-1",
+      "key-1",
+      "claude-code",
+      dirtyCli,
+      "sess-dirty",
+    );
+    await waitForIdle(manager);
+
+    expect(existsSync(session.workdir)).toBe(true);
+    expect(readFileSync(join(session.workdir, "uncommitted.txt"), "utf8")).toBe("wip\n");
+    expect(updates.at(-1)).toMatchObject({
+      id: "sess-dirty",
+      status: "completed",
+      lastProgress: expect.stringContaining("uncommitted changes"),
+    });
+  });
+
+  it("preserves workspace when ownership cannot be established (wrong branch, foreign repo, or symlink)", async () => {
+    const taskId = "44444444-2222-4333-8444-555555555555";
+    const branchSwitchCli = join(rootDir, "cli-branch.mjs");
+    writeFileSync(
+      branchSwitchCli,
+      `#!/usr/bin/env node
+import { execFileSync } from "node:child_process";
+execFileSync("git", ["checkout", "-b", "unexpected-branch"]);
+process.exit(0);
+`,
+      { mode: 0o755 },
+    );
+
+    const completions: Array<Record<string, unknown>> = [];
+    const manager = new SessionManager({
+      sessionUpdater: { async updateSession() {} },
+      apiUrl: "http://127.0.0.1:0",
+      dataDir,
+      sessionTimeoutSeconds: 30,
+      onSessionComplete: (session) => {
+        completions.push({ status: session.status, worktreeCleanup: session.worktreeCleanup });
+      },
+    });
+
+    const session = await manager.startSession(
+      makeClaim(taskId, repoDir, true),
+      "agent-1",
+      "key-1",
+      "claude-code",
+      branchSwitchCli,
+      "sess-unowned-branch",
+    );
+    await waitForIdle(manager);
+
+    expect(existsSync(session.workdir)).toBe(true);
+    expect(completions[0]).toMatchObject({
+      status: "completed",
+      worktreeCleanup: { outcome: "preserved", reason: "unverified_ownership" },
+    });
+
+    // Direct cleanupOwnedWorkdir checks for foreign repo and symlink replacement.
+    const foreignRepo = join(rootDir, "foreign-repo");
+    initRepo(foreignRepo);
+    const foreignClaim = makeClaim("55555555-2222-4333-8444-555555555555", foreignRepo, true);
+    const foreignWorkdir = createWorkdir(foreignClaim, dataDir);
+    const foreignAttempt = cleanupOwnedWorkdir({
+      worktreePath: foreignWorkdir.worktreePath,
+      repoPath: repoDir,
+      branch: foreignWorkdir.branch,
+      habitatId: "habitat-1",
+      taskId: foreignClaim.task.id,
+      dataDir,
+    });
+    expect(foreignAttempt.outcome).toBe("preserved");
+    expect(foreignAttempt.reason).toBe("unverified_ownership");
+    expect(existsSync(foreignWorkdir.worktreePath)).toBe(true);
+
+    const victimDir = join(rootDir, "victim-dir");
+    mkdirSync(victimDir, { recursive: true });
+    writeFileSync(join(victimDir, "keep.txt"), "keep", "utf8");
+    const symlinkPath = join(rootDir, "task-66666666");
+    symlinkSync(victimDir, symlinkPath);
+    const symlinkAttempt = cleanupOwnedWorkdir({
+      worktreePath: symlinkPath,
+      repoPath: repoDir,
+      branch: "task/66666666-2222-4333-8444-555555555555",
+      habitatId: "habitat-1",
+      taskId: "66666666-2222-4333-8444-555555555555",
+      dataDir,
+    });
+    expect(symlinkAttempt).toMatchObject({
+      outcome: "preserved",
+      reason: "unverified_ownership",
+    });
+    expect(existsSync(join(victimDir, "keep.txt"))).toBe(true);
+  });
+
+  it("reports cleanup failures without breaking session finality", async () => {
+    const taskId = "77777777-2222-4333-8444-555555555555";
+    const lockCli = join(rootDir, "cli-lock.mjs");
+    writeFileSync(
+      lockCli,
+      `#!/usr/bin/env node
+import { execFileSync } from "node:child_process";
+execFileSync("git", ["worktree", "lock", process.cwd()]);
+console.log("Locked worktree.");
+process.exit(0);
+`,
+      { mode: 0o755 },
+    );
+
+    const updates: Array<Record<string, unknown>> = [];
+    const completions: Array<Record<string, unknown>> = [];
+    const manager = new SessionManager({
+      sessionUpdater: {
+        async updateSession(id, data) {
+          updates.push({ id, ...data });
+        },
+      },
+      apiUrl: "http://127.0.0.1:0",
+      dataDir,
+      sessionTimeoutSeconds: 30,
+      onSessionComplete: (session) => {
+        completions.push({
+          status: session.status,
+          worktreeCleanup: session.worktreeCleanup,
+          lastProgress: session.lastProgress,
+        });
+      },
+    });
+
+    const session = await manager.startSession(
+      makeClaim(taskId, repoDir, true),
+      "agent-1",
+      "key-1",
+      "claude-code",
+      lockCli,
+      "sess-locked",
+    );
+    await waitForIdle(manager);
+
+    try {
+      expect(session.status).toBe("completed");
+      expect(manager.activeCount).toBe(0);
+      expect(existsSync(session.workdir)).toBe(true);
+      expect(completions[0]).toMatchObject({
+        status: "completed",
+        worktreeCleanup: { outcome: "failed", reason: "remove_failed" },
+      });
+      expect(updates.at(-1)).toMatchObject({
+        id: "sess-locked",
+        status: "completed",
+        lastProgress: expect.stringContaining("Worktree cleanup failed"),
+      });
+    } finally {
+      git(["worktree", "unlock", session.workdir], repoDir);
+    }
+  });
+
+  it("leaves concurrent and unrelated sibling workspaces untouched and preserves worktrees on failed/released sessions", async () => {
+    const taskA = "88888888-2222-4333-8444-555555555555";
+    const taskB = "99999999-2222-4333-8444-555555555555";
+    const taskFail = "aaaaaaaa-2222-4333-8444-555555555555";
+    const unrelatedDir = join(rootDir, "unrelated-workspace");
+    mkdirSync(unrelatedDir, { recursive: true });
+    writeFileSync(join(unrelatedDir, "notes.txt"), "do not touch\n", "utf8");
+
+    const slowCli = join(rootDir, "cli-slow.mjs");
+    writeFileSync(
+      slowCli,
+      "#!/usr/bin/env node\nsetTimeout(() => process.exit(0), 300);\n",
+      { mode: 0o755 },
+    );
+
+    const manager = new SessionManager({
+      sessionUpdater: { async updateSession() {} },
+      apiUrl: "http://127.0.0.1:0",
+      dataDir,
+      sessionTimeoutSeconds: 30,
+    });
+
+    const sessionB = await manager.startSession(
+      makeClaim(taskB, repoDir, true),
+      "agent-2",
+      "key-2",
+      "claude-code",
+      slowCli,
+      "sess-b",
+    );
+    const sessionA = await manager.startSession(
+      makeClaim(taskA, repoDir, true),
+      "agent-1",
+      "key-1",
+      "claude-code",
+      exitZeroCli,
+      "sess-a",
+    );
+
+    // Wait for A to finish while B is still running.
+    const deadline = Date.now() + 2000;
+    while (sessionA.status === "running" && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    expect(existsSync(sessionA.workdir)).toBe(false);
+    expect(existsSync(sessionB.workdir)).toBe(true);
+    expect(existsSync(join(unrelatedDir, "notes.txt"))).toBe(true);
+
+    await waitForIdle(manager);
+    expect(existsSync(sessionB.workdir)).toBe(false);
+    expect(existsSync(join(unrelatedDir, "notes.txt"))).toBe(true);
+
+    const failedSession = await manager.startSession(
+      makeClaim(taskFail, repoDir, true),
+      "agent-1",
+      "key-1",
+      "claude-code",
+      exitOneCli,
+      "sess-fail",
+    );
+    await waitForIdle(manager);
+    expect(failedSession.status).toBe("failed");
+    expect(existsSync(failedSession.workdir)).toBe(true);
+  });
+});

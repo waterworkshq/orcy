@@ -70,7 +70,7 @@ export function WorktreeTab({ boardGitWorktreeSettings: settings }: WorktreeTabP
           <div>
             <p className="text-sm font-medium">Auto Cleanup: {savedSwitch(settings.autoCleanup)}</p>
             <p className="text-xs text-muted-foreground">
-              Saved preference only. Nothing in orcy reads it.
+              When On, successful daemon sessions remove their clean owned worktree while preserving the branch and any uncommitted or unverified workspaces.
             </p>
           </div>
         </>
