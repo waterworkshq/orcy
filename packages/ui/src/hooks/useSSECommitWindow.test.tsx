@@ -26,11 +26,9 @@ interface MockEventSource {
   fireError: () => void;
 }
 
-const originalEventSource = globalThis.EventSource;
-
 function installMockEventSource() {
   const instances: MockEventSource[] = [];
-  (globalThis as any).EventSource = function (url: string) {
+  vi.stubGlobal("EventSource", function (url: string) {
     const handlers: Record<string, ((...args: any[]) => void) | undefined> = {};
     const inst: MockEventSource = {
       url,
@@ -45,8 +43,8 @@ function installMockEventSource() {
       fireError: () => handlers["error"]?.(),
     };
     instances.push(inst);
-    return inst as any;
-  };
+    return inst;
+  });
   return instances;
 }
 
@@ -73,13 +71,13 @@ describe("useSSE — M10 commit-to-cleanup window (real QueryClient)", () => {
     vi.clearAllMocks();
     mockHandleSSEEvent.mockReset();
     instances = installMockEventSource();
-    (globalThis as any).localStorage = { getItem: vi.fn(() => null) } as any;
-    (globalThis as any).fetch = vi.fn().mockResolvedValue({ ok: false }) as any;
+    vi.stubGlobal("localStorage", { getItem: vi.fn(() => null) });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false }));
     if (window.location.hash) window.location.hash = "";
   });
 
   afterEach(() => {
-    globalThis.EventSource = originalEventSource;
+    vi.unstubAllGlobals();
   });
 
   it("a stale-generation event delivered in the commit-to-cleanup window performs no effect", async () => {

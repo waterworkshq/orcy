@@ -256,7 +256,7 @@ afterAll(async () => {
   }
 });
 
-describe.sequential("compiled production scheduled-history migration", () => {
+describe("compiled production scheduled-history migration", { concurrent: false }, () => {
   it("upgrades actual legacy history without rewriting evidence and reopens idempotently", async () => {
     const file = join(ownedRoot, "upgrade.db");
     const { inputs, before } = await legacy(file);

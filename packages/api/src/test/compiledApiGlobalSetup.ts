@@ -57,10 +57,10 @@ function isCompiledConsumer(file: string): boolean {
   }
 }
 
-/** The file filters this run was started with, exactly as vitest parsed them. */
+/** globTestFiles matches paths. Vitest applies a :line selection within the matched file. */
 function cliFilters(): string[] {
   try {
-    return parseCLI(["vitest", ...process.argv.slice(2)]).filter;
+    return parseCLI(["vitest", ...process.argv.slice(2)]).filter.map((filter) => filter.replace(/:\d+$/, ""));
   } catch {
     return [];
   }
