@@ -60,7 +60,9 @@ async function askApiConfig(
   const portStr = await text({
     message: "API port?",
     defaultValue: "4000",
-    validate: (v) => (/^\d+$/.test(v ?? "") ? undefined : "Must be a number"),
+    // Empty submit accepts the offered default: Clack validation runs before
+    // its finalize step substitutes defaultValue, so pass empty through here.
+    validate: (v) => (!v || /^\d+$/.test(v) ? undefined : "Must be a number"),
   });
   // @clack/prompts returns a cancel symbol on Ctrl-C/Esc; a non-string result
   // means the operator canceled — signal abort instead of feeding the symbol

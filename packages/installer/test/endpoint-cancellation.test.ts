@@ -281,11 +281,8 @@ describe("API endpoint prompt cancellation", () => {
     expect(env).toContain("HOST=0.0.0.0");
   });
 
-  it("installs with the offered default port and host values", async () => {
-    // Port validation rejects an empty submit, so the offered default is
-    // entered explicitly; host has no validator, so Enter alone accepts its
-    // offered default via Clack's finalize default.
-    state.portAnswer = "4000\r";
+  it("accepts both offered defaults on Enter", async () => {
+    state.portAnswer = "\r";
     state.hostAnswer = "\r";
     state.autostartAnswer = "n\r";
     state.finalAnswer = "y\r";
