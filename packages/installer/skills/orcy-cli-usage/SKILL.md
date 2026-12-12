@@ -472,10 +472,17 @@ orcy suggest suggest-next-task <habitatId> --limit 3
 
 ## Subscriptions
 
-```bash
-orcy subscription subscribe <habitatId>
-orcy subscription unsubscribe <habitatId>
-```
+There is no HTTP subscription toggle, and this CLI does not toggle subscriptions over HTTP: `orcy subscription subscribe` / `unsubscribe` stay registered only to print that diagnostic and exit nonzero without making a request.
+
+Real-time Habitat events are served over SSE at `GET /habitats/:habitatId/stream` (mounted on the wire at `/sse/habitats/:habitatId/stream`). A subscription lasts for the life of the connection — closing it ends delivery; there is no separate subscribe/unsubscribe call.
+
+Authorization (realtime policy, then Habitat access):
+
+- Human: `Authorization: Bearer <jwt>` (or a short-lived stream token via `?token=`), and the human must have access to the Habitat.
+- Local agent: `X-Agent-API-Key: <agent key>` for a valid agent on an existing Habitat.
+- Remote participant: `X-Orcy-Remote-Key: <remote key>`; the participant's Habitat must match and an effectively active `read` grant is required, re-checked during the stream.
+
+Capabilities: the response is `text/event-stream`. The first frame is `{type:"connected",data:{habitatId}}`. Local human/agent connections then receive the raw Habitat event payloads unchanged. Remote participants receive only reduced change notices (`remote.entity_changed` with `targetType`/`targetId`) for admitted, visible targets — no full event payloads — and the stream ends with a `disconnected` frame when their authority lapses.
 
 ---
 
