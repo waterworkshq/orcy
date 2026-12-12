@@ -123,19 +123,35 @@ for (const driver of ["sqljs", "native"] as const) {
 
     // GROUND: PRD E6/E7 + DESIGN §5 — one write changes exactly the submitted fields plus bookkeeping, once, and exactly one human `updated` event (changedFields = actual changes) commits with it.
     it("changes exactly the submitted fields and bookkeeping, once, with one human updated event", () => {
-      const f = setup();
-      const before = taskRow(f.taskId);
-      const result = save(f, { title: "Edited", description: "new body", priority: "high", expectedPriority: "medium" });
-      expect(result).toMatchObject({ ok: true, changed: true, habitatId: f.habitatId });
-      expect(result.ok).toBe(true);
-      const after = taskRow(f.taskId);
-      if (result.ok) expect(result.task).toEqual(after);
-      expect(after).toEqual({ ...before, title: "Edited", description: "new body", priority: "high", updatedAt: after.updatedAt, version: before.version + 1 });
-      expect(after.updatedAt).not.toBe(before.updatedAt);
-      const events = updatedEvents(f.taskId);
-      expect(events).toHaveLength(1);
-      expect(events[0]).toMatchObject({ actorType: "human", actorId: f.owner, fromStatus: "pending", toStatus: "pending" });
-      expect(events[0].metadata).toMatchObject({ changedFields: ["title", "description", "priority"] });
+      // Controlled clock (#687): pin creation and edit to distinct instants so
+      // the updatedAt proof never depends on the wall clock landing in
+      // different milliseconds — no wait, retry, or wider timeout. The edit
+      // instant is independently expected: omitting the timestamp write
+      // leaves `created` in place and fails the exact assertions below.
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        const created = "2026-12-12T00:00:00.000Z";
+        const edited = "2026-12-12T00:00:01.000Z";
+        vi.setSystemTime(new Date(created));
+        const f = setup();
+        const before = taskRow(f.taskId);
+        expect(before.updatedAt).toBe(created);
+        vi.setSystemTime(new Date(edited));
+        const result = save(f, { title: "Edited", description: "new body", priority: "high", expectedPriority: "medium" });
+        expect(result).toMatchObject({ ok: true, changed: true, habitatId: f.habitatId });
+        expect(result.ok).toBe(true);
+        const after = taskRow(f.taskId);
+        if (result.ok) expect(result.task).toEqual(after);
+        expect(after).toEqual({ ...before, title: "Edited", description: "new body", priority: "high", updatedAt: edited, version: before.version + 1 });
+        expect(after.updatedAt).toBe(edited);
+        expect(after.updatedAt).not.toBe(before.updatedAt);
+        const events = updatedEvents(f.taskId);
+        expect(events).toHaveLength(1);
+        expect(events[0]).toMatchObject({ actorType: "human", actorId: f.owner, fromStatus: "pending", toStatus: "pending" });
+        expect(events[0].metadata).toMatchObject({ changedFields: ["title", "description", "priority"] });
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     // GROUND: PRD E6 (unchanged request is a no-op success with zero writes/events) + DESIGN §5 all-equal paragraph — full row equality, no timestamp change.
