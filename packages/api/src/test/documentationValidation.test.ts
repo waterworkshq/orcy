@@ -481,6 +481,136 @@ describe('Documentation validation', () => {
     });
   });
 
+  describe('SKILL.md standalone daemon registration', () => {
+    const doc = readDoc('SKILL.md');
+    const daemonStart = doc.indexOf('### Autonomous Daemon Runtime');
+    const daemonEnd = doc.indexOf('### Subscriptions', daemonStart);
+    expect(daemonStart, 'SKILL.md must keep its Autonomous Daemon Runtime section').toBeGreaterThan(-1);
+    expect(daemonEnd, 'SKILL.md must keep the Subscriptions heading that bounds the daemon section').toBeGreaterThan(daemonStart);
+    const daemonSection = doc.substring(daemonStart, daemonEnd);
+
+    // Actual command examples only: inline code spans and fenced-block
+    // lines containing the command anywhere (prompt- or tool-prefixed
+    // forms such as `$ orcy daemon register ...` count too). Prose outside
+    // code (including sentences that discuss the registered URL or token
+    // fallback) never counts as a registration example.
+    const actualRegisterCommands = (text: string): string[] => {
+      const extractRegisterCommands = (candidate: string): string[] =>
+        [...candidate.matchAll(/orcy daemon register[^\n`]*/g)].map((match) => match[0].trim());
+      const inline = [...text.matchAll(/`([^`\n]+)`/g)]
+        .flatMap((match) => extractRegisterCommands(match[1]));
+      const fenced = [...text.matchAll(/```[^\n]*\n([\s\S]*?)```/g)]
+        .flatMap((match) => match[1].split('\n'))
+        .flatMap((line) => extractRegisterCommands(line));
+      return [...inline, ...fenced];
+    };
+
+    // The documented split: cleartext HTTP only on loopback; any
+    // non-loopback API must use https (TLS via a reverse proxy). Parse the
+    // URL so a remote cleartext example cannot slip through a scheme check.
+    // Commander accepts both `--api-url <url>` and `--api-url=<url>`.
+    const expectSafeRegisterApiUrl = (command: string, context: string): void => {
+      const apiUrl = command.match(/--api-url(?:=|\s+)(https?:\/\/[^\s`]+)/)?.[1];
+      expect(apiUrl, `${context}: every daemon register command example must pass an explicit --api-url`).toBeTruthy();
+      if (!apiUrl) return;
+      let url: URL | undefined;
+      try {
+        url = new URL(apiUrl);
+      } catch {
+        url = undefined;
+      }
+      expect(url, `${context}: daemon register command example must pass a valid --api-url URL`).toBeDefined();
+      if (!url) return;
+      // WHATWG URL keeps brackets on IPv6 hostnames ("[::1]"); strip them
+      // so the loopback comparison matches the bare "::1" form too.
+      const hostname = url.hostname.replace(/^\[|\]$/g, '');
+      const loopback = ['localhost', '127.0.0.1', '::1'].includes(hostname);
+      expect(
+        loopback || url.protocol === 'https:',
+        `${context}: non-loopback daemon register command examples must use https:// with TLS via a reverse proxy`,
+      ).toBe(true);
+    };
+
+    it('shows the installer production API URL, matching HUMAN-GUIDE.md and INSTALL.md', () => {
+      const example = 'orcy daemon register --api-url http://localhost:4000 --habitat-ids';
+      expect(daemonSection).toContain(example);
+      expect(readDoc('HUMAN-GUIDE.md')).toContain(example);
+      expect(readDoc('INSTALL.md')).toContain(example);
+    });
+
+    it('distinguishes development, installer and custom configured endpoints, requiring TLS remotely', () => {
+      expect(daemonSection).toContain('http://localhost:3000');
+      expect(daemonSection).toContain('development API defaults to port 3000');
+      expect(daemonSection).toContain('installer production serve (`orcy serve start`) listens on port 4000');
+      expect(daemonSection).toContain('ORCY_API_URL');
+      expect(daemonSection).toContain('Substitute your configured host and port');
+      expect(daemonSection).toContain('use an `https://` URL with TLS terminated by a reverse proxy for any non-loopback API');
+    });
+
+    it('never teaches a bare or cleartext-remote register command example', () => {
+      const commands = actualRegisterCommands(daemonSection);
+      expect(commands.length).toBeGreaterThan(0);
+      for (const command of commands) {
+        expectSafeRegisterApiUrl(command, 'SKILL.md daemon section');
+      }
+    });
+
+    it('checks installer skill copies for equivalent register examples', () => {
+      // The installer skills currently carry no registration example and need
+      // not gain a new section; any example added later must still pass an
+      // explicit loopback-HTTP or HTTPS --api-url.
+      for (const skill of ['packages/installer/skills/orcy-mcp-usage/SKILL.md', 'packages/installer/skills/orcy-cli-usage/SKILL.md']) {
+        for (const command of actualRegisterCommands(readRootFile(skill))) {
+          expectSafeRegisterApiUrl(command, skill);
+        }
+      }
+    });
+
+    it('applies the same loopback/HTTPS rule to user-facing register examples', () => {
+      // README.md, INSTALL.md and the HUMAN-GUIDE CLI setup teach the same
+      // standalone registration; their presence pins above would not catch an
+      // added cleartext-remote example, so run the same actual-example check.
+      const humanGuide = readDoc('HUMAN-GUIDE.md');
+      const humanStart = humanGuide.indexOf('**From the CLI:**');
+      const humanEnd = humanGuide.indexOf('### Monitoring the Daemon', humanStart);
+      expect(humanStart, 'HUMAN-GUIDE.md must keep its standalone CLI daemon setup').toBeGreaterThan(-1);
+      expect(humanEnd, 'HUMAN-GUIDE.md must keep the Monitoring the Daemon heading that bounds the CLI setup').toBeGreaterThan(humanStart);
+      const userFacing: Array<[string, string]> = [
+        ['README.md', readRootFile('README.md')],
+        ['docs/INSTALL.md', readDoc('INSTALL.md')],
+        ['docs/HUMAN-GUIDE.md CLI section', humanGuide.substring(humanStart, humanEnd)],
+      ];
+      for (const [name, text] of userFacing) {
+        const commands = actualRegisterCommands(text);
+        expect(commands.length, `${name}: must keep at least one register command example`).toBeGreaterThan(0);
+        for (const command of commands) {
+          expectSafeRegisterApiUrl(command, name);
+        }
+      }
+    });
+
+    it('documents the registration token credential as the CLI accepts it', () => {
+      expect(daemonSection).toContain('--registration-token');
+      expect(daemonSection).toContain('ORCY_REGISTRATION_TOKEN');
+      // Env credential is taught first; the flag is only a fallback.
+      expect(daemonSection.indexOf('ORCY_REGISTRATION_TOKEN')).toBeLessThan(
+        daemonSection.indexOf('--registration-token'),
+      );
+      expect(daemonSection).toContain('visible in process arguments');
+    });
+
+    it('derives the port expectations from the production CLI defaults', () => {
+      // Behavior-derived truth, as in the HUMAN-GUIDE guard above: serve
+      // defaults to port 4000 and register defaults to ORCY_API_URL or
+      // localhost:3000 in the CLI sources, so a default change without a
+      // docs update fails here instead of shipping stale URLs.
+      const serveSource = readRootFile('packages/cli/src/commands/serve.ts');
+      const daemonSource = readRootFile('packages/cli/src/commands/daemon.ts');
+      expect(serveSource).toMatch(/\.option\(\s*"--port <port>",\s*"Port to listen on",\s*"4000"\s*\)/);
+      expect(daemonSource).toMatch(/process\.env\.ORCY_API_URL\s*\?\?\s*"http:\/\/localhost:3000"/);
+    });
+  });
+
   describe('request collection cap', () => {
     // Every number comes from the production constants, never a copied
     // literal, so changing a cap without changing the docs fails here.
