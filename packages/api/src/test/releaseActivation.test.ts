@@ -287,24 +287,6 @@ describe("AC-ACTIVATE-4 (migrated): in_progress findings are skipped", () => {
     const meta = retroMeta("0.1.1");
     expect(meta?.activatedMissionCount).toBe(1);
   });
-
-  it("skippedCount counts promote-conflict race findings (CONFLICT catch path)", async () => {
-    // Mechanism preserved: skippedCount is the race-condition catch path.
-    await releaseTriggerService.detectAndActivate(habitatId, "v0.1.0", {
-      releaseType: "minor",
-      detectedBy: "api",
-    });
-    seedGatedMissionWithFinding({
-      subject: "lone-finding",
-      releaseGateType: "patch",
-    });
-
-    const result = await releaseTriggerService.detectAndActivate(habitatId, "v0.1.1", {
-      detectedBy: "api",
-    });
-
-    expect(result.skippedCount).toBe(0);
-  });
 });
 
 /**

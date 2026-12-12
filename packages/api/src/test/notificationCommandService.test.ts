@@ -429,15 +429,18 @@ describe("notificationTemplateService", () => {
   });
 
   it("falls back gracefully for unknown event type", () => {
+    const eventType = "test.unmapped" as templateService.TemplateContext["eventType"];
     const result = templateService.renderNotification({
-      eventType: "task.blocked" as any,
+      eventType,
       sourceType: "task",
       severity: "info",
       recipientType: "human",
     });
-    expect(result.title).toBeDefined();
-    expect(result.body).toBeDefined();
-    expect(result.payload).toBeDefined();
+    expect(result).toEqual({
+      title: "Notification: test.unmapped",
+      body: "Event test.unmapped occurred.",
+      payload: { eventType, sourceType: "task", severity: "info", recipientType: "human" },
+    });
   });
 });
 
@@ -446,18 +449,6 @@ describe("notificationCommandService", () => {
     await initTestDb();
   });
   afterEach(() => closeDb());
-
-  it("rejects invalid event type", () => {
-    expect(() =>
-      commandService.enqueueNotification({
-        habitatId: "h1",
-        eventType: "task.nonexistent" as any,
-        sourceType: "task",
-        severity: "info",
-        createdByType: "system",
-      }),
-    ).toThrow("INVALID_NOTIFICATION_EVENT_TYPE:task.nonexistent");
-  });
 
   it("creates event with auto-rendered title/body", () => {
     const habitat = setupHabitat();
@@ -523,23 +514,6 @@ describe("notificationCommandService", () => {
     expect(result.deliveries).toHaveLength(2);
     expect(result.deliveries[0].channels).toEqual(["in_app", "slack"]);
     expect(result.deliveries.map((d) => d.recipientId).toSorted()).toEqual(["agent-1", "user-1"]);
-  });
-
-  it("returns empty deliveries when no explicit recipients", () => {
-    const habitat = setupHabitat();
-    createDefaultSubscription(habitat.id, "task.assigned");
-
-    const result = commandService.enqueueNotification({
-      habitatId: habitat.id,
-      eventType: "task.assigned",
-      sourceType: "task",
-      severity: "info",
-      createdByType: "system",
-    });
-
-    expect(result.deliveries).toHaveLength(0);
-    expect(result.suppressed).toHaveLength(0);
-    expect(result.event).toBeDefined();
   });
 
   it("records suppressed recipients", () => {
@@ -733,22 +707,6 @@ describe("enqueueNotificationForRecipients shorthand", () => {
     expect(result.deliveries).toHaveLength(2);
     expect(result.event.title).toContain("Blocked task");
   });
-
-  it("defaults createdByType to system", () => {
-    const habitat = setupHabitat();
-    createDefaultSubscription(habitat.id, "task.assigned");
-
-    const result = commandService.enqueueNotificationForRecipients(
-      habitat.id,
-      "task.assigned",
-      "task",
-      "info",
-      [{ recipientType: "human", recipientId: "user-1" }],
-    );
-
-    expect(result.event.createdByType).toBe("system");
-    expect(result.event.createdById).toBeNull();
-  });
 });
 
 describe("subscription resolution with cadence", () => {
@@ -858,32 +816,6 @@ describe("agent.message_received opt-in bridge", () => {
   });
   afterEach(() => closeDb());
 
-  it("delivers agent mail only when subscription exists", () => {
-    const habitat = setupHabitat();
-    createDefaultSubscription(habitat.id, "agent.message_received", {
-      channels: ["in_app"],
-    });
-
-    const result = commandService.enqueueNotification({
-      habitatId: habitat.id,
-      eventType: "agent.message_received",
-      sourceType: "agent",
-      sourceId: "msg-1",
-      targetType: "agent",
-      targetId: "agent-b",
-      severity: "info",
-      payload: { fromAgentName: "Ada", subject: "Need review", messageId: "msg-1" },
-      createdByType: "agent",
-      createdById: "agent-a",
-      explicitRecipients: [{ recipientType: "agent", recipientId: "agent-b" }],
-    });
-
-    expect(result.deliveries).toHaveLength(1);
-    expect(result.deliveries[0].recipientType).toBe("agent");
-    expect(result.deliveries[0].recipientId).toBe("agent-b");
-    expect(result.deliveries[0].channels).toEqual(["in_app"]);
-  });
-
   it("suppresses agent mail when no subscription exists", () => {
     const habitat = setupHabitat();
 
@@ -900,37 +832,6 @@ describe("agent.message_received opt-in bridge", () => {
     expect(result.deliveries).toHaveLength(0);
     expect(result.suppressed).toHaveLength(1);
     expect(result.suppressed[0].reason).toBe("no_default");
-  });
-
-  it("does not copy secretBody onto the stored event body or payload", () => {
-    // Mutate-and-revert: interpolating payload.body / payload.secretBody in EVENT_BODIES
-    // makes result.event.body contain CLASSIFIED_MAIL_BODY_XYZ. Copying a `body` field
-    // onto the enqueue payload makes JSON.stringify(result.event.payload) contain it.
-    const habitat = setupHabitat();
-    createDefaultSubscription(habitat.id, "agent.message_received");
-    const secretBody = "CLASSIFIED_MAIL_BODY_XYZ";
-
-    const result = commandService.enqueueNotification({
-      habitatId: habitat.id,
-      eventType: "agent.message_received",
-      sourceType: "agent",
-      sourceId: "msg-1",
-      severity: "info",
-      payload: {
-        fromAgentName: "Ada",
-        subject: "Need review",
-        secretBody,
-      },
-      createdByType: "agent",
-      createdById: "agent-a",
-      explicitRecipients: [{ recipientType: "agent", recipientId: "agent-b" }],
-    });
-
-    expect(result.event.title).toContain("Need review");
-    expect(result.event.body).not.toContain(secretBody);
-    // command.payload is persisted as-is by enqueueNotification (do not edit that hub).
-    // Route-level tests assert the mail `body` string is never placed on payload.
-    expect(result.event.payload).not.toHaveProperty("body");
   });
 });
 

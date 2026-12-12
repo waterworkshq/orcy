@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, expectTypeOf, vi } from "vitest";
 import { habitatGetHabitat, habitatListHabitats } from "../tools/habitat.js";
 import type { PublicHabitat } from "@orcy/shared";
 
@@ -31,6 +31,8 @@ const maskedHabitat: PublicHabitat = {
     hasGitlabSecret: false,
     taskPattern: "TASK-\\d+",
     autoApproveOnMerge: true,
+    githubRepositories: [],
+    gitlabProjects: [],
   },
   ciCdSettings: {
     hasGithubSecret: false,
@@ -45,6 +47,7 @@ const maskedHabitat: PublicHabitat = {
   triageSettings: null,
   releaseSettings: null,
   roadmapSettings: null,
+  lifecycleSettings: null,
   eventRetentionDays: null,
   createdAt: "2024-01-01T00:00:00.000Z",
   updatedAt: "2024-01-01T00:00:00.000Z",
@@ -122,22 +125,11 @@ describe("MCP ↔ server masking contract", () => {
   });
 
   it("type-level: habitatGetHabitat return type is PublicHabitat (masked), not Habitat (raw)", () => {
-    // Compile-time assertion — if someone changes the client return type from
-    // PublicHabitat to Habitat, the hasGithubSecret property disappears from the
-    // type and this assertion fails to compile.
     type HabitatResult = Awaited<ReturnType<typeof habitatGetHabitat>>["habitat"];
     type CodeReviewShape = NonNullable<HabitatResult["codeReviewSettings"]>;
 
-    // PublicHabitat.codeReviewSettings has hasGithubSecret; Habitat has githubSecret.
-    const _hasGithubSecretIsBoolean: CodeReviewShape extends { hasGithubSecret: boolean }
-      ? true
-      : false = true;
-    const _githubSecretAbsent: CodeReviewShape extends { githubSecret: unknown }
-      ? false
-      : true = true;
-
-    // Reference the consts to avoid unused-variable lint.
-    void _hasGithubSecretIsBoolean;
-    void _githubSecretAbsent;
+    expectTypeOf<HabitatResult>().toEqualTypeOf<PublicHabitat>();
+    expectTypeOf<CodeReviewShape["hasGithubSecret"]>().toBeBoolean();
+    expectTypeOf<Extract<keyof CodeReviewShape, "githubSecret" | "gitlabSecret">>().toBeNever();
   });
 });

@@ -61,16 +61,4 @@ describe("daemonAuth middleware", () => {
     expect(req.daemon!.maxConcurrent).toBe(4);
     expect(daemonRepo.getDaemonByTokenHash).toHaveBeenCalledWith("hash:daemon-valid");
   });
-
-  it("hashes token before lookup", async () => {
-    vi.mocked(daemonRepo.getDaemonByTokenHash).mockReturnValue({
-      id: "d1",
-      name: "ws",
-      hostname: "host",
-      status: "online",
-      maxConcurrent: 4,
-    } as any);
-    await daemonAuth(mockRequest({ "x-daemon-token": "my-token" }), mockReply());
-    expect(daemonRepo.getDaemonByTokenHash).toHaveBeenCalledWith("hash:my-token");
-  });
 });

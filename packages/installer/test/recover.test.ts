@@ -47,13 +47,21 @@ const nonInteractive = {
 };
 
 describe("non-interactive --recover", () => {
-  it("resume path: viable journal → discard + install completes", async () => {
+  it("resume path: viable journal preserves the completed artifact and commits the install", async () => {
     // Seed a journal whose done-step path EXISTS on disk → viable.
     const artifact = path.join(orcyHome(), "existing-artifact.txt");
     fs.writeFileSync(artifact, "test", "utf-8");
     seedJournal([{ path: artifact, action: "created" }]);
 
-    await wizard({ ...nonInteractive, recover: true });
+    const log = vi.spyOn(console, "log");
+    try {
+      await wizard({ ...nonInteractive, recover: true });
+      expect(fs.existsSync(artifact), "resume leaves the completed artifact in place").toBe(true);
+      expect(fs.readFileSync(artifact, "utf-8")).toBe("test");
+      expect(log).toHaveBeenCalledWith("Stale journal detected — resuming (viable).");
+    } finally {
+      log.mockRestore();
+    }
 
     // Journal discarded (committed install deletes it; stale one was discarded pre-install).
     expect(fs.existsSync(journalPath())).toBe(false);

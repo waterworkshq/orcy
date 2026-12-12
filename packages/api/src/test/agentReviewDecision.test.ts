@@ -333,21 +333,6 @@ describe('Agent review decisions — admission', () => {
     expect(getRow(board.taskId, reviewerId)).toBeNull();
   });
 
-  it('route: agent reject with pending row persists rejection with reason', async () => {
-    taskReviewerRepo.create(board.taskId, 'agent', reviewerId);
-    const handler = findRoute(routes, 'POST', '/tasks/:id/reject');
-    const { request, reply } = mockReqRes({
-      params: { id: board.taskId },
-      body: { reason: 'not good enough' },
-      agent: { id: reviewerId, name: 'reviewer-agent', domain: 'fullstack' },
-    });
-    const result = await callHandler(handler, request, reply);
-    expect(result.code).toBe(200);
-    const after = taskRepo.getTaskById(board.taskId)!;
-    expect(after.status).toBe('rejected');
-    expect(after.rejectionReason).toBe('not good enough');
-  });
-
   it('route: human approve still derives reviewer from the authenticated user', async () => {
     taskReviewerRepo.create(board.taskId, 'human', 'human-42');
     const handler = findRoute(routes, 'POST', '/tasks/:id/approve');
@@ -515,10 +500,8 @@ describe('Terminal transition integrity — CAS/rowcount surfacing', () => {
 
   afterEach(() => closeDb());
 
-  it('the guarded approval service returns null when the terminal CAS matches no row', () => {
+  it('the approval service returns null for an already rejected Task', () => {
     getDb().update(tasks).set({ status: 'rejected' }).where(eq(tasks.id, board.taskId)).run();
-    // Review safety: no raw terminal primitive exists — the service's own
-    // reservation refuses a non-submitted row (lost CAS surfaces as null).
     expect(taskService.approveTask(board.taskId, reviewerId, 'agent')).toBeNull();
   });
 

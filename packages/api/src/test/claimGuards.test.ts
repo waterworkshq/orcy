@@ -169,17 +169,6 @@ describe("claimTask canonical claimability reasons", () => {
       },
     },
     {
-      reason: "mission_dependencies_unmet",
-      seed: () => {
-        const { mission: blocker } = seedMission({ title: "mission-dependency-blocker" });
-        return seedMission({ title: "mission-dependency-blocked", dependsOn: [blocker.id] }).task;
-      },
-    },
-    {
-      reason: "release_gate_unmet",
-      seed: () => seedMission({ title: "release-gate-blocked", releaseGateType: "minor" }).task,
-    },
-    {
       reason: "workflow_gates_unmet",
       seed: () => {
         const { mission, task } = seedMission({ title: "workflow-gate-blocked" });

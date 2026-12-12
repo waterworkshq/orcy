@@ -91,15 +91,13 @@ describe("calculateNextRun", () => {
   });
 
   it("respects timezone for cron schedule", () => {
-    const result = scheduledTaskService.calculateNextRun(
-      "cron",
-      "0 9 * * *",
-      null,
-      "America/New_York",
-    );
-    expect(result).toBeTruthy();
-    const next = new Date(result);
-    expect(next.getTime()).toBeGreaterThan(Date.now() - 1000);
+    const reference = new Date("2026-07-19T10:00:00.000Z");
+    expect(
+      scheduledTaskService.calculateNextRun("cron", "0 9 * * *", null, "America/New_York", reference),
+    ).toBe("2026-07-19T13:00:00.000Z");
+    expect(
+      scheduledTaskService.calculateNextRun("cron", "0 9 * * *", null, "UTC", reference),
+    ).toBe("2026-07-20T09:00:00.000Z");
   });
 });
 
@@ -625,7 +623,7 @@ describe("processDueScheduledTasks", () => {
     )`);
   });
 
-  it("runs both task and audit processors", () => {
+  it("executes a due task and reports zero audit executions for an empty audit queue", () => {
     scheduledTaskRepo.createScheduledTask({
       habitatId,
       name: "Task",
@@ -872,20 +870,17 @@ describe("substituteTokens", () => {
   });
 
   it("respects timezone for {{date}}", () => {
-    const utcResult = scheduledTaskService.substituteTokens("{{date}}", {
+    const scheduledFor = "2026-07-19T18:00:00.000Z";
+    expect(scheduledTaskService.substituteTokens("{{date}}", {
       runCount: 1,
       timezone: "UTC",
-    });
-    const tokyoResult = scheduledTaskService.substituteTokens("{{date}}", {
+      scheduledFor,
+    })).toBe("2026-07-19");
+    expect(scheduledTaskService.substituteTokens("{{date}}", {
       runCount: 1,
       timezone: "Asia/Tokyo",
-    });
-    const datePattern = /^\d{4}-\d{2}-\d{2}$/;
-    expect(utcResult).toMatch(datePattern);
-    expect(tokyoResult).toMatch(datePattern);
-    // Tokyo is UTC+9 so the dates may differ depending on the current hour;
-    // the primary assertion is that the timezone option is wired through to
-    // Intl.DateTimeFormat, which is a trusted stdlib — we verify plumbing, not the stdlib.
+      scheduledFor,
+    })).toBe("2026-07-20");
   });
 });
 

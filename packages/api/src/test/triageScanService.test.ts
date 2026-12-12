@@ -454,16 +454,6 @@ describe("triageScanService", () => {
       expect(target!.sampleSize).toBeLessThan(5);
     });
 
-    it("AC-QUALITY-3: degraded agent with adequate sample fires rule", async () => {
-      createScanRule(habitatId, "agent_quality_degraded");
-      // 5 tasks, all rejected → very low score, adequate sample.
-      seedAgentWithTasks({ name: "Degraded Agent", taskCount: 5, rejectedCount: 5 });
-
-      const reports = await runAgentQualityDegradedScan(habitatId);
-
-      expect(reports[0].rulesMatched).toBe(1);
-    });
-
     it("AC-QUALITY-4: quality triggers are informational only — no assignment change", async () => {
       createScanRule(habitatId, "agent_quality_degraded");
       const { agent } = agentRepo.createAgent({

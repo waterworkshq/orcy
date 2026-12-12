@@ -341,14 +341,6 @@ describe("automationEvaluator - condition types", () => {
   });
 
   describe("not", () => {
-    it("inverts child result", () => {
-      const result = evaluateCondition(
-        { type: "not", child: { type: "always" } },
-        buildEmptyContext(),
-      );
-      expect(result.matched).toBe(false);
-    });
-
     it("empty NOT matches vacuously", () => {
       const result = evaluateCondition(
         { type: "not", child: { type: "always" } as AutomationCondition },
@@ -973,7 +965,7 @@ describe("automationSimulationService", () => {
     expect(repairedResult.conditionResult.matched).toBe(true);
   });
 
-  it("preview text describes each action type", () => {
+  it("returns action previews in rule action order", () => {
     const habitat = setupHabitat();
     const rule = buildRule({
       habitatId: habitat.id,

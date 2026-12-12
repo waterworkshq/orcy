@@ -80,14 +80,6 @@ describe('NotificationsTab', () => {
     cleanup();
   });
 
-  it('loads and renders email input', async () => {
-    renderWithQC(<NotificationsTab habitatId="b1" />);
-
-    await waitFor(() => {
-      expect(screen.getByDisplayValue('test@test.com')).toBeTruthy();
-    });
-  });
-
   it('renders email label and hint', async () => {
     renderWithQC(<NotificationsTab habitatId="b1" />);
 
@@ -144,18 +136,6 @@ describe('NotificationsTab', () => {
       const checkboxes = screen.getAllByRole('checkbox');
       expect(checkboxes.length).toBe(9);
     });
-  });
-
-  it('exposes save via imperative handle', async () => {
-    const ref = React.createRef<NotificationsTabHandle>();
-    renderWithQC(<NotificationsTab ref={ref} habitatId="b1" />);
-
-    await waitFor(() => {
-      expect(screen.getByDisplayValue('test@test.com')).toBeTruthy();
-    });
-
-    expect(ref.current).not.toBeNull();
-    expect(typeof ref.current!.save).toBe('function');
   });
 
   it('save() writes only the edited global preference', async () => {

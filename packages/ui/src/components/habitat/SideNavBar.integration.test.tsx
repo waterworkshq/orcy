@@ -147,12 +147,6 @@ describe("HabitatPage shell extraction", () => {
     cleanup();
   });
 
-  it("does not render SideNavBar directly on board page", () => {
-    const { container } = renderBoardOnly();
-    const sideNav = container.querySelector('[data-testid="side-nav-bar"]');
-    expect(sideNav).toBeNull();
-  });
-
   it("keeps HabitatPage focused on board workspace content", () => {
     const { container } = renderBoardOnly();
     expect(container.querySelector('[data-testid="side-nav-bar"]')).toBeNull();

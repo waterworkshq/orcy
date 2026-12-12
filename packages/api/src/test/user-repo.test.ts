@@ -1,4 +1,6 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { users } from "../db/schema/index.js";
+import { getDb } from "../db/index.js";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 let _usersStore: Record<
   string,
@@ -33,52 +35,16 @@ function createMockDb() {
   return { select: () => doSelect(), update: () => doUpdate() };
 }
 
+// Keep the existing mock fixtures for their original cases.
+let realDb: typeof import("../db/index.js") | undefined;
 vi.mock("../db/index.js", () => ({
-  getDb: () => createMockDb(),
-  initDb: vi.fn(),
-  closeDb: vi.fn(),
+  getDb: () => realDb ? realDb.getDb() : createMockDb(),
 }));
+
 
 vi.mock("../repositories/agent.js", () => ({
   getAgentById: vi.fn(),
 }));
-
-vi.mock("../db/schema/index.js", () => ({
-  users: {
-    id: "id",
-    username: "username",
-    displayName: "display_name",
-    email: "email",
-    role: "role",
-    updatedAt: "updated_at",
-  },
-  agents: {
-    id: "id",
-    name: "name",
-    type: "type",
-  },
-  tasks: {
-    id: "id",
-  },
-}));
-
-const drizzleMocks = vi.hoisted(() => {
-  const sqlJoinMock = vi.fn((_items: unknown[], _sep: unknown) => ({ _type: "sqlJoin" }));
-  const sqlTagFnMock = vi.fn((_strings: TemplateStringsArray, ..._values: unknown[]) => ({
-    _type: "sqlTemplate",
-  }));
-  (sqlTagFnMock as any).join = sqlJoinMock;
-  return { sql: sqlTagFnMock };
-});
-
-vi.mock("drizzle-orm", async () => {
-  const actual = await vi.importActual("drizzle-orm");
-  return {
-    ...actual,
-    eq: vi.fn((_col: unknown, _val: unknown) => ({ _type: "eq" })),
-    sql: drizzleMocks.sql,
-  };
-});
 
 import {
   findUsersByUsernamesCaseInsensitive,
@@ -90,7 +56,23 @@ import {
 } from "../repositories/user.js";
 import { getAgentById } from "../repositories/agent.js";
 
+async function seedUsers() {
+  realDb = await vi.importActual<typeof import("../db/index.js")>("../db/index.js");
+  await realDb.initTestDb();
+  getDb().update(users).set({ role: "editor" }).run();
+  getDb().insert(users).values([
+    { id: "u1", username: "Vikas", passwordHash: "fixture", role: "admin", email: "user@example.test" },
+    { id: "u2", username: "vikas_admin", passwordHash: "fixture", role: "editor" },
+    { id: "u3", username: "Other", passwordHash: "fixture", role: "admin" },
+  ]).run();
+}
+
 describe("user repository", () => {
+  afterEach(() => {
+    realDb?.closeDb();
+    realDb = undefined;
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     _usersStore = {};
@@ -100,17 +82,10 @@ describe("user repository", () => {
   });
 
   describe("findUsersByUsernamesCaseInsensitive", () => {
-    it("returns matching users", () => {
-      _allResult = [
-        { id: "u1", username: "Vikas" },
-        { id: "u2", username: "vikas_admin" },
-      ];
-
-      const result = findUsersByUsernamesCaseInsensitive(["Vikas", "vIkAs"]);
-
-      expect(result).toHaveLength(2);
-      expect(result[0].id).toBe("u1");
-      expect(result[0].username).toBe("Vikas");
+    it("returns matching users", async () => {
+      await seedUsers();
+      const result = findUsersByUsernamesCaseInsensitive(["vIkAs", "OTHER"]);
+      expect(result.map(user => user.id).sort()).toEqual(["u1", "u3"]);
     });
 
     it("returns empty array for empty input", () => {
@@ -118,20 +93,15 @@ describe("user repository", () => {
       expect(result).toEqual([]);
     });
 
-    it("deduplicates case-insensitive usernames", () => {
-      _allResult = [{ id: "u1", username: "testuser" }];
-
-      findUsersByUsernamesCaseInsensitive(["TestUser", "testuser"]);
-
-      expect(_allResult).toBeDefined();
+    it("returns one user for repeated case variants", async () => {
+      await seedUsers();
+      expect(findUsersByUsernamesCaseInsensitive(["Vikas", "vIkAs"]).map(user => user.id))
+        .toEqual(["u1"]);
     });
 
-    it("returns empty array when no users match", () => {
-      _allResult = [];
-
-      const result = findUsersByUsernamesCaseInsensitive(["NonexistentUser"]);
-
-      expect(result).toEqual([]);
+    it("returns empty array when no users match", async () => {
+      await seedUsers();
+      expect(findUsersByUsernamesCaseInsensitive(["NonexistentUser"])).toEqual([]);
     });
   });
 
@@ -162,14 +132,6 @@ describe("user repository", () => {
 
       expect(result).toBeNull();
     });
-
-    it("returns null when get returns undefined", () => {
-      _getResult = undefined;
-
-      const result = getUserById("any-id");
-
-      expect(result).toBeNull();
-    });
   });
 
   describe("updateUserEmail", () => {
@@ -179,25 +141,24 @@ describe("user repository", () => {
       expect(_updateRun).toHaveBeenCalled();
     });
 
-    it("sets email to null when empty string provided", () => {
-      updateUserEmail("user-1", "");
-
-      expect(_updateRun).toHaveBeenCalled();
+    it("sets email to null when empty string provided", async () => {
+      await seedUsers();
+      expect(repoGetUserEmail("u1")).toBe("user@example.test");
+      updateUserEmail("u1", "");
+      expect(getUserById("u1")?.email).toBeNull();
     });
   });
 
   describe("getAdmins", () => {
-    it("returns admin user ids", () => {
-      _allResult = [{ id: "u1" }, { id: "u2" }];
-      const result = getAdmins();
-      expect(result).toHaveLength(2);
-      expect(result[0].id).toBe("u1");
+    it("returns admin user ids", async () => {
+      await seedUsers();
+      expect(getAdmins().map(admin => admin.id).sort()).toEqual(["u1", "u3"]);
     });
 
-    it("returns empty array when no admins", () => {
-      _allResult = [];
-      const result = getAdmins();
-      expect(result).toEqual([]);
+    it("returns empty array when no admins", async () => {
+      await seedUsers();
+      getDb().update(users).set({ role: "editor" }).run();
+      expect(getAdmins()).toEqual([]);
     });
   });
 

@@ -186,13 +186,6 @@ describe("board_create_feature", () => {
 });
 
 describe("board_create_feature schema", () => {
-  it("includes dueAt, slaMinutes, and blocks in inputSchema", () => {
-    const schema = MISSION_DISPATCH_TOOL.inputSchema as { properties: Record<string, unknown> };
-    expect(schema.properties).toHaveProperty("dueAt");
-    expect(schema.properties).toHaveProperty("slaMinutes");
-    expect(schema.properties).toHaveProperty("blocks");
-  });
-
   it("correctly types the new fields", () => {
     const schema = MISSION_DISPATCH_TOOL.inputSchema as {
       properties: Record<string, { type: string }>;

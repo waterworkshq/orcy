@@ -4,21 +4,6 @@ import { createMockClient } from "../__fixtures__/mock-client.js";
 import { ApiClientError } from "@orcy/shared";
 
 describe("task dispatch delete-subtask", () => {
-  it("deletes a subtask", async () => {
-    const client = createMockClient();
-    client.deleteSubtask.mockResolvedValue(undefined);
-
-    const raw = await TASK_DISPATCH_HANDLER(client, {
-      action: "delete-subtask",
-      taskId: "task-1",
-      subtaskId: "sub-1",
-    });
-    const result = JSON.parse(raw.content[0].text);
-
-    expect(result).toEqual({ success: true });
-    expect(client.deleteSubtask).toHaveBeenCalledWith("task-1", "sub-1");
-  });
-
   it("propagates API errors", async () => {
     const client = createMockClient();
     client.deleteSubtask.mockRejectedValue(new Error("Subtask not found"));
@@ -94,15 +79,6 @@ describe("task dispatch get-comments", () => {
     });
 
     expect(client.getTaskComments).toHaveBeenCalledWith("task-1", { limit: 5, offset: 5 });
-  });
-
-  it("uses default pagination when not provided", async () => {
-    const client = createMockClient();
-    client.getTaskComments.mockResolvedValue({ comments: [], total: 0 });
-
-    await TASK_DISPATCH_HANDLER(client, { action: "get-comments", taskId: "task-1" });
-
-    expect(client.getTaskComments).toHaveBeenCalledWith("task-1", { limit: 50, offset: 0 });
   });
 
   it("falls back to agent ID when agent lookup fails", async () => {
@@ -462,37 +438,6 @@ describe("task dispatch update — status transitions", () => {
 });
 
 describe("task dispatch update — subtask operations", () => {
-  it("toggles subtask completion", async () => {
-    const client = createMockClient();
-    const mockSubtask = {
-      id: "sub-1",
-      taskId: "task-1",
-      title: "Write tests",
-      completed: true,
-      order: 0,
-      assigneeId: null,
-      createdAt: "2026-04-10T10:00:00Z",
-      updatedAt: "2026-04-10T10:05:00Z",
-    };
-    client.updateSubtask.mockResolvedValue({ subtask: mockSubtask });
-
-    const raw = await TASK_DISPATCH_HANDLER(client, {
-      action: "update",
-      taskId: "task-1",
-      subtaskId: "sub-1",
-      subtaskCompleted: true,
-    });
-    const result = JSON.parse(raw.content[0].text);
-
-    expect(result.success).toBe(true);
-    expect(client.updateSubtask).toHaveBeenCalledWith("task-1", "sub-1", {
-      completed: true,
-      title: undefined,
-      order: undefined,
-      assigneeId: undefined,
-    });
-  });
-
   it("renames a subtask", async () => {
     const client = createMockClient();
     const mockSubtask = {

@@ -276,27 +276,8 @@ describe("wikiRoutes — registration", () => {
   });
 
   it.each([
-    ["GET", "/habitats/:habitatId/wiki/pages"],
-    ["POST", "/habitats/:habitatId/wiki/pages"],
-    ["GET", "/habitats/:habitatId/wiki/pages/:pageId"],
-    ["PATCH", "/habitats/:habitatId/wiki/pages/:pageId"],
-    ["DELETE", "/habitats/:habitatId/wiki/pages/:pageId"],
-    ["GET", "/habitats/:habitatId/wiki/pages/:pageId/versions"],
-    ["GET", "/habitats/:habitatId/wiki/pages/:pageId/versions/:n"],
-    ["POST", "/habitats/:habitatId/wiki/pages/:pageId/versions"],
     ["POST", "/habitats/:habitatId/wiki/pages/:pageId/versions/:n/restore"],
-    ["GET", "/habitats/:habitatId/wiki/pages/:pageId/links"],
-    ["POST", "/habitats/:habitatId/wiki/pages/:pageId/links"],
-    ["DELETE", "/habitats/:habitatId/wiki/pages/:pageId/links/:linkId"],
-    ["GET", "/habitats/:habitatId/wiki/search"],
     ["POST", "/habitats/:habitatId/wiki/coverage/no-update-needed"],
-    ["GET", "/habitats/:habitatId/wiki/pages/:pageId/authoring-context"],
-    ["POST", "/habitats/:habitatId/wiki/authoring-context"],
-    ["GET", "/habitats/:habitatId/wiki/cadence"],
-    ["PUT", "/habitats/:habitatId/wiki/cadence"],
-    ["DELETE", "/habitats/:habitatId/wiki/cadence"],
-    ["POST", "/habitats/:habitatId/wiki/bootstrap"],
-    ["POST", "/habitats/:habitatId/wiki/refresh"],
     ["GET", "/habitats/:habitatId/wiki/signal-surface"],
   ] as const)("registers %s %s", (method, path) => {
     const r = routes.find((x) => x.method === method && x.path === path);

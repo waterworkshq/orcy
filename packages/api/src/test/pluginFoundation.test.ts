@@ -6,7 +6,7 @@
  * 2. startPluginRun utility (run record + context creation)
  * 3. taskWriter write capability (habitat scoping, provenance, rate cap)
  */
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { closeDb, initTestDb } from "../db/index.js";
 import * as boardRepo from "../repositories/habitat.js";
 import * as columnRepo from "../repositories/column.js";
@@ -145,22 +145,28 @@ describe("v0.22.8 Plugin Foundation", () => {
     it("rate cap prevents excessive writes", async () => {
       const habitat = setupHabitat();
       const mission = setupMission(habitat.id);
-      const ctx = buildPluginContext({
-        pluginId: "test-plugin",
-        contributionId: "test",
-        habitatId: habitat.id,
-        runId: "run-1",
-        requires: ["taskWriter"],
-      });
+      vi.stubEnv("ORCY_PLUGIN_WRITE_CAP", "2");
+      try {
+        const ctx = buildPluginContext({
+          pluginId: "test-plugin",
+          contributionId: "test",
+          habitatId: habitat.id,
+          runId: "run-1",
+          requires: ["taskWriter"],
+        });
 
-      // The default cap is 50. We can't easily override it in tests without env,
-      // so just verify the cap mechanism exists by doing one write and checking
-      // it succeeds, then noting that the cap would trigger at 50.
-      const task = await ctx.taskWriter!.createTask({
-        missionId: mission.id,
-        title: "First task",
-      });
-      expect(task.id).toBeDefined();
+        const first = await ctx.taskWriter!.createTask({ missionId: mission.id, title: "First task" });
+        const second = await ctx.taskWriter!.createTask({ missionId: mission.id, title: "Second task" });
+        await expect(
+          ctx.taskWriter!.createTask({ missionId: mission.id, title: "Over cap" }),
+        ).rejects.toThrow("Plugin write cap exceeded (2/2)");
+
+        expect(taskRepo.getTasksByExactMissionId(mission.id).map(({ id }) => id).sort()).toEqual(
+          [first.id, second.id].sort(),
+        );
+      } finally {
+        vi.unstubAllEnvs();
+      }
     });
 
     it("taskWriter is undefined when not in requires", () => {

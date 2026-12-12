@@ -21,10 +21,12 @@ vi.mock("node:dns", () => ({
 
 import { closeDb, initTestDb } from "../db/index.js";
 import * as boardRepo from "../repositories/habitat.js";
+import { createIntegration } from "../repositories/chatIntegration.js";
 import * as columnRepo from "../repositories/column.js";
 import * as eventRepo from "../repositories/notificationEvent.js";
 import * as deliveryRepo from "../repositories/notificationDelivery.js";
 import * as attemptRepo from "../repositories/notificationDeliveryAttempt.js";
+import { NOTIFICATION_DISPOSITION_NO_SLACK_INTEGRATION } from "../repositories/notificationChannelState.js";
 import * as subscriptionRepo from "../repositories/notificationSubscription.js";
 import { deliverWebhook } from "../services/notification-channels/webhook.js";
 import { deliverNotification } from "../services/notificationDeliveryService.js";
@@ -230,10 +232,10 @@ describe("notificationDeliveryService dispatcher", () => {
 
     const result = await deliverNotification(delivery.id);
 
-    for (const r of result.results) {
-      expect(r.success).toBe(false);
-      expect(r.error).toBeDefined();
-    }
+    expect(result.results.toSorted((a, b) => a.channel.localeCompare(b.channel))).toEqual([
+      { channel: "slack", success: false, skipped: true, error: NOTIFICATION_DISPOSITION_NO_SLACK_INTEGRATION },
+      { channel: "webhook", success: false, skipped: true, error: "no authorized webhook destination" },
+    ]);
   });
 });
 
@@ -259,20 +261,6 @@ describe("delivery status after channel dispatch", () => {
     await initTestDb();
   });
   afterEach(() => closeDb());
-
-  it("never flips delivery status from a direct dispatch (aggregate is worker-owned)", async () => {
-    const habitat = setupHabitat();
-    const event = createTestEvent(habitat.id);
-    const delivery = createTestDelivery(habitat.id, event.id, ["in_app"]);
-
-    await deliverNotification(delivery.id);
-
-    const updated = deliveryRepo.getNotificationDeliveryById(delivery.id);
-    // R2: in-app-only deliveries complete at creation (availability receipt);
-    // the direct dispatch itself flipped nothing.
-    expect(updated!.status).toBe("delivered");
-    expect(updated!.deliveredAt).toBe(updated!.createdAt);
-  });
 
   it("does NOT mark delivery as delivered when channel fails", async () => {
     const habitat = setupHabitat();
@@ -446,6 +434,12 @@ describe("ADR-0039 R5: plugin channel consumer path (dispatchChannel → pluginM
     // Asserting via the handler's `ctx.chatIntegrationReader` access proves the
     // consumer seam does not strip the capability surface.
     const habitat = setupHabitat();
+    createIntegration({
+      habitatId: habitat.id,
+      provider: "slack",
+      webhookUrl: "https://example.test/hooks/capability",
+      channelId: "fixture-channel",
+    });
     const { mkdtemp, writeFile } = await import("node:fs/promises");
     tmpDir = await mkdtemp(join(tmpdir(), "test-r5-chan-capability-"));
     await writeFile(
@@ -461,17 +455,26 @@ describe("ADR-0039 R5: plugin channel consumer path (dispatchChannel → pluginM
             channelId: 'r5-cap',
             label: 'r5-cap',
             requires: ['chatIntegrationReader'],
+          }, {
+            kind: 'notificationChannel',
+            scope: 'system',
+            channelId: 'r5-no-cap',
+            label: 'r5-no-cap',
+            requires: [],
           }],
         },
         channels: {
-          'r5-cap': async (ctx) => ({
-            success: true,
-            attemptId: 'cap-attempt',
-            // Capability delivered: prove chatIntegrationReader arrived on ctx.
-            _capabilityWitness:
-              typeof ctx.chatIntegrationReader === 'object'
-                ? 'has-chatIntegrationReader'
-                : 'missing',
+          'r5-cap': async (ctx, { delivery }) => {
+            const integrations = await ctx.chatIntegrationReader.getEnabledByHabitat(delivery.habitatId);
+            return {
+              success: integrations.length === 1 &&
+                integrations[0].provider === 'slack' &&
+                integrations[0].channelId === 'fixture-channel',
+              attemptId: 'cap-attempt',
+            };
+          },
+          'r5-no-cap': async (ctx) => ({
+            success: ctx.chatIntegrationReader === undefined,
           }),
         },
       };`,
@@ -480,13 +483,14 @@ describe("ADR-0039 R5: plugin channel consumer path (dispatchChannel → pluginM
     await pluginManager.loadPlugins();
 
     const event = createTestEvent(habitat.id);
-    const delivery = createTestDelivery(habitat.id, event.id, ["r5-cap" as NotificationChannel]);
+    const delivery = createTestDelivery(habitat.id, event.id, ["r5-cap", "r5-no-cap"]);
 
     const result = await deliverNotification(delivery.id);
 
-    expect(result.results).toHaveLength(1);
-    expect(result.results[0].channel).toBe("r5-cap");
-    expect(result.results[0].success).toBe(true);
+    expect(result.results).toMatchObject([
+      { channel: "r5-cap", success: true },
+      { channel: "r5-no-cap", success: true },
+    ]);
   });
 
   it("delivered via plugin: delivery status not auto-promoted (matches in-tree contract)", async () => {

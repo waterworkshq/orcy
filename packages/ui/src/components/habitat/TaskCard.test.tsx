@@ -1,6 +1,7 @@
 import React from "react";
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { render, screen, cleanup, fireEvent } from "@testing-library/react";
+import { act, render, screen, cleanup, fireEvent } from "@testing-library/react";
+import { create } from "zustand";
 import { TaskCard } from "./TaskCard.js";
 import type { Task } from "../../types/index.js";
 
@@ -344,86 +345,79 @@ describe("TaskCard React.memo wrapping", () => {
     expect(typeof (TaskCard as any).type).toBe("function");
   });
 
-  it("does not re-render when same props are passed", () => {
-    const renderSpy = vi.fn();
-
-    function TrackingTaskCard(props: any) {
-      renderSpy();
-      return React.createElement(TaskCard, props);
-    }
-
+  it("skips the TaskCard render when the parent passes the same Task reference", () => {
     const task = makeTask({ id: "task-memo-1" });
-    const { rerender } = render(<TrackingTaskCard task={task} />);
-    const countAfterFirstRender = renderSpy.mock.calls.length;
+    const { rerender } = render(<TaskCard task={task} />);
+    const renderCount = useHabitatStoreMock.mock.calls.length;
+    expect(renderCount).toBeGreaterThan(0);
 
-    rerender(<TrackingTaskCard task={task} />);
-    expect(renderSpy.mock.calls.length).toBe(countAfterFirstRender + 1);
+    rerender(<TaskCard task={task} />);
+    expect(useHabitatStoreMock).toHaveBeenCalledTimes(renderCount);
   });
 
-  it("re-renders when task prop changes", () => {
-    const renderSpy = vi.fn();
+  it("renders the updated title when the Task prop changes", () => {
+    const task = makeTask({ id: "task-memo-2", title: "Original" });
+    const { rerender } = render(<TaskCard task={task} />);
+    expect(screen.getByText("Original")).toBeTruthy();
 
-    function TrackingTaskCard(props: any) {
-      renderSpy();
-      return React.createElement(TaskCard, props);
-    }
-
-    const task1 = makeTask({ id: "task-memo-2", title: "Original" });
-    const { rerender } = render(<TrackingTaskCard task={task1} />);
-    const countAfterFirstRender = renderSpy.mock.calls.length;
-
-    const task2 = makeTask({ id: "task-memo-2", title: "Updated" });
-    rerender(<TrackingTaskCard task={task2} />);
-    expect(renderSpy.mock.calls.length).toBeGreaterThan(countAfterFirstRender);
+    rerender(<TaskCard task={{ ...task, title: "Updated" }} />);
+    expect(screen.getByText("Updated")).toBeTruthy();
+    expect(screen.queryByText("Original")).toBeNull();
   });
 
-  it("does not re-render when unrelated presence changes", () => {
-    const renderSpy = vi.fn();
+  it("skips the mounted TaskCard render when only another Task gains a viewer", async () => {
+    const { useShallow } = await vi.importActual<typeof import("zustand/react/shallow")>(
+      "zustand/react/shallow",
+    );
+    const task = makeTask({ id: "task-viewed" });
+    const alice = { sessionId: "s1", viewingTaskId: task.id, userName: "Alice" };
+    const useLiveStore = create(() => ({ ...mockBoardState, presence: [alice] }));
 
-    function TrackingTaskCard(props: any) {
-      renderSpy();
-      return React.createElement(TaskCard, props);
-    }
-
-    mockBoardState.presence = [
-      { sessionId: "s1", viewingTaskId: "task-pres-check", userName: "Alice" },
-    ];
-
-    const task = makeTask({ id: "task-pres-check" });
-    const { rerender } = render(<TrackingTaskCard task={task} />);
-    const countAfterFirstRender = renderSpy.mock.calls.length;
-
-    mockBoardState.presence = [
-      { sessionId: "s1", viewingTaskId: "task-pres-check", userName: "Alice" },
-      { sessionId: "s2", viewingTaskId: "other-task", userName: "Bob" },
-    ];
-
-    rerender(<TrackingTaskCard task={task} />);
-    expect(renderSpy.mock.calls.length).toBe(countAfterFirstRender + 1);
+    useShallowMock.withImplementation(useShallow, () => {
+      useHabitatStoreMock.withImplementation((selector) => useLiveStore(selector), () => {
+        const view = render(<TaskCard task={task} />);
+        try {
+          expect(screen.getByText("1")).toBeTruthy();
+          const renderCount = useHabitatStoreMock.mock.calls.length;
+          act(() => {
+            useLiveStore.setState({
+              presence: [alice, { sessionId: "s2", viewingTaskId: "other-task", userName: "Bob" }],
+            });
+          });
+          expect(useHabitatStoreMock).toHaveBeenCalledTimes(renderCount);
+          expect(screen.getByText("1")).toBeTruthy();
+        } finally {
+          view.unmount();
+        }
+      });
+    });
   });
 
-  it("re-renders when its own viewers change", () => {
-    const renderSpy = vi.fn();
+  it("updates the rendered viewer count when its own Task gains a viewer", async () => {
+    const { useShallow } = await vi.importActual<typeof import("zustand/react/shallow")>(
+      "zustand/react/shallow",
+    );
+    const task = makeTask({ id: "task-viewed" });
+    const alice = { sessionId: "s1", viewingTaskId: task.id, userName: "Alice" };
+    const useLiveStore = create(() => ({ ...mockBoardState, presence: [alice] }));
 
-    function TrackingTaskCard(props: any) {
-      renderSpy();
-      return React.createElement(TaskCard, props);
-    }
+    useShallowMock.withImplementation(useShallow, () => {
+      useHabitatStoreMock.withImplementation((selector) => useLiveStore(selector), () => {
+        const view = render(<TaskCard task={task} />);
+        try {
+          expect(screen.getByText("1")).toBeTruthy();
 
-    mockBoardState.presence = [
-      { sessionId: "s1", viewingTaskId: "task-own-viewer", userName: "Alice" },
-    ];
-
-    const task = makeTask({ id: "task-own-viewer" });
-    const { rerender } = render(<TrackingTaskCard task={task} />);
-    const countAfterFirstRender = renderSpy.mock.calls.length;
-
-    mockBoardState.presence = [
-      { sessionId: "s1", viewingTaskId: "task-own-viewer", userName: "Alice" },
-      { sessionId: "s2", viewingTaskId: "task-own-viewer", userName: "Bob" },
-    ];
-
-    rerender(<TrackingTaskCard task={task} />);
-    expect(renderSpy.mock.calls.length).toBeGreaterThan(countAfterFirstRender);
+          act(() => {
+            useLiveStore.setState({
+              presence: [alice, { sessionId: "s2", viewingTaskId: task.id, userName: "Bob" }],
+            });
+          });
+          expect(screen.getByText("2")).toBeTruthy();
+          expect(screen.queryByText("1")).toBeNull();
+        } finally {
+          view.unmount();
+        }
+      });
+    });
   });
 });

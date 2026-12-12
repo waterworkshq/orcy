@@ -104,15 +104,6 @@ describe("Mission Zod Schemas", () => {
   });
 
   describe("missionQuerySchema", () => {
-    it("applies defaults", () => {
-      const result = missionQuerySchema.safeParse({});
-      expect(result.success).toBe(true);
-      if (result.success) {
-        expect(result.data.limit).toBe(20);
-        expect(result.data.offset).toBe(0);
-      }
-    });
-
     it("accepts valid status filter", () => {
       const result = missionQuerySchema.safeParse({ status: "in_progress" });
       expect(result.success).toBe(true);

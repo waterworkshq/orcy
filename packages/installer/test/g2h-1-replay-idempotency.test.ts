@@ -8,14 +8,14 @@
  *
  * MOCK BOUNDARY: imports ./helpers/setup.js FIRST.
  */
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import "./helpers/setup.js";
 import { orcyHome } from "./helpers/setup.js";
 import { getContext } from "../src/context.js";
 import { record, readManifest } from "../src/manifest.js";
-import { installSkills } from "../src/skill-installer.js";
+import { getInstallerDir, installSkills } from "../src/skill-installer.js";
 import { generateEnvFile, readRegistrationToken } from "../src/env-bootstrap.js";
 
 describe("G2H.1 — dedup metadata merge (record upserts, not first-wins)", () => {
@@ -49,16 +49,34 @@ describe("G2H.1 — dedup metadata merge (record upserts, not first-wins)", () =
 });
 
 describe("G2H.1 — skill replay preserves user-modified dirs (G6)", () => {
-  it("re-install overwrites when the skill is unchanged (refresh)", () => {
+  it("re-install copies updated source bytes over an unchanged destination", () => {
+    const skillName = "orcy-overview";
     const root = path.join(orcyHome(), "skills");
-    installSkills(getContext(), [root], ["orcy-overview"]);
-    const dest = path.join(root, "orcy-overview");
-    const skillFile = path.join(dest, "SKILL.md");
-    const original = fs.readFileSync(skillFile, "utf-8");
+    const fixture = path.join(orcyHome(), "bundled-skill");
+    const sourceFile = path.join(fixture, "SKILL.md");
+    const skillFile = path.join(root, skillName, "SKILL.md");
+    const bundledSource = path.join(getInstallerDir(), "skills", skillName);
+    const original = Buffer.from("# Original skill\n");
+    const updated = Buffer.from("# Updated skill\n");
+    fs.mkdirSync(fixture);
+    fs.writeFileSync(sourceFile, original);
 
-    // No modification → re-install refreshes (same content) without preserving-as-modified.
-    installSkills(getContext(), [root], ["orcy-overview"]);
-    expect(fs.readFileSync(skillFile, "utf-8")).toBe(original);
+    // Redirect only the bundled source lookup to the disposable fixture.
+    const join = path.join;
+    const sourceLookup = vi.spyOn(path, "join").mockImplementation((...parts) => {
+      const joined = join(...parts);
+      return joined === bundledSource ? fixture : joined;
+    });
+    try {
+      installSkills(getContext(), [root], [skillName]);
+      expect(fs.readFileSync(skillFile)).toEqual(original);
+
+      fs.writeFileSync(sourceFile, updated);
+      installSkills(getContext(), [root], [skillName]);
+      expect(fs.readFileSync(skillFile)).toEqual(updated);
+    } finally {
+      sourceLookup.mockRestore();
+    }
   });
 
   it("re-install preserves a user-modified skill dir instead of overwriting", () => {

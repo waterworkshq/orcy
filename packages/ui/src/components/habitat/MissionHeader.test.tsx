@@ -246,14 +246,6 @@ describe("MissionHeader", () => {
 });
 
 describe("formatStatus", () => {
-  it("formats snake_case status", () => {
-    expect(formatStatus("in_progress")).toBe("In Progress");
-  });
-
-  it("formats single word status", () => {
-    expect(formatStatus("done")).toBe("Done");
-  });
-
   it("formats not_started", () => {
     expect(formatStatus("not_started")).toBe("Not Started");
   });

@@ -144,11 +144,6 @@ describe("FilterBar", () => {
     expect(screen.getByText("failed")).toBeTruthy();
   });
 
-  it("renders Views button", () => {
-    renderWithProviders(<FilterBar habitatId="board-1" />);
-    expect(screen.getByText("Views")).toBeTruthy();
-  });
-
   it("renders view toggle with Board and Table buttons", () => {
     renderWithProviders(<FilterBar habitatId="board-1" />);
     expect(screen.getByTestId("view-toggle-board")).toBeTruthy();
@@ -344,7 +339,8 @@ describe("FilterBar", () => {
       data: [],
       isLoading: false,
     });
-    mockSavedFiltersCreate.mockRejectedValue(new Error("Network error"));
+    const error = new Error("Network error");
+    mockSavedFiltersCreate.mockRejectedValue(error);
 
     renderWithProviders(<FilterBar habitatId="board-1" />, ["/?priority=high"]);
 
@@ -357,6 +353,7 @@ describe("FilterBar", () => {
 
     await waitFor(() => {
       expect(mockSavedFiltersCreate).toHaveBeenCalled();
+      expect(warnSpy).toHaveBeenCalledWith("[FilterBar] Failed to save filter:", error);
     });
 
     warnSpy.mockRestore();
@@ -391,7 +388,8 @@ describe("FilterBar", () => {
       data: [savedFilter1],
       isLoading: false,
     });
-    mockSavedFiltersDelete.mockRejectedValue(new Error("Delete failed"));
+    const error = new Error("Delete failed");
+    mockSavedFiltersDelete.mockRejectedValue(error);
 
     const { container } = renderWithProviders(<FilterBar habitatId="board-1" />);
 
@@ -405,6 +403,7 @@ describe("FilterBar", () => {
 
     await waitFor(() => {
       expect(mockSavedFiltersDelete).toHaveBeenCalledWith("sf1");
+      expect(warnSpy).toHaveBeenCalledWith("[FilterBar] Failed to delete saved filter:", error);
     });
 
     warnSpy.mockRestore();
@@ -481,12 +480,6 @@ describe("FilterBar", () => {
 
     fireEvent.click(tableBtn);
     expect(tableBtn.className).toContain("bg-primary");
-  });
-
-  it("uses default search input when no focusSearchRef provided", () => {
-    renderWithProviders(<FilterBar habitatId="board-1" />);
-    const input = screen.getByPlaceholderText("Search missions...");
-    expect(input).toBeTruthy();
   });
 
   it("uses provided focusSearchRef when passed", () => {

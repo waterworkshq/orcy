@@ -13,21 +13,33 @@ describe('uiSlice - addNotification', () => {
     slice = createUiSlice(set, vi.fn() as never, {} as never);
   });
 
-  it('should add a notification with an id and read: false', () => {
-    slice.addNotification({ type: 'info', taskId: 't-1', taskTitle: 'T', message: 'm', timestamp: 'now' });
-    const updater = set.mock.calls[0][0] as (s: Partial<UiSlice>) => Partial<UiSlice>;
-    const result = updater({ notifications: [] });
-    expect(result.notifications).toHaveLength(1);
-    expect(result.notifications![0].read).toBe(false);
-    expect(result.notifications![0].id).toBeDefined();
-  });
+  it('prepends a new notification and preserves the existing one', () => {
+    const previous: UiSlice['notifications'][number] = {
+      id: 'earlier',
+      type: 'info',
+      taskId: 't-previous',
+      taskTitle: 'Previous task',
+      message: 'Earlier notification',
+      timestamp: '2024-01-01T00:00:00Z',
+      read: true,
+    };
+    const incoming: Parameters<UiSlice['addNotification']>[0] = {
+      type: 'info',
+      taskId: 't-1',
+      taskTitle: 'New task',
+      message: 'New notification',
+      timestamp: '2024-01-01T01:00:00Z',
+    };
 
-  it('should prepend new notifications', () => {
-    slice.addNotification({ type: 'info', taskId: 't-1', taskTitle: 'T', message: 'm', timestamp: 'now' });
-    const cb = set.mock.calls[0][0] as (s: Partial<UiSlice>) => Partial<UiSlice>;
-    const r1 = cb({ notifications: [] });
-    const r2 = cb({ notifications: r1.notifications ?? [] });
-    expect(r2.notifications).toHaveLength(2);
+    slice.addNotification(incoming);
+    const update = set.mock.calls[0][0] as (state: UiSlice) => Partial<UiSlice>;
+    const result = update({ ...slice, notifications: [{ ...previous }] });
+
+    expect(result.notifications).toEqual([
+      { ...incoming, id: expect.any(String), read: false },
+      previous,
+    ]);
+    expect(result.notifications?.[0]?.id).not.toBe(previous.id);
   });
 
   it('should limit notifications to 100', () => {

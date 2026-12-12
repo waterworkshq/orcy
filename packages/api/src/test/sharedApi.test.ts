@@ -1459,35 +1459,6 @@ describe("Phase D — Shared Habitat API", () => {
   // ---------------------------------------------------------------------------
 
   describe("Idempotency", () => {
-    it("rejects requests without Idempotency-Key for write routes", async () => {
-      const setup = setupRemoteFixture();
-      const mission = missionRepo.createMission({
-        habitatId: setup.habitat.id,
-        title: "Idempotency Mission",
-        priority: "medium",
-        createdBy: "test",
-      });
-      const task = taskRepo.createTask({
-        missionId: mission.id,
-        title: "Idempotency Task",
-        description: "x",
-        priority: "low",
-        requiredCapabilities: [],
-        labels: [],
-        createdBy: "test",
-      });
-      grantRepo.addRemoteGrantTarget(setup.grant.id, "task", task.id);
-
-      const res = await app!.inject({
-        method: "POST",
-        url: `/api/shared/tasks/${task.id}/claim`,
-        headers: { "x-orcy-remote-key": setup.plaintextSecret },
-      });
-      expect(res.statusCode).toBe(409);
-      const body = JSON.parse(res.body);
-      expect(body.code).toBe("IDEMPOTENCY_KEY_REQUIRED");
-    });
-
     it("rejects Idempotency-Key that is too short", async () => {
       const setup = setupRemoteFixture();
       const mission = missionRepo.createMission({

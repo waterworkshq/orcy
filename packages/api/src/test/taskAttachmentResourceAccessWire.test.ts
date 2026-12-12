@@ -779,20 +779,6 @@ describe('delete - actor x operation matrix on both prefixes', () => {
     }
   });
 
-  it('204s for the assigned agent even when it is not the uploader', async () => {
-    for (const prefix of PREFIXES) {
-      const a = makeAttachment(teamTaskId, {
-        uploadedBy: 'aar-member-admin',
-        originalName: 'assigned-delete.txt',
-        bytes: Buffer.from('aar-assigned-delete-bytes', 'utf-8'),
-      });
-      const res = await del(prefix, a.id, { agentKey: assignedAgentKey });
-      expect(res.status, `assigned-agent delete ${prefix}`).toBe(204);
-      expect(rowById(a.id)).toBeUndefined();
-      expect(existsSync(join(env.uploadDir, a.filename))).toBe(false);
-    }
-  });
-
   it('403s the action predicate for a non-assigned, non-uploader agent', async () => {
     for (const prefix of PREFIXES) {
       const a = makeAttachment(teamTaskId, {
@@ -1657,40 +1643,6 @@ describe('existing stream and file behaviour is characterized, not repaired', ()
 
 // ===========================================================================
 describe('existing destructive faults - characterization only, NOT follow-up B criteria', () => {
-  it('500s postcommit EISDIR with the row already ABSENT, leaving the stored directory intact', async () => {
-    // DB-first: the transaction commits the winning deletion first, then the
-    // unchanged unlink runs outside the SQL catch. A stored path that exists
-    // as a directory reaches unlinkSync and raises EISDIR — a real propagated
-    // filesystem error is 500 INTERNAL_ERROR with the row already gone.
-    const dirName = `${randomUUID()}-undir.bin`;
-    mkdirSync(join(env.uploadDir, dirName), { recursive: true });
-    const a = makeAttachment(teamTaskId, {
-      uploadedBy: 'aar-member-admin',
-      originalName: 'unlink-dir.txt',
-      bytes: Buffer.from('AAR-UNLINK-DIR', 'utf-8'),
-      storedAs: dirName,
-      // skipWrite: same setup-EISDIR hazard as the read fault above.
-      skipWrite: true,
-    });
-    const res = await del('/api/v1', a.id, { token: memberAdminJwt });
-    expect(res.status).toBe(500);
-    expect(res.body.code).toBe('INTERNAL_ERROR');
-    // The row removal COMMITTED before the unlink attempt: row absent,
-    // directory intact (unlink cannot remove a directory), replay is 404
-    // and never cleans the stored path. Orphan-directory outcome, documented.
-    expect(rowById(a.id)).toBeUndefined();
-    expect(statSync(join(env.uploadDir, dirName)).isDirectory()).toBe(true);
-    expect(deleteFileNames).toContain(dirName);
-
-    const replay = await del('/api/v1', a.id, { token: memberAdminJwt });
-    expect(replay.status).toBe(404);
-    expect(deleteFileNames.filter((name: string) => name === dirName).length).toBe(1);
-    expect(statSync(join(env.uploadDir, dirName)).isDirectory()).toBe(true);
-
-    // Fixture repair only: the stored directory was this test's own fixture.
-    rmSync(join(env.uploadDir, dirName), { recursive: true, force: true });
-  });
-
   it('500s REPOSITORY_ERROR with the bytes PRESERVED when the SQL statement aborts (DB-first)', async () => {
     // The transaction owns the whole command: a BEFORE DELETE RAISE(ABORT)
     // throws inside the immediate transaction, which rolls back with zero

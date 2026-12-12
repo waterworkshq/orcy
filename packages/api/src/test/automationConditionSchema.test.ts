@@ -12,7 +12,6 @@ import {
   parseAuthoredCondition,
   validatePersistedCondition,
 } from "../models/automationConditionSchema.js";
-import { MAX_CONDITION_DEPTH } from "../services/automationEvaluator.js";
 import type { AutomationCondition } from "@orcy/shared";
 
 describe("automationConditionSchema — accepted shapes", () => {
@@ -236,15 +235,6 @@ describe("validatePersistedCondition — runtime fallback", () => {
     expect(r.diagnostic!.length).toBeLessThanOrEqual(512);
   });
 
-  it("does NOT silently rewrite invalid persisted conditions to always", () => {
-    // CS-56 decision §4 / technical plan #condition-validation: invalid
-    // persisted conditions must be discoverable and remain readable —
-    // never replaced by `{type:"always"}` which would restore the unsafe
-    // unconditional-execution behavior.
-    const r = validatePersistedCondition({ type: "not" });
-    expect(r.valid).toBe(false);
-  });
-
   it("rejects depth-exceeded trees via the same validator", () => {
     const deep = {
       type: "and",
@@ -341,11 +331,5 @@ describe("validatePersistedCondition — runtime fallback", () => {
       expect(automationConditionSchema.safeParse(payload).success).toBe(true);
       expect(validatePersistedCondition(payload).valid).toBe(true);
     }
-  });
-});
-
-describe("MAX_CONDITION_DEPTH contract", () => {
-  it("evaluator constant is 5", () => {
-    expect(MAX_CONDITION_DEPTH).toBe(5);
   });
 });

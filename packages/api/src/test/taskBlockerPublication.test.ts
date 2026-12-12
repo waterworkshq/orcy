@@ -24,7 +24,7 @@
  *   - Legacy `createBlockerClearanceTask` retired: the adapter replaced it at
  *     T11 (v0.32.0).
  */
-import { describe, it, expect, beforeEach, afterEach, vi, onTestFinished } from "vitest";
+import { describe, it, expect, expectTypeOf, beforeEach, afterEach, vi, onTestFinished } from "vitest";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { eq } from "drizzle-orm";
@@ -35,6 +35,7 @@ import {
   taskCreationEnvelopes,
   taskCreationAttempts,
   taskCreationDispatchTargets,
+  taskCreationAssignmentReservations,
   missions,
 } from "../db/schema/index.js";
 import * as habitatRepo from "../repositories/habitat.js";
@@ -540,12 +541,9 @@ describe("T8A-pre P2 replay taskId — terminal carries the committed taskId (co
 // ===========================================================================
 
 describe("T8A-pre P2 provenance — server-constructed pulse identity", () => {
-  it("the input type does not expose actor/auditSource/causalContext/prospectiveTaskId (compile-time guarantee)", () => {
-    const input: PublishBlockerClearanceTaskInput = blockerInput();
-    expect((input as unknown as Record<string, unknown>).actor).toBeUndefined();
-    expect((input as unknown as Record<string, unknown>).auditSource).toBeUndefined();
-    expect((input as unknown as Record<string, unknown>).causalContext).toBeUndefined();
-    expect((input as unknown as Record<string, unknown>).prospectiveTaskId).toBeUndefined();
+  it("excludes server-owned publication fields from the adapter input", () => {
+    type InputKeys = keyof Parameters<typeof publishBlockerClearanceTask>[0];
+    expectTypeOf<Extract<"actor" | "auditSource" | "causalContext" | "prospectiveTaskId", InputKeys>>().toBeNever();
   });
 
   it("two different pulses produce distinct causal roots (fresh root per pulse)", () => {
@@ -604,22 +602,6 @@ describe("T8A-pre P2 post-cutover — legacy createBlockerClearanceTask no longe
     expect(legacyRow.creationIntegrity).not.toBe(TASK_CREATION_INTEGRITY_VERSION.POST_CUTOVER);
     expect(legacyRow.createdBy).toBe("system");
   });
-
-  it("the adapter result envelope includes the C1 `rejected_no_target_mission` branch the legacy boolean cannot express", () => {
-    // The legacy `blockerTaskCreated: boolean` collapses every outcome into
-    // true/false — it cannot express "the boundary rejected (no target
-    // Mission)". The adapter's typed result CAN. Assert the discriminator
-    // exists as a distinct branch the caller surfaces truthfully.
-    const rejected = publishBlockerClearanceTask(habitatScopedBlockerInput());
-    expect(rejected.outcome).toBe("rejected_no_target_mission");
-
-    const created = publishBlockerClearanceTask(blockerInput());
-    expect(created.outcome).toBe("created");
-
-    // The two outcomes are DISTINCT discriminators — the legacy boolean
-    // collapses both into a single true/false, hiding the C1 rejection.
-    expect(rejected.outcome).not.toBe(created.outcome);
-  });
 });
 
 // ===========================================================================
@@ -645,6 +627,14 @@ describe("T8A-pre P2 assignment intent — targeted reservation honored", () => 
   });
 
   it("a targeted assignment without a deadline falls back to the config default", () => {
+    const now = Date.parse("2030-01-01T12:00:00.000Z");
+    const configuredWindowMs = 123_456;
+    vi.stubEnv("ORCY_ASSIGNMENT_DEADLINE_MS", String(configuredWindowMs));
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    onTestFinished(() => {
+      clock.mockRestore();
+      vi.unstubAllEnvs();
+    });
     const result = publishBlockerClearanceTask(
       blockerInput({
         pulseId: freshPulseId("no-deadline"),
@@ -653,5 +643,20 @@ describe("T8A-pre P2 assignment intent — targeted reservation honored", () => 
       }),
     );
     expect(result.outcome).not.toBe("rejected_validation");
+    expectCreatedRecovering(result);
+
+    const expected = {
+      requestedAgentId: "agent-x",
+      state: "active",
+      deadline: new Date(now + configuredWindowMs).toISOString(),
+    };
+    expect(result.publication.reservation).toMatchObject(expected);
+    const rows = getDb()
+      .select()
+      .from(taskCreationAssignmentReservations)
+      .where(eq(taskCreationAssignmentReservations.taskId, result.publication.task.id))
+      .all();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject(expected);
   });
 });

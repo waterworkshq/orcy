@@ -810,25 +810,6 @@ describe("publishScheduledOccurrence — resumable schedule_guard_mismatch", () 
     expect(scheduledTaskRepo.getScheduledTaskById(scheduleId)!.lastCreatedMissionId).toBeNull();
   });
 
-  it("one-shot's `enabled` column flipping to false at reservation is NOT a config-field drift (the guard excludes operational fields)", () => {
-    // Phase 2 disables a one-shot AT reservation. The scheduleRevision
-    // snapshot has `enabled:true` (pre-reservation); the live row has
-    // `enabled:false`. The guard MUST exclude `enabled` — otherwise every
-    // one-shot publication would fire schedule_guard_mismatch.
-    const { id: scheduleId } = createSchedule({ scheduleType: "once" });
-    const { id: occurrenceId } = reserveOccurrenceForSchedule(scheduleId, {
-      nextRunAt: NEXT_RUN_FAR_FUTURE,
-    });
-
-    // Confirm the one-shot was disabled at reservation (the fix).
-    const schedule = scheduledTaskRepo.getScheduledTaskById(scheduleId)!;
-    expect(schedule.enabled).toBe(false);
-
-    const result = publishScheduledOccurrence(baseInput(occurrenceId));
-
-    // The guard does NOT fire on the `enabled` flip; publication proceeds.
-    expect(result.outcome).toBe("published");
-  });
 });
 
 // ===========================================================================

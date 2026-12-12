@@ -198,16 +198,14 @@ describe('getTasksByHabitatId sort', () => {
 
   it('sorts by assignedAgentId ascending', () => {
     const t1 = createTask({ title: 'Assigned', priority: 'low' });
-    createTask({ title: 'Unassigned', priority: 'low' });
+    const unassigned = createTask({ title: 'Unassigned', priority: 'low' });
 
     updateTaskFixtureForTests(t1.id, { assignedAgentId: agentId });
 
     const filters: TaskListFilters = { sortBy: 'assignedAgentId', sortDirection: 'asc' };
     const result = getTasksByHabitatId(habitatId, filters);
 
-    expect(result.tasks).toHaveLength(2);
-    expect(result.tasks.map(t => t.title)).toContain('Assigned');
-    expect(result.tasks.map(t => t.title)).toContain('Unassigned');
+    expect(result.tasks.map(t => t.id)).toEqual([unassigned.id, t1.id]);
   });
 
   it('combines filters with sort', () => {
@@ -282,7 +280,7 @@ describe('search filter', () => {
   });
 
   it('escapes LIKE wildcard _ in search term', () => {
-    createTask({ title: 'Task A', priority: 'low' });
+    createTask({ title: 'Task B', priority: 'low' });
     createTask({ title: 'Task_B', priority: 'low' });
 
     const result = getTasksByHabitatId(habitatId, { search: 'Task_B' });
@@ -311,7 +309,7 @@ describe('search filter', () => {
 });
 
 describe('habitat tasks route integration', () => {
-  it('GET /habitats/:id/tasks route is registered and accessible', async () => {
+  it('exports taskRoutes as a function', async () => {
     const { taskRoutes } = await import('../routes/tasks/index.js');
     expect(taskRoutes).toBeDefined();
     expect(typeof taskRoutes).toBe('function');

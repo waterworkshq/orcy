@@ -431,19 +431,44 @@ describe("T4 — Local intent routes: route/resolve/wontfix", () => {
     expect(res.statusCode).toBe(403);
   });
 
-  it("FU1 local agent: done Task claim is denied (stale-claim TOCTOU)", async () => {
+  it("FU1 local agent: completed Task claim is denied without writes", async () => {
     const { finding, investigateTask } = seedAdmittedFinding();
-    claimTaskForAgent(investigateTask.id, agentId);
-    startTaskAsAgent(investigateTask.id, agentId);
-    submitTaskAsAgent(investigateTask.id, agentId);
-    taskService.approveTask(investigateTask.id, "human-reviewer", "human"); // guarded terminal service
+    const taskId = investigateTask.id;
+    claimTaskForAgent(taskId, agentId);
+    startTaskAsAgent(taskId, agentId);
+    submitTaskAsAgent(taskId, agentId);
+    expect(taskService.approveTask(taskId, "human-reviewer", "human")).toMatchObject({
+      status: "approved",
+    });
+    expect(taskService.completeTask(taskId, agentId)).toMatchObject({
+      task: { status: "done" },
+    });
+
+    const db = getDb();
+    const readTask = () => db.select().from(tasks).where(eq(tasks.id, taskId)).get();
+    const readFinding = () =>
+      db.select().from(findingTriage).where(eq(findingTriage.id, finding.id)).get();
+    const taskBefore = readTask();
+    const findingBefore = readFinding();
+    expect(taskBefore).toMatchObject({ status: "done", assignedAgentId: agentId });
+    expect(findingBefore).toMatchObject({ status: "open", routeFingerprint: null });
+
     const res = await app!.inject({
       method: "POST",
       url: `/api/triage/findings/${finding.id}/route`,
       payload: { bucket: "document_as_known_limitation" },
       headers: { "x-agent-api-key": agentApiKey },
     });
+
     expect(res.statusCode).toBe(403);
+    expect(res.json()).toEqual({
+      statusCode: 403,
+      code: "NOT_CURRENT_CLAIMANT",
+      error: "Forbidden",
+      message: "local agent is not the current claimant of the admitted Task",
+    });
+    expect(readTask()).toEqual(taskBefore);
+    expect(readFinding()).toEqual(findingBefore);
   });
 
   it("FU1 local agent: released Task claim is denied (stale-claim TOCTOU)", async () => {

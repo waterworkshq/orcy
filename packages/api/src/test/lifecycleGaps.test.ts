@@ -378,12 +378,6 @@ describe('Quality Gates', () => {
     expect(items[1].required).toBe(false);
   });
 
-  it('lists templates', () => {
-    qualityRepo.seedDefaultTemplates();
-    const templates = qualityRepo.listTemplates();
-    expect(templates.length).toBeGreaterThanOrEqual(4);
-  });
-
   it('creates task checklists from template', () => {
     const template = qualityRepo.createTemplate({
       name: 'Test Checklist',

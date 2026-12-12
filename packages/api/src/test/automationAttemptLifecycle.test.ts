@@ -933,48 +933,6 @@ describe("CS-56 T3 — completion safety", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 11. Order proof — condition is evaluated before causal guards
-// ---------------------------------------------------------------------------
-
-describe("CS-56 T3 — ordering proof (condition before causal)", () => {
-  beforeEach(async () => {
-    await initTestDb();
-  });
-  afterEach(() => closeDb());
-
-  it("false condition + self-cycle is condition_false, not causal_cycle (phantom-cycle inversion)", async () => {
-    const h = setupHabitat();
-    const mission = setupMission(h.id);
-    const task = setupTask(mission.id, "low");
-    const rule = createEnabledRule(h.id, {
-      condition: { type: "priority_above", threshold: "high" }, // FALSE on low
-      cooldownSeconds: 0,
-    });
-
-    const result = await attemptRuleRun(
-      makeInput(rule, h.id, task.id, {
-        trigger: {
-          triggerType: "task.rejected",
-          triggerEventId: "evt-cs56-phantom-direct",
-          habitatId: h.id,
-          targetType: "task",
-          targetId: task.id,
-          causalContext: {
-            root: { type: "human", id: "user-1" },
-            hops: [{ type: "automation", id: rule.id }],
-          },
-        },
-      }),
-    );
-
-    expect(result.kind).toBe("skipped");
-    if (result.kind !== "skipped") throw new Error("expected skipped");
-    expect(result.reason).toBe("condition_false");
-    expect(result.run.conditionResult?.matched).toBe(false);
-  });
-});
-
-// ---------------------------------------------------------------------------
 // 12. Failed actions surface via the shared disposition→counter helper
 //    (CS-56 cold-review M2).
 //

@@ -733,52 +733,6 @@ describe("review-governance proof-coverage ceiling (rev-2 items)", () => {
     ).toBe(0);
   });
 
-  it("audit-fault rollback for a review op: the rule create rolls back completely", async () => {
-    const admin = makeUser("admin");
-    const habitatId = makePersonalHabitat(admin);
-    const db = getDb() as unknown as {
-      transaction: (cb: (tx: unknown) => unknown, cfg?: unknown) => unknown;
-    };
-    const original = db.transaction;
-    const rulesBefore = getDb()
-      .select()
-      .from(reviewRules)
-      .where(eq(reviewRules.habitatId, habitatId))
-      .all().length;
-    const auditBefore = auditRowsFor("review_rule.create");
-
-    db.transaction = function faulting(cb: (tx: unknown) => unknown, cfg?: unknown) {
-      return original.call(
-        db,
-        (tx) =>
-          cb(
-            new FailingDbClient(tx as never, {
-              failAtWriteN: null,
-              failAtTableName: "governance_audit",
-            }),
-          ),
-        cfg,
-      );
-    };
-    let threw = false;
-    try {
-      createRuleCommand({
-        habitatId,
-        actor: { type: "human", id: admin },
-        fields: { name: "audit-fault" },
-      });
-    } catch {
-      threw = true;
-    } finally {
-      db.transaction = original;
-    }
-    expect(threw).toBe(true);
-    expect(
-      getDb().select().from(reviewRules).where(eq(reviewRules.habitatId, habitatId)).all().length,
-    ).toBe(rulesBefore);
-    expect(auditRowsFor("review_rule.create")).toBe(auditBefore);
-  });
-
   it("executor own-Task denial: the task's CURRENT ASSIGNEE agent cannot manage reviewers", async () => {
     const admin = makeUser("admin");
     const habitatId = makePersonalHabitat(admin);

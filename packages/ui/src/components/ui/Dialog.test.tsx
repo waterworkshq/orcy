@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { render, screen, fireEvent, cleanup } from "@testing-library/react";
+import '@testing-library/jest-dom/vitest';
 import React from "react";
 import { Dialog, DialogTitle } from "./Dialog.js";
 
@@ -204,18 +205,25 @@ describe("Dialog — focus trap (Tab / Shift+Tab)", () => {
     expect(document.activeElement).toBe(last);
   });
 
-  it("Tab inside the panel does not move focus outside", () => {
+  it("cancels forward Tab at the only focusable control and keeps focus there", () => {
     render(
-      <Dialog open onClose={vi.fn()}>
-        <DialogTitle>Inside</DialogTitle>
-        <input data-testid="only" />
-      </Dialog>,
+      <>
+        <Dialog open onClose={vi.fn()}>
+          <DialogTitle>Inside</DialogTitle>
+          <input data-testid="only" />
+        </Dialog>
+        <button>Outside</button>
+      </>,
     );
     const only = screen.getByTestId("only");
     only.focus();
-    fireEvent.keyDown(document, { key: "Tab" });
-    // Should cycle back to the only focusable inside the panel.
-    expect(document.activeElement).toBe(only);
+    expect(only).toHaveFocus();
+
+    const tab = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+    fireEvent(only, tab);
+
+    expect(tab.defaultPrevented).toBe(true);
+    expect(only).toHaveFocus();
   });
 });
 

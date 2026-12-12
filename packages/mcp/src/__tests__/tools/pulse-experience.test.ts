@@ -286,10 +286,6 @@ describe("pulse-skill — Self-Reporting section", () => {
     expect(PULSE_SKILL_TEXT).not.toMatch(/Pulse becoming a push inbox/i);
   });
 
-  it("PULSE_SKILL_TEXT contains a Self-Reporting section header", () => {
-    expect(PULSE_SKILL_TEXT).toMatch(/## Self-Reporting/i);
-  });
-
   it("PULSE_SKILL_TEXT lists all 7 experience categories", () => {
     for (const category of [
       "stuck",

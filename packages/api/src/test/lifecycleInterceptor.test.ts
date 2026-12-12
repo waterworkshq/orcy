@@ -592,31 +592,24 @@ describe("Lifecycle interceptor seams (Phase 4)", () => {
       const routes = captureRoutes();
       const handler = findRoute(routes, "/approve");
 
-      runPreSpy.mockReturnValueOnce(VETO);
-      const { taskId, agentId } = setupHabitatAndTask("submitted");
-
-      const request: any = {
+      const { taskId } = setupHabitatAndTask("submitted");
+      const request = {
         params: { id: taskId },
         body: {},
-        user: { id: "reviewer-1" },
-        // Principal extraction: authorizeTaskAction needs `request.user` to
-        // map to a human principal. Provide the assigned reviewer fields the
-        // middleware expects.
-        agent: undefined,
+        user: { id: "reviewer-1", role: "admin" },
       };
-      const reply: any = { code: vi.fn(() => reply), send: vi.fn(() => reply) };
+      const reply = { code: vi.fn(), send: vi.fn() };
 
-      let captured: any;
-      try {
-        await handler(request, reply);
-      } catch (err) {
-        captured = err;
-      }
-      // The route may bail at authorizeTaskAction OR reach the try/catch —
-      // either way the response is a 403. Assert only the status code.
-      expect(isAppError(captured)).toBe(true);
-      expect((captured as any).statusCode).toBe(403);
-      void agentId;
+      runPreSpy.mockReturnValueOnce(VETO);
+      await expect(handler(request, reply)).rejects.toMatchObject({
+        statusCode: 403,
+        code: "INTERCEPTOR_VETO",
+        details: { blockedBy: { reason: VETO.reason, details: VETO.details } },
+      });
+      expect(taskRepo.getTaskById(taskId)?.status).toBe("submitted");
+
+      await expect(handler(request, reply)).resolves.toMatchObject({ task: { id: taskId } });
+      expect(taskRepo.getTaskById(taskId)?.status).toBe("approved");
     });
   });
 });

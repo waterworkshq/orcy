@@ -543,7 +543,44 @@ describe("intent core — required precedence (N5)", () => {
   it("no override + no default ⇒ suppressed no_default (current)", () => {
     const habitatId = setupTeamHabitat([{ userId: "member-1", role: "member" }]);
     const r = enqueue(habitatId, [{ kind: "exact", recipients: [{ recipientType: "human", recipientId: "member-1" }] }]);
-    expect(r.suppressed[0].reason).toBe("no_default");
+    expect(r.suppressed).toEqual([
+      { recipientType: "human", recipientId: "member-1", reason: "no_default" },
+    ]);
+  });
+
+  it("plain matching default enqueues with an empty suppression receipt", () => {
+    const habitatId = setupTeamHabitat([{ userId: "member-1", role: "member" }]);
+    defaultSub(habitatId);
+
+    const result = enqueue(habitatId, [
+      { kind: "exact", recipients: [{ recipientType: "human", recipientId: "member-1" }] },
+    ]);
+
+    expect(result.outcome).toBe("enqueued");
+    expect(result.suppressed).toEqual([]);
+  });
+
+  it("enqueues an agent delivery for an Automation rule match", () => {
+    const habitatId = setupPersonalHabitat();
+    const agent = insertAgent("automation-recipient");
+    defaultSub(habitatId, "automation.rule_matched");
+
+    const result = enqueueNotificationWithIntents({
+      habitatId,
+      eventType: "automation.rule_matched",
+      sourceType: "automation",
+      severity: "info",
+      createdByType: "automation",
+      intents: [{ kind: "exact", recipients: [{ recipientType: "agent", recipientId: agent.id }] }],
+    });
+
+    expect(result.event).toMatchObject({
+      eventType: "automation.rule_matched",
+      createdByType: "automation",
+    });
+    expect(result.deliveries).toEqual([
+      expect.objectContaining({ recipientType: "agent", recipientId: agent.id }),
+    ]);
   });
 
   // GROUND: DESIGN §4 ("Channel selection is transport policy, not recipient identity" — override wins absent a required default); PRD N5.

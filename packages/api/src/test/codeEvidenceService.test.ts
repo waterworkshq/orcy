@@ -1,5 +1,6 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { initTestDb, closeDb } from "../db/index.js";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { initTestDb, closeDb, getDb } from "../db/index.js";
+import { codeChangedFiles } from "../db/schema/index.js";
 import * as codeEvidenceRepository from "../repositories/codeEvidenceRepository.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as columnRepo from "../repositories/column.js";
@@ -1357,9 +1358,26 @@ describe("Backfill", () => {
   });
 
   it("skips PRs with unresolvable habitat and adds warning", () => {
-    const result = backfillExistingCodeEvidence();
-
-    expect(result.warnings.length).toBe(0);
+    const { task } = seedHabitatWithRepo();
+    const pr = prRepo.createPullRequest({
+      taskId: task.id,
+      provider: "github",
+      repo: "org/repo",
+      prNumber: 501,
+      prUrl: "https://github.com/org/repo/pull/501",
+    });
+    const resolveHabitat = vi.spyOn(taskRepo, "getHabitatIdForTask").mockReturnValueOnce(null);
+    try {
+      expect(backfillExistingCodeEvidence()).toEqual({
+        prCount: 0,
+        pipelineCount: 0,
+        warnings: [`PR ${pr.id}: could not resolve habitat for task ${task.id}`],
+      });
+      expect(resolveHabitat).toHaveBeenCalledWith(task.id);
+      expect(getTaskCodeEvidence(task.id).summary.activeLinks).toBe(0);
+    } finally {
+      resolveHabitat.mockRestore();
+    }
   });
 
   it("does not duplicate evidence on repeated backfill", () => {
@@ -1492,7 +1510,7 @@ describe("Edge cases", () => {
     expect(result.links.length).toBe(3);
   });
 
-  it("handles changed files without errors", () => {
+  it("persists changed file paths and change details", () => {
     const { task } = seedHabitatWithRepo();
     const result = linkTaskCodeEvidence(
       task.id,
@@ -1506,6 +1524,12 @@ describe("Edge cases", () => {
     );
 
     expect(result.errors.length).toBe(0);
+    const files = getDb().select().from(codeChangedFiles).all();
+    expect(files).toHaveLength(2);
+    expect(files).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: "src/index.ts", changeType: "added", additions: 10, deletions: 0 }),
+      expect.objectContaining({ path: "src/old.ts", previousPath: "src/renamed.ts", changeType: "renamed" }),
+    ]));
   });
 
   it("agent actor uses agent_reported source for commits", () => {

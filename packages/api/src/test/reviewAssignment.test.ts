@@ -157,8 +157,11 @@ describe('matchRules', () => {
     reviewRuleRepo.create(habitatId, { name: 'Backend+High', matchDomain: 'backend', matchPriority: 'high' });
     reviewRuleRepo.create(habitatId, { name: 'Backend only', matchDomain: 'backend' });
 
+    reviewRuleRepo.create(habitatId, { name: 'Backend+Low', matchDomain: 'backend', matchPriority: 'low' });
+    reviewRuleRepo.create(habitatId, { name: 'Frontend+High', matchDomain: 'frontend', matchPriority: 'high' });
+
     const rules = matchRules(task.id, habitatId);
-    expect(rules).toHaveLength(2);
+    expect(rules.map((rule) => rule.name).sort()).toEqual(['Backend only', 'Backend+High']);
   });
 });
 

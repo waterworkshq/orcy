@@ -285,18 +285,6 @@ describe("BulkActionBar", () => {
   });
 
   describe("Bulk Move", () => {
-    it("shows column selection when move operation is selected", () => {
-      render(<BulkActionBar habitatId="board-1" />);
-
-      const operationSelect = screen.getAllByRole("combobox")[0];
-      fireEvent.change(operationSelect, { target: { value: "move" } });
-
-      // After switching to move, there should be a Move button visible
-      const buttons = screen.getAllByRole("button");
-      const moveButton = buttons.find((b) => b.textContent === "Move");
-      expect(moveButton).toBeTruthy();
-    });
-
     it("disables apply button when no target column is selected", () => {
       render(<BulkActionBar habitatId="board-1" />);
 
@@ -425,9 +413,9 @@ describe("BulkActionBar", () => {
       fireEvent.click(deleteButton!);
 
       await waitFor(() => {
-        // When delete fails, invalidateQueries should not be called
-        expect(mockInvalidateQueries).not.toHaveBeenCalled();
+        expect(notify.warning).toHaveBeenCalledWith("3 failed: Server error");
       });
+      expect(mockInvalidateQueries).not.toHaveBeenCalled();
     });
 
     it("handles update operation with error", async () => {
@@ -442,9 +430,9 @@ describe("BulkActionBar", () => {
       fireEvent.click(applyButton!);
 
       await waitFor(() => {
-        // When update fails, invalidateQueries should not be called
-        expect(mockInvalidateQueries).not.toHaveBeenCalled();
+        expect(notify.warning).toHaveBeenCalledWith("3 failed: Network error");
       });
+      expect(mockInvalidateQueries).not.toHaveBeenCalled();
     });
   });
 });

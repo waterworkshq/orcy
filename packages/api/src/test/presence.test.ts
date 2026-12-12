@@ -103,10 +103,17 @@ describe('Presence Module', () => {
     });
 
     setViewingTask('habitat-1', 'sess-1', 'task-42');
-    setViewingTask('habitat-1', 'sess-2', 'task-42');
+    setViewingTask('habitat-1', 'sess-2', 'task-43');
+    joinHabitat('habitat-2', {
+      sessionId: 'sess-3',
+      type: 'human',
+      habitatId: 'habitat-2',
+      userName: 'Carol',
+    });
+    setViewingTask('habitat-2', 'sess-3', 'task-42');
 
     const taskViewers = getTaskViewers('habitat-1', 'task-42');
-    expect(taskViewers).toHaveLength(2);
+    expect(taskViewers.map((viewer) => viewer.sessionId)).toEqual(['sess-1']);
   });
 
   it('should broadcast presence.summary after throttle delay', () => {

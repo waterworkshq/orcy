@@ -1,3 +1,7 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it, expect, expectTypeOf, vi } from "vitest";
 import type { ISessionManager, ICliDetector, ISessionUpdater } from "@orcy/shared/types";
 import { createSessionManager, createCliDetector } from "../src/factory.js";
@@ -58,16 +62,57 @@ describe("factory", () => {
       expect(sm.activeSessions).toEqual([]);
     });
 
-    it("forwards onSessionComplete callback to the constructed SessionManager", () => {
+    it("forwards onSessionComplete callback to the constructed SessionManager", async () => {
+      const dataDir = mkdtempSync(join(tmpdir(), "orcy-factory-"));
+      const repoPath = join(dataDir, "repo");
       const onComplete = vi.fn();
       const sm = createSessionManager({
         sessionUpdater: mockUpdater,
         apiUrl: "",
-        dataDir: "/tmp",
+        dataDir,
         sessionTimeoutSeconds: 600,
         onSessionComplete: onComplete,
       });
-      expect(sm).toBeInstanceOf(SessionManager);
+
+      try {
+        mkdirSync(repoPath);
+        execFileSync("git", ["init", "--quiet", "--template="], { cwd: repoPath });
+        execFileSync(
+          "git",
+          ["-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+            "-c", "commit.gpgSign=false", "commit", "--quiet", "--allow-empty",
+            "--no-verify", "-m", "fixture"],
+          { cwd: repoPath },
+        );
+        expect(sm).toBeInstanceOf(SessionManager);
+        const session = await sm.startSession(
+          {
+            task: {
+              id: "factory-task",
+              title: "Factory callback fixture",
+              description: null,
+              missionId: "mission-1",
+              habitatId: "habitat-1",
+              priority: "high",
+              requiredDomain: null,
+              requiredCapabilities: [],
+            },
+            worktreeSettings: { repoPath, branchPrefix: "task/", autoCleanup: true },
+          },
+          "agent-1",
+          "test-key",
+          "claude-code",
+          "/bin/true",
+        );
+
+        await vi.waitFor(() => expect(sm.getSession(session.id)).toBeUndefined());
+        expect(onComplete).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ id: session.id, status: "completed" }),
+        );
+      } finally {
+        await sm.shutdownAll();
+        rmSync(dataDir, { recursive: true, force: true });
+      }
     });
   });
 

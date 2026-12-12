@@ -31,7 +31,7 @@
  * (`services/scheduledTaskService.ts`) routes every schedule firing through
  * the Phase-2 reservation tx that composes them.
  */
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { closeDb, getDb, initTestDb } from "../db/index.js";
 import { scheduledOccurrences } from "../db/schema/index.js";
 import { eq } from "drizzle-orm";
@@ -245,19 +245,19 @@ describe("reserveOccurrenceWithClient — reservation + UNIQUE idempotency", () 
     );
   });
 
-  it("fast-path: re-reserve the same pair → already_exists (pre-check SELECT fires)", () => {
+  it("fast-path: re-reserving the same pair returns the existing row without inserting", () => {
     const first = reserveOccurrence(baseInput());
     expect(first.outcome).toBe("created");
 
-    const second = reserveOccurrence(baseInput());
-    expect(second.outcome).toBe("already_exists");
-    if (second.outcome !== "already_exists") return;
-    // The same row is returned verbatim — no new row, no side effect.
-    expect(second.occurrence.id).toBe(first.occurrence.id);
-
-    // **Failure mode**: if the pre-check SELECT was missing, every same-pair
-    // reserve would throw through the UNIQUE catch — `already_exists` proves
-    // the fast path resolved without an exception.
+    const db = getDb();
+    const insert = vi.spyOn(db, "insert");
+    try {
+      const second = reserveOccurrenceWithClient(db, baseInput());
+      expect(second).toEqual({ outcome: "already_exists", occurrence: first.occurrence });
+      expect(insert).not.toHaveBeenCalled();
+    } finally {
+      insert.mockRestore();
+    }
   });
 
   it("race path: pre-check miss + UNIQUE catch → already_exists (PreCheckMissClient)", () => {
@@ -1242,12 +1242,12 @@ describe("reads", () => {
   });
 
   it("list defaults to limit=100 when opts omitted (matches listByHabitatBetween)", () => {
-    // Seed 3 rows; default returns all 3 (under the 100 cap).
-    seedReserved({ scheduledTaskId: "def-1" });
-    seedReserved({ scheduledTaskId: "def-2" });
-    seedReserved({ scheduledTaskId: "def-3" });
-    const rows = listOccurrencesInStateWithClient(getDb(), "reserved");
-    expect(rows.length).toBe(3);
+    for (let index = 0; index < 101; index++) {
+      seedReserved({ scheduledTaskId: `default-page-${index}` });
+    }
+    const db = getDb();
+    expect(listOccurrencesInStateWithClient(db, "reserved", { limit: 101 })).toHaveLength(101);
+    expect(listOccurrencesInStateWithClient(db, "reserved")).toHaveLength(100);
   });
 });
 

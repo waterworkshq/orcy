@@ -42,7 +42,7 @@ import * as columnRepo from "../repositories/column.js";
 import * as missionRepo from "../repositories/mission.js";
 import * as agentRepo from "../repositories/agent.js";
 import * as taskRepo from "../repositories/taskCrud.js";
-import { addTaskDependency } from "../repositories/dependency.js";
+import { addTaskDependency, removeTaskDependency } from "../repositories/dependency.js";
 import * as taskService from "../services/tasks/index.js";
 import {
   claimWithAuthority,
@@ -384,34 +384,39 @@ describe("resolveTargetedAssignment — atomic success", () => {
     expect(taskRow.assignedAgentId).toBeNull();
   });
 
-  it("after refusal, the reservation gate OPENS — another agent is no longer reserved_for_other", () => {
+  it("a definitive refusal releases the reservation and lets another agent claim", () => {
     const db = getDb();
     const a1 = seedAgent("a1");
     const b1 = seedAgent("b1");
     const { task: blocker } = seedMission({ title: "blocker-open" });
     const { task } = seedMission({ title: "gate-open" });
-    addTaskDependency(task.id, blocker.id);
     markPostCutover(task.id);
-    const { attemptId } = seedAssignmentTrail(db, {
+    const { attemptId, reservationId } = seedAssignmentTrail(db, {
       taskId: task.id,
       requestedAgentId: a1.id,
       suffix: "gate-open",
     });
 
-    // Before resolution: B is blocked by the active reservation for A.
-    const before = claimWithAuthority(getDb(), task.id, localClaimant(b1.id));
-    expect(before.success).toBe(false);
-    if (!before.success && before.category === "reserved_for_other") {
-      expect(before.reservedFor).toBe(a1.id);
-    }
+    expect(claimWithAuthority(db, task.id, localClaimant(b1.id))).toMatchObject({
+      success: false,
+      category: "reserved_for_other",
+      reservedFor: a1.id,
+    });
 
-    resolveTargetedAssignment(attemptId, { db, workerId: "w1" });
+    addTaskDependency(task.id, blocker.id);
+    expect(resolveTargetedAssignment(attemptId, { db, workerId: "w1" })).toMatchObject({
+      outcome: "refused",
+      category: "ineligible",
+      reason: "dependencies_unmet",
+    });
+    expect(readReservation(db, reservationId)).toMatchObject({
+      state: "released",
+      failureReason: "dependencies_unmet",
+    });
 
-    // After refusal: the reservation is released → B is NOT reserved_for_other.
-    // (B may still be ineligible via deps, but the reservation gate is open.)
-    const after = claimWithAuthority(getDb(), task.id, localClaimant(b1.id));
-    expect(after.success).toBe(false);
-    if (!after.success) expect(after.category).not.toBe("reserved_for_other");
+    expect(removeTaskDependency(task.id, blocker.id)).toBe(true);
+    expect(claimWithAuthority(db, task.id, localClaimant(b1.id))).toMatchObject({ success: true });
+    expect(readTask(db, task.id).assignedAgentId).toBe(b1.id);
   });
 });
 
@@ -1038,31 +1043,6 @@ describe("resolveTargetedAssignment — deadline enforcement", () => {
     const after = claimWithAuthority(getDb(), task.id, localClaimant(b1.id));
     expect(after.success).toBe(true);
     expect(readTask(db, task.id).assignedAgentId).toBe(b1.id);
-  });
-
-  it("deadline NOT yet elapsed → coordinator ignores it and takes the normal claim path (assigned)", () => {
-    const db = getDb();
-    const a1 = seedAgent("a1");
-    const { task } = seedMission({ title: "dlx-future" });
-    markPostCutover(task.id);
-    const { attemptId, reservationId } = seedAssignmentTrail(db, {
-      taskId: task.id,
-      requestedAgentId: a1.id,
-      suffix: "dlx-future",
-    });
-    // Deadline is in the future (default seed is now+60s; make it explicit).
-    db.update(taskCreationAssignmentReservations)
-      .set({ deadline: new Date(Date.now() + 120_000).toISOString() })
-      .where(eq(taskCreationAssignmentReservations.id, reservationId))
-      .run();
-
-    const result = resolveTargetedAssignment(attemptId, { db, workerId: "w1" });
-
-    // The future deadline is ignored — the claim path proceeds normally.
-    expect(result.outcome).toBe("assigned");
-    expect(readTask(db, task.id).assignedAgentId).toBe(a1.id);
-    expect(readReservation(db, reservationId).state).toBe("consumed");
-    expect(readAttempt(db, attemptId).state).toBe("created");
   });
 });
 

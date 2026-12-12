@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { eq } from "drizzle-orm";
 import { getDb, closeDb, initTestDb } from "../db/index.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as taskRepo from "../repositories/task.js";
@@ -172,7 +173,9 @@ describe("getTasksByHabitatId — hasUnmetWorkflowGates filter", () => {
     const taskA = createTask("Task A");
     const taskB = createTask("Task B");
 
+    const taskC = createTask("Task C");
     const db = getDb();
+    db.update(tasks).set({ status: "in_progress" }).where(eq(tasks.id, taskC.id)).run();
     const wfId = `wf-${Math.random().toString(36).slice(2, 10)}`;
     db.insert(workflows)
       .values({
@@ -186,14 +189,18 @@ describe("getTasksByHabitatId — hasUnmetWorkflowGates filter", () => {
 
     createWorkflowGate(wfId, taskA.id, taskB.id, false);
 
+    createWorkflowGate(wfId, taskA.id, taskC.id, false);
+    expect(getTasksByHabitatId(habitatId, { hasUnmetWorkflowGates: true }).tasks.map((t) => t.id))
+      .toEqual(expect.arrayContaining([taskB.id, taskC.id]));
+
     const result = getTasksByHabitatId(habitatId, {
       hasUnmetWorkflowGates: true,
       status: "pending",
     });
 
     const taskIds = result.tasks.map((t) => t.id);
-    expect(taskIds).toContain(taskB.id);
-    expect(taskIds).not.toContain(taskA.id);
+    expect(taskIds).toEqual([taskB.id]);
+    expect(result.total).toBe(1);
   });
 
   it("handles tasks with no workflow gates at all", () => {

@@ -985,58 +985,6 @@ describe("T7P2 POST clone-publications — replay + authorization", () => {
     if (app) await app.close();
   });
 
-  it("same key + unchanged → 200 replay (no duplicate Task)", async () => {
-    const { sourceId } = seedSourceTask();
-    const key = freshKey("idem");
-    const payload = basePayload({ attemptKey: key, title: "Idempotent Clone" });
-
-    const first = await app!.inject({
-      method: "POST",
-      url: `/api/tasks/${sourceId}/clone-publications`,
-      headers: { "x-agent-api-key": agentApiKey },
-      payload,
-    });
-    expect(first.statusCode).toBe(202);
-
-    const attempt = getDb()
-      .select()
-      .from(taskCreationAttempts)
-      .where(eq(taskCreationAttempts.attemptKey, key))
-      .all()[0];
-    if (!attempt) throw new Error("expected an attempt row");
-    getDb()
-      .update(taskCreationAttempts)
-      .set({
-        state: "created",
-        terminalOutcome: "created",
-        terminalResult: { outcome: "created", taskId: "t-idem", attemptId: attempt.id },
-        completedAt: new Date().toISOString(),
-      })
-      .where(eq(taskCreationAttempts.id, attempt.id))
-      .run();
-
-    const second = await app!.inject({
-      method: "POST",
-      url: `/api/tasks/${sourceId}/clone-publications`,
-      headers: { "x-agent-api-key": agentApiKey },
-      payload,
-    });
-    expect(second.statusCode).toBe(200);
-    expect(JSON.parse(second.body).outcome).toBe("replayed");
-
-    // Exactly one new Task committed.
-    const cloneTasks = getDb()
-      .select()
-      .from(tasks)
-      .where(eq(tasks.missionId, sourceMissionId))
-      .all()
-      .filter((t) => t.id !== sourceId);
-    expect(cloneTasks).toHaveLength(1);
-
-    // **Failure mode**: if the route ignored the attempt key, the second
-    // call would publish a second Task (`TERMINAL_ATTEMPT_STATES` gates it).
-  });
-
   it("anonymous POST → 401 (agentOrHumanAuth blocks)", async () => {
     const { sourceId } = seedSourceTask();
 

@@ -594,7 +594,7 @@ describe("AgentsPage", () => {
     expect(screen.queryByText("Working on:")).toBeNull();
   });
 
-  it("agent stats load independently when one fails", () => {
+  it("shows the healthy Agent's metrics when another Agent's stats query fails", () => {
     const agents = [
       makeAgent({ id: "a1", name: "Agent 1" }),
       makeAgent({ id: "a2", name: "Agent 2" }),
@@ -607,5 +607,11 @@ describe("AgentsPage", () => {
 
     expect(screen.getByText("Agent 1")).toBeTruthy();
     expect(screen.getByText("Agent 2")).toBeTruthy();
+    expect(screen.queryByTestId("metrics-toggle-a2")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("metrics-toggle-a1"));
+
+    expect(screen.getByText("Completed:").parentElement?.textContent).toBe("Completed:10");
+    expect(screen.queryByTestId("metrics-toggle-a2")).toBeNull();
   });
 });

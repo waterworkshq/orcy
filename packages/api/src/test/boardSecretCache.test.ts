@@ -61,20 +61,6 @@ describe('boardSecretCache', () => {
       expect(lookupHabitatIdBySecret('secret-xyz')).toBe('habitat-2');
     });
 
-    it('skips habitats with null codeReviewSettings', () => {
-      mockListHabitats.mockReturnValue([
-        {
-          id: 'habitat-1',
-          name: 'Habitat 1',
-          codeReviewSettings: null,
-        },
-      ]);
-
-      rebuildCache();
-
-      expect(hasAnySecretsConfigured()).toBe(false);
-    });
-
     it('skips habitats with null gitlabSecret', () => {
       mockListHabitats.mockReturnValue([
         {

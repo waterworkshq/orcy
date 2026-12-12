@@ -4,6 +4,7 @@ import * as habitatRepo from "../repositories/habitat.js";
 import * as columnRepo from "../repositories/column.js";
 import * as missionRepo from "../repositories/mission.js";
 import * as wikiPageRepo from "../repositories/wikiPage.js";
+import * as wikiPageLinkRepo from "../repositories/wikiPageLink.js";
 import * as wikiPageVersionRepo from "../repositories/wikiPageVersion.js";
 import * as wikiCoverageRepo from "../repositories/wikiCoverage.js";
 import * as wikiService from "../services/wikiService.js";
@@ -122,13 +123,21 @@ describe("wikiService.createPage", () => {
 
   it("does not collide when titles slugify the same under different parents", () => {
     const { habitat } = setupHabitat();
-    const root = wikiService.createPage(habitat.id, { title: "Root", content: "" }, "human-1");
+    const root = wikiService.createPage(habitat.id, { title: "Same", content: "" }, "human-1");
+    const otherRoot = wikiService.createPage(habitat.id, { title: "Other", content: "" }, "human-1");
     const child = wikiService.createPage(
       habitat.id,
       { title: "Same", content: "", parentId: root.id },
       "human-1",
     );
-    expect(child.slug).toBe("same");
+    const otherChild = wikiService.createPage(
+      habitat.id,
+      { title: "Same", content: "", parentId: otherRoot.id },
+      "human-1",
+    );
+    expect(root).toMatchObject({ slug: "same", parentId: null });
+    expect(child).toMatchObject({ slug: "same", parentId: root.id });
+    expect(otherChild).toMatchObject({ slug: "same", parentId: otherRoot.id });
   });
 
   it("accepts tags at creation", () => {
@@ -144,20 +153,32 @@ describe("wikiService.createPage", () => {
 
 describe("wikiService.getPage", () => {
   it("returns the page with resolved (dangling-tagged) links", () => {
-    const { habitat } = setupHabitat();
+    const { habitat, col } = setupHabitat();
     const page = wikiService.createPage(habitat.id, { title: "P", content: "" }, "human-1");
-    wikiPageRepo.create({
-      habitatId: habitat.id,
-      slug: "other",
-      title: "Other",
-      content: "",
+    expect(wikiService.getPage(page.id).links).toEqual([]);
+
+    const mission = seedMission(habitat.id, col.id);
+    const liveLink = wikiPageLinkRepo.create({
+      pageId: page.id,
+      targetType: "mission",
+      targetId: mission.id,
       createdBy: "human-1",
-      lastUpdatedBy: "human-1",
+    });
+    const danglingLink = wikiPageLinkRepo.create({
+      pageId: page.id,
+      targetType: "mission",
+      targetId: "missing-mission",
+      createdBy: "human-1",
     });
 
     const fetched = wikiService.getPage(page.id);
     expect(fetched.id).toBe(page.id);
-    expect(fetched.links).toEqual([]);
+    expect(fetched.links.toSorted((a, b) => a.id.localeCompare(b.id))).toEqual(
+      [
+        { ...liveLink, dangling: false },
+        { ...danglingLink, dangling: true },
+      ].sort((a, b) => a.id.localeCompare(b.id)),
+    );
   });
 
   it("throws 404 when the page is missing", () => {
@@ -166,13 +187,27 @@ describe("wikiService.getPage", () => {
 });
 
 describe("wikiService.listPages", () => {
-  it("delegates to the repo with the provided filters", () => {
+  it("lists only root pages or children of the requested parent", () => {
     const { habitat } = setupHabitat();
-    wikiService.createPage(habitat.id, { title: "A", content: "" }, "human-1");
+    const a = wikiService.createPage(habitat.id, { title: "A", content: "" }, "human-1");
     const b = wikiService.createPage(habitat.id, { title: "B", content: "" }, "human-1");
-    const list = wikiService.listPages(habitat.id, { parentId: null });
-    expect(list.map((p) => p.id).toSorted()).toEqual([b.id, list[0].id].toSorted());
-    expect(list.every((p) => p.parentId === null)).toBe(true);
+    const child = wikiService.createPage(
+      habitat.id,
+      { title: "Child of A", content: "", parentId: a.id },
+      "human-1",
+    );
+    wikiService.createPage(
+      habitat.id,
+      { title: "Child of B", content: "", parentId: b.id },
+      "human-1",
+    );
+
+    const roots = wikiService.listPages(habitat.id, { parentId: null });
+    expect(roots.map((p) => p.id).toSorted()).toEqual([a.id, b.id].toSorted());
+    expect(roots.every((p) => p.parentId === null)).toBe(true);
+    expect(wikiService.listPages(habitat.id, { parentId: a.id }).map((p) => p.id)).toEqual([
+      child.id,
+    ]);
   });
 });
 

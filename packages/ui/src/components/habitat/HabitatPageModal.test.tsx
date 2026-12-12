@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, cleanup } from "@testing-library/react";
+import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { HabitatPage } from "./HabitatPage.js";
 
@@ -40,11 +40,19 @@ vi.mock("../../components/layout/DrawerBridgeContext.js", () => ({
   DrawerBridgeProvider: ({ children }: any) => children,
 }));
 
+const mockNavigate = vi.fn();
+
+vi.mock("./DependencyGraphModal.js", () => ({
+  DependencyGraphModal: ({ onSelectMission }: { onSelectMission: (id: string) => void }) => (
+    <button onClick={() => onSelectMission("mission-from-graph")}>Select graph mission</button>
+  ),
+}));
+
 vi.mock("react-router-dom", () => ({
   useParams: vi.fn(() => ({ habitatId: "board-1" })),
   useSearchParams: vi.fn(() => [new URLSearchParams(), vi.fn()]),
   Link: ({ children, ...props }: any) => <a {...props}>{children}</a>,
-  useNavigate: vi.fn(() => vi.fn()),
+  useNavigate: () => mockNavigate,
   useLocation: vi.fn(() => ({ pathname: "/board/board-1", search: "", hash: "", state: null })),
 }));
 
@@ -159,14 +167,15 @@ describe("HabitatPage Modal Integration", () => {
     expect(screen.queryByTestId("task-detail-panel")).toBeNull();
   });
 
-  it("does not render feature drawer", () => {
+  it("navigates to the selected Mission and closes the dependency graph", async () => {
+    mockNavigate.mockClear();
     renderWithQC(<HabitatPage />);
-    expect(screen.queryByTestId("feature-detail-panel")).toBeNull();
-  });
 
-  it("keeps TaskDetailModal out of the HabitatPage subtree", () => {
-    modalStoreState.isOpen = false;
-    renderWithQC(<HabitatPage />);
-    expect(screen.queryByTestId("task-detail-modal")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /dependencies/i }));
+    const mission = await screen.findByRole("button", { name: "Select graph mission" });
+    fireEvent.click(mission);
+
+    expect(mockNavigate).toHaveBeenCalledExactlyOnceWith("/missions/mission-from-graph");
+    await waitFor(() => expect(mission.isConnected).toBe(false));
   });
 });

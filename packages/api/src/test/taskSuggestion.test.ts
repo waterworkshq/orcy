@@ -172,18 +172,5 @@ describe("taskSuggestion", () => {
 
       expect(result.suggestions).toHaveLength(2);
     });
-
-    it("scores the workflow-eligible candidates returned by the repository", () => {
-      vi.mocked(agentRepo.getAgentById).mockReturnValue(makeAgent() as any);
-      vi.mocked(taskRepo.getAvailableTasksForAgent).mockReturnValue([
-        makeTask({ id: "workflow-eligible" }) as any,
-      ]);
-      vi.mocked(missionRepo.getMissionById).mockReturnValue({ title: "M" } as any);
-
-      const result = getSuggestionsForAgent("h1", "agent-1");
-
-      expect(result.suggestions).toHaveLength(1);
-      expect(result.suggestions[0].taskId).toBe("workflow-eligible");
-    });
   });
 });

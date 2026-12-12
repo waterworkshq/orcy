@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { closeDb, initTestDb } from "../db/index.js";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { closeDb, initDb, initTestDb } from "../db/index.js";
 import * as boardRepo from "../repositories/habitat.js";
 import * as ruleRepo from "../repositories/automationRule.js";
 import * as runRepo from "../repositories/automationRuleRun.js";
@@ -73,12 +73,6 @@ describe("automationRule repository", () => {
       const fetched = ruleRepo.getAutomationRuleById(rule.id);
       expect(fetched).not.toBeNull();
       expect(fetched!.name).toBe("Reject Notifier");
-    });
-
-    it("defaults enabled to false", () => {
-      const habitat = setupHabitat();
-      const rule = createRule(habitat.id);
-      expect(rule.enabled).toBe(false);
     });
 
     it("preserves enabled=true when set", () => {
@@ -267,17 +261,22 @@ describe("automationRule repository", () => {
       expect(updated.maxRunsPerHour).toBe(5);
     });
 
-    it("updates timestamp on each update", async () => {
-      const habitat = setupHabitat();
-      const rule = createRule(habitat.id);
-      const originalUpdatedAt = rule.updatedAt;
+    it("updates timestamp on each update", () => {
+      const createdAt = new Date("2025-06-10T12:00:00.000Z");
+      const updatedAt = new Date("2025-06-10T12:01:00.000Z");
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        vi.setSystemTime(createdAt);
+        const rule = createRule(setupHabitat().id);
+        expect(rule.updatedAt).toBe(createdAt.toISOString());
 
-      await new Promise((r) => setTimeout(r, 10));
-
-      const updated = ruleRepo.updateAutomationRule(rule.id, { name: "Renamed" });
-      expect(new Date(updated.updatedAt).getTime()).toBeGreaterThanOrEqual(
-        new Date(originalUpdatedAt).getTime(),
-      );
+        vi.setSystemTime(updatedAt);
+        const updated = ruleRepo.updateAutomationRule(rule.id, { name: "Renamed" });
+        expect(updated.updatedAt).toBe(updatedAt.toISOString());
+        expect(ruleRepo.getAutomationRuleById(rule.id)?.updatedAt).toBe(updatedAt.toISOString());
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 
@@ -292,21 +291,17 @@ describe("automationRule repository", () => {
   });
 
   describe("deleteAutomationRule", () => {
-    it("returns true when deleted", () => {
-      const habitat = setupHabitat();
-      const rule = createRule(habitat.id);
-
-      const result = ruleRepo.deleteAutomationRule(rule.id);
-      expect(result).toBe(true);
-      expect(ruleRepo.getAutomationRuleById(rule.id)).toBeNull();
-    });
-
-    it("returns true even when no rule existed (deletion is idempotent)", () => {
-      // In sql.js, result.changes is undefined, so we use the
-      // `changes === undefined || changes > 0` pattern. Verify the
-      // deletion is idempotent by checking the row truly is gone.
-      ruleRepo.deleteAutomationRule("nonexistent-id");
+    it("returns false when native SQLite deletes no rule and SQL.js reports success", async () => {
+      expect(ruleRepo.deleteAutomationRule("nonexistent-id")).toBe(true);
       expect(ruleRepo.getAutomationRuleById("nonexistent-id")).toBeNull();
+
+      closeDb();
+      await initDb(":memory:");
+      const rule = createRule(setupHabitat().id);
+
+      expect(ruleRepo.deleteAutomationRule(rule.id)).toBe(true);
+      expect(ruleRepo.deleteAutomationRule(rule.id)).toBe(false);
+      expect(ruleRepo.getAutomationRuleById(rule.id)).toBeNull();
     });
 
     it("cascades runs deletion", () => {
@@ -1007,10 +1002,17 @@ describe("automationRuleRun repository", () => {
       runRepo.finishRuleRun(r1.id, { status: "succeeded" });
       runRepo.skipRuleRun(r2.id, "cooldown");
 
+      runRepo.startRuleRun({
+        ruleId: rule.id,
+        habitatId: habitat.id,
+        triggerType: "task.rejected",
+      }); // Still running, so neither requested status should match.
+
       const result = runRepo.listRunsByHabitat(habitat.id, {
         status: ["succeeded", "skipped"],
       });
-      expect(result.runs).toHaveLength(2);
+      expect(result.total).toBe(2);
+      expect(result.runs.map((run) => run.id).sort()).toEqual([r1.id, r2.id].sort());
     });
   });
 

@@ -15,21 +15,6 @@ describe('LoginForm', () => {
     cleanup();
   });
 
-  it('renders username and password input fields', () => {
-    const onSubmit = vi.fn();
-    render(<LoginForm onSubmit={onSubmit} error={null} />, { wrapper: MemoryRouter });
-
-    expect(screen.getByLabelText('Username')).toBeInTheDocument();
-    expect(screen.getByLabelText('Password')).toBeInTheDocument();
-  });
-
-  it('shows ORCY POD branding in parent context', () => {
-    const onSubmit = vi.fn();
-    render(<LoginForm onSubmit={onSubmit} error={null} />, { wrapper: MemoryRouter });
-
-    expect(screen.getByRole('button', { name: 'Sign In' })).toBeInTheDocument();
-  });
-
   it('uses design-system classes for input fields', () => {
     const onSubmit = vi.fn();
     render(<LoginForm onSubmit={onSubmit} error={null} />, { wrapper: MemoryRouter });

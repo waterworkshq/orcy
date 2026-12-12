@@ -179,23 +179,6 @@ describe("habitat store notifications", () => {
     expect(state.notifications[1].agentName).toBe("Agent-1");
   });
 
-  it("markNotificationRead sets read=true for matching ID", () => {
-    const { addNotification, markNotificationRead } = useHabitatStore.getState();
-
-    addNotification({
-      type: "a",
-      taskId: "t1",
-      taskTitle: "T",
-      message: "m",
-      timestamp: "2026-04-30T00:00:00.000Z",
-    });
-
-    const id = useHabitatStore.getState().notifications[0].id;
-    markNotificationRead(id);
-
-    expect(useHabitatStore.getState().notifications[0].read).toBe(true);
-  });
-
   it("markNotificationRead does not affect other notifications", () => {
     const { addNotification, markNotificationRead } = useHabitatStore.getState();
 

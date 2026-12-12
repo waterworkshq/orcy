@@ -1,6 +1,7 @@
-import { beforeEach, describe, it, expect, vi } from "vitest";
+import { beforeEach, describe, it, expect, onTestFinished, vi } from "vitest";
 
-vi.mock("../db/index.js", () => {
+vi.mock("../db/index.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../db/index.js")>();
   const insertRun = vi.fn();
   const insertValues = vi.fn(() => ({ run: insertRun }));
   const insertFn = vi.fn(() => ({ values: insertValues }));
@@ -24,38 +25,8 @@ vi.mock("../db/index.js", () => {
     update: updateFn,
     delete: deleteFn,
   };
-  return { getDb: vi.fn(() => mockDb) };
+  return { ...actual, getDb: vi.fn(() => mockDb) };
 });
-
-vi.mock("../db/schema/index.js", () => ({
-  habitats: { id: "id", name: "name" },
-  webhookSubscriptions: {
-    id: "id",
-    habitatId: "habitatId",
-    name: "name",
-    url: "url",
-    secret: "secret",
-    events: "events",
-    headers: "headers",
-    format: "format",
-    enabled: "enabled",
-    createdAt: "createdAt",
-    updatedAt: "updatedAt",
-  },
-  webhookDeliveries: {
-    id: "id",
-    subscriptionId: "subscriptionId",
-    eventType: "eventType",
-    payload: "payload",
-    status: "status",
-    statusCode: "statusCode",
-    responseBody: "responseBody",
-    attempts: "attempts",
-    lastAttemptAt: "lastAttemptAt",
-    nextRetryAt: "nextRetryAt",
-    createdAt: "createdAt",
-  },
-}));
 
 vi.mock("../repositories/task.js", () => ({
   getTaskById: vi.fn(),
@@ -69,7 +40,8 @@ vi.mock("../plugins/pluginManager.js", () => ({
   getFormatterHandler: vi.fn(() => undefined),
 }));
 
-import { getDb } from "../db/index.js";
+import { closeDb, getDb, initTestDb } from "../db/index.js";
+import { habitats, webhookDeliveries } from "../db/schema/index.js";
 import {
   createWebhookSubscription,
   getWebhookSubscriptions,
@@ -79,7 +51,15 @@ import {
   rotateWebhookSecret,
   getDeliveriesForSubscription,
 } from "../services/webhookDispatcher.js";
-import { generateSecret, signPayload } from "../utils/webhookSigning.js";
+import { signPayload } from "../utils/webhookSigning.js";
+
+async function useStoredRows() {
+  onTestFinished(() => closeDb());
+  const db = await initTestDb();
+  if (!db) throw new Error("Webhook test database failed to initialize");
+  vi.mocked(getDb).mockReturnValue(db);
+  return db;
+}
 
 describe("webhookDispatcher — integration", () => {
   beforeEach(() => {
@@ -115,13 +95,21 @@ describe("webhookDispatcher — integration", () => {
       expect(result).toEqual([{ id: "1", name: "a" }]);
     });
 
-    it("returns global only when null", () => {
-      const mockDb = getDb();
-      (mockDb.select as ReturnType<typeof vi.fn>).mockReturnValue({
-        from: vi.fn(() => ({ where: vi.fn(() => ({ all: vi.fn(() => []) })) })),
-      });
-      getWebhookSubscriptions(null);
-      expect(mockDb.select).toHaveBeenCalled();
+    it("returns global only when null", async () => {
+      const db = await useStoredRows();
+      const habitatId = "unrelated-synthetic-id";
+      db.insert(habitats).values({ id: habitatId, name: "Test Habitat" }).run();
+      const global = createWebhookSubscription(
+        null, "Global Hook", "https://example.com/global", "standard", ["task.created"], {},
+      );
+      const scoped = createWebhookSubscription(
+        habitatId, "Scoped Hook", "https://example.com/scoped", "standard", ["task.created"], {},
+      );
+
+      expect(getWebhookSubscriptions().map(({ id }) => id).sort()).toEqual(
+        [global.id, scoped.id].sort(),
+      );
+      expect(getWebhookSubscriptions(null).map(({ id }) => id)).toEqual([global.id]);
     });
   });
 
@@ -153,27 +141,15 @@ describe("webhookDispatcher — integration", () => {
       expect(updateWebhookSubscription("missing", { name: "x" })).toBe(false);
     });
 
-    it("returns true and updates when found", () => {
-      const mockDb = getDb();
-      const mockSub = {
-        id: "sub-1",
-        name: "old",
-        url: "http://a",
-        format: "standard",
-        events: [],
-        headers: {},
-        enabled: 1,
-      };
-      (mockDb.select as ReturnType<typeof vi.fn>)
-        .mockReturnValueOnce({
-          from: vi.fn(() => ({ where: vi.fn(() => ({ get: vi.fn(() => mockSub) })) })),
-        })
-        .mockReturnValueOnce({
-          from: vi.fn(() => ({ where: vi.fn(() => ({ get: vi.fn(() => mockSub) })) })),
-        });
-      const setMock = vi.fn(() => ({ where: vi.fn(() => ({ run: vi.fn() })) }));
-      (mockDb.update as ReturnType<typeof vi.fn>).mockReturnValue({ set: setMock });
-      expect(updateWebhookSubscription("sub-1", { name: "new" })).toBe(true);
+    it("returns true and updates when found", async () => {
+      await useStoredRows();
+      const { id } = createWebhookSubscription(
+        null, "old", "https://example.com/hook", "standard", ["task.created"], {},
+      );
+
+      expect(getWebhookSubscriptionById(id)?.name).toBe("old");
+      expect(updateWebhookSubscription(id, { name: "new" })).toBe(true);
+      expect(getWebhookSubscriptionById(id)?.name).toBe("new");
     });
   });
 
@@ -217,29 +193,25 @@ describe("webhookDispatcher — integration", () => {
   });
 
   describe("getDeliveriesForSubscription", () => {
-    it("queries with correct limit", () => {
-      const mockDb = getDb();
-      const allMock = vi.fn(() => []);
-      (mockDb.select as ReturnType<typeof vi.fn>).mockReturnValue({
-        from: vi.fn(() => ({
-          where: vi.fn(() => ({
-            orderBy: vi.fn(() => ({
-              limit: vi.fn(() => ({ all: allMock })),
-            })),
-          })),
-        })),
-      });
-      const result = getDeliveriesForSubscription("sub-1", 10);
-      expect(result).toEqual([]);
+    it("returns the requested number of newest deliveries", async () => {
+      const db = await useStoredRows();
+      const { id: subscriptionId } = createWebhookSubscription(
+        null, "Test Hook", "https://example.com/hook", "standard", ["task.created"], {},
+      );
+      db.insert(webhookDeliveries).values([
+        { id: "oldest", subscriptionId, eventType: "task.created", payload: "{}", createdAt: "2026-01-01T00:00:00Z" },
+        { id: "newest", subscriptionId, eventType: "task.created", payload: "{}", createdAt: "2026-01-03T00:00:00Z" },
+        { id: "middle", subscriptionId, eventType: "task.created", payload: "{}", createdAt: "2026-01-02T00:00:00Z" },
+      ]).run();
+
+      expect(getDeliveriesForSubscription(subscriptionId, 1).map(({ id }) => id)).toEqual(["newest"]);
+      expect(getDeliveriesForSubscription(subscriptionId, 2).map(({ id }) => id)).toEqual([
+        "newest", "middle",
+      ]);
     });
   });
 
   describe("signing integration", () => {
-    it("generateSecret produces valid hex", () => {
-      const secret = generateSecret();
-      expect(secret).toMatch(/^[0-9a-f]{64}$/);
-    });
-
     it("signPayload produces sha256 prefixed hex", () => {
       const sig = signPayload("test", "secret");
       expect(sig).toMatch(/^sha256=[0-9a-f]{64}$/);

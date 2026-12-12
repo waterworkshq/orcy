@@ -1,6 +1,6 @@
 import React from "react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, cleanup, waitFor, fireEvent } from "@testing-library/react";
+import { render, screen, cleanup, waitFor, fireEvent, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MissionDetailPage } from "./MissionDetailPage.js";
@@ -426,7 +426,9 @@ describe("MissionDetailPage", () => {
     renderWithProviders();
 
     await waitFor(() => {
-      expect(screen.getByText("My Feature")).toBeTruthy();
+      const heading = within(screen.getByRole("heading", { level: 1, name: /My Feature/ }));
+      expect(heading.getByText("My Feature")).toBeTruthy();
+      expect(heading.getByText("In Progress").getAttribute("data-variant")).toBe("in_progress");
     });
   });
 
@@ -506,7 +508,7 @@ describe("MissionDetailPage", () => {
     });
   });
 
-  it("renders read-only kanban with 4 columns", async () => {
+  it("renders Task cards in their four Kanban columns", async () => {
     const feature = makeMission({ id: "feat-123" });
     const tasks = [
       makeTask({ id: "task-1", missionId: "feat-123", status: "pending", title: "Pending Task" }),
@@ -534,11 +536,20 @@ describe("MissionDetailPage", () => {
 
     renderWithProviders();
 
-    await waitFor(() => {
-      expect(screen.getAllByText("Pending Task").length).toBeGreaterThanOrEqual(1);
-      expect(screen.getAllByText("Active Task").length).toBeGreaterThanOrEqual(1);
-      expect(screen.getAllByText("Review Task").length).toBeGreaterThanOrEqual(1);
-      expect(screen.getAllByText("Done Task").length).toBeGreaterThanOrEqual(1);
+    const kanbanTitle = await screen.findByText("Task Kanban");
+    const columns = Array.from(kanbanTitle.parentElement?.nextElementSibling?.children ?? []);
+    expect(columns).toHaveLength(4);
+
+    const expectedColumns = [
+      ["Pending", "Pending Task"],
+      ["In Progress", "Active Task"],
+      ["Review", "Review Task"],
+      ["Done", "Done Task"],
+    ];
+    expectedColumns.forEach(([label, title], index) => {
+      const column = columns[index] as HTMLElement;
+      expect(within(column.firstElementChild as HTMLElement).getByText(label)).toBeTruthy();
+      expect(within(column).getByRole("button", { name: new RegExp(title) })).toBeTruthy();
     });
   });
 

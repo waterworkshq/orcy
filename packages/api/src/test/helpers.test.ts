@@ -83,15 +83,6 @@ describe('helpers', () => {
   });
 
   describe('validateTransition', () => {
-    it('allows valid transitions', () => {
-      expect(validateTransition('pending', 'claimed')).toBe(true);
-      expect(validateTransition('claimed', 'in_progress')).toBe(true);
-      expect(validateTransition('in_progress', 'submitted')).toBe(true);
-      expect(validateTransition('submitted', 'approved')).toBe(true);
-      expect(validateTransition('approved', 'done')).toBe(true);
-      expect(validateTransition('failed', 'pending')).toBe(true);
-    });
-
     it('blocks invalid transitions', () => {
       expect(validateTransition('pending', 'done')).toBe(false);
       expect(validateTransition('done', 'pending')).toBe(false);

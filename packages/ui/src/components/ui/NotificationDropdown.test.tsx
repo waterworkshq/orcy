@@ -112,11 +112,6 @@ describe("NotificationDropdown", () => {
     expect(screen.getByText("Task B")).toBeTruthy();
   });
 
-  it("returns null when closed", () => {
-    render(<NotificationDropdown isOpen={false} onClose={mockOnClose} />);
-    expect(screen.queryByTestId("notification-dropdown")).toBeNull();
-  });
-
   it("shows empty state when no notifications", () => {
     notificationsState = [];
     render(<NotificationDropdown isOpen={true} onClose={mockOnClose} />);

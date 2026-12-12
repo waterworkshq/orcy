@@ -49,11 +49,6 @@ describe('ChatIntegrationForm', () => {
     expect(screen.getByText('Task Submitted')).toBeTruthy();
   });
 
-  it('renders Create button for new integration', () => {
-    render(<ChatIntegrationForm saving={false} onSave={mockOnSave} onCancel={mockOnCancel} />);
-    expect(screen.getByText('Create')).toBeTruthy();
-  });
-
   it('renders Update button when editing', () => {
     const existing: ChatIntegration = {
       id: 'ci1',

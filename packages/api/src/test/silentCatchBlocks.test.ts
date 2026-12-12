@@ -311,19 +311,30 @@ describe("Silent catch block remediation", () => {
     });
   });
 
-  describe("db/index.ts - closeDb logging pattern", () => {
-    it("logs error via logger.error for database close failure", () => {
+  describe("db/index.ts - closeDb logging", () => {
+    it("logs error via logger.error for database close failure", async () => {
+      const dbModule = await vi.importActual<typeof import("../db/index.js")>("../db/index.js");
+      const fs = await vi.importActual<typeof import("fs")>("fs");
+      vi.mocked(readFileSync).mockImplementation(fs.readFileSync);
+      vi.mocked(existsSync).mockImplementation(fs.existsSync);
+      const db = await dbModule.initTestDb();
+      const { session: { client: connection } } = db as unknown as {
+        session: { client: { close: () => void } };
+      };
       const closeErr = new Error("close failed");
+      const close = vi.spyOn(connection, "close").mockImplementationOnce(() => { throw closeErr; });
       try {
-        throw closeErr;
-      } catch (err) {
-        logger.error({ err }, "Failed to close database connection");
+        expect(() => dbModule.closeDb()).not.toThrow();
+        expect(close).toHaveBeenCalledTimes(1);
+        expect(dbModule.isDatabaseInitialized()).toBe(false);
+        expect(logger.error).toHaveBeenCalledWith(
+          { err: closeErr },
+          "Failed to close database connection",
+        );
+      } finally {
+        close.mockRestore();
+        connection.close();
       }
-
-      expect(logger.error).toHaveBeenCalledWith(
-        { err: closeErr },
-        "Failed to close database connection",
-      );
     });
   });
 });

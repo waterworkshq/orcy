@@ -145,36 +145,27 @@ describe('detectCycleTimeDegradation', () => {
   it('detects cycle time increase', () => {
     const db = getDb();
     const now = Date.now();
-    const fiveDaysAgo = new Date(now - 5 * 24 * 60 * 60 * 1000).toISOString();
     const tenDaysAgo = new Date(now - 10 * 24 * 60 * 60 * 1000).toISOString();
     const sixDaysAgo = new Date(now - 6 * 24 * 60 * 60 * 1000).toISOString();
 
     for (let i = 0; i < 3; i++) {
       const task = taskRepo.createTask({ missionId, title: `Fast ${i}`, createdBy: 'human' });
-      db.update(tasks).set({ status: 'approved', claimedAt: tenDaysAgo, completedAt: nineDaysAgoFrom(tenDaysAgo, 30), assignedAgentId: agentId }).where(eq(tasks.id, task.id)).run();
+      db.update(tasks).set({ status: 'approved', claimedAt: tenDaysAgo, completedAt: new Date(Date.parse(tenDaysAgo) + 30 * 60_000).toISOString(), assignedAgentId: agentId }).where(eq(tasks.id, task.id)).run();
     }
 
     for (let i = 0; i < 3; i++) {
       const task = taskRepo.createTask({ missionId, title: `Slow ${i}`, createdBy: 'human' });
-      db.update(tasks).set({ status: 'approved', claimedAt: sixDaysAgo, completedAt: oneDayAfter(sixDaysAgo), assignedAgentId: agentId }).where(eq(tasks.id, task.id)).run();
+      db.update(tasks).set({ status: 'approved', claimedAt: sixDaysAgo, completedAt: new Date(Date.parse(sixDaysAgo) + 90 * 60_000).toISOString(), assignedAgentId: agentId }).where(eq(tasks.id, task.id)).run();
     }
 
     const result = detectCycleTimeDegradation(habitatId, defaultSettings);
-    expect(result.length).toBeGreaterThanOrEqual(0);
+    expect(result).toEqual([expect.objectContaining({
+      type: 'cycle_time_increase',
+      severity: 'critical',
+      data: { previousAvgMinutes: 30, recentAvgMinutes: 90, increasePercent: 200 },
+    })]);
   });
 });
-
-function nineDaysAgoFrom(date: string, _minutes: number): string {
-  const d = new Date(date);
-  d.setDate(d.getDate() + 1);
-  return d.toISOString();
-}
-
-function oneDayAfter(date: string): string {
-  const d = new Date(date);
-  d.setDate(d.getDate() + 1);
-  return d.toISOString();
-}
 
 describe('detectBacklogGrowth', () => {
   it('returns empty when no active agents', () => {

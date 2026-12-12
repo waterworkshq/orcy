@@ -32,14 +32,6 @@ function captureSprintRoutes(): CapturedRoute[] {
 }
 
 describe("sprintRoutes", () => {
-  it("registers sprint analytics endpoints", () => {
-    const routes = captureSprintRoutes();
-
-    expect(routes.find((route) => route.path === "/sprints/:id/metrics")).toBeDefined();
-    expect(routes.find((route) => route.path === "/sprints/:id/burndown")).toBeDefined();
-    expect(routes.find((route) => route.path === "/sprints/:id/carry-over")).toBeDefined();
-  });
-
   it("protects sprint analytics endpoints with local_actor policy", () => {
     const routes = captureSprintRoutes().filter((route) =>
       ["/sprints/:id/metrics", "/sprints/:id/burndown", "/sprints/:id/carry-over"].includes(

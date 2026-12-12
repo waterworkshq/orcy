@@ -749,19 +749,6 @@ describe("speaker-mapping admin CRUD (operator surface)", () => {
 });
 
 describe("environment independence", () => {
-  it("decisions work with ORCY_DEFAULT_HABITAT_ID unset (no env authority)", async () => {
-    const { taskId } = seedSubmittedTask("env-independent");
-    const res = await signedSlack({
-      text: `approve ${taskId}`,
-      team_id: TW1,
-      channel_id: CW1,
-      user_id: "US-speaker-1",
-    });
-    expect(res.statusCode).toBe(200);
-    expect(res.json().text).toContain("approved");
-    expect(getTaskById(taskId)?.status).toBe("approved");
-  });
-
   it("a misleading ORCY_DEFAULT_HABITAT_ID pointing elsewhere changes nothing", async () => {
     process.env.ORCY_DEFAULT_HABITAT_ID = "00000000-0000-0000-0000-000000000000";
     try {

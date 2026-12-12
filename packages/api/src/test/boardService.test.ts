@@ -111,9 +111,13 @@ describe("boardService", () => {
         columns: [],
         tasks: [],
       });
-      missionServiceMocks.listMissions.mockReturnValue({ missions: [], total: 0 });
+      const mission = { id: "m1", habitatId: "h1", title: "Active mission" };
+      missionServiceMocks.listMissions.mockReturnValue({ missions: [mission], total: 1 });
+
       const r = getHabitat("h1")!;
       expect(r.habitat.id).toBe("h1");
+      expect(missionServiceMocks.listMissions).toHaveBeenCalledWith("h1", { isArchived: false });
+      expect(r.missions).toEqual([mission]);
     });
   });
 

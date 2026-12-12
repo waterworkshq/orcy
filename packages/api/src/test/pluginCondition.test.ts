@@ -114,15 +114,27 @@ describe("v0.22.10 Automation Condition Plugins", () => {
   });
 
   it("plugin condition works inside OR composition", () => {
+    const handler = vi.fn<ConditionHandler>(() => ({
+      matched: false,
+      reason: "plugin declined",
+    }));
+    vi.spyOn(pluginManager, "getConditionHandler").mockReturnValue(handler);
     const result = evaluateCondition(
       {
         type: "or",
-        children: [{ type: "always" }, { type: "plugin", conditionId: "missing" }],
+        children: [
+          { type: "always" },
+          { type: "plugin", conditionId: "decline", params: { source: "or" } },
+        ],
       },
       makeCtx(),
     );
-    // OR: always=true → result=true regardless of plugin
     expect(result.matched).toBe(true);
+    expect(handler).toHaveBeenCalledExactlyOnceWith(expect.any(Object), { source: "or" });
+    expect(result.children).toEqual([
+      expect.objectContaining({ conditionType: "always", matched: true }),
+      { conditionType: "plugin", matched: false, reason: "plugin declined" },
+    ]);
   });
 
   it("plugin condition works inside NOT composition", () => {

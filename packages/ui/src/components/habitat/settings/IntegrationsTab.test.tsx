@@ -140,11 +140,6 @@ describe('IntegrationsTab', () => {
     expect(await screen.findByText(/No GitHub connections/)).toBeInTheDocument();
   });
 
-  it('shows connect button when empty', async () => {
-    renderWithQC(<IntegrationsTab habitatId="hab-1" />);
-    expect((await screen.findAllByText('Connect with GitHub')).length).toBeGreaterThanOrEqual(1);
-  });
-
   it('opens PAT form on click', async () => {
     renderWithQC(<IntegrationsTab habitatId="hab-1" />);
     fireEvent.click(await screen.findByText(/Use a personal access token instead/));

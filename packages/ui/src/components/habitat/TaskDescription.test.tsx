@@ -1,5 +1,5 @@
-import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { render, screen, cleanup } from '@testing-library/react';
 import { TaskDescription } from './TaskDescription.js';
 
 vi.mock('../ui/DetailCard.js', () => ({
@@ -9,15 +9,17 @@ vi.mock('../ui/DetailCard.js', () => ({
 }));
 
 vi.mock('../ui/MarkdownContent.js', () => ({
-  MarkdownContent: ({ content }: any) => <div>{content}</div>,
+  MarkdownContent: ({ content }: { content: string }) => <div data-testid="markdown-description">{content}</div>,
 }));
 
 vi.mock('../ui/RichTextEditor.js', () => ({
-  RichTextViewer: ({ content }: any) => <div>{content}</div>,
+  RichTextViewer: ({ content }: { content: string }) => <div data-testid="rich-text-description">{content}</div>,
   isHtmlContent: (s: string) => s.startsWith('<'),
 }));
 
 describe('TaskDescription', () => {
+  afterEach(cleanup);
+
   it('renders nothing when description is empty', () => {
     const { container } = render(<TaskDescription description="" />);
     expect(container.children.length).toBe(0);
@@ -25,11 +27,13 @@ describe('TaskDescription', () => {
 
   it('renders markdown description', () => {
     render(<TaskDescription description="Hello **world**" />);
-    expect(screen.getByText('Hello **world**')).toBeTruthy();
+    expect(screen.getByTestId('markdown-description').textContent).toBe('Hello **world**');
+    expect(screen.queryByTestId('rich-text-description')).toBeNull();
   });
 
   it('renders html description with RichTextViewer', () => {
     render(<TaskDescription description="<p>Hello</p>" />);
-    expect(screen.getByText('<p>Hello</p>')).toBeTruthy();
+    expect(screen.getByTestId('rich-text-description').textContent).toBe('<p>Hello</p>');
+    expect(screen.queryByTestId('markdown-description')).toBeNull();
   });
 });

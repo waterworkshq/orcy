@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { ExternalIssueBadge } from './ExternalIssueBadge.js';
 
@@ -41,7 +41,7 @@ describe('ExternalIssueBadge', () => {
   });
 
   it('shows warning icon when syncWarning is present', () => {
-    render(
+    const { container } = render(
       <ExternalIssueBadge
         links={[{
           id: 'link-2',
@@ -64,7 +64,9 @@ describe('ExternalIssueBadge', () => {
       />
     );
 
-    expect(screen.getByText(/closed/)).toBeInTheDocument();
+    const link = within(container).getByRole('link', { name: /acme\/repo#42/ });
+    expect(link.querySelector('svg.lucide-triangle-alert')).toBeInTheDocument();
+    expect(within(link).getByText(/closed/)).toBeInTheDocument();
   });
 
   it('renders multiple links', () => {

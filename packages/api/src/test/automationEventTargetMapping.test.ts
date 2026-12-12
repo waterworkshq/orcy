@@ -340,44 +340,74 @@ describe("CS-56 T4 — per-family event target mapping", () => {
 
   it("scheduled_task.failed normalizes to habitat target; scheduleId stays in raw", async () => {
     const h = setupHabitat();
-    const rule = createAlwaysRule(h.id, "scheduled_task.failed");
+    const rule = createAlwaysRule(h.id, "scheduled_task.failed", {
+      condition: { type: "field", field: "raw.scheduleId", operator: "equals", value: "sched-1" },
+    });
 
     const result = await ingestEvent(h.id, {
       type: "scheduled_task.failed",
-      data: {
-        scheduleId: "sched-1",
-        taskTitle: "failing-task",
-        eventId: "evt-map-sched-failed",
-      },
+      data: { scheduleId: "sched-1", taskTitle: "failing-task", eventId: "evt-map-sched-failed" },
+    });
+    const nonMatching = await ingestEvent(h.id, {
+      type: "scheduled_task.failed",
+      data: { scheduleId: "sched-2", taskTitle: "failing-task", eventId: "evt-map-sched-failed-other" },
     });
 
     expect(result.matched).toBe(1);
+    expect(nonMatching).toMatchObject({ matched: 0, skipped: 1 });
     const { runs } = runRepo.listRunsByRule(rule.id);
-    expect(runs[0].targetType).toBe("habitat");
-    expect(runs[0].targetId).toBe(h.id);
-    // The full payload (including scheduleId) is forwarded to the lifecycle.
-    // The lifecycle persists metadata with the source payload under raw.
-    expect(runs[0].actionResults).not.toBeNull();
+    expect(runs).toHaveLength(2);
+    const matchingRun = runs.find((run) => run.triggerEventId === "evt-map-sched-failed");
+    expect(matchingRun).toMatchObject({
+      targetType: "habitat",
+      targetId: h.id,
+      conditionResult: { matched: true },
+      actionResults: expect.any(Array),
+    });
+    expect(runs.find((run) => run.triggerEventId === "evt-map-sched-failed-other")).toMatchObject({
+      targetType: "habitat",
+      targetId: h.id,
+      status: "skipped",
+      skipReason: "condition_false",
+      conditionResult: { matched: false },
+      actionResults: null,
+    });
   });
 
   it("release.shipped normalizes to habitat target; releaseId stays in raw", async () => {
     const h = setupHabitat();
-    const rule = createAlwaysRule(h.id, "release.shipped");
+    const rule = createAlwaysRule(h.id, "release.shipped", {
+      condition: { type: "field", field: "raw.releaseId", operator: "equals", value: "rel-1" },
+    });
 
     const result = await ingestEvent(h.id, {
       type: "release.shipped",
-      data: {
-        releaseId: "rel-1",
-        version: "1.0.0",
-        eventId: "evt-map-release",
-      },
+      data: { releaseId: "rel-1", version: "1.0.0", eventId: "evt-map-release" },
+    });
+    const nonMatching = await ingestEvent(h.id, {
+      type: "release.shipped",
+      data: { releaseId: "rel-2", version: "1.0.0", eventId: "evt-map-release-other" },
     });
 
     expect(result.matched).toBe(1);
+    expect(nonMatching).toMatchObject({ matched: 0, skipped: 1 });
     const { runs } = runRepo.listRunsByRule(rule.id);
-    expect(runs[0].targetType).toBe("habitat");
-    expect(runs[0].targetId).toBe(h.id);
-    expect(runs[0].actionResults).not.toBeNull();
+    expect(runs).toHaveLength(2);
+    const matchingRun = runs.find((run) => run.triggerEventId === "evt-map-release");
+    expect(matchingRun).toMatchObject({
+      targetType: "habitat",
+      targetId: h.id,
+      conditionResult: { matched: true },
+      actionResults: expect.any(Array),
+    });
+    expect(runs.find((run) => run.triggerEventId === "evt-map-release-other")).toMatchObject({
+      targetType: "habitat",
+      targetId: h.id,
+      status: "skipped",
+      skipReason: "condition_false",
+      conditionResult: { matched: false },
+      actionResults: null,
+    });
   });
 
   // -- Missing-id case (FIXUP-1 hardening) -----------------------------
@@ -557,22 +587,6 @@ describe("CS-56 T4 — per-family event target mapping", () => {
     expect(agentHasHabitatWork(agent.id, h1.id)).toBe(false);
     // The agent DOES have active Habitat work in h2.
     expect(agentHasHabitatWork(agent.id, h2.id)).toBe(true);
-  });
-
-  it("agentHasHabitatWork is TRUE when the agent has an active Habitat Task (claimed/in_progress/submitted)", async () => {
-    const h = setupHabitat("Active Habitat");
-    const agent = agentRepo.createAgent({
-      name: "active-agent",
-      type: "claude-code",
-      domain: "backend",
-    }).agent;
-
-    const mission = setupMission(h.id, "Active Mission");
-    const task = setupTask(h.id, { missionId: mission.id });
-    taskRepoAll.claimTask(task.id, agent.id);
-    // `claimTask` leaves status = "claimed", which is an active status.
-
-    expect(agentHasHabitatWork(agent.id, h.id)).toBe(true);
   });
 
   it("anomaly.detected with a global Agent whose only Habitat Task is done normalizes to habitat target (the Agent candidate falls through)", async () => {

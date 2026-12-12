@@ -92,22 +92,6 @@ describe('ChatIntegrationsTab', () => {
     cleanup();
   });
 
-  it('renders the list component', async () => {
-    renderWithQC(<ChatIntegrationsTab habitatId="b1" />);
-
-    await waitFor(() => {
-      expect(screen.getByTestId('chat-list')).toBeTruthy();
-    });
-  });
-
-  it('renders Add button', async () => {
-    renderWithQC(<ChatIntegrationsTab habitatId="b1" />);
-
-    await waitFor(() => {
-      expect(screen.getByText('AddBtn')).toBeTruthy();
-    });
-  });
-
   it('renders empty state when no integrations', async () => {
     renderWithQC(<ChatIntegrationsTab habitatId="b1" />);
 
@@ -132,6 +116,7 @@ describe('ChatIntegrationsTab', () => {
     renderWithQC(<ChatIntegrationsTab habitatId="b1" />);
 
     await waitFor(() => {
+      expect(screen.getByTestId('chat-list')).toBeTruthy();
       expect(screen.getByText('AddBtn')).toBeTruthy();
     });
 

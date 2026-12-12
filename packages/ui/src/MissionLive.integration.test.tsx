@@ -68,13 +68,24 @@ it("ignores a failed stream before its replacement connects", async () => {
   await screen.findAllByText("Before update");
   await waitFor(() => expect(Stream.instances).toHaveLength(1));
   const old = Stream.instances[0];
-  act(() => old.emit("error"));
-  title = "Retired update";
-  const count = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes("/missions/m1/details")).length;
-  act(() => old.message({ type: "task.updated", data: { ...task, title } }));
-  await act(async () => { await Promise.resolve(); });
-  expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes("/missions/m1/details"))).toHaveLength(count);
-  expect(screen.queryAllByText("Retired update")).toHaveLength(0);
+  const onMessage = old.handlers.message;
+  const detailsCalls = () => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes("/missions/m1/details")).length;
+  vi.useFakeTimers();
+  try {
+    act(() => old.emit("error"));
+    expect(old.close).toHaveBeenCalledOnce();
+    title = "Retired update";
+    const count = detailsCalls();
+    await act(async () => {
+      onMessage({ data: JSON.stringify({ type: "task.updated", data: { ...task, title } }) });
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    expect(Stream.instances).toHaveLength(1);
+    expect(detailsCalls()).toBe(count);
+    expect(screen.queryAllByText("Retired update")).toHaveLength(0);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 

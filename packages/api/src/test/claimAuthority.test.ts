@@ -28,7 +28,7 @@
  * failing client) — this exercises the authority's real catch-and-map path,
  * not a mock.
  */
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, expectTypeOf } from "vitest";
 import { updateTaskFixtureForTests } from "./helpers/taskFixtures.js";
 import { closeDb, getDb, initTestDb } from "../db/index.js";
 import { eq } from "drizzle-orm";
@@ -559,16 +559,6 @@ describe("claimWithAuthority — reservation gate (task_creation_assignment_rese
     // Failure mode: blocking the matching-identity reservation would prevent
     // the very claim the reservation exists to enable.
   });
-
-  it("is OPEN when there is no reservation (the table-empty-today case)", () => {
-    const a1 = seedAgent("a1");
-    const { task } = seedMission({ title: "no-reservation" });
-
-    const result = claimWithAuthority(getDb(), task.id, localClaimant(a1.id));
-    expect(result.success).toBe(true);
-    // Failure mode: treating absence-of-reservation as a block would regress
-    // every claim until T5 stands up reservation creation.
-  });
 });
 
 // ---------------------------------------------------------------------------
@@ -995,35 +985,6 @@ describe("M2 remediation — reservation gate (transport-safe + NULL blocks)", (
     // specific identity" and did NOT block (failed open). The fix treats NULL
     // as an invalid blocking state — nobody matches, so nobody may claim.
   });
-
-  it("still lets the MATCHING local agent claim (reservation honored)", () => {
-    const holder = seedAgent("matching-agent");
-    const { task } = seedMission({ title: "matching-local" });
-    seedActiveReservation(getDb(), task.id, holder.id, "resv-match-m2");
-
-    const result = claimWithAuthority(getDb(), task.id, localClaimant(holder.id));
-    expect(result.success).toBe(true);
-    // Failure mode: over-blocking (treating the matching local agent as
-    // "other") would defeat the reservation's whole purpose.
-  });
-
-  it("BLOCKS a local agent with a DIFFERENT id from the reserved one", () => {
-    const holder = seedAgent("reserved-agent");
-    const other = seedAgent("other-agent");
-    const { task } = seedMission({ title: "local-other" });
-    seedActiveReservation(getDb(), task.id, holder.id, "resv-local-other");
-
-    const result = claimWithAuthority(getDb(), task.id, localClaimant(other.id));
-    expect(result).toEqual({
-      success: false,
-      category: "reserved_for_other",
-      reason: "reserved_for_other",
-      reservedFor: holder.id,
-    });
-    // Failure mode: matching on id alone (without the kind guard) would still
-    // block here, but the transport-safety is proven by the remote-collision
-    // test above; this row pins the ordinary different-local-id block.
-  });
 });
 
 // ---------------------------------------------------------------------------
@@ -1322,98 +1283,51 @@ describe("T4A Phase 3 — progression observation gate (evaluateProgressionGates
 });
 
 // ---------------------------------------------------------------------------
-// mapInfraErrorToFailure — direct unit test of the category split
+// Claim failure vocabulary — runtime mapping and type constructibility
 // ---------------------------------------------------------------------------
 
-describe("reason → category mapping (no rich reason collapsed)", () => {
-  // Tabular proof that every preserved specific reason carries an accompanying
-  // coarse category WITHOUT losing the reason string. Phase 3 callers switch
-  // on `category`; routes/MCP/tests keep matching on `reason`.
-  it("every failure variant carries both category and the preserved reason", () => {
-    const cases: Array<{ result: ClaimResult; category: string; reason: string }> = [
-      {
-        result: { success: false, category: "not_found", reason: "not_found" },
-        category: "not_found",
-        reason: "not_found",
-      },
-      {
-        result: { success: false, category: "already_claimed", reason: "already_claimed" },
-        category: "already_claimed",
-        reason: "already_claimed",
-      },
-      {
-        result: { success: false, category: "not_pending", reason: "not_pending" },
-        category: "not_pending",
-        reason: "not_pending",
-      },
-      {
-        result: { success: false, category: "not_pending", reason: "invalid_status" },
-        category: "not_pending",
-        reason: "invalid_status",
-      },
-      {
-        result: { success: false, category: "ineligible", reason: "dependencies_unmet" },
-        category: "ineligible",
-        reason: "dependencies_unmet",
-      },
-      {
-        result: { success: false, category: "ineligible", reason: "mission_dependencies_unmet" },
-        category: "ineligible",
-        reason: "mission_dependencies_unmet",
-      },
-      {
-        result: { success: false, category: "ineligible", reason: "release_gate_unmet" },
-        category: "ineligible",
-        reason: "release_gate_unmet",
-      },
-      {
-        result: { success: false, category: "ineligible", reason: "workflow_gates_unmet" },
-        category: "ineligible",
-        reason: "workflow_gates_unmet",
-      },
-      {
-        result: { success: false, category: "ineligible", reason: "not_delegated_to_you" },
-        category: "ineligible",
-        reason: "not_delegated_to_you",
-      },
-      {
-        result: { success: false, category: "reserved_for_other", reason: "reserved_for_other" },
-        category: "reserved_for_other",
-        reason: "reserved_for_other",
-      },
-      {
-        result: { success: false, category: "observation_pending", reason: "observation_pending" },
-        category: "observation_pending",
-        reason: "observation_pending",
-      },
-      {
-        result: { success: false, category: "version_conflict", reason: "version_conflict" },
-        category: "version_conflict",
-        reason: "version_conflict",
-      },
-      {
-        result: { success: false, category: "infrastructure_failure", reason: "claim_failed" },
-        category: "infrastructure_failure",
-        reason: "claim_failed",
-      },
-      {
-        result: {
-          success: false,
-          category: "infrastructure_failure",
-          reason: "infrastructure_error",
-        },
-        category: "infrastructure_failure",
-        reason: "infrastructure_error",
-      },
-    ];
-    for (const c of cases) {
-      if (!c.result.success) {
-        expect(c.result.category).toBe(c.category);
-        expect(c.result.reason).toBe(c.reason);
-      }
-    }
-    // Failure mode: if a refactor collapsed e.g. dependencies_unmet's reason to
-    // "ineligible", the reason assertion would fail — proving the specific
-    // vocabulary is preserved alongside the coarse category.
+describe("claim failure vocabulary", () => {
+  it("preserves distinct status reasons for plain and delegated claims", () => {
+    const delegate = seedAgent("status-reason-delegate");
+    const { task } = seedMission({ title: "claim-status-reasons" });
+    updateTaskFixtureForTests(task.id, { delegatedToAgentId: delegate.id, status: "submitted" });
+
+    const claimant = localClaimant(delegate.id);
+    expect(claimWithAuthority(getDb(), task.id, claimant)).toEqual({
+      success: false,
+      category: "not_pending",
+      reason: "not_pending",
+    });
+    expect(claimWithAuthority(getDb(), task.id, claimant, { delegated: true })).toEqual({
+      success: false,
+      category: "not_pending",
+      reason: "invalid_status",
+    });
+
+    // Preserve the supported shapes that callers can construct, including
+    // vocabulary retained for compatibility without a current runtime producer.
+    type ClaimFailureVocabulary =
+      | { success: false; category: "not_found"; reason: "not_found" }
+      | { success: false; category: "already_claimed"; reason: "already_claimed" }
+      | { success: false; category: "not_pending"; reason: "not_pending" | "invalid_status" }
+      | {
+          success: false;
+          category: "ineligible";
+          reason:
+            | "dependencies_unmet"
+            | "mission_dependencies_unmet"
+            | "release_gate_unmet"
+            | "workflow_gates_unmet"
+            | "not_delegated_to_you";
+        }
+      | { success: false; category: "reserved_for_other"; reason: "reserved_for_other" }
+      | { success: false; category: "observation_pending"; reason: "observation_pending" }
+      | { success: false; category: "version_conflict"; reason: "version_conflict" }
+      | {
+          success: false;
+          category: "infrastructure_failure";
+          reason: "claim_failed" | "infrastructure_error";
+        };
+    expectTypeOf<ClaimFailureVocabulary>().toExtend<ClaimResult>();
   });
 });

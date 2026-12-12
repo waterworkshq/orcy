@@ -243,18 +243,16 @@ describe('FeatureMetrics', () => {
   });
 
   it('renders time tracking bar as error when actual exceeds estimate', () => {
-    const tasks = [
-      makeTask({ id: 't1', estimatedMinutes: 60, actualMinutes: 120 }),
-    ];
-    const { container: _c3 } = render(
+    render(
       <FeatureMetrics
         progress={baseProgress}
-        tasks={tasks}
+        tasks={[makeTask({ id: 't1', estimatedMinutes: 60, actualMinutes: 120 })]}
         dependencies={baseDeps}
       />
     );
     const timeCard = screen.getByText('Time Tracking').closest('.glass-card');
-    expect(timeCard).toBeTruthy();
+    const bar = timeCard?.querySelector<HTMLElement>('.transition-all');
+    expect(bar?.style.backgroundColor).toBe('var(--error)');
   });
 
   it('applies glass-card class to all metric cards', () => {

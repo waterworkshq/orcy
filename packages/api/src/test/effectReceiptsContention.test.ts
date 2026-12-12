@@ -19,7 +19,8 @@
  *      detector_dispatch receipt (SQLite serializability: both or neither).
  */
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { fork, type ChildProcess } from "node:child_process";
+import { fork, spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -275,28 +276,61 @@ describe("T2 contention (S-6 vehicle: forked better-sqlite3 workers)", () => {
     const preImage = taskRepo.getTaskById(task.id)!;
     closeDb();
 
-    const poller = forkWorker([dbPath, "owned-poll", task.id]);
-    await poller.ready;
-    poller.go();
+    // One SQL snapshot joins the failed row to its ownership receipt. The
+    // child announces its first empty read before the parent executes failure.
+    const poller = spawn(process.execPath, ["--input-type=module", "-e", `
+      import Database from "better-sqlite3";
+      const [path, taskId] = process.argv.slice(1);
+      const db = new Database(path, { readonly: true });
+      const read = db.prepare(\`
+        SELECT e.id AS eventId, r.id AS receiptId
+        FROM task_events e
+        LEFT JOIN effect_receipts r ON r.subject_id = e.id
+          AND r.subject_type = 'task_event' AND r.consumer = 'detector_dispatch'
+        WHERE e.task_id = ? AND e.action = 'failed'
+      \`);
+      const first = read.get(taskId);
+      process.send({ first: first ?? null });
+      const deadline = Date.now() + 10_000;
+      let observation = first;
+      while (!observation && Date.now() < deadline) observation = read.get(taskId);
+      process.send({ observation: observation ?? null });
+      db.close();
+    `, dbPath, task.id], { stdio: ["ignore", "ignore", "inherit", "ipc"] });
+    try {
+      const [ready] = await once(poller, "message", { signal: AbortSignal.timeout(2_000) });
+      expect(ready).toEqual({ first: null });
+      const observation = once(poller, "message", { signal: AbortSignal.timeout(12_000) });
 
-    // The act-tx writer (separate process, concurrent with the poller).
-    await initDb(dbPath);
-    const result = failTaskWithEffects({
-      taskId: task.id,
-      actorId: "system-worker",
-      actorType: "system",
-      reason: "race",
-      preImage,
-    });
-    expect(result).not.toBeNull();
-    closeDb();
-
-    const r = await poller.result;
-    expect(r.unownedWithEvent).toBe(0); // event row and ownership receipt are atomic
-  });
+      await initDb(dbPath);
+      const result = failTaskWithEffects({
+        taskId: task.id,
+        actorId: "system-worker",
+        actorType: "system",
+        reason: "race",
+        preImage,
+      });
+      expect(result).not.toBeNull();
+      const receipt = getDb().select({ id: effectReceipts.id }).from(effectReceipts)
+        .where(and(
+          eq(effectReceipts.subjectType, "task_event"),
+          eq(effectReceipts.subjectId, result!.eventId),
+          eq(effectReceipts.consumer, "detector_dispatch"),
+        )).get();
+      expect(receipt?.id).toEqual(expect.any(String));
+      const [observed] = await observation;
+      expect(observed).toEqual({ observation: { eventId: result!.eventId, receiptId: receipt!.id } });
+    } finally {
+      if (poller.exitCode === null && poller.signalCode === null) {
+        const exit = once(poller, "exit");
+        poller.kill();
+        await exit;
+      }
+    }
+  }, 15_000);
 });
 
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 function eq_id(id: string) {
   return eq(tasks.id, id);
 }

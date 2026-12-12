@@ -19,13 +19,8 @@
  * registers via the re-export from `scheduledTaskService` (the
  * backwards-compat contract the refactor preserves).
  */
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 
-// --- Load-graph isolation probe: import the registry BEFORE any other module
-// so we can assert the import itself pulls no SSE/logger/getDb deps. The
-// probe is a static `import` — if the registry's transitive dep graph
-// included `sseBroadcaster` / `logger` / `getDb`, the module would have
-// initialized them at import time.
 import {
   registerScheduledTaskHandler,
   getScheduledTaskHandler,
@@ -33,6 +28,9 @@ import {
   type ScheduledTaskHandler,
   type ScheduledTaskHandlerResult,
 } from "../repositories/scheduledHandlerRegistry.js";
+// Keep the direct and re-exported functions in the same module instance even
+// when the isolated import test below resets the module cache first.
+import * as scheduledTaskService from "../services/scheduledTaskService.js";
 
 // Compile-time assertion: the handler contract types are accessible from the
 // new module. `void` discards the unused-value lint; the type positions are
@@ -81,55 +79,13 @@ describe("scheduledHandlerRegistry — register + lookup", () => {
   });
 });
 
-describe("scheduledHandlerRegistry — load-graph isolation", () => {
-  it("importing the registry alone pulls NO sseBroadcaster / logger / getDb transitive deps", async () => {
-    // The isolation contract: the dispatch adapter imports
-    // `getScheduledTaskHandler` from this module; if the registry's
-    // transitive dep graph included `sseBroadcaster` / `logger` / `getDb`,
-    // the dispatch adapter would be coupled to scheduledTaskService's load
-    // graph (the coupling the refactor was introduced to break).
-    //
-    // Probe: dynamically import the registry with a fresh module record and
-    // assert no SSE/logger/getDb side-effects initialized. The
-    // `scheduledTaskService` module's import-time side-effects (none today,
-    // but the SSE/logger imports are evaluated) would be observable if the
-    // registry re-exported them transitively.
-    const before = {
-      // No global state to probe directly; the assertion is structural:
-      // the registry module's source declares zero imports from
-      // `../sse/*`, `../lib/logger*`, or `../db/index*`. Verified by
-      // reading the source. The dynamic import below confirms the module
-      // loads cleanly without those deps being in the graph.
-    };
-    void before;
-
-    const mod = await import("../repositories/scheduledHandlerRegistry.js");
-    expect(typeof mod.registerScheduledTaskHandler).toBe("function");
-    expect(typeof mod.getScheduledTaskHandler).toBe("function");
-    expect(mod.WIKI_CADENCE_HANDLER_KEY).toBe("wiki-cadence");
-
-    // The structural assertion: the registry module MUST NOT export (or
-    // transitively import) the scheduledTaskService load-graph symbols.
-    // The scheduledTaskService re-exports from the registry (one-way); the
-    // registry never imports from scheduledTaskService.
-    expect((mod as unknown as Record<string, unknown>).sseBroadcaster).toBeUndefined();
-    expect((mod as unknown as Record<string, unknown>).logger).toBeUndefined();
-    expect((mod as unknown as Record<string, unknown>).getDb).toBeUndefined();
-  });
-});
-
 describe("scheduledHandlerRegistry — backwards-compat re-export from scheduledTaskService", () => {
   // Smoke-test the wikiSchedulerService.initWikiScheduler boot-registration
   // path: it registers via `scheduledTaskService.registerScheduledTaskHandler`
   // (the re-export). The re-export MUST resolve to the same function as the
   // registry's direct export (=== identity).
 
-  it("scheduledTaskService.registerScheduledTaskHandler IS the registry's function (re-export identity)", async () => {
-    // Import scheduledTaskService (which carries the SSE/logger load graph —
-    // expected; the point of the refactor is that the DISPATCH ADAPTER
-    // does not import scheduledTaskService, not that scheduledTaskService
-    // itself is dep-light).
-    const scheduledTaskService = await import("../services/scheduledTaskService.js");
+  it("scheduledTaskService.registerScheduledTaskHandler IS the registry's function (re-export identity)", () => {
     expect(scheduledTaskService.registerScheduledTaskHandler).toBe(registerScheduledTaskHandler);
     expect(scheduledTaskService.getScheduledTaskHandler).toBe(getScheduledTaskHandler);
     expect(scheduledTaskService.WIKI_CADENCE_HANDLER_KEY).toBe(WIKI_CADENCE_HANDLER_KEY);
@@ -142,7 +98,7 @@ describe("scheduledHandlerRegistry — backwards-compat re-export from scheduled
     // Both must observe the SAME Map (the registry module's module-level
     // Map — the re-export delegates to the same function).
     const handler: ScheduledTaskHandler = () => ({ success: true });
-    registerScheduledTaskHandler("test-reexport-visibility", handler);
+    scheduledTaskService.registerScheduledTaskHandler("test-reexport-visibility", handler);
     try {
       expect(getScheduledTaskHandler("test-reexport-visibility")).toBe(handler);
     } finally {
@@ -151,6 +107,29 @@ describe("scheduledHandlerRegistry — backwards-compat re-export from scheduled
   });
 });
 
-// `_` placeholder suppresses the unused-import lint for `vi` (kept for the
-// mock-probe extension point future tests in this file may add).
-void vi;
+describe("scheduledHandlerRegistry — load-graph isolation", () => {
+  it("importing the registry alone pulls NO sseBroadcaster / logger / getDb transitive deps", async () => {
+    vi.resetModules();
+    vi.doMock("../sse/broadcaster.js", () => {
+      throw new Error("Registry loaded the SSE broadcaster");
+    });
+    vi.doMock("../lib/logger.js", () => {
+      throw new Error("Registry loaded the logger");
+    });
+    vi.doMock("../db/index.js", () => {
+      throw new Error("Registry loaded the database module");
+    });
+
+    try {
+      const mod = await import("../repositories/scheduledHandlerRegistry.js");
+      expect(typeof mod.registerScheduledTaskHandler).toBe("function");
+      expect(typeof mod.getScheduledTaskHandler).toBe("function");
+      expect(mod.WIKI_CADENCE_HANDLER_KEY).toBe("wiki-cadence");
+    } finally {
+      vi.doUnmock("../sse/broadcaster.js");
+      vi.doUnmock("../lib/logger.js");
+      vi.doUnmock("../db/index.js");
+      vi.resetModules();
+    }
+  });
+});

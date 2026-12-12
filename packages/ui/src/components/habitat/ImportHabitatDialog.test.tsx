@@ -200,7 +200,9 @@ describe("ImportHabitatDialog", () => {
     const input = document.querySelector('input[type="file"]') as HTMLInputElement;
     fireEvent.change(input, { target: { files: [file] } });
     await waitFor(() => {
-      expect(screen.getByText(/JSON/)).toBeTruthy();
+      const error = screen.getByText(/not valid JSON/i);
+      expect(error.classList.contains("text-destructive")).toBe(true);
+      expect(screen.getByRole("button", { name: "Choose Different File" })).toBeTruthy();
     });
   });
 

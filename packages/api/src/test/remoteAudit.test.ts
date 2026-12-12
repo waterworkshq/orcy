@@ -16,7 +16,7 @@ import * as participantRepo from "../repositories/remoteParticipant.js";
 import * as grantRepo from "../repositories/remoteGrant.js";
 import * as credentialService from "../services/remoteCredentialService.js";
 import { queryAuditEvents } from "../services/auditQueryService.js";
-import { getCanonicalAuditEvents } from "../services/auditExportService.js";
+import { generateAuditExportContent, getCanonicalAuditEvents } from "../services/auditExportService.js";
 import { getTaskAuditBundle } from "../services/auditBundleService.js";
 import type { ParticipantStanding, RemoteActionScope } from "@orcy/shared/types";
 
@@ -261,6 +261,11 @@ describe("Phase E — Remote audit provenance", () => {
       const csvResult = getCanonicalAuditEvents(habitat.id, {});
       expect(csvResult.events.length).toBe(1);
       expect(csvResult.events[0].actor.type).toBe("remote_orcy");
+
+      const csv = generateAuditExportContent(habitat.id, { format: "csv" });
+      const [header, row] = csv.trimEnd().split("\n");
+      expect(header.split(",").slice(4, 8)).toEqual(["entityId", "action", "actorType", "actorId"]);
+      expect(row.split(",").slice(4, 8)).toEqual([task.id, "claimed", "remote_orcy", fixture.participant.id]);
     });
 
     it("filters export by actorType=remote_orcy", () => {

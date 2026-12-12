@@ -100,12 +100,6 @@ describe("CreateTaskForm", () => {
       expect(screen.getByPlaceholderText("e.g., typescript, react, python, node.js")).toBeTruthy();
     });
 
-    it("shows placeholder text suggesting common values", () => {
-      render(<CreateTaskForm {...defaultProps} />, { wrapper: createTestWrapper() });
-      const input = screen.getByPlaceholderText("e.g., typescript, react, python, node.js");
-      expect(input).toBeTruthy();
-    });
-
     it("adds a tag on Enter key press", () => {
       render(<CreateTaskForm {...defaultProps} />, { wrapper: createTestWrapper() });
       const input = screen.getByPlaceholderText("e.g., typescript, react, python, node.js");
@@ -277,22 +271,6 @@ describe("CreateTaskForm", () => {
       habitatId: "board-1",
       labels: [] as string[],
     };
-
-    it("populates capabilities from template when selected", async () => {
-      mockListTemplates.mockResolvedValue({ templates: [templateWithCaps] });
-
-      render(<CreateTaskForm {...defaultProps} />, { wrapper: createTestWrapper() });
-
-      await waitFor(() => {
-        expect(screen.getByText("Frontend Task (board)")).toBeTruthy();
-      });
-
-      const templateSelect = screen.getAllByRole("combobox")[0];
-      fireEvent.change(templateSelect, { target: { value: "tmpl-1" } });
-
-      expect(screen.getByText("typescript")).toBeTruthy();
-      expect(screen.getByText("react")).toBeTruthy();
-    });
 
     it("clears capabilities when template is deselected", async () => {
       mockListTemplates.mockResolvedValue({ templates: [templateWithCaps] });

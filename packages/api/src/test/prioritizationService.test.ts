@@ -7,6 +7,7 @@ import * as missionRepo from '../repositories/mission.js';
 import * as agentRepo from '../repositories/agent.js';
 import { taskEvents, tasks, columns as columnsTable, habitats, agents, taskDependencies, missions } from '../db/schema/index.js';
 import { eq, and } from 'drizzle-orm';
+import { sseBroadcaster } from '../sse/broadcaster.js';
 import {
   getDefaultPrioritizationSettings,
   getPrioritizationRules,
@@ -485,11 +486,21 @@ describe('evaluateCondition: or', () => {
 describe('evaluateRules', () => {
   it('returns empty when prioritization disabled', () => {
     const db = getDb();
-    db.update(habitats).set({ prioritizationSettings: { enabled: false, evaluateIntervalMinutes: 5, rules: [], fallbackToManual: true } }).where(eq(habitats.id, habitatId)).run();
+    const settings = {
+      enabled: false, evaluateIntervalMinutes: 5, fallbackToManual: true,
+      rules: [{
+        id: 'raise-low', name: 'Raise low', enabled: true, priority: 1,
+        condition: { type: 'priority_is', priority: 'low' },
+        action: { type: 'set_priority', value: 'high' },
+      }],
+    } satisfies PrioritizationSettings;
+    const task = createTaskWithOverrides({ priority: 'low' });
+    db.update(habitats).set({ prioritizationSettings: settings }).where(eq(habitats.id, habitatId)).run();
+    expect(evaluateRules(habitatId)).toEqual([]);
 
-    createTaskWithOverrides();
-    const result = evaluateRules(habitatId);
-    expect(result).toHaveLength(0);
+    db.update(habitats).set({ prioritizationSettings: { ...settings, enabled: true } })
+      .where(eq(habitats.id, habitatId)).run();
+    expect(evaluateRules(habitatId).map(row => row.taskId)).toEqual([task.id]);
   });
 
   it('skips terminal tasks', () => {
@@ -503,8 +514,24 @@ describe('evaluateRules', () => {
     const failedTask = createTaskWithOverrides({ title: 'Failed' });
     db.update(tasks).set({ status: 'failed' }).where(eq(tasks.id, failedTask.id)).run();
 
+    const activeTask = createTaskWithOverrides({ priority: 'low' });
+    const settings: PrioritizationSettings = {
+      enabled: true, evaluateIntervalMinutes: 5, fallbackToManual: true,
+      rules: [{
+        id: 'match-medium', name: 'Match medium', enabled: true, priority: 1,
+        condition: { type: 'priority_is', priority: 'medium' },
+        action: { type: 'set_priority', value: 'high' },
+      }, {
+        id: 'match-low', name: 'Match low', enabled: true, priority: 2,
+        condition: { type: 'priority_is', priority: 'low' },
+        action: { type: 'set_priority', value: 'high' },
+      }],
+    };
+    db.update(habitats).set({ prioritizationSettings: settings }).where(eq(habitats.id, habitatId)).run();
+
     const result = evaluateRules(habitatId);
     const matchedIds = result.map(r => r.taskId);
+    expect(matchedIds).toEqual([activeTask.id]);
     expect(matchedIds).not.toContain(doneTask.id);
     expect(matchedIds).not.toContain(approvedTask.id);
     expect(matchedIds).not.toContain(failedTask.id);
@@ -597,15 +624,22 @@ describe('applyPrioritization', () => {
     db.update(habitats).set({ prioritizationSettings: customSettings }).where(eq(habitats.id, habitatId)).run();
 
     const task = createTaskWithOverrides({ priority: 'low', title: 'Low task' });
-
-    const result = applyPrioritization(habitatId);
-
-    expect(result.changedTasks).toBe(1);
-    expect(result.results[0].taskId).toBe(task.id);
-    expect(result.results[0].ruleName).toBe('Low → high');
-
-    const updated = taskRepo.getTaskById(task.id);
-    expect(updated?.priority).toBe('high');
+    const publish = vi.spyOn(sseBroadcaster, 'publish');
+    try {
+      const result = applyPrioritization(habitatId);
+      expect(result.changedTasks).toBe(1);
+      expect(result.results[0].taskId).toBe(task.id);
+      expect(result.results[0].ruleName).toBe('Low → high');
+      expect(taskRepo.getTaskById(task.id)?.priority).toBe('high');
+      expect(publish).toHaveBeenCalledWith(habitatId, expect.objectContaining({
+        type: 'task.priority_changed',
+        data: expect.objectContaining({
+          taskId: task.id, oldPriority: 'low', newPriority: 'high', ruleName: 'Low → high',
+        }),
+      }));
+    } finally {
+      publish.mockRestore();
+    }
   });
 
   it('returns zero changes when no rules match', () => {
@@ -814,8 +848,23 @@ describe('applyAllHabitats', () => {
     db.update(habitats).set({ prioritizationSettings: customSettings }).where(eq(habitats.id, habitatId)).run();
     createTaskWithOverrides({ priority: 'low' });
 
-    const results = applyAllHabitats();
-    expect(results.length).toBeGreaterThanOrEqual(0);
+    const failingHabitat = habitatRepo.createHabitat({ name: 'Failing habitat' });
+    const originalGet = habitatRepo.getHabitatById;
+    const list = vi.spyOn(habitatRepo, 'listHabitats').mockReturnValue([failingHabitat, originalGet(habitatId)!]);
+    const get = vi.spyOn(habitatRepo, 'getHabitatById').mockImplementation(id => {
+      if (id === failingHabitat.id) throw new Error('fixture habitat read failed');
+      return originalGet(id);
+    });
+    try {
+      const results = applyAllHabitats();
+      expect(get).toHaveBeenCalledWith(failingHabitat.id);
+      expect(results).toEqual([expect.objectContaining({
+        habitatId, evaluatedTasks: 1, changedTasks: 1,
+      })]);
+    } finally {
+      get.mockRestore();
+      list.mockRestore();
+    }
   });
 });
 

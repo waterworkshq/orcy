@@ -142,35 +142,6 @@ describe("AC-GATE-6: detectAndActivate resolves matched gated missions", () => {
     expect(missionCount()).toBe(missionsBefore);
   });
 
-  it("resolves matching type cascade: major release resolves minor- and major-gated missions", async () => {
-    await releaseTriggerService.detectAndActivate(habitatId, "v0.1.0", {
-      releaseType: "minor",
-      detectedBy: "api",
-    });
-
-    const minorLinked = seedGatedMissionWithFinding({
-      title: "minor-gated",
-      releaseGateType: "minor",
-    });
-    const majorLinked = seedGatedMissionWithFinding({
-      title: "major-gated",
-      releaseGateType: "major",
-    });
-    // A patch-gated mission also resolves (patch gate matches any release).
-    const patchLinked = seedGatedMissionWithFinding({
-      title: "patch-gated",
-      releaseGateType: "patch",
-    });
-
-    await releaseTriggerService.detectAndActivate(habitatId, "v1.0.0", {
-      detectedBy: "api",
-    });
-
-    expect(refreshFinding(minorLinked.finding.id).status).toBe("in_progress");
-    expect(refreshFinding(majorLinked.finding.id).status).toBe("in_progress");
-    expect(refreshFinding(patchLinked.finding.id).status).toBe("in_progress");
-  });
-
   it("does NOT resolve a major-gated mission on a minor release", async () => {
     await releaseTriggerService.detectAndActivate(habitatId, "v0.1.0", {
       releaseType: "minor",

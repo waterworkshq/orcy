@@ -1,4 +1,7 @@
 import { describe, it, expect } from 'vitest';
+import { closeDb, initTestDb } from '../db/index.js';
+import { createHabitat, updateHabitat } from '../repositories/habitat.js';
+import { getPrioritizationRules } from '../services/prioritizationRules.js';
 import { habitats, missionTemplates } from '../db/schema/index.js';
 import type { PrioritizationSettings, PrioritizationRule, PrioritizationRuleCondition, PrioritizationRuleAction, TaskTemplateEntry, MissionTemplate } from '../models/index.js';
 import type { CreateTemplateInput, UpdateTemplateInput } from '../repositories/template.js';
@@ -29,16 +32,22 @@ describe('Shared Infra: PrioritizationSettings type', () => {
     expect(parsed.fallbackToManual).toBe(true);
   });
 
-  it('PrioritizationSettings handles null rules array', () => {
-    const minimal: PrioritizationSettings = {
-      enabled: false,
-      evaluateIntervalMinutes: 10,
-      rules: [],
-      fallbackToManual: true,
-    };
-    const json = JSON.stringify(minimal);
-    const parsed: PrioritizationSettings = JSON.parse(json);
-    expect(parsed.rules).toEqual([]);
+  it('uses default prioritization rules for stored null settings and preserves explicit empty rules', async () => {
+    await initTestDb();
+    try {
+      const habitat = createHabitat({ name: 'Prioritization settings' });
+      updateHabitat(habitat.id, { prioritizationSettings: null });
+      const defaults = getPrioritizationRules(habitat.id);
+      expect(defaults.rules.length).toBeGreaterThan(0);
+
+      const explicit: PrioritizationSettings = {
+        enabled: false, evaluateIntervalMinutes: 10, rules: [], fallbackToManual: true,
+      };
+      updateHabitat(habitat.id, { prioritizationSettings: explicit });
+      expect(getPrioritizationRules(habitat.id)).toEqual(explicit);
+    } finally {
+      closeDb();
+    }
   });
 
   it('all RuleCondition types compile', () => {
@@ -151,12 +160,6 @@ describe('Shared Infra: Template repository inputs', () => {
 });
 
 describe('Shared Infra: cron-parser import', () => {
-  it('cron-parser is importable', async () => {
-    const cronParser = await import('cron-parser');
-    expect(cronParser).toBeDefined();
-    expect(cronParser.CronExpressionParser).toBeDefined();
-  });
-
   it('cron-parser parses a basic expression', async () => {
     const { CronExpressionParser } = await import('cron-parser');
     const interval = CronExpressionParser.parse('*/5 * * * *');

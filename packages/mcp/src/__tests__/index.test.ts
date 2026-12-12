@@ -61,16 +61,3 @@ describe('createDispatchHandler', () => {
     expect(result.content[0].text).toContain('valid-action');
   });
 });
-
-describe('Error response format', () => {
-  it('returns appropriate error format for unknown tool', () => {
-    const unknownToolName = 'nonexistent_tool';
-    const result = {
-      content: [{ type: 'text' as const, text: `Unknown tool: ${unknownToolName}` }],
-      isError: true,
-    };
-
-    expect(result.content[0].text).toBe('Unknown tool: nonexistent_tool');
-    expect(result.isError).toBe(true);
-  });
-});

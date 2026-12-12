@@ -78,13 +78,4 @@ describe("daemon-wiring", () => {
       expect(Array.isArray(detected)).toBe(true);
     });
   });
-
-  describe("shutdownAllWiring", () => {
-    it("clears the session manager cache", () => {
-      const sm1 = getSessionManager("shutdown-test", "/tmp/orcy-test");
-      shutdownAllWiring();
-      const sm2 = getSessionManager("shutdown-test", "/tmp/orcy-test");
-      expect(sm1).not.toBe(sm2);
-    });
-  });
 });

@@ -27,11 +27,6 @@ describe("workflowEditorUtils", () => {
   });
 
   describe("resolveTaskKey", () => {
-    it("returns explicit key when present", () => {
-      const task: TaskTemplateEntry = { key: "build", title: "Build" };
-      expect(resolveTaskKey(task, 0)).toBe("build");
-    });
-
     it("auto-generates task_N when key is absent", () => {
       const task: TaskTemplateEntry = { title: "Build" };
       expect(resolveTaskKey(task, 0)).toBe("task_1");

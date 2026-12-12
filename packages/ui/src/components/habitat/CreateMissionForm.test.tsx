@@ -93,38 +93,6 @@ describe("CreateMissionForm", () => {
   });
 
   describe("React Query integration", () => {
-    it("renders template options from useTemplates", async () => {
-      mockListTemplates.mockResolvedValue({
-        templates: [
-          {
-            id: "t1",
-            name: "Bug Fix",
-            titlePattern: "Fix: ",
-            descriptionPattern: "",
-            priority: "high",
-            labels: ["bug"],
-            habitatId: "habitat-1",
-          },
-          {
-            id: "t2",
-            name: "Feature",
-            titlePattern: "Add: ",
-            descriptionPattern: "",
-            priority: "medium",
-            labels: [],
-            habitatId: null,
-          },
-        ],
-      });
-
-      render(<CreateMissionForm {...defaultProps} />, { wrapper: createTestWrapper() });
-
-      await waitFor(() => {
-        const selects = screen.getAllByRole("combobox");
-        expect(selects.length).toBeGreaterThanOrEqual(1);
-      });
-    });
-
     it("populates form fields when template is selected", async () => {
       mockListTemplates.mockResolvedValue({
         templates: [
@@ -145,14 +113,6 @@ describe("CreateMissionForm", () => {
       await waitFor(() => {
         expect(mockListTemplates).toHaveBeenCalledWith("habitat-1");
       });
-    });
-
-    it("does not show template options when no templates", () => {
-      mockListTemplates.mockResolvedValue({ templates: [] });
-
-      render(<CreateMissionForm {...defaultProps} />, { wrapper: createTestWrapper() });
-
-      expect(screen.getByRole("heading", { name: "Create Mission" })).toBeTruthy();
     });
   });
 
@@ -220,23 +180,21 @@ describe("CreateMissionForm", () => {
   });
 
   describe("Form reset", () => {
-    it("resets form fields when dialog reopens", async () => {
-      const { rerender } = render(<CreateMissionForm {...defaultProps} open={false} />, {
+    it("resets form fields when dialog reopens", () => {
+      const { rerender } = render(<CreateMissionForm {...defaultProps} />, {
         wrapper: createTestWrapper(),
       });
-
-      rerender(
-        <QueryClientProvider
-          client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
-        >
-          <CreateMissionForm {...defaultProps} open={true} />
-        </QueryClientProvider>,
-      );
-
-      await waitFor(() => {
-        const titleInput = screen.getByPlaceholderText("Mission title") as HTMLInputElement;
-        expect(titleInput.value).toBe("");
+      expect(screen.getByRole("heading", { name: "Create Mission" })).toBeTruthy();
+      fireEvent.change(screen.getByPlaceholderText("Mission title"), {
+        target: { value: "Discarded draft" },
       });
+      expect(screen.getByDisplayValue("Discarded draft")).toBeTruthy();
+
+      rerender(<CreateMissionForm {...defaultProps} open={false} />);
+      expect(screen.queryByRole("heading", { name: "Create Mission" })).toBeNull();
+
+      rerender(<CreateMissionForm {...defaultProps} />);
+      expect(screen.getByPlaceholderText<HTMLInputElement>("Mission title").value).toBe("");
     });
   });
 });

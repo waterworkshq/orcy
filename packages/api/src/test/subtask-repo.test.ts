@@ -1,4 +1,10 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { createAgent } from "../repositories/agent.js";
+import { createColumn } from "../repositories/column.js";
+import { createTask } from "../repositories/task.js";
+import { createHabitat } from "../repositories/habitat.js";
+import { createMission } from "../repositories/mission.js";
+import { randomUUID } from "node:crypto";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 let _subtasksStore: Record<string, Record<string, unknown>> = {};
 let _selectAllResult: Array<Record<string, unknown>> = [];
@@ -71,39 +77,13 @@ function createMockDb() {
   };
 }
 
+let realDb: typeof import("../db/index.js") | undefined;
 vi.mock("../db/index.js", () => ({
-  getDb: () => createMockDb(),
-  initDb: vi.fn(),
-  closeDb: vi.fn(),
+  getDb: () => realDb ? realDb.getDb() : createMockDb(),
 }));
-
-vi.mock("../db/schema/index.js", () => ({
-  taskSubtasks: {
-    id: "id",
-    taskId: "task_id",
-    title: "title",
-    completed: "completed",
-    order: "order",
-    assigneeId: "assignee_id",
-    createdAt: "created_at",
-    updatedAt: "updated_at",
-  },
-}));
-
-vi.mock("drizzle-orm", async () => {
-  const actual = await vi.importActual("drizzle-orm");
-  return {
-    ...actual,
-    eq: vi.fn((_col: unknown, _val: unknown) => ({ _type: "eq" })),
-    and: vi.fn((..._conds: unknown[]) => ({ _type: "and" })),
-    sql: vi.fn((_strings: TemplateStringsArray, ..._values: unknown[]) => ({ _type: "sql" })),
-    inArray: vi.fn((_col: unknown, _vals: unknown[]) => ({ _type: "inArray" })),
-    asc: vi.fn((_col: unknown) => ({ _type: "asc" })),
-  };
-});
 
 vi.mock("uuid", () => ({
-  v4: vi.fn(() => "subtask-uuid"),
+  v4: vi.fn(() => realDb ? randomUUID() : "subtask-uuid"),
 }));
 
 import {
@@ -115,7 +95,23 @@ import {
   getSubtaskCounts,
 } from "../repositories/subtask.js";
 
+async function seedRealFixture() {
+  realDb = await vi.importActual<typeof import("../db/index.js")>("../db/index.js");
+  await realDb.initTestDb();
+  const { id: habitatId } = createHabitat({ name: "Repository tests" });
+  const { id: columnId } = createColumn({ habitatId, name: "Todo" });
+  const { id: missionId } = createMission({ habitatId, columnId, title: "Repository tests", createdBy: "tester" });
+  const task = createTask({ missionId, title: "Target", createdBy: "tester" });
+  const otherTask = createTask({ missionId, title: "Other", createdBy: "tester" });
+  return { task, otherTask };
+}
+
 describe("subtask repository", () => {
+  afterEach(() => {
+    realDb?.closeDb();
+    realDb = undefined;
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     _subtasksStore = {};
@@ -128,84 +124,32 @@ describe("subtask repository", () => {
   });
 
   describe("createSubtask", () => {
-    it("creates a subtask with defaults", () => {
-      _selectGetResult = {
-        id: "subtask-uuid",
-        taskId: "task-1",
-        title: "New subtask",
-        completed: false,
-        order: 0,
-        assigneeId: null,
-        createdAt: "2025-01-01",
-        updatedAt: "2025-01-01",
-      };
-
-      const result = createSubtask({ taskId: "task-1", title: "New subtask" });
-
-      expect(result.id).toBe("subtask-uuid");
-      expect(result.taskId).toBe("task-1");
-      expect(result.title).toBe("New subtask");
-      expect(result.completed).toBe(false);
-      expect(result.order).toBe(0);
-      expect(result.assigneeId).toBeNull();
-      expect(result.createdAt).toBeDefined();
-      expect(_insertRun).toHaveBeenCalled();
+    it("creates a subtask with defaults", async () => {
+      const { task } = await seedRealFixture();
+      const subtask = createSubtask({ taskId: task.id, title: "Default subtask" });
+      expect(getSubtaskById(subtask.id)).toMatchObject({
+        taskId: task.id, title: "Default subtask", completed: false, order: 0,
+        assigneeId: null, createdAt: expect.any(String), updatedAt: expect.any(String),
+      });
     });
 
-    it("creates subtask with custom order and assignee", () => {
-      _selectGetResult = {
-        id: "subtask-uuid",
-        taskId: "task-1",
-        title: "Ordered",
-        completed: false,
-        order: 5,
-        assigneeId: "agent-1",
-        createdAt: "2025-01-01",
-        updatedAt: "2025-01-01",
-      };
-
-      const result = createSubtask({
-        taskId: "task-1",
-        title: "Ordered",
-        order: 5,
-        assigneeId: "agent-1",
+    it("creates subtask with custom order and assignee", async () => {
+      const { task } = await seedRealFixture();
+      const { agent } = createAgent({ name: "Assignee", type: "opencode", domain: "backend" });
+      const subtask = createSubtask({ taskId: task.id, title: "Assigned", order: 7, assigneeId: agent.id });
+      expect(getSubtaskById(subtask.id)).toMatchObject({
+        taskId: task.id, title: "Assigned", order: 7, assigneeId: agent.id,
       });
-
-      expect(result.order).toBe(5);
-      expect(result.assigneeId).toBe("agent-1");
     });
   });
 
   describe("getSubtasksByTaskId", () => {
-    it("returns subtasks ordered by order", () => {
-      _selectAllResult = [
-        {
-          id: "s1",
-          taskId: "task-1",
-          title: "First",
-          completed: false,
-          order: 0,
-          assigneeId: null,
-          createdAt: "2025-01-01",
-          updatedAt: "2025-01-01",
-        },
-        {
-          id: "s2",
-          taskId: "task-1",
-          title: "Second",
-          completed: true,
-          order: 1,
-          assigneeId: "agent-1",
-          createdAt: "2025-01-01",
-          updatedAt: "2025-01-01",
-        },
-      ];
-
-      const result = getSubtasksByTaskId("task-1");
-
-      expect(result).toHaveLength(2);
-      expect(result[0].id).toBe("s1");
-      expect(result[1].completed).toBe(true);
+    it("returns subtasks ordered by order", async () => {
+      const { task, otherTask } = await seedRealFixture();
+      const last = createSubtask({ taskId: task.id, title: "Last", order: 9 });
+      const first = createSubtask({ taskId: task.id, title: "First", order: 1 });
+      createSubtask({ taskId: otherTask.id, title: "Other", order: 0 });
+      expect(getSubtasksByTaskId(task.id).map(subtask => subtask.id)).toEqual([first.id, last.id]);
     });
 
     it("returns empty array when no subtasks", () => {

@@ -195,7 +195,14 @@ describe("wikiSignalSurfaceService.getExperienceSurface — privacy invariant", 
 
   it("filters by timeWindow", () => {
     const { habitat } = setupHabitat();
-    const sig = skillRepo.createSignal({
+    const recent = skillRepo.createSignal({
+      habitatId: habitat.id,
+      clusterKey: "recent",
+      skillCategory: "pitfall",
+      sourceSignalType: "experience",
+      subject: "Recent signal",
+    });
+    const old = skillRepo.createSignal({
       habitatId: habitat.id,
       clusterKey: "old",
       skillCategory: "pitfall",
@@ -203,13 +210,15 @@ describe("wikiSignalSurfaceService.getExperienceSurface — privacy invariant", 
       subject: "Old signal",
     });
 
-    const future = new Date(Date.now() + 10 * 24 * 60 * 60 * 1000).toISOString();
-    expect(sig.lastSeenAt).toBeTruthy();
+    skillRepo.updateSignal(old.id, {
+      lastSeenAt: new Date(Date.parse(recent.lastSeenAt) - 7 * 24 * 60 * 60 * 1000).toISOString(),
+    });
+    expect(
+      surface.getExperienceSurface(habitat.id).aggregates.map((a) => a.id).toSorted(),
+    ).toEqual([recent.id, old.id].toSorted());
 
     const result = surface.getExperienceSurface(habitat.id, { timeWindow: "1 days" });
-    expect(result.aggregates).toHaveLength(1);
-
-    void future;
+    expect(result.aggregates.map((a) => a.id)).toEqual([recent.id]);
   });
 
   it("accepts domain filter as a no-op (deferred per MEMORY)", () => {

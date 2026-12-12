@@ -1,3 +1,7 @@
+import { closeDb, initTestDb } from "../db/index.js";
+import { createColumn } from "../repositories/column.js";
+import { createHabitat } from "../repositories/habitat.js";
+import { createMission } from "../repositories/mission.js";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 vi.mock("../repositories/comment.js", () => ({
@@ -20,6 +24,7 @@ const helperMocks = vi.hoisted(() => ({ resolveMentions: vi.fn(() => [] as any[]
 
 vi.mock("../repositories/commentMention.js", () => ({
   createMentions: cmtMentionMocks.createMentions,
+  getMentionsByCommentIds: vi.fn(() => []),
 }));
 vi.mock("../services/commentHelper.js", () => ({ resolveMentions: helperMocks.resolveMentions }));
 
@@ -174,12 +179,33 @@ describe("commentService", () => {
   });
 
   describe("getComments", () => {
-    it("delegates", () => {
-      vi.mocked(commentRepo.getCommentsByTaskId).mockReturnValue({
-        comments: [makeComment() as any],
-        total: 1,
-      });
-      expect(getComments("t1").total).toBe(1);
+    it("returns a paged slice of comments for the requested Task", async () => {
+      await initTestDb();
+      try {
+        const comments = await vi.importActual<typeof import("../repositories/comment.js")>("../repositories/comment.js");
+        const { createTask } = await vi.importActual<typeof import("../repositories/taskCrud.js")>("../repositories/taskCrud.js");
+        const { id: habitatId } = createHabitat({ name: "Comments" });
+        const { id: columnId } = createColumn({ habitatId, name: "Todo" });
+        const { id: missionId } = createMission({ habitatId, columnId, title: "Comments", createdBy: "tester" });
+        const { id: taskId } = createTask({ missionId, title: "Target", createdBy: "tester" });
+        const other = createTask({ missionId, title: "Other", createdBy: "tester" });
+        const input = { authorType: "human" as const, authorId: "u1" };
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(new Date("2025-01-01T00:00:00.000Z"));
+        const oldest = comments.createComment({ ...input, taskId, content: "Oldest" });
+        vi.setSystemTime(new Date("2025-01-02T00:00:00.000Z"));
+        comments.createComment({ ...input, taskId, content: "Newest" });
+        comments.createComment({ ...input, taskId: other.id, content: "Unrelated" });
+
+        vi.mocked(commentRepo.getCommentsByTaskId).mockImplementationOnce(comments.getCommentsByTaskId);
+        expect(getComments(taskId, 1, 1)).toMatchObject({
+          comments: [{ id: oldest.id, taskId, content: "Oldest" }],
+          total: 2,
+        });
+      } finally {
+        vi.useRealTimers();
+        closeDb();
+      }
     });
   });
 

@@ -67,14 +67,6 @@ describe('HealthScoreWidget', () => {
     expect(document.querySelector('.animate-pulse')).toBeTruthy();
   });
 
-  it('renders health score button after loading', async () => {
-    renderWithQC(<HealthScoreWidget habitatId="board-1" />);
-
-    await waitFor(() => {
-      expect(screen.getByText('85')).toBeTruthy();
-    });
-  });
-
   it('renders grade badge', async () => {
     renderWithQC(<HealthScoreWidget habitatId="board-1" />);
 

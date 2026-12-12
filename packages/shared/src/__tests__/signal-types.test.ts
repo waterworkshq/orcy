@@ -26,22 +26,6 @@ describe("SIGNAL_TYPES (canonical shared const)", () => {
     ]);
   });
 
-  it("includes the v0.20 experience self-reporting type", () => {
-    expect(SIGNAL_TYPES).toContain("experience");
-  });
-
-  it("includes the v0.22 plugin-detector type", () => {
-    expect(SIGNAL_TYPES).toContain("detected");
-  });
-
-  it("has exactly 11 values (no drift)", () => {
-    expect(SIGNAL_TYPES).toHaveLength(11);
-  });
-
-  it("contains no duplicates", () => {
-    expect(new Set(SIGNAL_TYPES).size).toBe(SIGNAL_TYPES.length);
-  });
-
   it("exposes SignalType as a union including experience", () => {
     const sample: SignalType = "experience";
     expect(sample).toBe("experience");

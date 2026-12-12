@@ -102,13 +102,20 @@ describe("mapSqliteErrorToHttp", () => {
 
   it("maps corrupt database to 500 Internal Error", () => {
     const result = mapSqliteErrorToHttp(makeSqliteError("SQLITE_CORRUPT") as any);
-    expect(result.statusCode).toBe(500);
-    expect(result.code).toBe("INTERNAL_ERROR");
+    expect(result).toEqual({
+      statusCode: 500,
+      code: "INTERNAL_ERROR",
+      message: "Database integrity error",
+    });
   });
 
   it("maps schema change to 500", () => {
     const result = mapSqliteErrorToHttp(makeSqliteError("SQLITE_SCHEMA") as any);
-    expect(result.statusCode).toBe(500);
+    expect(result).toEqual({
+      statusCode: 500,
+      code: "INTERNAL_ERROR",
+      message: "Database integrity error",
+    });
   });
 
   it("falls through to 500 for unknown codes", () => {

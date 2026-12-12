@@ -29,11 +29,16 @@
  * reaches every habitat import. `isCreationPublicationEnabled()` is
  * permanently `true`; the flag is retained only for backward-compat tests.
  */
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { eq } from "drizzle-orm";
+import { SQLiteSyncDialect } from "drizzle-orm/sqlite-core";
 
-import { closeDb, getDb, initTestDb } from "../db/index.js";
+import { closeDb, getDb, initDb, initTestDb } from "../db/index.js";
 import {
   columns as columnsTable,
   habitats,
@@ -261,6 +266,82 @@ describe("publishImportAggregateWithClient — mode:'new' happy path", () => {
     expect(outcome.importedCounts.columns).toBe(2);
     expect(outcome.importedCounts.missions).toBe(1);
     expect(outcome.importedCounts.tasks).toBe(2);
+  });
+
+  it("holds the native SQLite writer reservation immediately after BEGIN", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "orcy-import-publication-"));
+    const dbPath = join(directory, "publication.db");
+    const tryWriter = () => {
+      const child = spawnSync(
+        process.execPath,
+        [
+          "--input-type=module",
+          "-e",
+          `
+            import Database from "better-sqlite3";
+            const db = new Database(process.argv[1], { timeout: 0, fileMustExist: true });
+            try {
+              try {
+                db.exec("BEGIN IMMEDIATE");
+              } catch (error) {
+                if (error.code !== "SQLITE_BUSY") throw error;
+                console.log(error.code);
+              }
+              if (db.inTransaction) {
+                db.exec("ROLLBACK");
+                console.log("acquired");
+              }
+            } finally {
+              db.close();
+            }
+          `,
+          dbPath,
+        ],
+        { cwd: import.meta.dirname, encoding: "utf8", timeout: 3_000 },
+      );
+      if (child.error) throw child.error;
+      if (child.status !== 0) {
+        throw new Error(`SQLite contender failed (${child.signal ?? child.status}): ${child.stderr}`);
+      }
+      return child.stdout.trim();
+    };
+
+    try {
+      closeDb();
+      await initDb(dbPath);
+      const client = getDb();
+      const manifest = v3Manifest({ manifestId: "native-writer-reservation-test" });
+      const preparation = prepareImport(prepareInput(manifest));
+      if (preparation.outcome !== "prepared") {
+        throw new Error(`Expected a prepared import, got ${preparation.outcome}`);
+      }
+
+      expect(tryWriter()).toBe("acquired");
+      const run = client.run.bind(client);
+      const dialect = new SQLiteSyncDialect();
+      const observations: string[] = [];
+      const runSpy = vi.spyOn(client, "run").mockImplementation((statement) => {
+        const result = run(statement);
+        const query = typeof statement === "string" ? statement : dialect.sqlToQuery(statement.getSQL()).sql;
+        // Match deferred BEGIN as well, so a regression shows a successful competing writer.
+        if (/^BEGIN\b/i.test(query.trim())) observations.push(tryWriter());
+        return result;
+      });
+      try {
+        const outcome = publishImportAggregateWithClient(client, { prepared: preparation.prepared });
+        expect(outcome).toMatchObject({
+          outcome: "published",
+          importAttempt: { state: "published" },
+        });
+      } finally {
+        runSpy.mockRestore();
+      }
+      expect(tryWriter()).toBe("acquired");
+      expect(observations).toEqual(["SQLITE_BUSY"]);
+    } finally {
+      closeDb();
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it("per-Task kernel composition: each Task has POST_CUTOVER + exactly one 'created' event + envelope", () => {
@@ -1300,35 +1381,5 @@ describe("F12 — tasks:reset clears execution state in-place", () => {
     expect(t.nextRetryAt).toBeNull();
     // Version bumped.
     expect(t.version).toBeGreaterThanOrEqual(2);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// 13. F6 — publication tx uses BEGIN IMMEDIATE (no concurrent mutation mid-tx)
-// ---------------------------------------------------------------------------
-
-describe("F6 — BEGIN IMMEDIATE publication tx", () => {
-  beforeEach(() => {
-    wipeTables();
-  });
-
-  it("the in-tx guard re-verify is fenced by RESERVED lock (no race window)", () => {
-    // This is a structural test — it verifies the orchestrator's tx uses
-    // BEGIN IMMEDIATE by checking that the outcome is `published` (the
-    // guard re-verify passes when the habitat is untouched). A real
-    // concurrency test would need a child process (parallel writer); the
-    // unit-level assertion is that the BEGIN IMMEDIATE path is wired.
-    const manifest = v3Manifest({ manifestId: `f6-${randomUUID()}` });
-    const preparedResult = prepareImport(prepareInput(manifest));
-    expect(preparedResult.outcome).toBe("prepared");
-    if (preparedResult.outcome !== "prepared") return;
-
-    const outcome = publishImportAggregateWithClient(getDb(), {
-      prepared: preparedResult.prepared,
-    });
-    expect(outcome.outcome).toBe("published");
-    // The `runTxWithBeginImmediate` helper IS the publication tx wrapper;
-    // its presence is verified by the typecheck (the helper is referenced
-    // in the orchestrator + the importPublication module compiles).
   });
 });

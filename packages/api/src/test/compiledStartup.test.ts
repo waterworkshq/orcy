@@ -418,7 +418,7 @@ describe("F1 — ESM-safe compiled API startup", () => {
       expect(compiled).not.toContain("__dirname");
     });
 
-    it("productionMigrationFolder resolves to the existing drizzle/ directory", () => {
+    it("has the drizzle baseline beside the compiled dist directory", () => {
       const resolved = resolve(compiledApi.distDir, "..", "drizzle");
       expect(existsSync(resolved)).toBe(true);
       expect(existsSync(join(resolved, "0000_schema.sql"))).toBe(true);

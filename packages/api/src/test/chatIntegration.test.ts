@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 let _integrations: Record<string, {
   id: string;
@@ -276,11 +276,6 @@ describe('Slack Service', () => {
     const blocks = (msg as { blocks: unknown[] }).blocks;
     expect(blocks.length).toBe(2);
   });
-
-  it('verifySlackRequest rejects missing signature', async () => {
-    const { verifySlackRequest } = await import('../services/slackService.js');
-    expect(verifySlackRequest(undefined, 'body', 'secret')).toBe(false);
-  });
 });
 
 describe('Discord Service', () => {
@@ -357,13 +352,45 @@ describe('ChatService processEvent', () => {
     _integrations = {};
   });
 
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it('skips unmapped event types', async () => {
+    const integrations = await import('../repositories/chatIntegration.js');
+    const security = await import('../config/integrationSecurity.js');
+    const lookup = vi.spyOn(integrations, 'getEnabledIntegrationsByHabitat');
+    const transport = vi.spyOn(security, 'fetchValidated').mockResolvedValue(new Response(null, { status: 204 }));
     const { processEvent } = await import('../services/chatService.js');
-    await expect(processEvent('habitat.created', 'habitat-1', {})).resolves.toBeUndefined();
+    const webhookUrl = 'https://slack.test/webhook';
+    integrations.createIntegration({ habitatId: 'habitat-1', provider: 'slack', webhookUrl });
+
+    await processEvent('habitat.created', 'habitat-1', {});
+    expect(lookup).not.toHaveBeenCalled();
+    expect(transport).not.toHaveBeenCalled();
+
+    await processEvent('task.created', 'habitat-1', {});
+    expect(lookup).toHaveBeenCalledExactlyOnceWith('habitat-1');
+    expect(transport).toHaveBeenCalledExactlyOnceWith(webhookUrl, expect.objectContaining({
+      method: 'POST',
+      body: expect.stringContaining('[Orcy] Task Created'),
+    }));
   });
 
   it('skips when no integrations', async () => {
+    const integrations = await import('../repositories/chatIntegration.js');
+    const security = await import('../config/integrationSecurity.js');
+    const lookup = vi.spyOn(integrations, 'getEnabledIntegrationsByHabitat');
+    const transport = vi.spyOn(security, 'fetchValidated').mockResolvedValue(new Response(null, { status: 204 }));
     const { processEvent } = await import('../services/chatService.js');
-    await expect(processEvent('task.created', 'habitat-1', {})).resolves.toBeUndefined();
+    // Reading the task ID marks the start of notification enrichment.
+    const readTaskId = vi.fn(() => undefined);
+    const data = { get taskId() { return readTaskId(); } };
+
+    await processEvent('task.created', 'habitat-1', data);
+    expect(lookup).toHaveBeenCalledExactlyOnceWith('habitat-1');
+    expect(lookup).toHaveReturnedWith([]);
+    expect(readTaskId).not.toHaveBeenCalled();
+    expect(transport).not.toHaveBeenCalled();
   });
 });

@@ -52,7 +52,7 @@
  * Out of scope: T9B recovery routing, the wiki-cadence idempotency fix (M3),
  * the legacy `executeScheduledTask` path (unchanged as outer dispatcher).
  */
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { describe, it, expect, expectTypeOf, beforeEach, afterEach, vi } from "vitest";
 import { eq, sql } from "drizzle-orm";
 import { closeDb, getDb, initTestDb } from "../db/index.js";
 import {
@@ -965,18 +965,7 @@ describe("asHandlerDispatchedResult — narrowing helper", () => {
 // ===========================================================================
 
 describe("PublishHandlerDispatchOutcome — envelope shape", () => {
-  it("the outcome union covers the documented branches", () => {
-    // Compile-time assertion: every branch is assignable to the union.
-    const _probe: PublishHandlerDispatchOutcome = {
-      outcome: "dispatched",
-      occurrence: {} as never,
-      handlerKey: "k",
-      handlerResult: { success: true },
-      dispatchedAt: "t",
-    };
-    void _probe;
-
-    // Runtime assertion: the documented branch names.
+  it("keeps the documented discriminants and returns a dispatched envelope", () => {
     const documented = [
       "dispatched",
       "handler_failed",
@@ -988,11 +977,27 @@ describe("PublishHandlerDispatchOutcome — envelope shape", () => {
       "illegal_source_state",
       "not_found",
       "replayed",
-    ];
-    // Each is reachable by construction (the dispatch function returns a
-    // closed union; the branch names are exhaustive over the union's
-    // `outcome` field). This test guards against accidental branch rename.
-    expect(documented).toEqual(expect.arrayContaining(documented));
-    expect(documented).toHaveLength(10);
+    ] as const;
+    expectTypeOf<PublishHandlerDispatchOutcome["outcome"]>()
+      .toEqualTypeOf<(typeof documented)[number]>();
+
+    const handlerResult = { success: true, missionId: "child-schedule" };
+    const { handlerKey, cleanup } = registerTestHandler("typed-envelope", () => handlerResult);
+    try {
+      const { id: scheduleId } = createHandlerSchedule(handlerKey);
+      const { id: occurrenceId } = reserveOccurrenceForSchedule(scheduleId);
+      const result: PublishHandlerDispatchOutcome =
+        dispatchHandlerScheduledOccurrence(baseInput(occurrenceId));
+
+      expect(result).toEqual({
+        outcome: "dispatched",
+        occurrence: readOccurrence(occurrenceId),
+        handlerKey,
+        handlerResult,
+        dispatchedAt: expect.any(String),
+      });
+    } finally {
+      cleanup();
+    }
   });
 });

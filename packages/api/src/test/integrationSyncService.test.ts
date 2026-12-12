@@ -181,17 +181,17 @@ describe("syncService", () => {
     const db = getDb();
     db.delete(columnsTable).run();
 
-    columnRepo.createColumn({
+    const inProgress = columnRepo.createColumn({
       habitatId,
       name: "In Progress",
-      order: 0,
+      order: 1,
       requiresClaim: false,
       isTerminal: false,
     });
     columnRepo.createColumn({
       habitatId,
       name: "Done",
-      order: 1,
+      order: 0,
       requiresClaim: false,
       isTerminal: true,
     });
@@ -201,7 +201,8 @@ describe("syncService", () => {
 
     expect(result.createdCount).toBe(1);
     const { missions } = missionRepo.getMissionsByHabitatId(habitatId);
-    expect(missions[0].title).toBe("Test Issue");
+    expect(missions).toHaveLength(1);
+    expect(missions[0]).toMatchObject({ title: "Test Issue", columnId: inProgress.id });
   });
 
   it("closed issue with no tasks marks mission done", async () => {

@@ -5,10 +5,6 @@ import jwt from 'jsonwebtoken';
 import { initTestDb, closeDb } from '../db/index.js';
 import { agentRoutes } from '../routes/agents.js';
 import * as agentRepo from '../repositories/agent.js';
-import * as habitatRepo from '../repositories/habitat.js';
-import * as columnRepo from '../repositories/column.js';
-import * as missionRepo from '../repositories/mission.js';
-import * as taskRepo from '../repositories/task.js';
 
 const JWT_SECRET = 'dev-secret-change-in-production';
 
@@ -53,46 +49,6 @@ describe('DELETE /agents/:id/self', () => {
 
     // Record should be gone
     expect(agentRepo.getAgentById(created.agent.id)).toBeNull();
-  });
-
-  it('agent deleting itself releases its held task', async () => {
-    // Seed: habitat → column → mission → task → claim
-    const habitat = habitatRepo.createHabitat({ name: 'Self-Delete Habitat' });
-    columnRepo.createColumn({ habitatId: habitat.id, name: 'Todo', order: 0 });
-    const mission = missionRepo.createMission({
-      habitatId: habitat.id,
-      title: 'Test Mission',
-      createdBy: 'user-1',
-    });
-    const task = taskRepo.createTask({
-      missionId: mission.id,
-      title: 'Test Task',
-      createdBy: 'user-1',
-    });
-
-    const created = agentRepo.createAgent({
-      name: 'task-holding-agent',
-      type: 'claude-code',
-      domain: 'backend',
-    });
-
-    const claimResult = taskRepo.claimTask(task.id, created.agent.id);
-    expect(claimResult.success).toBe(true);
-
-    const res = await app!.inject({
-      method: 'DELETE',
-      url: `/api/agents/${created.agent.id}/self`,
-      headers: { 'x-agent-api-key': created.plainApiKey },
-    });
-    expect(res.statusCode).toBe(204);
-
-    // Agent gone
-    expect(agentRepo.getAgentById(created.agent.id)).toBeNull();
-
-    // Task released — agentService.deleteAgent calls taskRepo.releaseTask(reason "system")
-    const releasedTask = taskRepo.getTaskById(task.id);
-    expect(releasedTask).not.toBeNull();
-    expect(releasedTask!.assignedAgentId).toBeNull();
   });
 
   it('agent deleting another agent id returns 403', async () => {

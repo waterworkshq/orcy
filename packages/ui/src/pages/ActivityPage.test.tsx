@@ -52,10 +52,14 @@ let mockEventsResult: UseQueryResult<{ events: EnrichedHabitatEvent[]; total: nu
   error: null,
 } as any;
 
+const mockEventsQueryInput = vi.fn();
+const mockFetchNextPage = vi.fn();
+
 vi.mock("../lib/useHabitatData.js", () => ({
   useAgents: () => ({ data: [] as any[], isLoading: false, isError: false }),
   useHabitatAnomalies: () => mockAnomaliesResult,
-  useHabitatEventsInfinite: () => {
+  useHabitatEventsInfinite: (...args: Parameters<typeof import("../lib/useHabitatData.js").useHabitatEventsInfinite>) => {
+    mockEventsQueryInput(...args);
     const data = mockEventsResult.data as any;
     const events = data?.events ?? [];
     const total = data?.total ?? 0;
@@ -64,7 +68,7 @@ vi.mock("../lib/useHabitatData.js", () => ({
       isLoading: mockEventsResult.isLoading,
       isFetchingNextPage: (mockEventsResult as any).isFetching ?? false,
       hasNextPage: events.length < total,
-      fetchNextPage: vi.fn(),
+      fetchNextPage: mockFetchNextPage,
       error: mockEventsResult.error,
     };
   },
@@ -166,6 +170,7 @@ describe("ActivityPage", () => {
     vi.useRealTimers();
     cleanup();
     mockOpenModal.mockReset();
+    mockFetchNextPage.mockClear();
   });
 
   it("renders page header with Activity title", () => {
@@ -245,18 +250,19 @@ describe("ActivityPage", () => {
     expect(screen.getByText("Backlog → In Progress")).toBeTruthy();
   });
 
-  it("filter tabs change active filter", () => {
+  it("queries for claimed events after selecting Claims", () => {
+    mockEventsQueryInput.mockClear();
     setEventsResult({ data: { events: [], total: 0 } });
 
     renderPage();
 
     expect(screen.getByText("No activity yet")).toBeTruthy();
-
-    setEventsResult({ data: { events: [], total: 0 } });
+    expect(mockEventsQueryInput).toHaveBeenLastCalledWith("board-1", undefined);
 
     const claimsFilter = screen.getByTestId("filter-claims");
     fireEvent.click(claimsFilter);
 
+    expect(mockEventsQueryInput).toHaveBeenLastCalledWith("board-1", { action: "claimed" });
     expect(screen.getByText("No activity yet")).toBeTruthy();
   });
 
@@ -272,7 +278,7 @@ describe("ActivityPage", () => {
     expect(screen.getByTestId("filter-rejections")).toBeTruthy();
   });
 
-  it("Load more button fetches additional events", () => {
+  it("forwards a Load more click to fetchNextPage", () => {
     const firstBatch = Array.from({ length: 50 }, (_, i) =>
       makeEvent({ id: `e${i}`, taskTitle: `Task ${i}` }),
     );
@@ -280,7 +286,9 @@ describe("ActivityPage", () => {
 
     renderPage();
 
-    expect(screen.getByTestId("load-more")).toBeTruthy();
+    expect(mockFetchNextPage).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("load-more"));
+    expect(mockFetchNextPage).toHaveBeenCalledExactlyOnceWith();
   });
 
   it("hides load more when all events loaded", () => {

@@ -112,8 +112,22 @@ describe("extraction source catalog — totality", () => {
     expect(types).toEqual([...EXTRACTION_SOURCE_TYPES].toSorted());
   });
 
-  it("assertExtractionCatalogCoverage passes for the live registry", () => {
+  it("validates the live catalog at import and rejects duplicate adapter types", async () => {
     expect(() => assertExtractionCatalogCoverage()).not.toThrow();
+    vi.resetModules();
+    vi.doMock(import("../services/extractionSourceCatalog/adapters/triageResolution.js"), async (original) => {
+      const { triageResolutionAdapter } = await original();
+      return {
+        triageResolutionAdapter: { ...triageResolutionAdapter, type: "plugin_run_audit" as const },
+      };
+    });
+    try {
+      await expect(import("../services/extractionSourceCatalog/catalog.js"))
+        .rejects.toThrow(/plugin_run_audit.*multiple adapters/);
+    } finally {
+      vi.doUnmock("../services/extractionSourceCatalog/adapters/triageResolution.js");
+      vi.resetModules();
+    }
   });
 
   it("validateCatalogCoverage throws when an adapter is missing", () => {

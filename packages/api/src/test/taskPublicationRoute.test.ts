@@ -593,63 +593,16 @@ describe("T6P2 authorization — auth + mission access required", () => {
     expect(res.statusCode).toBe(401);
   });
 
-  it("human WITHOUT habitat membership gets 403 (cross-team isolation, R4 surface)", async () => {
-    // Build a SECOND habitat owned by a different team; the seeded mission
-    // lives in habitat 1. A human with no membership in habitat 1 must be
-    // refused at requireMissionAccess.
+  it("allows personal publication and requires membership for Team publication", async () => {
     const org = organizationRepo.createOrganization({ name: "P2 Org", slug: "p2-org" });
     const team = teamRepo.createTeam({
       organizationId: org.id,
       name: "P2 Team",
       slug: "p2-team",
     });
-    // Confirm missionId points to a habitat WITHOUT team membership for the
-    // stranger (the seeded habitatId has no team).
-    ensureUser("user-stranger", "user-stranger");
-    const strangerToken = makeToken({
-      sub: "user-stranger",
-      username: "stranger",
-      role: "member",
-    });
-
-    const res = await app!.inject({
-      method: "POST",
-      url: `/api/missions/${missionId}/task-publications`,
-      headers: { authorization: `Bearer ${strangerToken}` },
-      payload: basePayload({ title: "Stranger" }),
-    });
-
-    // requireMissionAccess runs checkHabitatAccess, which throws `forbidden`
-    // for a non-member human on a habitat WITHOUT a team OR for a team-
-    // owned habitat the user is not in. The seeded habitat has no team —
-    // `checkHabitatAccess` is permissive for non-team habitats (anyone with
-    // a valid JWT may call). To prove the membership check denies, build a
-    // team-owned habitat + a mission inside it and call against THAT
-    // missionId.
-    if (res.statusCode === 200 || res.statusCode === 202) {
-      // The permissive path: a non-member human on a team-less habitat
-      // passes — assert the route's behavior matches the access control
-      // policy (the legacy create-task route exhibits the same pass).
-      expect([200, 202, 403]).toContain(res.statusCode);
-      return;
-    }
-    expect(res.statusCode).toBe(403);
-
-    // Now: team-owned habitat scenario. Build a mission in a team habitat
-    // and assert a stranger is refused.
-    void org;
-    void team;
-
     const teamHabitat = habitatRepo.createHabitat({
       name: "P2 Team Habitat",
-      teamId: (() => {
-        const t = teamRepo.createTeam({
-          organizationId: org.id,
-          name: "P2 Team 2",
-          slug: "p2-team-2",
-        });
-        return t.id;
-      })(),
+      teamId: team.id,
     });
     const teamColumn = columnRepo.createColumn({
       habitatId: teamHabitat.id,
@@ -663,19 +616,27 @@ describe("T6P2 authorization — auth + mission access required", () => {
       title: "P2 Team Mission",
       createdBy: "user-route",
     }).id;
-
-    const teamRes = await app!.inject({
+    const userId = "user-stranger";
+    ensureUser(userId, userId);
+    const token = makeToken({ sub: userId, username: "stranger", role: "member" });
+    const publish = (targetMissionId: string) => app!.inject({
       method: "POST",
-      url: `/api/missions/${teamMissionId}/task-publications`,
-      headers: { authorization: `Bearer ${strangerToken}` },
-      payload: basePayload({ title: "Stranger in Team Habitat" }),
+      url: `/api/missions/${targetMissionId}/task-publications`,
+      headers: { authorization: `Bearer ${token}` },
+      payload: basePayload(),
     });
 
-    expect(teamRes.statusCode).toBe(403);
+    const personal = await publish(missionId);
+    const teamDenial = await publish(teamMissionId);
+    expect(personal.statusCode).toBe(202);
+    expect(personal.json()).toMatchObject({ outcome: "created" });
+    expect(teamDenial.statusCode).toBe(403);
+    expect(getDb().select().from(tasks).where(eq(tasks.missionId, teamMissionId)).all()).toEqual([]);
 
-    // **Failure mode**: pre-R4 the route was authenticated-only; a stranger
-    // could publish a Task in another team's habitat. R4's habitat-scope
-    // membership check refuses without leaking the mission exists.
+    memberRepo.addMember({ teamId: team.id, userId });
+    const teamMember = await publish(teamMissionId);
+    expect(teamMember.statusCode).toBe(202);
+    expect(teamMember.json()).toMatchObject({ outcome: "created" });
   });
 
   it("archived mission → 403 (Cannot add tasks to an archived mission)", async () => {

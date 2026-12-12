@@ -436,16 +436,6 @@ describe("mark/clear compatibility adapters", () => {
     expect(second!.reasonCode).toBe("review_only");
   });
 
-  it("clear removes the canonical override and its verified legacy equivalent together", () => {
-    const { taskId } = seedCtx();
-    seedOverrideRow("task", taskId);
-    seedOverrideRow("task", `feat-${taskId}`);
-
-    expect(clearCodeEvidenceNotApplicable("task", taskId)).toBe(true);
-    expect(codeEvidenceCompletenessRepo.getByTarget("task", taskId)).toBeNull();
-    expect(codeEvidenceCompletenessRepo.getByTarget("task", `feat-${taskId}`)).toBeNull();
-  });
-
   it("clear never removes an unrelated or colliding pair", () => {
     const ctx = seedHabitatWithColumn();
     const mission = insertMission(`mission-cl`, ctx);

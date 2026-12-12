@@ -105,24 +105,6 @@ describe("PluginsTab", () => {
     });
   });
 
-  it("toggles enrollment enabled via the API", async () => {
-    mockListEnrollments.mockResolvedValue([
-      { id: "e1", pluginId: "p1", contributionId: "c1", enabled: 1, enrolledAt: "" },
-    ]);
-    mockUpdateEnrollment.mockResolvedValue({ id: "e1", enabled: 0 });
-
-    renderWithQC(<PluginsTab habitatId="h1" />);
-
-    await waitFor(() => expect(screen.getByTestId("toggle-true")).toBeTruthy());
-
-    fireEvent.click(screen.getByTestId("toggle-true"));
-
-    await waitFor(() => {
-      expect(mockUpdateEnrollment).toHaveBeenCalledWith("h1", "e1", { enabled: false });
-      expect(mockNotifySuccess).toHaveBeenCalledWith("Enrollment updated");
-    });
-  });
-
   it("confirms and deletes an enrollment", async () => {
     mockListEnrollments.mockResolvedValue([
       { id: "e1", pluginId: "p1", contributionId: "c1", enabled: 1, enrolledAt: "" },

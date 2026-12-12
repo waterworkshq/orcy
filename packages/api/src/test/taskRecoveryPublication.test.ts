@@ -29,7 +29,7 @@
  *   - Legacy `createRecoveryTask` retired: the adapter replaced it at T11
  *     (v0.32.0).
  */
-import { describe, it, expect, beforeEach, afterEach, vi, onTestFinished } from "vitest";
+import { describe, it, expect, expectTypeOf, beforeEach, afterEach, vi, onTestFinished } from "vitest";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { eq, sql, getTableName } from "drizzle-orm";
@@ -1398,12 +1398,9 @@ describe("T8A-pre P1 replay taskId — terminal carries the committed taskId (co
 // ===========================================================================
 
 describe("T8A-pre P1 provenance — server-constructed Recovery-run identity", () => {
-  it("the input type does not expose actor/auditSource/causalContext (compile-time guarantee)", () => {
-    const input: PublishRecoveryTaskInput = recoveryInput(seedRecoveryScenario());
-    expect((input as unknown as Record<string, unknown>).actor).toBeUndefined();
-    expect((input as unknown as Record<string, unknown>).auditSource).toBeUndefined();
-    expect((input as unknown as Record<string, unknown>).causalContext).toBeUndefined();
-    expect((input as unknown as Record<string, unknown>).prospectiveTaskId).toBeUndefined();
+  it("excludes server-owned publication fields from the adapter input", () => {
+    type InputKeys = keyof Parameters<typeof publishRecoveryTask>[0];
+    expectTypeOf<Extract<"actor" | "auditSource" | "causalContext" | "prospectiveTaskId", InputKeys>>().toBeNever();
   });
 
   it("the committed envelope carries source='workflow', actor 'workflow-recovery', causal root workflow_recovery:<runId>", () => {

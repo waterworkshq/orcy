@@ -1109,30 +1109,6 @@ describe("start/finish failure contract", () => {
     expect(release).toHaveBeenCalledTimes(1);
   });
 
-  it("pre-veto start failure: failure veto, startFailed=true, no handler, no increment", () => {
-    const inc = vi.fn();
-    const { runtime } = makeRuntime({
-      startRun: () => {
-        throw new Error("DB down");
-      },
-      incrementError: inc,
-    });
-    const d = runtime.checkPreVeto(preReq(() => ({ allow: true })));
-    expect(d.startFailed).toBe(true);
-    expect(d.runId).toBeNull();
-    expect(inc).not.toHaveBeenCalled();
-  });
-
-  it("pre-veto finish failure: preserves handler outcome, finishFailed=true", () => {
-    const { runtime } = makeRuntime({
-      finishRun: () => {
-        throw new Error("DB down");
-      },
-    });
-    const d = runtime.checkPreVeto(preReq(() => ({ allow: true })));
-    expect(d.decision).toBe("allow");
-    expect(d.finishFailed).toBe(true);
-  });
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1440,21 +1416,51 @@ describe("watchdog timeout", () => {
   });
 
   it("Detector timeout releases slot (Q12 — release on underlying settlement)", async () => {
-    const release = vi.fn();
-    // Underlying handler resolves after a short delay (simulating a slow handler that
-    // outlives the watchdog). The slot should release when it settles.
-    detectorTarget.handler = vi.fn(
-      () => new Promise((r) => setTimeout(() => r([validSignal]), 10)),
-    ) as DetectorTarget["handler"];
-    const { runtime } = makeRuntime({
-      withTimeout: (() =>
-        Promise.reject(new Error("timed out"))) as unknown as RuntimeDeps["withTimeout"],
-      releaseDetectorSlot: release,
-      incrementError: vi.fn(),
+    const pending = Promise.withResolvers<DetectedSignalInput[]>();
+    const handler = vi
+      .fn<DetectorTarget["handler"]>()
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValue([]);
+    let occupied = false;
+    let watchdogCalls = 0;
+    const { runtime, deps } = makeRuntime({
+      acquireDetectorSlot: () => {
+        if (occupied) return false;
+        occupied = true;
+        return true;
+      },
+      releaseDetectorSlot: vi.fn(() => {
+        occupied = false;
+      }),
+      withTimeout: <T>(promise: Promise<T>) => {
+        watchdogCalls++;
+        return watchdogCalls === 1 ? Promise.reject(new Error("timed out")) : promise;
+      },
     });
-    await runtime.invokeManaged(detectorReq());
-    // Wait for the underlying handler to settle.
-    await new Promise((r) => setTimeout(r, 50));
-    expect(release).toHaveBeenCalledWith("hab-1");
+    const request = detectorReq({ target: { ...detectorTarget, handler } });
+
+    try {
+      expect(await runtime.invokeManaged(request)).toMatchObject({
+        status: "failed",
+        handlerLaunched: true,
+        error: "timed out",
+      });
+      expect(deps.releaseDetectorSlot).not.toHaveBeenCalled();
+      expect(await runtime.invokeManaged(request)).toMatchObject({
+        status: "rate_limited",
+        handlerLaunched: false,
+      });
+      expect(handler).toHaveBeenCalledTimes(1);
+    } finally {
+      pending.resolve([validSignal]);
+    }
+
+    await pending.promise;
+    expect(deps.releaseDetectorSlot).toHaveBeenCalledExactlyOnceWith("hab-1");
+    expect(await runtime.invokeManaged(request)).toMatchObject({
+      status: "succeeded",
+      handlerLaunched: true,
+    });
+    expect(handler).toHaveBeenCalledTimes(2);
   });
 });

@@ -20,7 +20,6 @@
  *   - `cloned` event + envelope `lifecycleAction === "cloned"` +
  *     `cloneSourceTaskId`; dual-signal NOT re-implemented (broadcaster untouched).
  *   - Same-Habitat enforcement: cross-Habitat target Mission → rejected.
- *   - Legacy `cloneTask` byte-unchanged.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { eq } from "drizzle-orm";
@@ -595,7 +594,7 @@ describe("T7P1 clone publication — same-Habitat enforcement", () => {
 });
 
 // ===========================================================================
-// Dormancy — legacy cloneTask byte-unchanged + ordinary creation unaffected
+// Ordinary creation alongside clone publication
 // ===========================================================================
 
 describe("T7P1 dormancy — legacy path unchanged + ordinary creation unaffected", () => {
@@ -613,25 +612,5 @@ describe("T7P1 dormancy — legacy path unchanged + ordinary creation unaffected
       .all()[0];
     expect(envelope.lifecycleAction).toBe("created");
     expect(envelope.cloneSourceTaskId).toBeNull();
-  });
-
-  it("legacy cloneTask still works unchanged alongside the dormant clone adapter", async () => {
-    const { cloneTask } = await import("../services/tasks/task-crud.js");
-    const { sourceId } = seedSourceTask({ title: "Legacy Clone Source" });
-
-    const beforeTasks = getDb().select().from(tasks).all().length;
-    const result = cloneTask(sourceId, ACTOR_ID);
-
-    expect(result.success).toBe(true);
-    expect(getDb().select().from(tasks).all().length).toBe(beforeTasks + 1);
-    // Legacy clone stamps a raw `cloned` action event directly (not via kernel).
-    if (result.success) {
-      const legacyEvents = getDb()
-        .select()
-        .from(taskEvents)
-        .where(eq(taskEvents.taskId, result.task.id))
-        .all();
-      expect(legacyEvents.some((e) => e.action === "cloned")).toBe(true);
-    }
   });
 });

@@ -266,26 +266,6 @@ describe("PRODUCTION DRIVER — resolveGap final predicate and RETURNING", () =>
 });
 
 describe("PRODUCTION DRIVER — replacement is a reference, enforced by the existing FK", () => {
-  it("matching source with a nonexistent replacement throws RepositoryError and leaves the row unchanged", () => {
-    const link = seedLink("task", taskA);
-    const before = JSON.parse(JSON.stringify(linkRow(link.id)));
-
-    expect(() =>
-      linkRepo.correctLink(
-        "task",
-        taskA,
-        link.id,
-        "superseded",
-        "human",
-        "u",
-        "missing target",
-        "no-such-replacement",
-      ),
-    ).toThrow(RepositoryError);
-
-    expect(JSON.parse(JSON.stringify(linkRow(link.id)))).toEqual(before);
-  });
-
   it("matching source with an empty-string replacement is a reference fault, not a silent clear", () => {
     const link = seedLink("task", taskA);
     const before = JSON.parse(JSON.stringify(linkRow(link.id)));

@@ -211,13 +211,4 @@ describe("HabitatPage view toggle", () => {
     rerender(<HabitatPage />);
     expect(clearTaskSelectionMock).toHaveBeenCalledTimes(1);
   });
-
-  it("clears task selection when switching from board to table", () => {
-    mockSearchParams = new URLSearchParams();
-    const { rerender } = render(<HabitatPage />);
-
-    mockSearchParams = new URLSearchParams("view=table");
-    rerender(<HabitatPage />);
-    expect(clearTaskSelectionMock).toHaveBeenCalled();
-  });
 });

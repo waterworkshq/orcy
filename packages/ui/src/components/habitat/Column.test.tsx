@@ -307,22 +307,6 @@ describe("Column", () => {
     expect(columnEl!.className).not.toContain("flex-1");
   });
 
-  it("header does not contain backdrop-blur-sm", () => {
-    const { container } = render(
-      <Column column={mockColumn} features={mockFeatures} onSettingsClick={vi.fn()} />,
-    );
-    const header = container.querySelector('[data-testid="column-header-col-1"]');
-    expect(header!.className).not.toContain("backdrop-blur-sm");
-  });
-
-  it("header has background color class applied", () => {
-    const { container } = render(
-      <Column column={mockColumn} features={mockFeatures} onSettingsClick={vi.fn()} />,
-    );
-    const header = container.querySelector('[data-testid="column-header-col-1"]');
-    expect(header!.className).toContain("bg-surface-container");
-  });
-
   it("renders column with features and visually distinct header", () => {
     const { container } = render(
       <Column column={mockColumn} features={mockFeatures} onSettingsClick={vi.fn()} />,

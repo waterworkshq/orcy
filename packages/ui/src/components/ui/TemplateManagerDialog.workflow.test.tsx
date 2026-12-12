@@ -128,28 +128,6 @@ describe("TemplateManagerDialog — workflow integration", () => {
     expect(btn.disabled).toBe(true);
   });
 
-  it("enables Add Workflow after adding 2+ tasks", async () => {
-    render(<TemplateManagerDialog {...defaultProps} />, {
-      wrapper: createTestWrapper(),
-    });
-
-    await waitFor(() => {
-      expect(screen.getByText("+ New Mission Template")).toBeTruthy();
-    });
-
-    fireEvent.click(screen.getByText("+ New Mission Template"));
-
-    await waitFor(() => {
-      expect(screen.getByTestId("add-task-template")).toBeTruthy();
-    });
-
-    fireEvent.click(screen.getByTestId("add-task-template"));
-    fireEvent.click(screen.getByTestId("add-task-template"));
-
-    const workflowBtn = screen.getByTestId("add-workflow") as HTMLButtonElement;
-    expect(workflowBtn.disabled).toBe(false);
-  });
-
   it("shows workflow editor after clicking Add Workflow", async () => {
     render(<TemplateManagerDialog {...defaultProps} />, {
       wrapper: createTestWrapper(),

@@ -3,12 +3,45 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, cleanup, fireEvent } from '@testing-library/react';
 import { DependencyGraphModal } from './DependencyGraphModal.js';
 
-vi.mock('./DependencyGraph.js', () => ({
-  DependencyGraph: ({ onSelectMission }: { habitatId: string; onSelectMission: (id: string) => void }) => (
+const { useGraph, highlight } = vi.hoisted(() => {
+  const highlight = vi.fn();
+  return {
+    highlight,
+    useGraph: vi.fn(() => ({
+      nodes: [{ id: 'feat-1' }],
+      edges: [],
+      isLoading: false,
+      error: null,
+      setHighlightedNode: highlight,
+      clearHighlight: vi.fn(),
+    })),
+  };
+});
+
+vi.mock('../../hooks/useDependencyGraph.js', () => ({ useDependencyGraph: useGraph }));
+vi.mock('../../hooks/useMediaQuery.js', () => ({ useIsMobile: () => false }));
+
+// jsdom has no graph layout. Drive the real graph's node-click handler
+// through the same node that its data hook supplies.
+vi.mock('@xyflow/react', () => ({
+  ReactFlowProvider: ({ children }: React.PropsWithChildren) => children,
+  ReactFlow: ({
+    nodes,
+    onNodeClick,
+  }: {
+    nodes: Array<{ id: string }>;
+    onNodeClick: (event: React.MouseEvent, node: { id: string }) => void;
+  }) => (
     <div data-testid="dependency-graph-mock">
-      <button onClick={() => onSelectMission('feat-1')}>Select Feature</button>
+      {nodes.map((node) => (
+        <button key={node.id} onClick={(event) => onNodeClick(event, node)}>Select Feature</button>
+      ))}
     </div>
   ),
+  Controls: () => null,
+  MiniMap: () => null,
+  Background: () => null,
+  BackgroundVariant: { Dots: 'dots' },
 }));
 
 afterEach(cleanup);
@@ -26,17 +59,6 @@ describe('DependencyGraphModal', () => {
     expect(modal.className).toContain('glass-modal');
   });
 
-  it('renders header with cool-glow styling', () => {
-    render(<DependencyGraphModal {...defaultProps} />);
-    const header = document.querySelector('.cool-glow');
-    expect(header).toBeTruthy();
-  });
-
-  it('renders the title', () => {
-    render(<DependencyGraphModal {...defaultProps} />);
-    expect(screen.getByText('Dependency Graph')).toBeTruthy();
-  });
-
   it('renders the GitBranch icon', () => {
     render(<DependencyGraphModal {...defaultProps} />);
     expect(document.querySelector('svg.lucide-git-branch')).toBeTruthy();
@@ -49,16 +71,19 @@ describe('DependencyGraphModal', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('renders DependencyGraph component', () => {
-    render(<DependencyGraphModal {...defaultProps} />);
-    expect(screen.getByTestId('dependency-graph-mock')).toBeTruthy();
-  });
-
   it('passes habitatId and onSelectMission to DependencyGraph', () => {
     const onSelectMission = vi.fn();
-    render(<DependencyGraphModal {...defaultProps} onSelectMission={onSelectMission} />);
-    fireEvent.click(screen.getByText('Select Feature'));
-    expect(onSelectMission).toHaveBeenCalledWith('feat-1');
+    render(
+      <DependencyGraphModal
+        {...defaultProps}
+        habitatId="dependency-habitat-42"
+        onSelectMission={onSelectMission}
+      />,
+    );
+    expect(useGraph).toHaveBeenLastCalledWith('dependency-habitat-42');
+    fireEvent.click(screen.getByRole('button', { name: 'Select Feature' }));
+    expect(highlight).toHaveBeenCalledWith('feat-1');
+    expect(onSelectMission).toHaveBeenCalledExactlyOnceWith('feat-1');
   });
 
   it('renders status legend items', () => {

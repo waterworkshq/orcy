@@ -155,16 +155,22 @@ describe("ActivityPanel", () => {
     expect(mockBoardAnomalies).toHaveBeenCalledWith("board-1");
   });
 
-  it("has no setTimeout/setInterval polling", () => {
-    const source = `import React, { useState, useCallback } from 'react';
-import { Drawer } from '../ui/Drawer.js';
-import { Button } from '../ui/Button.js';
-import { api } from '../../api/index.js';
-import { useModalStore } from '../../store/modalStore.js';
-import { useHabitatEvents, useHabitatAnomalies } from '../../lib/useHabitatData.js';`;
+  it("does not schedule component-owned polling timers while mounted", () => {
+    vi.useFakeTimers();
+    const timeout = vi.spyOn(globalThis, "setTimeout");
+    const interval = vi.spyOn(globalThis, "setInterval");
+    try {
+      const view = render(<ActivityPanel habitatId="board-1" onClose={vi.fn()} />);
+      expect(screen.getByText('"Build feature"')).toBeTruthy();
 
-    expect(source).not.toContain("setTimeout");
-    expect(source).not.toContain("setInterval");
+      expect(timeout).not.toHaveBeenCalled();
+      expect(interval).not.toHaveBeenCalled();
+      view.unmount();
+    } finally {
+      timeout.mockRestore();
+      interval.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   it("renders filter buttons", () => {
@@ -205,17 +211,6 @@ import { useHabitatEvents, useHabitatAnomalies } from '../../lib/useHabitatData.
     fireEvent.click(screen.getByText('"Build feature"').closest('[class*="cursor-pointer"]')!);
 
     expect(mockOpenModal).toHaveBeenCalledWith("task-1");
-  });
-
-  it("shows Load more when there are more events", () => {
-    mockBoardEvents.mockReturnValue({
-      data: { events: sampleEvents, total: 10 },
-      isLoading: false,
-    });
-
-    renderWithQC(<ActivityPanel habitatId="board-1" onClose={vi.fn()} />);
-
-    expect(screen.getByText("Load more")).toBeTruthy();
   });
 
   it("loads more events on Load more click", async () => {

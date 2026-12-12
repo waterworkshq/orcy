@@ -1669,22 +1669,6 @@ describe("effort POST containment — input preservation, projection and spoof s
     }
   });
 
-  it("independent datetime acceptance includes reversed intervals on BOTH prefixes; explicit datetimes stored verbatim", async () => {
-    for (const prefix of PREFIXES) {
-      const res = await wire(prefix, "POST", `/tasks/${teamTaskId}/effort-entries`, {
-        token: memberAdminJwt,
-        body: {
-          minutes: 5,
-          startedAt: "2026-05-02T10:00:00.000Z",
-          endedAt: "2026-05-01T09:00:00.000Z",
-        },
-      });
-      expect(res.status).toBe(200);
-      expect(res.body.startedAt).toBe("2026-05-02T10:00:00.000Z");
-      expect(res.body.endedAt).toBe("2026-05-01T09:00:00.000Z");
-    }
-  });
-
   it("source labels stay free metadata on BOTH prefixes: explicit cross-labels are honored verbatim, never silently relabeled", async () => {
     for (const prefix of PREFIXES) {
       const humanAgentLabel = await wire(prefix, "POST", `/tasks/${teamTaskId}/effort-entries`, {

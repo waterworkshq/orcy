@@ -489,24 +489,45 @@ describe("T2 acceptance 6/7/8 — deliverer passes", () => {
     expect(receipts.find((r) => r.consumer === "retry_ladder")!.attempts).toBe(1);
   });
 
-  it("C1/R-1: dead-lettered gates with PARTIAL stamps → context captures the actually-stamped gates", async () => {
+  it("captures one failure context when only one of two frozen gates has a matching stamp", async () => {
     const agent = seedAgent();
     const started = seedStartedTask(agent.id, "partial");
-    failTask(started.id, agent.id, "agent", "boom");
-    const [ev] = failedEventFor(started.id);
+    const db = getDb();
+    const workflowId = "partial-workflow";
+    db.insert(require_workflows8()).values({
+      id: workflowId, missionId: started.missionId, habitatId, status: "active", createdBy: "u",
+    }).run();
+    const gateIds = ["matching-gate", "unmatched-gate"];
+    for (const id of gateIds) {
+      const downstream = taskRepo.createTask({ missionId: started.missionId, title: id, createdBy: "u" });
+      db.insert(taskWorkflowGates).values({
+        id, workflowId, missionId: started.missionId, habitatId, upstreamTaskId: started.id,
+        downstreamTaskId: downstream.id, gateType: "on_fail", satisfied: false, recoveryDepth: 0,
+      }).run();
+    }
 
-    // Stamp one frozen gate with the event id (partial satisfaction before
-    // the gates receipt died), then dead-letter the gates receipt.
-    const receipts = receiptsFor(ev!.id);
-    const gatesReceipt = receipts.find((r) => r.consumer === "workflow_gates")!;
-    const snap = gatesReceipt.causalSnapshot as Record<string, unknown>;
-    const gateIds = snap.frozenOnFailGateIds as string[];
-    // No workflow attached in this fixture → frozen list empty → force one:
-    // attach a workflow with an on_fail gate, fail again? Simpler: seed a
-    // gate row and re-run the act-tx path via a second task. For THIS test
-    // seed the workflow BEFORE failing.
-    void gateIds;
-    void started;
+    expect(failTask(started.id, agent.id, "agent", "boom")).not.toBeNull();
+    const [event] = failedEventFor(started.id);
+    const gatesReceipt = receiptsFor(event.id).find((receipt) => receipt.consumer === "workflow_gates")!;
+    expect(gatesReceipt.causalSnapshot).toMatchObject({
+      frozenOnFailGateIds: expect.arrayContaining(gateIds),
+    });
+    db.update(taskWorkflowGates).set({ satisfied: true, satisfiedByEventId: event.id })
+      .where(eq(taskWorkflowGates.id, gateIds[0])).run();
+    db.update(effectReceipts).set({ state: "dead_letter" })
+      .where(eq(effectReceipts.id, gatesReceipt.id)).run();
+
+    await processEffectReceipts();
+    await processEffectReceipts();
+
+    expect(db.select().from(failureContexts).where(eq(failureContexts.sourceEventId, event.id)).all())
+      .toEqual([expect.objectContaining({
+        failedTaskId: started.id, failureKind: "lifecycle_failed", failureReason: "boom",
+      })]);
+    expect(db.select({ id: taskWorkflowGates.id }).from(taskWorkflowGates)
+      .where(eq(taskWorkflowGates.satisfiedByEventId, event.id)).all()).toEqual([{ id: gateIds[0] }]);
+    expect(receiptsFor(event.id).find((receipt) => receipt.consumer === "failure_context")?.state)
+      .toBe("delivered");
   });
 
   it("dead-lettered gates with ZERO stamps → no capture (honest outcome)", async () => {

@@ -3,13 +3,10 @@ import { initTestDb, closeDb, getDb } from "../db/index.js";
 import { habitatRoutes } from "../routes/habitats.js";
 import { habitatAnalyticsRoutes } from "../routes/board-analytics.js";
 import { habitatExportRoutes } from "../routes/board-export.js";
-import * as habitatRepo from "../repositories/habitat.js";
-import * as teamRepo from "../repositories/team.js";
-import * as orgRepo from "../repositories/organization.js";
 import * as teamMemberRepo from "../repositories/teamMember.js";
 import { mockRequest, mockReply } from "./factories/mockRequest.js";
 import { users } from "../db/schema/index.js";
-import { isAppError } from "../errors.js";
+import { AppError } from "../errors.js";
 import { eq } from "drizzle-orm";
 
 function ensureUser(userId: string, username?: string) {
@@ -120,16 +117,17 @@ describe("requireHabitatAccess", () => {
 
   it("returns 404 when habitat does not exist", async () => {
     const { requireHabitatAccess } = await import("../middleware/team.js");
-    const { request, reply, sent } = mockReqRes({
+    const { request, reply } = mockReqRes({
       params: { id: "nonexistent-habitat-id" },
       user: { id: "user-1", role: "admin", type: "human" },
     });
-    try {
-      await requireHabitatAccess(request, reply);
-    } catch (err) {
-      expect(isAppError(err)).toBe(true);
-      if (isAppError(err)) expect(err.statusCode).toBe(404);
-    }
+    const access = requireHabitatAccess(request, reply);
+    await expect(access).rejects.toBeInstanceOf(AppError);
+    await expect(access).rejects.toMatchObject({
+      statusCode: 404,
+      code: "NOT_FOUND",
+      message: "Habitat not found",
+    });
   });
 
   it("allows human team member access", async () => {
@@ -163,19 +161,17 @@ describe("requireHabitatAccess", () => {
     const team = createTeam({ organizationId: org.id, name: "Team B", slug: "team-b" });
     const habitat = createHabitat({ name: "Habitat 2", teamId: team.id });
 
-    const { request, reply, sent } = mockReqRes({
+    const { request, reply } = mockReqRes({
       params: { id: habitat.id },
       user: { id: "stranger-user", role: "viewer", type: "human" },
     });
-    try {
-      await requireHabitatAccess(request, reply);
-    } catch (err) {
-      expect(isAppError(err)).toBe(true);
-      if (isAppError(err)) {
-        expect(err.statusCode).toBe(403);
-        expect(err.message).toBe("You do not have access to this habitat");
-      }
-    }
+    const access = requireHabitatAccess(request, reply);
+    await expect(access).rejects.toBeInstanceOf(AppError);
+    await expect(access).rejects.toMatchObject({
+      statusCode: 403,
+      code: "BOARD_ACCESS_DENIED",
+      message: "You do not have access to this habitat",
+    });
   });
 
   it("allows any human access to a habitat with no team", async () => {
@@ -216,18 +212,16 @@ describe("requireHabitatAccess", () => {
 
     const habitat = createHabitat({ name: "Public Habitat" });
 
-    const { request, reply, sent } = mockReqRes({
+    const { request, reply } = mockReqRes({
       params: { id: habitat.id },
     });
-    try {
-      await requireHabitatAccess(request, reply);
-    } catch (err) {
-      expect(isAppError(err)).toBe(true);
-      if (isAppError(err)) {
-        expect(err.statusCode).toBe(401);
-        expect(err.message).toBe("Authentication required");
-      }
-    }
+    const access = requireHabitatAccess(request, reply);
+    await expect(access).rejects.toBeInstanceOf(AppError);
+    await expect(access).rejects.toMatchObject({
+      statusCode: 401,
+      code: "UNAUTHORIZED",
+      message: "Authentication required",
+    });
   });
 
   it("passes through when no habitatId in params", async () => {
@@ -251,28 +245,5 @@ describe("requireHabitatAccess", () => {
       (h: any) => h.name === "authorizeHabitatAccess" || h.name === "requireHabitatAccess",
     );
     expect(hasHabitatAccess).toBe(true);
-  });
-
-  it("non-member human cannot access summary of team-scoped habitat", async () => {
-    const { requireHabitatAccess } = await import("../middleware/team.js");
-
-    const org = orgRepo.createOrganization({ name: "Summary Test Org", slug: "summary-test-org" });
-    const team = teamRepo.createTeam({
-      organizationId: org.id,
-      name: "Summary Team",
-      slug: "summary-team",
-    });
-    const habitat = habitatRepo.createHabitat({ name: "Summary Habitat", teamId: team.id });
-
-    const { request, reply, sent } = mockReqRes({
-      params: { id: habitat.id },
-      user: { id: "stranger-user", role: "viewer", type: "human" },
-    });
-    try {
-      await requireHabitatAccess(request, reply);
-    } catch (err) {
-      expect(isAppError(err)).toBe(true);
-      if (isAppError(err)) expect(err.statusCode).toBe(403);
-    }
   });
 });

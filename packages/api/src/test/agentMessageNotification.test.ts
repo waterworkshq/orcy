@@ -229,11 +229,20 @@ describe("agent mail Notification V2 enqueue", () => {
     const { events } = eventRepo.listNotificationEventsByHabitat(habitatId, {
       eventType: "agent.message_received",
     });
-    expect(events.length).toBeLessThanOrEqual(1);
-    if (events.length === 1) {
-      const deliveries = deliveryRepo.getDeliveriesByEvent(events[0].id);
-      expect(deliveries).toHaveLength(0);
-    }
+    expect(events).toHaveLength(1);
+    expect(deliveryRepo.getDeliveriesByEvent(events[0]!.id)).toEqual([]);
+
+    const enqueue = vi.mocked(enqueueNotificationWithIntents);
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    expect(enqueue.mock.results[0]).toMatchObject({
+      type: "return",
+      value: {
+        event: { id: events[0]!.id },
+        outcome: "event_only",
+        deliveries: [],
+        suppressed: [{ recipientType: "agent", recipientId: toAgentId, reason: "no_default" }],
+      },
+    });
   });
 
   it("does not put the mail body on the notification event", async () => {

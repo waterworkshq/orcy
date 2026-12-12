@@ -199,8 +199,7 @@ pnpm lint
 
 | File | Tests | Coverage |
 |------|-------|----------|
-| `packages/api/src/test/stateMachine.test.ts` | Task state transitions | State machine validation |
-| `packages/api/src/test/claim.test.ts` | Atomic task claiming | Concurrent claim scenarios |
+| `packages/api/src/test/claim.test.ts` | Task lifecycle and claiming | Valid and invalid transitions, terminal states and claim rules |
 
 ### Running with verbose output
 
@@ -211,7 +210,7 @@ pnpm --filter api test -- --reporter=verbose
 ### Running a single test file
 
 ```bash
-pnpm --filter api test -- src/test/stateMachine.test.ts
+pnpm --filter @orcy/api exec vitest run src/test/claim.test.ts
 ```
 
 ### Running tests matching a pattern

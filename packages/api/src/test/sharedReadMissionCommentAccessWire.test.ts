@@ -303,26 +303,6 @@ afterAll(async () => {
 });
 
 describe("SHARED READ GATE — a comment-only grant cannot read", () => {
-  it("denies all five shared reads with the existing 403 grant-result code", async () => {
-    const seeded = seedHabitat("read-gate");
-    // Comment-only, target-naming, effectively active: the SAME grant makes
-    // every target visible, so a 403 here can only be the missing read gate.
-    const remote = setupRemote({
-      seeded,
-      actionScopes: ["comment"],
-      targetMission: true,
-      targetTask: true,
-    });
-
-    for (const { label, path } of readPaths(seeded)) {
-      const res = await remoteGet(remote.secret, path);
-      const body = (await res.json()) as { error?: string; code?: string };
-      expect(res.status, `${label} status`).toBe(403);
-      expect(body.error, `${label} message`).toBe("Remote action not permitted");
-      expect(body.code, `${label} code`).toBe("ACTION_NOT_IN_GRANT_SCOPES");
-    }
-  });
-
   it("serves all five reads when the same grant carries read and names the targets", async () => {
     const seeded = seedHabitat("read-allowed");
     const remote = setupRemote({

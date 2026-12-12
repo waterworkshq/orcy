@@ -491,9 +491,15 @@ describe("pluginRun repo", () => {
         contributionId: "c2",
       });
 
-      const since = runRepo.listByHabitat(id, { since: "2026-03-01T00:00:00.000Z" });
-      expect(since).toHaveLength(1);
-      expect(since[0].contributionId).toBe("c2");
+      const boundary = "2026-03-01T00:00:00.000Z";
+      runRepo.startRun({
+        ...makeRunInput(id),
+        startedAt: boundary,
+        contributionId: "at-boundary",
+      });
+
+      const since = runRepo.listByHabitat(id, { since: boundary });
+      expect(since.map((run) => run.contributionId)).toEqual(["c2", "at-boundary"]);
     });
 
     it("respects limit", () => {

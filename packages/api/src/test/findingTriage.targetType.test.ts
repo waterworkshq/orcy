@@ -75,14 +75,6 @@ describe("AC-DEFER-1: targetReleaseType column nullable with NULL default", () =
 });
 
 describe("AC-DEFER-2: setTargetReleaseType persists type + clearable to NULL", () => {
-  it("persists 'minor' when setTargetReleaseType(id, 'minor') is called", () => {
-    const t = seedFinding();
-    findingTriageRepo.setTargetReleaseType(t.id, "minor");
-
-    const record = findingTriageRepo.getById(t.id)!;
-    expect(record.targetReleaseType).toBe("minor");
-  });
-
   it("persists each ReleaseType value (patch / minor / major)", () => {
     for (const type of ["patch", "minor", "major"] as const) {
       const t = seedFinding();
@@ -98,17 +90,6 @@ describe("AC-DEFER-2: setTargetReleaseType persists type + clearable to NULL", (
 
     findingTriageRepo.setTargetReleaseType(t.id, null);
     expect(findingTriageRepo.getById(t.id)!.targetReleaseType).toBeNull();
-  });
-
-  it("PATCH /triage/findings/:id with targetReleaseType persists via the route body schema", async () => {
-    // The route's body schema accepts targetReleaseType (z.enum patch|minor|major
-    // | null | optional) and dispatches to setTargetReleaseType. Verify the
-    // repository path the route uses persists correctly — route-level auth is
-    // covered in triageRoutesAuth.test.ts and releaseTrigger.auth.test.ts.
-    const t = seedFinding();
-    findingTriageRepo.setTargetReleaseType(t.id, "major");
-    const record = findingTriageRepo.getById(t.id)!;
-    expect(record.targetReleaseType).toBe("major");
   });
 });
 

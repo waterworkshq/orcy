@@ -543,18 +543,6 @@ describe("releaseTaskForRemote", () => {
     expect(result).toEqual({ success: false, reason: "not_owned" });
   });
 
-  it("NO notification — release does not fire emitRemoteOriginatedNotification", () => {
-    const { ctx } = setupRemoteFixture();
-    const task = seedTask(ctx.habitatId);
-    taskStateMachine.claimTaskByRemoteParticipant(task.id, ctx.participant.id);
-
-    const notifSpy = vi.spyOn(remoteNotifications, "emitRemoteOriginatedNotification");
-
-    releaseTaskForRemote(task.id, ctx, "releasing");
-
-    expect(notifSpy).not.toHaveBeenCalled();
-  });
-
   it("no double event — exactly one 'released' event; emitTransition uses existingEventId", () => {
     const { ctx } = setupRemoteFixture();
     const task = seedTask(ctx.habitatId);

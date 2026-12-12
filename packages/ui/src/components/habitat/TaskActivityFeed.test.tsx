@@ -201,7 +201,7 @@ describe('TaskActivityFeed', () => {
     ];
 
     const { container } = render(<TaskActivityFeed events={events} />);
-    const userIcons = container.querySelectorAll('svg');
-    expect(userIcons.length).toBeGreaterThan(0);
+    const eventRow = container.firstElementChild?.firstElementChild;
+    expect(eventRow?.querySelector('svg.lucide-user')).toBeTruthy();
   });
 });

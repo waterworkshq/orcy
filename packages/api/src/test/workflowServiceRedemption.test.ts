@@ -489,6 +489,18 @@ describe("workflowService — recovery redemption (F4)", () => {
         .where(eq(tasks.createdBy, "workflow-recovery"))
         .get()!;
       emitTransitionFor(recoveryTask.id, "approved", habitat.id);
+      const contexts = failureContextRepo.getFailureContextsByTaskId(failedTask.id);
+      expect(contexts).toHaveLength(1);
+      expect(contexts[0]).toMatchObject({
+        recoveryTaskId: recoveryTask.id,
+        resolutionKind: "redeemed",
+        resolvedAt: expect.any(String),
+      });
+      const audits = readRedemptionAudits();
+      const notifications = readRecoverySucceededNotifications(habitat.id);
+      expect(audits).toHaveLength(1);
+      expect(notifications).toHaveLength(1);
+
       // Re-fire approved — the failure context is already resolved,
       // so the WHERE resolvedAt IS NULL guard makes this a no-op.
       emitTransitionFor(recoveryTask.id, "approved", habitat.id);
@@ -496,6 +508,11 @@ describe("workflowService — recovery redemption (F4)", () => {
       const onCompleteGates = readGatesForUpstreamTask(failedTask.id).filter(
         (g) => g.gateType === "on_complete",
       );
+      const replayNotifications = readRecoverySucceededNotifications(habitat.id);
+      expect(replayNotifications).toHaveLength(1);
+      expect(replayNotifications).toEqual(notifications);
+      expect(failureContextRepo.getFailureContextsByTaskId(failedTask.id)).toEqual(contexts);
+      expect(readRedemptionAudits()).toEqual(audits);
       // Still exactly one gate, satisfied once.
       expect(onCompleteGates).toHaveLength(1);
       expect(onCompleteGates[0].satisfied).toBe(true);

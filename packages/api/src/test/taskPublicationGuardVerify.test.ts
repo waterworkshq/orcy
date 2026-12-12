@@ -15,7 +15,7 @@
  * an origin/exemption/bypass parameter. Test "no-origin-exemption: no bypass
  * seam" asserts this structurally.
  */
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { describe, it, expect, expectTypeOf, beforeEach, afterEach, vi } from "vitest";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
@@ -911,32 +911,15 @@ describe("T3B Phase 3 — authorizeCommitFromGovernance: batch independence", ()
 // ===========================================================================
 
 describe("T3B Phase 3 — no-origin-exemption: no bypass seam", () => {
-  it("verifyPublicationGuard accepts ONLY { guard, db } and has no origin/exemption/bypass parameter", () => {
-    // FAILURE MODE this catches: if someone added an `origin`, `exempt`,
-    // `skipGovernance`, or `bypass` parameter to the input, this assertion
-    // would fail — the key count would be > 2.
-    const input = { guard: {} as never, db: {} as never };
-    expect(Object.keys(input).toSorted()).toEqual(["db", "guard"]);
-    // Arity 1 — the single input object. No variadic exemption args.
+  it("verifyPublicationGuard declares one argument and exposes only its typed input keys", () => {
+    expectTypeOf<keyof Parameters<typeof verifyPublicationGuard>[0]>()
+      .toEqualTypeOf<"db" | "guard">();
     expect(verifyPublicationGuard.length).toBe(1);
   });
 
-  it("authorizeCommitFromGovernance accepts ONLY { guard, attemptId, prospectiveTaskId, proposal, db } and has no origin/exemption/bypass parameter", () => {
-    const input = {
-      guard: {} as never,
-      attemptId: "a",
-      prospectiveTaskId: "t",
-      proposal: {} as never,
-      db: {} as never,
-    };
-    // Exactly 5 keys — no origin, exempt, skip, bypass, or trustOrigin.
-    expect(Object.keys(input).toSorted()).toEqual([
-      "attemptId",
-      "db",
-      "guard",
-      "proposal",
-      "prospectiveTaskId",
-    ]);
+  it("authorizeCommitFromGovernance declares one argument and exposes only its typed input keys", () => {
+    expectTypeOf<keyof Parameters<typeof authorizeCommitFromGovernance>[0]>()
+      .toEqualTypeOf<"attemptId" | "db" | "guard" | "proposal" | "prospectiveTaskId">();
     expect(authorizeCommitFromGovernance.length).toBe(1);
   });
 

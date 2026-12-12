@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { renderHook } from "@testing-library/react";
+import { useTaskDetails, type TaskDetailsData } from "../lib/useTaskData.js";
 import { useTaskDetailPanel } from "./useTaskDetailPanel.js";
 
 vi.mock("../store/modalStore.js", () => ({
@@ -131,11 +132,44 @@ describe("useTaskDetailPanel", () => {
   });
 
   it("returns detail data from useTaskDetails", () => {
-    const { result } = renderHook(() => useTaskDetailPanel());
-    expect(result.current.events).toEqual([]);
-    expect(result.current.subtasks).toEqual([]);
+    const timestamp = "2026-01-01T00:00:00.000Z";
+    const data: Pick<TaskDetailsData, "events" | "subtasks" | "isWatching"> = {
+      events: [{
+        id: "event-1",
+        taskId: "task-1",
+        actorType: "human",
+        actorId: "user-1",
+        action: "created",
+        fromColumnId: null,
+        toColumnId: null,
+        fromStatus: null,
+        toStatus: "pending",
+        metadata: {},
+        timestamp,
+      }],
+      subtasks: [{
+        id: "subtask-1",
+        taskId: "task-1",
+        title: "Verify the current task",
+        completed: false,
+        order: 0,
+        assigneeId: null,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      }],
+      isWatching: true,
+    };
+    vi.mocked(useTaskDetails, { partial: true, deep: true })
+      .mockReturnValueOnce({ data: undefined, isLoading: true })
+      .mockReturnValueOnce({ data, isLoading: false });
+
+    const { result, rerender } = renderHook(() => useTaskDetailPanel());
+    expect(result.current.contextLoading).toBe(true);
+    rerender();
     expect(result.current.contextLoading).toBe(false);
-    expect(result.current.isWatching).toBe(false);
+    expect(result.current.events).toEqual(data.events);
+    expect(result.current.subtasks).toEqual(data.subtasks);
+    expect(result.current.isWatching).toBe(true);
   });
 
   it("returns selectedTaskId and agents", () => {

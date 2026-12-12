@@ -520,40 +520,25 @@ describe("v0.28-T2b: acquireConcurrencySlot / releaseConcurrencySlot — per-hab
     enroll(habitatId, "rel-a", "a", "signalDetector");
     enroll(habitatId, "rel-b", "b", "signalDetector");
 
-    // First call: both should dispatch (cap=2, 2 detectors).
-    pluginManager.dispatchDetectionEvent("pulseCreated", {
-      kind: "pulseCreated",
-      sourceId: "rel-1",
-      habitatId,
-      occurredAt: new Date().toISOString(),
-    });
-    await pollUntil(
-      () =>
-        runRepo.listByHabitat(habitatId, { pluginId: "rel-a" }).length +
-        runRepo.listByHabitat(habitatId, { pluginId: "rel-b" }).length,
-      (n) => n >= 2,
-      1500,
-    );
+    for (const sourceId of ["rel-1", "rel-2"]) {
+      expect(pluginManager.dispatchDetectionEvent("pulseCreated", {
+        kind: "pulseCreated",
+        sourceId,
+        habitatId,
+        occurredAt: new Date().toISOString(),
+      })).toBe(true);
 
-    // Second call (after slots released from first): both should dispatch again.
-    await new Promise((r) => setTimeout(r, 100));
-    pluginManager.dispatchDetectionEvent("pulseCreated", {
-      kind: "pulseCreated",
-      sourceId: "rel-2",
-      habitatId,
-      occurredAt: new Date().toISOString(),
-    });
-    await pollUntil(
-      () =>
-        runRepo.listByHabitat(habitatId, { pluginId: "rel-a" }).length +
-        runRepo.listByHabitat(habitatId, { pluginId: "rel-b" }).length,
-      (n) => n >= 4,
-      1500,
-    );
-
-    // Each detector ran twice — proving release freed the slot between calls.
-    expect(runRepo.listByHabitat(habitatId, { pluginId: "rel-a" }).length).toBe(2);
-    expect(runRepo.listByHabitat(habitatId, { pluginId: "rel-b" }).length).toBe(2);
+      const runs = await pollUntil(
+        () => runRepo.listByHabitat(habitatId).filter((run) => run.triggerEventId === sourceId),
+        (rows) => rows.length === 2 && rows.every((run) => run.status !== "running"),
+        1500,
+      );
+      expect(runs?.map(({ pluginId, status }) => [pluginId, status]).sort()).toEqual([
+        ["rel-a", "succeeded"],
+        ["rel-b", "succeeded"],
+      ]);
+    }
+    expect(runRepo.listByHabitat(habitatId)).toHaveLength(4);
   });
 
   it("the concurrency cap is per-habitat: saturating H1 does not block H2's dispatch", async () => {
