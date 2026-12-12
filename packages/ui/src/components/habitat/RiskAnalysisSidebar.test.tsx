@@ -211,6 +211,21 @@ describe("RiskAnalysisSidebar", () => {
     expect(screen.getByText("Configure Gates")).toBeTruthy();
   });
 
+  it("renders footer with ghost-border-t top divider", () => {
+    const feature = makeMission({ id: "feat-1" });
+    render(
+      <RiskAnalysisSidebar
+        mission={feature}
+        tasks={[]}
+        events={[]}
+        dependencies={{ dependsOn: [], blocks: [] }}
+      />,
+    );
+    const footer = screen.getByText("Configure Gates").closest("button")
+      ?.parentElement;
+    expect(footer?.className).toContain("ghost-border-t");
+  });
+
   it("renders projected impact level based on task statuses", () => {
     const feature = makeMission({ id: "feat-1" });
     const tasks = [makeTask({ id: "t1", missionId: "feat-1", status: "failed" })];
