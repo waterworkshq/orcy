@@ -518,7 +518,10 @@ describe('Documentation validation', () => {
       }
       expect(url, `${context}: daemon register command example must pass a valid --api-url URL`).toBeDefined();
       if (!url) return;
-      const loopback = ['localhost', '127.0.0.1', '::1'].includes(url.hostname);
+      // WHATWG URL keeps brackets on IPv6 hostnames ("[::1]"); strip them
+      // so the loopback comparison matches the bare "::1" form too.
+      const hostname = url.hostname.replace(/^\[|\]$/g, '');
+      const loopback = ['localhost', '127.0.0.1', '::1'].includes(hostname);
       expect(
         loopback || url.protocol === 'https:',
         `${context}: non-loopback daemon register command examples must use https:// with TLS via a reverse proxy`,
