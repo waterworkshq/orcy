@@ -60,9 +60,8 @@ export function RichTextEditor({
     editorProps: {
       attributes: {
         class: 'rte-editor',
-        ...(ariaLabelledBy
-          ? { 'aria-labelledby': ariaLabelledBy, 'aria-multiline': 'true' }
-          : {}),
+        'aria-multiline': 'true',
+        ...(ariaLabelledBy ? { 'aria-labelledby': ariaLabelledBy } : {}),
       },
     },
   });
