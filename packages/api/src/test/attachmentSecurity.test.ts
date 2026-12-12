@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from 'vitest';
-import { mkdirSync, writeFileSync, unlinkSync, rmSync } from 'fs';
+import { writeFileSync, unlinkSync, rmSync } from 'fs';
 import { join } from 'path';
 import { updateTaskFixtureForTests } from "./helpers/taskFixtures.js";
 import { initTestDb, closeDb } from '../db/index.js';
@@ -19,10 +19,18 @@ import { isAppError } from '../errors.js';
 // it. The download fixture then owns a dedicated temporary directory instead
 // of writing (and unlinking) a constant filename under whatever upload path
 // the environment supplied; a pre-existing file there is never touched.
-// vi.hoisted runs before imports: plain concatenation, no path.join.
-const env = vi.hoisted(() => {
+// mkdtemp creates the directory atomically with a random suffix, so this
+// suite provably owns it — a pre-existing directory at a predictable name is
+// never accepted, and recursively removing exactly this directory in afterAll
+// cannot delete anyone else's files, even when the download test is filtered
+// out. Async hoisted factory with dynamic node imports, because the hoisted
+// callback runs before the static imports above are evaluated.
+const env = await vi.hoisted(async () => {
+  const { mkdtemp } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
   const priorUploadDir = process.env.UPLOAD_DIR;
-  const uploadDir = `${process.env.TMPDIR || '/tmp'}/orcy-att-security-${process.pid}-${Date.now()}`;
+  const uploadDir = await mkdtemp(join(tmpdir(), 'orcy-att-security-'));
   process.env.UPLOAD_DIR = uploadDir;
   return { uploadDir, priorUploadDir };
 });
@@ -156,9 +164,12 @@ describe('Attachment Security', () => {
   afterEach(() => { closeDb(); });
 
   afterAll(() => {
-    rmSync(env.uploadDir, { recursive: true, force: true });
-    if (env.priorUploadDir === undefined) delete process.env.UPLOAD_DIR;
-    else process.env.UPLOAD_DIR = env.priorUploadDir;
+    try {
+      rmSync(env.uploadDir, { recursive: true, force: true });
+    } finally {
+      if (env.priorUploadDir === undefined) delete process.env.UPLOAD_DIR;
+      else process.env.UPLOAD_DIR = env.priorUploadDir;
+    }
   });
 
   describe('authorizeAttachmentAccess — unit', () => {
@@ -459,7 +470,6 @@ describe('Attachment Security', () => {
       });
 
       const uploadDir = env.uploadDir;
-      mkdirSync(uploadDir, { recursive: true });
       writeFileSync(join(uploadDir, 'safe-name.txt'), 'test content');
 
       let capturedStream: NodeJS.ReadableStream | null = null;
