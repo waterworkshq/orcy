@@ -55,6 +55,7 @@ vi.mock("@orcy/daemon", async (importOriginal) => {
       this.shutdownAll = mockSessionManagerShutdown;
       this.activeCount = 0;
       this.activeSessions = [];
+      this.replayTerminalIntents = vi.fn(async () => []);
     }),
     recoverStartupSessions: mockRecoverStartupSessions,
   };

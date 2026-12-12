@@ -158,6 +158,23 @@ describe("DaemonApiClient", () => {
       expect(body.status).toBe("running");
     });
 
+    it("reports the row status, accepts an acknowledgement without a body, and carries the HTTP status on its error", async () => {
+      client.setDaemonToken("my-token");
+      mockFetch.mockResolvedValueOnce(jsonResponse({ session: { id: "s1", status: "lost" } }));
+      await expect(client.updateSession("s1", { status: "completed" })).resolves.toEqual({ status: "lost" });
+
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        status: 204,
+        json: () => Promise.reject(new SyntaxError("Unexpected end of JSON input")),
+      } as any);
+      await expect(client.updateSession("s1", { status: "released" })).resolves.toBeUndefined();
+
+      mockFetch.mockResolvedValueOnce(jsonResponse({ error: "not found" }, 404));
+      const error = await client.updateSession("s1", {}).catch((reason: unknown) => reason);
+      expect(error).toMatchObject({ status: 404, message: expect.stringContaining("Session update failed (404)") });
+    });
+
     it("throws on error", async () => {
       client.setDaemonToken("my-token");
       mockFetch.mockResolvedValueOnce(jsonResponse({ error: "not found" }, 404));

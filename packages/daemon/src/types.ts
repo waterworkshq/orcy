@@ -11,6 +11,9 @@ import type {
   ISessionManager,
   ISessionUpdater,
   ICliDetector,
+  TerminalSessionStatus,
+  TerminalIntent,
+  SessionUpdateReceipt,
 } from "@orcy/shared/types";
 
 export type {
@@ -26,6 +29,9 @@ export type {
   ISessionManager,
   ISessionUpdater,
   ICliDetector,
+  TerminalSessionStatus,
+  TerminalIntent,
+  SessionUpdateReceipt,
 };
 
 /** Resolved runtime configuration for a daemon process — built by {@link loadConfig} from env + overrides. */
@@ -119,4 +125,18 @@ export interface SpawnOptions {
   onStdout: (data: string) => void;
   onStderr: (data: string) => void;
   onExit: (code: number | null, signal: NodeJS.Signals | null) => void;
+}
+
+/** Operator-facing report about a retained terminal outcome. `message` is ready to print. */
+export interface TerminalIntentEvent {
+  level: "info" | "warn" | "error";
+  message: string;
+}
+
+/** Options for retaining terminal outcomes the API has not acknowledged. Set by the standalone daemon only. */
+export interface TerminalIntentOptions {
+  /** Gap between delivery retries. Defaults to 30 seconds. */
+  retryIntervalMs?: number;
+  /** Receives one event per outcome that needed a retry, was kept back by the API, or was given up. */
+  onEvent?: (event: TerminalIntentEvent) => void;
 }

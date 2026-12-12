@@ -393,6 +393,9 @@ export function registerDaemonCommands(program: any) {
             apiUrl: config.apiUrl,
             dataDir: config.dataDir,
             sessionTimeoutSeconds: config.sessionTimeoutSeconds,
+            terminalIntents: {
+              onEvent: (event) => console[event.level === "info" ? "log" : event.level](event.message),
+            },
             onSessionComplete: (session) => {
               const elapsed = Math.round((Date.now() - session.startedAt) / 1000);
               console.log(
@@ -414,6 +417,16 @@ export function registerDaemonCommands(program: any) {
 
           console.log(`Daemon ${creds.daemonId} starting...`);
           console.log(`Agents: ${creds.agents.map((a) => a.name).join(", ")}`);
+          // Outcomes a previous process recorded but could not deliver go first,
+          // so startup recovery cannot substitute its generic result for them.
+          const unacknowledgedOutcomes = await sessionManager.replayTerminalIntents();
+          if (unacknowledgedOutcomes.length > 0) {
+            throw new Error(
+              `Daemon startup stopped: the API did not acknowledge the recorded session outcome(s) for ${unacknowledgedOutcomes.join(", ")}. ` +
+                "The known outcomes are kept and replay at the next start; the daemon does not poll until they are acknowledged. " +
+                "Check the Orcy API and daemon credentials, then restart the daemon.",
+            );
+          }
           const { registeredLimit, acknowledgedSessionIds, unacknowledgedSessionIds, timeout } =
             await recoverStartupSessions(apiClient, creds.agents);
           if (acknowledgedSessionIds.length > 0) {
@@ -465,13 +478,11 @@ export function registerDaemonCommands(program: any) {
             const timer = setTimeout(() => deadline.abort(), SHUTDOWN_DEADLINE_MS);
             const unacknowledged = new Set<string>();
             const release = async (sessionId: string) => {
+              // Keep the ID if the API does not acknowledge the release. The rejection must
+              // also reach the session manager, which then keeps the outcome for the next start.
               unacknowledged.add(sessionId);
-              try {
-                await apiClient.updateSession(sessionId, { status: "released" }, deadline.signal);
-                unacknowledged.delete(sessionId);
-              } catch {
-                // Keep the ID if the API did not acknowledge the release.
-              }
+              await apiClient.updateSession(sessionId, { status: "released" }, deadline.signal);
+              unacknowledged.delete(sessionId);
             };
             const [unknownClaims] = await Promise.all([
               pollLoop.drainClaims(release, deadline.signal),

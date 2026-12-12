@@ -355,6 +355,9 @@ export type {
   IClaimStrategy,
   IHeartbeatStrategy,
   IPollLoop,
+  TerminalSessionStatus,
+  TerminalIntent,
+  SessionUpdateReceipt,
 } from "./daemon.js";
 export { AGENT_TYPES, SESSION_STATUSES } from "./daemon.js";
 

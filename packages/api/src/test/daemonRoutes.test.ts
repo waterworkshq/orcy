@@ -255,6 +255,21 @@ describe("daemonRoutes", () => {
 
       expect(mocks.daemonRepo.updateDaemonAgentStatus).not.toHaveBeenCalled();
     });
+
+    it("writes the progress of a session the daemon still has active", async () => {
+      mocks.daemonRepo.getSessionById.mockReturnValue({ id: SESS, daemonId: D1, status: "running" });
+
+      await routes.get("POST /daemon/heartbeat")!.handler(
+        {
+          daemon: { id: D1, name: "ws", hostname: "h", status: "online", maxConcurrent: 4 },
+          body: { sessionProgresses: [{ sessionId: SESS, lastProgress: "halfway" }] },
+        } as any,
+        mockReply(),
+      );
+
+      expect(mocks.daemonRepo.updateSessionProgress).toHaveBeenCalledWith(SESS, { lastProgress: "halfway" });
+      expect(mocks.daemonRepo.updateSessionStatus).not.toHaveBeenCalled();
+    });
   });
 
   describe("POST /daemon/tasks/claim-next", () => {
@@ -529,6 +544,73 @@ describe("daemonRoutes", () => {
           reply,
         ),
       ).rejects.toThrow("Session does not belong to this daemon");
+    });
+
+    it("leaves a terminal row exactly as accepted when a status write meets it, and still runs the drive", async () => {
+      const accepted = {
+        id: SESS, daemonId: D1, taskId: T1, status: "lost", executionToken: "epoch-1",
+        lastProgress: "Recovered: daemon heartbeat lost (ghost sweep)",
+        endedAt: "2026-06-01T00:00:00.000Z", updatedAt: "2026-06-01T00:00:00.000Z",
+      };
+      mocks.daemonRepo.getSessionById.mockReturnValue(accepted);
+      mocks.daemonRepo.updateSessionStatus.mockReturnValue(accepted);
+      mocks.taskRepo.getTaskById.mockReset();
+
+      const result = await routes.get("PATCH /daemon/sessions/:id")!.handler(
+        {
+          daemon: { id: D1, name: "ws", hostname: "h", status: "online", maxConcurrent: 4 },
+          params: { id: SESS },
+          body: { status: "completed", lastProgress: "done" },
+        } as any,
+        mockReply(),
+      );
+
+      // A repeated terminal write must not replace the accepted record's progress or timestamps.
+      expect(mocks.daemonRepo.updateSessionProgress).not.toHaveBeenCalled();
+      // The drive ran for the accepted row: a lost acknowledgement may have cut off its task-side effects.
+      expect(mocks.taskRepo.getTaskById).toHaveBeenCalledWith(T1);
+      expect(result.session).toBe(accepted);
+    });
+
+    it("still writes progress for a PATCH without status, even on a terminal row", async () => {
+      mocks.daemonRepo.getSessionById.mockReturnValue({ id: SESS, daemonId: D1, status: "lost" });
+      mocks.daemonRepo.updateSessionProgress.mockReturnValue({ id: SESS, status: "lost", lastProgress: "late" });
+
+      const result = await routes.get("PATCH /daemon/sessions/:id")!.handler(
+        {
+          daemon: { id: D1, name: "ws", hostname: "h", status: "online", maxConcurrent: 4 },
+          params: { id: SESS },
+          body: { lastProgress: "late" },
+        } as any,
+        mockReply(),
+      );
+
+      expect(mocks.daemonRepo.updateSessionStatus).not.toHaveBeenCalled();
+      expect(mocks.daemonRepo.updateSessionProgress).toHaveBeenCalledWith(SESS, { lastProgress: "late" });
+      expect(result.session.lastProgress).toBe("late");
+    });
+
+    it("still writes pid, workdir and cliSessionId sent with a status for an active row", async () => {
+      mocks.daemonRepo.getSessionById.mockReturnValue({ id: SESS, daemonId: D1, status: "starting" });
+      mocks.daemonRepo.updateSessionStatus.mockReturnValue({ id: SESS, status: "running" });
+      const progress = { id: SESS, status: "running", pid: 123, workdir: "/tmp/workdir", cliSessionId: "cli-1" };
+      mocks.daemonRepo.updateSessionProgress.mockReturnValue(progress);
+
+      const result = await routes.get("PATCH /daemon/sessions/:id")!.handler(
+        {
+          daemon: { id: D1, name: "ws", hostname: "h", status: "online", maxConcurrent: 4 },
+          params: { id: SESS },
+          body: { status: "running", lastProgress: "halfway", pid: 123, workdir: "/tmp/workdir", cliSessionId: "cli-1" },
+        } as any,
+        mockReply(),
+      );
+
+      expect(mocks.daemonRepo.updateSessionStatus).toHaveBeenCalledWith(SESS, "running", "halfway");
+      expect(mocks.daemonRepo.updateSessionProgress).toHaveBeenCalledWith(
+        SESS,
+        expect.objectContaining({ lastProgress: "halfway", pid: 123, workdir: "/tmp/workdir", cliSessionId: "cli-1" }),
+      );
+      expect(result.session).toBe(progress);
     });
   });
 });
