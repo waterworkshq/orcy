@@ -340,7 +340,8 @@ describe("standalone daemon terminal outcome", () => {
       const recorded = JSON.parse(retained(fixture))[0] as { lastProgress?: string };
       expect(first.lastProgress).toBe(recorded.lastProgress);
       for (const secret of [worker!.apiKey, token]) {
-        expect(JSON.stringify(first.lastProgress)).not.toContain(secret);
+        // The worker echoes its token in upper case; an id reads the same in any case.
+        expect(JSON.stringify(first.lastProgress).toLowerCase()).not.toContain(secret.toLowerCase());
       }
       expect(String(first.lastProgress).length).toBeLessThanOrEqual(10_000);
       expect(sessionRow(sessionId)!.lastProgress).toBe(recorded.lastProgress);
@@ -469,11 +470,11 @@ describe("standalone daemon terminal outcome", () => {
 
       // The worker did echo every secret it was given into its progress line.
       const printed = readFileSync(`${fixture.exitMarker}.printed`, "utf8");
-      for (const secret of [worker!.apiKey, token]) expect(printed).toContain(secret);
+      for (const secret of [worker!.apiKey, token]) expect(printed.toLowerCase()).toContain(secret.toLowerCase());
 
       const bytes = readFileSync(join(fixture.dataDir, OUTCOME_FILE));
       for (const secret of [worker!.apiKey, fixture.daemonToken, token]) {
-        expect(bytes.includes(Buffer.from(secret)), `file holds ${secret.slice(0, 8)}`).toBe(false);
+        expect(bytes.toString("utf8").toLowerCase().includes(secret.toLowerCase()), `file holds ${secret.slice(0, 8)}`).toBe(false);
       }
       expect(JSON.parse(bytes.toString("utf8")).map((intent: object) => Object.keys(intent).sort())).toEqual([
         ["lastProgress", "recordedAt", "sessionId", "status", "taskId"],

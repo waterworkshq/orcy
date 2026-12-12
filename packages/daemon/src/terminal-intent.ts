@@ -62,9 +62,14 @@ function isFinalRefusal(error: unknown): boolean {
   return typeof status === "number" && status >= 400 && status < 500 && status !== 401 && status !== 429;
 }
 
-/** Removes the claim's execution token, which the adapter contract keeps out of every file. */
+/**
+ * Removes the claim's execution token, which the adapter contract keeps out of
+ * every file. An id reads the same in any case, and a worker may echo it in
+ * upper case, so it is matched in any case.
+ */
 function scrub(progress: string, executionToken?: string): string {
-  return executionToken ? progress.split(executionToken).join("[REDACTED]") : progress;
+  if (!executionToken) return progress;
+  return progress.replaceAll(new RegExp(executionToken.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), "[REDACTED]");
 }
 
 /**

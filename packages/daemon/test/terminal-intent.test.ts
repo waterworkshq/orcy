@@ -116,12 +116,13 @@ describe("TerminalIntentLog", () => {
     const daemonToken = `daemon-${"a".repeat(48)}`;
     // An execution token has the shape of every other id: a record read back from disk cannot tell them apart.
     const taskId = "11111111-2222-4333-8444-555555555555";
+    const sessionId = "99999999-8888-7777-6666-555555555555";
     const someToken = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
     writeFileSync(path(), JSON.stringify([
       { ...recorded("failed", `key=${agentKey} daemon=${daemonToken}`), apiKey: "not-a-field-of-the-record" },
       recorded("completed", "x".repeat(10_001)),
       { ...recorded("released"), lastProgress: null },
-      { ...recorded("lost", `task ${taskId} ran under ${someToken}`), taskId },
+      { ...recorded("lost", `session ${sessionId} task ${taskId} ran under ${someToken}`), sessionId, taskId },
     ]));
     const intents = log();
 
@@ -138,8 +139,8 @@ describe("TerminalIntentLog", () => {
       { status: "failed", lastProgress: "key=[REDACTED] daemon=[REDACTED]" },
       { status: "completed", lastProgress: "x".repeat(10_000) },
       { status: "released" },
-      // The record's own task id is the one a worker is told to print, so it stays.
-      { status: "lost", lastProgress: `task ${taskId} ran under [REDACTED]` },
+      // The record's own ids stay, the task id being the one a worker is told to print.
+      { status: "lost", lastProgress: `session ${sessionId} task ${taskId} ran under [REDACTED]` },
     ]);
   });
 });

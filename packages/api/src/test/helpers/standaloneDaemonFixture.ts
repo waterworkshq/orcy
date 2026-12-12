@@ -141,7 +141,7 @@ export function createWorkerHabitat(name: string, workerSource: string, root: st
  */
 export function waitingWorkerSource(
   exitMarker: string,
-  line = '"working; key=" + process.env.ORCY_API_KEY + "; token=" + token',
+  line = '"working; key=" + process.env.ORCY_API_KEY + "; token=" + token.toUpperCase()',
   exitCode = 0,
 ): string {
   return [
