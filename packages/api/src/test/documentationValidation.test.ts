@@ -388,8 +388,8 @@ describe('Documentation validation', () => {
 
     it('distinguishes the development default, the installer default and custom configured values', () => {
       expect(cliSection).toContain('http://localhost:3000');
-      expect(cliSection).toMatch(/development[^\n]*3000|3000[^\n]*development/i);
-      expect(cliSection).toMatch(/installer[^\n]*4000|4000[^\n]*installer/i);
+      expect(cliSection).toContain('development API defaults to port 3000');
+      expect(cliSection).toContain('installer production serve (`orcy serve start`) listens on port 4000');
       expect(cliSection).toContain('ORCY_API_URL');
       expect(cliSection).toMatch(/configured/i);
     });
