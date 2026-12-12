@@ -1,4 +1,8 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { createColumn } from "../repositories/column.js";
+import { createHabitat } from "../repositories/habitat.js";
+import { createMission } from "../repositories/mission.js";
+import { randomUUID } from "node:crypto";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 let _insertRun = vi.fn();
 let _updateRun = vi.fn();
@@ -76,15 +80,10 @@ function createMockDb() {
   };
 }
 
-vi.mock("../db/index.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../db/index.js")>();
-  return { ...actual, getDb: () => createMockDb() };
-});
-
-vi.mock("../db/schema/index.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../db/schema/index.js")>();
-  return { ...actual };
-});
+let realDb: typeof import("../db/index.js") | undefined;
+vi.mock("../db/index.js", () => ({
+  getDb: () => realDb ? realDb.getDb() : createMockDb(),
+}));
 
 const mentionMock = vi.hoisted(() => ({
   getMentionsByCommentIds: vi.fn(() => []),
@@ -92,19 +91,8 @@ const mentionMock = vi.hoisted(() => ({
 
 vi.mock("./featureCommentMention.js", () => mentionMock);
 
-vi.mock("drizzle-orm", async () => {
-  const actual = await vi.importActual("drizzle-orm");
-  return {
-    ...actual,
-    eq: vi.fn((_col: unknown, _val: unknown) => ({ _type: "eq" })),
-    and: vi.fn((...conds: unknown[]) => ({ _type: "and", conds })),
-    desc: vi.fn((_col: unknown) => ({ _type: "desc" })),
-    count: vi.fn(() => ({ _type: "count" })),
-  };
-});
-
 vi.mock("uuid", () => ({
-  v4: vi.fn(() => "mock-comment-uuid"),
+  v4: vi.fn(() => realDb ? randomUUID() : "mock-comment-uuid"),
 }));
 
 import {
@@ -117,7 +105,21 @@ import {
   isCommentAuthor,
 } from "../repositories/featureComment.js";
 
+async function seedRealFixture() {
+  realDb = await vi.importActual<typeof import("../db/index.js")>("../db/index.js");
+  await realDb.initTestDb();
+  const { id: habitatId } = createHabitat({ name: "Repository tests" });
+  const { id: columnId } = createColumn({ habitatId, name: "Todo" });
+  const { id: missionId } = createMission({ habitatId, columnId, title: "Repository tests", createdBy: "tester" });
+  return missionId;
+}
+
 describe("featureComment repository", () => {
+  afterEach(() => {
+    realDb?.closeDb();
+    realDb = undefined;
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     _insertRun = vi.fn();
@@ -156,27 +158,15 @@ describe("featureComment repository", () => {
       expect(_insertRun).toHaveBeenCalled();
     });
 
-    it("creates comment with parentId", () => {
-      _selectGetResult = {
-        id: "mock-comment-uuid",
-        missionId: "mission-1",
-        parentId: "parent-1",
-        authorType: "agent",
-        authorId: "agent-1",
-        content: "Reply",
-        createdAt: "2025-01-01",
-        updatedAt: "2025-01-01",
-      };
-
-      const result = createComment({
-        missionId: "mission-1",
-        authorType: "agent",
-        authorId: "agent-1",
-        content: "Reply",
-        parentId: "parent-1",
+    it("creates comment with parentId", async () => {
+      const missionId = await seedRealFixture();
+      const parent = createComment({ missionId, authorType: "human", authorId: "u1", content: "Parent" });
+      const reply = createComment({
+        missionId, parentId: parent.id, authorType: "agent", authorId: "a1", content: "Reply",
       });
-
-      expect(result.parentId).toBe("parent-1");
+      expect(getCommentById(reply.id)).toMatchObject({
+        missionId, parentId: parent.id, authorType: "agent", authorId: "a1", content: "Reply",
+      });
     });
   });
 

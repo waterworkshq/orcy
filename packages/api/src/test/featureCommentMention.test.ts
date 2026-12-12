@@ -1,4 +1,10 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { missionComments, missionCommentMentions } from "../db/schema/index.js";
+import { randomUUID } from "node:crypto";
+import { getDb } from "../db/index.js";
+import { createHabitat } from "../repositories/habitat.js";
+import { createColumn } from "../repositories/column.js";
+import { createMission } from "../repositories/mission.js";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 let _mentionsStore: Record<string, Array<Record<string, unknown>>> = {};
 let _insertRun = vi.fn();
@@ -36,39 +42,40 @@ function createMockDb() {
   return { insert: () => doInsert(), select: () => doSelect() };
 }
 
+let realDb: typeof import("../db/index.js") | undefined;
 vi.mock("../db/index.js", () => ({
-  getDb: () => createMockDb(),
-  initDb: vi.fn(),
-  closeDb: vi.fn(),
+  getDb: () => realDb ? realDb.getDb() : createMockDb(),
 }));
-
-vi.mock("../db/schema/index.js", () => ({
-  missionCommentMentions: {
-    id: "id",
-    commentId: "comment_id",
-    mentionedType: "mentioned_type",
-    mentionedId: "mentioned_id",
-    mentionText: "mention_text",
-    createdAt: "created_at",
-  },
-}));
-
-vi.mock("drizzle-orm", async () => {
-  const actual = await vi.importActual("drizzle-orm");
-  return {
-    ...actual,
-    inArray: vi.fn((_col: unknown, _vals: unknown[]) => ({ _type: "inArray" })),
-    asc: vi.fn((_col: unknown) => ({ _type: "asc" })),
-  };
-});
 
 vi.mock("uuid", () => ({
-  v4: vi.fn(() => "mock-uuid-mission"),
+  v4: vi.fn(() => realDb ? randomUUID() : "mock-uuid-mission"),
 }));
 
 import { createMentions, getMentionsByCommentIds } from "../repositories/featureCommentMention.js";
 
+async function seedMentions() {
+  realDb = await vi.importActual<typeof import("../db/index.js")>("../db/index.js");
+  await realDb.initTestDb();
+  const { id: habitatId } = createHabitat({ name: "Mentions" });
+  const { id: columnId } = createColumn({ habitatId, name: "Todo" });
+  const { id: missionId } = createMission({ habitatId, columnId, title: "Mentions", createdBy: "tester" });
+  const db = getDb();
+  db.insert(missionComments).values(["c1", "c2", "c3", "without-mentions"].map(id => ({
+    id, missionId, authorType: "human" as const, authorId: "author", content: id,
+  }))).run();
+  db.insert(missionCommentMentions).values([
+    { id: "m1", commentId: "c1", mentionedType: "human", mentionedId: "u1", mentionText: "@one" },
+    { id: "m2", commentId: "c2", mentionedType: "agent", mentionedId: "a2", mentionText: "@two" },
+    { id: "m3", commentId: "c3", mentionedType: "human", mentionedId: "u3", mentionText: "@three" },
+  ]).run();
+}
+
 describe("featureCommentMention repository", () => {
+  afterEach(() => {
+    realDb?.closeDb();
+    realDb = undefined;
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     _mentionsStore = {};
@@ -153,23 +160,11 @@ describe("featureCommentMention repository", () => {
   });
 
   describe("getMentionsByCommentIds", () => {
-    it("returns mentions for given comment ids", () => {
-      const mockMention = {
-        id: "m1",
-        commentId: "c1",
-        mentionedType: "human",
-        mentionedId: "u1",
-        mentionText: "@user",
-        createdAt: "2025-01-01",
-      };
-
-      _selectAll = vi.fn(() => [mockMention]);
-
-      const result = getMentionsByCommentIds(["c1"]);
-
-      expect(result).toHaveLength(1);
-      expect(result[0].commentId).toBe("c1");
-      expect(result[0].mentionedType).toBe("human");
+    it("returns mentions for given comment ids", async () => {
+      await seedMentions();
+      expect(getMentionsByCommentIds(["c1"])).toEqual([
+        expect.objectContaining({ id: "m1", commentId: "c1", mentionedType: "human" }),
+      ]);
     });
 
     it("returns empty array when no comment ids provided", () => {
@@ -177,34 +172,15 @@ describe("featureCommentMention repository", () => {
       expect(result).toEqual([]);
     });
 
-    it("returns empty array when no mentions found", () => {
-      _selectAll = vi.fn(() => []);
-      const result = getMentionsByCommentIds(["nonexistent"]);
-      expect(result).toEqual([]);
+    it("returns empty array when no mentions found", async () => {
+      await seedMentions();
+      expect(getMentionsByCommentIds(["without-mentions", "missing"])).toEqual([]);
     });
 
-    it("returns multiple mentions across comments", () => {
-      _selectAll = vi.fn(() => [
-        {
-          id: "m1",
-          commentId: "c1",
-          mentionedType: "human",
-          mentionedId: "u1",
-          mentionText: "@a",
-          createdAt: "2025-01-01",
-        },
-        {
-          id: "m2",
-          commentId: "c2",
-          mentionedType: "agent",
-          mentionedId: "a1",
-          mentionText: "@b",
-          createdAt: "2025-01-01",
-        },
-      ]);
-
-      const result = getMentionsByCommentIds(["c1", "c2"]);
-      expect(result).toHaveLength(2);
+    it("returns multiple mentions across comments", async () => {
+      await seedMentions();
+      expect(getMentionsByCommentIds(["c2", "c1", "missing"]).map(mention => mention.id).sort())
+        .toEqual(["m1", "m2"]);
     });
   });
 });

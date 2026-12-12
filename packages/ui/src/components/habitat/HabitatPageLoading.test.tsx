@@ -195,14 +195,14 @@ describe("HabitatPage Query ownership", () => {
     });
   });
 
-  it("does not partition missions into columnPagination store entries", async () => {
+  it("passes all 50 Missions to the rendered Habitat", async () => {
     mockBoardData.missions = makeMissions(50, "col-1");
 
     await act(async () => {
       render(<HabitatPage />);
     });
 
-    expect(mockStoreState.setColumnPagination).toBeUndefined();
+    expect(capturedHabitatProps.missions).toEqual(mockBoardData.missions);
   });
 
   it("distributes features correctly across columns via props", async () => {

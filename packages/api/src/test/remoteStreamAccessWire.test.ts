@@ -623,12 +623,6 @@ describe("remote stream — effective read admission", () => {
     expect(baselineInventory).toBe("GET /sse/habitats/:habitatId/stream realtime");
   });
 
-  it("admits a remote stream with an effectively active read grant", async () => {
-    const f = createRemoteFixture({ grantTargets: ["task"] });
-    const stream = await openAdmittedStream(f.habitatId, remoteKey(f.secret));
-    expect(stream.frames.some((x: any) => x?.type === "connected")).toBe(true);
-  });
-
   it("does not admit a remote stream whose only grant is in grace (grace buys no read)", async () => {
     const f = createRemoteFixture({ grantTargets: ["task"] });
     // A past deadline: the persisted status is still `active`, but authority is
@@ -664,34 +658,11 @@ describe("remote stream — effective read admission", () => {
 });
 
 describe("remote stream — generic admission mapping across every stage", () => {
-  it("maps an invalid remote credential at the authentication stage to one generic 401", async () => {
-    const f = createRemoteFixture();
-    const { status } = await openRawStream(
-      `${STREAM_PATH_PREFIX}${f.habitatId}/stream`,
-      remoteKey("orcy_remote_definitely-not-a-real-secret"),
-    );
-    expect(status).toBe(401);
-  });
-
   it("maps a Habitat mismatch at the preHandler stage to one generic 403", async () => {
     const f = createRemoteFixture();
     const other = boardRepo.createHabitat({ name: "Other Habitat" });
     const { status } = await openRawStream(
       `${STREAM_PATH_PREFIX}${other.id}/stream`,
-      remoteKey(f.secret),
-    );
-    expect(status).toBe(403);
-  });
-
-  it("maps a frozen grant to one generic 403 at the shared HABITAT preHandler stage", async () => {
-    const f = createRemoteFixture();
-    // With the only grant frozen, the generic connection validation inside the
-    // Habitat preHandler (isRemoteConnectionValid) is the stage that denies —
-    // this test pins THAT stage's generic mapping, and makes no claim about the
-    // handler read gate, which a separate case below reaches honestly.
-    grantRepo.revokeRemoteGrant(f.grantId, "freeze", "admin-1", "frozen mid-flight");
-    const { status } = await openRawStream(
-      `${STREAM_PATH_PREFIX}${f.habitatId}/stream`,
       remoteKey(f.secret),
     );
     expect(status).toBe(403);

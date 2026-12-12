@@ -1,9 +1,11 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createColumn } from "../repositories/column.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeTask } from "./factories/task.js";
 import { makeAgent } from "./factories/agent.js";
 vi.mock("../services/governanceCustody.js", () => ({ retireTaskCustodyWithClient: vi.fn() }));
+let realDb: typeof import("../db/index.js") | undefined;
 vi.mock("../db/index.js", () => ({
-  getDb: () => ({ transaction: (run: (tx: object) => unknown) => run({}) }),
+  getDb: () => realDb ? realDb.getDb() : { transaction: (run: (tx: object) => unknown) => run({}) },
 }));
 
 vi.mock("../repositories/task.js", () => ({
@@ -64,43 +66,64 @@ vi.mock("../repositories/taskStateMachine.js", () => ({
 
 import { batchOperateTasks } from "../services/tasks/index.js";
 import * as taskRepo from "../repositories/task.js";
+import * as habitatRepo from "../repositories/habitat.js";
+import * as missionRepo from "../repositories/mission.js";
 import * as agentRepo from "../repositories/agent.js";
 import * as missionService from "../services/missionService.js";
 import { checkClaimability } from "../repositories/taskQueries.js";
 import { claimTask } from "../repositories/taskStateMachine.js";
 
 describe("batchOperateTasks", () => {
+  afterEach(() => {
+    realDb?.closeDb();
+    realDb = undefined;
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
-  it("priority: multiple successes with updated priority values in task results", () => {
-    const task1 = makeTask({ id: "task-1", priority: "low" as const });
-    const task2 = makeTask({ id: "task-2", priority: "low" as const });
-    vi.mocked(taskRepo.getTaskById).mockImplementation((id: string) => {
-      if (id === "task-1") return task1;
-      if (id === "task-2") return task2;
-      return null;
+  it("priority: multiple successes with updated priority values in task results", async () => {
+    realDb = await vi.importActual<typeof import("../db/index.js")>("../db/index.js");
+    await realDb.initTestDb();
+    const habitats = await vi.importActual<typeof import("../repositories/habitat.js")>("../repositories/habitat.js");
+    const missions = await vi.importActual<typeof import("../repositories/mission.js")>("../repositories/mission.js");
+    const tasks = await vi.importActual<typeof import("../repositories/taskCrud.js")>("../repositories/taskCrud.js");
+    const { id: habitatId } = habitats.createHabitat({ name: "Batch priorities" });
+    const { id: columnId } = createColumn({ habitatId, name: "Todo" });
+    const mission = missions.createMission({ habitatId, columnId, title: "Batch priorities", createdBy: "user-1" });
+    const createLow = (title: string) => tasks.createTask({
+      missionId: mission.id, title, priority: "low", createdBy: "user-1",
     });
-    vi.mocked(taskRepo.updateTask).mockImplementation((id: string, _input: unknown) => {
-      if (id === "task-1") return { success: true, task: { ...task1, priority: "critical" } };
-      if (id === "task-2") return { success: true, task: { ...task2, priority: "critical" } };
-      return { success: false, notFound: true };
+    const first = createLow("First");
+    const second = createLow("Second");
+    const unrelated = createLow("Unrelated");
+
+    vi.mocked(habitatRepo.getHabitatById).withImplementation(habitats.getHabitatById, () => {
+      vi.mocked(missionRepo.getMissionById).withImplementation(missions.getMissionById, () => {
+        vi.mocked(taskRepo.getTaskById).withImplementation(tasks.getTaskById, () => {
+          vi.mocked(taskRepo.getHabitatIdForTask).withImplementation(tasks.getHabitatIdForTask, () => {
+            vi.mocked(taskRepo.updateTask).withImplementation(tasks.updateTask, () => {
+              const result = batchOperateTasks(
+                habitatId,
+                { taskIds: [first.id, second.id], operation: "priority", payload: { priority: "critical" } },
+                "user-1",
+                "human",
+              );
+              expect(result.successCount).toBe(2);
+              expect(result.failureCount).toBe(0);
+              expect(result.results).toMatchObject([
+                { taskId: first.id, task: { priority: "critical" } },
+                { taskId: second.id, task: { priority: "critical" } },
+              ]);
+            });
+          });
+        });
+      });
     });
-
-    const result = batchOperateTasks(
-      "habitat-1",
-      { taskIds: ["task-1", "task-2"], operation: "priority", payload: { priority: "critical" } },
-      "user-1",
-      "human",
-    );
-
-    expect(result.successCount).toBe(2);
-    expect(result.failureCount).toBe(0);
-    const task1Result = result.results.find((r) => r.taskId === "task-1");
-    expect(task1Result?.task?.priority).toBe("critical");
-    const task2Result = result.results.find((r) => r.taskId === "task-2");
-    expect(task2Result?.task?.priority).toBe("critical");
+    expect(tasks.getTaskById(first.id)?.priority).toBe("critical");
+    expect(tasks.getTaskById(second.id)?.priority).toBe("critical");
+    expect(tasks.getTaskById(unrelated.id)?.priority).toBe("low");
   });
 
   it("assign: failure when target agent is missing required domain/capabilities", () => {

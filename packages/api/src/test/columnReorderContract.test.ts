@@ -1,4 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { createHabitat } from "../repositories/habitat.js";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 // Contract proof for columnRepo.reorderColumns. Uses a hand-rolled drizzle
 // chain mock that records every read/write call so we can prove:
@@ -42,8 +43,8 @@ function buildChain() {
   return chain;
 }
 
-vi.mock("../db/index.js", () => ({
-  getDb: () => ({
+function createMockDb() {
+  return {
     select: () => buildChain(),
     run: (sql: { toQuery?: () => { sql: string } }) => {
       let stmt = "";
@@ -98,38 +99,33 @@ vi.mock("../db/index.js", () => ({
         throw err;
       }
     },
-  }),
-}));
-
-vi.mock("../db/schema/index.js", () => ({
-  columns: {
-    id: "id",
-    habitatId: "habitat_id",
-    name: "name",
-    order: "order",
-    isTerminal: "is_terminal",
-  },
-  missions: { id: "id", columnId: "column_id" },
-}));
-
-vi.mock("drizzle-orm", async () => {
-  const actual = await vi.importActual("drizzle-orm");
-  return {
-    ...actual,
-    eq: vi.fn((_c, _v) => ({ _type: "eq" })),
-    and: vi.fn((..._c) => ({ _type: "and" })),
-    asc: vi.fn((_c) => ({ _type: "asc" })),
-    inArray: vi.fn((_c, _v) => ({ _type: "inArray" })),
   };
-});
+}
 
-import { reorderColumns } from "../repositories/column.js";
+let realDb: typeof import("../db/index.js") | undefined;
+vi.mock("../db/index.js", () => ({
+  getDb: () => realDb ? realDb.getDb() : createMockDb(),
+}));
+
+import { createColumn, getColumnsByHabitatId, reorderColumns } from "../repositories/column.js";
 
 function row(id: string, habitatId: string, order: number): Row {
   return { id, habitat_id: habitatId, name: id.toUpperCase(), order };
 }
 
+async function seedRealFixture() {
+  realDb = await vi.importActual<typeof import("../db/index.js")>("../db/index.js");
+  await realDb.initTestDb();
+  const { id: habitatId } = createHabitat({ name: "Repository tests" });
+  return habitatId;
+}
+
 describe("columnRepo.reorderColumns — atomic OCC contract (mocked drizzle)", () => {
+  afterEach(() => {
+    realDb?.closeDb();
+    realDb = undefined;
+  });
+
   beforeEach(() => {
     resetState();
   });
@@ -194,7 +190,7 @@ describe("columnRepo.reorderColumns — atomic OCC contract (mocked drizzle)", (
     expect(rawSqlCalls).toHaveLength(0);
   });
 
-  it("commits and runs both phases (shift + final) when expectedOrder matches", () => {
+  it("commits and runs both phases (shift + final) when expectedOrder matches", async () => {
     seed([row("c1", "h1", 0), row("c2", "h1", 1), row("c3", "h1", 2)]);
     const result = reorderColumns("h1", ["c1", "c2", "c3"], ["c3", "c2", "c1"]);
     expect(result.success).toBe(true);
@@ -207,6 +203,14 @@ describe("columnRepo.reorderColumns — atomic OCC contract (mocked drizzle)", (
     if (!result.success) return;
     // Result columns are returned in the same order as currentRows order-by.
     expect(result.columns.map((c) => c.id)).toEqual(["c1", "c2", "c3"]);
+
+    const habitatId = await seedRealFixture();
+    const original = ["First", "Middle", "Last"].map((name, order) =>
+      createColumn({ habitatId, name, order }).id,
+    );
+    const desired = original.toReversed();
+    expect(reorderColumns(habitatId, original, desired).success).toBe(true);
+    expect(getColumnsByHabitatId(habitatId).map(column => column.id)).toEqual(desired);
   });
 
   it("validates membership before opening the transaction (foreign column rejected even with matching length)", () => {

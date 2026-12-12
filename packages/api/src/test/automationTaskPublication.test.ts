@@ -604,15 +604,6 @@ describe("T8B P1 depth limit — producer keeps appending; ingestion skips at 32
 // ===========================================================================
 
 describe("T8B P1 hop propagation — chain grows by exactly 1 hop per producer", () => {
-  it("fresh chain: produces exactly 1 hop (the rule's own)", () => {
-    const { ruleId, action } = createChainedCreateTaskRule("PropFresh");
-    const { result } = seedRuleA(ruleId, action);
-
-    const causal = result.publication.envelope.causalContext as unknown as CausalContext;
-    expect(causal.hops).toHaveLength(1);
-    expect(causal.hops![0]).toEqual({ type: "automation", id: ruleId });
-  });
-
   it("inherited chain: appends exactly 1 hop on top of inherited hops", () => {
     const { ruleId, action } = createChainedCreateTaskRule("PropAppend");
     const rule = ruleRepo.getAutomationRuleById(ruleId)!;

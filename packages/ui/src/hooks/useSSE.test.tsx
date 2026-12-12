@@ -2,7 +2,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { renderHook, waitFor, act } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React from "react";
+import { projectSSEServerEvent } from "../sse/registry.js";
 import { useSSE } from "./useSSE.js";
+
+vi.mock("../sse/registry.js", { spy: true });
 
 const { storeState, mockHandleSSEEvent } = vi.hoisted(() => ({
   storeState: { handleSSEEvent: vi.fn(), recentSSEEvents: [] as unknown[] },
@@ -90,44 +93,47 @@ describe("useSSE", () => {
   });
 
   it("projects fresh-generation events through the server projector", async () => {
-    const { result } = renderHook(() => useSSE("b1"), { wrapper });
-    void result;
+    renderHook(() => useSSE("b1"), { wrapper });
     await waitForConnect();
 
-    act(() => {
-      instances[0].deliver(
-        JSON.stringify({
-          type: "mission.progress",
-          data: { missionId: "m1", completed: 1, total: 2 },
-        }),
-      );
-    });
+    const event = { type: "mission.progress", data: { missionId: "m1", completed: 1, total: 2 } };
+    act(() => instances[0].deliver(JSON.stringify(event)));
 
     expect(mockHandleSSEEvent).toHaveBeenCalledTimes(1);
+    expect(mockHandleSSEEvent).toHaveBeenCalledWith(event);
+    expect(projectSSEServerEvent).toHaveBeenCalledExactlyOnceWith(
+      event,
+      expect.objectContaining({ event, subscriptionHabitatId: "b1", routeHabitatId: "b1" }),
+    );
   });
 
-  it("ignores events delivered by a stale generation after a habitat switch", async () => {
+  it("blocks a queued message from the retired stream and delivers the current stream's message", async () => {
     const { rerender } = renderHook(({ id }) => useSSE(id), {
       wrapper,
       initialProps: { id: "A" },
     });
     await waitForConnect();
-    const staleStream = instances[0];
+    const staleListener = instances[0].addEventListener.mock.calls.find(
+      ([type]) => type === "message",
+    )?.[1];
+    expect(staleListener).toBeTypeOf("function");
 
     rerender({ id: "B" });
-    await waitForConnect();
+    await waitFor(() => expect(instances).toHaveLength(2));
+    expect(instances[0].close).toHaveBeenCalled();
 
-    const before = mockHandleSSEEvent.mock.calls.length;
-    act(() => {
-      staleStream.deliver(
-        JSON.stringify({
-          type: "mission.progress",
-          data: { missionId: "m1", completed: 1, total: 2 },
-        }),
-      );
-    });
+    const event = { type: "mission.progress", data: { missionId: "m1", completed: 1, total: 2 } };
+    const data = JSON.stringify(event);
+    act(() => staleListener({ data }));
+    expect(mockHandleSSEEvent).not.toHaveBeenCalled();
+    expect(projectSSEServerEvent).not.toHaveBeenCalled();
 
-    expect(mockHandleSSEEvent.mock.calls.length).toBe(before);
+    act(() => instances[1].deliver(data));
+    expect(mockHandleSSEEvent).toHaveBeenCalledExactlyOnceWith(event);
+    expect(projectSSEServerEvent).toHaveBeenCalledExactlyOnceWith(
+      event,
+      expect.objectContaining({ subscriptionHabitatId: "B" }),
+    );
   });
 
   it("closes the stale generation's stream on habitat switch", async () => {
@@ -178,23 +184,40 @@ describe("useSSE", () => {
     expect(streamUrls.some((u) => u.includes("/habitats/B/"))).toBe(true);
   });
 
-  it("does not navigate on a stale habitat.deleted for the old subscription", async () => {
+  it("keeps the route for a queued retired-stream deletion and navigates for a current deletion", async () => {
     const { rerender } = renderHook(({ id }) => useSSE(id), {
       wrapper,
       initialProps: { id: "A" },
     });
     await waitForConnect();
-    const staleStream = instances[0];
-    const originalHash = window.location.hash;
+    const staleListener = instances[0].addEventListener.mock.calls.find(
+      ([type]) => type === "message",
+    )?.[1];
+    expect(staleListener).toBeTypeOf("function");
 
     rerender({ id: "B" });
-    await waitForConnect();
+    await waitFor(() => expect(instances).toHaveLength(2));
+    expect(instances[0].close).toHaveBeenCalled();
 
-    act(() => {
-      staleStream.deliver(JSON.stringify({ type: "habitat.deleted", data: { habitatId: "A" } }));
-    });
+    const originalUrl = window.location.href;
+    const route = "#/habitats/B";
+    window.history.replaceState(null, "", route);
+    try {
+      // A queued deletion for A would also be rejected by the route guard.
+      // Observe projector ingress to verify the retired listener was fenced.
+      act(() => staleListener({
+        data: JSON.stringify({ type: "habitat.deleted", data: { habitatId: "A" } }),
+      }));
+      expect(window.location.hash).toBe(route);
+      expect(projectSSEServerEvent).not.toHaveBeenCalled();
 
-    expect(window.location.hash).toBe(originalHash);
+      act(() => instances[1].deliver(
+        JSON.stringify({ type: "habitat.deleted", data: { habitatId: "B" } }),
+      ));
+      expect(window.location.hash).toBe("#/");
+    } finally {
+      window.history.replaceState(null, "", originalUrl);
+    }
   });
 
   it("navigates home on an active-subscription habitat.deleted", async () => {

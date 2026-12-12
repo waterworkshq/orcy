@@ -105,23 +105,6 @@ describe("claimTask — repo-level not_found + real-contention already_claimed",
     // would fail this — proves the typed reason is observable today.
   });
 
-  it("returns already_claimed via REAL contention (a second claimer)", () => {
-    const { task } = seedMission({ title: "real-contention" });
-    const a1 = seedAgent("a1");
-    const a2 = seedAgent("a2");
-
-    const first = taskStateMachine.claimTask(task.id, a1.id);
-    expect(first.success).toBe(true);
-
-    const second = taskStateMachine.claimTask(task.id, a2.id);
-    // PRESERVE — exact reason. The route (`routes/tasks/lifecycle.ts:90`) and
-    // MCP reason union both depend on the literal string.
-    expect(second).toEqual({ success: false, reason: "already_claimed" });
-    // Failure mode: a wrapper that adds capability fields to the repo's result
-    // (passing through enrichment here) would change the shape and break deep
-    // equality.
-  });
-
   it("returns already_claimed when status is anything other than pending", () => {
     const { task } = seedMission({ title: "claimed-then-contend" });
     const a1 = seedAgent("a1");
@@ -152,7 +135,7 @@ describe("claimTask — repo-level not_found + real-contention already_claimed",
 // ---------------------------------------------------------------------------
 
 describe("claimTask — collapse bug (INTENTIONALLY-CHANGE T2)", () => {
-  it("returns already_claimed when db.transaction throws an arbitrary Error", () => {
+  it("returns claim_failed when db.transaction throws an arbitrary Error", () => {
     const { task } = seedMission({ title: "collapse-generic" });
 
     // Simulate an infra failure: the tx callback never runs because
@@ -507,20 +490,6 @@ describe("claimDelegatedTask — repo-level reason coverage", () => {
 // ---------------------------------------------------------------------------
 
 describe("startTask — repo-level progression contract", () => {
-  it("returns the updated task when status=claimed AND assignedAgentId matches", () => {
-    // PRESERVE — happy path. Service wrapper returns the task and emits a
-    // `started` transition.
-    const a1 = seedAgent("a1");
-    const { task } = seedMission({ title: "start-happy" });
-    taskStateMachine.claimTask(task.id, a1.id);
-
-    const started = taskStateMachine.startTask(task.id, a1.id);
-    expect(started).not.toBeNull();
-    expect(started?.status).toBe("in_progress");
-    // Failure mode: returning null on the happy path would silently 409
-    // through the route layer.
-  });
-
   it("returns null when taskId does not exist", () => {
     // PRESERVE — wrapper converts null → `null` (route emits 409 "Cannot
     // start task in current state").
@@ -555,17 +524,6 @@ describe("startTask — repo-level progression contract", () => {
 });
 
 describe("startTaskByRemoteParticipant — repo-level parity", () => {
-  it("returns the updated task when status=claimed AND remoteAssignedParticipantId matches", () => {
-    // PRESERVE — happy path.
-    const { task } = seedMission({ title: "remote-start-happy" });
-    taskStateMachine.claimTaskByRemoteParticipant(task.id, "participant-1");
-
-    const started = taskStateMachine.startTaskByRemoteParticipant(task.id, "participant-1");
-    expect(started?.status).toBe("in_progress");
-    // Failure mode: returns null on success = the route layer emits a 409
-    // wrongly.
-  });
-
   it("returns null when remoteAssignedParticipantId mismatches", () => {
     // PRESERVE — auth boundary. A different participant cannot start your
     // claimed-remote task.

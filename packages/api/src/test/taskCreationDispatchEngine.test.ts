@@ -657,16 +657,6 @@ describe("listAttemptsPendingObservationWithClient", () => {
     expect(result.every((r) => r.state === "published_pending_observation")).toBe(true);
   });
 
-  it("bounded: limit caps the page size", () => {
-    const db = getDb();
-    seedAttempt(db, { state: "published_pending_observation" });
-    seedAttempt(db, { state: "published_pending_observation" });
-    seedAttempt(db, { state: "published_pending_observation" });
-
-    const result = listAttemptsPendingObservationWithClient(db, { limit: 2 });
-    expect(result).toHaveLength(2);
-  });
-
   it("offset paginates past earlier rows", () => {
     const db = getDb();
     seedAttempt(db, { state: "published_pending_observation" });

@@ -318,8 +318,12 @@ describe('PipelineEvent repository', () => {
       status: 'success',
       branch: 'main',
     });
+    createPipelineEvent({
+      taskId: 'task-2', provider: 'github', repo: 'org/repo', runId: '3',
+      status: 'success', branch: 'main',
+    });
     const events = getByTaskId('task-1');
-    expect(events).toHaveLength(2);
+    expect(events.map(event => event.runId).sort()).toEqual(['1', '2']);
   });
 
   it('updates pipeline event status', async () => {
@@ -346,9 +350,13 @@ describe('PipelineEvent repository', () => {
       status: 'success',
       branch: 'main',
     });
+    createPipelineEvent({
+      taskId: 'task-2', provider: 'gitlab', repo: 'org/repo', runId: '42',
+      status: 'queued', branch: 'main',
+    });
     const found = findByProviderAndRunId('github', 'org/repo', '42');
-    expect(found).not.toBeNull();
-    expect(found!.runId).toBe('42');
+    expect(found).toMatchObject({ taskId: 'task-1', provider: 'github', runId: '42' });
+    expect(findByProviderAndRunId('gitlab', 'org/repo', '42')).toMatchObject({ taskId: 'task-2' });
   });
 
   it('returns null for non-existent pipeline event', async () => {

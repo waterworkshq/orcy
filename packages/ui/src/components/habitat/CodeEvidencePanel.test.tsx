@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CodeEvidenceResponse } from "../../types/index.js";
 
 const mocks = vi.hoisted(() => ({
+  notifyError: vi.fn(),
   useQuery: vi.fn(),
   useMutation: vi.fn(),
   useQueryClient: () => ({ invalidateQueries: vi.fn() }),
@@ -43,6 +44,10 @@ vi.mock("../../api/index.js", () => ({
       clearMissionNotApplicable: mocks.clearMissionNotApplicable,
     },
   },
+}));
+
+vi.mock("../../lib/toast.js", () => ({
+  notify: { success: vi.fn(), error: mocks.notifyError },
 }));
 
 import { CodeEvidencePanel } from "./CodeEvidencePanel.js";
@@ -388,6 +393,7 @@ describe("CodeEvidencePanel clear-all recovery", () => {
     const clearButton = await screen.findByRole("button", { name: /clear not applicable/i });
     fireEvent.click(clearButton);
     await waitFor(() => expect(mocks.clearTaskNotApplicable).toHaveBeenCalled());
+    await waitFor(() => expect(mocks.notifyError).toHaveBeenCalledWith("clear refused"));
     // onError ran; the override rows stay visible (no false clear).
     expect(screen.getByText(/Not-Applicable Overrides \(2\)/)).toBeInTheDocument();
   });

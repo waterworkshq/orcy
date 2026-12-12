@@ -75,13 +75,6 @@ describe('DependencyNodeCard', () => {
     expect(onClick).toHaveBeenCalledTimes(1);
   });
 
-  it('has role=button when onClick is provided', () => {
-    const onClick = vi.fn();
-    render(<DependencyNodeCard {...defaultProps} onClick={onClick} />);
-    const card = screen.getByRole('button');
-    expect(card).toBeTruthy();
-  });
-
   it('has no role=button when onClick is not provided', () => {
     render(<DependencyNodeCard {...defaultProps} />);
     expect(screen.queryByRole('button')).toBeNull();

@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { IntakeReviewPanel } from './IntakeReviewPanel.js';
@@ -100,13 +100,15 @@ describe('IntakeReviewPanel', () => {
   });
 
   it('shows provider badge', () => {
-    renderWithQC(<IntakeReviewPanel habitatId="hab-1" />);
-    expect(screen.getAllByText('Jira').length).toBeGreaterThanOrEqual(1);
+    const { container } = renderWithQC(<IntakeReviewPanel habitatId="hab-1" />);
+    const candidate = within(container).getByRole('button', { name: /PROJ-101/ });
+    expect(within(candidate).getByText('Jira')).toBeInTheDocument();
   });
 
   it('shows review status badge', () => {
-    renderWithQC(<IntakeReviewPanel habitatId="hab-1" />);
-    expect(screen.getAllByText('New').length).toBeGreaterThanOrEqual(1);
+    const { container } = renderWithQC(<IntakeReviewPanel habitatId="hab-1" />);
+    const candidate = within(container).getByRole('button', { name: /PROJ-101/ });
+    expect(within(candidate).getByText('New')).toBeInTheDocument();
   });
 
   it('shows total count', () => {
@@ -168,10 +170,12 @@ describe('IntakeReviewPanel', () => {
       refetch: vi.fn(),
     };
     const { container } = renderWithQC(<IntakeReviewPanel habitatId="hab-1" />);
-    const promoteButtons = container.querySelectorAll('button');
-    for (const btn of promoteButtons) {
-      expect(btn.textContent).not.toContain('Promote to Mission');
-    }
+    fireEvent.click(within(container).getByRole('button', { name: /PROJ-101/ }));
+
+    expect(within(container).getByRole('heading', { name: 'Login page crashes on mobile' })).toBeInTheDocument();
+    expect(within(container).queryByRole('button', { name: 'Promote to Mission' })).not.toBeInTheDocument();
+    expect(within(container).queryByRole('button', { name: 'Needs Clarification' })).not.toBeInTheDocument();
+    expect(within(container).queryByRole('button', { name: 'Ignore' })).not.toBeInTheDocument();
   });
 
   it('hides action buttons for ignored candidate', () => {
@@ -182,10 +186,12 @@ describe('IntakeReviewPanel', () => {
       refetch: vi.fn(),
     };
     const { container } = renderWithQC(<IntakeReviewPanel habitatId="hab-1" />);
-    const promoteButtons = container.querySelectorAll('button');
-    for (const btn of promoteButtons) {
-      expect(btn.textContent).not.toContain('Promote to Mission');
-    }
+    fireEvent.click(within(container).getByRole('button', { name: /PROJ-101/ }));
+
+    expect(within(container).getByRole('heading', { name: 'Login page crashes on mobile' })).toBeInTheDocument();
+    expect(within(container).queryByRole('button', { name: 'Promote to Mission' })).not.toBeInTheDocument();
+    expect(within(container).queryByRole('button', { name: 'Needs Clarification' })).not.toBeInTheDocument();
+    expect(within(container).queryByRole('button', { name: 'Ignore' })).not.toBeInTheDocument();
   });
 
   it('calls promoteCandidate on promote click', async () => {
@@ -257,7 +263,8 @@ describe('IntakeReviewPanel', () => {
       isError: false,
       refetch: vi.fn(),
     };
-    renderWithQC(<IntakeReviewPanel habitatId="hab-1" />);
-    expect(screen.getAllByText('GitHub').length).toBeGreaterThanOrEqual(1);
+    const { container } = renderWithQC(<IntakeReviewPanel habitatId="hab-1" />);
+    const candidate = within(container).getByRole('button', { name: /acme\/repo#99/ });
+    expect(within(candidate).getByText('GitHub')).toBeInTheDocument();
   });
 });

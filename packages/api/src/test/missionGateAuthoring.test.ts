@@ -77,13 +77,37 @@ describe("AC-AUTHOR-1: create/edit schema accepts optional release-gate fields",
   });
 
   it("updateMissionSchema accepts nullable releaseGateType (clear-the-gate path)", () => {
-    const result = updateMissionSchema.safeParse({ releaseGateType: null });
-    expect(result.success).toBe(true);
+    expect(updateMissionSchema.parse({ releaseGateType: null })).toStrictEqual({
+      releaseGateType: null,
+    });
+    expect(updateMissionSchema.parse({})).not.toHaveProperty("releaseGateType");
+    expect(updateMissionSchema.parse({ releaseGateType: "minor" })).toStrictEqual({
+      releaseGateType: "minor",
+    });
   });
 
   it("updateMissionSchema accepts nullable releaseGateVersion", () => {
-    const result = updateMissionSchema.safeParse({ releaseGateVersion: null });
-    expect(result.success).toBe(true);
+    const patch = updateMissionSchema.parse({ releaseGateVersion: null });
+    expect(patch).toStrictEqual({ releaseGateVersion: null });
+    expect(updateMissionSchema.parse({})).not.toHaveProperty("releaseGateVersion");
+    expect(updateMissionSchema.parse({ releaseGateVersion: "v0.25" })).toStrictEqual({
+      releaseGateVersion: "v0.25",
+    });
+
+    const mission = missionService.createMission({
+      habitatId,
+      columnId,
+      title: "Versioned gate",
+      createdBy: "user-1",
+      releaseGateType: "minor",
+      releaseGateVersion: "v0.25",
+    });
+    expect(mission.releaseGateVersion).toBe("v0.25");
+    expect(missionService.updateMission(mission.id, patch, "user-1").success).toBe(true);
+    expect(missionRepo.getMissionById(mission.id)).toMatchObject({
+      releaseGateType: "minor",
+      releaseGateVersion: null,
+    });
   });
 });
 

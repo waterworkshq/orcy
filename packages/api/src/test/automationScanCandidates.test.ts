@@ -737,12 +737,6 @@ describe("CS-56 cold-review m3.3 — candidate-query negative tests", () => {
     expect(listBlockedMissions(habitat.id)).toEqual([]);
   });
 
-  it("listBlockedMissions is empty when a Habitat has no dependency edges", () => {
-    const habitat = setupHabitat();
-    setupMission(habitat.id);
-    expect(listBlockedMissions(habitat.id)).toEqual([]);
-  });
-
   it("listBlockedMissions is empty for a Habitat with active Missions but no edges (no-blockers baseline)", () => {
     const habitat = setupHabitat();
     setupMission(habitat.id);

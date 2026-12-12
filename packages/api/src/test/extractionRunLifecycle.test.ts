@@ -18,11 +18,12 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { closeDb, getDb, initTestDb } from "../db/index.js";
 import { v4 as uuid } from "uuid";
-import { habitats } from "../db/schema/index.js";
+import { columns, habitats, missions, taskEvents, tasks } from "../db/schema/index.js";
 import {
   createPolicyWithClient,
   updatePolicyWithClient,
   getFindingsByHabitatWithClient,
+  getWorkItemsByHabitatWithClient,
   reserveWorkItemWithClient,
   createAttemptWithClient,
   persistCandidateWithClient,
@@ -184,8 +185,10 @@ describe("Learning Loop execution lifecycle", () => {
     const policy = setupPolicy(db, { enabled: true });
     const now = "2026-06-15T12:00:00Z";
 
-    // Original run.
-    runExtraction(makeRunInput(policy, { now }));
+    const original = runExtraction(makeRunInput(policy, { now }));
+    expect(original.kind).toBe("executed");
+    if (original.kind !== "executed") throw new Error("Expected original execution");
+    expect(original.workItem.rerunGeneration).toBe(0);
 
     // Fresh rerun.
     const rerunResult = runExtraction(makeRunInput(policy, {
@@ -196,8 +199,15 @@ describe("Learning Loop execution lifecycle", () => {
       actorId: "human-1",
     }));
 
-    // Fresh rerun should NOT be deduplicated — it creates a new work item.
-    expect(rerunResult.kind).not.toBe("deduplicated");
+    expect(rerunResult.kind).toBe("executed");
+    if (rerunResult.kind !== "executed") throw new Error("Expected fresh rerun execution");
+    const work = getWorkItemsByHabitatWithClient(db, policy.habitatId);
+    expect(work).toHaveLength(2);
+    expect(work.find((item) => item.id === rerunResult.workItem.id)).toMatchObject({
+      rerunGeneration: 1,
+      supersedesWorkId: original.workItem.id,
+      freshReason: "Need updated analysis after data fix",
+    });
   });
 
   // -------------------------------------------------------------------------
@@ -249,12 +259,25 @@ describe("Learning Loop execution lifecycle", () => {
     const db = getDb();
     const policy = setupPolicy(db, { enabled: true });
 
-    const result = runExtraction(makeRunInput(policy, { dryRun: true }));
+    db.insert(columns).values({ id: "col", habitatId: policy.habitatId, name: "Todo", order: 0 }).run();
+    db.insert(missions).values({ id: "mis", habitatId: policy.habitatId, columnId: "col", title: "Mission", createdBy: "reviewer" }).run();
+    db.insert(tasks).values({ id: "task", missionId: "mis", title: "Task", createdBy: "reviewer" }).run();
+    db.insert(taskEvents).values((["created", "started", "completed"] as const).map((action, index) => ({
+      id: `event-${index}`, taskId: "task", actorType: "human" as const, actorId: "reviewer",
+      action, timestamp: `2026-06-15T11:0${index}:00.000Z`,
+    }))).run();
 
-    expect(["executed", "failed"]).toContain(result.kind);
-    // Verify no findings persisted.
-    const findings = getFindingsByHabitatWithClient(db, policy.habitatId);
-    expect(findings.length).toBe(0);
+    const result = runExtraction(makeRunInput(policy, { dryRun: true, now: "2026-06-15T12:00:00.000Z" }));
+    expect(result).toMatchObject({
+      kind: "executed", outcome: "succeeded", candidates: { validated: 1, persisted: 0 },
+    });
+    expect(getFindingsByHabitatWithClient(db, policy.habitatId)).toEqual([]);
+
+    const publish = runExtraction(makeRunInput(policy, { now: "2026-06-15T12:00:01.000Z" }));
+    expect(publish).toMatchObject({
+      kind: "executed", outcome: "succeeded", candidates: { validated: 1, persisted: 1 },
+    });
+    expect(getFindingsByHabitatWithClient(db, policy.habitatId)).toMatchObject([{ findingType: "lesson" }]);
   });
 
   // -------------------------------------------------------------------------

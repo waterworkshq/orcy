@@ -277,22 +277,6 @@ describe("Habitat - Archived Column", () => {
     cleanup();
   });
 
-  it("renders archived column after regular columns", async () => {
-    renderWithQC(
-      <Habitat
-        habitat={mockHabitat as any}
-        columns={mockColumns}
-        missions={mockFeatures}
-        onColumnSettingsClick={vi.fn()}
-        onAddColumnClick={vi.fn()}
-        presence={[]}
-      />,
-    );
-    await waitFor(() => {
-      expect(screen.getByTestId("archived-toggle")).toBeTruthy();
-    });
-  });
-
   it("shows count in header when collapsed", async () => {
     mockArchivedFeaturesHook.mockReturnValue({
       data: { missions: mockArchivedFeatures, total: 3 },
@@ -427,28 +411,6 @@ describe("Habitat - Archived Column", () => {
     expect(toggle.className).toContain("bg-surface-container/50");
   });
 
-  it("applies muted styling when expanded", async () => {
-    mockArchivedFeaturesHook.mockReturnValue({
-      data: { missions: mockArchivedFeatures, total: 2 },
-      isLoading: false,
-    });
-    renderWithQC(
-      <Habitat
-        habitat={mockHabitat as any}
-        columns={mockColumns}
-        missions={mockFeatures}
-        onColumnSettingsClick={vi.fn()}
-        onAddColumnClick={vi.fn()}
-        presence={[]}
-      />,
-    );
-    await waitFor(() => {
-      expect(screen.getByTestId("archived-toggle")).toBeTruthy();
-    });
-    await fireEvent.click(screen.getByTestId("archived-toggle"));
-    expect(screen.getByTestId("archived-feature-af1")).toBeTruthy();
-  });
-
   it("shows loading state during fetch", async () => {
     mockArchivedFeaturesHook.mockReturnValue({
       data: undefined,
@@ -570,28 +532,6 @@ describe("Habitat - Archived Column", () => {
       expect(screen.queryByTestId("archived-toggle")).toBeNull();
     });
     vi.doUnmock("../../hooks/useMediaQuery.js");
-  });
-
-  it("uses w-80 width when expanded", async () => {
-    mockArchivedFeaturesHook.mockReturnValue({
-      data: { missions: mockArchivedFeatures, total: 2 },
-      isLoading: false,
-    });
-    renderWithQC(
-      <Habitat
-        habitat={mockHabitat as any}
-        columns={mockColumns}
-        missions={mockFeatures}
-        onColumnSettingsClick={vi.fn()}
-        onAddColumnClick={vi.fn()}
-        presence={[]}
-      />,
-    );
-    await waitFor(() => {
-      expect(screen.getByTestId("archived-toggle")).toBeTruthy();
-    });
-    await fireEvent.click(screen.getByTestId("archived-toggle"));
-    expect(screen.getByTestId("archived-feature-af1")).toBeTruthy();
   });
 
   it("uses narrow width when collapsed", async () => {

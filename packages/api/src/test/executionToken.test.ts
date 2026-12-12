@@ -404,14 +404,6 @@ describe("T1 acceptance 6 — claim+session tx rollback leaves nothing", () => {
     expect(row.assignedAgentId).toBeNull();
   });
 
-  it("retry after rollback mints fresh (claim succeeds on the retry)", () => {
-    const agent = seedAgent("retry-agent");
-    const task = seedTask("retry-fresh");
-    const r1 = taskStateMachine.claimTask(task.id, agent.id);
-    expect(r1.success).toBe(true);
-    const tok = taskToken(task.id);
-    expect(tok).not.toBeNull();
-  });
 });
 
 // ---------------------------------------------------------------------------
@@ -590,22 +582,47 @@ describe("T1 acceptance 11 — every clear path yields NULL token", () => {
     const task = seedTask("clear-import");
     await claimStarted(task.id);
     expect(taskToken(task.id)).not.toBeNull();
-    // Drive the reset predicate directly against the same mission set the
-    // import path uses (the inline UPDATE in importPublication.ts).
-    getDb()
-      .update(tasks)
-      .set({
-        status: "pending",
-        assignedAgentId: null,
-        remoteAssignedParticipantId: null,
-        claimedAt: null,
-        startedAt: null,
-        executionToken: null,
-        updatedAt: new Date().toISOString(),
-        version: dsql`${tasks.version} + 1`,
-      })
-      .where(eq(tasks.missionId, task.missionId))
-      .run();
+    const { default: Fastify } = await import("fastify");
+    const { default: jwt } = await import("jsonwebtoken");
+    const { serializerCompiler, validatorCompiler } = await import("fastify-type-provider-zod");
+    const { habitatExportRoutes } = await import("../routes/board-export.js");
+    const { registerErrorHandler } = await import("../errors/plugin.js");
+    const { randomUUID } = await import("node:crypto");
+    const mission = missionRepo.getMissionById(task.missionId)!;
+    const app = Fastify({ logger: false });
+    app.setValidatorCompiler(validatorCompiler);
+    app.setSerializerCompiler(serializerCompiler);
+    const token = jwt.sign(
+      { sub: "execution-reset-admin", username: "execution-reset-admin", role: "admin" },
+      "dev-secret-change-in-production",
+      { issuer: "orcy" },
+    );
+    const oldFlag = process.env.ORCY_CREATION_PUBLICATION_ENABLED;
+    process.env.ORCY_CREATION_PUBLICATION_ENABLED = "true";
+    try {
+      await registerErrorHandler(app);
+      await app.register(habitatExportRoutes, { prefix: "/api" });
+      const result = await app.inject({
+        method: "POST",
+        url: `/api/habitats/${mission.habitatId}/import`,
+        headers: { authorization: `Bearer ${token}` },
+        payload: {
+          version: 3,
+          manifestId: `execution-reset-${randomUUID()}`,
+          generatedAt: "2026-07-25T12:00:00.000Z",
+          mode: "replacement",
+          identityPolicy: "remap",
+          lineage: { sourceHabitatId: null, sourceExportedAt: null, sourceManifestId: null },
+          domains: { tasks: { disposition: "reset", data: [] } },
+        },
+      });
+      expect(result.statusCode, result.body).toBe(201);
+    } finally {
+      await app.close();
+      if (oldFlag === undefined) delete process.env.ORCY_CREATION_PUBLICATION_ENABLED;
+      else process.env.ORCY_CREATION_PUBLICATION_ENABLED = oldFlag;
+    }
+    expect(taskRepo.getTaskById(task.id)?.status).toBe("pending");
     expect(taskToken(task.id)).toBeNull();
   });
 });

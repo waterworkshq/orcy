@@ -133,23 +133,6 @@ describe("scheduled task semantic admission", () => {
     });
   });
 
-  it("executes a past noncanonical first run created through HTTP", async () => {
-    // Clock boundary only: HTTP, due scan and occurrence publication use real code and DB.
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(new Date("2026-10-18T12:00:00.000Z"));
-    columnRepo.createColumn({ habitatId, name: "Backlog", order: 0, requiresClaim: false });
-    const scheduledAt = "Jan 2 2020 UTC";
-    const response = await create({ scheduleType: "once", scheduledAt, tasksTemplate: [{ title: "Actual scheduled task" }] });
-    expect(response.statusCode).toBe(201);
-    const [saved] = scheduledTaskRepo.getScheduledTasksByHabitatId(habitatId);
-    expect(saved.scheduledAt).toBe(scheduledAt);
-
-    expect(processDueTasks()).toEqual({ executed: 1, failed: 0 });
-    expect(scheduledTaskRepo.getScheduledTaskById(saved.id)).toMatchObject({
-      runCount: 1, enabled: false,
-    });
-  });
-
   describe.each([
     { scheduleType: "once" },
     { scheduleType: "interval", intervalMinutes: 5 },

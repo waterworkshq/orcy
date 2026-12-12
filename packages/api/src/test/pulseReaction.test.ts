@@ -1,4 +1,8 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { randomUUID } from "node:crypto";
+import { getDb } from "../db/index.js";
+import { createHabitat } from "../repositories/habitat.js";
+import { pulses, pulseReactions } from "../db/schema/index.js";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 let _selectAllResult: Array<Record<string, unknown>> = [];
 let _insertRun = vi.fn();
@@ -48,35 +52,13 @@ function createMockDb() {
   return { insert: () => doInsert(), select: () => doSelect(), delete: () => doDelete() };
 }
 
+let realDb: typeof import("../db/index.js") | undefined;
 vi.mock("../db/index.js", () => ({
-  getDb: () => createMockDb(),
-  initDb: vi.fn(),
-  closeDb: vi.fn(),
+  getDb: () => realDb ? realDb.getDb() : createMockDb(),
 }));
-
-vi.mock("../db/schema/index.js", () => ({
-  pulseReactions: {
-    id: "id",
-    pulseId: "pulse_id",
-    reactorType: "reactor_type",
-    reactorId: "reactor_id",
-    reaction: "reaction",
-    createdAt: "created_at",
-  },
-}));
-
-vi.mock("drizzle-orm", async () => {
-  const actual = await vi.importActual("drizzle-orm");
-  return {
-    ...actual,
-    eq: vi.fn((_col: unknown, _val: unknown) => ({ _type: "eq" })),
-    and: vi.fn((..._conditions: unknown[]) => ({ _type: "and" })),
-    count: vi.fn(() => ({ _type: "count" })),
-  };
-});
 
 vi.mock("uuid", () => ({
-  v4: vi.fn(() => "mock-reaction-uuid"),
+  v4: vi.fn(() => realDb ? randomUUID() : "mock-reaction-uuid"),
 }));
 
 import {
@@ -85,7 +67,26 @@ import {
   getReactionsByPulse,
 } from "../repositories/pulseReaction.js";
 
+async function seedReactions() {
+  realDb = await vi.importActual<typeof import("../db/index.js")>("../db/index.js");
+  await realDb.initTestDb();
+  const { id: habitatId } = createHabitat({ name: "Reaction tests" });
+  getDb().insert(pulses).values(["target", "other", "empty"].map(id => ({
+    id, habitatId, scope: "habitat" as const, signalType: "question" as const,
+    fromType: "human" as const, fromId: "tester", subject: id,
+  }))).run();
+  getDb().insert(pulseReactions).values([
+    { id: "r1", pulseId: "target", reactorType: "human", reactorId: "u1", reaction: "seen" },
+    { id: "r2", pulseId: "other", reactorType: "human", reactorId: "u2", reaction: "ack" },
+  ]).run();
+}
+
 describe("pulseReaction repository", () => {
+  afterEach(() => {
+    realDb?.closeDb();
+    realDb = undefined;
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     _selectAllResult = [];
@@ -190,33 +191,16 @@ describe("pulseReaction repository", () => {
   });
 
   describe("getReactionsByPulse", () => {
-    it("returns reactions for a pulse", () => {
-      _selectAllResult = [
-        {
-          id: "r1",
-          pulseId: "pulse-1",
-          reactorType: "human",
-          reactorId: "user-1",
-          reaction: "seen",
-          createdAt: "2025-01-01",
-        },
-      ];
-
-      const result = getReactionsByPulse("pulse-1");
-
-      expect(result).toHaveLength(1);
-      expect(result[0].id).toBe("r1");
-      expect(result[0].pulseId).toBe("pulse-1");
-      expect(result[0].reactorType).toBe("human");
-      expect(result[0].reaction).toBe("seen");
+    it("returns reactions for a pulse", async () => {
+      await seedReactions();
+      expect(getReactionsByPulse("target")).toEqual([
+        expect.objectContaining({ id: "r1", pulseId: "target", reactorType: "human", reaction: "seen" }),
+      ]);
     });
 
-    it("returns empty array when no reactions", () => {
-      _selectAllResult = [];
-
-      const result = getReactionsByPulse("pulse-1");
-
-      expect(result).toEqual([]);
+    it("returns empty array when no reactions", async () => {
+      await seedReactions();
+      expect(getReactionsByPulse("empty")).toEqual([]);
     });
   });
 });

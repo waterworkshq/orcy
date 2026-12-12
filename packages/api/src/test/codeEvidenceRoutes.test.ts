@@ -344,154 +344,6 @@ describe("codeEvidence route registration", () => {
     const routes = captureRoutes(repositorySettingsRoutes);
     expect(routes).toHaveLength(4);
   });
-
-  it("registers GET /tasks/:taskId/code-evidence", () => {
-    const routes = captureRoutes(taskCodeEvidenceRoutes);
-    const route = routes.find(
-      (r) => r.method === "GET" && r.path === "/tasks/:taskId/code-evidence",
-    );
-    expect(route).toBeDefined();
-  });
-
-  it("registers POST /tasks/:taskId/code-evidence", () => {
-    const routes = captureRoutes(taskCodeEvidenceRoutes);
-    const route = routes.find(
-      (r) => r.method === "POST" && r.path === "/tasks/:taskId/code-evidence",
-    );
-    expect(route).toBeDefined();
-  });
-
-  it("registers POST /tasks/:taskId/code-evidence/:linkId/correct", () => {
-    const routes = captureRoutes(taskCodeEvidenceRoutes);
-    const route = routes.find(
-      (r) => r.method === "POST" && r.path === "/tasks/:taskId/code-evidence/:linkId/correct",
-    );
-    expect(route).toBeDefined();
-  });
-
-  it("registers POST /tasks/:taskId/code-evidence/not-applicable", () => {
-    const routes = captureRoutes(taskCodeEvidenceRoutes);
-    const route = routes.find(
-      (r) => r.method === "POST" && r.path === "/tasks/:taskId/code-evidence/not-applicable",
-    );
-    expect(route).toBeDefined();
-  });
-
-  it("registers DELETE /tasks/:taskId/code-evidence/not-applicable", () => {
-    const routes = captureRoutes(taskCodeEvidenceRoutes);
-    const route = routes.find(
-      (r) => r.method === "DELETE" && r.path === "/tasks/:taskId/code-evidence/not-applicable",
-    );
-    expect(route).toBeDefined();
-  });
-
-  it("registers POST /tasks/:taskId/code-evidence/gaps", () => {
-    const routes = captureRoutes(taskCodeEvidenceRoutes);
-    const route = routes.find(
-      (r) => r.method === "POST" && r.path === "/tasks/:taskId/code-evidence/gaps",
-    );
-    expect(route).toBeDefined();
-  });
-
-  it("registers POST /tasks/:taskId/code-evidence/gaps/:gapId/resolve", () => {
-    const routes = captureRoutes(taskCodeEvidenceRoutes);
-    const route = routes.find(
-      (r) => r.method === "POST" && r.path === "/tasks/:taskId/code-evidence/gaps/:gapId/resolve",
-    );
-    expect(route).toBeDefined();
-  });
-
-  it("registers GET /missions/:missionId/code-evidence", () => {
-    const routes = captureRoutes(missionCodeEvidenceRoutes);
-    const route = routes.find(
-      (r) => r.method === "GET" && r.path === "/missions/:missionId/code-evidence",
-    );
-    expect(route).toBeDefined();
-  });
-
-  it("registers POST /missions/:missionId/code-evidence", () => {
-    const routes = captureRoutes(missionCodeEvidenceRoutes);
-    const route = routes.find(
-      (r) => r.method === "POST" && r.path === "/missions/:missionId/code-evidence",
-    );
-    expect(route).toBeDefined();
-  });
-
-  it("registers POST /missions/:missionId/code-evidence/:linkId/correct", () => {
-    const routes = captureRoutes(missionCodeEvidenceRoutes);
-    const route = routes.find(
-      (r) => r.method === "POST" && r.path === "/missions/:missionId/code-evidence/:linkId/correct",
-    );
-    expect(route).toBeDefined();
-  });
-
-  it("registers POST /missions/:missionId/code-evidence/not-applicable", () => {
-    const routes = captureRoutes(missionCodeEvidenceRoutes);
-    const route = routes.find(
-      (r) => r.method === "POST" && r.path === "/missions/:missionId/code-evidence/not-applicable",
-    );
-    expect(route).toBeDefined();
-  });
-
-  it("registers DELETE /missions/:missionId/code-evidence/not-applicable", () => {
-    const routes = captureRoutes(missionCodeEvidenceRoutes);
-    const route = routes.find(
-      (r) =>
-        r.method === "DELETE" && r.path === "/missions/:missionId/code-evidence/not-applicable",
-    );
-    expect(route).toBeDefined();
-  });
-
-  it("registers POST /missions/:missionId/code-evidence/gaps", () => {
-    const routes = captureRoutes(missionCodeEvidenceRoutes);
-    const route = routes.find(
-      (r) => r.method === "POST" && r.path === "/missions/:missionId/code-evidence/gaps",
-    );
-    expect(route).toBeDefined();
-  });
-
-  it("registers POST /missions/:missionId/code-evidence/gaps/:gapId/resolve", () => {
-    const routes = captureRoutes(missionCodeEvidenceRoutes);
-    const route = routes.find(
-      (r) =>
-        r.method === "POST" && r.path === "/missions/:missionId/code-evidence/gaps/:gapId/resolve",
-    );
-    expect(route).toBeDefined();
-  });
-
-  it("registers GET /habitats/:habitatId/repository", () => {
-    const routes = captureRoutes(repositorySettingsRoutes);
-    const route = routes.find(
-      (r) => r.method === "GET" && r.path === "/habitats/:habitatId/repository",
-    );
-    expect(route).toBeDefined();
-  });
-
-  it("registers PUT /habitats/:habitatId/repository", () => {
-    const routes = captureRoutes(repositorySettingsRoutes);
-    const route = routes.find(
-      (r) => r.method === "PUT" && r.path === "/habitats/:habitatId/repository",
-    );
-    expect(route).toBeDefined();
-  });
-
-  it("registers POST /habitats/:habitatId/repository/infer-from-worktree", () => {
-    const routes = captureRoutes(repositorySettingsRoutes);
-    const route = routes.find(
-      (r) =>
-        r.method === "POST" && r.path === "/habitats/:habitatId/repository/infer-from-worktree",
-    );
-    expect(route).toBeDefined();
-  });
-
-  it("registers POST /habitats/:habitatId/repository/infer-from-integration", () => {
-    const routes = captureRoutes(repositorySettingsRoutes);
-    const route = routes.find(
-      (r) =>
-        r.method === "POST" && r.path === "/habitats/:habitatId/repository/infer-from-integration",
-    );
-    expect(route).toBeDefined();
-  });
 });
 
 describe("codeEvidence route auth declarations", () => {
@@ -749,19 +601,6 @@ describe("POST /tasks/:taskId/code-evidence handler", () => {
       "habitat-1",
       expect.objectContaining({ type: "code_evidence.updated" }),
     );
-  });
-
-  it("republishes task.updated from the validated exact entity row", async () => {
-    const routes = captureRoutes(taskCodeEvidenceRoutes);
-    const route = routes.find(
-      (r) => r.method === "POST" && r.path === "/tasks/:taskId/code-evidence",
-    );
-    const req = createMockRequest({ params: { taskId: "task-1" }, body: {} });
-    await route!.handler(req, createMockReply());
-    expect(mockSsePublish).toHaveBeenCalledWith("habitat-1", {
-      type: "task.updated",
-      data: expect.objectContaining({ id: "task-1" }),
-    });
   });
 
   it("uses human actor when user is set", async () => {
@@ -1228,33 +1067,6 @@ describe("POST /missions/:missionId/code-evidence handler", () => {
       id: "agent-1",
     });
     expect(result).toEqual(mockEvidenceResult);
-  });
-
-  it("emits SSE events for each validated link context", async () => {
-    mockExecuteReportPlan.mockReturnValue({
-      result: mockEvidenceResult,
-      contexts: [
-        {
-          linkId: "link-1",
-          targetType: "mission",
-          targetId: "mission-1",
-          habitatId: "habitat-1",
-          entityTask: null,
-          entityMission: mockMission,
-        },
-      ],
-    });
-    const routes = captureRoutes(missionCodeEvidenceRoutes);
-    const route = routes.find(
-      (r) => r.method === "POST" && r.path === "/missions/:missionId/code-evidence",
-    );
-    const req = createMockRequest({ params: { missionId: "mission-1" }, body: {} });
-    await route!.handler(req, createMockReply());
-    expect(mockCreateMissionEvent).toHaveBeenCalledWith(
-      expect.objectContaining({
-        action: "code_evidence_linked",
-      }),
-    );
   });
 
   it("uses mission habitatId directly for SSE", async () => {

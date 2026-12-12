@@ -66,7 +66,6 @@ import {
 import {
   publishInlineScheduledOccurrence,
   type PublishInlineScheduledOccurrenceInput,
-  type PublishInlineScheduledOccurrenceOutcome,
   asInlineAggregatePublishedResult,
 } from "../services/inlineScheduledOccurrencePublication.js";
 import { TASK_CREATION_INTEGRITY_VERSION } from "../db/schema/taskPublication.js";
@@ -566,51 +565,5 @@ describe("publishInlineScheduledOccurrence — edge cases", () => {
     // Replay → the terminal occurrence refuses the `reserved → publishing` transition.
     const r2 = publishInlineScheduledOccurrence(baseInput(occurrenceId));
     expect(r2.outcome).toBe("illegal_source_state");
-  });
-});
-
-// ===========================================================================
-// 9. LIVE — reached in production since v0.32.0 via the scheduler; this
-//    section still guards the inline-path publication contract.
-// ===========================================================================
-
-describe("publishInlineScheduledOccurrence — post-cutover wiring", () => {
-  it("the adapter is exported and callable (reached in production via the scheduler since v0.32.0)", () => {
-    // The mere fact that we can import + call the function is the dormancy
-    // assertion. The full-suite run confirms the legacy
-    // `scheduledTaskService.test.ts` PRESERVE suite stays green (the inline
-    // branch of `executeScheduledTask:236-240` is byte-identical).
-    const { id: scheduleId } = createInlineSchedule();
-    const { id: occurrenceId } = reserveOccurrenceForSchedule(scheduleId);
-    const result = publishInlineScheduledOccurrence(baseInput(occurrenceId));
-    expect(result.outcome).toBe("published");
-  });
-
-  it("closed-union exhaustiveness — every result branch is a known outcome", () => {
-    // Type-level exhaustiveness: switch over the outcome with no default
-    // branch — TypeScript would error if a branch were missing.
-    const { id: scheduleId } = createInlineSchedule();
-    const { id: occurrenceId } = reserveOccurrenceForSchedule(scheduleId);
-    const result: PublishInlineScheduledOccurrenceOutcome = publishInlineScheduledOccurrence(
-      baseInput(occurrenceId),
-    );
-    switch (result.outcome) {
-      case "published":
-        expect(result.workflow).toBeNull();
-        break;
-      case "vetoed":
-      case "rejected_validation":
-      case "schedule_guard_mismatch":
-      case "guard_mismatch":
-      case "governance_denied":
-      case "already_publishing":
-      case "illegal_source_state":
-      case "not_found":
-      case "schedule_missing":
-      case "schedule_vanished_mid_tx":
-      case "replayed":
-      case "rejected_fingerprint":
-        throw new Error(`unexpected outcome on happy path: ${result.outcome}`);
-    }
   });
 });

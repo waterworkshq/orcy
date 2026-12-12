@@ -239,11 +239,6 @@ describe("TopAppBar", () => {
     ).toBe(true);
   });
 
-  it("renders notification bell button", () => {
-    render(<TopAppBar />, { wrapper: createWrapper() });
-    expect(screen.getByTestId("notification-bell-btn")).toBeInTheDocument();
-  });
-
   it("does not show unread badge when no unread notifications", () => {
     notificationsState = [];
     render(<TopAppBar />, { wrapper: createWrapper() });
@@ -295,11 +290,6 @@ describe("TopAppBar", () => {
 
     fireEvent.click(screen.getByTestId("notification-dropdown").querySelector('[title="Close"]')!);
     expect(screen.queryByTestId("notification-dropdown")).toBeNull();
-  });
-
-  it("renders user avatar button", () => {
-    render(<TopAppBar />, { wrapper: createWrapper() });
-    expect(screen.getByTestId("user-avatar-btn")).toBeInTheDocument();
   });
 
   it("shows first letter of username in avatar", () => {

@@ -147,6 +147,8 @@ describe("computeLayout", () => {
       expect(node.position.x).toBeGreaterThanOrEqual(0);
       expect(node.position.y).toBeGreaterThanOrEqual(0);
     }
+    const [first, second] = result.nodes;
+    expect(second.position).not.toEqual(first.position);
   });
 
   it("skips edges for dangling feature dependsOn IDs", () => {

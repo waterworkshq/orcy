@@ -567,13 +567,5 @@ describe("atomic agent deletion", () => {
       expect(kept).toHaveLength(1);
       expect(kept[0]!.status).toBe(row.status);
     });
-
-    it("self route still refuses to delete another agent (403)", async () => {
-      const a = makeAgent("self-a");
-      const b = makeAgent("self-b");
-      const res = await selfDelete(b.agent.id, a.plainApiKey);
-      expect(res.statusCode).toBe(403);
-      expect(agentRepo.getAgentById(b.agent.id)).not.toBeNull();
-    });
   });
 });

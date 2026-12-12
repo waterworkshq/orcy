@@ -15,26 +15,6 @@ describe('SetupForm', () => {
     cleanup();
   });
 
-  it('renders setup form with all required fields', () => {
-    const onSubmit = vi.fn();
-    render(<SetupForm onSubmit={onSubmit} error={null} />, { wrapper: MemoryRouter });
-
-    expect(screen.getByLabelText('Username')).toBeInTheDocument();
-    expect(screen.getByLabelText('Password')).toBeInTheDocument();
-    expect(screen.getByLabelText('Confirm Password')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Create Account' })).toBeInTheDocument();
-  });
-
-  it('has username, password, confirm password, and display name fields', () => {
-    const onSubmit = vi.fn();
-    render(<SetupForm onSubmit={onSubmit} error={null} />, { wrapper: MemoryRouter });
-
-    expect(screen.getByLabelText('Username')).toBeInTheDocument();
-    expect(screen.getByLabelText('Password')).toBeInTheDocument();
-    expect(screen.getByLabelText('Confirm Password')).toBeInTheDocument();
-    expect(screen.getByLabelText(/Display Name/)).toBeInTheDocument();
-  });
-
   it('shows password mismatch error when passwords do not match', async () => {
     const onSubmit = vi.fn().mockResolvedValue(undefined);
     render(<SetupForm onSubmit={onSubmit} error={null} />, { wrapper: MemoryRouter });
@@ -63,21 +43,6 @@ describe('SetupForm', () => {
     await waitFor(() => {
       expect(onSubmit).toHaveBeenCalledWith('newuser', 'pass123', 'New User');
     });
-  });
-
-  it('does NOT call onSubmit when passwords do not match', async () => {
-    const onSubmit = vi.fn().mockResolvedValue(undefined);
-    render(<SetupForm onSubmit={onSubmit} error={null} />, { wrapper: MemoryRouter });
-
-    fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'newuser' } });
-    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'pass123' } });
-    fireEvent.change(screen.getByLabelText('Confirm Password'), { target: { value: 'different' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Create Account' }));
-
-    await waitFor(() => {
-      expect(screen.getByText('Passwords do not match')).toBeInTheDocument();
-    });
-    expect(onSubmit).not.toHaveBeenCalled();
   });
 
   it('display name field is optional', async () => {

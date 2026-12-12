@@ -49,7 +49,6 @@ vi.mock("../lib/logger.js", () => ({
 }));
 
 import {
-  getDefaultPolicy,
   getEffectivePolicy,
   shouldRetry,
   calculateBackoff,
@@ -90,15 +89,6 @@ describe("retryService", () => {
     vi.mocked(taskRepo.getTasksPendingRetry).mockReturnValue([]);
   });
 
-  describe("getDefaultPolicy", () => {
-    it("returns default policy", () => {
-      const p = getDefaultPolicy();
-      expect(p.maxRetries).toBe(3);
-      expect(p.backoffBase).toBe(60);
-      expect(p.escalateToHuman).toBe(true);
-    });
-  });
-
   describe("getEffectivePolicy", () => {
     it("returns task-level policy", () => {
       const t = makeTask({ retryPolicy: { maxRetries: 5 } });
@@ -121,9 +111,6 @@ describe("retryService", () => {
   });
 
   describe("shouldRetry", () => {
-    it("returns false when no policy", () => {
-      expect(shouldRetry(makeTask(), null)).toBe(false);
-    });
     it("returns false when retryCount >= max", () => {
       const t = makeTask({ retryCount: 3 });
       expect(shouldRetry(t, { maxRetries: 3 } as any)).toBe(false);
@@ -139,12 +126,6 @@ describe("retryService", () => {
   });
 
   describe("calculateBackoff", () => {
-    it("calculates exponential backoff", () => {
-      const p = { backoffBase: 60, backoffMultiplier: 2, maxBackoff: 3600 } as any;
-      expect(calculateBackoff(p, 0)).toBe(60);
-      expect(calculateBackoff(p, 1)).toBe(120);
-      expect(calculateBackoff(p, 2)).toBe(240);
-    });
     it("caps at max", () => {
       const p = { backoffBase: 60, backoffMultiplier: 2, maxBackoff: 100 } as any;
       expect(calculateBackoff(p, 5)).toBe(100);

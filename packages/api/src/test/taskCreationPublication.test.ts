@@ -22,7 +22,7 @@
  *   - Legacy `createTask` unchanged: verified via git diff (asserted here by
  *     importing the legacy path and confirming it still works byte-for-byte).
  */
-import { describe, it, expect, beforeEach, afterEach, vi, onTestFinished } from "vitest";
+import { describe, it, expect, expectTypeOf, beforeEach, afterEach, vi, onTestFinished } from "vitest";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { eq } from "drizzle-orm";
@@ -471,13 +471,16 @@ describe("T6P1 targeted assignment — reservation created with caller-supplied 
     expect(reservationRows[0].requestedAgentId).toBe("agent-alice");
   });
 
-  it("auto intent creates NO reservation", () => {
-    const result = publishTaskCreation(pubInput({ title: "Auto Task" }));
-    expectCreatedRecovering(result);
-    expect(result.publication.reservation).toBeNull();
-  });
 
   it("targeted intent without a deadline falls back to the config default", () => {
+    const now = Date.parse("2030-01-01T12:00:00.000Z");
+    const configuredWindowMs = 123_456;
+    vi.stubEnv("ORCY_ASSIGNMENT_DEADLINE_MS", String(configuredWindowMs));
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    onTestFinished(() => {
+      clock.mockRestore();
+      vi.unstubAllEnvs();
+    });
     const result = publishTaskCreation(
       pubInput({
         title: "No Deadline",
@@ -486,6 +489,21 @@ describe("T6P1 targeted assignment — reservation created with caller-supplied 
       }),
     );
     expect(result.outcome).not.toBe("rejected_validation");
+    expectCreatedRecovering(result);
+
+    const expected = {
+      requestedAgentId: "agent-bob",
+      state: "active",
+      deadline: new Date(now + configuredWindowMs).toISOString(),
+    };
+    expect(result.publication.reservation).toMatchObject(expected);
+    const rows = getDb()
+      .select()
+      .from(taskCreationAssignmentReservations)
+      .where(eq(taskCreationAssignmentReservations.taskId, result.publication.task.id))
+      .all();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject(expected);
   });
 });
 
@@ -495,17 +513,9 @@ describe("T6P1 targeted assignment — reservation created with caller-supplied 
 // ===========================================================================
 
 describe("T6P1 provenance — server-constructed; untrusted fields rejected/ignored", () => {
-  it("the input type does not expose actor/causalContext/prospectiveTaskId (compile-time guarantee)", () => {
-    // The PublishTaskCreationInput interface has NO `actor`, `causalContext`,
-    // or `prospectiveTaskId` fields. This is a compile-time guarantee — an
-    // untrusted request body cannot assert privileged identities because the
-    // field does not exist on the type the route layer projects into.
-    // (If these fields were re-added, the line below would type-check
-    // differently — it is a documentation assertion, not a runtime test.)
-    const input: PublishTaskCreationInput = pubInput();
-    expect((input as unknown as Record<string, unknown>).actor).toBeUndefined();
-    expect((input as unknown as Record<string, unknown>).causalContext).toBeUndefined();
-    expect((input as unknown as Record<string, unknown>).prospectiveTaskId).toBeUndefined();
+  it("excludes server-owned publication fields from the adapter input", () => {
+    type InputKeys = keyof Parameters<typeof publishTaskCreation>[0];
+    expectTypeOf<Extract<"actor" | "causalContext" | "prospectiveTaskId", InputKeys>>().toBeNever();
   });
 
   it("the committed envelope carries a fresh causal root derived from the authenticated caller", () => {

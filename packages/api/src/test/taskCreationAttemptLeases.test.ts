@@ -219,24 +219,21 @@ describe("safe takeover — expired lease", () => {
     // permanently block recovery. This is the "lease expiry transfers work"
     // guardrail from the Technical Plan.
   });
+});
 
-  it("acquires a lease whose owner is NULL but leaseExpiresAt is stale (NULL-owner branch)", () => {
+describe("acquire — unowned lease", () => {
+  it("acquires a NULL-owner lease even when the stored expiry is in the future", () => {
     const attempt = seedPendingAttempt();
-    // No owner, but a stale expiry from a prior release that left a dangling
-    // timestamp. The NULL-owner branch of the OR must accept this.
-    stampLease(attempt.id, null, EXPIRED_ISO);
+    // A future expiry rules out admission through the expired-lease branch.
+    stampLease(attempt.id, null, FUTURE_ISO);
 
     const result = acquireAttemptLease(attempt.id, "worker-C", 60_000);
 
     expect(result.outcome).toBe("acquired");
     if (result.outcome === "acquired") {
       expect(result.attempt.leaseOwner).toBe("worker-C");
+      expect(result.attempt.leaseExpiresAt).not.toBe(FUTURE_ISO);
     }
-
-    // **Failure mode**: if the predicate required BOTH `leaseOwner IS NULL` AND
-    // `leaseExpiresAt < now` (AND instead of OR), a NULL owner with a stale
-    // expiry would still match — but a NULL owner with a NULL expiry would also
-    // need the OR. This confirms the OR disjunction is present.
   });
 });
 

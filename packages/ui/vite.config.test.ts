@@ -35,20 +35,6 @@ function testModule(groupName: string, modulePath: string): boolean {
 describe('vite.config.ts codeSplitting groups', () => {
   const groups = extractGroupTests();
 
-  it('has all expected vendor groups', () => {
-    const names = groups.map(g => g.name);
-    expect(names).toContain('vendor-react');
-    expect(names).toContain('vendor-icons');
-    expect(names).toContain('vendor-editor');
-    expect(names).toContain('vendor-flow');
-    expect(names).toContain('vendor-dnd');
-    expect(names).toContain('vendor-charts');
-    expect(names).toContain('vendor-router');
-    expect(names).toContain('vendor-dagre');
-    expect(names).toContain('vendor-markdown');
-    expect(names).toContain('vendor');
-  });
-
   describe('group priorities', () => {
     it('specialized groups have priority >= generic vendor', () => {
       const vendorPriority = groups.find(g => g.name === 'vendor')?.priority ?? 0;

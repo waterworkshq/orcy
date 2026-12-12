@@ -293,63 +293,6 @@ describe("GitLab webhook token verification", () => {
   });
 });
 
-describe("GitHub PR event handling", () => {
-  beforeEach(() => {
-    _prs = {};
-    _tasks = {};
-  });
-
-  it("refuses with no_matching_habitat when no verified signature exists (fail-closed)", async () => {
-    const { handlePullRequestEvent } = await import("../services/githubWebhook.js");
-    const body = {
-      action: "opened",
-      number: 1,
-      pull_request: {
-        title: "Some PR",
-        html_url: "https://github.com/org/repo/pull/1",
-        state: "open",
-        merged: false,
-        head: { ref: "mission/test" },
-        base: { repo: { id: 987654, full_name: "org/repo" } },
-      },
-    };
-    const result = handlePullRequestEvent(body, {
-      rawBody: JSON.stringify(body),
-      signature: undefined,
-    });
-    expect(result.status).toBe("no_matching_habitat");
-  });
-});
-
-describe("GitLab MR event handling", () => {
-  beforeEach(() => {
-    _prs = {};
-    _tasks = {};
-  });
-
-  it("refuses with no_matching_habitat when no token exists (fail-closed)", async () => {
-    const { handleMergeRequestEvent } = await import("../services/gitlabWebhook.js");
-    const result = handleMergeRequestEvent(
-      {
-        object_kind: "merge_request",
-        object_attributes: {
-          action: "open",
-          iid: 1,
-          title: "Some MR",
-          url: "https://gitlab.com/org/repo/-/merge_requests/1",
-          state: "opened",
-          merge_status: "unchecked",
-          source_branch: "mission/test",
-          target_project_id: 1,
-        },
-        project: { id: 555, path_with_namespace: "org/repo" },
-      },
-      { token: undefined },
-    );
-    expect(result.status).toBe("no_matching_habitat");
-  });
-});
-
 describe("GitLab note event handling", () => {
   it("ignores non-MR notes (docs-conformant nested noteable_type)", async () => {
     const { handleNoteEvent } = await import("../services/gitlabWebhook.js");

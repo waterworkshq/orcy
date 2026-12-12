@@ -80,8 +80,10 @@ vi.mock("../../store/habitatStore.js", () => ({
 let mockMissionTasksData: any = { tasks: [] };
 let mockAgentsData: any = [];
 
+const useMissionTasksMock = vi.fn((_missionId: string) => ({ data: mockMissionTasksData }));
+
 vi.mock("../../lib/useHabitatData.js", () => ({
-  useMissionTasks: () => ({ data: mockMissionTasksData }),
+  useMissionTasks: (missionId: string) => useMissionTasksMock(missionId),
   useAgents: () => ({ data: mockAgentsData }),
 }));
 
@@ -208,12 +210,6 @@ describe("MissionCard", () => {
     expect(screen.getByText("perf")).toBeTruthy();
   });
 
-  it("shows progress bar in hover details", () => {
-    const { container } = render(<MissionCard mission={baseMission} />);
-    const progressBar = container.querySelector(".bg-primary");
-    expect(progressBar).toBeTruthy();
-  });
-
   it("shows dependency count in hover details", () => {
     const feature = { ...baseMission, dependsOn: ["f2", "f3"] };
     const { container } = render(<MissionCard mission={feature} />);
@@ -332,7 +328,8 @@ describe("MissionCard", () => {
         ],
       };
       mockAgentsData = [];
-      const { container: _c3 } = render(<MissionCard mission={baseMission} />);
+      render(<MissionCard mission={baseMission} />);
+      expect(useMissionTasksMock).toHaveBeenCalledWith(baseMission.id);
       expect(screen.getByText("Test Feature")).toBeTruthy();
     });
 
@@ -359,44 +356,22 @@ describe("MissionCard", () => {
   });
 
   describe("React.memo re-render prevention", () => {
-    it("does not re-render when unrelated task updates", () => {
-      const renderSpy = vi.fn();
+    it("keeps the mounted card render when the parent rerenders with the same Mission", () => {
+      const { rerender } = render(<MissionCard mission={baseMission} />);
+      const renderCount = useMissionTasksMock.mock.calls.length;
+      expect(renderCount).toBeGreaterThan(0);
 
-      function TrackingMissionCard(props: any) {
-        renderSpy();
-        return React.createElement(MissionCard, props);
-      }
-
-      mockMissionTasksData = {
-        tasks: [
-          { id: "task-1", missionId: "f1" },
-          { id: "task-2", missionId: "f2" },
-        ],
-      };
-
-      const { rerender } = render(<TrackingMissionCard mission={baseMission} />);
-      const countAfterFirstRender = renderSpy.mock.calls.length;
-
-      rerender(<TrackingMissionCard mission={baseMission} />);
-      expect(renderSpy.mock.calls.length).toBe(countAfterFirstRender + 1);
+      rerender(<MissionCard mission={baseMission} />);
+      expect(useMissionTasksMock).toHaveBeenCalledTimes(renderCount);
     });
 
-    it("re-renders when feature prop changes", () => {
-      const renderSpy = vi.fn();
+    it("renders the updated title when the Mission prop changes", () => {
+      const { rerender } = render(<MissionCard mission={baseMission} />);
+      expect(screen.getByText(baseMission.title)).toBeTruthy();
 
-      function TrackingMissionCard(props: any) {
-        renderSpy();
-        return React.createElement(MissionCard, props);
-      }
-
-      storeState = makeState();
-
-      const { rerender } = render(<TrackingMissionCard mission={baseMission} />);
-      const countAfterFirstRender = renderSpy.mock.calls.length;
-
-      const updatedFeature = { ...baseMission, title: "Updated Title" };
-      rerender(<TrackingMissionCard mission={updatedFeature} />);
-      expect(renderSpy.mock.calls.length).toBeGreaterThan(countAfterFirstRender);
+      rerender(<MissionCard mission={{ ...baseMission, title: "Updated Title" }} />);
+      expect(screen.getByText("Updated Title")).toBeTruthy();
+      expect(screen.queryByText(baseMission.title)).toBeNull();
     });
 
     it("MissionCard is wrapped in React.memo", () => {

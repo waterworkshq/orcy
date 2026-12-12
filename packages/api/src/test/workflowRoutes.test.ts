@@ -2,6 +2,12 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import Fastify, { type FastifyInstance } from "fastify";
 import { validatorCompiler, serializerCompiler } from "fastify-type-provider-zod";
 import jwt from "jsonwebtoken";
+import { and, eq } from "drizzle-orm";
+import { closeDb, getDb, initTestDb } from "../db/index.js";
+import { taskEvents, taskWorkflowGates } from "../db/schema/index.js";
+import { createColumn } from "../repositories/column.js";
+import { createHabitat } from "../repositories/habitat.js";
+import { createTask } from "../repositories/taskCrud.js";
 import { registerErrorHandler } from "../errors/plugin.js";
 
 vi.mock("../services/workflowService.js", () => ({
@@ -144,24 +150,83 @@ describe("workflowRoutes — POST /workflows/:id/gates/:gateId/unblock", () => {
     expect(res.statusCode).toBe(404);
   });
 
-  it("returns 200 idempotently when the gate is already satisfied", async () => {
-    vi.mocked(manualUnblockGate).mockReturnValue(true);
-    const token = adminToken();
+  it("persists a manual unblock and audits an authenticated replay without restamping the gate", async () => {
+    const { attachWorkflow: attachRealWorkflow, manualUnblockGate: unblockRealGate } =
+      await vi.importActual<typeof import("../services/workflowService.js")>(
+        "../services/workflowService.js",
+      );
+    const { createMission } = await vi.importActual<typeof import("../repositories/mission.js")>(
+      "../repositories/mission.js",
+    );
+    await initTestDb();
+    try {
+      const habitat = createHabitat({ name: "Manual unblock Habitat" });
+      const column = createColumn({ habitatId: habitat.id, name: "Todo", order: 0 });
+      const mission = createMission({
+        habitatId: habitat.id,
+        columnId: column.id,
+        title: "Manual unblock Mission",
+        createdBy: "admin-1",
+      });
+      const upstream = createTask({ missionId: mission.id, title: "Upstream", createdBy: "test" });
+      const downstream = createTask({ missionId: mission.id, title: "Downstream", createdBy: "test" });
+      const workflowId = attachRealWorkflow(mission.id, habitat.id, {
+        gates: [{
+          upstreamTaskKey: upstream.id,
+          downstreamTaskKey: downstream.id,
+          gateType: "on_manual",
+        }],
+      }, {}, "admin-1");
 
-    const res1 = await app.inject({
-      method: "POST",
-      url: "/workflows/wf-1/gates/gate-1/unblock",
-      headers: { authorization: `Bearer ${token}` },
-    });
-    const res2 = await app.inject({
-      method: "POST",
-      url: "/workflows/wf-1/gates/gate-1/unblock",
-      headers: { authorization: `Bearer ${token}` },
-    });
+      const db = getDb();
+      const readGate = () => db.select().from(taskWorkflowGates)
+        .where(eq(taskWorkflowGates.workflowId, workflowId)).get();
+      const readAudits = () => db.select().from(taskEvents).where(and(
+        eq(taskEvents.taskId, downstream.id),
+        eq(taskEvents.action, "workflow_gate_unblocked"),
+      )).all();
+      const gate = readGate();
+      expect(gate).toMatchObject({ satisfied: false, satisfiedByEventId: null });
+      expect(readAudits()).toHaveLength(0);
+      vi.mocked(manualUnblockGate).mockImplementation(unblockRealGate);
 
-    expect(res1.statusCode).toBe(200);
-    expect(res2.statusCode).toBe(200);
-    expect(manualUnblockGate).toHaveBeenCalledTimes(2);
+      const unblock = (token: string) => app.inject({
+        method: "POST",
+        url: `/workflows/${workflowId}/gates/${gate!.id}/unblock`,
+        headers: { authorization: `Bearer ${token}` },
+      });
+
+      const denied = await unblock(viewerToken());
+      expect(denied.statusCode).toBe(403);
+      expect(readGate()).toEqual(gate);
+      expect(readAudits()).toHaveLength(0);
+
+      const first = await unblock(adminToken());
+      expect(first.statusCode).toBe(200);
+      expect(first.json()).toEqual({ satisfied: true });
+      const firstAudits = readAudits();
+      expect(firstAudits).toHaveLength(1);
+      expect(firstAudits[0].metadata).toMatchObject({ gateId: gate!.id, unblockedBy: "admin-1" });
+      const satisfied = readGate();
+      expect(satisfied).toMatchObject({ satisfied: true, satisfiedByEventId: firstAudits[0].id });
+
+      const replay = await unblock(adminToken());
+      expect(replay.statusCode).toBe(200);
+      expect(replay.json()).toEqual({ satisfied: true });
+      expect(readGate()).toEqual(satisfied);
+      const audits = readAudits();
+      expect(audits).toHaveLength(2);
+      expect(audits).toContainEqual(firstAudits[0]);
+      const replayAudit = audits.find((audit) => audit.id !== firstAudits[0].id);
+      expect(replayAudit?.metadata).toMatchObject({
+        gateId: gate!.id,
+        unblockedBy: "admin-1",
+        alreadySatisfied: true,
+      });
+    } finally {
+      vi.mocked(manualUnblockGate).mockReset();
+      closeDb();
+    }
   });
 });
 

@@ -1,7 +1,7 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render as renderComponent, screen, cleanup, fireEvent, act } from '@testing-library/react';
+import { render as renderComponent, screen, cleanup, fireEvent, act, within } from '@testing-library/react';
 import { PrioritizationTab } from './PrioritizationTab.js';
 import type { PrioritizationSettings } from '../../../types/index.js';
 
@@ -498,9 +498,9 @@ describe('PrioritizationTab', () => {
         onSaved={mockOnSaved}
       />
     );
-    const toggles = screen.getAllByTestId(/toggle-/);
-    const ruleToggle = toggles.find(t => t.closest('[data-testid^="rule-card-"]'));
-    expect(ruleToggle).toBeTruthy();
+    const rule = within(screen.getByTestId('rule-card-rule-1'));
+    fireEvent.click(rule.getByTestId('toggle-true'));
+    expect(rule.getByTestId('toggle-false')).toBeTruthy();
   });
 
   it('shows warning for composite conditions when expanded', () => {
@@ -654,8 +654,19 @@ describe('PrioritizationTab', () => {
     expect(mockNotifySuccess).toHaveBeenCalledWith('Prioritization rules saved');
   });
 
-  it('save with advanced open validates JSON first', async () => {
-    mockUpdate.mockResolvedValue({ rules: defaultSettings });
+  it('saves the edited rules from Advanced Mode JSON', async () => {
+    const editedSettings: PrioritizationSettings = {
+      ...defaultSettings,
+      rules: [{
+        id: 'r1',
+        name: 'test',
+        enabled: true,
+        condition: { type: 'overdue' },
+        action: { type: 'set_priority', value: 'high' },
+        priority: 1,
+      }],
+    };
+    mockUpdate.mockResolvedValueOnce({ rules: editedSettings });
 
     const ref = React.createRef<{ save: () => Promise<void> }>();
     render(
@@ -670,15 +681,13 @@ describe('PrioritizationTab', () => {
     fireEvent.click(screen.getByText('Advanced Mode (JSON)'));
     const editor = screen.getByTestId('prio-rules-editor');
 
-    await act(async () => {
-      fireEvent.change(editor, { target: { value: '[{"id":"r1","name":"test","enabled":true,"condition":{"type":"overdue"},"action":{"type":"set_priority","value":"high"},"priority":1}]' } });
-    });
+    fireEvent.change(editor, { target: { value: JSON.stringify(editedSettings.rules) } });
 
     await act(async () => {
       await ref.current!.save();
     });
 
-    expect(mockUpdate).toHaveBeenCalled();
+    expect(mockUpdate).toHaveBeenCalledExactlyOnceWith('b1', editedSettings);
   });
 
   it('reorders rules on drag end', async () => {

@@ -43,6 +43,7 @@ import {
   extractedFindings,
   extractedFindingSources,
   extractedFindingScopeRefs,
+  taskEvents,
 } from "../db/schema/index.js";
 
 // ---------------------------------------------------------------------------
@@ -588,22 +589,33 @@ describe("Learning Loop review and authorization API", () => {
   // -------------------------------------------------------------------------
 
   describe("promotion eligibility — citation degradation", () => {
-    it("accepted finding with available citations is eligible", () => {
+    it("accepts a resolvable citation and blocks promotion when that citation is dangling", () => {
       const fix = setupHabitat({ id: "hab-A", agentName: "Agent A", taskStatus: "claimed" });
-      const findingId = insertFinding({
-        habitatId: fix.habitatId,
-        status: "accepted",
-        scopeRefs: [{ scopeType: "task", scopeId: fix.taskId }],
+      const findingId = insertFinding({ habitatId: fix.habitatId, status: "accepted" });
+      const db = getDb();
+      const eventId = "promotion-evidence";
+      const sourceId = `task_event:${eventId}`;
+      const timestamp = "2026-06-01T12:00:00.000Z";
+      db.insert(taskEvents).values({
+        id: eventId, taskId: fix.taskId, actorType: "human", actorId: "reviewer",
+        action: "created", timestamp,
+      }).run();
+      db.insert(extractedFindingSources).values({
+        id: uuid(), findingId, sourceType: "task_lifecycle_audit", sourceId,
+        sourceVersion: "lifecycle-task-v1", role: "supporting", sourceDigest: null,
+        occurredAt: timestamp, entityRefs: [{ type: "task", id: fix.taskId }],
+        completeness: "complete", visibilityClass: "habitat_member",
+      }).run();
+      expect(checkPromotionEligibility(fix.habitatId, findingId)).toEqual({
+        eligible: true, blockingCitations: [], caveats: [],
       });
 
-      // The insertFinding helper creates citations with visibilityClass habitat_member
-      // which the catalog adapter should resolve as available (or dangling if adapter
-      // not found). The adapter might not find the test citations, so we check the
-      // eligibility response shape rather than asserting eligible=true.
-      const eligibility = checkPromotionEligibility(fix.habitatId, findingId);
-      expect(eligibility).toHaveProperty("eligible");
-      expect(eligibility).toHaveProperty("blockingCitations");
-      expect(eligibility).toHaveProperty("caveats");
+      db.delete(taskEvents).where(eq(taskEvents.id, eventId)).run();
+      expect(checkPromotionEligibility(fix.habitatId, findingId)).toEqual({
+        eligible: false,
+        blockingCitations: [{ sourceId, state: "dangling" }],
+        caveats: [`Citation ${sourceId}: source no longer exists`],
+      });
     });
 
     it("non-accepted finding is not eligible", () => {

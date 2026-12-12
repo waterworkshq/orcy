@@ -33,10 +33,6 @@ async function buildApp(): Promise<FastifyInstance> {
 }
 
 describe('Agent Auth - Header-Only Identification', () => {
-  it('should have hashApiKey function for API key hashing', () => {
-    expect(typeof hashApiKey).toBe('function');
-  });
-
   it('should produce consistent hashes for the same key', () => {
     const hash1 = hashApiKey('test-key-123');
     const hash2 = hashApiKey('test-key-123');

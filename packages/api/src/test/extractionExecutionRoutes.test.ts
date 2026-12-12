@@ -1,282 +1,216 @@
-/**
- * Extraction execution routes — thin route tests for the four manual execution
- * endpoints added to close the gap between the service seam and the UI.
- *
- * Tests:
- *   1. POST ensure — returns disposition for a disabled policy (skipped)
- *   2. POST fresh-rerun — requires non-empty reason (400 on empty)
- *   3. POST fresh-rerun — returns disposition when reason is provided
- *   4. POST dry-run — returns disposition, persists NO findings
- *   5. GET runs — returns run/work history for the habitat
- *   6. 404 for non-existent policy
- *   7. 401 without auth
- *
- * Uses sql.js per-test DB, real extraction service, JWT auth.
- * Registers routes inline to avoid the Zod schema conversion issue in tests.
- */
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { randomBytes } from "node:crypto";
+import { eq } from "drizzle-orm";
 import Fastify, { type FastifyInstance } from "fastify";
+import { serializerCompiler, validatorCompiler } from "fastify-type-provider-zod";
 import jwt from "jsonwebtoken";
-import { initTestDb, closeDb, getDb } from "../db/index.js";
-import { registerErrorHandler } from "../errors/plugin.js";
-import { humanAuth } from "../middleware/auth.js";
-import { requireHabitatAccess } from "../middleware/team.js";
-import { notFound, badRequest } from "../errors.js";
-import * as extractionPolicyService from "../services/extractionPolicyService.js";
-import { runExtraction } from "../services/extractionRunLifecycle.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { closeDb, getDb, initTestDb } from "../db/index.js";
 import {
-  getWorkItemsByHabitatWithClient,
-  getLatestAttemptWithClient,
+  columns, habitats, learningLoopPolicies, missions, taskEvents, tasks, users,
+} from "../db/schema/index.js";
+import { registerErrorHandler } from "../errors/plugin.js";
+import { setJwtSecret } from "../middleware/jwt-verification.js";
+import {
+  getFindingsByHabitatWithClient, getLatestAttemptWithClient, getWorkItemsByHabitatWithClient,
 } from "../repositories/extraction/index.js";
-import * as habitatRepo from "../repositories/habitat.js";
-import { learningLoopPolicies } from "../db/schema/index.js";
+import { extractionRoutes } from "../routes/extraction.js";
+import { BUILTIN_EXTRACTOR_KEY } from "../services/extractionExtractors.js";
 
-const JWT_SECRET = "dev-secret-change-in-production";
+const NOW = "2026-06-15T12:00:00.000Z";
+const JWT_SECRET = randomBytes(32).toString("hex");
+const HABITAT_ID = "hab-execution";
+const POLICY_ID = "pol-execution";
+const BASE_PATH = `/api/habitats/${HABITAT_ID}/extraction`;
 
-function makeToken(payload: { sub: string; username: string; role: string }): string {
-  return jwt.sign(payload, JWT_SECRET, { issuer: "orcy" });
-}
-
-async function buildApp(): Promise<FastifyInstance> {
-  const app = Fastify({ logger: false });
-  await registerErrorHandler(app);
-  await app.register(
-    async (f) => {
-      // Ensure — manual replay extraction
-      f.post(
-        "/habitats/:habitatId/extraction/policies/:policyId/ensure",
-        { preHandler: [humanAuth, requireHabitatAccess] },
-        async (request: any) => {
-          const policy = extractionPolicyService.getPolicy(request.params.policyId);
-          if (!policy || policy.habitatId !== request.params.habitatId) {
-            throw notFound("Policy not found");
-          }
-          const result = runExtraction({
-            habitatId: request.params.habitatId,
-            policy,
-            deliveryMode: "manual",
-            actorType: "human",
-            actorId: request.user!.id,
-          });
-          return { result };
-        },
-      );
-
-      // Fresh rerun — requires reason
-      f.post(
-        "/habitats/:habitatId/extraction/policies/:policyId/fresh-rerun",
-        { preHandler: [humanAuth, requireHabitatAccess] },
-        async (request: any) => {
-          const body = typeof request.body === "string" ? JSON.parse(request.body) : request.body;
-          const reason = body?.reason;
-          if (!reason || typeof reason !== "string" || reason.trim().length === 0) {
-            throw badRequest("reason is required");
-          }
-          const policy = extractionPolicyService.getPolicy(request.params.policyId);
-          if (!policy || policy.habitatId !== request.params.habitatId) {
-            throw notFound("Policy not found");
-          }
-          const result = runExtraction({
-            habitatId: request.params.habitatId,
-            policy,
-            deliveryMode: "manual",
-            actorType: "human",
-            actorId: request.user!.id,
-            isFreshRerun: true,
-            freshReason: reason,
-          });
-          return { result };
-        },
-      );
-
-      // Dry run — diagnostic, no persisted findings
-      f.post(
-        "/habitats/:habitatId/extraction/policies/:policyId/dry-run",
-        { preHandler: [humanAuth, requireHabitatAccess] },
-        async (request: any) => {
-          const policy = extractionPolicyService.getPolicy(request.params.policyId);
-          if (!policy || policy.habitatId !== request.params.habitatId) {
-            throw notFound("Policy not found");
-          }
-          const result = runExtraction({
-            habitatId: request.params.habitatId,
-            policy,
-            deliveryMode: "manual",
-            actorType: "human",
-            actorId: request.user!.id,
-            dryRun: true,
-          });
-          return { result };
-        },
-      );
-
-      // Run history — habitat-scoped
-      f.get(
-        "/habitats/:habitatId/extraction/runs",
-        { preHandler: [humanAuth, requireHabitatAccess] },
-        async (request: any) => {
-          const db = getDb();
-          const workItems = getWorkItemsByHabitatWithClient(db, request.params.habitatId);
-          const runs = workItems
-            .map((wi) => {
-              const attempt = getLatestAttemptWithClient(db, wi.id);
-              if (!attempt) return null;
-              return {
-                id: attempt.id,
-                workItemId: wi.id,
-                status: attempt.status,
-                deliveryMode: attempt.deliveryMode,
-                extractorKey: wi.extractorKey,
-                candidateCount: attempt.candidateCount,
-                persistedCount: attempt.persistedCount,
-                deduplicatedCount: attempt.deduplicatedCount,
-                error: attempt.error,
-                startedAt: attempt.startedAt,
-                completedAt: attempt.completedAt,
-                createdAt: attempt.createdAt,
-              };
-            })
-            .filter((r): r is NonNullable<typeof r> => r !== null)
-            .toSorted((a, b) => b.createdAt.localeCompare(a.createdAt));
-          return { runs };
-        },
-      );
-    },
-    { prefix: "/api" },
-  );
-  await app.ready();
-  return app;
-}
-
-let app: FastifyInstance;
-let habitatId: string;
-let token: string;
-let policyId: string;
-
-beforeEach(async () => {
-  await initTestDb();
-  app = await buildApp();
-
-  const habitat = habitatRepo.createHabitat({ name: "Execution Test Habitat" });
-  habitatId = habitat.id;
-
-  token = makeToken({ sub: "user-1", username: "admin", role: "admin" });
-
-  // Create a policy directly in the DB (disabled by default)
+function seedPolicy(habitatId: string, policyId: string, enabled: boolean) {
   const db = getDb();
-  policyId = "pol-test-1";
-  db.insert(learningLoopPolicies)
-    .values({
-      id: policyId,
-      habitatId,
-      extractorKey: "builtin:pattern_v1",
-      enabled: 0,
-      sourceTypes: ["task_lifecycle_audit"],
-      schedule: "*/5 * * * *",
-      windowSeconds: 3600,
-      lookbackSeconds: 86400,
-      minConfidence: null,
-      minSampleSize: null,
-      config: {},
-      version: 1,
-      createdByType: "human",
-      createdById: "user-1",
-    })
-    .run();
-});
+  db.insert(habitats).values({ id: habitatId, name: habitatId }).run();
+  db.insert(learningLoopPolicies).values({
+    id: policyId,
+    habitatId,
+    extractorKey: BUILTIN_EXTRACTOR_KEY,
+    enabled: enabled ? 1 : 0,
+    sourceTypes: ["task_lifecycle_audit"],
+    schedule: "*/5 * * * *",
+    windowSeconds: 3600,
+    lookbackSeconds: 86400,
+    createdByType: "human",
+  }).run();
+}
 
-afterEach(async () => {
-  await app.close();
-  await closeDb();
-});
+function enablePolicy() {
+  getDb().update(learningLoopPolicies).set({ enabled: 1 })
+    .where(eq(learningLoopPolicies.id, POLICY_ID)).run();
+}
+
+function seedTaskLifecycle() {
+  const db = getDb();
+  db.insert(columns).values({ id: "col", habitatId: HABITAT_ID, name: "Todo", order: 0 }).run();
+  db.insert(missions).values({ id: "mis", habitatId: HABITAT_ID, columnId: "col", title: "Mission", createdBy: "reviewer" }).run();
+  db.insert(tasks).values({ id: "task", missionId: "mis", title: "Task", createdBy: "reviewer" }).run();
+  db.insert(taskEvents).values((["created", "started", "completed"] as const).map((action, index) => ({
+    id: `event-${index}`, taskId: "task", actorType: "human" as const, actorId: "reviewer",
+    action, timestamp: `2026-06-15T11:0${index}:00.000Z`,
+  }))).run();
+}
 
 describe("Extraction execution routes", () => {
-  it("POST /ensure returns skipped disposition for a disabled policy", async () => {
+  let app: FastifyInstance;
+  let headers: { authorization: string };
+
+  beforeEach(async () => {
+    await initTestDb();
+    vi.stubEnv("ORCY_LEARNING_LOOP_ENABLED", "true");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(NOW));
+    setJwtSecret(JWT_SECRET);
+    const admin = getDb().select().from(users).where(eq(users.username, "admin")).get()!;
+    const token = jwt.sign(
+      { sub: admin.id, username: admin.username, role: admin.role }, JWT_SECRET, { issuer: "orcy" },
+    );
+    headers = { authorization: `Bearer ${token}` };
+    seedPolicy(HABITAT_ID, POLICY_ID, false);
+
+    app = Fastify({ logger: false });
+    app.setValidatorCompiler(validatorCompiler);
+    app.setSerializerCompiler(serializerCompiler);
+    await registerErrorHandler(app);
+    await app.register(extractionRoutes, { prefix: "/api" });
+    await app.ready();
+  });
+
+  afterEach(async () => {
+    await app.close();
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+    closeDb();
+  });
+
+  it("POST /ensure reports a disabled policy without reserving work", async () => {
     const res = await app.inject({
-      method: "POST",
-      url: `/api/habitats/${habitatId}/extraction/policies/${policyId}/ensure`,
-      headers: { authorization: `Bearer ${token}` },
+      method: "POST", url: `${BASE_PATH}/policies/${POLICY_ID}/ensure`, headers,
     });
 
     expect(res.statusCode).toBe(200);
-    const body = JSON.parse(res.body);
-    expect(body.result).toBeDefined();
-    // Disabled policy → skipped
-    expect(body.result.kind).toBe("skipped");
-    expect(body.result.reason).toBe("disabled");
+    expect(res.json()).toEqual({ result: { kind: "skipped", reason: "disabled", policyId: POLICY_ID } });
+    expect(getWorkItemsByHabitatWithClient(getDb(), HABITAT_ID)).toEqual([]);
   });
 
-  it("POST /fresh-rerun returns 400 when reason is empty", async () => {
+  it("POST /fresh-rerun rejects an empty reason at request validation", async () => {
+    enablePolicy();
     const res = await app.inject({
-      method: "POST",
-      url: `/api/habitats/${habitatId}/extraction/policies/${policyId}/fresh-rerun`,
-      headers: { authorization: `Bearer ${token}` },
+      method: "POST", url: `${BASE_PATH}/policies/${POLICY_ID}/fresh-rerun`, headers,
       payload: { reason: "" },
     });
 
     expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ code: "VALIDATION_ERROR" });
+    expect(getWorkItemsByHabitatWithClient(getDb(), HABITAT_ID)).toEqual([]);
   });
 
-  it("POST /fresh-rerun returns disposition when reason is provided", async () => {
+  it("POST /fresh-rerun records the reason and links the new generation", async () => {
+    enablePolicy();
+    const original = await app.inject({
+      method: "POST", url: `${BASE_PATH}/policies/${POLICY_ID}/ensure`, headers,
+    });
+    expect(original.statusCode).toBe(200);
+    expect(original.json().result).toMatchObject({ kind: "executed", workItem: { rerunGeneration: 0 } });
+
+    const reason = "Data was stale after migration";
     const res = await app.inject({
-      method: "POST",
-      url: `/api/habitats/${habitatId}/extraction/policies/${policyId}/fresh-rerun`,
-      headers: { authorization: `Bearer ${token}` },
-      payload: { reason: "Data was stale after migration" },
+      method: "POST", url: `${BASE_PATH}/policies/${POLICY_ID}/fresh-rerun`, headers,
+      payload: { reason },
     });
 
     expect(res.statusCode).toBe(200);
-    const body = JSON.parse(res.body);
-    expect(body.result).toBeDefined();
-    // Policy is disabled → the service returns skipped
-    expect(["skipped", "executed", "deduplicated", "failed"]).toContain(body.result.kind);
+    const { result } = res.json();
+    expect(result.kind).toBe("executed");
+    const workItems = getWorkItemsByHabitatWithClient(getDb(), HABITAT_ID);
+    expect(workItems).toHaveLength(2);
+    const rerun = workItems.find((item) => item.id === result.workItem.id);
+    expect(rerun).toMatchObject({
+      policyId: POLICY_ID,
+      rerunGeneration: 1,
+      supersedesWorkId: original.json().result.workItem.id,
+      freshReason: reason,
+      deliveryMode: "manual",
+      status: "succeeded",
+    });
   });
 
-  it("POST /dry-run returns disposition and persists no findings", async () => {
+  it("POST /dry-run validates a candidate without publishing a finding", async () => {
+    enablePolicy();
+    seedTaskLifecycle();
     const res = await app.inject({
-      method: "POST",
-      url: `/api/habitats/${habitatId}/extraction/policies/${policyId}/dry-run`,
-      headers: { authorization: `Bearer ${token}` },
+      method: "POST", url: `${BASE_PATH}/policies/${POLICY_ID}/dry-run`, headers,
     });
 
     expect(res.statusCode).toBe(200);
-    const body = JSON.parse(res.body);
-    expect(body.result).toBeDefined();
-    // Disabled policy → skipped
-    expect(body.result.kind).toBe("skipped");
+    const { result } = res.json();
+    expect(result).toMatchObject({
+      kind: "executed", outcome: "succeeded", candidates: { validated: 1, persisted: 0 },
+    });
+    const db = getDb();
+    expect(getLatestAttemptWithClient(db, result.workItem.id)).toMatchObject({
+      id: result.attempt.id, status: "succeeded", candidateCount: 1, persistedCount: 0,
+    });
+    expect(getFindingsByHabitatWithClient(db, HABITAT_ID)).toEqual([]);
+
+    // Move the window endpoint while keeping the same source rows in range.
+    vi.setSystemTime(new Date(Date.parse(NOW) + 1000));
+    const ensured = await app.inject({
+      method: "POST", url: `${BASE_PATH}/policies/${POLICY_ID}/ensure`, headers,
+    });
+    expect(ensured.statusCode).toBe(200);
+    expect(ensured.json().result).toMatchObject({
+      kind: "executed", candidates: { validated: 1, persisted: 1 },
+    });
+    expect(getFindingsByHabitatWithClient(db, HABITAT_ID)).toMatchObject([{ findingType: "lesson" }]);
   });
 
-  it("GET /runs returns run/work history for the habitat", async () => {
-    const res = await app.inject({
-      method: "GET",
-      url: `/api/habitats/${habitatId}/extraction/runs`,
-      headers: { authorization: `Bearer ${token}` },
-    });
+  it("GET /runs returns persisted attempts and excludes another habitat", async () => {
+    enablePolicy();
+    seedPolicy("hab-other", "pol-other", true);
+    for (const [habitatId, policyId] of [[HABITAT_ID, POLICY_ID], ["hab-other", "pol-other"]]) {
+      const run = await app.inject({
+        method: "POST",
+        url: `/api/habitats/${habitatId}/extraction/policies/${policyId}/ensure`,
+        headers,
+      });
+      expect(run.statusCode).toBe(200);
+      expect(run.json().result.kind).toBe("executed");
+    }
+    const db = getDb();
+    const [work] = getWorkItemsByHabitatWithClient(db, HABITAT_ID);
+    const attempt = getLatestAttemptWithClient(db, work!.id)!;
+    const res = await app.inject({ method: "GET", url: `${BASE_PATH}/runs`, headers });
 
     expect(res.statusCode).toBe(200);
-    const body = JSON.parse(res.body);
-    expect(body.runs).toBeDefined();
-    expect(Array.isArray(body.runs)).toBe(true);
-    // No runs yet
-    expect(body.runs.length).toBe(0);
+    expect(res.json()).toEqual({
+      runs: [{
+        id: attempt.id, workItemId: work!.id, status: "succeeded", deliveryMode: "manual",
+        extractorKey: BUILTIN_EXTRACTOR_KEY, candidateCount: 0, persistedCount: 0,
+        deduplicatedCount: 0, error: null, startedAt: attempt.startedAt,
+        completedAt: attempt.completedAt, createdAt: attempt.createdAt,
+      }],
+    });
   });
 
-  it("returns 404 for non-existent policy", async () => {
+  it("returns a policy-not-found response for a missing policy", async () => {
     const res = await app.inject({
-      method: "POST",
-      url: `/api/habitats/${habitatId}/extraction/policies/nonexistent/ensure`,
-      headers: { authorization: `Bearer ${token}` },
+      method: "POST", url: `${BASE_PATH}/policies/nonexistent/ensure`, headers,
     });
 
     expect(res.statusCode).toBe(404);
+    expect(res.json()).toMatchObject({ code: "NOT_FOUND", error: "Policy not found" });
   });
 
-  it("returns 401 without auth", async () => {
-    const res = await app.inject({
-      method: "POST",
-      url: `/api/habitats/${habitatId}/extraction/policies/${policyId}/ensure`,
-    });
+  it("rejects unauthenticated ensure before reserving work", async () => {
+    enablePolicy();
+    const res = await app.inject({ method: "POST", url: `${BASE_PATH}/policies/${POLICY_ID}/ensure` });
 
     expect(res.statusCode).toBe(401);
+    expect(res.json()).toMatchObject({ code: "UNAUTHORIZED", error: "Missing authentication token" });
+    expect(getWorkItemsByHabitatWithClient(getDb(), HABITAT_ID)).toEqual([]);
   });
 });

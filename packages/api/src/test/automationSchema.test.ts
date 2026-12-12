@@ -1,8 +1,8 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, expectTypeOf, beforeEach, afterEach } from "vitest";
 import { closeDb, initTestDb, getDb } from "../db/index.js";
 import * as boardRepo from "../repositories/habitat.js";
 import { automationRules, automationRuleRuns } from "../db/schema/index.js";
-import { buildFingerprint } from "@orcy/shared";
+import { AUTOMATION_EVENT_TYPES, AUTOMATION_SCAN_TYPES, buildFingerprint } from "@orcy/shared";
 import type {
   AutomationTrigger,
   AutomationCondition,
@@ -13,7 +13,9 @@ import type {
   AutomationSkipReason,
   AutomationTargetType,
 } from "@orcy/shared";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
+import { automationTriggerSchema } from "../models/automationRuleSchema.js";
+import * as runRepo from "../repositories/automationRuleRun.js";
 
 function setupHabitat() {
   return boardRepo.createHabitat({ name: "Test Habitat" });
@@ -59,6 +61,31 @@ function insertRule(
     })
     .run();
   return id;
+}
+
+function readRuleDefaults(habitatId: string) {
+  const db = getDb();
+  // A raw insert lets SQLite supply the migration defaults. Drizzle separately
+  // supplies its declared column defaults when generating an INSERT.
+  db.run(sql`
+    INSERT INTO automation_rules (id, habitat_id, name, trigger, condition, actions, created_by)
+    VALUES ('sqlite-defaults', ${habitatId}, 'Defaults', '{"type":"event","eventType":"task.rejected"}',
+      '{"type":"always"}', '[]', 'system:automation')
+  `);
+  db.insert(automationRules).values({
+    id: "drizzle-defaults",
+    habitatId,
+    name: "Defaults",
+    trigger: { type: "event", eventType: "task.rejected" },
+    condition: { type: "always" },
+    actions: [],
+    createdBy: "system:automation",
+  }).run();
+
+  return {
+    sqlite: db.select().from(automationRules).where(eq(automationRules.id, "sqlite-defaults")).get(),
+    drizzle: db.select().from(automationRules).where(eq(automationRules.id, "drizzle-defaults")).get(),
+  };
 }
 
 function insertRun(
@@ -135,35 +162,25 @@ describe("automation schema - automation_rules", () => {
     expect(row!.createdBy).toBe("user-1");
   });
 
-  it("defaults enabled to false", () => {
-    const habitat = setupHabitat();
-    const db = getDb();
-    const ruleId = insertRule(db, habitat.id);
+  it("defaults enabled to false in SQLite and Drizzle", () => {
+    const { sqlite, drizzle } = readRuleDefaults(setupHabitat().id);
 
-    const row = db.select().from(automationRules).where(eq(automationRules.id, ruleId)).get();
-
-    expect(row!.enabled).toBe(false);
+    expect(sqlite?.enabled).toBe(false);
+    expect(drizzle?.enabled).toBe(false);
   });
 
-  it("defaults description to empty string", () => {
-    const habitat = setupHabitat();
-    const db = getDb();
-    const ruleId = insertRule(db, habitat.id);
+  it("defaults description to empty string in SQLite and Drizzle", () => {
+    const { sqlite, drizzle } = readRuleDefaults(setupHabitat().id);
 
-    const row = db.select().from(automationRules).where(eq(automationRules.id, ruleId)).get();
-
-    expect(row!.description).toBe("");
+    expect(sqlite?.description).toBe("");
+    expect(drizzle?.description).toBe("");
   });
 
-  it("defaults cooldown to 300 seconds and max runs to 30", () => {
-    const habitat = setupHabitat();
-    const db = getDb();
-    const ruleId = insertRule(db, habitat.id);
+  it("defaults cooldown to 300 seconds and max runs to 30 in SQLite and Drizzle", () => {
+    const { sqlite, drizzle } = readRuleDefaults(setupHabitat().id);
 
-    const row = db.select().from(automationRules).where(eq(automationRules.id, ruleId)).get();
-
-    expect(row!.cooldownSeconds).toBe(300);
-    expect(row!.maxRunsPerHour).toBe(30);
+    expect(sqlite).toMatchObject({ cooldownSeconds: 300, maxRunsPerHour: 30 });
+    expect(drizzle).toMatchObject({ cooldownSeconds: 300, maxRunsPerHour: 30 });
   });
 
   it("stores scan trigger type", () => {
@@ -369,14 +386,16 @@ describe("automation schema - automation_rule_runs", () => {
     expect((meta.provenance as Record<string, unknown>).ruleId).toBe(ruleId);
   });
 
-  it("lists runs by rule ordered by started_at", () => {
+  it("selects only the two runs for the requested rule", () => {
     const habitat = setupHabitat();
     const db = getDb();
     const ruleId = insertRule(db, habitat.id);
     const t1 = new Date("2025-01-01T10:00:00Z").toISOString();
     const t2 = new Date("2025-01-01T11:00:00Z").toISOString();
-    insertRun(db, ruleId, habitat.id, { startedAt: t1 });
-    insertRun(db, ruleId, habitat.id, { startedAt: t2 });
+    const firstRunId = insertRun(db, ruleId, habitat.id, { startedAt: t1 });
+    const secondRunId = insertRun(db, ruleId, habitat.id, { startedAt: t2 });
+    const otherRuleId = insertRule(db, habitat.id, { name: "Other rule" });
+    insertRun(db, otherRuleId, habitat.id, { startedAt: t2 });
 
     const rows = db
       .select()
@@ -384,7 +403,7 @@ describe("automation schema - automation_rule_runs", () => {
       .where(eq(automationRuleRuns.ruleId, ruleId))
       .all();
 
-    expect(rows).toHaveLength(2);
+    expect(rows.map((row) => row.id).toSorted()).toEqual([firstRunId, secondRunId].toSorted());
   });
 
   it("cascades delete with rule", () => {
@@ -436,14 +455,15 @@ describe("buildFingerprint utility", () => {
   });
 });
 
-describe("automation type compile coverage", () => {
-  it("AutomationEventType covers all event types", () => {
-    const types: AutomationEventType[] = [
+describe("automation trigger validation", () => {
+  it("accepts the event registry and rejects an unknown event", () => {
+    const types = [
       "task.rejected",
       "task.overdue",
       "task.priority_changed",
       "task.review_assigned",
       "task.review_completed",
+      "task.created",
       "mission.status_changed",
       "mission.progress",
       "pulse.signal_posted",
@@ -452,22 +472,49 @@ describe("automation type compile coverage", () => {
       "anomaly.detected",
       "sprint.started",
       "sprint.completed",
-    ];
-    expect(types).toHaveLength(13);
+      "release.shipped",
+    ] satisfies AutomationEventType[];
+    expect(AUTOMATION_EVENT_TYPES).toEqual(expect.arrayContaining(types));
+    for (const eventType of AUTOMATION_EVENT_TYPES) {
+      const trigger = { type: "event", eventType };
+      expect(automationTriggerSchema.parse(trigger)).toEqual(trigger);
+    }
+    expect(automationTriggerSchema.safeParse({ type: "event", eventType: "unknown.event" }).success)
+      .toBe(false);
   });
 
-  it("AutomationScanType covers all scan types", () => {
-    const types: AutomationScanType[] = [
+  it("accepts the scan registry and rejects an unknown scan", () => {
+    const types = [
       "mission_blocked",
       "sprint_ending",
       "agent_silent",
       "evidence_gap_open",
-    ];
-    expect(types).toHaveLength(4);
+      "signal_pattern_clustered",
+      "agent_quality_degraded",
+      "orphan_mission_unmapped",
+    ] satisfies AutomationScanType[];
+    expect(AUTOMATION_SCAN_TYPES).toEqual(expect.arrayContaining(types));
+    for (const scanType of AUTOMATION_SCAN_TYPES) {
+      const trigger = { type: "scan", scanType };
+      expect(automationTriggerSchema.parse(trigger)).toEqual(trigger);
+    }
+    expect(automationTriggerSchema.safeParse({ type: "scan", scanType: "unknown_scan" }).success)
+      .toBe(false);
   });
+});
 
-  it("AutomationRunStatus covers all statuses", () => {
-    const statuses: AutomationRunStatus[] = [
+describe("automation run repository contracts", () => {
+  beforeEach(async () => {
+    await initTestDb();
+  });
+  afterEach(() => closeDb());
+
+  it("filters persisted runs by each supported status", () => {
+    const habitat = setupHabitat();
+    const db = getDb();
+    const ruleId = insertRule(db, habitat.id);
+    // Include a raw matched fixture to test reads. Normal execution does not persist it.
+    const statuses = [
       "matched",
       "skipped",
       "running",
@@ -475,24 +522,43 @@ describe("automation type compile coverage", () => {
       "partial_failed",
       "failed",
       "simulated",
-    ];
-    expect(statuses).toHaveLength(7);
+    ] as const satisfies AutomationRunStatus[];
+    expectTypeOf<(typeof statuses)[number]>().toEqualTypeOf<AutomationRunStatus>();
+
+    const runs = statuses.map((status) => ({ status, id: insertRun(db, ruleId, habitat.id, { status }) }));
+    for (const { status, id } of runs) {
+      const result = runRepo.listRunsByHabitat(habitat.id, { status });
+      expect(result.total).toBe(1);
+      expect(result.runs.map((run) => ({ id: run.id, status: run.status }))).toEqual([{ id, status }]);
+    }
   });
 
-  it("AutomationSkipReason covers all reasons", () => {
-    const reasons: AutomationSkipReason[] = [
+  it("persists the supplied skip reason for each supported reason", () => {
+    const habitat = setupHabitat();
+    const ruleId = insertRule(getDb(), habitat.id);
+    const reasons = [
       "disabled",
       "condition_false",
       "cooldown",
       "loop_guard",
       "rate_limited",
       "missing_target",
-    ];
-    expect(reasons).toHaveLength(6);
+      "causal_cycle",
+      "causal_depth_limit",
+    ] as const satisfies AutomationSkipReason[];
+    expectTypeOf<(typeof reasons)[number]>().toEqualTypeOf<AutomationSkipReason>();
+
+    for (const reason of reasons) {
+      const { run } = runRepo.startRuleRun({ ruleId, habitatId: habitat.id, triggerType: "task.rejected" });
+      runRepo.skipRuleRun(run.id, reason);
+      expect(runRepo.getRuleRunById(run.id)).toMatchObject({ status: "skipped", skipReason: reason });
+    }
   });
 
-  it("AutomationTargetType covers all target types", () => {
-    const types: AutomationTargetType[] = [
+  it("persists the target type for each supported kind", () => {
+    const habitat = setupHabitat();
+    const ruleId = insertRule(getDb(), habitat.id);
+    const types = [
       "task",
       "mission",
       "agent",
@@ -501,7 +567,19 @@ describe("automation type compile coverage", () => {
       "habitat",
       "integration",
       "none",
-    ];
-    expect(types).toHaveLength(8);
+    ] as const satisfies AutomationTargetType[];
+    expectTypeOf<(typeof types)[number]>().toEqualTypeOf<AutomationTargetType>();
+
+    for (const targetType of types) {
+      const targetId = targetType === "none" ? null : "target-1";
+      const { run } = runRepo.startRuleRun({
+        ruleId,
+        habitatId: habitat.id,
+        triggerType: "task.rejected",
+        targetType,
+        targetId,
+      });
+      expect(runRepo.getRuleRunById(run.id)).toMatchObject({ targetType, targetId });
+    }
   });
 });

@@ -391,26 +391,48 @@ describe("runDispatchWorkerPass — error isolation", () => {
 // ===========================================================================
 
 describe("startCreationDispatchWorker — boot-registration + clean stop", () => {
-  it("exports the worker function + the single-pass function (dormant — no production wiring)", () => {
-    // The exports exist + are callable. NO production boot-registration
-    // wires them outside the `isCreationPublicationEnabled()` gate.
-    expect(typeof startCreationDispatchWorker).toBe("function");
-    expect(typeof runDispatchWorkerPass).toBe("function");
-    expect(typeof createDispatchWorkerId).toBe("function");
+  it("stop() clears the real Node interval created by the worker", () => {
+    const clearRealInterval = globalThis.clearInterval;
+    const setIntervalSpy = vi.spyOn(globalThis, "setInterval");
+    try {
+      const clearIntervalSpy = vi.spyOn(globalThis, "clearInterval");
+      try {
+        const handle = startCreationDispatchWorker(60_000);
+        expect(setIntervalSpy).toHaveBeenCalledTimes(1);
+        const timer = setIntervalSpy.mock.results[0]?.value;
+        expect(timer).toBeDefined();
+        handle.stop();
+        expect(clearIntervalSpy).toHaveBeenCalledTimes(1);
+        expect(clearIntervalSpy.mock.calls[0]?.[0]).toBe(timer);
+      } finally {
+        clearIntervalSpy.mockRestore();
+      }
+    } finally {
+      for (const result of setIntervalSpy.mock.results) {
+        if (result.type === "return") clearRealInterval(result.value);
+      }
+      setIntervalSpy.mockRestore();
+    }
   });
 
-  it("returns a handle with a stop() function the caller can invoke", () => {
-    const handle = startCreationDispatchWorker(60_000);
-    expect(typeof handle.stop).toBe("function");
-    handle.stop();
-  });
-
-  it("stop() is idempotent — calling it twice does not throw", () => {
-    const handle = startCreationDispatchWorker(60_000);
-    expect(() => {
-      handle.stop();
-      handle.stop();
-    }).not.toThrow();
+  it("stop() is idempotent — calling it twice does not throw", async () => {
+    vi.useFakeTimers();
+    try {
+      const db = getDb();
+      const attemptId = seedAttempt(db, { suffix: "stopped-worker" });
+      seedEnvelope(db, { attemptId });
+      const handle = startCreationDispatchWorker(1_000);
+      expect(vi.getTimerCount()).toBe(1);
+      expect(() => {
+        handle.stop();
+        handle.stop();
+      }).not.toThrow();
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(readAttempt(db, attemptId).state).toBe("published_pending_observation");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("the setInterval polls runDispatchWorkerPass on each tick (the wiring contract)", async () => {
@@ -461,63 +483,51 @@ describe("createDispatchWorkerId + startCreationDispatchWorker — unique worker
     expect(sample).toContain(String(process.pid));
   });
 
-  it("startCreationDispatchWorker accepts an explicit workerId override (does not throw + the interval polls)", () => {
-    // The override is threaded through to every tick via closure (the
-    // closure captures `workerId` at boot; subsequent ticks reuse it).
-    // We verify the wiring by advancing the fake-timer + asserting the
-    // pass ran (the attempt advanced).
+  it("startCreationDispatchWorker passes the explicit workerId to dispatch", async () => {
     const db = getDb();
-    const attemptId = seedAttempt(db, {
-      state: "published_pending_observation",
-      suffix: "override",
-    });
+    const attemptId = seedAttempt(db, { suffix: "override" });
     seedEnvelope(db, { attemptId });
-
+    const dispatch = vi.spyOn(taskCreationDispatchEngine, "processEnvelopeDispatchWithClient");
     vi.useFakeTimers();
+    const handle = startCreationDispatchWorker(1_000, { workerId: "explicit-override-worker" });
     try {
-      const handle = startCreationDispatchWorker(1_000, {
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(dispatch).toHaveBeenCalledExactlyOnceWith(db, attemptId, expect.objectContaining({
         workerId: "explicit-override-worker",
-      });
-      vi.advanceTimersByTime(1_000);
-
-      // The pass ran (the explicit worker id was used; the attempt advanced).
+      }));
       expect(readAttempt(db, attemptId).state).toBe("created");
-
-      handle.stop();
     } finally {
+      handle.stop();
       vi.useRealTimers();
+      dispatch.mockRestore();
     }
   });
 
-  it("two concurrent startCreationDispatchWorker calls coexist (each owns its own interval)", () => {
-    // Verify multi-instance deployment shape: two workers can run
-    // concurrently without interfering. Each calls `createDispatchWorkerId`
-    // internally (mints a distinct id), closes over it for the interval's
-    // lifetime, and clears on stop. We verify by advancing fake time +
-    // asserting BOTH workers processed the attempt (the first to tick
-    // advances the state; the second sees 0 work — the same-fence + the
-    // state change are observable).
+  it("two concurrent startCreationDispatchWorker calls poll on independent intervals", async () => {
     const db = getDb();
-    const attemptId = seedAttempt(db, {
-      state: "published_pending_observation",
-      suffix: "two-workers",
-    });
-    seedEnvelope(db, { attemptId });
-
+    const dispatch = vi.spyOn(taskCreationDispatchEngine, "processEnvelopeDispatchWithClient");
     vi.useFakeTimers();
+    const first = startCreationDispatchWorker(1_000, { workerId: "first-worker" });
+    const second = startCreationDispatchWorker(1_500, { workerId: "second-worker" });
     try {
-      const handle1 = startCreationDispatchWorker(1_000);
-      const handle2 = startCreationDispatchWorker(1_000);
-      vi.advanceTimersByTime(1_000);
+      const firstAttempt = seedAttempt(db, { suffix: "first-worker" });
+      seedEnvelope(db, { attemptId: firstAttempt });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(readAttempt(db, firstAttempt).state).toBe("created");
 
-      // The first worker's tick advanced the attempt (the second sees 0
-      // work because the state is no longer pending observation).
-      expect(readAttempt(db, attemptId).state).toBe("created");
+      const secondAttempt = seedAttempt(db, { suffix: "second-worker" });
+      seedEnvelope(db, { attemptId: secondAttempt });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(readAttempt(db, secondAttempt).state).toBe("created");
 
-      handle1.stop();
-      handle2.stop();
+      expect(dispatch).toHaveBeenCalledTimes(2);
+      expect(dispatch).toHaveBeenNthCalledWith(1, db, firstAttempt, expect.objectContaining({ workerId: "first-worker" }));
+      expect(dispatch).toHaveBeenNthCalledWith(2, db, secondAttempt, expect.objectContaining({ workerId: "second-worker" }));
     } finally {
+      first.stop();
+      second.stop();
       vi.useRealTimers();
+      dispatch.mockRestore();
     }
   });
 });
@@ -615,28 +625,6 @@ describe("runDispatchWorkerPass — edge cases", () => {
     ]);
   });
 
-  it("the worker's no-spam guardrail: an empty pass returns zeros (the contract the boot-registration relies on)", async () => {
-    // The interval only logs at `info` when the pass surfaces work — the
-    // `if (passResult.observationScanned > 0 || passResult.assignmentSweep.processed > 0)`
-    // guard prevents log spam on idle ticks. We verify the CONTRACT by
-    // asserting the empty-scan result shape (mirrors the recovery worker's
-    // `if (result.scanned > 0)` gate, where `result.scanned === 0`
-    // → silent).
-    //
-    // (The end-to-end "interval doesn't fire info when empty" behavior is
-    // covered by the scheduledOccurrenceRecovery worker's analogous
-    // test — the contract is identical + the guard's expression is
-    // typechecked at compile time, so we don't re-test it here against
-    // the logger spy: logger spies are stateful across the suite and
-    // that test class is fragile.)
-    const result = await runDispatchWorkerPass({ workerId: "no-spam-worker" });
-    expect(result.observationScanned).toBe(0);
-    expect(result.assignmentSweep.processed).toBe(0);
-    // Both gates zero ⇒ the worker's `if (> 0)` guard prevents logging.
-    const wouldLog =
-      result.observationScanned > 0 || result.assignmentSweep.processed > 0;
-    expect(wouldLog).toBe(false);
-  });
 });
 
 // ===========================================================================

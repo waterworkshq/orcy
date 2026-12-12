@@ -923,32 +923,36 @@ describe("Learning Loop discriminating tests (remediation round 3)", () => {
       const policy = setupPolicy({ enabled: true });
       const now = "2026-06-15T12:00:00Z";
 
-      runExtraction({
+      const original = runExtraction({
         habitatId: "hab-A", policy, deliveryMode: "scheduled",
         actorType: "system", actorId: "scheduler", now,
       });
+
+      expect(original.kind).toBe("executed");
+      if (original.kind !== "executed") throw new Error("Expected original execution");
+      expect(original.workItem.rerunGeneration).toBe(0);
 
       const rerun1 = runExtraction({
         habitatId: "hab-A", policy, deliveryMode: "manual",
         actorType: "human", actorId: "human-1", now,
         isFreshRerun: true, freshReason: "First rerun",
       });
-      expect(rerun1.kind).not.toBe("deduplicated");
+      expect(rerun1.kind).toBe("executed");
 
       const rerun2 = runExtraction({
         habitatId: "hab-A", policy, deliveryMode: "manual",
         actorType: "human", actorId: "human-1", now,
         isFreshRerun: true, freshReason: "Second rerun",
       });
-      expect(rerun2.kind).not.toBe("deduplicated");
+      expect(rerun2.kind).toBe("executed");
 
-      if (rerun1.kind === "executed" && rerun2.kind === "executed") {
-        const gen1 = rerun1.workItem.rerunGeneration;
-        const gen2 = rerun2.workItem.rerunGeneration;
-        expect(gen2).toBeGreaterThan(gen1);
-        expect(gen2).toBe(gen1 + 1);
-        expect(rerun2.workItem.supersedesWorkId).toBe(rerun1.workItem.id);
+      if (rerun1.kind !== "executed" || rerun2.kind !== "executed") {
+        throw new Error("Expected both fresh reruns to execute");
       }
+      expect(rerun1.workItem.rerunGeneration).toBe(1);
+      expect(rerun1.workItem.supersedesWorkId).toBe(original.workItem.id);
+      expect(rerun2.workItem.rerunGeneration).toBe(2);
+      expect(rerun2.workItem.supersedesWorkId).toBe(rerun1.workItem.id);
     });
   });
 

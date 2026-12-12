@@ -39,21 +39,10 @@ describe("Schema: Missions Table", () => {
     expect(columns.updatedAt).toBeDefined();
     expect(columns.version).toBeDefined();
   });
-
-  it("missions table has habitat and column foreign keys", () => {
-    const missionConfig = missions;
-    expect(missionConfig.habitatId).toBeDefined();
-    expect(missionConfig.columnId).toBeDefined();
-  });
 });
 
 describe("Schema: Mission Dependencies Table", () => {
   it("missionDependencies has composite primary key columns", () => {
-    expect(missionDependencies.missionId).toBeDefined();
-    expect(missionDependencies.dependsOnId).toBeDefined();
-  });
-
-  it("both columns reference missions table", () => {
     expect(missionDependencies.missionId).toBeDefined();
     expect(missionDependencies.dependsOnId).toBeDefined();
   });
@@ -106,10 +95,6 @@ describe("Schema: Tasks Table Modifications", () => {
 });
 
 describe("Schema: Mission Templates Table", () => {
-  it("missionTemplates has tasksTemplate column", () => {
-    expect(missionTemplates.tasksTemplate).toBeDefined();
-  });
-
   it("missionTemplates has all expected columns", () => {
     expect(missionTemplates.id).toBeDefined();
     expect(missionTemplates.habitatId).toBeDefined();

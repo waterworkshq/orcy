@@ -848,15 +848,4 @@ describe("reserveScheduledOccurrence — T9A-02 lost-race atomicity (no dangling
     expect(readSchedule(scheduleId).runCount).toBe(beforeRunCount);
   });
 
-  it("a normal reservation (no concurrent winner) does NOT throw the lost-race sentinel", () => {
-    // Negative control: without the ConcurrentAdvanceWinner wrapper, the
-    // reservation proceeds normally + returns `created, advanced:true`.
-    // Proves the wrapper is what triggers the lost-race path (not a bug in
-    // the reservation's normal flow).
-    const scheduleId = seedIntervalSchedule();
-    const result = reserveScheduledOccurrence(baseInput(scheduleId));
-    expect(result.outcome).toBe("created");
-    if (result.outcome !== "created") throw new Error("unreachable");
-    expect(result.advanced).toBe(true);
-  });
 });

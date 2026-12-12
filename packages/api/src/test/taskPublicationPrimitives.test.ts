@@ -174,21 +174,6 @@ describe("createTaskWithClient", () => {
     const committed = getDb().select().from(tasks).where(eq(tasks.id, taskId[0])).all();
     expect(committed).toHaveLength(1);
   });
-
-  it("allocates order via the passed client (max+1, tx-visible)", () => {
-    const db = getDb();
-    const missionId = seedMission();
-    const orders: number[] = [];
-
-    db.transaction((tx) => {
-      const t1 = createTaskWithClient(tx, { missionId, title: "t1", createdBy: "u" });
-      const t2 = createTaskWithClient(tx, { missionId, title: "t2", createdBy: "u" });
-      orders.push(t1.order, t2.order);
-    });
-
-    // Second task's order must be first's + 1, allocated through the passed tx.
-    expect(orders[1]).toBe(orders[0] + 1);
-  });
 });
 
 // ---------------------------------------------------------------------------
@@ -444,17 +429,6 @@ describe("createAssignmentReservationWithClient", () => {
 // ---------------------------------------------------------------------------
 
 describe("checkpointAttemptWithClient", () => {
-  it("advances state to published_pending_observation (legal forward) and sets published_at", () => {
-    const db = getDb();
-    const attemptId = seedAttempt(db);
-
-    const result = checkpointAttemptWithClient(db, attemptId, {
-      stage: "published_pending_observation",
-    });
-    expect(result.outcome).toBe("transitioned");
-    expect(result.attempt.state).toBe("published_pending_observation");
-    expect(result.attempt.publishedAt).not.toBeNull();
-  });
 
   it("throws notFound when the attempt does not exist", () => {
     expect(() =>

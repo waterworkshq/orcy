@@ -172,13 +172,6 @@ describe("HabitatPage Archived Button Removal", () => {
       expect(screen.getAllByText("Test Board").length).toBeGreaterThanOrEqual(1);
     });
   });
-
-  describe("Board content", () => {
-    it("renders the Board component", () => {
-      renderWithQC(<HabitatPage />);
-      expect(screen.getAllByText("Stats").length).toBeGreaterThanOrEqual(1);
-    });
-  });
 });
 
 describe("HabitatPage Archived Button Removal (Mobile)", () => {

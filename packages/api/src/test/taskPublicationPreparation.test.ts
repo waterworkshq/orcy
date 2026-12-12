@@ -526,19 +526,4 @@ describe("R3 — guard captures the validated dependency snapshot from ONE read"
     expect(spy).toHaveBeenCalledTimes(1);
     spy.mockRestore();
   });
-
-  it("the captured snapshot matches the validated rows (id + version + status), coherently", () => {
-    const dep = seedTask("r3-snap");
-    const result = prepareTaskPublication(
-      baseInput({ selectedDependencies: [{ dependsOnId: dep }] }),
-    );
-    expect(result.outcome).toBe("prepared");
-    if (result.outcome !== "prepared") return;
-    expect(result.guard.dependencies).toHaveLength(1);
-    const snap = result.guard.dependencies[0];
-    expect(snap.taskId).toBe(dep);
-    const depRow = getDb().select().from(tasks).where(eq(tasks.id, dep)).get();
-    expect(snap.version).toBe(depRow?.version);
-    expect(snap.status).toBe(depRow?.status);
-  });
 });

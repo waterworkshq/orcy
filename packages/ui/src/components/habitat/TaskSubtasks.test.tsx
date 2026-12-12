@@ -93,11 +93,6 @@ describe('TaskSubtasks', () => {
     expect(defaultProps.onDelete).toHaveBeenCalledWith(subtask);
   });
 
-  it('renders add subtask form', () => {
-    render(<TaskSubtasks {...defaultProps} />);
-    expect(screen.getByPlaceholderText('Add subtask...')).toBeTruthy();
-  });
-
   it('calls onTitleChange when input value changes', () => {
     render(<TaskSubtasks {...defaultProps} />);
     const input = screen.getByPlaceholderText('Add subtask...');

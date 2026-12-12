@@ -1,23 +1,50 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { render, cleanup } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { render, cleanup, screen } from '@testing-library/react';
+import '@testing-library/jest-dom/vitest';
 import { SkeletonCard } from './SkeletonCard.js';
 import { SkeletonColumn } from './SkeletonColumn.js';
 import { SkeletonHeader } from './SkeletonHeader.js';
 import { SkeletonModal } from './SkeletonModal.js';
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { HabitatPage } from '../habitat/HabitatPage.js';
+import { HabitatListPage } from '../habitat/HabitatListPage.js';
+
+vi.mock('../../hooks/useSSE.js', () => ({ useSSE: vi.fn() }));
+vi.mock('../../hooks/useSSENotifications.js', () => ({ useSSENotifications: vi.fn() }));
+vi.mock('../../hooks/usePresence.js', () => ({ usePresence: vi.fn() }));
+vi.mock('../../hooks/useMediaQuery.js', () => ({ useIsMobile: () => false }));
 
 const cssPath = resolve(__dirname, '../../styles/design-system.css');
 const cssContent = readFileSync(cssPath, 'utf-8');
 
-function LoadingWrapper({ isLoading }: { isLoading: boolean }) {
-  if (isLoading) return <SkeletonColumn cardCount={3} />;
-  return <div data-testid="loaded-content">Loaded</div>;
+const loadingIndicator = '.animate-spin.border-t-transparent';
+
+function deferHabitatResponse(endpoint: string) {
+  let resolveResponse!: (response: Response) => void;
+  const pending = new Promise<Response>((resolve) => { resolveResponse = resolve; });
+  vi.stubGlobal('fetch', vi.fn((path: string) => {
+    if (path === endpoint) return pending;
+    if (path === '/api/users/me/teams') return Promise.resolve(Response.json({ teams: [] }));
+    return Promise.resolve(Response.json({ error: 'Unused by this test' }, { status: 503 }));
+  }));
+  return (body: unknown) => resolveResponse(Response.json(body));
 }
 
-function HeaderWrapper({ isLoading }: { isLoading: boolean }) {
-  if (isLoading) return <SkeletonHeader />;
-  return <div data-testid="real-header">Real Header</div>;
+function renderHabitatRoute(path: string) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={[path]}>
+        <Routes>
+          <Route path="/habitats/:habitatId" element={<HabitatPage />} />
+          <Route path="/" element={<HabitatListPage />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
 }
 
 describe('Skeleton Components', () => {
@@ -187,19 +214,10 @@ describe('Skeleton Components', () => {
   });
 
   describe('Skeleton CSS animation', () => {
-    it('.skeleton class exists in design-system.css', () => {
-      expect(cssContent).toContain('.skeleton');
-      expect(cssContent).toContain('skeleton-pulse');
-    });
-
     it('.skeleton uses obsidian surface colors', () => {
       const skeletonBlock = cssContent.match(/\.skeleton\s*\{[^}]+\}/);
       expect(skeletonBlock).toBeTruthy();
       expect(skeletonBlock![0]).toContain('var(--surface-container-high)');
-    });
-
-    it('skeleton-pulse keyframes exist', () => {
-      expect(cssContent).toContain('@keyframes skeleton-pulse');
     });
 
     it('skeleton-pulse animates opacity', () => {
@@ -209,30 +227,42 @@ describe('Skeleton Components', () => {
     });
 
     it('prefers-reduced-motion disables skeleton animation', () => {
-      const reducedMotionSection = cssContent.match(/@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*?\.skeleton\s*\{[^}]+\}/);
-      expect(reducedMotionSection).toBeTruthy();
-      expect(reducedMotionSection![0]).toContain('animation: none');
+      const reducedMotion = cssContent.match(/^@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{([\s\S]*?)^\}/m)?.[1];
+      const rule = reducedMotion?.match(/^\s*\.skeleton\s*\{([^}]+)\}/m)?.[1];
+      expect(rule).toMatch(/(?:^|;)\s*animation:\s*none\s*;/);
     });
   });
 
-  describe('Skeleton integration — data loading', () => {
-    it('renders skeleton column while data loads, then hides', () => {
-      const { container, rerender } = render(<LoadingWrapper isLoading={true} />);
-      expect(container.querySelector('[data-testid="skeleton-column"]')).toBeTruthy();
-      expect(container.querySelector('[data-testid="loaded-content"]')).toBeFalsy();
-
-      rerender(<LoadingWrapper isLoading={false} />);
-      expect(container.querySelector('[data-testid="skeleton-column"]')).toBeFalsy();
-      expect(container.querySelector('[data-testid="loaded-content"]')).toBeTruthy();
+  describe('Habitat loading indicators', () => {
+    afterEach(() => {
+      cleanup();
+      vi.unstubAllGlobals();
     });
 
-    it('renders skeleton header while data loads', () => {
-      const { container, rerender } = render(<HeaderWrapper isLoading={true} />);
-      expect(container.querySelector('[data-testid="skeleton-header"]')).toBeTruthy();
+    it('shows the Habitat detail spinner until the Habitat loads', async () => {
+      const respond = deferHabitatResponse('/api/habitats/detail');
+      const { container } = renderHabitatRoute('/habitats/detail');
 
-      rerender(<HeaderWrapper isLoading={false} />);
-      expect(container.querySelector('[data-testid="skeleton-header"]')).toBeFalsy();
-      expect(container.querySelector('[data-testid="real-header"]')).toBeTruthy();
+      expect(container.querySelector(loadingIndicator)).toBeInTheDocument();
+      expect(screen.queryByText('Detail Habitat')).not.toBeInTheDocument();
+
+      respond({ habitat: { id: 'detail', name: 'Detail Habitat' }, columns: [], missions: [] });
+
+      expect(await screen.findByText('Detail Habitat')).toBeInTheDocument();
+      expect(container.querySelector(loadingIndicator)).not.toBeInTheDocument();
+    });
+
+    it('shows the Habitat list spinner until the Habitat links load', async () => {
+      const respond = deferHabitatResponse('/api/habitats');
+      const { container } = renderHabitatRoute('/');
+
+      expect(container.querySelector(loadingIndicator)).toBeInTheDocument();
+      expect(screen.queryByRole('link', { name: /Listed Habitat/ })).not.toBeInTheDocument();
+
+      respond({ habitats: [{ id: 'listed', name: 'Listed Habitat', createdAt: '2024-01-01' }] });
+
+      expect(await screen.findByRole('link', { name: /Listed Habitat/ })).toHaveAttribute('href', '/habitats/listed');
+      expect(container.querySelector(loadingIndicator)).not.toBeInTheDocument();
     });
   });
 });

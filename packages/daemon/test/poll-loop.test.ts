@@ -92,18 +92,30 @@ describe("PollLoop", () => {
       expect(loop.isRunning).toBe(false);
     });
 
-    it("does not start twice", () => {
+    it("does not start twice", async () => {
       const loop = new PollLoop({
-        config: makeConfig({ pollIntervalSeconds: 600 }),
+        config: makeConfig(),
         apiClient,
         sessionManager,
         agents: makeAgents(1),
       });
+      claimNextMock.mockResolvedValue(null);
+      vi.useFakeTimers();
 
-      loop.start();
-      loop.start();
-      expect(loop.isRunning).toBe(true);
-      loop.stop();
+      try {
+        loop.start();
+        expect(claimNextMock).toHaveBeenCalledTimes(1);
+        loop.start();
+        expect(loop.isRunning).toBe(true);
+        expect(claimNextMock).toHaveBeenCalledTimes(1);
+
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(claimNextMock).toHaveBeenCalledTimes(2);
+        expect(heartbeatMock).toHaveBeenCalledTimes(1);
+      } finally {
+        loop.stop();
+        vi.useRealTimers();
+      }
     });
   });
 

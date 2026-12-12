@@ -1,6 +1,6 @@
 import React from "react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, cleanup, waitFor } from "@testing-library/react";
+import { act, render, screen, cleanup, waitFor } from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
 
 vi.mock("./KPICard.js", () => ({
@@ -11,10 +11,13 @@ vi.mock("../ui/SkeletonCard.js", () => ({
   SkeletonCard: () => <div data-testid="skeleton-card">Loading...</div>,
 }));
 
+let pendingThroughput: Promise<void> | undefined;
+
 vi.mock("./ThroughputChart.js", () => ({
-  ThroughputChart: ({ data }: { data: unknown[] }) => (
-    <div data-testid="throughput-chart">Throughput:{data.length}</div>
-  ),
+  ThroughputChart: ({ data }: { data: unknown[] }) => {
+    if (pendingThroughput) React.use(pendingThroughput);
+    return <div data-testid="throughput-chart">Throughput:{data.length}</div>;
+  },
 }));
 
 vi.mock("./CycleTimeChart.js", () => ({
@@ -52,7 +55,6 @@ vi.mock("./FlowAnalyticsPanel.js", () => ({
 }));
 
 import { DashboardCharts } from "./DashboardCharts.js";
-import { SkeletonCard } from "../ui/SkeletonCard.js";
 
 const mockStats = {
   summary: {
@@ -97,6 +99,7 @@ describe("DashboardCharts", () => {
 
   afterEach(() => {
     cleanup();
+    pendingThroughput = undefined;
   });
 
   it("renders KPI cards", () => {
@@ -135,13 +138,25 @@ describe("DashboardCharts", () => {
     expect(screen.queryByTestId("capacity-chart")).not.toBeInTheDocument();
   });
 
-  it("uses SkeletonCard as Suspense fallback", () => {
-    const NeverResolving = React.lazy(() => new Promise<never>(() => {}));
-    render(
-      <React.Suspense fallback={<SkeletonCard />}>
-        <NeverResolving />
-      </React.Suspense>,
-    );
-    expect(screen.getByTestId("skeleton-card")).toBeInTheDocument();
+  it("shows the throughput skeleton until the chart resolves", async () => {
+    const throughput = Promise.withResolvers<void>();
+    pendingThroughput = throughput.promise;
+    await act(async () => {
+      render(<DashboardCharts stats={mockStats as any} period="30d" />);
+    });
+
+    // Let the other charts finish so their skeletons cannot satisfy this check.
+    await waitFor(() => {
+      expect(screen.getByTestId("cycle-time-chart")).toBeInTheDocument();
+      expect(screen.getByTestId("agent-leaderboard")).toBeInTheDocument();
+      expect(screen.getByTestId("task-distribution")).toBeInTheDocument();
+      expect(screen.getByTestId("wip-health-chart")).toBeInTheDocument();
+    });
+    expect(screen.getByTestId("skeleton-card")).toBeVisible();
+    expect(screen.queryByTestId("throughput-chart")).not.toBeInTheDocument();
+
+    await act(async () => throughput.resolve());
+    expect(await screen.findByTestId("throughput-chart")).toHaveTextContent("Throughput:1");
+    expect(screen.queryByTestId("skeleton-card")).not.toBeInTheDocument();
   });
 });

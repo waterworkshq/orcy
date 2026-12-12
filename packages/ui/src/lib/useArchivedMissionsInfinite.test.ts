@@ -1,9 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { renderHook, waitFor, act } from "@testing-library/react";
+import { render, renderHook, screen, fireEvent, waitFor, act } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React from "react";
+import { MemoryRouter } from "react-router-dom";
+import { Habitat } from "../components/habitat/Habitat.js";
 import { useArchivedMissionsInfinite } from "./useHabitatData.js";
-import type { MissionWithProgress } from "../types/index.js";
+import type { MissionWithProgress, PublicHabitat } from "../types/index.js";
 
 function makeMission(id: string): MissionWithProgress {
   return {
@@ -69,6 +71,10 @@ vi.mock("../api/index.js", () => ({
   },
 }));
 
+vi.mock("../hooks/useMediaQuery.js", () => ({
+  useIsMobile: () => false,
+}));
+
 import { api } from "../api/index.js";
 
 function createWrapper(qc?: QueryClient) {
@@ -128,39 +134,69 @@ describe("useArchivedMissionsInfinite (3-page fixture)", () => {
     expect(result.current.hasNextPage).toBe(false);
   });
 
-  it("flattens and deduplicates the render projection", async () => {
+  it("renders each archived Mission once after loading an overlapping page in Habitat", async () => {
+    const habitat: PublicHabitat = {
+      id: "h1",
+      name: "Archive test Habitat",
+      description: "",
+      columns: [],
+      teamId: null,
+      retrySettings: null,
+      anomalySettings: null,
+      autoAssignSettings: null,
+      codeReviewSettings: null,
+      ciCdSettings: null,
+      gitWorktreeSettings: null,
+      prioritizationSettings: null,
+      remoteGovernanceSettings: null,
+      automationSettings: null,
+      wikiSettings: null,
+      triageSettings: null,
+      releaseSettings: null,
+      roadmapSettings: null,
+      lifecycleSettings: null,
+      eventRetentionDays: null,
+      createdAt: "",
+      updatedAt: "",
+    };
     const shared = makeMission("dup");
-    const mockList = api.missions.list as ReturnType<typeof vi.fn>;
-    mockList.mockImplementation((_habitat: string, filters: { offset?: number }) => {
-      const offset = filters.offset ?? 0;
-      if (offset === 0)
-        return Promise.resolve({ missions: [shared, ...page(0, 9).missions], total: 15 });
-      return Promise.resolve({ missions: [shared, ...page(10, 5).missions], total: 15 });
+    const firstPage = page(0, 9).missions;
+    const secondPage = page(10, 5).missions;
+    vi.mocked(api.missions.list).mockImplementation(async (_habitat, filters) => {
+      if (filters?.offset === 0) return { missions: [shared, ...firstPage], total: 15 };
+      if (filters?.offset === 10) return { missions: [shared, ...secondPage], total: 15 };
+      throw new Error(`Unexpected archive offset: ${filters?.offset}`);
     });
 
-    const { result } = renderHook(() => useArchivedMissionsInfinite("h1"), {
-      wrapper: createWrapper().wrapper,
-    });
+    const { wrapper } = createWrapper();
+    render(
+      React.createElement(
+        MemoryRouter,
+        null,
+        React.createElement(Habitat, {
+          habitat,
+          columns: [],
+          missions: [],
+          onColumnSettingsClick: vi.fn(),
+          onAddColumnClick: vi.fn(),
+          presence: [],
+        }),
+      ),
+      { wrapper },
+    );
 
-    await waitFor(() => expect(result.current.isSuccess).toBe(true));
-    expect(result.current.hasNextPage).toBe(true);
-    await act(async () => {
-      await result.current.fetchNextPage({ cancelRefetch: false });
-    });
-    await waitFor(() => expect(result.current.data?.pages).toHaveLength(2));
+    fireEvent.click(screen.getByRole("button", { name: /Archived/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Load more" }));
+    await screen.findByText("Archived m10");
 
-    const pages = result.current.data?.pages ?? [];
-    const seen = new Set<string>();
-    const flattened: MissionWithProgress[] = [];
-    for (const p of pages) {
-      for (const m of p.missions) {
-        if (seen.has(m.id)) continue;
-        seen.add(m.id);
-        flattened.push(m);
-      }
-    }
-    expect(flattened).toHaveLength(15);
-    expect(flattened.filter((m) => m.id === "dup")).toHaveLength(1);
+    expect(api.missions.list).toHaveBeenLastCalledWith(
+      "h1",
+      expect.objectContaining({ isArchived: true, offset: 10 }),
+      expect.anything(),
+    );
+    expect(screen.getAllByTestId(/^archived-feature-/).map((card) => card.dataset.testid)).toEqual(
+      [shared, ...firstPage, ...secondPage].map(({ id }) => `archived-feature-${id}`),
+    );
   });
 
   it("discards accumulated pages and refetches offset zero on Habitat/key change (generation reset)", async () => {

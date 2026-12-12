@@ -295,28 +295,6 @@ describe("same-key different-fingerprint → rejected_fingerprint", () => {
 // ---------------------------------------------------------------------------
 
 describe("concurrent same-key → one attempt", () => {
-  it("two reserveAttempt calls with the same key+fingerprint → exactly one row; the second replays", () => {
-    const input = baseInput();
-    const before = attemptRowCount();
-
-    // SQLite serializes writers on a single connection, so the two calls run
-    // one after the other: the first creates, the second's pre-check SELECT
-    // observes the first's committed row and replays.
-    const first = reserveAttempt(input);
-    const second = reserveAttempt(input);
-
-    expect(first.outcome).toBe("created");
-    expect(second.outcome).toBe("replayed");
-    expect(attemptRowCount()).toBe(before + 1);
-    const firstId = first.outcome === "created" ? first.attempt.id : "";
-    if (second.outcome === "replayed") expect(second.attempt.id).toBe(firstId);
-
-    // **Failure mode**: if the pre-check SELECT escaped to a different client
-    // than the INSERT (so it couldn't see the first's row), or the unique
-    // index were missing, the second call would create a SECOND row → row
-    // count would be before+2 and second.outcome would be "created".
-  });
-
   it("UNIQUE-violation catch branch: pre-check SELECT misses → INSERT conflicts → catch re-select → replay", () => {
     const db = getDb();
     // Seed a same-key row directly (committed on the real client) so the INSERT

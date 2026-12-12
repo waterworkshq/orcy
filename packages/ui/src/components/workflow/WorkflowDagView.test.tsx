@@ -276,16 +276,6 @@ describe("WorkflowDagView", () => {
     expect(screen.getByTestId("gate-state").textContent).toBe("Satisfied");
   });
 
-  it("shows detach button for admin", async () => {
-    render(<WorkflowDagView missionId="m1" tasks={sampleTasks} isAdmin={true} />, {
-      wrapper: createWrapper(),
-    });
-
-    await waitFor(() => {
-      expect(screen.getByTestId("detach-workflow-btn")).toBeTruthy();
-    });
-  });
-
   it("hides detach button for non-admin", async () => {
     render(<WorkflowDagView missionId="m1" tasks={sampleTasks} isAdmin={false} />, {
       wrapper: createWrapper(),

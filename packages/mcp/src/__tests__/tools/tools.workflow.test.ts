@@ -6,7 +6,7 @@ import {
 import { createMockClient } from '../__fixtures__/mock-client.js';
 
 describe('Full MCP workflow - create feature → create task → claim → start → submit', () => {
-  it('complete lifecycle with correct agent assignment', async () => {
+  it('forwards mission and task receipts through create, claim, start, and submit', async () => {
     const client = createMockClient();
     const agentId = 'agent-123';
 
@@ -28,6 +28,9 @@ describe('Full MCP workflow - create feature → create task → claim → start
     const missionResult = JSON.parse(missionRaw.content[0].text);
     expect(missionResult.mission.status).toBe('not_started');
     expect(missionResult.mission.id).toBe('feat-1');
+    expect(client.createMission).toHaveBeenCalledExactlyOnceWith('board-1', expect.objectContaining({
+      title: 'Auth Feature', priority: 'high',
+    }));
 
     // Step 2: Create task within feature
     const createdTask = {
@@ -44,11 +47,15 @@ describe('Full MCP workflow - create feature → create task → claim → start
 
     const taskRaw = await TASK_DISPATCH_HANDLER(client, {
       action: 'create-in-mission',
-      missionId: 'feat-1', title: 'Login endpoint', priority: 'high',
+      missionId: missionResult.mission.id, title: 'Login endpoint', priority: 'high',
     });
     const taskResult = JSON.parse(taskRaw.content[0].text);
     expect(taskResult.task.status).toBe('pending');
     expect(taskResult.task.featureId).toBe('feat-1');
+    expect(client.publishTaskInMission).toHaveBeenCalledExactlyOnceWith('feat-1', expect.objectContaining({
+      attemptKey: expect.any(String), title: 'Login endpoint', priority: 'high',
+    }));
+    expect(client.getTask).toHaveBeenCalledExactlyOnceWith('task-1');
 
     // Step 3: Get feature context (read feature brief + sibling results)
     const missionContext = {
@@ -59,26 +66,28 @@ describe('Full MCP workflow - create feature → create task → claim → start
     };
     client.getMissionContext.mockResolvedValue(missionContext);
 
-    const contextRaw = await MISSION_DISPATCH_HANDLER(client, { action: 'get-context', missionId: 'feat-1' });
+    const contextRaw = await MISSION_DISPATCH_HANDLER(client, { action: 'get-context', missionId: missionResult.mission.id });
     const contextResult = JSON.parse(contextRaw.content[0].text);
     expect(contextResult.mission.title).toBe('Auth Feature');
     expect(contextResult.tasks).toHaveLength(1);
+    expect(client.getMissionContext).toHaveBeenCalledExactlyOnceWith('feat-1');
 
     // Step 4: Claim task
     const claimedTask = {
       ...createdTask, status: 'claimed' as const,
-      assignedAgentId: agentId, claimedAt: new Date().toISOString(),
+      assignedAgentId: agentId, claimedAt: new Date().toISOString(), executionToken: 'claim-receipt-token',
     };
     client.claimTask.mockResolvedValue({ success: true, task: claimedTask });
     client.getAgentById.mockResolvedValue({ agent: { id: agentId, name: 'test-agent' } });
 
-    const claimRaw = await TASK_DISPATCH_HANDLER(client, { action: 'claim', taskId: 'task-1' });
+    const claimRaw = await TASK_DISPATCH_HANDLER(client, { action: 'claim', taskId: taskResult.task.id });
     const claimResult = JSON.parse(claimRaw.content[0].text);
-    expect(claimResult.success).toBe(true);
-    if (claimResult.success) {
-      expect(claimResult.task.assignedAgentId).toBe(agentId);
-      expect(claimResult.task.assignedAgentName).toBe('test-agent');
-    }
+    expect(client.claimTask).toHaveBeenCalledExactlyOnceWith('task-1');
+    expect(client.getAgentById).toHaveBeenCalledExactlyOnceWith(agentId);
+    expect(claimResult).toMatchObject({
+      success: true,
+      task: { assignedAgentId: agentId, assignedAgentName: 'test-agent', executionToken: 'claim-receipt-token' },
+    });
 
     // Step 5: Start task
     const startedTask = {
@@ -91,10 +100,11 @@ describe('Full MCP workflow - create feature → create task → claim → start
 
     const startRaw = await TASK_DISPATCH_HANDLER(client, {
       action: 'update',
-      taskId: 'task-1', status: 'in_progress',
+      taskId: claimResult.task.id, status: 'in_progress', executionToken: claimResult.task.executionToken,
     });
     const startResult = JSON.parse(startRaw.content[0].text);
     expect(startResult.task.status).toBe('in_progress');
+    expect(client.startTask).toHaveBeenCalledExactlyOnceWith('task-1', 'claim-receipt-token');
 
     // Step 6: Submit task
     const submittedTask = {
@@ -107,14 +117,18 @@ describe('Full MCP workflow - create feature → create task → claim → start
     });
 
     const submitRaw = await TASK_DISPATCH_HANDLER(client, {
-      action: 'submit', taskId: 'task-1', result: 'Implemented login endpoint', artifacts: [],
+      action: 'submit', taskId: startResult.task.id, result: 'Implemented login endpoint', artifacts: [],
+      executionToken: startResult.task.executionToken,
     });
     const submitResult = JSON.parse(submitRaw.content[0].text);
     expect(submitResult.success).toBe(true);
     expect(submitResult.task.status).toBe('submitted');
+    expect(client.submitTask).toHaveBeenCalledExactlyOnceWith(
+      'task-1', 'Implemented login endpoint', [], 'claim-receipt-token',
+    );
   });
 
-  it('fail path: in_progress → failed clears agent', async () => {
+  it('forwards failure details and returns a failed, unassigned task receipt from the client', async () => {
     const client = createMockClient();
 
     const failedTask = {

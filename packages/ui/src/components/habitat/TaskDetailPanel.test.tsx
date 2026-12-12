@@ -575,7 +575,7 @@ describe("TaskDetailPanel", () => {
     }
   });
 
-  it("TaskDetailPanel hands the persisted task id to TaskCodeEvidence (parent identity contract)", () => {
+  it("renders the Code Evidence heading in the task detail panel", () => {
     render(<TaskDetailPanel />);
     expect(screen.getByText("Code Evidence")).toBeInTheDocument();
   });

@@ -1,4 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import * as pluginManager from "../plugins/pluginManager.js";
 import { integrationRoutes } from "../routes/integrations.js";
 
 interface CapturedRoute {
@@ -67,7 +68,8 @@ const { mockSyncConnection, mockPromoteIntakeCandidate } = vi.hoisted(() => ({
   mockPromoteIntakeCandidate: vi.fn(),
 }));
 
-vi.mock("../repositories/integrationConnection.js", () => ({
+vi.mock("../repositories/integrationConnection.js", async (importOriginal) => ({
+  toView: (await importOriginal<typeof import("../repositories/integrationConnection.js")>()).toView,
   create: vi.fn(),
   getById: vi.fn(),
   listByHabitat: vi.fn(),
@@ -75,12 +77,6 @@ vi.mock("../repositories/integrationConnection.js", () => ({
   listEnabledByProviderAndRepo: vi.fn(),
   update: vi.fn(),
   disable: vi.fn(),
-  toView: (c: any) => ({
-    ...c,
-    hasAccessToken: !!c.accessToken,
-    hasRefreshToken: !!c.refreshToken,
-    hasWebhookSecret: !!c.webhookSecret,
-  }),
 }));
 
 vi.mock("../repositories/externalIssueLink.js", () => ({
@@ -263,10 +259,6 @@ beforeEach(() => {
 });
 
 describe("integrationRoutes", () => {
-  it("exports a function", () => {
-    expect(integrationRoutes).toBeInstanceOf(Function);
-  });
-
   it("registers 20 endpoints", () => {
     const routes = captureIntegrationRoutes();
     expect(routes).toHaveLength(20);
@@ -280,83 +272,42 @@ describe("integrationRoutes", () => {
     expect(route).toBeDefined();
     expect(route!.preHandler.some((h: any) => h.name)).toBe(true);
   });
-
-  it("registers POST /habitats/:habitatId/integrations/github/pat", () => {
-    const routes = captureIntegrationRoutes();
-    const route = routes.find(
-      (r) => r.method === "POST" && r.path === "/habitats/:habitatId/integrations/github/pat",
-    );
-    expect(route).toBeDefined();
-  });
-
-  it("registers PATCH /integrations/:connectionId", () => {
-    const routes = captureIntegrationRoutes();
-    const route = routes.find(
-      (r) => r.method === "PATCH" && r.path === "/integrations/:connectionId",
-    );
-    expect(route).toBeDefined();
-  });
-
-  it("registers DELETE /integrations/:connectionId", () => {
-    const routes = captureIntegrationRoutes();
-    const route = routes.find(
-      (r) => r.method === "DELETE" && r.path === "/integrations/:connectionId",
-    );
-    expect(route).toBeDefined();
-  });
-
-  it("registers POST /integrations/:connectionId/sync", () => {
-    const routes = captureIntegrationRoutes();
-    const route = routes.find(
-      (r) => r.method === "POST" && r.path === "/integrations/:connectionId/sync",
-    );
-    expect(route).toBeDefined();
-  });
-
-  it("registers GET /integrations/:connectionId/sync-runs", () => {
-    const routes = captureIntegrationRoutes();
-    const route = routes.find(
-      (r) => r.method === "GET" && r.path === "/integrations/:connectionId/sync-runs",
-    );
-    expect(route).toBeDefined();
-  });
-
-  it("registers POST /habitats/:habitatId/integrations/github/oauth/device/start", () => {
-    const routes = captureIntegrationRoutes();
-    const route = routes.find(
-      (r) =>
-        r.method === "POST" &&
-        r.path === "/habitats/:habitatId/integrations/github/oauth/device/start",
-    );
-    expect(route).toBeDefined();
-  });
-
-  it("registers POST /habitats/:habitatId/integrations/github/oauth/device/poll", () => {
-    const routes = captureIntegrationRoutes();
-    const route = routes.find(
-      (r) =>
-        r.method === "POST" &&
-        r.path === "/habitats/:habitatId/integrations/github/oauth/device/poll",
-    );
-    expect(route).toBeDefined();
-  });
 });
 
 describe("GET /habitats/:habitatId/integrations", () => {
-  it("returns masked connections for habitat", async () => {
+  it("returns connection views with credential presence flags and no raw credentials", async () => {
     const routes = captureIntegrationRoutes();
     const route = routes.find(
       (r) => r.method === "GET" && r.path === "/habitats/:habitatId/integrations",
     )!;
     const connRepo = await import("../repositories/integrationConnection.js");
 
-    const rawConn = { id: "conn-1", habitatId: "hab-1", provider: "github", accessToken: "secret" };
+    const rawConn = {
+      id: "conn-1",
+      habitatId: "hab-1",
+      provider: "github",
+      accessToken: "test-access-token",
+      refreshToken: "test-refresh-token",
+      webhookSecret: "test-webhook-secret",
+    };
     (connRepo.listByHabitat as any).mockReturnValue([rawConn]);
 
     const reply = makeMockReply();
     const result = await route.handler(makeMockRequest({ params: { habitatId: "hab-1" } }), reply);
     expect(result.integrations).toHaveLength(1);
-    expect(result.integrations[0].hasAccessToken).toBe(true);
+    expect(connRepo.listByHabitat).toHaveBeenCalledWith("hab-1");
+    const [view] = result.integrations;
+    expect(view).toMatchObject({
+      id: "conn-1",
+      habitatId: "hab-1",
+      provider: "github",
+      hasAccessToken: true,
+      hasRefreshToken: true,
+      hasWebhookSecret: true,
+    });
+    expect(view).not.toHaveProperty("accessToken");
+    expect(view).not.toHaveProperty("refreshToken");
+    expect(view).not.toHaveProperty("webhookSecret");
   });
 });
 
@@ -485,46 +436,60 @@ describe("DELETE /integrations/:connectionId", () => {
 });
 
 describe("POST /integrations/:connectionId/sync", () => {
-  it("rejects sync for disabled connection", async () => {
-    const routes = captureIntegrationRoutes();
-    const route = routes.find(
-      (r) => r.method === "POST" && r.path === "/integrations/:connectionId/sync",
-    )!;
-    const connRepo = await import("../repositories/integrationConnection.js");
-
-    (connRepo.getById as any).mockReturnValue({
-      id: "conn-1",
-      habitatId: "hab-1",
-      provider: "github",
-      enabled: false,
-      pullEnabled: true,
-    });
-
-    const reply = makeMockReply();
-    await expect(() =>
-      route.handler(makeMockRequest({ params: { connectionId: "conn-1" } }), reply),
-    ).rejects.toBeDefined();
+  afterEach(() => {
+    vi.restoreAllMocks();
+    mockSyncConnection.mockReset();
   });
 
-  it("rejects sync for pull-disabled connection", async () => {
-    const routes = captureIntegrationRoutes();
-    const route = routes.find(
+  it.each([
+    ["rejects sync for disabled connection", "enabled", "Connection is disabled"],
+    ["rejects sync for pull-disabled connection", "pullEnabled", "Pull sync is disabled"],
+  ] as const)("%s", async (_name, disabledFlag, message) => {
+    const route = captureIntegrationRoutes().find(
       (r) => r.method === "POST" && r.path === "/integrations/:connectionId/sync",
     )!;
     const connRepo = await import("../repositories/integrationConnection.js");
-
-    (connRepo.getById as any).mockReturnValue({
+    const adapter = { listIssues: vi.fn(), getIssue: vi.fn() };
+    const getProviderAdapter = vi.spyOn(pluginManager, "getProviderAdapter").mockReturnValue(adapter);
+    const enabledConnection = {
       id: "conn-1",
       habitatId: "hab-1",
       provider: "github",
       enabled: true,
-      pullEnabled: false,
-    });
+      pullEnabled: true,
+    };
+    const syncReceipt = {
+      syncRunId: "sync-1",
+      status: "success",
+      createdCount: 1,
+      updatedCount: 0,
+      skippedCount: 0,
+      failedCount: 0,
+    };
+    const request = makeMockRequest({ params: { connectionId: "conn-1" } });
+    vi.mocked(connRepo.getById).mockReturnValueOnce({
+      ...enabledConnection,
+      [disabledFlag]: false,
+    } as ReturnType<typeof connRepo.getById>);
+    mockSyncConnection.mockResolvedValueOnce(syncReceipt);
 
-    const reply = makeMockReply();
-    await expect(() =>
-      route.handler(makeMockRequest({ params: { connectionId: "conn-1" } }), reply),
-    ).rejects.toBeDefined();
+    await expect(route.handler(request, makeMockReply())).rejects.toMatchObject({
+      statusCode: 400,
+      code: "VALIDATION_ERROR",
+      message,
+    });
+    expect(getProviderAdapter).not.toHaveBeenCalled();
+    expect(mockSyncConnection).not.toHaveBeenCalled();
+
+    vi.mocked(connRepo.getById).mockReturnValueOnce(
+      enabledConnection as ReturnType<typeof connRepo.getById>,
+    );
+    await expect(route.handler(request, makeMockReply())).resolves.toEqual(syncReceipt);
+    expect(getProviderAdapter).toHaveBeenCalledExactlyOnceWith("github");
+    expect(mockSyncConnection).toHaveBeenCalledExactlyOnceWith("conn-1", "manual", {
+      provider: "github",
+      ...adapter,
+    });
   });
 });
 

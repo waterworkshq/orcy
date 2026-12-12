@@ -154,7 +154,7 @@ describe("CommentSection — renders existing comments", () => {
     // The Comments title is still shown.
     expect(screen.getByText("Comments")).toBeInTheDocument();
     // The badge with count is not shown.
-    expect(screen.queryByText("1")).toBeNull();
+    expect(screen.getByText("Comments").querySelector("span")).toBeNull();
   });
 });
 

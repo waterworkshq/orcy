@@ -162,18 +162,6 @@ describe("Plugin Manager (v0.22 manifest contract)", () => {
     });
   });
 
-  describe("old KanbanPlugin shape refusal", () => {
-    it("refuses the v0.21 KanbanPlugin shape", async () => {
-      const dir = await writePlugin(
-        "legacy",
-        `{ name: 'legacy', version: '1.0.0', hooks: { onTaskCreated: () => {} } }`,
-      );
-      const loaded = pluginManager.getLoadedPlugins();
-      expect(loaded[0].error).toBeDefined();
-      await cleanup(dir);
-    });
-  });
-
   describe("getCustomMcpTools", () => {
     it("surfaces customMcpTool contributions for display", async () => {
       const dir = await writePlugin(

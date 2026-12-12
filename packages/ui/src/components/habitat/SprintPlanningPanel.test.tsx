@@ -198,11 +198,6 @@ describe("SprintPlanningPanel", () => {
       expect(screen.getByText("Sprint Management")).toBeTruthy();
     });
 
-    it("shows the New Sprint button", () => {
-      renderWithQC(<SprintPlanningPanel habitatId="hab-1" onClose={vi.fn()} />);
-      expect(screen.getByText(/New Sprint/i)).toBeTruthy();
-    });
-
     it("renders the All Sprints count section with zero when empty", () => {
       renderWithQC(<SprintPlanningPanel habitatId="hab-1" onClose={vi.fn()} />);
       expect(screen.getByText("All Sprints (0)")).toBeTruthy();

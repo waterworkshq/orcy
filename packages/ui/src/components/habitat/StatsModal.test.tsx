@@ -1,6 +1,6 @@
 import React from "react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, cleanup, fireEvent } from "@testing-library/react";
+import { render, screen, within, cleanup, fireEvent } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import "@testing-library/jest-dom/vitest";
 import { StatsModal } from "./StatsModal.js";
@@ -96,11 +96,21 @@ describe("StatsModal", () => {
     expect(await screen.findByText("Habitat Statistics")).toBeTruthy();
   });
 
-  it("renders feature count after loading", async () => {
+  it("renders the Mission total in the Missions card after loading", async () => {
+    mockStats.mockResolvedValue({
+      ...baseStats,
+      missionSummary: {
+        ...baseStats.missionSummary,
+        total: 7,
+        byStatus: { ...baseStats.missionSummary.byStatus, not_started: 5 },
+      },
+    });
     renderWithQueryClient(<StatsModal habitatId="board-1" onClose={vi.fn()} />);
 
-    const elements = await screen.findAllByText("2");
-    expect(elements.length).toBeGreaterThanOrEqual(1);
+    const label = await screen.findByText("Missions", { exact: true });
+    const card = label.parentElement?.parentElement;
+    if (!card) throw new Error("Missions card is missing");
+    expect(within(card).getByText("7")).toBeTruthy();
   });
 
   it("shows loading spinner initially", () => {

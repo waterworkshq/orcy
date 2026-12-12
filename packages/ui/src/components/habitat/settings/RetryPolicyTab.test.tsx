@@ -1,6 +1,7 @@
+import { createRef } from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup } from '@testing-library/react';
-import { RetryPolicyTab } from './RetryPolicyTab.js';
+import { act, render, screen, cleanup } from '@testing-library/react';
+import { RetryPolicyTab, type RetryPolicyTabHandle } from './RetryPolicyTab.js';
 import type { RetryPolicy } from '../../../types/index.js';
 
 const mockUpdate = vi.fn();
@@ -9,7 +10,7 @@ const mockNotifyError = vi.fn();
 
 vi.mock('../../../api/index.js', () => ({
   api: {
-    boards: {
+    habitats: {
       update: (...args: unknown[]) => mockUpdate(...args),
     },
   },
@@ -116,21 +117,29 @@ describe('RetryPolicyTab', () => {
     expect(backoffBaseField.value).toBe('120');
   });
 
-  it('exposes save method via ref', async () => {
+  it('saves the configured retry policy for the current Habitat through its ref', async () => {
+    const ref = createRef<RetryPolicyTabHandle>();
+    const settings: RetryPolicy = {
+      maxRetries: 5,
+      backoffBase: 120,
+      backoffMultiplier: 1.5,
+      maxBackoff: 7200,
+      escalateToHuman: false,
+    };
+    const habitat = { id: 'b1', retrySettings: settings };
+    mockUpdate.mockResolvedValueOnce({ habitat });
+
     render(
-      <RetryPolicyTab
-        ref={() => {}}
-        habitatId="b1"
-        boardRetrySettings={{
-          maxRetries: 3,
-          backoffBase: 60,
-          backoffMultiplier: 2,
-          maxBackoff: 3600,
-          escalateToHuman: true,
-        }}
-        onUpdate={mockOnUpdate}
-      />
+      <RetryPolicyTab ref={ref} habitatId="b1" boardRetrySettings={settings} onUpdate={mockOnUpdate} />
     );
     expect(screen.getByText('Max Retries')).toBeTruthy();
+    expect(ref.current?.save).toBeTypeOf('function');
+
+    await act(async () => {
+      await ref.current!.save();
+    });
+
+    expect(mockUpdate).toHaveBeenCalledExactlyOnceWith('b1', { retrySettings: settings });
+    expect(mockOnUpdate).toHaveBeenCalledExactlyOnceWith(habitat);
   });
 });

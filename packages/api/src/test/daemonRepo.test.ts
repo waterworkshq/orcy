@@ -47,8 +47,7 @@ const schemaStubs = vi.hoisted(() => ({
   habitats: {},
 }));
 
-let _insertValues: Record<string, unknown> = {};
-let _insertRun = vi.fn();
+const insertRun = vi.fn();
 let _updateSetValues: Record<string, unknown> = {};
 let _updateRun = vi.fn();
 let _deleteRun = vi.fn();
@@ -58,17 +57,11 @@ let _selectQueue: Array<Array<Record<string, unknown>>> = [];
 type Chain = Record<string, unknown>;
 
 function createMockDb() {
-  const doInsert = () => {
-    const chain: Chain = {
-      values: (vals: Record<string, unknown>) => {
-        _insertValues = { ...vals };
-        _insertRun(vals);
-        return chain;
-      },
-      run: () => {},
-    };
-    return chain;
-  };
+  const doInsert = (table: unknown) => ({
+    values: (values: Record<string, unknown>) => ({
+      run: () => insertRun(table, { ...values }),
+    }),
+  });
   const doSelect = () => {
     const chain: Chain = {
       from: () => chain,
@@ -102,7 +95,7 @@ function createMockDb() {
   };
   return {
     all: () => [{ name: "stop_intent" }],
-    insert: () => doInsert(),
+    insert: doInsert,
     select: () => doSelect(),
     update: () => doUpdate(),
     delete: () => doDelete(),
@@ -157,7 +150,6 @@ import {
 describe("daemonRepository", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    _insertValues = {};
     _updateSetValues = {};
     _selectResult = [];
     _selectQueue = [];
@@ -186,7 +178,10 @@ describe("daemonRepository", () => {
         daemonVersion: "0.14.0",
         plainToken: "daemon-test",
       });
-      expect(_insertRun).toHaveBeenCalled();
+      expect(insertRun).toHaveBeenCalledExactlyOnceWith(
+        schemaStubs.daemonInstances,
+        expect.objectContaining({ id: result.id, name: "ws", status: "online" }),
+      );
       expect(result.id).toBe("test-uuid");
       expect(result.name).toBe("ws");
     });
@@ -247,7 +242,10 @@ describe("daemonRepository", () => {
         cliVersion: "1.0",
         cliPath: "/usr/bin/cursor-agent",
       });
-      expect(_insertRun).toHaveBeenCalled();
+      expect(insertRun).toHaveBeenCalledExactlyOnceWith(
+        schemaStubs.daemonAgents,
+        expect.objectContaining({ daemonId: "d1", agentId: "a1", status: "idle" }),
+      );
       expect(result.agentId).toBe("a1");
     });
 
@@ -314,7 +312,16 @@ describe("daemonRepository", () => {
         habitatId: "h1",
         workdir: "/tmp/w",
       });
-      expect(_insertRun).toHaveBeenCalled();
+      expect(insertRun).toHaveBeenCalledExactlyOnceWith(
+        schemaStubs.daemonSessions,
+        expect.objectContaining({
+          daemonId: "d1",
+          agentId: "a1",
+          taskId: "t1",
+          habitatId: "h1",
+          status: "starting",
+        }),
+      );
       expect(result.status).toBe("starting");
     });
 

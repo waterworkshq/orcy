@@ -889,9 +889,7 @@ describe("recoverExpiredOccurrenceLeases — recurring-independence", () => {
 // ===========================================================================
 
 describe("startOccurrenceLeaseRecoveryWorker — boot-registration (live since v0.32.0)", () => {
-  it("exports the worker function + the recovery function (boot-registered at startup)", () => {
-    // The exports exist + are callable; boot-registration runs unconditionally
-    // wires them (T11 owns the boot wiring).
+  it("exports the recovery function and the worker starter", () => {
     expect(typeof recoverExpiredOccurrenceLeases).toBe("function");
     expect(typeof startOccurrenceLeaseRecoveryWorker).toBe("function");
   });
@@ -1889,66 +1887,61 @@ describe("createRecoveryWorkerId + startOccurrenceLeaseRecoveryWorker — T9B-01
     expect(sample).toContain(String(process.pid));
   });
 
-  it("startOccurrenceLeaseRecoveryWorker mints ONE worker id per call + reuses it across ticks (override still takes precedence)", () => {
-    // The override (opts.leaseOwner) takes precedence — the unique
-    // default is NOT used when an explicit id is supplied.
+  it("startOccurrenceLeaseRecoveryWorker reuses the explicit lease owner across ticks", () => {
     vi.useFakeTimers();
+    const reclaim = vi.spyOn(occurrenceRepo, "reclaimAndStampOccurrenceWithClient");
+    const handle = startOccurrenceLeaseRecoveryWorker(1_000, {
+      leaseOwner: "explicit-test-worker",
+    });
     try {
-      const { id: scheduleId } = createSchedule();
-      const { id: occurrenceId } = reserveOccurrenceForSchedule(scheduleId);
-      simulateCrashedWorker(occurrenceId, "crashed-worker", LEASE_PAST);
+      for (let tick = 0; tick < 2; tick++) {
+        const { id: scheduleId } = createSchedule({ name: `explicit-worker-tick-${tick}` });
+        const { id: occurrenceId } = reserveOccurrenceForSchedule(scheduleId);
+        simulateCrashedWorker(occurrenceId, "crashed-worker", LEASE_PAST);
 
-      // Override path: the worker uses the supplied id verbatim.
-      const handle = startOccurrenceLeaseRecoveryWorker(1_000, {
-        leaseOwner: "explicit-test-worker",
-      });
-      vi.advanceTimersByTime(1_000);
-      const occurrence = readOccurrence(occurrenceId);
-      expect(occurrence.state).toBe("published");
-      // The lease retired on terminalization, but the resume's participant
-      // stamped the explicit id on its in-flight lease ownership before
-      // committing — verified by the recovery succeeding under that id.
-      clearInterval(handle);
+        vi.advanceTimersByTime(1_000);
+        expect(reclaim).toHaveBeenNthCalledWith(
+          tick + 1,
+          expect.anything(),
+          occurrenceId,
+          expect.objectContaining({ leaseOwner: "explicit-test-worker" }),
+        );
+        expect(readOccurrence(occurrenceId).state).toBe("published");
+      }
+      expect(reclaim).toHaveBeenCalledTimes(2);
     } finally {
+      clearInterval(handle);
+      reclaim.mockRestore();
       vi.useRealTimers();
     }
   });
 
-  it("the unique default produces DIFFERENT ids across two startOccurrenceLeaseRecoveryWorker calls", () => {
-    // Two separate workers (no explicit leaseOwner) each mint their own
-    // unique id. Intercept the recovery function to capture the id each
-    // worker uses; assert they differ. This is the load-bearing
-    // multi-instance claim — two deployment processes CANNOT collapse to
-    // the same owner string (the T9B-01 defect class).
-    const capturedIds: string[] = [];
-    const realRecover = recoverExpiredOccurrenceLeases;
-    const spy = (opts: Parameters<typeof recoverExpiredOccurrenceLeases>[0]) => {
-      capturedIds.push(opts.leaseOwner);
-      return {
-        scanned: 0,
-        reclaimed: 0,
-        terminalized: 0,
-        resumable: 0,
-        exhausted: 0,
-        skipped: 0,
-        details: [],
-      };
-    };
-    // Replace the module-bound reference via the import the worker uses.
-    // The worker closes over `recoverExpiredOccurrenceLeases` at the top of
-    // the module — to make the spy observable we directly invoke the
-    // worker's interval + capture via the leaseOwner stamped on a row.
-    // Simpler: invoke createRecoveryWorkerId twice (the worker's default
-    // path) + assert distinct — the worker's composition is just
-    // `opts.leaseOwner ?? createRecoveryWorkerId()`, so distinct ids →
-    // distinct worker owners.
-    void spy;
-    void realRecover;
-
-    const id1 = createRecoveryWorkerId();
-    const id2 = createRecoveryWorkerId();
-    expect(id1).not.toBe(id2);
-    expect(id1).toContain(String(process.pid));
-    expect(id2).toContain(String(process.pid));
+  it("default recovery workers use distinct owners and keep them across ticks", () => {
+    vi.useFakeTimers();
+    const reclaim = vi.spyOn(occurrenceRepo, "reclaimAndStampOccurrenceWithClient");
+    const first = startOccurrenceLeaseRecoveryWorker(1_000);
+    const second = startOccurrenceLeaseRecoveryWorker(1_500);
+    try {
+      // The three successive ticks at 1s, 1.5s, and 2s belong to workers 1, 2, 1.
+      for (const [tick, elapsed] of [1_000, 500, 500].entries()) {
+        const { id: scheduleId } = createSchedule({ name: `default-worker-tick-${tick}` });
+        const { id: occurrenceId } = reserveOccurrenceForSchedule(scheduleId);
+        simulateCrashedWorker(occurrenceId, "crashed-worker", LEASE_PAST);
+        vi.advanceTimersByTime(elapsed);
+        expect(reclaim.mock.lastCall?.[1]).toBe(occurrenceId);
+        expect(readOccurrence(occurrenceId).state).toBe("published");
+      }
+      const owners = reclaim.mock.calls.map(([, , options]) => options.leaseOwner);
+      expect(owners).toHaveLength(3);
+      expect(owners[0]).toContain(String(process.pid));
+      expect(owners[1]).toContain(String(process.pid));
+      expect(owners[0]).not.toBe(owners[1]);
+      expect(owners[2]).toBe(owners[0]);
+    } finally {
+      clearInterval(first);
+      clearInterval(second);
+      reclaim.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });

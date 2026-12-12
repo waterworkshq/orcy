@@ -302,15 +302,41 @@ describe("realtime projector — cancel-before-patch race proof", () => {
 
   it("older HTTP resolve cannot replace the newer event patch (cancel happened first)", async () => {
     const qc = qcWithDetail([withProgress(baseMission({ version: 1 }))]);
-    const cancelSpy = vi.spyOn(qc, "cancelQueries").mockResolvedValue(undefined);
+    const queryKey = queryKeys.habitats.detail("h1");
+    const initialDetail = detailData(qc)!;
+    const olderDetail = {
+      ...initialDetail,
+      missions: [withProgress(baseMission({ version: 2, title: "http-v2" }))],
+    };
+    const response = Promise.withResolvers<typeof olderDetail>();
+    const onAbort = vi.fn();
+    const fetchOutcome = qc.fetchQuery({
+      queryKey,
+      queryFn: ({ signal }) => {
+        signal.addEventListener("abort", onAbort, { once: true });
+        // Let the response finish even after abort to exercise a late result.
+        return response.promise;
+      },
+    }).catch((error: unknown) => error);
+    const cancelSpy = vi.spyOn(qc, "cancelQueries");
+    const patchSpy = vi.spyOn(qc, "setQueryData");
     const event: SSEEvent = {
       type: "mission.updated",
       data: baseMission({ version: 5, title: "event-v5" }),
     };
 
-    await projectSSEServerEvent(event, ctx(event, qc));
+    try {
+      expect(qc.getQueryState(queryKey)?.fetchStatus).toBe("fetching");
+      await projectSSEServerEvent(event, ctx(event, qc));
+    } finally {
+      response.resolve(olderDetail);
+    }
 
-    expect(cancelSpy).toHaveBeenCalled();
+    const outcome = await fetchOutcome;
+    expect(cancelSpy).toHaveBeenCalledWith({ queryKey });
+    expect(onAbort).toHaveBeenCalledOnce();
+    expect(onAbort).toHaveBeenCalledBefore(patchSpy);
+    expect(outcome).toBe(initialDetail);
     expect(detailData(qc)!.missions[0].version).toBe(5);
     expect(detailData(qc)!.missions[0].title).toBe("event-v5");
   });

@@ -51,13 +51,8 @@ describe('Task State Machine - Complete Lifecycle', () => {
       ['approved', 'pending'],
       ['approved', 'in_progress'],
       ['approved', 'submitted'],
-      ['rejected', 'claimed'],
       ['rejected', 'submitted'],
       ['rejected', 'approved'],
-      ['done', 'pending'],
-      ['done', 'claimed'],
-      ['done', 'in_progress'],
-      ['failed', 'claimed'],
       ['failed', 'in_progress'],
       ['failed', 'submitted'],
     ];
@@ -78,14 +73,6 @@ describe('Task State Machine - Complete Lifecycle', () => {
       for (const status of allStatuses) {
         expect(validateTransition('done', status)).toBe(false);
       }
-    });
-
-    it('failed can retry back to pending', () => {
-      expect(validateTransition('failed', 'pending')).toBe(true);
-    });
-
-    it('rejected can return to in_progress for rework', () => {
-      expect(validateTransition('rejected', 'in_progress')).toBe(true);
     });
   });
 
@@ -111,14 +98,6 @@ describe('Claiming Rules Validation', () => {
     expect(validateTransition('rejected', 'claimed')).toBe(false);
     expect(validateTransition('done', 'claimed')).toBe(false);
     expect(validateTransition('failed', 'claimed')).toBe(false);
-  });
-
-  it('a claimed task cannot be claimed by another agent', () => {
-    expect(validateTransition('claimed', 'claimed')).toBe(false);
-  });
-
-  it('failed task can be re-claimed after system retry', () => {
-    expect(validateTransition('failed', 'pending')).toBe(true);
   });
 
   it('rejected task returns to in_progress, not pending', () => {

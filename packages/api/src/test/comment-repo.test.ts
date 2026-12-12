@@ -1,4 +1,9 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { createColumn } from "../repositories/column.js";
+import { createTask } from "../repositories/task.js";
+import { createHabitat } from "../repositories/habitat.js";
+import { createMission } from "../repositories/mission.js";
+import { randomUUID } from "node:crypto";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 let _insertRun = vi.fn();
 let _updateRun = vi.fn();
@@ -63,30 +68,15 @@ function createMockDb() {
   };
 }
 
-vi.mock("../db/index.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../db/index.js")>();
-  return { ...actual, getDb: () => createMockDb() };
-});
-
-vi.mock("../db/schema/index.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../db/schema/index.js")>();
-  return { ...actual };
-});
+let realDb: typeof import("../db/index.js") | undefined;
+vi.mock("../db/index.js", () => ({
+  getDb: () => realDb ? realDb.getDb() : createMockDb(),
+}));
 
 const mentionMock = vi.hoisted(() => ({ getMentionsByCommentIds: vi.fn(() => []) }));
 vi.mock("../repositories/commentMention.js", () => mentionMock);
 
-vi.mock("drizzle-orm", async () => {
-  const actual = await vi.importActual("drizzle-orm");
-  return {
-    ...actual,
-    eq: vi.fn((_c, _v) => ({ _type: "eq" })),
-    desc: vi.fn((_c) => ({ _type: "desc" })),
-    count: vi.fn(() => ({ _type: "count" })),
-  };
-});
-
-vi.mock("uuid", () => ({ v4: vi.fn(() => "mock-comment-uuid") }));
+vi.mock("uuid", () => ({ v4: vi.fn(() => realDb ? randomUUID() : "mock-comment-uuid") }));
 
 import {
   createComment,
@@ -99,7 +89,23 @@ import {
   isCommentAuthor,
 } from "../repositories/comment.js";
 
+async function seedRealFixture() {
+  realDb = await vi.importActual<typeof import("../db/index.js")>("../db/index.js");
+  await realDb.initTestDb();
+  const { id: habitatId } = createHabitat({ name: "Repository tests" });
+  const { id: columnId } = createColumn({ habitatId, name: "Todo" });
+  const { id: missionId } = createMission({ habitatId, columnId, title: "Repository tests", createdBy: "tester" });
+  const task = createTask({ missionId, title: "Target", createdBy: "tester" });
+  const otherTask = createTask({ missionId, title: "Other", createdBy: "tester" });
+  return { task, otherTask };
+}
+
 describe("comment repository", () => {
+  afterEach(() => {
+    realDb?.closeDb();
+    realDb = undefined;
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     _insertRun = vi.fn();
@@ -136,42 +142,24 @@ describe("comment repository", () => {
       expect(_insertRun).toHaveBeenCalled();
     });
 
-    it("creates comment with parentId", () => {
-      _selectGetResult = {
-        id: "mock-comment-uuid",
-        taskId: "task-1",
-        parentId: "parent-1",
-        authorType: "agent",
-        authorId: "a1",
-        content: "Reply",
-        createdAt: "2025-01-01",
-        updatedAt: "2025-01-01",
-      };
-      const result = createComment({
-        taskId: "task-1",
-        authorType: "agent",
-        authorId: "a1",
-        content: "Reply",
-        parentId: "parent-1",
+    it("creates comment with parentId", async () => {
+      const { task: { id: taskId } } = await seedRealFixture();
+      const parent = createComment({ taskId, authorType: "human", authorId: "u1", content: "Parent" });
+      const reply = createComment({
+        taskId, parentId: parent.id, authorType: "agent", authorId: "a1", content: "Reply",
       });
-      expect(result.parentId).toBe("parent-1");
+      expect(getCommentById(reply.id)).toMatchObject({
+        taskId, parentId: parent.id, authorType: "agent", authorId: "a1", content: "Reply",
+      });
     });
   });
 
   describe("getCommentById", () => {
-    it("returns comment when found", () => {
-      _selectGetResult = {
-        id: "c1",
-        taskId: "task-1",
-        parentId: null,
-        authorType: "human",
-        authorId: "u1",
-        content: "X",
-        createdAt: "2025-01-01",
-        updatedAt: "2025-01-01",
-      };
-      expect(getCommentById("c1")).not.toBeNull();
-      expect(getCommentById("c1")!.id).toBe("c1");
+    it("returns comment when found", async () => {
+      const { task, otherTask } = await seedRealFixture();
+      createComment({ taskId: otherTask.id, authorType: "human", authorId: "u1", content: "Other" });
+      const comment = createComment({ taskId: task.id, authorType: "human", authorId: "u1", content: "Found" });
+      expect(getCommentById(comment.id)).toMatchObject({ id: comment.id, taskId: task.id, content: "Found" });
     });
     it("returns null when not found", () => {
       _selectGetResult = undefined;
@@ -286,22 +274,20 @@ describe("comment repository", () => {
   });
 
   describe("updateComment", () => {
-    it("updates content through the required pair+typed-author predicate and returns the matched row", () => {
-      _updateReturningResult = [
-        {
-          id: "c1",
-          taskId: "task-1",
-          parentId: null,
-          authorType: "human",
-          authorId: "u1",
-          content: "Updated",
-          createdAt: "2025-01-01",
-          updatedAt: "2025-01-02",
-        },
-      ];
-      const result = updateComment("task-1", "c1", "human", "u1", "Updated");
-      expect(result!.content).toBe("Updated");
-      expect((result as any).mentions).toEqual([]);
+    it("updates content through the required pair+typed-author predicate and returns the matched row", async () => {
+      const { task, otherTask } = await seedRealFixture();
+      const input = { authorType: "human" as const, authorId: "u1", content: "Original" };
+      const comment = createComment({ taskId: task.id, ...input });
+      const other = createComment({ taskId: otherTask.id, ...input });
+      expect(updateComment(otherTask.id, comment.id, "human", "u1", "Wrong Task")).toBeNull();
+      expect(updateComment(task.id, comment.id, "agent", "u1", "Wrong type")).toBeNull();
+      expect(updateComment(task.id, comment.id, "human", "u2", "Wrong author")).toBeNull();
+      expect(getCommentById(comment.id)?.content).toBe("Original");
+      expect(updateComment(task.id, comment.id, "human", "u1", "Updated")).toMatchObject({
+        id: comment.id, content: "Updated", mentions: [],
+      });
+      expect(getCommentById(comment.id)?.content).toBe("Updated");
+      expect(getCommentById(other.id)?.content).toBe("Original");
     });
 
     it("returns null on a zero-match (wrong task, author or absent comment)", () => {

@@ -1,4 +1,11 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { createColumn } from "../repositories/column.js";
+import { createMission } from "../repositories/mission.js";
+import { createTask } from "../repositories/task.js";
+import { randomUUID } from "node:crypto";
+import { getDb } from "../db/index.js";
+import { createHabitat } from "../repositories/habitat.js";
+import { pulses, pulseCursors } from "../db/schema/index.js";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 let _insertValues: Record<string, unknown> = {};
 let _insertReturnAll: Array<Record<string, unknown>> = [];
@@ -69,62 +76,12 @@ function createMockDb() {
   };
 }
 
-vi.mock("../db/index.js", () => ({ getDb: () => createMockDb() }));
-vi.mock("../db/schema/index.js", () => ({
-  pulses: {
-    id: "id",
-    missionId: "mission_id",
-    habitatId: "habitat_id",
-    scope: "scope",
-    fromType: "from_type",
-    fromId: "from_id",
-    toType: "to_type",
-    toId: "to_id",
-    signalType: "signal_type",
-    subject: "subject",
-    body: "body",
-    taskId: "task_id",
-    replyToId: "reply_to_id",
-    linkedTaskId: "linked_task_id",
-    metadata: "metadata",
-    createdAt: "created_at",
-    pinned: "pinned",
-    isAuto: "is_auto",
-  },
-  pulseCursors: {
-    scopeKey: "scope_key",
-    readerType: "reader_type",
-    readerId: "reader_id",
-    scope: "scope",
-    lastCheckedAt: "last_checked_at",
-  },
+let realDb: typeof import("../db/index.js") | undefined;
+vi.mock("../db/index.js", () => ({
+  getDb: () => realDb ? realDb.getDb() : createMockDb(),
 }));
 
-const sqlMocks = vi.hoisted(() => {
-  const join = vi.fn((_items: unknown[], _sep: unknown) => ({ _type: "sqlJoin" }));
-  const fn = vi.fn((_strings: TemplateStringsArray, ..._values: unknown[]) => ({
-    _type: "sqlTemplate",
-  }));
-  (fn as any).join = join;
-  return { sql: fn };
-});
-
-vi.mock("drizzle-orm", async () => {
-  const actual = await vi.importActual("drizzle-orm");
-  return {
-    ...actual,
-    eq: vi.fn((_c, _v) => ({ _type: "eq" })),
-    and: vi.fn((..._c) => ({ _type: "and" })),
-    or: vi.fn((..._c) => ({ _type: "or" })),
-    gt: vi.fn((_c, _v) => ({ _type: "gt" })),
-    count: vi.fn(() => ({ _type: "count" })),
-    desc: vi.fn((_c) => ({ _type: "desc" })),
-    inArray: vi.fn((_c, _v) => ({ _type: "inArray" })),
-    sql: sqlMocks.sql,
-  };
-});
-
-vi.mock("uuid", () => ({ v4: vi.fn(() => "pulse-uuid") }));
+vi.mock("uuid", () => ({ v4: vi.fn(() => realDb ? randomUUID() : "pulse-uuid") }));
 
 import {
   createPulse,
@@ -168,7 +125,27 @@ function makeRow(overrides: Record<string, unknown> = {}) {
   };
 }
 
+async function seedPulseContext() {
+  realDb = await vi.importActual<typeof import("../db/index.js")>("../db/index.js");
+  await realDb.initTestDb();
+  const { id: habitatId } = createHabitat({ name: "Pulse tests" });
+  const { id: columnId } = createColumn({ habitatId, name: "Todo" });
+  const { id: missionId } = createMission({ habitatId, columnId, title: "Signals", createdBy: "tester" });
+  const task = createTask({ missionId, title: "Target", createdBy: "tester" });
+  const otherTask = createTask({ missionId, title: "Other", createdBy: "tester" });
+  const input = {
+    scope: "mission", habitatId, missionId, signalType: "blocker", subject: "Signal",
+    fromType: "human", fromId: "tester",
+  } as const;
+  return { missionId, task, otherTask, input };
+}
+
 describe("pulse repository", () => {
+  afterEach(() => {
+    realDb?.closeDb();
+    realDb = undefined;
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     _insertValues = {};
@@ -266,18 +243,22 @@ describe("pulse repository", () => {
       expect(r.id).toBe("pulse-uuid");
     });
 
-    it("validates defaults are applied", () => {
-      _insertReturnAll = [makeRow({ pinned: 0, is_auto: 0, body: "" })];
-      const r = createPulse(validMissionInput);
-      expect(r.body).toBe("");
-      expect(r.createdAt).toBeDefined();
+    it("validates defaults are applied", async () => {
+      const { input } = await seedPulseContext();
+      const pulse = createPulse(input);
+      expect(getPulseById(pulse.id)).toMatchObject({
+        body: "", createdAt: expect.any(String), isAuto: false, pinned: 0,
+      });
     });
   });
 
   describe("getPulseById", () => {
-    it("returns pulse when found", () => {
-      _selectAllResult = [makeRow()];
-      expect(getPulseById("p1")?.id).toBe("p1");
+    it("returns pulse when found", async () => {
+      const { input } = await seedPulseContext();
+      const other = createPulse({ ...input, subject: "Other" });
+      const target = createPulse(input);
+      expect(getPulseById(target.id)).toMatchObject({ id: target.id, subject: "Signal" });
+      expect(getPulseById(other.id)).toMatchObject({ id: other.id, subject: "Other" });
     });
     it("returns null when not found", () => {
       _selectAllResult = [];
@@ -286,11 +267,13 @@ describe("pulse repository", () => {
   });
 
   describe("getPulsesByMission", () => {
-    it("filters by signalType", () => {
-      _selectAllResult = [makeRow({ signal_type: "question" })];
-      _selectGetResult = { total: 1 };
-      const r = getPulsesByMission("m1", { signalType: "question" });
-      expect(r.pulses[0].signalType).toBe("question");
+    it("filters by signalType", async () => {
+      const { input, missionId } = await seedPulseContext();
+      createPulse(input);
+      const target = createPulse({ ...input, signalType: "question" });
+      const result = getPulsesByMission(missionId, { signalType: "question" });
+      expect(result.total).toBe(1);
+      expect(result.pulses.map(pulse => pulse.id)).toEqual([target.id]);
     });
     it("returns experience-signal pulses (v0.20 widening)", () => {
       _selectAllResult = [makeRow({ signal_type: "experience" })];
@@ -298,11 +281,14 @@ describe("pulse repository", () => {
       const r = getPulsesByMission("m1", { signalType: "experience" });
       expect(r.pulses[0].signalType).toBe("experience");
     });
-    it("filters by taskId for task-scoped timeline summaries", () => {
-      _selectAllResult = [makeRow({ signal_type: "experience", task_id: "task-42" })];
-      _selectGetResult = { total: 1 };
-      const r = getPulsesByMission("m1", { signalType: "experience", taskId: "task-42" });
-      expect(r.pulses[0].taskId).toBe("task-42");
+    it("filters by taskId for task-scoped timeline summaries", async () => {
+      const { input, missionId, task, otherTask } = await seedPulseContext();
+      const target = createPulse({ ...input, signalType: "experience", taskId: task.id });
+      createPulse({ ...input, signalType: "experience", taskId: otherTask.id });
+      createPulse({ ...input, taskId: task.id });
+      const result = getPulsesByMission(missionId, { signalType: "experience", taskId: task.id });
+      expect(result.total).toBe(1);
+      expect(result.pulses.map(pulse => pulse.id)).toEqual([target.id]);
     });
     it("returns empty when no pulses", () => {
       _selectAllResult = [];
@@ -359,16 +345,22 @@ describe("pulse repository", () => {
   });
 
   describe("getHighlightPulses", () => {
-    it("returns top directive/blocker pulses", () => {
-      _selectAllResult = [makeRow({ signal_type: "blocker" })];
-      const r = getHighlightPulses("m1");
-      expect(r).toHaveLength(1);
-      expect(r[0].signalType).toBe("blocker");
+    it("returns top directive/blocker pulses", async () => {
+      const { input, missionId } = await seedPulseContext();
+      getDb().insert(pulses).values([
+        { ...input, id: "older", createdAt: "2025-01-01" },
+        { ...input, id: "newer", signalType: "directive", createdAt: "2025-01-02" },
+        { ...input, id: "excluded", signalType: "question", createdAt: "2025-01-03" },
+      ]).run();
+      expect(getHighlightPulses(missionId).map(pulse => pulse.id)).toEqual(["newer", "older"]);
     });
-    it("includes targeted pulses with reader info", () => {
-      _selectAllResult = [makeRow({ signal_type: "directive" })];
-      const r = getHighlightPulses("m1", "human", "u1");
-      expect(r).toHaveLength(1);
+    it("keeps Mission highlights when reader info is supplied", async () => {
+      const { input, missionId } = await seedPulseContext();
+      const directive = createPulse({ ...input, signalType: "directive", toType: "human", toId: "u1" });
+      createPulse({ ...input, signalType: "question", toType: "human", toId: "u1" });
+      const other = createPulse({ ...input, toType: "human", toId: "u2" });
+      expect(getHighlightPulses(missionId, "human", "u1").map(pulse => pulse.id).sort())
+        .toEqual([directive.id, other.id].sort());
     });
     it("returns empty when no highlights", () => {
       _selectAllResult = [];
@@ -377,9 +369,14 @@ describe("pulse repository", () => {
   });
 
   describe("getLatestSummaryPulse", () => {
-    it("returns latest non-auto pulse", () => {
-      _selectAllResult = [makeRow()];
-      expect(getLatestSummaryPulse("m1")?.id).toBe("p1");
+    it("returns latest non-auto pulse", async () => {
+      const { input, missionId } = await seedPulseContext();
+      getDb().insert(pulses).values([
+        { ...input, id: "older", createdAt: "2025-01-01" },
+        { ...input, id: "latest", createdAt: "2025-01-02" },
+        { ...input, id: "auto", isAuto: true, createdAt: "2025-01-03" },
+      ]).run();
+      expect(getLatestSummaryPulse(missionId)?.id).toBe("latest");
     });
     it("returns null when no non-auto pulses", () => {
       _selectAllResult = [];
@@ -388,24 +385,40 @@ describe("pulse repository", () => {
   });
 
   describe("getNewPulseCount", () => {
-    it("returns count since timestamp", () => {
-      _selectAllResult = [{ total: 5 }];
-      expect(getNewPulseCount("m1", "2025-01-01T00:00:00Z")).toBe(5);
+    it("returns count since timestamp", async () => {
+      const { input, missionId } = await seedPulseContext();
+      getDb().insert(pulses).values([
+        { ...input, id: "older", createdAt: "2025-01-01" },
+        { ...input, id: "equal", createdAt: "2025-01-02" },
+        { ...input, id: "after", createdAt: "2025-01-03" },
+      ]).run();
+      expect(getNewPulseCount(missionId, "2025-01-02")).toBe(1);
     });
   });
 
   describe("getReplies", () => {
-    it("returns replies ordered by newest", () => {
-      _selectAllResult = [makeRow({ id: "p2", reply_to_id: "p1" })];
-      expect(getReplies("p1")).toHaveLength(1);
-      expect(getReplies("p1")[0].id).toBe("p2");
+    it("returns replies ordered by newest", async () => {
+      const { input } = await seedPulseContext();
+      const parent = createPulse(input);
+      const other = createPulse(input);
+      getDb().insert(pulses).values([
+        { ...input, id: "first", replyToId: parent.id, createdAt: "2025-01-01" },
+        { ...input, id: "second", replyToId: parent.id, createdAt: "2025-01-02" },
+        { ...input, id: "unrelated", replyToId: other.id, createdAt: "2025-01-03" },
+      ]).run();
+      expect(getReplies(parent.id).map(pulse => pulse.id)).toEqual(["second", "first"]);
     });
   });
 
   describe("updateLinkedTask", () => {
-    it("updates linked task on pulse", () => {
-      updateLinkedTask("p1", "t1");
-      expect(_updateRun).toHaveBeenCalled();
+    it("updates linked task on pulse", async () => {
+      const { input, task } = await seedPulseContext();
+      const target = createPulse(input);
+      const other = createPulse(input);
+      expect(getPulseById(target.id)?.linkedTaskId).toBeNull();
+      updateLinkedTask(target.id, task.id);
+      expect(getPulseById(target.id)?.linkedTaskId).toBe(task.id);
+      expect(getPulseById(other.id)?.linkedTaskId).toBeNull();
     });
   });
 
@@ -421,9 +434,20 @@ describe("pulse repository", () => {
   });
 
   describe("updateCursor", () => {
-    it("upserts cursor", () => {
-      updateCursor("m1", "human", "u1", "mission");
-      expect(_insertRun).toHaveBeenCalled();
+    it("upserts cursor", async () => {
+      const { missionId } = await seedPulseContext();
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        vi.setSystemTime(new Date("2025-01-01T00:00:00.000Z"));
+        updateCursor(missionId, "human", "u1", "mission");
+        expect(getCursor(missionId, "human", "u1")).toBe("2025-01-01T00:00:00.000Z");
+        vi.setSystemTime(new Date("2025-01-02T00:00:00.000Z"));
+        updateCursor(missionId, "human", "u1", "mission");
+        expect(getCursor(missionId, "human", "u1")).toBe("2025-01-02T00:00:00.000Z");
+        expect(getDb().select().from(pulseCursors).all()).toHaveLength(1);
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 

@@ -15,7 +15,6 @@ import {
   AUDIT_QUERY_ENTITY_TYPES,
   DEFAULT_AUDIT_QUERY_ENTITY_TYPES,
 } from "@orcy/shared";
-import { assertCatalogCoverage } from "../services/auditProjection/catalog.js";
 import {
   learningLoopPolicies,
   extractionWorkItems,
@@ -228,11 +227,6 @@ describe("Learning Loop ledger — migration and schema", () => {
     expect(DEFAULT_AUDIT_QUERY_ENTITY_TYPES).not.toContain("extraction_work_item");
     expect(DEFAULT_AUDIT_QUERY_ENTITY_TYPES).not.toContain("extraction_attempt");
     expect(DEFAULT_AUDIT_QUERY_ENTITY_TYPES).not.toContain("extracted_finding");
-  });
-
-  it("catalog coverage assertion still passes (no unclaimed query entity types)", () => {
-    // This will throw if any AUDIT_QUERY_ENTITY_TYPES member has no collector.
-    expect(() => assertCatalogCoverage()).not.toThrow();
   });
 });
 

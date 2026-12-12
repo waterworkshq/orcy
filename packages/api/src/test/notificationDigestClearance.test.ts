@@ -167,25 +167,6 @@ describe("notificationDigestService", () => {
     const relevant = results.filter((r) => r.habitatId === habitat.id);
     expect(relevant.every((r) => r.deliveriesGrouped === 0)).toBe(true);
   });
-
-  it("handles `shouldProcessAtThisTime` returning false gracefully", () => {
-    const habitat = setupHabitat();
-    subscriptionRepo.createSubscription({
-      habitatId: habitat.id,
-      scope: "recipient_override",
-      recipientType: "human",
-      recipientId: "user-1",
-      eventType: "task.assigned",
-      cadence: "weekly",
-      channels: ["in_app"],
-      localSendTime: new Date().toISOString().slice(11, 16),
-    });
-    createEventDeliveryPair(habitat.id, "human", "user-1");
-
-    const results = generateAllDigests();
-    // Should not throw
-    expect(results.length).toBeGreaterThanOrEqual(0);
-  });
 });
 
 describe("notificationClearanceService", () => {
@@ -254,7 +235,7 @@ describe("notificationClearanceService", () => {
     expect(evt!.historySummary!.clearedAt).toBeDefined();
   });
 
-  it("admin clearance clears specific deliveries regardless of status", () => {
+  it("admin clearance clears a specified pending delivery", () => {
     const habitat = setupHabitat();
     const { delivery } = createEventDeliveryPair(habitat.id, "human", "user-1");
 
@@ -269,10 +250,11 @@ describe("notificationClearanceService", () => {
     const habitat = setupHabitat();
     const { delivery } = createEventDeliveryPair(habitat.id, "human", "user-1");
 
-    adminClearDeliveries([delivery.id]);
-    const second = adminClearDeliveries([delivery.id]);
-    // Should not double-count
-    expect(second.cleared).toBeGreaterThanOrEqual(0);
+    expect(adminClearDeliveries([delivery.id])).toMatchObject({ cleared: 1, errors: [] });
+    expect(deliveryRepo.getNotificationDeliveryById(delivery.id)?.status).toBe("cleared");
+
+    expect(adminClearDeliveries([delivery.id])).toMatchObject({ cleared: 0, errors: [] });
+    expect(deliveryRepo.getNotificationDeliveryById(delivery.id)?.status).toBe("cleared");
   });
 
   it("admin clearance handles non-existent delivery", () => {
@@ -321,12 +303,16 @@ describe("notificationClearanceService", () => {
       acknowledgedClearAfterDays: 1,
     });
     const { delivery } = createEventDeliveryPair(habitat.id, "human", "user-1");
+    expect(deliveryRepo.getActiveInbox(habitat.id, "human", "user-1").deliveries.map((row) => row.id))
+      .toEqual([delivery.id]);
     deliveryRepo.acknowledgeDelivery(delivery.id);
     const twoDaysAgo = new Date(Date.now() - 2 * 86400000).toISOString();
     deliveryRepo.batchUpdateDeliveryStatus([delivery.id], "acknowledged", {
       clearAfter: twoDaysAgo,
     });
     runScheduledClearance();
+
+    expect(deliveryRepo.getNotificationDeliveryById(delivery.id)?.status).toBe("cleared");
 
     const { deliveries } = deliveryRepo.getActiveInbox(habitat.id, "human", "user-1");
     expect(deliveries.every((d) => d.status !== "cleared")).toBe(true);

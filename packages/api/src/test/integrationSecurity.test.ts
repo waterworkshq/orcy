@@ -212,14 +212,13 @@ describe("integrationSecurity helpers", () => {
 
     it("uses raw bytes not re-serialized JSON", async () => {
       const { verifyGitHubHmac } = await import("../config/integrationSecurity.js");
-      const rawPayload = '{"key":"value","a":1}';
+      const rawPayload = '{ "key": "value", "a": 1 }';
       const secret = "secret";
       const sig = makeGitHubSignature(rawPayload, secret);
       expect(verifyGitHubHmac(rawPayload, sig, secret)).toBe(true);
       const reSerialized = JSON.stringify(JSON.parse(rawPayload));
-      if (rawPayload !== reSerialized) {
-        expect(verifyGitHubHmac(reSerialized, sig, secret)).toBe(false);
-      }
+      expect(reSerialized).not.toBe(rawPayload);
+      expect(verifyGitHubHmac(reSerialized, sig, secret)).toBe(false);
     });
   });
 
@@ -542,14 +541,14 @@ describe("Route-level webhook fail-closed behavior", () => {
   });
 
   describe("GitLab code-review webhook", () => {
-    it("rejects wrong token using constant-time comparison", async () => {
+    it("rejects a mismatched token", async () => {
       const { verifyGitLabToken } = await import("../config/integrationSecurity.js");
       expect(verifyGitLabToken("wrong-token", "actual-token")).toBe(false);
     });
   });
 
   describe("GitLab CI/CD webhook", () => {
-    it("rejects wrong token using constant-time comparison", async () => {
+    it("rejects a mismatched token", async () => {
       const { verifyGitLabToken } = await import("../config/integrationSecurity.js");
       expect(verifyGitLabToken("wrong-token", "ci-token")).toBe(false);
     });

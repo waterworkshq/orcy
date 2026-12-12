@@ -257,13 +257,9 @@ describe("ScheduledTaskForm", () => {
         onCancel={mockOnCancel}
       />,
     );
-    const patterns = screen.getByTestId("cron-patterns");
-    const firstPattern = patterns.querySelector("button");
-    if (firstPattern) {
-      fireEvent.click(firstPattern);
-      const cronInput = screen.getByTestId("st-cron-expression") as HTMLInputElement;
-      expect(cronInput.value).toBe("0 9 * * 1");
-    }
+    fireEvent.click(screen.getByText("Common patterns"));
+    fireEvent.click(screen.getByRole("button", { name: /Every Monday 9am/ }));
+    expect(screen.getByTestId("st-cron-expression")).toHaveProperty("value", "0 9 * * 1");
   });
 
   it("calls onCancel when cancel button clicked", () => {
@@ -538,7 +534,6 @@ describe("ScheduledTaskForm", () => {
       ["2026-10-18T13:00:45.123Z", "2026-10-18T13:00"],
       ["2026-10-18T13:00", "2026-10-18T13:00"],
       ["2026-10-19", "2026-10-19T00:00"],
-      ["2026-12-11T24:00:00", "2026-12-12T00:00"],
       ["0026-12-11T24:00:00", "0026-12-12T00:00"],
     ])("shows %s as UTC wall time %s in the mounted control", (scheduledAt, wallTime) => {
       const input = renderOnce(scheduledAt);

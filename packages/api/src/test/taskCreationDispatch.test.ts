@@ -19,7 +19,7 @@
  *
  * See the T4A ticket § "Phase 1 grounding" and "Contract invariants".
  */
-import { describe, expect, it, beforeEach, afterEach } from "vitest";
+import { describe, expect, it, beforeEach, afterEach, vi } from "vitest";
 import { closeDb, getDb, initTestDb } from "../db/index.js";
 import {
   taskCreationAttempts,
@@ -39,6 +39,14 @@ import {
   resolveDispatchAdapter,
   type DispatchTargetAdapter,
 } from "../services/taskCreationDispatchRegistry.js";
+
+import { createHabitat } from "../repositories/habitat.js";
+import { createColumn } from "../repositories/column.js";
+import { createMission } from "../repositories/mission.js";
+import { createTask } from "../repositories/taskCrud.js";
+import { registerCreationDispatchAdapters } from "../services/taskCreationDispatchAdapters.js";
+import { processEnvelopeDispatchWithClient } from "../services/taskCreationDispatchEngine.js";
+import { sseBroadcaster } from "../sse/broadcaster.js";
 
 beforeEach(async () => {
   await initTestDb();
@@ -320,27 +328,6 @@ describe("advanceDispatchTargetWithClient: attention retry", () => {
 // ---------------------------------------------------------------------------
 
 describe("advanceDispatchTargetWithClient: CAS guarantees", () => {
-  it("concurrent double-advance on the same target: only one transitioned, the other no_op", () => {
-    const db = getDb();
-    const targetId = seedEnvelopeWithTarget(db, "evt-double", "pending");
-
-    // First advance wins.
-    const first = advanceDispatchTargetWithClient(db, {
-      targetId,
-      outcome: "accepted",
-    });
-    expect(first.outcome).toBe("transitioned");
-
-    // Second advance on the now-accepted target loses (CAS state='pending'
-    // matches zero rows).
-    const second = advanceDispatchTargetWithClient(db, {
-      targetId,
-      outcome: "accepted",
-    });
-    expect(second.outcome).toBe("no_op");
-    expect(second.target.state).toBe("accepted");
-  });
-
   it("R5: a losing CAS reports no_op, not transitioned (classifies by SELECT changes(), not re-read)", () => {
     const db = getDb();
     const targetId = seedEnvelopeWithTarget(db, "evt-r5", "pending");
@@ -477,27 +464,68 @@ describe("DispatchTargetAdapter registry", () => {
     expect(resolved).toBe(second);
   });
 
-  it("adapter attempt outcomes carry the accepted/attention contract", async () => {
-    const kind = `outcome-${uuid()}`;
-    const acceptedAdapter: DispatchTargetAdapter = {
-      targetKind: kind,
-      attempt: async () => ({ outcome: "accepted" }),
-    };
-    registerDispatchAdapter(acceptedAdapter);
-    const adapter = resolveDispatchAdapter(kind)!;
-    expect((await adapter.attempt(null as never, null as never)).outcome).toBe("accepted");
+  it("dispatches through the registered client-stream adapter and persists failure then recovery", async () => {
+    const db = getDb();
+    const habitat = createHabitat({ name: "Client stream dispatch" });
+    const column = createColumn({ habitatId: habitat.id, name: "Todo", order: 0, requiresClaim: false });
+    const mission = createMission({
+      habitatId: habitat.id,
+      columnId: column.id,
+      title: "Client stream dispatch",
+      createdBy: "user-1",
+    });
+    const task = createTask({ missionId: mission.id, title: "Publish to clients", createdBy: "user-1" });
+    const attemptId = seedAttempt(db);
+    const eventId = "evt-client-stream";
+    seedEnvelope(db, eventId, attemptId);
+    db.update(taskCreationAttempts)
+      .set({ state: "published_pending_observation" })
+      .where(eq(taskCreationAttempts.id, attemptId))
+      .run();
+    db.update(taskCreationEnvelopes)
+      .set({ taskId: task.id, habitatId: habitat.id })
+      .where(eq(taskCreationEnvelopes.eventId, eventId))
+      .run();
+    const targetId = seedTarget(db, { eventId, targetKind: "client_stream" });
+    registerCreationDispatchAdapters();
 
-    const errKind = `err-${uuid()}`;
-    const attentionAdapter: DispatchTargetAdapter = {
-      targetKind: errKind,
-      attempt: async () => ({ outcome: "attention", error: "timeout" }),
-    };
-    registerDispatchAdapter(attentionAdapter);
-    const errAdapter = resolveDispatchAdapter(errKind)!;
-    const result = await errAdapter.attempt(null as never, null as never);
-    expect(result.outcome).toBe("attention");
-    if (result.outcome === "attention") {
-      expect(result.error).toBe("timeout");
+    const publish = vi.spyOn(sseBroadcaster, "publishToClients").mockImplementationOnce(() => {
+      throw new Error("SSE unavailable");
+    });
+    try {
+      const failed = await processEnvelopeDispatchWithClient(db, attemptId);
+      expect(failed).toMatchObject({
+        outcome: "dispatched",
+        observation: { outcome: "not_satisfiable" },
+      });
+      expect(listDispatchTargetsForEnvelopeWithClient(db, eventId)).toEqual([
+        expect.objectContaining({
+          id: targetId,
+          state: "attention",
+          lastError: "client_stream: SSE unavailable",
+          attemptCount: 1,
+          acceptedAt: null,
+        }),
+      ]);
+
+      const retried = await processEnvelopeDispatchWithClient(db, attemptId);
+      expect(retried).toMatchObject({ outcome: "dispatched", observation: { outcome: "advanced" } });
+      expect(publish).toHaveBeenCalledTimes(2);
+      expect(publish).toHaveBeenLastCalledWith(habitat.id, {
+        type: "task.created",
+        data: expect.objectContaining({ id: task.id }),
+      });
+      expect(listDispatchTargetsForEnvelopeWithClient(db, eventId)).toEqual([
+        expect.objectContaining({
+          id: targetId,
+          state: "accepted",
+          lastError: null,
+          attemptCount: 2,
+          acceptedAt: expect.any(String),
+        }),
+      ]);
+    } finally {
+      publish.mockRestore();
     }
   });
 });

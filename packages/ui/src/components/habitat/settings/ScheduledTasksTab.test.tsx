@@ -2,6 +2,7 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { ScheduledTaskForm } from './ScheduledTaskForm.js';
 import { ScheduledTasksTab } from './ScheduledTasksTab.js';
 
 const mockListScheduledTasks = vi.fn();
@@ -59,7 +60,7 @@ vi.mock('./ScheduledTasksList.js', () => ({
 }));
 
 vi.mock('./ScheduledTaskForm.js', () => ({
-  ScheduledTaskForm: ({ existing, templates: _templates, saving, onSave, onCancel }: any) => (
+  ScheduledTaskForm: vi.fn(({ existing, saving, onSave, onCancel }: any) => (
     <div data-testid="scheduled-task-form">
       <span>{existing ? 'Edit Form' : 'Create Form'}</span>
       <button onClick={() => onSave({
@@ -74,7 +75,7 @@ vi.mock('./ScheduledTaskForm.js', () => ({
       <button onClick={onCancel}>CancelForm</button>
       {saving && <span>Saving...</span>}
     </div>
-  ),
+  )),
 }));
 
 function renderWithQC(ui: React.ReactElement) {
@@ -113,20 +114,13 @@ const mockTask = {
 describe('ScheduledTasksTab', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(ScheduledTaskForm).mockReset();
     mockListScheduledTasks.mockResolvedValue({ scheduledTasks: [] });
     mockListTemplates.mockResolvedValue({ templates: [] });
   });
 
   afterEach(() => {
     cleanup();
-  });
-
-  it('renders the list component', async () => {
-    renderWithQC(<ScheduledTasksTab habitatId="b1" />);
-
-    await waitFor(() => {
-      expect(screen.getByTestId('scheduled-tasks-list')).toBeTruthy();
-    });
   });
 
   it('renders scheduled tasks from useScheduledTasks', async () => {
@@ -139,18 +133,32 @@ describe('ScheduledTasksTab', () => {
     });
   });
 
-  it('renders template options from useTemplates', async () => {
+  it('loads and selects a habitat template in the create form', async () => {
     mockListTemplates.mockResolvedValue({
-      templates: [{ id: 'tmpl-1', name: 'Sprint Template' }],
+      templates: [{
+        id: 'tmpl-1',
+        name: 'Sprint Template',
+        titlePattern: 'Sprint {{date}}',
+        descriptionPattern: 'Weekly sprint',
+        priority: 'medium',
+        labels: ['sprint'],
+        requiredDomain: null,
+      }],
     });
+    const actual = await vi.importActual<typeof import('./ScheduledTaskForm.js')>('./ScheduledTaskForm.js');
 
+    vi.mocked(ScheduledTaskForm).mockImplementation(actual.ScheduledTaskForm);
     renderWithQC(<ScheduledTasksTab habitatId="b1" />);
 
-    await waitFor(() => {
-      expect(screen.getByTestId('scheduled-tasks-list')).toBeTruthy();
-    });
-
+    expect(screen.getByTestId('scheduled-tasks-list')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'AddBtn' }));
     expect(mockListTemplates).toHaveBeenCalledWith('b1');
+
+    const option = await screen.findByRole('option', { name: 'Sprint Template' });
+    expect(option).toHaveProperty('value', 'tmpl-1');
+    fireEvent.change(screen.getByLabelText('Template (optional)'), { target: { value: 'tmpl-1' } });
+    expect(option).toHaveProperty('selected', true);
+    expect(screen.getByTestId('st-mission-title')).toHaveProperty('value', 'Sprint {{date}}');
   });
 
   it('shows form when Add is clicked', async () => {

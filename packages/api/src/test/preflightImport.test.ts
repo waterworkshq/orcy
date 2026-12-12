@@ -9,7 +9,6 @@
  * Coverage:
  *   - Happy path (v3 manifest → reserve → preflight → PreparedImport).
  *   - v1 + v2 happy paths (via M2's adapter).
- *   - Dormancy gate (`ORCY_CREATION_PUBLICATION_ENABLED=false` → feature_disabled).
  *   - Version rejection (unknown version → UnknownManifestVersion).
  *   - Authority violations (3 distinct checks separately):
  *       (b1) legacy v1/v2 + `identityPolicy:"restore"` → legacy_restore_forbidden.
@@ -66,25 +65,14 @@ import type {
 } from "../services/importManifest/types.js";
 
 // ---------------------------------------------------------------------------
-// Setup — cutover flag handling per the established pattern.
+// Setup
 // ---------------------------------------------------------------------------
-
-const CUTOVER_FLAG = "ORCY_CREATION_PUBLICATION_ENABLED";
-let originalFlag: string | undefined;
 
 beforeEach(async () => {
   await initTestDb();
-  originalFlag = process.env[CUTOVER_FLAG];
-  // Default: flag ON — most tests exercise the new manifest path.
-  process.env[CUTOVER_FLAG] = "true";
 });
 
-afterEach(async () => {
-  if (originalFlag !== undefined) {
-    process.env[CUTOVER_FLAG] = originalFlag;
-  } else {
-    delete process.env[CUTOVER_FLAG];
-  }
+afterEach(() => {
   closeDb();
 });
 
@@ -327,19 +315,6 @@ describe("detectAndAdaptInput — version detection", () => {
 
   it("throws UnknownManifestVersion for missing version", () => {
     expect(() => detectAndAdaptInput({ exportedAt: EXPORTED_AT })).toThrow(UnknownManifestVersion);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// 2. Dormancy gate
-// ---------------------------------------------------------------------------
-
-describe("prepareImport — dormancy gate", () => {
-  it("proceeds past the dormancy gate when the flag is 'true'", () => {
-    process.env[CUTOVER_FLAG] = "true";
-    const result = prepareImport(v3Input(v3Manifest()));
-    // Should NOT be feature_disabled — either prepared or rejected_preflight.
-    expect(result.outcome).not.toBe("feature_disabled");
   });
 });
 

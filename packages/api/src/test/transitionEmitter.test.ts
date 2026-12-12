@@ -115,11 +115,6 @@ describe("TransitionEmitter", () => {
   });
 
   describe("debounce flag", () => {
-    it("defaults to disabled", () => {
-      setRecalcDebounceEnabled(false);
-      expect(isRecalcDebounceEnabled()).toBe(false);
-    });
-
     it("can be toggled", () => {
       setRecalcDebounceEnabled(true);
       expect(isRecalcDebounceEnabled()).toBe(true);
@@ -128,23 +123,32 @@ describe("TransitionEmitter", () => {
     });
 
     it("coalesces rapid transitions to one recalc per mission when enabled", () => {
-      setRecalcDebounceEnabled(true);
-      const task = makeTask();
-      const recalcSpy = missionService.recalculateMissionStatus as ReturnType<typeof vi.fn>;
+      vi.useFakeTimers();
+      try {
+        setRecalcDebounceEnabled(true);
+        const task = makeTask();
+        const recalcSpy = missionService.recalculateMissionStatus as ReturnType<typeof vi.fn>;
 
-      emitTransition("task-1", "completed", "hab-1", { ...baseCtx(), task, newStatus: "done" });
-      emitTransition("task-2", "completed", "hab-1", {
-        ...baseCtx(),
-        task: { ...task, id: "task-2" },
-        newStatus: "done",
-      });
-      emitTransition("task-3", "completed", "hab-1", {
-        ...baseCtx(),
-        task: { ...task, id: "task-3" },
-        newStatus: "done",
-      });
+        emitTransition("task-1", "completed", "hab-1", { ...baseCtx(), task, newStatus: "done" });
+        emitTransition("task-2", "completed", "hab-1", {
+          ...baseCtx(),
+          task: { ...task, id: "task-2" },
+          newStatus: "done",
+        });
+        emitTransition("task-3", "completed", "hab-1", {
+          ...baseCtx(),
+          task: { ...task, id: "task-3" },
+          newStatus: "done",
+        });
 
-      expect(recalcSpy).not.toHaveBeenCalled();
+        vi.advanceTimersByTime(99);
+        expect(recalcSpy).not.toHaveBeenCalled();
+        vi.advanceTimersByTime(1);
+        expect(recalcSpy).toHaveBeenCalledExactlyOnceWith("mission-1");
+      } finally {
+        setRecalcDebounceEnabled(false);
+        vi.useRealTimers();
+      }
     });
 
     it("runs recalc immediately per transition when debounce disabled", () => {
@@ -283,14 +287,6 @@ describe("TransitionEmitter", () => {
         ...baseCtx({ task, oldStatus: "in_progress", newStatus: "in_progress" }),
       });
       expect(missionService.recalculateMissionStatus).not.toHaveBeenCalled();
-    });
-
-    it("runs recalc for 'conditional' when status changed", () => {
-      const task = makeTask({ status: "done" });
-      emitTransition("task-1", "updated", "hab-1", {
-        ...baseCtx({ task, oldStatus: "in_progress", newStatus: "done" }),
-      });
-      expect(missionService.recalculateMissionStatus).toHaveBeenCalled();
     });
 
     it("logs error when wrapped recalc throws (does not propagate)", () => {
@@ -616,41 +612,5 @@ describe("TransitionEmitter", () => {
       });
       expect(missionService.recalculateMissionStatus).not.toHaveBeenCalled();
     });
-  });
-});
-
-describe("TransitionEmitter: action coverage", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    setRecalcDebounceEnabled(false);
-    (taskRepo.getTaskById as ReturnType<typeof vi.fn>).mockReturnValue(makeTask());
-    (taskRepo.getHabitatIdForTask as ReturnType<typeof vi.fn>).mockReturnValue("hab-1");
-    (missionService.recalculateMissionStatus as ReturnType<typeof vi.fn>).mockReset();
-  });
-
-  const allActions: TaskAction[] = [
-    "claimed",
-    "started",
-    "submitted",
-    "approved",
-    "rejected",
-    "completed",
-    "released",
-    "failed",
-    "created",
-    "updated",
-    "deleted",
-    "delegated",
-    "claimed_delegated",
-    "retry_scheduled",
-    "retry_executed",
-    "escalated",
-  ];
-
-  it.each(allActions)("handles %s action without throwing", (action) => {
-    const task = makeTask();
-    expect(() => {
-      emitTransition("task-1", action, "hab-1", baseCtx({ task }));
-    }).not.toThrow();
   });
 });

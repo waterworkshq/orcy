@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { render, cleanup } from '@testing-library/react';
+import { render, cleanup, screen, fireEvent } from '@testing-library/react';
+import '@testing-library/jest-dom/vitest';
 import { GlassToaster } from './Toast.js';
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
 import { toast } from 'sonner';
+import { notify } from '../../lib/toast.js';
 
 const cssPath = resolve(__dirname, '../../styles/design-system.css');
 const cssContent = readFileSync(cssPath, 'utf-8');
@@ -21,10 +23,13 @@ describe('GlassToaster', () => {
     expect(section!.getAttribute('aria-label')).toContain('Notifications');
   });
 
-  it('uses top-right position', () => {
+  it('uses top-right position', async () => {
     render(<GlassToaster />);
-    const section = document.querySelector('section[aria-label]');
-    expect(section).toBeTruthy();
+    notify.success('Position check');
+    const message = await screen.findByText('Position check');
+    const list = message.closest('[data-sonner-toaster]');
+    expect(list).toHaveAttribute('data-y-position', 'top');
+    expect(list).toHaveAttribute('data-x-position', 'right');
   });
 });
 
@@ -75,10 +80,6 @@ describe('Toast CSS — type-specific border colors', () => {
 });
 
 describe('Toast CSS — progress bar', () => {
-  it('.glass-toast-progress class exists', () => {
-    expect(cssContent).toContain('.glass-toast-progress');
-  });
-
   it('.glass-toast-progress has linear animation', () => {
     const block = cssContent.match(/\.glass-toast-progress\s*\{[^}]+\}/);
     expect(block).toBeTruthy();
@@ -95,10 +96,6 @@ describe('Toast CSS — progress bar', () => {
 });
 
 describe('Toast CSS — slide-in animation from right', () => {
-  it('toast-slide-in keyframes exist', () => {
-    expect(cssContent).toContain('@keyframes toast-slide-in');
-  });
-
   it('toast-slide-in animates from translateX(100%) to translateX(0)', () => {
     const keyframes = cssContent.match(/@keyframes toast-slide-in\s*\{[^}]+\}[^}]*\}/);
     expect(keyframes).toBeTruthy();
@@ -126,51 +123,68 @@ describe('Toast CSS — action button styling', () => {
 });
 
 describe('Toast CSS — reduced motion', () => {
+  const reducedMotion = cssContent.match(/^@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{([\s\S]*?)^\}/m)?.[1];
+
   it('reduced motion disables toast animation', () => {
-    const reducedSection = cssContent.match(/@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*?\.glass-toast\s*\{[^}]+\}/);
-    expect(reducedSection).toBeTruthy();
-    expect(reducedSection![0]).toContain('animation: none');
+    const rule = reducedMotion?.match(/^\s*\.glass-toast\s*\{([^}]+)\}/m)?.[1];
+    expect(rule).toMatch(/(?:^|;)\s*animation:\s*none\s*;/);
   });
 
   it('reduced motion disables progress bar animation', () => {
-    const reducedSection = cssContent.match(/@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*?\.glass-toast-progress\s*\{[^}]+\}/);
-    expect(reducedSection).toBeTruthy();
-    expect(reducedSection![0]).toContain('animation: none');
+    const rule = reducedMotion?.match(/^\s*\.glass-toast-progress\s*\{([^}]+)\}/m)?.[1];
+    expect(rule).toMatch(/(?:^|;)\s*animation:\s*none\s*;/);
   });
 });
 
 describe('Toast — action button support via notify', () => {
-  it('notify accepts action option without error', async () => {
-    const { notify } = await import('../../lib/toast.js');
-    const action = { label: 'Undo', onClick: vi.fn() };
-    expect(() => notify.success('Test', { action })).not.toThrow();
+  afterEach(() => {
+    cleanup();
+    toast.dismiss();
   });
 
-  it('notify accepts description option without error', async () => {
-    const { notify } = await import('../../lib/toast.js');
-    expect(() => notify.info('Test', { description: 'desc' })).not.toThrow();
+  it('renders and invokes the action forwarded by notify.success', async () => {
+    render(<GlassToaster />);
+    const onClick = vi.fn();
+    notify.success('Action check', { action: { label: 'Undo', onClick } });
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
+
+    expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders the description forwarded by notify.info', async () => {
+    render(<GlassToaster />);
+    notify.info('Description check', { description: 'Details for the notification' });
+
+    expect(await screen.findByText('Details for the notification')).toBeInTheDocument();
   });
 });
 
 describe('Toast — auto-dismiss duration', () => {
-  it('default duration is 5000ms', async () => {
-    const { notify } = await import('../../lib/toast.js');
+  it('default duration is 5000ms', () => {
     const id = notify.success('Test');
-    expect(id).toBeTruthy();
-    toast.dismiss(id);
+    try {
+      expect(toast.getToasts()).toContainEqual(expect.objectContaining({ id, duration: 5000 }));
+    } finally {
+      toast.dismiss(id);
+    }
   });
 
-  it('error defaults to 10000ms', async () => {
-    const { notify } = await import('../../lib/toast.js');
+  it('error defaults to 10000ms', () => {
     const id = notify.error('Test');
-    expect(id).toBeTruthy();
-    toast.dismiss(id);
+    try {
+      expect(toast.getToasts()).toContainEqual(expect.objectContaining({ id, duration: 10000 }));
+    } finally {
+      toast.dismiss(id);
+    }
   });
 
-  it('warning defaults to 7000ms', async () => {
-    const { notify } = await import('../../lib/toast.js');
+  it('warning defaults to 7000ms', () => {
     const id = notify.warning('Test');
-    expect(id).toBeTruthy();
-    toast.dismiss(id);
+    try {
+      expect(toast.getToasts()).toContainEqual(expect.objectContaining({ id, duration: 7000 }));
+    } finally {
+      toast.dismiss(id);
+    }
   });
 });

@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, expectTypeOf } from "vitest";
 import {
   workflowGateEvaluator,
   actionToGateType,
@@ -9,6 +9,17 @@ import type {
 } from "../services/workflow/workflowGateEvaluator.js";
 import type { WorkflowGateRecord } from "../services/workflow/workflowGateStore.js";
 import type { Pulse } from "../repositories/pulse.js";
+
+import { eq } from "drizzle-orm";
+import { closeDb, getDb, initTestDb } from "../db/index.js";
+import { taskWorkflowGates } from "../db/schema/index.js";
+import { createAutomationRule } from "../repositories/automationRule.js";
+import { createColumn } from "../repositories/column.js";
+import { createHabitat } from "../repositories/habitat.js";
+import { createMission } from "../repositories/mission.js";
+import { createTask } from "../repositories/taskCrud.js";
+import { notifyAutomationRunCompleted } from "../services/automationExecutor.js";
+import { attachWorkflow, initWorkflowService } from "../services/workflowService.js";
 
 const alwaysTrue: GateConditionChecker = () => true;
 const alwaysFalse: GateConditionChecker = () => false;
@@ -98,13 +109,6 @@ describe("evaluateLifecycleTrigger", () => {
     habitatId: "h1",
   };
 
-  it("returns satisfy for matching unsatisfied gate", () => {
-    const gates = [makeGate({ id: "g1", satisfied: false })];
-    const decisions = workflowGateEvaluator.evaluateLifecycleTrigger(gates, trigger, alwaysTrue);
-    expect(decisions).toHaveLength(1);
-    expect(decisions[0].status).toBe("satisfy");
-  });
-
   it("returns skip(already_satisfied) for satisfied gate before condition evaluation", () => {
     const gates = [makeGate({ id: "g1", satisfied: true, condition: { type: "always" as const } })];
     const decisions = workflowGateEvaluator.evaluateLifecycleTrigger(gates, trigger, alwaysFalse);
@@ -151,19 +155,6 @@ describe("evaluateLifecycleTrigger", () => {
 });
 
 describe("evaluatePulseTrigger", () => {
-  it("returns satisfy when signalType matches", () => {
-    const gates = [
-      makeGate({
-        id: "g1",
-        gateType: "on_signal",
-        matchConfig: { signalType: "blocker", matchScope: "task" },
-      }),
-    ];
-    const pulse = makePulse({ signalType: "blocker", taskId: "task-up" });
-    const decisions = workflowGateEvaluator.evaluatePulseTrigger(gates, pulse, alwaysTrue);
-    expect(satisfyDecisions(decisions)).toHaveLength(1);
-  });
-
   it("returns skip(signal_mismatch) when signalType does not match", () => {
     const gates = [
       makeGate({
@@ -331,8 +322,72 @@ describe("evaluateAutomationTrigger", () => {
     habitatId: "h1",
   };
 
-  it("has no condition checker parameter (2-parameter signature)", () => {
-    expect(workflowGateEvaluator.evaluateAutomationTrigger.length).toBe(2);
+  it("matches automation runs without evaluating lifecycle gate conditions", async () => {
+    expectTypeOf<Parameters<typeof workflowGateEvaluator.evaluateAutomationTrigger>>().toEqualTypeOf<
+      [WorkflowGateRecord[], {
+        run: { id: string; targetType: string | null; targetId: string | null };
+        rule: { id: string };
+        outcome: string;
+        habitatId: string;
+      }]
+    >();
+    await initTestDb();
+    try {
+      initWorkflowService();
+      const habitatId = createHabitat({ name: "Automation gate habitat" }).id;
+      const columnId = createColumn({ habitatId, name: "Todo", order: 0 }).id;
+      const missionId = createMission({
+        habitatId, columnId, title: "Automation gate mission", createdBy: "test",
+      }).id;
+      const upstream = createTask({ missionId, title: "Upstream", createdBy: "test" });
+      const downstream = createTask({ missionId, title: "Downstream", createdBy: "test" });
+      const rule = createAutomationRule({
+        habitatId,
+        name: "Gate rule",
+        trigger: { type: "event", eventType: "task.created" },
+        actions: [],
+        createdBy: "test",
+      });
+      attachWorkflow(missionId, habitatId, {
+        gates: [{
+          upstreamTaskKey: upstream.id,
+          downstreamTaskKey: downstream.id,
+          gateType: "on_automation",
+          matchConfig: { ruleId: rule.id, matchScope: "task", outcome: "succeeded" },
+          condition: { type: "not", child: { type: "always" } },
+        }],
+      }, {}, "test");
+      const gates = () => getDb()
+        .select({ satisfied: taskWorkflowGates.satisfied, eventId: taskWorkflowGates.satisfiedByEventId })
+        .from(taskWorkflowGates)
+        .where(eq(taskWorkflowGates.downstreamTaskId, downstream.id))
+        .all();
+      const run: Parameters<typeof notifyAutomationRunCompleted>[0]["run"] = {
+        id: "run-1",
+        ruleId: rule.id,
+        habitatId,
+        triggerType: "task.created",
+        triggerEventId: null,
+        targetType: "task",
+        targetId: downstream.id,
+        fingerprint: "workflow-gate-run",
+        status: "succeeded",
+        skipReason: null,
+        conditionResult: null,
+        actionResults: [],
+        metadata: null,
+        startedAt: "2026-01-01T00:00:00Z",
+        finishedAt: "2026-01-01T00:00:01Z",
+      };
+      notifyAutomationRunCompleted({ run, rule, outcome: "succeeded", habitatId });
+      expect(gates()).toEqual([{ satisfied: false, eventId: null }]);
+
+      const matchingRun = { ...run, id: "run-2", targetId: upstream.id };
+      notifyAutomationRunCompleted({ run: matchingRun, rule, outcome: "succeeded", habitatId });
+      expect(gates()).toEqual([{ satisfied: true, eventId: matchingRun.id }]);
+    } finally {
+      closeDb();
+    }
   });
 
   it("returns satisfy when ruleId matches", () => {

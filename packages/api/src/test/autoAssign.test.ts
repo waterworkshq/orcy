@@ -107,6 +107,7 @@ describe('getAgentActiveTaskCount', () => {
     const task2 = createTestTask('task2');
     taskRepo.claimTask(task1.id, agent.id);
     taskRepo.claimTask(task2.id, agent.id);
+    expect(taskRepo.startTask(task2.id, agent.id)?.status).toBe('in_progress');
     expect(getAgentActiveTaskCount(agent.id)).toBe(2);
   });
 });
@@ -247,8 +248,7 @@ describe('selectAgentLeastLoaded', () => {
       { id: a2.id, name: 'a2', domain: 'backend', capabilities: [], status: 'idle', lastHeartbeat: new Date().toISOString(), activeTaskCount: 0 },
     ];
 
-    const selected = selectAgentLeastLoaded(agentList);
-    expect(selected!.id).toBe(a1.id);
+    expect(selectAgentLeastLoaded(agentList.toReversed())?.id).toBe(a1.id);
   });
 });
 
@@ -407,13 +407,21 @@ describe('assignTask', () => {
   });
 
   it('respects domain match requirement', () => {
-    createTestAgent('frontend-agent', 'frontend');
+    const { agent: frontend } = createTestAgent('frontend-agent', 'frontend');
     const { agent: backendAgent } = createTestAgent('backend-agent', 'backend');
 
     const task = createTestTask('t', { requiredDomain: 'backend' });
     habitatRepo.updateHabitat(habitatId, {
-      autoAssignSettings: { enabled: true, strategy: 'best_match', maxTasksPerAgent: 5, requireDomainMatch: true, requireCapabilityMatch: false, excludeOfflineAgents: true },
+      autoAssignSettings: { enabled: true, strategy: 'least_loaded', maxTasksPerAgent: 5, requireDomainMatch: true, requireCapabilityMatch: false, excludeOfflineAgents: true },
     });
+    const existing = createTestTask('existing work');
+    expect(taskRepo.claimTask(existing.id, backendAgent.id)).toMatchObject({ success: true, task: { status: 'claimed' } });
+    const settings = getAutoAssignSettings(habitatId);
+    const unfiltered = getEligibleAgents(habitatId, task, {
+      ...settings, requireDomainMatch: false, requireCapabilityMatch: false,
+    });
+    expect(selectAgentLeastLoaded(unfiltered)?.id).toBe(frontend.id);
+
     const result = assignTask(task.id, habitatId);
     expect(result.success).toBe(true);
     expect(result.agentId).toBe(backendAgent.id);
@@ -421,12 +429,20 @@ describe('assignTask', () => {
 
   it('respects capability match requirement', () => {
     const { agent: tsAgent } = createTestAgent('ts-agent', 'backend', ['typescript']);
-    createTestAgent('py-agent', 'backend', ['python']);
+    const { agent: python } = createTestAgent('py-agent', 'backend', ['python']);
 
     const task = createTestTask('t', { requiredCapabilities: ['typescript'] });
     habitatRepo.updateHabitat(habitatId, {
-      autoAssignSettings: { enabled: true, strategy: 'best_match', maxTasksPerAgent: 5, requireDomainMatch: false, requireCapabilityMatch: true, excludeOfflineAgents: true },
+      autoAssignSettings: { enabled: true, strategy: 'least_loaded', maxTasksPerAgent: 5, requireDomainMatch: false, requireCapabilityMatch: true, excludeOfflineAgents: true },
     });
+    const existing = createTestTask('existing work');
+    expect(taskRepo.claimTask(existing.id, tsAgent.id)).toMatchObject({ success: true, task: { status: 'claimed' } });
+    const settings = getAutoAssignSettings(habitatId);
+    const unfiltered = getEligibleAgents(habitatId, task, {
+      ...settings, requireDomainMatch: false, requireCapabilityMatch: false,
+    });
+    expect(selectAgentLeastLoaded(unfiltered)?.id).toBe(python.id);
+
     const result = assignTask(task.id, habitatId);
     expect(result.success).toBe(true);
     expect(result.agentId).toBe(tsAgent.id);

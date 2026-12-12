@@ -1,3 +1,8 @@
+import Fastify from 'fastify';
+import { installAuthPolicy } from '../authPolicy.js';
+import { registerErrorHandler } from '../errors/plugin.js';
+import { sseRoutes } from '../routes/sse.js';
+import { sseBroadcaster } from '../sse/broadcaster.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { initTestDb, closeDb, getDb } from '../db/index.js';
 import { mockRequest, mockReply } from './factories/mockRequest.js';
@@ -43,16 +48,13 @@ describe('Realtime Auth Middleware', () => {
   describe('authenticateRealtime', () => {
     it('rejects anonymous requests with no credentials', async () => {
       const { authenticateRealtime } = await import('../middleware/realtimeAuth.js');
-      const { request, reply, sent } = mockReqRes();
-      try {
-        await authenticateRealtime(request, reply);
-      } catch (err) {
-        expect(isAppError(err)).toBe(true);
-        if (isAppError(err)) {
-          expect(err.statusCode).toBe(401);
-          expect(err.message).toBe('Missing authentication token');
-        }
-      }
+      const { request, reply } = mockReqRes();
+      const denial = authenticateRealtime(request, reply);
+      await expect(denial).rejects.toSatisfy(isAppError);
+      await expect(denial).rejects.toMatchObject({
+        statusCode: 401,
+        message: 'Missing authentication token',
+      });
     });
 
     it('authenticates via agent API key header', async () => {
@@ -72,18 +74,15 @@ describe('Realtime Auth Middleware', () => {
 
     it('rejects invalid agent API key', async () => {
       const { authenticateRealtime } = await import('../middleware/realtimeAuth.js');
-      const { request, reply, sent } = mockReqRes({
+      const { request, reply } = mockReqRes({
         headers: { 'x-agent-api-key': 'invalid-key-12345' },
       });
-      try {
-        await authenticateRealtime(request, reply);
-      } catch (err) {
-        expect(isAppError(err)).toBe(true);
-        if (isAppError(err)) {
-          expect(err.statusCode).toBe(401);
-          expect(err.message).toBe('Invalid agent API key');
-        }
-      }
+      const denial = authenticateRealtime(request, reply);
+      await expect(denial).rejects.toSatisfy(isAppError);
+      await expect(denial).rejects.toMatchObject({
+        statusCode: 401,
+        message: 'Invalid agent API key',
+      });
     });
 
     it('authenticates via Bearer JWT in Authorization header', async () => {
@@ -109,20 +108,18 @@ describe('Realtime Auth Middleware', () => {
       const token = jwt.sign(
         { sub: 'user-1', username: 'alice', role: 'admin' },
         process.env.JWT_SECRET || 'dev-secret-change-in-production',
-        { expiresIn: '-1s', issuer: 'orcy' },
+        // JWT verification allows 30 seconds of clock skew.
+        { expiresIn: '-60s', issuer: 'orcy' },
       );
-      const { request, reply, sent } = mockReqRes({
+      const { request, reply } = mockReqRes({
         headers: { authorization: `Bearer ${token}` },
       });
-      try {
-        await authenticateRealtime(request, reply);
-      } catch (err) {
-        expect(isAppError(err)).toBe(true);
-        if (isAppError(err)) {
-          expect(err.statusCode).toBe(401);
-          expect(err.code).toBe('TOKEN_EXPIRED');
-        }
-      }
+      const denial = authenticateRealtime(request, reply);
+      await expect(denial).rejects.toSatisfy(isAppError);
+      await expect(denial).rejects.toMatchObject({
+        statusCode: 401,
+        code: 'TOKEN_EXPIRED',
+      });
     });
 
     it('accepts fresh query token (within 30s)', async () => {
@@ -150,19 +147,16 @@ describe('Realtime Auth Middleware', () => {
         process.env.JWT_SECRET || 'dev-secret-change-in-production',
         { expiresIn: '24h', issuer: 'orcy' },
       );
-      const { request, reply, sent } = mockReqRes({
+      const { request, reply } = mockReqRes({
         query: { token: staleToken },
       });
-      try {
-        await authenticateRealtime(request, reply);
-      } catch (err) {
-        expect(isAppError(err)).toBe(true);
-        if (isAppError(err)) {
-          expect(err.statusCode).toBe(401);
-          expect(err.code).toBe('TOKEN_EXPIRED');
-          expect(err.message).toBe('Query token expired');
-        }
-      }
+      const denial = authenticateRealtime(request, reply);
+      await expect(denial).rejects.toSatisfy(isAppError);
+      await expect(denial).rejects.toMatchObject({
+        statusCode: 401,
+        code: 'TOKEN_EXPIRED',
+        message: 'Query token expired',
+      });
     });
 
     it('accepts long-lived Bearer header tokens within expiry', async () => {
@@ -185,16 +179,16 @@ describe('Realtime Auth Middleware', () => {
   describe('authorizeHabitatAccess', () => {
     it('returns 404 when habitat does not exist', async () => {
       const { authorizeHabitatAccess } = await import('../middleware/realtimeAuth.js');
-      const { request, reply, sent } = mockReqRes({
+      const { request, reply } = mockReqRes({
         params: { habitatId: 'nonexistent-habitat-id' },
         agent: { id: 'agent-1', domain: 'backend' },
       });
-      try {
-        await authorizeHabitatAccess(request, reply);
-      } catch (err) {
-        expect(isAppError(err)).toBe(true);
-        if (isAppError(err)) expect(err.statusCode).toBe(404);
-      }
+      const denial = authorizeHabitatAccess(request, reply);
+      await expect(denial).rejects.toSatisfy(isAppError);
+      await expect(denial).rejects.toMatchObject({
+        statusCode: 404,
+        message: 'Habitat not found',
+      });
     });
 
     it('allows agent principal access to any habitat', async () => {
@@ -246,19 +240,16 @@ describe('Realtime Auth Middleware', () => {
       const team = createTeam({ organizationId: org.id, name: 'Team3', slug: 'team-rt3' });
       const habitat = createHabitat({ name: 'Protected Habitat', teamId: team.id });
 
-      const { request, reply, sent } = mockReqRes({
+      const { request, reply } = mockReqRes({
         params: { habitatId: habitat.id },
         user: { id: 'stranger-user', role: 'viewer', type: 'human' },
       });
-      try {
-        await authorizeHabitatAccess(request, reply);
-      } catch (err) {
-        expect(isAppError(err)).toBe(true);
-        if (isAppError(err)) {
-          expect(err.statusCode).toBe(403);
-          expect(err.message).toBe('You do not have access to this habitat');
-        }
-      }
+      const denial = authorizeHabitatAccess(request, reply);
+      await expect(denial).rejects.toSatisfy(isAppError);
+      await expect(denial).rejects.toMatchObject({
+        statusCode: 403,
+        message: 'You do not have access to this habitat',
+      });
     });
 
     it('allows human access to a habitat with no team', async () => {
@@ -281,18 +272,15 @@ describe('Realtime Auth Middleware', () => {
 
       const habitat = createHabitat({ name: 'Auth Habitat' });
 
-      const { request, reply, sent } = mockReqRes({
+      const { request, reply } = mockReqRes({
         params: { habitatId: habitat.id },
       });
-      try {
-        await authorizeHabitatAccess(request, reply);
-      } catch (err) {
-        expect(isAppError(err)).toBe(true);
-        if (isAppError(err)) {
-          expect(err.statusCode).toBe(401);
-          expect(err.message).toBe('Authentication required');
-        }
-      }
+      const denial = authorizeHabitatAccess(request, reply);
+      await expect(denial).rejects.toSatisfy(isAppError);
+      await expect(denial).rejects.toMatchObject({
+        statusCode: 401,
+        message: 'Authentication required',
+      });
     });
 
     it('works with :id param (SSE route style)', async () => {
@@ -352,15 +340,14 @@ describe('Realtime Auth — Integration', () => {
   describe('Realtime authorization', () => {
     it('SSE subscription rejects anonymous requests', async () => {
       const { authenticateRealtime } = await import('../middleware/realtimeAuth.js');
-      const { request, reply, sent } = mockReqRes({
-        params: { id: habitatId },
+      const { request, reply } = mockReqRes({ params: { id: habitatId } });
+      const denial = authenticateRealtime(request, reply);
+      await expect(denial).rejects.toSatisfy(isAppError);
+      await expect(denial).rejects.toMatchObject({
+        statusCode: 401,
+        code: 'UNAUTHORIZED',
+        message: 'Missing authentication token',
       });
-      try {
-        await authenticateRealtime(request, reply);
-      } catch (err) {
-        expect(isAppError(err)).toBe(true);
-        if (isAppError(err)) expect(err.statusCode).toBe(401);
-      }
     });
 
     it('SSE subscription enforces habitat access rules', async () => {
@@ -380,13 +367,13 @@ describe('Realtime Auth — Integration', () => {
       await authenticateRealtime(request, reply);
       expect(sent.code).toBeNull();
 
-      const { reply: authReply, sent: authSent } = mockReply();
-      try {
-        await authorizeHabitatAccess(request, authReply);
-      } catch (err) {
-        expect(isAppError(err)).toBe(true);
-        if (isAppError(err)) expect(err.statusCode).toBe(403);
-      }
+      const { reply: authReply } = mockReply();
+      const denial = authorizeHabitatAccess(request, authReply);
+      await expect(denial).rejects.toSatisfy(isAppError);
+      await expect(denial).rejects.toMatchObject({
+        statusCode: 403,
+        code: 'BOARD_ACCESS_DENIED',
+      });
     });
 
     it('SSE allows authorized human team member', async () => {
@@ -406,26 +393,44 @@ describe('Realtime Auth — Integration', () => {
   });
 
   describe('Query token policy', () => {
-    it('rejects long-lived query tokens from SSE connection', async () => {
-      const { authenticateRealtime } = await import('../middleware/realtimeAuth.js');
+    it('rejects a stale query token before opening a Habitat stream and admits a fresh one', async () => {
       const jwt = (await import('jsonwebtoken')).default;
-
-      const oldIat = Math.floor(Date.now() / 1000) - 120;
-      const staleToken = jwt.sign(
-        { sub: 'user-1', username: 'alice', role: 'admin', iat: oldIat },
-        process.env.JWT_SECRET || 'dev-secret-change-in-production',
-        { expiresIn: '24h', issuer: 'orcy' },
-      );
-
-      const { request, reply, sent } = mockReqRes({
-        params: { id: habitatId },
-        query: { token: staleToken },
-      });
+      const { getJwtSecret } = await import('../middleware/jwt-verification.js');
+      const app = Fastify({ forceCloseConnections: true });
+      const subscribe = vi.spyOn(sseBroadcaster, 'subscribe');
       try {
-        await authenticateRealtime(request, reply);
-      } catch (err) {
-        expect(isAppError(err)).toBe(true);
-        if (isAppError(err)) expect(err.statusCode).toBe(401);
+        installAuthPolicy(app);
+        await registerErrorHandler(app);
+        await app.register(sseRoutes, { prefix: '/sse' });
+        const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+
+        // Both JWTs remain valid for hours. Only the age of the query credential differs.
+        const now = Math.floor(Date.now() / 1000);
+        const openStream = (iat: number) => {
+          const token = jwt.sign(
+            { sub: 'user-1', username: 'alice', role: 'admin', iat },
+            getJwtSecret(),
+            { expiresIn: '24h', issuer: 'orcy' },
+          );
+          return fetch(`${origin}/sse/habitats/${habitatId}/stream?token=${token}`, {
+            signal: AbortSignal.timeout(3000),
+          });
+        };
+
+        const stale = await openStream(now - 120);
+        expect(stale.status).toBe(401);
+        expect(stale.headers.get('content-type')).toContain('application/json');
+        expect(await stale.json()).toMatchObject({ code: 'TOKEN_EXPIRED', error: 'Query token expired' });
+        expect(subscribe).not.toHaveBeenCalled();
+
+        const fresh = await openStream(now);
+        expect(fresh.status).toBe(200);
+        expect(fresh.headers.get('content-type')).toContain('text/event-stream');
+        await fresh.body?.cancel();
+        expect(subscribe).toHaveBeenCalledExactlyOnceWith(habitatId, expect.any(Function));
+      } finally {
+        subscribe.mockRestore();
+        await app.close();
       }
     });
 

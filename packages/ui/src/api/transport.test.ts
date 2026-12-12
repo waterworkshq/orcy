@@ -73,11 +73,14 @@ describe("transport.request", () => {
   });
 
   it("resolves {} on HTTP 204", async () => {
-    fetchMock.mockReturnValue(jsonOk({}, 204));
+    const response = new Response(null, { status: 204 });
+    const decodeJson = vi.spyOn(response, "json");
+    fetchMock.mockResolvedValue(response);
 
     const result = await request("/thing", { method: "DELETE" });
 
     expect(result).toEqual({});
+    expect(decodeJson).not.toHaveBeenCalled();
   });
 
   it("throws parsed error message on non-ok JSON response", async () => {

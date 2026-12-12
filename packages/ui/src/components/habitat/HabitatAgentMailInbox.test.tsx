@@ -81,12 +81,6 @@ describe("HabitatAgentMailInbox", () => {
     expect(await screen.findByText("No agent mail in this habitat.")).toBeInTheDocument();
   });
 
-  it("surfaces load errors", async () => {
-    mockListByHabitat.mockRejectedValue(new Error("forbidden"));
-    renderInbox();
-    expect(await screen.findByText(/Failed to load agent mail: forbidden/)).toBeInTheDocument();
-  });
-
   function mailList(count: number): HabitatAgentMail[] {
     return Array.from({ length: count }, (_, i) =>
       mail({ id: `m${i + 1}`, subject: `subject-${i + 1}` }),

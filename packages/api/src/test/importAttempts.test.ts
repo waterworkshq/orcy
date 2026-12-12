@@ -611,6 +611,7 @@ describe("markImportAttemptRejectedWithClient — terminal rejected", () => {
     // attempt carries no lease → the directive passes `leaseOwner: null`
     // (the CAS's `isNull(leaseOwner)` predicate matches the row's NULL).
     const attempt = seedReserved();
+    expect(attempt.leaseOwner).toBeNull();
     const result = markImportAttemptRejectedWithClient(getDb(), attempt.id, {
       leaseOwner: null,
       rejectionReason: "restore_missing_lineage",
@@ -726,33 +727,6 @@ describe("T9A-08 fencing — the leaseOwner CAS rejects a stale owner with not_o
     if (result.outcome !== "not_owner") return;
     expect(result.attempt.state).toBe("publishing");
     expect(result.attempt.leaseOwner).toBe("worker-B");
-  });
-
-  it("NULL-safe fencing: reserved → rejected accepts leaseOwner:null (no lease to fence)", () => {
-    // The `reserved → rejected` edge — a `reserved` attempt carries no lease.
-    // The directive passes `leaseOwner: null`; the CAS predicate switches to
-    // `isNull(leaseOwner)` to match the row's NULL. This proves the
-    // NULL-safe fencing (drizzle's `eq` cannot compare NULL — the
-    // `isNull` branch is the load-bearing detail).
-    const attempt = seedReserved();
-    expect(attempt.leaseOwner).toBeNull();
-
-    const result = markImportAttemptRejectedWithClient(getDb(), attempt.id, {
-      leaseOwner: null,
-      rejectionReason: "preflight_failed",
-      result: { errors: ["ambiguous title"] },
-    });
-
-    expect(result.outcome).toBe("transitioned");
-    if (result.outcome !== "transitioned") throw new Error("unreachable");
-    expect(result.attempt.state).toBe("rejected");
-
-    // **Failure mode**: if the NULL-safe switch (`isNull(leaseOwner)` when
-    // expected is null) were missing — i.e. the predicate was unconditionally
-    // `eq(leaseOwner, expected)` even when `expected === null` — the CAS
-    // would never match (`NULL = NULL` is NULL, not TRUE) → the
-    // `reserved → rejected` edge would always return `no_op`, refusing the
-    // legitimate preflight-time failure exit.
   });
 
   it("transitioned: the CURRENT owner (worker-B post-takeover) terminalizes successfully", () => {

@@ -654,9 +654,6 @@ describe("publishInlineAggregateWithClient — post-cutover wiring", () => {
   });
 
   it("closed-union exhaustiveness — every result branch is a known outcome", () => {
-    // Type-level exhaustiveness: switch over the outcome with no default
-    // branch — TypeScript would error if a branch were missing. Runtime
-    // just confirms the published branch returns the expected shape.
     const aggregate = prepareRepresentativeInlineAggregate();
     const attemptIds = seedAttemptsForAggregate(aggregate, "exhaustive");
     const result: PublishInlineAggregateOutcome = publishInlineAggregateWithClient(getDb(), {
@@ -672,6 +669,10 @@ describe("publishInlineAggregateWithClient — post-cutover wiring", () => {
       case "guard_mismatch":
       case "governance_denied":
         throw new Error(`unexpected outcome on happy path: ${result.outcome}`);
+      default: {
+        const unexpected: never = result;
+        throw new Error(`Unhandled inline publication outcome: ${JSON.stringify(unexpected)}`);
+      }
     }
   });
 });

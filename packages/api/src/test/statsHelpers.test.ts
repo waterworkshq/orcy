@@ -1,4 +1,9 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { initTestDb, closeDb, getDb } from '../db/index.js';
+import { missions } from '../db/schema/index.js';
+import { createHabitat } from '../repositories/habitat.js';
+import { createColumn } from '../repositories/column.js';
+import { createMission } from '../repositories/mission.js';
 import {
   computeCycleTimeStats,
   computeThroughput,
@@ -149,14 +154,29 @@ describe('stats-helpers', () => {
   });
 
   describe('habitatFilter', () => {
+    beforeEach(async () => { await initTestDb(); });
+    afterEach(() => { closeDb(); });
+
+    function seedMission(title: string) {
+      const { id: habitatId } = createHabitat({ name: title });
+      const { id: columnId } = createColumn({ habitatId, name: 'Todo' });
+      return createMission({ habitatId, columnId, title, createdBy: 'tester' });
+    }
+
     it('returns eq condition when habitatId provided', () => {
-      const filter = habitatFilter('habitat-123');
-      expect(filter).toBeDefined();
+      const target = seedMission('Target');
+      seedMission('Other');
+      const rows = getDb().select({ id: missions.id }).from(missions)
+        .where(habitatFilter(target.habitatId)).all();
+      expect(rows).toEqual([{ id: target.id }]);
     });
 
     it('returns 1=1 when habitatId is undefined', () => {
-      const filter = habitatFilter(undefined);
-      expect(filter).toBeDefined();
+      const first = seedMission('First');
+      const second = seedMission('Second');
+      const rows = getDb().select({ id: missions.id }).from(missions)
+        .where(habitatFilter(undefined)).all();
+      expect(rows.map((row) => row.id).sort()).toEqual([first.id, second.id].sort());
     });
   });
 

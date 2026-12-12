@@ -98,30 +98,6 @@ describe('prioritizationRoutes', () => {
     const routes = capturePrioritizationRoutes();
     expect(routes).toHaveLength(4);
   });
-
-  it('registers GET /habitats/:habitatId/rules', () => {
-    const routes = capturePrioritizationRoutes();
-    const route = routes.find(r => r.method === 'GET' && r.path === '/habitats/:habitatId/rules');
-    expect(route).toBeDefined();
-  });
-
-  it('registers PUT /habitats/:habitatId/rules', () => {
-    const routes = capturePrioritizationRoutes();
-    const route = routes.find(r => r.method === 'PUT' && r.path === '/habitats/:habitatId/rules');
-    expect(route).toBeDefined();
-  });
-
-  it('registers POST /habitats/:habitatId/rules/evaluate', () => {
-    const routes = capturePrioritizationRoutes();
-    const route = routes.find(r => r.method === 'POST' && r.path === '/habitats/:habitatId/rules/evaluate');
-    expect(route).toBeDefined();
-  });
-
-  it('registers GET /habitats/:habitatId/priority-report', () => {
-    const routes = capturePrioritizationRoutes();
-    const route = routes.find(r => r.method === 'GET' && r.path === '/habitats/:habitatId/priority-report');
-    expect(route).toBeDefined();
-  });
 });
 
 describe('prioritization route auth declarations', () => {

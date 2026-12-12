@@ -62,10 +62,18 @@ describe("slackService", () => {
         assignedAgentName: "Bot",
       } as any);
       expect(msg).toHaveProperty("text");
+      expect(msg).toHaveProperty("blocks.0", {
+        type: "header",
+        text: { type: "plain_text", text: "🆕 Task Created" },
+      });
     });
     it("uses fallback emoji for unknown event", () => {
       const msg = formatSlackMessage("unknown_event");
       expect(msg).toHaveProperty("text");
+      expect(msg).toHaveProperty("blocks.0", {
+        type: "header",
+        text: { type: "plain_text", text: "🐋 Unknown Event" },
+      });
     });
     it("formats without task data", () => {
       const msg = formatSlackMessage("task_approved");

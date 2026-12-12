@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as dns from 'dns';
+import * as outboundSecurity from '../config/integrationSecurity.js';
 import { validateOutboundUrl, filterUnsafeHeaders, getAllowlistedHosts } from '../config/integrationSecurity.js';
 import { sendToSlack } from '../services/slackService.js';
 import { executeHttpRequest } from '../services/webhooks/webhook-delivery.js';
@@ -397,16 +398,32 @@ describe('executeHttpRequest SSRF blocking', () => {
   });
 
   it('filters unsafe headers from outgoing request', async () => {
-    const { executeHttpRequest } = await import('../services/webhooks/webhook-delivery.js');
-    const result = await executeHttpRequest(
-      'https://example.com/webhook',
-      '{}',
-      null,
-      { Authorization: 'Bearer secret', 'X-Custom': 'safe' },
-      'test-delivery-4',
-      'test.event'
-    );
-    expect(result.responseBody).not.toContain('Bearer');
+    const url = 'https://webhook.example.test/webhook';
+    const send = vi.spyOn(outboundSecurity, 'fetchValidated')
+      .mockResolvedValue(new Response('recorded', { status: 200 }));
+    try {
+      const result = await executeHttpRequest(
+        url,
+        '{}',
+        null,
+        { Authorization: 'Bearer fixture', 'X-Custom': 'safe' },
+        'test-delivery-4',
+        'test.event'
+      );
+      expect(result).toEqual({ success: true, statusCode: 200, responseBody: 'recorded' });
+      expect(send).toHaveBeenCalledExactlyOnceWith(url, {
+        method: 'POST',
+        body: '{}',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Custom': 'safe',
+          'X-Kanban-Event': 'test.event',
+          'X-Kanban-Delivery': 'test-delivery-4',
+        },
+      });
+    } finally {
+      send.mockRestore();
+    }
   });
 });
 

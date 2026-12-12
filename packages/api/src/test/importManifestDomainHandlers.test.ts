@@ -143,17 +143,6 @@ describe("habitatSettings handler", () => {
     expect(p1.habitatServerId).toBe(p2.habitatServerId);
     expect(idMap.sourceToServer.size).toBe(1);
   });
-
-  it("resolveReferences is a structural no-op (root domain)", () => {
-    const idMap = createIdentityMap();
-    const prepared = habitatSettingsHandler.prepare(
-      { sourceId: "h1", name: "x", description: "", settings: {} },
-      baseCtx(),
-      idMap,
-    );
-    const result = habitatSettingsHandler.resolveReferences(prepared, baseCtx(), idMap);
-    expect(result.ok).toBe(true);
-  });
 });
 
 // ---------------------------------------------------------------------------

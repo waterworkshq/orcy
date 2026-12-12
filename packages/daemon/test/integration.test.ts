@@ -278,23 +278,40 @@ describe("integration: session lifecycle", () => {
       agents: [agent],
     });
 
-    (loop as any).running = true;
-    await loop.tick();
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const tick = vi.spyOn(loop, "tick");
+    try {
+      loop.start();
+      await tick.mock.results[0]?.value;
 
-    expect(manager.activeCount).toBe(1);
+      expect(manager.activeCount).toBe(1);
 
-    const deadline = Date.now() + 3000;
-    while (manager.activeCount > 0 && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      const deadline = Date.now() + 3000;
+      while (manager.activeCount > 0 && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+
+      expect(manager.activeCount).toBe(0);
+      expect(onSessionComplete).toHaveBeenCalled();
+      const completedSession = onSessionComplete.mock.calls[0][0];
+      expect(completedSession.status).toBe("completed");
+
+      await vi.advanceTimersByTimeAsync(599_999);
+      expect(heartbeatMock).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(apiClient.claimNext).toHaveBeenCalledTimes(2);
+      expect(heartbeatMock).toHaveBeenCalledExactlyOnceWith(
+        [{ agentId: agent.id, status: "idle" }],
+        [],
+      );
+
+      loop.stop();
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(heartbeatMock).toHaveBeenCalledTimes(1);
+    } finally {
+      loop.stop();
+      vi.useRealTimers();
+      await manager.shutdownAll();
     }
-
-    expect(manager.activeCount).toBe(0);
-    expect(onSessionComplete).toHaveBeenCalled();
-    const completedSession = onSessionComplete.mock.calls[0][0];
-    expect(completedSession.status).toBe("completed");
-
-    (loop as any).running = true;
-    await loop.tick();
-    expect(apiClient.claimNext).toHaveBeenCalledTimes(2);
   });
 });

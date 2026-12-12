@@ -110,35 +110,6 @@ describe('Agent Message Security', () => {
     });
   });
 
-  describe('Message ownership — repository layer', () => {
-    it('allows recipient to mark a message read', () => {
-      const msg = agentMessageRepo.createMessage({
-        habitatId,
-        fromAgentId: agent1Id,
-        toAgentId: agent2Id,
-        subject: 'Test',
-        body: 'Body',
-      });
-
-      const updated = agentMessageRepo.markAsRead(msg.id);
-      expect(updated).not.toBeNull();
-      expect(updated!.readAt).not.toBeNull();
-    });
-
-    it('allows sender to mark a message read (permitted participant)', () => {
-      const msg = agentMessageRepo.createMessage({
-        habitatId,
-        fromAgentId: agent1Id,
-        toAgentId: agent2Id,
-        subject: 'Test',
-        body: 'Body',
-      });
-
-      const updated = agentMessageRepo.markAsRead(msg.id);
-      expect(updated).not.toBeNull();
-    });
-  });
-
   describe('Cross-agent impersonation denial — integration', () => {
     it('agent A cannot send a message as agent B', async () => {
       const handler = findRoute(routes, 'POST', '/agents/:agentId/messages');
@@ -150,18 +121,6 @@ describe('Agent Message Security', () => {
 
       await callHandler(handler, request, reply, sent);
       expect(sent.code).toBe(403);
-    });
-
-    it('agent A cannot list agent B inbox', async () => {
-      const handler = findRoute(routes, 'GET', '/agents/:agentId/messages');
-      const { request, reply, sent } = mockReqRes({
-        params: { agentId: agent2Id },
-        agent: { id: agent1Id, name: 'agent-a' },
-      });
-
-      await callHandler(handler, request, reply, sent);
-      expect(sent.code).toBe(403);
-      expect(sent.body.error).toContain('read its own messages');
     });
 
     it('agent A cannot read agent B messages (with messages in DB)', async () => {

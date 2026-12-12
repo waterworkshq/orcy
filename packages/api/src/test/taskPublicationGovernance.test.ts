@@ -15,7 +15,7 @@
  * `TransitionRef`, `InterceptorHandler`, and ALL runtime code are byte-identical.
  * Test "characterization: runPreInterceptors is byte-identical" pins this.
  */
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { onTestFinished, describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -225,11 +225,19 @@ describe("T3B Phase 2 — characterization: runPreInterceptors is byte-identical
           ],
         },
         interceptors: {
-          'allow-pre': () => ({ allow: true }),
+          'allow-pre': (_ctx, transition) => {
+            (globalThis.__orcyPublicationTransitions ??= []).push(transition);
+            return { allow: true };
+          },
         },
       }`,
     );
     enrollInterceptor(habitatId, "seam-characterization", "allow-pre");
+
+    const observed = globalThis as typeof globalThis & {
+      __orcyPublicationTransitions?: unknown[];
+    };
+    onTestFinished(() => { delete observed.__orcyPublicationTransitions; });
 
     const veto = pluginManager.runPreInterceptors("task-seam", "taskClaimed", habitatId, {
       actorId: "test",
@@ -237,6 +245,9 @@ describe("T3B Phase 2 — characterization: runPreInterceptors is byte-identical
 
     // runPreInterceptors returns null when all allow — unchanged behavior.
     expect(veto).toBeNull();
+    expect(observed.__orcyPublicationTransitions).toEqual([
+      expect.objectContaining({ taskId: "task-seam", action: "taskClaimed", habitatId }),
+    ]);
     // The new exports exist and are functions (additive, not a modification).
     expect(typeof pluginManager.snapshotEnrolledPreInterceptors).toBe("function");
     expect(typeof pluginManager.makePreInterceptorTargetForGovernance).toBe("function");

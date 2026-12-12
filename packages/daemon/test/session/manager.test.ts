@@ -548,24 +548,34 @@ describe("SessionManager", () => {
       });
       spawnMock.mockReturnValue({ pid: 444, child: makeMockChild(444) });
 
-      await timeoutManager.startSession(
-        makeClaim(),
-        "agent-1",
-        "key",
-        "claude-code",
-        "/bin/claude",
-      );
+      try {
+        await timeoutManager.startSession(
+          makeClaim(),
+          "agent-1",
+          "key",
+          "claude-code",
+          "/bin/claude",
+        );
 
-      timeoutManager.startTimeoutCheck();
-      await timeoutManager.shutdownAll();
+        const timerCount = vi.getTimerCount();
+        timeoutManager.startTimeoutCheck();
+        expect(vi.getTimerCount()).toBe(timerCount + 1);
+        await timeoutManager.shutdownAll();
+        const writesAtShutdown = updateSessionMock.mock.calls.length;
+        const signalsAtShutdown = terminateProcessMock.mock.calls.length;
 
-      vi.advanceTimersByTime(10_000);
-      expect(updateSessionMock).not.toHaveBeenCalledWith(
-        expect.anything(),
-        expect.objectContaining({ lastProgress: expect.stringContaining("timed out") }),
-      );
-
-      vi.useRealTimers();
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(vi.getTimerCount()).toBe(timerCount);
+        expect(updateSessionMock).toHaveBeenCalledTimes(writesAtShutdown);
+        expect(terminateProcessMock).toHaveBeenCalledTimes(signalsAtShutdown);
+        expect(updateSessionMock).not.toHaveBeenCalledWith(
+          expect.anything(),
+          expect.objectContaining({ lastProgress: expect.stringContaining("timed out") }),
+        );
+      } finally {
+        timeoutManager.stopTimeoutCheck();
+        vi.useRealTimers();
+      }
     });
   });
 

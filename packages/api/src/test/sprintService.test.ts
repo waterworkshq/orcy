@@ -111,13 +111,6 @@ describe('startSprint', () => {
     expect(startSprint(second.id).status).toBe('active');
   });
 
-  it('transitions from planning to active', () => {
-    const sprint = createSprint(habitatId, { name: 'Sprint 1', startDate: '2026-06-01', endDate: '2026-06-14' }, 'user-1');
-    const started = startSprint(sprint.id);
-
-    expect(started.status).toBe('active');
-  });
-
   it('rejects starting a non-planning sprint', () => {
     const sprint = createSprint(habitatId, { name: 'Sprint 1', startDate: '2026-06-01', endDate: '2026-06-14' }, 'user-1');
     startSprint(sprint.id);

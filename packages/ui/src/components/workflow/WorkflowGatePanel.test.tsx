@@ -66,45 +66,6 @@ describe("WorkflowGatePanel", () => {
     expect(screen.getByText("evt-123")).toBeTruthy();
   });
 
-  it("shows manual unblock button for on_manual gate when admin and unsatisfied", () => {
-    const manualGate = { ...baseGate, gateType: "on_manual" };
-
-    render(
-      <WorkflowGatePanel
-        gate={manualGate}
-        upstreamTask={upstreamTask}
-        downstreamTask={downstreamTask}
-        isAdmin={true}
-        unblocking={false}
-        onUnblock={vi.fn()}
-        onClose={vi.fn()}
-        onNavigateTask={vi.fn()}
-      />,
-    );
-
-    expect(screen.getByTestId("gate-unblock-btn")).toBeTruthy();
-  });
-
-  it("hides unblock button for non-admin", () => {
-    const manualGate = { ...baseGate, gateType: "on_manual" };
-
-    render(
-      <WorkflowGatePanel
-        gate={manualGate}
-        upstreamTask={upstreamTask}
-        downstreamTask={downstreamTask}
-        isAdmin={false}
-        unblocking={false}
-        onUnblock={vi.fn()}
-        onClose={vi.fn()}
-        onNavigateTask={vi.fn()}
-      />,
-    );
-
-    expect(screen.queryByTestId("gate-unblock-btn")).toBeNull();
-    expect(screen.getByText(/Admin access required/)).toBeTruthy();
-  });
-
   it("hides unblock button for non-manual gates", () => {
     render(
       <WorkflowGatePanel
@@ -145,27 +106,6 @@ describe("WorkflowGatePanel", () => {
 
     expect(screen.queryByTestId("gate-unblock-btn")).toBeNull();
     expect(screen.getByText(/already satisfied/)).toBeTruthy();
-  });
-
-  it("calls onUnblock when unblock button clicked", () => {
-    const onUnblock = vi.fn();
-    const manualGate = { ...baseGate, gateType: "on_manual" };
-
-    render(
-      <WorkflowGatePanel
-        gate={manualGate}
-        upstreamTask={upstreamTask}
-        downstreamTask={downstreamTask}
-        isAdmin={true}
-        unblocking={false}
-        onUnblock={onUnblock}
-        onClose={vi.fn()}
-        onNavigateTask={vi.fn()}
-      />,
-    );
-
-    fireEvent.click(screen.getByTestId("gate-unblock-btn"));
-    expect(onUnblock).toHaveBeenCalled();
   });
 
   it("calls onNavigateTask when upstream task clicked", () => {

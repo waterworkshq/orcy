@@ -304,14 +304,4 @@ describe("AgentPanel", () => {
     fireEvent.click(screen.getByTestId("toggle-agent-1"));
     expect(screen.queryByTestId("expanded-agent-1")).toBeNull();
   });
-
-  it("reads board from Zustand store (not agents/tasks)", () => {
-    renderWithQC(<AgentPanel habitatId="board-1" onClose={vi.fn()} />);
-    expect(mockAgentsListWithTasks).toHaveBeenCalledWith("board-1");
-  });
-
-  it("does not call api.agents.stats directly (uses RQ hook)", () => {
-    renderWithQC(<AgentPanel habitatId="board-1" onClose={vi.fn()} />);
-    expect(mockAgentStats).toHaveBeenCalled();
-  });
 });

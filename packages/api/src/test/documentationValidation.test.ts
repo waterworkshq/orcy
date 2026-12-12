@@ -83,8 +83,12 @@ describe('Documentation validation', () => {
     });
 
     it('documents realtime stream tokens', () => {
-      expect(doc).toMatch(/stream.?token/i);
-      expect(doc).toContain('30');
+      const heading = /^### 4\. Realtime Authentication[ \t]*\r?$/m.exec(doc);
+      expect(heading).not.toBeNull();
+      const afterHeading = doc.slice(heading!.index + heading![0].length);
+      const [realtime] = afterHeading.split(/^#{1,3} /m, 1);
+      expect(realtime).toContain('/api/auth/stream-token');
+      expect(realtime).toMatch(/^- Stream tokens expire after 30 seconds\b/m);
     });
 
     it('documents task lifecycle authorization', () => {
@@ -101,11 +105,6 @@ describe('Documentation validation', () => {
   describe('DEPLOYMENT.md', () => {
     const doc = readDoc('DEPLOYMENT.md');
 
-    it('documents required secrets for remote posture', () => {
-      expect(doc).toContain('JWT_SECRET');
-      expect(doc).toContain('ORCY_REGISTRATION_TOKEN');
-    });
-
     it('documents ORCY_DEV_ALLOW_OPEN_REGISTRATION override', () => {
       expect(doc).toContain('ORCY_DEV_ALLOW_OPEN_REGISTRATION');
     });
@@ -115,9 +114,12 @@ describe('Documentation validation', () => {
     });
 
     it('production checklist includes JWT_SECRET and REGISTRATION_TOKEN', () => {
-      const checklistSection = doc.substring(doc.indexOf('Production Checklist'));
-      expect(checklistSection).toContain('JWT_SECRET');
-      expect(checklistSection).toContain('ORCY_REGISTRATION_TOKEN');
+      const heading = /^## Production Checklist[ \t]*\r?$/m.exec(doc);
+      expect(heading).not.toBeNull();
+      const afterHeading = doc.slice(heading!.index + heading![0].length);
+      const [checklistSection] = afterHeading.split(/^#{1,2} /m, 1);
+      expect(checklistSection).toMatch(/^- \[ \] Set `JWT_SECRET` to /m);
+      expect(checklistSection).toMatch(/^- \[ \] Set `ORCY_REGISTRATION_TOKEN` to /m);
     });
   });
 
@@ -139,7 +141,7 @@ describe('Documentation validation', () => {
     });
 
     it('documents JWT_SECRET with production warning', () => {
-      expect(doc).toContain('JWT_SECRET');
+      expect(doc).toMatch(/^\| `JWT_SECRET` \|[^\n]*\*\*Change in production!\*\*/m);
     });
   });
 
@@ -273,10 +275,6 @@ describe('Documentation validation', () => {
       expect(parityContext).toMatch(/part of the (paired|mirrored|local)/i);
     });
 
-    it('documents stream tokens for realtime auth', () => {
-      expect(doc).toMatch(/stream.?token/i);
-    });
-
     it('claim endpoint documents agent auth requirement', () => {
       const heading = /^### POST \/tasks\/:id\/claim\s*$/m.exec(doc);
       expect(heading, 'claim endpoint heading present in API.md').not.toBeNull();
@@ -398,11 +396,11 @@ describe('Documentation validation', () => {
     });
 
     it('includes ORCY_DEV_ALLOW_OPEN_REGISTRATION (commented)', () => {
-      expect(doc).toContain('ORCY_DEV_ALLOW_OPEN_REGISTRATION');
+      expect(doc).toMatch(/^# +ORCY_DEV_ALLOW_OPEN_REGISTRATION=true(?:[^\S\r\n]+#.*)?[^\S\r\n]*$/m);
     });
 
     it('includes ORCY_SSRF_ALLOWLIST (commented)', () => {
-      expect(doc).toContain('ORCY_SSRF_ALLOWLIST');
+      expect(doc).toMatch(/^# +ORCY_SSRF_ALLOWLIST=[^\s#]+(?:[^\S\r\n]+#.*)?[^\S\r\n]*$/m);
     });
 
     it('does not contain actual secret values', () => {

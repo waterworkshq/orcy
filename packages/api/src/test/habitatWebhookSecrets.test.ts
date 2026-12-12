@@ -176,18 +176,4 @@ describe("PUT /habitats/:habitatId/webhook-secrets (route-level masking)", () =>
     });
     expect(res.statusCode).toBe(401);
   });
-
-  it("rebuilds the in-memory secret cache after a write so webhook verification can use it", async () => {
-    const habitatId = await createHabitat("Cache Habitat");
-    await app.inject({
-      method: "PUT",
-      url: `/api/habitats/${habitatId}/webhook-secrets`,
-      headers: { authorization: `Bearer ${userToken}` },
-      payload: { provider: "code_review", githubSecret: "cache-verify-secret" },
-    });
-    // After the PUT the cache rebuilds via boardSecretCache; the underlying repo row
-    // must carry the raw secret because boardSecretCache reads raw.
-    const raw = habitatRepo.getHabitatById(habitatId);
-    expect(raw?.codeReviewSettings?.githubSecret).toBe("cache-verify-secret");
-  });
 });

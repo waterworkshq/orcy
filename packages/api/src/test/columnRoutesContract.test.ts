@@ -85,15 +85,6 @@ function captureRoutes(): CapturedRoute[] {
 }
 
 describe("POST /habitats/:habitatId/columns/reorder — route contract", () => {
-  it("registers POST /habitats/:habitatId/columns/reorder", async () => {
-    const routes = captureRoutes();
-    const { columnRoutes } = await import("../routes/columns.js");
-    await columnRoutes(routes as unknown as Parameters<typeof columnRoutes>[0]);
-    expect(
-      routes.find((r) => r.method === "POST" && r.path === "/habitats/:habitatId/columns/reorder"),
-    ).toBeDefined();
-  });
-
   it("emits column.updated for each committed column AFTER the transaction commits and returns { columns }", async () => {
     const routes = captureRoutes();
     const { columnRoutes } = await import("../routes/columns.js");

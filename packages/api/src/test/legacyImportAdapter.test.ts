@@ -814,11 +814,6 @@ describe("B3 ambiguity detection — accumulate + throw", () => {
 // ---------------------------------------------------------------------------
 
 describe("Identity policy — legacy always remap", () => {
-  it("v1 always emits identityPolicy: 'remap'", () => {
-    const adapted = adaptV1(v1Fixture());
-    expect(adapted.manifest.identityPolicy).toBe("remap");
-  });
-
   it("v2 always emits identityPolicy: 'remap'", () => {
     const adapted = adaptV2(v2Fixture());
     expect(adapted.manifest.identityPolicy).toBe("remap");

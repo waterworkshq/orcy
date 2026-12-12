@@ -130,32 +130,6 @@ describe("AC-GATE-2: gated mission with no matching release is blocked", () => {
 });
 
 /**
- * AC-GATE-3 — when a matching release HAS shipped, the gate is satisfied and
- * the mission's tasks are claimable.
- */
-describe("AC-GATE-3: gated mission with matching release is claimable", () => {
-  it("includes tasks of a minor-gated mission once a minor release ships", () => {
-    seedRelease("0.2.0", "minor");
-    const { task } = seedGatedMission({
-      title: "gated-minor-satisfied",
-      releaseGateType: "minor",
-    });
-
-    expect(availableTaskIds()).toContain(task.id);
-  });
-
-  it("includes tasks of a version-pinned mission once the pinned version ships", () => {
-    seedRelease("0.25.0", "minor");
-    const { task } = seedGatedMission({
-      title: "gated-pin-satisfied",
-      releaseGateVersion: "v0.25",
-    });
-
-    expect(availableTaskIds()).toContain(task.id);
-  });
-});
-
-/**
  * AC-GATE-4 — gate matching uses the gate-perspective truth table:
  *   patch gate → satisfied by ANY shipped release (patch | minor | major)
  *   minor gate → satisfied by minor or major

@@ -8,7 +8,7 @@
  *     registered, its key is the only credential, destroying it strands the
  *     agent unrecoverably. The uninstall reports itself blocked (manifest
  *     preserved for retry) and names the admin remedy;
- *   - a normal 204 deactivation still purges (no regression);
+ *   - uninstall-exit-status.test.ts covers purge after a normal 204 deactivation;
  *   - an unreachable API keeps the EXISTING separate policy (warn + manual
  *     cleanup; purge proceeds when consented) — not conflated with blockers.
  */
@@ -94,18 +94,6 @@ describe("typed agent-deletion blockers stop the uninstall purge", () => {
       expect(logged).toContain("nothing was purged");
     });
   }
-
-  it("normal 204 deactivation still purges (no regression)", async () => {
-    globalThis.fetch = vi.fn(
-      async () => new Response(null, { status: 204 }),
-    ) as typeof globalThis.fetch;
-
-    await uninstallAll(getContext(), { purge: true, yes: true });
-
-    for (const f of dataFiles()) {
-      expect(fs.existsSync(f), `${path.basename(f)} removed`).toBe(false);
-    }
-  });
 
   it("unreachable API keeps the existing policy: warn + purge proceeds", async () => {
     globalThis.fetch = vi.fn(async () => {

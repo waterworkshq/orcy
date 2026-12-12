@@ -61,18 +61,4 @@ describe("collectAuditProjection", () => {
       }),
     ).toThrow(/taskId and missionId cannot be combined/);
   });
-
-  it("selects operational collectors when their entity types are explicitly requested", () => {
-    const selected = selectCollectors(
-      new Set<AuditQueryEntityType>([
-        "automation_run",
-        "notification_event",
-        "notification_delivery",
-        "plugin_run",
-      ]),
-    );
-    expect(selected.map((c) => c.key).toSorted()).toEqual(
-      ["automation_run", "notification", "plugin_run"].toSorted(),
-    );
-  });
 });

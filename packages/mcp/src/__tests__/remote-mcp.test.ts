@@ -33,11 +33,6 @@ describe("Remote MCP allowlist", () => {
     expect(actions).toContain("missions.postPulse");
   });
 
-  it("includes the workflow context read actions", () => {
-    expect(REMOTE_MCP_ACTIONS).toHaveProperty("missions.getWorkflow");
-    expect(REMOTE_MCP_ACTIONS).toHaveProperty("tasks.getWorkflowContext");
-  });
-
   it("workflow actions are GET with read scope and /api/shared/ paths", () => {
     const wf = REMOTE_MCP_ACTIONS["missions.getWorkflow"];
     expect(wf.method).toBe("GET");

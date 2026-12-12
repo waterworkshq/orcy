@@ -1,4 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { randomUUID } from "node:crypto";
+import { habitats, projectInsights } from "../db/schema/index.js";
+import { getDb } from "../db/index.js";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 let _insertRun = vi.fn();
 let _updateRun = vi.fn();
@@ -47,38 +50,14 @@ function createMockDb() {
   };
 }
 
-const sqlMocks = vi.hoisted(() => {
-  const join = vi.fn((_items: unknown[], _sep: unknown) => ({ _type: "sqlJoin" }));
-  const fn = vi.fn((_strings: TemplateStringsArray, ..._values: unknown[]) => ({
-    _type: "sqlTemplate",
-  }));
-  (fn as any).join = join;
-  return { sql: fn };
-});
+// Keep the existing mock fixtures for their original cases.
+let realDb: typeof import("../db/index.js") | undefined;
+vi.mock("../db/index.js", () => ({
+  getDb: () => realDb ? realDb.getDb() : createMockDb(),
+}));
 
-vi.mock("drizzle-orm", async () => {
-  const actual = await vi.importActual<typeof import("drizzle-orm")>("drizzle-orm");
-  return {
-    ...actual,
-    eq: vi.fn((_c, _v) => ({ _type: "eq" })),
-    and: vi.fn((..._c) => ({ _type: "and" })),
-    count: vi.fn(() => ({ _type: "count" })),
-    desc: vi.fn((_c) => ({ _type: "desc" })),
-    sql: sqlMocks.sql,
-  };
-});
 
-vi.mock("../db/index.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../db/index.js")>();
-  return { ...actual, getDb: () => createMockDb() };
-});
-
-vi.mock("../db/schema/index.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../db/schema/index.js")>();
-  return { ...actual };
-});
-
-vi.mock("uuid", () => ({ v4: vi.fn(() => "insight-uuid") }));
+vi.mock("uuid", () => ({ v4: vi.fn(() => realDb ? randomUUID() : "insight-uuid") }));
 
 import {
   createInsight,
@@ -106,7 +85,31 @@ function makeRow(overrides: Record<string, unknown> = {}) {
   };
 }
 
+async function seedInsights() {
+  realDb = await vi.importActual<typeof import("../db/index.js")>("../db/index.js");
+  await realDb.initTestDb();
+  getDb().insert(habitats).values([
+    { id: "h1", name: "Target" },
+    { id: "h2", name: "Other" },
+  ]).run();
+  getDb().insert(projectInsights).values([
+    { id: "match", habitatId: "h1", signalType: "blocker", subject: "Match",
+      relevanceTags: ["tag1"], promotedBy: "tester", promotedAt: "2025-01-01" },
+    { id: "active-other-tag", habitatId: "h1", signalType: "question", subject: "Other tag",
+      relevanceTags: ["tag2"], promotedBy: "tester", promotedAt: "2025-01-01" },
+    { id: "inactive", habitatId: "h1", signalType: "blocker", subject: "Inactive",
+      relevanceTags: ["tag1"], isActive: false, promotedBy: "tester", promotedAt: "2025-01-01" },
+    { id: "other-habitat", habitatId: "h2", signalType: "question", subject: "Other habitat",
+      relevanceTags: ["tag1"], promotedBy: "tester", promotedAt: "2025-01-01" },
+  ]).run();
+}
+
 describe("insight repository", () => {
+  afterEach(() => {
+    realDb?.closeDb();
+    realDb = undefined;
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     _insertRun = vi.fn();
@@ -178,18 +181,18 @@ describe("insight repository", () => {
       expect(result.total).toBe(1);
     });
 
-    it("filters by signalType", () => {
-      _selectAllResult = [makeRow({ signal_type: "question" })];
-      const result = getInsightsByHabitat("habitat-1", { signalType: "question" });
-      expect(result.insights).toHaveLength(1);
-      expect(result.insights[0].signalType).toBe("question");
+    it("filters by signalType", async () => {
+      await seedInsights();
+      const result = getInsightsByHabitat("h1", { signalType: "question" });
+      expect(result.total).toBe(1);
+      expect(result.insights.map(insight => insight.id)).toEqual(["active-other-tag"]);
     });
 
-    it("filters by isActive", () => {
-      _selectAllResult = [];
-      const result = getInsightsByHabitat("habitat-1", { isActive: false });
-      expect(result.insights).toEqual([]);
-      expect(result.total).toBe(0);
+    it("filters by isActive", async () => {
+      await seedInsights();
+      const result = getInsightsByHabitat("h1", { isActive: false });
+      expect(result.total).toBe(1);
+      expect(result.insights.map(insight => insight.id)).toEqual(["inactive"]);
     });
   });
 
@@ -210,16 +213,13 @@ describe("insight repository", () => {
     it("returns empty when no tags", () => {
       expect(getRelevantInsights("h1", [])).toEqual([]);
     });
-    it("returns matching insights", () => {
-      _selectAllResult = [makeRow()];
-      const result = getRelevantInsights("h1", ["tag1"]);
-      expect(result).toHaveLength(1);
-      expect(result[0].signalType).toBe("blocker");
+    it("returns matching insights", async () => {
+      await seedInsights();
+      expect(getRelevantInsights("h1", ["tag1"]).map(insight => insight.id)).toEqual(["match"]);
     });
-    it("returns empty when no matches", () => {
-      _selectAllResult = [];
-      const result = getRelevantInsights("h1", ["unknown"]);
-      expect(result).toEqual([]);
+    it("returns empty when no matches", async () => {
+      await seedInsights();
+      expect(getRelevantInsights("h1", ["unknown"])).toEqual([]);
     });
   });
 });

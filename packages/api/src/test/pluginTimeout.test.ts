@@ -159,8 +159,6 @@ describe("plugin timeoutMs watchdog (v0.22.3)", () => {
   });
 
   it("uses the default detector timeout (5000ms) when manifest omits timeoutMs", async () => {
-    // We can't wait 5s in a test, so we set the env to a short value instead.
-    process.env.ORCY_PLUGIN_QUARANTINE_THRESHOLD = "100"; // prevent quarantine side-effect
     await writePlugin(
       "default-timeout-detector",
       `{
@@ -190,25 +188,33 @@ describe("plugin timeoutMs watchdog (v0.22.3)", () => {
     const habitatId = setupHabitat();
     enroll(habitatId, "default-timeout-detector", "default-timeout");
 
-    // The default is 5000ms — we don't wait that long. Just verify the run starts
-    // (the timeout will fire after the test ends; we're checking the default is applied
-    // by verifying the handler IS running and hasn't been prematurely timed out).
-    pluginManager.dispatchDetectionEvent("pulseCreated", {
-      kind: "pulseCreated",
-      sourceId: "pulse-3",
-      habitatId,
-      occurredAt: new Date().toISOString(),
-    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      expect(pluginManager.dispatchDetectionEvent("pulseCreated", {
+        kind: "pulseCreated",
+        sourceId: "pulse-3",
+        habitatId,
+        occurredAt: new Date().toISOString(),
+      })).toBe(true);
 
-    await new Promise((r) => setTimeout(r, 200));
+      await vi.advanceTimersByTimeAsync(4999);
+      expect(runRepo.listByHabitat(habitatId)).toMatchObject([
+        { pluginId: "default-timeout-detector", triggerEventId: "pulse-3", status: "running" },
+      ]);
 
-    const runs = runRepo.listByHabitat(habitatId);
-    const runningRun = runs.find(
-      (r) => r.pluginId === "default-timeout-detector" && r.status === "running",
-    );
-    // The run should still be running because the 5000ms default hasn't elapsed.
-    expect(runningRun).toBeDefined();
-
-    delete process.env.ORCY_PLUGIN_QUARANTINE_THRESHOLD;
+      await vi.advanceTimersByTimeAsync(1);
+      expect(runRepo.listByHabitat(habitatId)).toMatchObject([
+        {
+          pluginId: "default-timeout-detector",
+          triggerEventId: "pulse-3",
+          status: "failed",
+          error: expect.stringContaining("timed out after 5000ms"),
+        },
+      ]);
+    } finally {
+      // Let the underlying handler settle and drain its detached cleanup.
+      await vi.runAllTimersAsync();
+      vi.useRealTimers();
+    }
   });
 });

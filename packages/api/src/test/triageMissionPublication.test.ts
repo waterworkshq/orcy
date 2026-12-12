@@ -607,21 +607,6 @@ describe("publishTriageMission — N-attempt reservation", () => {
 // ===========================================================================
 
 describe("publishTriageMission — outcome translation", () => {
-  it("published outcome carries missionId mirroring the legacy `{missionId}` shape", () => {
-    const result = publishTriageMission({
-      kind: "cluster",
-      habitatId,
-      payload: makeClusterPayload("translation-published"),
-    });
-    expect(result.outcome).toBe("published");
-    if (result.outcome !== "published") return;
-    // `missionId` is the top-level field a future gate-wired caller (T11)
-    // maps to the legacy `{missionId}` return — drop-in compatibility.
-    expect(typeof result.missionId).toBe("string");
-    expect(result.missionId).toBe(result.mission.id);
-    expect(result.missionId.length).toBeGreaterThan(0);
-  });
-
   it("closed-union exhaustiveness — every result branch is a known outcome", () => {
     // Type-level check: the result is always one of the documented outcomes.
     // A default case surfaces an unhandled branch at compile time.

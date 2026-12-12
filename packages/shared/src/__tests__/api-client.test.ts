@@ -69,15 +69,32 @@ describe('createApiClient', () => {
     });
 
     it('retries and eventually throws ApiClientError for 500', async () => {
-      vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-        new Response('Internal Server Error', { status: 500 }),
-      );
+      vi.useFakeTimers();
       try {
-        await client.get('/fail');
-        expect.unreachable('should have thrown');
-      } catch (err) {
-        expect(err).toBeInstanceOf(ApiClientError);
-        expect((err as ApiClientError).status).toBe(500);
+        vi.spyOn(Math, 'random').mockReturnValue(0);
+        const startedAt = Date.now();
+        const attemptTimes: number[] = [];
+        const mockFetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+          attemptTimes.push(Date.now() - startedAt);
+          return new Response(`Attempt ${attemptTimes.length} failed`, { status: 500 });
+        });
+
+        const result = client.get('/fail').catch((error: unknown) => error);
+        await vi.runAllTimersAsync();
+
+        expect(attemptTimes).toEqual([0, 5, 15]);
+        const error = await result;
+        expect(error).toBeInstanceOf(ApiClientError);
+        expect(error).toMatchObject({ status: 500, message: 'API 500: Attempt 3 failed' });
+
+        mockFetch.mockClear().mockImplementation(async () => new Response('Bad Request', { status: 400 }));
+        const badRequest = client.get('/fail').catch((error: unknown) => error);
+        await vi.runAllTimersAsync();
+
+        expect(mockFetch).toHaveBeenCalledTimes(1);
+        expect(await badRequest).toMatchObject({ status: 400 });
+      } finally {
+        vi.useRealTimers();
       }
     });
   });

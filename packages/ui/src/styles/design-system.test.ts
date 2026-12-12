@@ -8,6 +8,44 @@ function loadCSS(): string {
   return readFileSync(cssPath, 'utf-8');
 }
 
+function parseRules(css: string): CSSRule[] {
+  const style = document.createElement('style');
+  style.textContent = css;
+  document.head.appendChild(style);
+  try {
+    expect(style.sheet).not.toBeNull();
+    return Array.from(style.sheet!.cssRules);
+  } finally {
+    style.remove();
+  }
+}
+
+function keyframeEndTransform(css: string, name: string): string | undefined {
+  const keyframes = parseRules(css).find(
+    (rule): rule is CSSKeyframesRule =>
+      rule.type === CSSRule.KEYFRAMES_RULE && (rule as CSSKeyframesRule).name === name
+  );
+  const end = Array.from(keyframes?.cssRules ?? []).find(
+    (rule): rule is CSSKeyframeRule =>
+      'keyText' in rule && (rule.keyText === '100%' || rule.keyText === 'to')
+  );
+  return end?.style.getPropertyValue('transform');
+}
+
+function reducedMotionAnimation(css: string, selector: string): string | undefined {
+  const media = parseRules(css).find(
+    (rule): rule is CSSMediaRule =>
+      rule.type === CSSRule.MEDIA_RULE &&
+      (rule as CSSMediaRule).conditionText === '(prefers-reduced-motion: reduce)'
+  );
+  const rule = Array.from(media?.cssRules ?? []).find(
+    (rule): rule is CSSStyleRule =>
+      rule.type === CSSRule.STYLE_RULE &&
+      (rule as CSSStyleRule).selectorText.split(',').some((item) => item.trim() === selector)
+  );
+  return rule?.style.getPropertyValue('animation');
+}
+
 function extractRootVar(css: string, varName: string): string | null {
   const regex = new RegExp(`--${varName}:\\s*([^;]+);`);
   const match = css.match(regex);
@@ -58,23 +96,18 @@ describe('design-system.css', () => {
       expect(extractRootVar(css, 'error-container')).toBe('#871f21');
     });
 
-    it('has no undefined custom property references', () => {
-      const allVars = css.match(/--[a-z-]+/g) || [];
+    it('defines every referenced design-system custom property in :root', () => {
+      const stylesheet = css.replace(/\/\*[\s\S]*?\*\//g, '');
+      const root = stylesheet.match(/:root\s*\{([^}]+)\}/)?.[1] ?? '';
       const definedVars = new Set(
-        (css.match(/:root\s*\{[^}]+\}/s)?.[0]?.match(/--[a-z-]+/g) || [])
+        Array.from(root.matchAll(/(--[\w-]+)\s*:/g), ([, name]) => name)
       );
-      for (const v of allVars) {
-        if (!definedVars.has(v)) {
-          const inRoot = css.includes(`:root {`) && css.slice(
-            css.indexOf(':root {'),
-            css.indexOf('}', css.indexOf(':root {'))
-          ).includes(v);
-          if (!inRoot) {
-            continue;
-          }
-        }
-      }
+      const referencedVars = new Set(
+        Array.from(stylesheet.matchAll(/\bvar\(\s*(--[\w-]+)/g), ([, name]) => name)
+      );
+
       expect(definedVars.size).toBeGreaterThanOrEqual(15);
+      expect([...referencedVars].filter((name) => !definedVars.has(name))).toEqual([]);
     });
   });
 
@@ -310,13 +343,11 @@ describe('design-system.css', () => {
 
   describe('micro-animation keyframes', () => {
     it('defines card-hover keyframe with scale(1.02)', () => {
-      expect(css).toContain('@keyframes card-hover {');
-      expect(css).toContain('scale(1.02)');
+      expect(keyframeEndTransform(css, 'card-hover')).toBe('scale(1.02)');
     });
 
     it('defines button-press keyframe with scale(0.98)', () => {
-      expect(css).toContain('@keyframes button-press {');
-      expect(css).toContain('scale(0.98)');
+      expect(keyframeEndTransform(css, 'button-press')).toBe('scale(0.98)');
     });
 
     it('defines glow-pulse keyframe for opacity animation', () => {
@@ -396,25 +427,6 @@ describe('design-system.css', () => {
       expect(exitClass).toContain('animation: modal-exit');
       expect(exitClass).toContain('var(--duration-fast)');
       expect(exitClass).toContain('var(--easing-exit)');
-    });
-
-    it('.spinner class has rotation animation', () => {
-      expect(css).toContain('.spinner {');
-      const spinnerBlock = css.slice(
-        css.indexOf('.spinner {'),
-        css.indexOf('}', css.indexOf('.spinner {'))
-      );
-      expect(spinnerBlock).toContain('animation: spinner-rotate');
-      expect(spinnerBlock).toContain('border-radius: 50%');
-    });
-
-    it('.skeleton class has pulse animation', () => {
-      expect(css).toContain('.skeleton {');
-      const skeletonBlock = css.slice(
-        css.indexOf('.skeleton {'),
-        css.indexOf('}', css.indexOf('.skeleton {'))
-      );
-      expect(skeletonBlock).toContain('animation: skeleton-pulse');
     });
   });
 
@@ -518,41 +530,20 @@ describe('design-system.css integration', () => {
     expect(indexCSS).toContain("@import './styles/design-system.css'");
   });
 
-  it('Space Grotesk font-family is available in computed style', () => {
-    const css = loadCSS();
-    const style = document.createElement('style');
-    style.textContent = css;
-    document.head.appendChild(style);
+  it('registers the Space Grotesk Latin font at weights 300–700', () => {
+    const fontFaces = loadCSS().match(/@font-face\s*\{[^}]+\}/g) ?? [];
+    const latinFace = fontFaces.find((rule) => /url\(['"]?\/fonts\/space-grotesk-latin\.woff2['"]?\)/.test(rule));
 
-    const el = document.createElement('div');
-    el.style.fontFamily = '"Space Grotesk", sans-serif';
-    el.style.fontWeight = '500';
-    document.body.appendChild(el);
-
-    const computed = window.getComputedStyle(el);
-    expect(computed.fontFamily).toContain('Space Grotesk');
-    expect(computed.fontWeight).toBe('500');
-
-    document.head.removeChild(style);
-    document.body.removeChild(el);
+    expect(latinFace ?? '').toMatch(/font-family:\s*['"]Space Grotesk['"]\s*;/);
+    expect(latinFace ?? '').toMatch(/font-weight:\s*300\s+700\s*;/);
   });
 
-  it('Manrope font-family is available in computed style', () => {
-    const css = loadCSS();
-    const style = document.createElement('style');
-    style.textContent = css;
-    document.head.appendChild(style);
+  it('registers the Manrope Latin font at weights 200–700', () => {
+    const fontFaces = loadCSS().match(/@font-face\s*\{[^}]+\}/g) ?? [];
+    const latinFace = fontFaces.find((rule) => /url\(['"]?\/fonts\/manrope-latin\.woff2['"]?\)/.test(rule));
 
-    const el = document.createElement('div');
-    el.style.fontFamily = '"Manrope", sans-serif';
-    el.style.fontWeight = '400';
-    document.body.appendChild(el);
-
-    const computed = window.getComputedStyle(el);
-    expect(computed.fontFamily).toContain('Manrope');
-
-    document.head.removeChild(style);
-    document.body.removeChild(el);
+    expect(latinFace ?? '').toMatch(/font-family:\s*['"]Manrope['"]\s*;/);
+    expect(latinFace ?? '').toMatch(/font-weight:\s*200\s+700\s*;/);
   });
 });
 
@@ -561,10 +552,6 @@ describe('prefers-reduced-motion', () => {
 
   beforeEach(() => {
     css = loadCSS();
-  });
-
-  it('has @media (prefers-reduced-motion: reduce) block', () => {
-    expect(css).toContain('@media (prefers-reduced-motion: reduce)');
   });
 
   it('disables .animate-card-hover transition under reduced motion', () => {
@@ -577,40 +564,20 @@ describe('prefers-reduced-motion', () => {
   });
 
   it('disables .animate-button-press animation under reduced motion', () => {
-    const reducedMotionStart = css.indexOf('@media (prefers-reduced-motion: reduce)');
-    const reducedMotionEnd = css.lastIndexOf('}');
-    const reducedBlock = css.slice(reducedMotionStart, reducedMotionEnd);
-
-    expect(reducedBlock).toContain('.animate-button-press:active');
-    expect(reducedBlock).toContain('animation: none');
+    expect(reducedMotionAnimation(css, '.animate-button-press:active')).toBe('none');
   });
 
   it('disables .animate-modal-enter/exit animations under reduced motion', () => {
-    const reducedMotionStart = css.indexOf('@media (prefers-reduced-motion: reduce)');
-    const reducedMotionEnd = css.lastIndexOf('}');
-    const reducedBlock = css.slice(reducedMotionStart, reducedMotionEnd);
-
-    expect(reducedBlock).toContain('.animate-modal-enter');
-    expect(reducedBlock).toContain('.animate-modal-exit');
-    expect(reducedBlock).toContain('animation: none');
+    expect(reducedMotionAnimation(css, '.animate-modal-enter')).toBe('none');
+    expect(reducedMotionAnimation(css, '.animate-modal-exit')).toBe('none');
   });
 
   it('disables .spinner animation under reduced motion', () => {
-    const reducedMotionStart = css.indexOf('@media (prefers-reduced-motion: reduce)');
-    const reducedMotionEnd = css.lastIndexOf('}');
-    const reducedBlock = css.slice(reducedMotionStart, reducedMotionEnd);
-
-    expect(reducedBlock).toContain('.spinner');
-    expect(reducedBlock).toContain('animation: none');
+    expect(reducedMotionAnimation(css, '.spinner')).toBe('none');
   });
 
   it('disables .skeleton animation under reduced motion', () => {
-    const reducedMotionStart = css.indexOf('@media (prefers-reduced-motion: reduce)');
-    const reducedMotionEnd = css.lastIndexOf('}');
-    const reducedBlock = css.slice(reducedMotionStart, reducedMotionEnd);
-
-    expect(reducedBlock).toContain('.skeleton');
-    expect(reducedBlock).toContain('animation: none');
+    expect(reducedMotionAnimation(css, '.skeleton')).toBe('none');
   });
 });
 

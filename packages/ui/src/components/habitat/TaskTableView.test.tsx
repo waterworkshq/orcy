@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, cleanup } from "@testing-library/react";
+import { render, screen, fireEvent, cleanup, within } from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
 import { TaskTableView } from "./TaskTableView.js";
 import type { Task } from "../../types/index.js";
@@ -236,8 +236,8 @@ describe("TaskTableView", () => {
 
   it("renders dash for null estimated effort", () => {
     render(<TaskTableView habitatId="board-1" />);
-    const dashes = screen.getAllByText("—");
-    expect(dashes.length).toBeGreaterThanOrEqual(1);
+    const row = screen.getByRole("row", { name: /Fix login bug/ });
+    expect(within(row).getByRole("cell", { name: "—" })).toBeInTheDocument();
   });
 
   it("renders Unassigned for null assignedAgentId", () => {

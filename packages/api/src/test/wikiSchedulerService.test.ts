@@ -72,11 +72,6 @@ afterEach(() => {
 });
 
 describe("wikiSchedulerService.getWatermark", () => {
-  it("returns null when no markers exist", () => {
-    const { habitat } = setupHabitat();
-    expect(scheduler.getWatermark(habitat.id)).toBeNull();
-  });
-
   it("advances the watermark when a no_update_needed marker is posted", () => {
     const { habitat } = setupHabitat();
     const before = scheduler.getWatermark(habitat.id);
@@ -371,7 +366,7 @@ describe("wikiSchedulerService.runCadence (ADR-0008 invariant)", () => {
 });
 
 describe("wikiSchedulerService cadence handler dispatch", () => {
-  it("initWikiScheduler registers a handler that runCadence on due cadence schedules (no meta mission created)", () => {
+  it("dispatches due wiki cadence into a child schedule and leaves the recurring schedule enabled", () => {
     const { habitat } = setupHabitat();
     const db = getDb();
     db.insert(pulses)
@@ -410,16 +405,17 @@ describe("wikiSchedulerService cadence handler dispatch", () => {
       .run();
 
     const beforeMissions = db.select().from(missions).all().length;
+    expect(countWikiAuthoringRows(habitat.id)).toBe(0);
     const result = executeScheduledTask(schedule!.id);
     expect(result.success).toBe(true);
 
-    // The handler ran runCadence, which spawned one-shot wiki-authoring scheduled tasks —
-    // NOT a "Wiki cadence run" mission. Mission count is unchanged.
+    expect(countWikiAuthoringRows(habitat.id)).toBe(1);
+
+    // Cadence creates a child schedule without adding a Mission.
     const afterMissions = db.select().from(missions).all().length;
     expect(afterMissions).toBe(beforeMissions);
 
-    // The cadence schedule advanced its nextRunAt (finalizeExecution ran) and is still enabled
-    // (interval schedules stay enabled; only "once" schedules auto-disable).
+    // Interval schedules remain enabled after execution.
     const refreshed = scheduledTaskRepo.getScheduledTaskById(schedule!.id);
     expect(refreshed!.enabled).toBe(true);
   });

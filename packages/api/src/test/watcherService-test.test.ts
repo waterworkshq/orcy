@@ -1,7 +1,12 @@
+import { closeDb, initTestDb } from "../db/index.js";
+import { createColumn } from "../repositories/column.js";
+import { createHabitat } from "../repositories/habitat.js";
+import { createMission } from "../repositories/mission.js";
+import { createTask, getTaskById } from "../repositories/taskCrud.js";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const watcherMocks = vi.hoisted(() => ({
-  addWatcher: vi.fn(() => ({ taskId: "t1", userId: "u1", createdAt: "2025-01-01" })),
+  addWatcher: vi.fn((_taskId: string, _userId: string) => ({ taskId: "t1", userId: "u1", createdAt: "2025-01-01" })),
   removeWatcher: vi.fn(() => true),
   isWatching: vi.fn(() => true),
   getWatchersForTask: vi.fn(() => [{ taskId: "t1", userId: "u1", createdAt: "2025-01-01" }]),
@@ -44,9 +49,24 @@ describe("watcherService", () => {
     expect(() => watchTask("t1", "u1")).toThrow("Task not found");
   });
 
-  it("watchTask adds watcher when task exists", () => {
-    const r = watchTask("t1", "u1");
-    expect(r.taskId).toBe("t1");
+  it("watchTask adds watcher when task exists", async () => {
+    await initTestDb();
+    try {
+      const watchers = await vi.importActual<typeof import("../repositories/watcher.js")>("../repositories/watcher.js");
+      const { id: habitatId } = createHabitat({ name: "Watchers" });
+      const { id: columnId } = createColumn({ habitatId, name: "Todo" });
+      const { id: missionId } = createMission({ habitatId, columnId, title: "Watchers", createdBy: "tester" });
+      const { id: taskId } = createTask({ missionId, title: "Target", createdBy: "tester" });
+      const task = getTaskById(taskId)!;
+      taskMocks.getTaskById.mockReturnValueOnce(task);
+      watcherMocks.addWatcher.mockImplementationOnce(watchers.addWatcher);
+
+      expect(watchTask(taskId, "u1")).toMatchObject({ taskId, userId: "u1" });
+      expect(watchers.isWatching(taskId, "u1")).toBe(true);
+      expect(watchers.isWatching(taskId, "u2")).toBe(false);
+    } finally {
+      closeDb();
+    }
   });
 
   it("notifyWatchers publishes when watchers exist", () => {

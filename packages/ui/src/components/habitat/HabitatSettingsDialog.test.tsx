@@ -259,11 +259,6 @@ describe("HabitatSettingsDialog", () => {
     expect(screen.getByText("Cancel")).toBeTruthy();
   });
 
-  it("renders Save button for general tab", () => {
-    renderDialog();
-    expect(screen.getByText("Save")).toBeTruthy();
-  });
-
   it("renders correct save button for each tab", () => {
     renderDialog();
 

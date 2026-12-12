@@ -181,17 +181,6 @@ describe("SSEBroadcaster notifySafe (via triggerNotifications)", () => {
     });
   });
 
-  it("does not throw when processEvent rejects (fire-and-forget)", () => {
-    vi.mocked(notificationService.processEvent).mockRejectedValueOnce(new Error("boom"));
-
-    expect(() => {
-      sseBroadcaster.publish("habitat-1", {
-        type: "task.claimed",
-        data: { taskId: "t-1", agentId: "a-1" },
-      });
-    }).not.toThrow();
-  });
-
   it("calls processEvent for task.review_assigned", async () => {
     sseBroadcaster.publish("habitat-1", {
       type: "task.review_assigned",
@@ -311,12 +300,13 @@ describe("SSEBroadcaster.publishToClients (pure-SSE seam)", () => {
     expect(chatProcessEvent).not.toHaveBeenCalled();
   });
 
-  it("does NOT call ingestEvent (no automation fan-out)", () => {
+  it("does NOT call ingestEvent (no automation fan-out)", async () => {
     sseBroadcaster.publishToClients("habitat-pure-sse", {
       type: "task.deleted",
       data: { taskId: "t-1" },
     });
 
+    await new Promise<void>((resolve) => setImmediate(resolve));
     expect(ingestEvent).not.toHaveBeenCalled();
   });
 
@@ -328,15 +318,6 @@ describe("SSEBroadcaster.publishToClients (pure-SSE seam)", () => {
     });
 
     expect(notificationService.processEvent).not.toHaveBeenCalled();
-  });
-
-  it("is a no-op when no subscribers are connected (no throw)", () => {
-    expect(() => {
-      sseBroadcaster.publishToClients("habitat-no-subscribers", {
-        type: "task.deleted",
-        data: { taskId: "t-1" },
-      });
-    }).not.toThrow();
   });
 
   it("contrast: publish DOES fan out for the same event (proves the split)", () => {

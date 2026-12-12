@@ -677,13 +677,13 @@ describe("coarse window bucketing", () => {
   });
 
   it("two timestamps within the same 7-day bucket produce the same coarse window", () => {
-    const w1 = deriveCoarseWindow("2026-01-01T00:00:00.000Z");
-    const w2 = deriveCoarseWindow("2026-01-03T12:00:00.000Z");
-    // These may or may not be in the same bucket depending on alignment.
-    // What matters: the function is deterministic.
-    expect(typeof w1).toBe("string");
-    expect(typeof w2).toBe("string");
-    expect(Date.parse(w1)).not.toBeNaN();
+    const first = deriveCoarseWindow("2026-01-01T01:00:00.000Z");
+    const last = deriveCoarseWindow("2026-01-07T23:59:59.999Z");
+    const next = deriveCoarseWindow("2026-01-08T00:00:00.000Z");
+
+    expect(first).toBe("2026-01-01T00:00:00.000Z");
+    expect(last).toBe(first);
+    expect(next).toBe("2026-01-08T00:00:00.000Z");
   });
 
   it("the coarse window is never an exact signal timestamp", () => {

@@ -116,11 +116,16 @@ describe.each(["/api/v1", "/api"])("one-shot timing through %s", (prefix) => {
 
   it("uses the same recurring cadence reset for PATCH enable as dedicated enable", async () => {
     const saved = await create(prefix, { scheduleType: "interval", intervalMinutes: 5, scheduledAt: oldDue });
-    await app.inject({ method: "POST", url: `${prefix}/scheduled-tasks/${saved.id}/disable`, headers });
+    const disabled = await app.inject({ method: "POST", url: `${prefix}/scheduled-tasks/${saved.id}/disable`, headers });
+    expect(disabled.statusCode).toBe(200);
+    expect(scheduledTaskRepo.getScheduledTaskById(saved.id)).toMatchObject({ enabled: false, nextRunAt: oldDue });
     const enabled = await app.inject({ method: "PATCH", url: `${prefix}/scheduled-tasks/${saved.id}`, headers,
       payload: { enabled: true } });
     expect(enabled.statusCode).toBe(200);
     expect(enabled.json().scheduledTask.nextRunAt).toBe("2026-10-18T12:05:00.000Z");
+    expect(scheduledTaskRepo.getScheduledTaskById(saved.id)).toMatchObject({
+      enabled: true, nextRunAt: "2026-10-18T12:05:00.000Z",
+    });
   });
 
   it("rejects a first once transition onto an already reserved recurring due key", async () => {

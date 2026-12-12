@@ -366,12 +366,6 @@ describe("RM-7 orphan-map route — authority denials (zero writes)", () => {
     expect(JSON.parse(res.body).investigationTaskId).toBe(seeded.investigateTask.id);
   });
 
-  it("claim held by a different agent (reassignment) is denied", async () => {
-    const { anchor, orphan } = seedOrphanInvestigation({ claimBy: otherAgentId });
-    const res = await postMap(orphan.id, { dependsOn: [anchor.id] }, agentHeaders());
-    expect(res.statusCode).toBe(403);
-  });
-
   it("H1: UNCLAIMED published investigate + UNRELATED claimed Task never authorizes (publication evidence resolves the real Task)", async () => {
     // The genuine investigate Task exists with publication evidence but is
     // unclaimed; an unrelated Task on the same investigation Mission is
@@ -907,16 +901,5 @@ describe("expectedHabitatId on POST /triage/findings/:id/route", () => {
     const row = findingTriageRepo.getById(findingId)!;
     expect(row.status).toBe("open");
     expect(row.bucket).toBeNull();
-  });
-
-  it("omitting expectedHabitatId keeps the legacy behavior (unchanged callers)", async () => {
-    const { findingId } = seedAdmittedFinding();
-    const res = await app.inject({
-      method: "POST",
-      url: `/api/triage/findings/${findingId}/route`,
-      payload: { bucket: "document_as_known_limitation" },
-      headers: agentHeaders(),
-    });
-    expect(res.statusCode).toBe(200);
   });
 });

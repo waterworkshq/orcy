@@ -40,14 +40,6 @@ describe('withMissionRecalc', () => {
     );
   });
 
-  it('does not rethrow when callback throws', () => {
-    expect(() => {
-      withMissionRecalc('task-1', 'mission-1', () => {
-        throw new Error('boom');
-      });
-    }).not.toThrow();
-  });
-
   it('returns undefined when callback throws', () => {
     const result = withMissionRecalc('task-1', 'mission-1', () => {
       throw new Error('boom');

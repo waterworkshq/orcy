@@ -46,11 +46,6 @@ describe('TaskEditForm', () => {
     cleanup();
   });
 
-  it('renders required capabilities input', () => {
-    render(<TaskEditForm {...defaultProps} />);
-    expect(screen.getByPlaceholderText('Add capability (e.g., typescript)')).toBeInTheDocument();
-  });
-
   it('displays existing capabilities as badges', () => {
     const props = {
       ...defaultProps,

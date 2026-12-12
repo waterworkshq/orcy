@@ -299,16 +299,29 @@ describe("notificationDelivery repository", () => {
   it("marks delivery as delivered", () => {
     const habitat = setupHabitat();
     const event = createTestEvent(habitat.id);
-    const delivery = deliveryRepo.createNotificationDelivery({
+    const deliveryId = "pending-delivery";
+    getDb().insert(notificationDeliveries).values({
+      id: deliveryId,
       eventId: event.id,
       habitatId: habitat.id,
       recipientType: "human",
       recipientId: "user-1",
+      status: "pending",
+      deliveredAt: null,
+    }).run();
+    expect(deliveryRepo.getNotificationDeliveryById(deliveryId)).toMatchObject({
+      status: "pending",
+      deliveredAt: null,
     });
 
-    const delivered = deliveryRepo.markDeliveryDelivered(delivery.id);
+    const delivered = deliveryRepo.markDeliveryDelivered(deliveryId);
+    expect(delivered.id).toBe(deliveryId);
     expect(delivered.status).toBe("delivered");
-    expect(delivered.deliveredAt).not.toBeNull();
+    expect(delivered.deliveredAt).toEqual(expect.any(String));
+    expect(deliveryRepo.getNotificationDeliveryById(deliveryId)).toMatchObject({
+      status: "delivered",
+      deliveredAt: delivered.deliveredAt,
+    });
   });
 
   it("clears a delivery", () => {
@@ -367,21 +380,29 @@ describe("notificationDelivery repository", () => {
   it("gets deliveries by event", () => {
     const habitat = setupHabitat();
     const event = createTestEvent(habitat.id);
-    deliveryRepo.createNotificationDelivery({
+    const first = deliveryRepo.createNotificationDelivery({
       eventId: event.id,
       habitatId: habitat.id,
       recipientType: "human",
       recipientId: "user-1",
     });
-    deliveryRepo.createNotificationDelivery({
+    const second = deliveryRepo.createNotificationDelivery({
       eventId: event.id,
       habitatId: habitat.id,
       recipientType: "agent",
       recipientId: "agent-1",
     });
 
+    const otherEvent = createTestEvent(habitat.id);
+    deliveryRepo.createNotificationDelivery({
+      eventId: otherEvent.id,
+      habitatId: habitat.id,
+      recipientType: "human",
+      recipientId: "user-1",
+    });
+
     const deliveries = deliveryRepo.getDeliveriesByEvent(event.id);
-    expect(deliveries).toHaveLength(2);
+    expect(deliveries.map((delivery) => delivery.id).sort()).toEqual([first.id, second.id].sort());
   });
 
   it("separates inbox by recipient", () => {
@@ -450,11 +471,19 @@ describe("notificationDeliveryAttempt repository", () => {
       recipientId: "user-1",
     });
 
-    attemptRepo.createDeliveryAttempt({ deliveryId: delivery.id, channel: "in_app", attempt: 1 });
-    attemptRepo.createDeliveryAttempt({ deliveryId: delivery.id, channel: "slack", attempt: 2 });
+    const otherDelivery = deliveryRepo.createNotificationDelivery({
+      eventId: event.id,
+      habitatId: habitat.id,
+      recipientType: "human",
+      recipientId: "user-2",
+    });
+
+    const first = attemptRepo.createDeliveryAttempt({ deliveryId: delivery.id, channel: "in_app", attempt: 1 });
+    const second = attemptRepo.createDeliveryAttempt({ deliveryId: delivery.id, channel: "slack", attempt: 2 });
+    attemptRepo.createDeliveryAttempt({ deliveryId: otherDelivery.id, channel: "in_app", attempt: 1 });
 
     const attempts = attemptRepo.getDeliveryAttemptsByDelivery(delivery.id);
-    expect(attempts).toHaveLength(2);
+    expect(attempts.map((attempt) => attempt.id).sort()).toEqual([first.id, second.id].sort());
   });
 
   it("updates attempt status to failed with error", () => {

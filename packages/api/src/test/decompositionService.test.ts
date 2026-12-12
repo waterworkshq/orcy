@@ -118,6 +118,12 @@ describe("decompositionService", () => {
       const result = await decomposeMission("m1");
 
       expect(result.proposals).toHaveLength(1);
+      expect(callLLM).toHaveBeenCalledWith(
+        expect.arrayContaining([
+          { role: "user", content: expect.stringContaining("Acceptance Criteria:\nMust pass") },
+        ]),
+        expect.anything(),
+      );
     });
   });
 

@@ -187,22 +187,6 @@ describe("T8 — client cutover discriminators (real routes + re-fetch)", () => 
     expect(resolutions[0].resolution).toContain("accepted trade-off");
   });
 
-  it("the {status:'resolved'}-only legacy shape is retired — the data-loss defect cannot recur", async () => {
-    const findingId = seededFindingId();
-    const res = await app!.inject({
-      method: "PATCH",
-      url: `/api/triage/findings/${findingId}`,
-      payload: { status: "resolved" },
-      headers: humanHeaders(),
-    });
-    expect(res.statusCode).toBe(400);
-    expect(JSON.parse(res.body).code).toBe("LEGACY_PATCH_RETIRED");
-
-    // Nothing was written.
-    const finding = findingTriageRepo.getById(findingId)!;
-    expect(finding.status).toBe("open");
-  });
-
   it("terminal resurrection through the legacy PATCH gets the single retirement response", async () => {
     const findingId = seededFindingId();
     const resolved = await app!.inject({

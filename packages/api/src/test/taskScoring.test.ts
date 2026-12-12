@@ -4,13 +4,17 @@ import type { TaskPriority, Mission } from '../models/index.js';
 import { makeTask } from './factories/task.js';
 import { makeMission } from './factories/mission.js';
 
-const mockGetMissionById = vi.hoisted(() => vi.fn<(missionId: string) => Mission | null>().mockReturnValue(null));
+const mockGetMissionById = vi.hoisted(() => vi.fn<(missionId: string) => Mission | null>());
 
 vi.mock('../repositories/mission.js', () => ({
   getMissionById: mockGetMissionById,
 }));
 
 describe('taskScoring', () => {
+  beforeEach(() => {
+    mockGetMissionById.mockReset().mockReturnValue(null);
+  });
+
   describe('scoreTask - priority weights', () => {
     const base = { id: '1', title: 't', createdAt: new Date().toISOString() };
 
@@ -29,11 +33,6 @@ describe('taskScoring', () => {
     it('scores medium priority at 20', () => {
       const task = makeTask({ ...base, priority: 'medium' });
       expect(scoreTask(task)).toBeGreaterThanOrEqual(20);
-    });
-
-    it('scores low priority at 10', () => {
-      const task = makeTask({ ...base, priority: 'low' });
-      expect(scoreTask(task)).toBeGreaterThanOrEqual(10);
     });
   });
 
@@ -69,10 +68,15 @@ describe('taskScoring', () => {
     });
 
     it('adds 0 for no due date', () => {
-      mockGetMissionById.mockReturnValue(makeMission({ dueAt: null }));
+      mockGetMissionById.mockReturnValue(makeMission({ dueAt: null, slaDeadlineAt: null }));
       const task = makeTask({ ...base });
-      const score = scoreTask(task);
-      expect(score).toBeLessThan(21);
+      // Give the task zero age so any urgency contribution changes the exact score.
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(task.createdAt));
+      try {
+        expect(scoreTask(task)).toBe(20);
+      } finally {
+        clock.mockRestore();
+      }
     });
   });
 
@@ -173,13 +177,6 @@ describe('taskScoring', () => {
 
     it('adds 0 for SLA deadline far in the future', () => {
       mockGetMissionById.mockReturnValue(makeMission({ slaDeadlineAt: new Date(Date.now() + 30 * 86400000).toISOString() }));
-      const task = makeTask({ ...base });
-      const score = scoreTask(task);
-      expect(score).toBeLessThan(21);
-    });
-
-    it('adds 0 for null slaDeadlineAt', () => {
-      mockGetMissionById.mockReturnValue(makeMission({ slaDeadlineAt: null }));
       const task = makeTask({ ...base });
       const score = scoreTask(task);
       expect(score).toBeLessThan(21);

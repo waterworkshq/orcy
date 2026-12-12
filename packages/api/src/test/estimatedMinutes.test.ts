@@ -1,66 +1,74 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import type { Task } from '../models/index.js';
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { closeDb, initTestDb } from "../db/index.js";
+import { taskPublicationSchema } from "../models/schemas.js";
+import { createColumn } from "../repositories/column.js";
+import { createHabitat } from "../repositories/habitat.js";
+import { createMission } from "../repositories/mission.js";
+import { getTaskById } from "../repositories/task.js";
+import { publishTaskCreation } from "../services/taskCreationPublication.js";
 
-function makeTask(overrides: Partial<Task> = {}): Task {
-  return {
-    id: 'task-1',
-    missionId: 'feat-1',
-    title: 'Test task',
-    description: '',
-    priority: 'medium',
-    assignedAgentId: null,
-    delegatedToAgentId: null,
-    requiredDomain: null,
-    requiredCapabilities: [],
-    status: 'pending',
-    claimedAt: null,
-    startedAt: null,
-    submittedAt: null,
-    completedAt: null,
-    rejectedCount: 0,
-    rejectionReason: null,
-    result: null,
-    artifacts: [],
-    order: 0,
-    createdBy: 'agent-1',
-    createdAt: '2026-01-01T00:00:00Z',
-    updatedAt: '2026-01-01T00:00:00Z',
-    lastActivityAt: null,
-    version: 1,
-    estimatedMinutes: null,
-    retryPolicy: null,
-    retryCount: 0,
-    nextRetryAt: null,
-    actualMinutes: null,
-    cycleTimeMinutes: null,
-    leadTimeMinutes: null,
-    estimationAccuracy: null,
-    labels: [],
-    ...overrides,
-  };
-}
+describe("Task estimatedMinutes field", () => {
+  let habitatId: string;
+  let missionId: string;
 
-describe('Task estimatedMinutes field', () => {
-  it('should accept estimatedMinutes in task model', () => {
-    const task = makeTask({ estimatedMinutes: 120 });
-    expect(task.estimatedMinutes).toBe(120);
+  beforeEach(async () => {
+    await initTestDb();
+    habitatId = createHabitat({ name: "Estimate test" }).id;
+    const { id: columnId } = createColumn({ habitatId, name: "Todo" });
+    missionId = createMission({ habitatId, columnId, title: "Estimate test", createdBy: "tester" }).id;
   });
 
-  it('should default estimatedMinutes to null', () => {
-    const task = makeTask();
-    expect(task.estimatedMinutes).toBeNull();
+  afterEach(() => {
+    closeDb();
   });
 
-  it('should accept zero estimatedMinutes as null', () => {
-    const task = makeTask({ estimatedMinutes: null });
-    expect(task.estimatedMinutes).toBeNull();
+  function publishEstimate(attemptKey: string, estimatedMinutes?: number | null) {
+    const payload = taskPublicationSchema.parse({
+      title: "Estimate test",
+      attemptKey,
+      assignment: { kind: "auto" },
+      estimatedMinutes,
+    });
+    const result = publishTaskCreation({
+      ...payload,
+      habitatId,
+      targetMissionId: missionId,
+      actorId: "tester",
+      actorType: "human",
+      auditSource: "rest_api",
+    });
+    expect(result.outcome).toBe("created");
+    if (result.outcome !== "created") throw new Error("Task was not created");
+    const task = getTaskById(result.publication.task.id);
+    expect(task).not.toBeNull();
+    return task?.estimatedMinutes;
+  }
+
+  it("should accept estimatedMinutes in task model", () => {
+    expect(publishEstimate("positive", 120)).toBe(120);
   });
 
-  it('should support various estimated minute values', () => {
-    const values = [1, 15, 30, 60, 120, 480, 1440];
-    for (const val of values) {
-      const task = makeTask({ estimatedMinutes: val });
-      expect(task.estimatedMinutes).toBe(val);
+  it("should default estimatedMinutes to null", () => {
+    expect(publishEstimate("unset")).toBeNull();
+  });
+
+  it("rejects zero estimatedMinutes and persists an explicit null", () => {
+    const parsed = taskPublicationSchema.safeParse({
+      title: "Estimate test",
+      attemptKey: "zero",
+      assignment: { kind: "auto" },
+      estimatedMinutes: 0,
+    });
+    expect(parsed.success).toBe(false);
+    if (!parsed.success) {
+      expect(parsed.error.issues).toEqual([expect.objectContaining({ path: ["estimatedMinutes"] })]);
+    }
+    expect(publishEstimate("null", null)).toBeNull();
+  });
+
+  it("should support various estimated minute values", () => {
+    for (const minutes of [1, 15, 30, 60, 120, 480, 1440]) {
+      expect(publishEstimate(`positive-${minutes}`, minutes)).toBe(minutes);
     }
   });
 });

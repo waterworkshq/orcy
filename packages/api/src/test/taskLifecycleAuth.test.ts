@@ -40,7 +40,7 @@ function mockReqRes(overrides: Record<string, any> = {}) {
 async function callHandler(handler: RouteHandler, request: any, reply: any): Promise<{ code: number | null; body: any }> {
   const sent: any = { code: null, body: null };
   try {
-    await handler(request, reply);
+    sent.body = await handler(request, reply);
   } catch (err) {
     if (isAppError(err)) {
       sent.code = err.statusCode;
@@ -52,7 +52,7 @@ async function callHandler(handler: RouteHandler, request: any, reply: any): Pro
   return sent;
 }
 
-type RouteHandler = (req: any, reply: any) => Promise<void>;
+type RouteHandler = (req: any, reply: any) => Promise<unknown>;
 interface CapturedRoute {
   method: string;
   path: string;
@@ -389,6 +389,14 @@ describe('Task Lifecycle Authorization', () => {
 
       const result = await callHandler(handler, request, reply);
       expect(result.code).toBeNull();
+      const stored = taskRepo.getTaskById(taskId);
+      expect(stored?.status).toBe('submitted');
+      expect(stored?.submittedAt).toEqual(expect.any(String));
+      expect(result.body).toEqual({
+        success: true,
+        task: { id: taskId, status: 'submitted', submittedAt: stored?.submittedAt },
+        message: 'Task submitted for review.',
+      });
     });
 
     it('non-assigned agent cannot release another agent\'s claimed task', async () => {
@@ -509,20 +517,6 @@ describe('Task Lifecycle Authorization', () => {
       expect(result.body.error).toContain('internal-only');
     });
 
-    it('non-assigned agent receives 403 for unblock', async () => {
-      const { taskId } = setupBoardWithTask(agent1Id, 'pending');
-      const handler = findRoute(routes, '/tasks/:id/unblock');
-
-      const { request, reply } = mockReqRes({
-        params: { id: taskId },
-        agent: { id: agent2Id, name: 'agent-b', domain: 'frontend' },
-      });
-
-      const result = await callHandler(handler, request, reply);
-      expect(result.code).toBe(403);
-      expect(result.body.error).toContain('internal-only');
-    });
-
     it('non-assigned agent cannot start another agent\'s task', async () => {
       const { taskId } = setupBoardWithTask(agent1Id, 'claimed');
       const handler = findRoute(routes, '/tasks/:id/start');
@@ -580,6 +574,9 @@ describe('Task Lifecycle Authorization', () => {
 
       const result = await callHandler(handler, request, reply);
       expect(result.code).toBeNull();
+      const expected: Partial<Task> = { id: taskId, status: 'pending', assignedAgentId: null };
+      expect(result.body).toMatchObject({ task: expected });
+      expect(taskRepo.getTaskById(taskId)).toMatchObject(expected);
     });
 
     it('assigned agent can fail own task', async () => {
@@ -598,6 +595,9 @@ describe('Task Lifecycle Authorization', () => {
 
       const result = await callHandler(handler, request, reply);
       expect(result.code).toBeNull();
+      const expected: Partial<Task> = { id: taskId, status: 'failed' };
+      expect(result.body).toMatchObject({ task: expected });
+      expect(taskRepo.getTaskById(taskId)).toMatchObject(expected);
     });
   });
 

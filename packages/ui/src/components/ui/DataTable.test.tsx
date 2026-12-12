@@ -206,14 +206,22 @@ describe('DataTable', () => {
       { accessorKey: 'name', header: 'Name' },
     ];
 
-    const { container } = render(
+    render(
       <DataTable columns={selectionColumns} data={sampleData} enableRowSelection />
     );
 
-    fireEvent.click(screen.getByTestId('select-1'));
+    const checkbox = screen.getByTestId('select-1');
+    const row = checkbox.closest('tr');
+    const otherRow = screen.getByTestId('select-2').closest('tr');
+    const selectedBackground = 'bg-[var(--primary-container)]/20';
 
-    const rows = container.querySelectorAll('tbody tr');
-    expect(rows.length).toBeGreaterThan(0);
+    expect(row).not.toHaveClass(selectedBackground);
+    fireEvent.click(checkbox);
+    expect(row).toHaveClass(selectedBackground);
+    expect(otherRow).not.toHaveClass(selectedBackground);
+
+    fireEvent.click(checkbox);
+    expect(row).not.toHaveClass(selectedBackground);
   });
 
   it('column visibility dropdown hides/shows columns', () => {

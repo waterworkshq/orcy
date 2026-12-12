@@ -183,13 +183,17 @@ describe("TransitionEmitter: row-writing transitions emit a reset-owning SSE", (
       const types = new Set(publishedSseTypes());
       const writesEventRow = createEventCallCount() > 0;
 
-      if (!writesEventRow) {
-        // Non-row-writing transitions (only `deleted` per ACTION_EFFECTS) are
-        // not in the reset-coverage matrix contract — assertions below would
-        // be tautological. Defer to the existing emitter test for delete-side
-        // guarantees (sole-emission of `task.deleted`).
+      if (action === "deleted") {
+        expect(createEventCallCount()).toBe(0);
+        expect(publishedSseTypes()).toEqual(["task.deleted"]);
+        expect(sseBroadcaster.publish).toHaveBeenCalledWith("hab-1", {
+          type: "task.deleted",
+          data: { taskId: "task-1" },
+        });
         return;
       }
+
+      if (!writesEventRow) return;
 
       const emitsResetOwner = [...RESET_OWNING_SSE_TYPES].some((t) => types.has(t));
       expect(

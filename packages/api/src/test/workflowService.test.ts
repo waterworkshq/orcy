@@ -127,27 +127,13 @@ describe("workflowService adapter wiring", () => {
     vi.resetModules();
   });
 
-  it("subscribes to onTransition on init", async () => {
-    const { initWorkflowService } = await import("../services/workflowService.js");
-    initWorkflowService();
-    expect(onTransition).toHaveBeenCalledTimes(1);
-  });
-
-  it("subscribes to onPulseCreated on init", async () => {
-    const { initWorkflowService } = await import("../services/workflowService.js");
-    initWorkflowService();
-    expect(onPulseCreated).toHaveBeenCalledTimes(1);
-  });
-
-  it("subscribes to onAutomationRunCompleted on init", async () => {
-    const { initWorkflowService } = await import("../services/workflowService.js");
-    initWorkflowService();
-    expect(onAutomationRunCompleted).toHaveBeenCalledTimes(1);
-  });
-
   it("does not double-subscribe on repeated init calls", async () => {
     const { initWorkflowService } = await import("../services/workflowService.js");
     initWorkflowService();
+    expect(onTransition).toHaveBeenCalledTimes(1);
+    expect(onPulseCreated).toHaveBeenCalledTimes(1);
+    expect(onAutomationRunCompleted).toHaveBeenCalledTimes(1);
+
     initWorkflowService();
     expect(onTransition).toHaveBeenCalledTimes(1);
     expect(onPulseCreated).toHaveBeenCalledTimes(1);
@@ -175,6 +161,7 @@ describe("workflowService adapter wiring", () => {
       habitatId: "h1",
       eventId: "evt-1",
     });
+    expect(advanceGates).not.toHaveBeenCalled();
     expect(mockDb.update).not.toHaveBeenCalled();
   });
 
@@ -183,11 +170,11 @@ describe("workflowService adapter wiring", () => {
     mockGateList([{ id: "gate-1", satisfied: false }]);
     const { initWorkflowService } = await import("../services/workflowService.js");
     initWorkflowService();
-    // No eventId forwarded → the adapter must NOT call advanceGates (which needs
-    // db.transaction, absent on this mock). A warn is emitted; no throw escapes.
+    // A missing eventId must warn and stop before calling the stubbed advancer.
     expect(() =>
       transitionHook!({ taskId: "task-up", action: "completed", habitatId: "h1" }),
     ).not.toThrow();
+    expect(advanceGates).not.toHaveBeenCalled();
     expect(logger.warn).toHaveBeenCalledWith(
       expect.any(Object),
       "Lifecycle gate trigger missing forwarded transition eventId; skipping advanceGates",

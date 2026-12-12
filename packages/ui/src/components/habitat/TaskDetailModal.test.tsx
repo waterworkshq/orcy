@@ -80,12 +80,6 @@ vi.mock("./TaskSubtasks.js", () => ({
   ),
 }));
 
-vi.mock("./TaskArtifacts.js", () => ({
-  TaskArtifacts: ({ artifacts }: any) => (
-    <div data-testid="task-artifacts">Artifacts ({artifacts.length})</div>
-  ),
-}));
-
 vi.mock("./TaskDependencies.js", () => ({
   ReadOnlyTaskDependencies: ({ taskId }: any) => (
     <div data-testid="task-dependencies">Deps for {taskId}</div>
@@ -231,8 +225,8 @@ describe("TaskDetailModal", () => {
 
   it("returns null when modal is closed", () => {
     modalStoreState.isOpen = false;
-    const { container } = render(<TaskDetailModal />);
-    expect(container.innerHTML).toBe("");
+    render(<TaskDetailModal />);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("renders with glass-modal class when open", () => {
@@ -456,25 +450,6 @@ describe("TaskDetailModal", () => {
     expect(mockCloseModal).toHaveBeenCalled();
   });
 
-  it("escape key triggers close", () => {
-    modalStoreState.isOpen = true;
-    modalStoreState.selectedTaskId = "task-1";
-
-    render(<TaskDetailModal />);
-
-    act(() => {
-      vi.advanceTimersByTime(50);
-    });
-
-    fireEvent.keyDown(document, { key: "Escape" });
-
-    act(() => {
-      vi.advanceTimersByTime(250);
-    });
-
-    expect(mockCloseModal).toHaveBeenCalled();
-  });
-
   // IME composition: a composing Escape cancels text composition, so the
   // mounted modal must neither close (clean) nor start the dirty-draft
   // confirmation. Ordinary Escape/Close/backdrop keep the guarded path.
@@ -640,6 +615,10 @@ describe("TaskDetailModal", () => {
 
     const modalContent = document.querySelector(".glass-modal")!;
     fireEvent.click(modalContent);
+
+    act(() => {
+      vi.advanceTimersByTime(250);
+    });
 
     expect(mockCloseModal).not.toHaveBeenCalled();
   });
@@ -810,7 +789,8 @@ describe("TaskDetailModal", () => {
       vi.advanceTimersByTime(50);
     });
 
-    expect(screen.getByTestId("task-artifacts")).toBeTruthy();
+    const artifact = screen.getByRole("link", { name: /^file\s*Test file$/ });
+    expect(artifact).toHaveAttribute("href", "https://example.com/file.txt");
   });
 
   it("shows capabilities as glass badges", () => {

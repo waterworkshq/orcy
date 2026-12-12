@@ -32,7 +32,8 @@ vi.mock('../repositories/task.js', () => ({
 }));
 
 import { execFileSync } from 'child_process';
-import { existsSync } from 'fs';
+import { existsSync, rmSync as removePath } from 'fs';
+import { tmpdir } from 'node:os';
 import { getHabitatById } from '../repositories/habitat.js';
 import { getTaskById, getHabitatIdForTask } from '../repositories/task.js';
 
@@ -266,19 +267,38 @@ describe('Git Worktree Service', () => {
     });
 
     it('falls back to safe deletion when git worktree remove fails', async () => {
-      setupHabitatWithSettings();
-      let callCount = 0;
-      vi.mocked(execFileSync).mockImplementation(() => {
-        callCount++;
-        if (callCount === 1) return '';
-        if (callCount === 2) throw new Error('worktree remove failed');
-        return '';
-      });
-      vi.mocked(existsSync).mockReturnValue(true);
-      const mod = await getModule();
-      mod.createWorktree(VALID_TASK_ID, VALID_HABITAT_ID);
-      const result = mod.removeWorktree(VALID_TASK_ID);
-      expect(result).toBe(true);
+      const { existsSync: existsOnDisk, mkdtempSync, mkdirSync, rmSync } =
+        await vi.importActual<typeof import('node:fs')>('node:fs');
+      const root = mkdtempSync(path.join(tmpdir(), 'orcy-worktree-fallback-'));
+      try {
+        const repoPath = path.join(root, 'repo');
+        const unrelatedPath = path.join(root, 'unrelated');
+        mkdirSync(repoPath);
+        mkdirSync(unrelatedPath);
+        setupHabitatWithSettings({ ...VALID_SETTINGS, repoPath });
+        vi.mocked(execFileSync).mockImplementation((_command, args) => {
+          if (Array.isArray(args) && args[0] === 'worktree' && args[1] === 'remove') {
+            throw new Error('worktree remove failed');
+          }
+          return '';
+        });
+        const mod = await getModule();
+        const entry = mod.createWorktree(VALID_TASK_ID, VALID_HABITAT_ID)!;
+        mkdirSync(entry.path);
+        vi.mocked(existsSync).withImplementation(existsOnDisk, () => {
+          vi.mocked(removePath).withImplementation((target, options) => {
+            expect(target).toBe(entry.path);
+            rmSync(target, options);
+          }, () => {
+            expect(mod.removeWorktree(VALID_TASK_ID)).toBe(true);
+          });
+        });
+
+        expect(existsOnDisk(entry.path)).toBe(false);
+        expect(existsOnDisk(unrelatedPath)).toBe(true);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
     });
 
     it('never passes shell strings to execFileSync', async () => {

@@ -198,6 +198,28 @@ describe("Production initDb upgrade — additive lifecycle schema", () => {
   });
 });
 
+function readLineageRepairState() {
+  const db = getDb();
+  return {
+    findings: db.select().from(findingTriageTable).orderBy(findingTriageTable.id).all(),
+    ledger: db.select().from(findingTriageLineageRepairs).orderBy(findingTriageLineageRepairs.id).all(),
+  };
+}
+
+function expectDigestDriftWithoutWrites(apply: () => unknown) {
+  const before = readLineageRepairState();
+  let thrown: unknown;
+  try {
+    apply();
+  } catch (error) {
+    thrown = error;
+  }
+  // A later mapping validation can throw the same error class for a different reason.
+  expect(thrown).toBeInstanceOf(RepairValidationError);
+  expect(thrown).toMatchObject({ code: "digest_drift" });
+  expect(readLineageRepairState()).toEqual(before);
+}
+
 // ─── Preflight diagnostics ─────────────────────────────────────────────
 
 describe("Preflight / doctor diagnostics", () => {
@@ -659,10 +681,7 @@ describe("Legacy lineage repair — preview and apply", () => {
     // Mutate the database AFTER preview — add a new finding to the identity
     seedFindingChain({ id: "ft-dd-extra", status: "open", clusterKey: "dd", findingKind: "bug" });
 
-    // The digest should now differ because the before-state changed
-    expect(() =>
-      applyRepair(input, preview.digest, makeSession()),
-    ).toThrow(RepairValidationError);
+    expectDigestDriftWithoutWrites(() => applyRepair(input, preview.digest, makeSession()));
   });
 
   it("exact repair-file replay returns the original result with ONE audit row; a changed file conflicts", () => {
@@ -1651,10 +1670,7 @@ describe("Mutate/revert: digest drift guard", () => {
       legacyLineageRepairRequired: 1,
     }).run();
 
-    // Apply should fail with digest drift
-    expect(() =>
-      applyRepair(input, preview.digest, makeSession()),
-    ).toThrow(RepairValidationError);
+    expectDigestDriftWithoutWrites(() => applyRepair(input, preview.digest, makeSession()));
   });
 
   it("no mutation between preview and apply → succeeds", () => {

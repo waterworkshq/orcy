@@ -49,10 +49,6 @@ const expectedDomains = [
 ] as const;
 
 describe("UI per-domain API organization", () => {
-  it.each(expectedDomains)("exports %s", (_ns, exportName) => {
-    expect((domains as Record<string, unknown>)[exportName]).toBeDefined();
-  });
-
   it.each(expectedDomains)(
     "%s export has the same method keys as the composed api namespace",
     (ns, exportName) => {

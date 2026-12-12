@@ -19,7 +19,7 @@ import * as attemptRepo from "../repositories/notificationDeliveryAttempt.js";
 import * as stateRepo from "../repositories/notificationChannelState.js";
 import * as boardRepo from "../repositories/habitat.js";
 import * as webhookSubRepo from "../repositories/webhookSubscription.js";
-import { notificationDeliveries, webhookSubscriptions } from "../db/schema/index.js";
+import { webhookSubscriptions } from "../db/schema/index.js";
 import { eq } from "drizzle-orm";
 
 vi.mock("../services/notification-channels/inApp.js", () => ({ deliverInApp: vi.fn() }));
@@ -141,29 +141,39 @@ describe("first push", () => {
     const habitat = setupHabitat();
     const event = createTestEvent(habitat.id);
 
-    try {
-      getDb().transaction((tx) => {
-        tx.insert(notificationDeliveries).values({
-          id: "rolled-back",
-          eventId: event.id,
-          habitatId: habitat.id,
-          recipientType: "human",
-          recipientId: "human-1",
-          status: "pending",
-          required: false,
-          channels: ["slack"],
-        }).run();
-        throw new Error("simulated rollback");
-      });
-    } catch {
-      // expected — the whole transaction (delivery + frozen units) rolls back
-    }
+    const committed = enqueueDelivery(habitat.id, event.id, ["slack"]);
+    const suppressed = enqueueDelivery(habitat.id, event.id, ["slack"]);
+    deliveryRepo.acknowledgeDelivery(suppressed.id);
 
-    mockedSlack.mockResolvedValue({ success: true });
+    let rolledBackId = "";
+    expect(() => getDb().transaction(() => {
+      const delivery = enqueueDelivery(habitat.id, event.id, ["slack"]);
+      rolledBackId = delivery.id;
+      expect(stateRepo.getUnitsForDelivery(delivery.id)).toEqual([
+        expect.objectContaining({ channelKey: "slack", state: "available" }),
+      ]);
+      throw new Error("simulated rollback");
+    })).toThrow("simulated rollback");
+    expect(deliveryRepo.getNotificationDeliveryById(rolledBackId)).toBeNull();
+    expect(stateRepo.getUnitsForDelivery(rolledBackId)).toHaveLength(0);
+
+    expect(stateRepo.getUnitsForDelivery(suppressed.id)).toEqual([
+      expect.objectContaining({ channelKey: "slack", state: "cancelled" }),
+    ]);
+
+    mockedPlugin.mockResolvedValue({ success: true });
     await processNotificationQueue({ now: T0 });
 
+    expect(mockedPlugin.mock.calls).toEqual([[
+      "slack",
+      expect.objectContaining({ id: committed.id, recipientId: committed.recipientId }),
+      expect.objectContaining({ id: event.id, eventType: event.eventType }),
+      null,
+    ]]);
+    expect(attemptsFor(committed.id)).toEqual([expect.objectContaining({ status: "sent" })]);
     expect(mockedSlack).not.toHaveBeenCalled();
-    expect(attemptsFor("rolled-back")).toHaveLength(0);
+    expect(attemptsFor(rolledBackId)).toHaveLength(0);
+    expect(attemptsFor(suppressed.id)).toHaveLength(0);
   });
 });
 

@@ -1,4 +1,10 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { taskWatchers } from "../db/schema/index.js";
+import { createHabitat } from "../repositories/habitat.js";
+import { createColumn } from "../repositories/column.js";
+import { createMission } from "../repositories/mission.js";
+import { createTask } from "../repositories/task.js";
+import { getDb } from "../db/index.js";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 let _watchersStore: Array<{ taskId: string; userId: string; createdAt: string }> = [];
 let _selectResult: Array<Record<string, unknown>> = [];
@@ -43,30 +49,12 @@ function createMockDb() {
   return { insert: () => doInsert(), select: () => doSelect(), delete: () => doDelete() };
 }
 
+// Keep the existing mock fixtures for their original cases.
+let realDb: typeof import("../db/index.js") | undefined;
 vi.mock("../db/index.js", () => ({
-  getDb: () => createMockDb(),
-  initDb: vi.fn(),
-  closeDb: vi.fn(),
+  getDb: () => realDb ? realDb.getDb() : createMockDb(),
 }));
 
-vi.mock("../db/schema/index.js", () => ({
-  taskWatchers: {
-    taskId: "task_id",
-    userId: "user_id",
-    createdAt: "created_at",
-  },
-}));
-
-vi.mock("drizzle-orm", async () => {
-  const actual = await vi.importActual("drizzle-orm");
-  return {
-    ...actual,
-    eq: vi.fn((_col: unknown, _val: unknown) => ({ _type: "eq" })),
-    and: vi.fn((..._conditions: unknown[]) => ({ _type: "and" })),
-    asc: vi.fn((_col: unknown) => ({ _type: "asc" })),
-    desc: vi.fn((_col: unknown) => ({ _type: "desc" })),
-  };
-});
 
 import {
   addWatcher,
@@ -78,7 +66,29 @@ import {
   removeWatchersForTask,
 } from "../repositories/watcher.js";
 
+async function seedWatchers() {
+  realDb = await vi.importActual<typeof import("../db/index.js")>("../db/index.js");
+  await realDb.initTestDb();
+  const { id: habitatId } = createHabitat({ name: "Watchers" });
+  const { id: columnId } = createColumn({ habitatId, name: "Todo" });
+  const { id: missionId } = createMission({ habitatId, columnId, title: "Watchers", createdBy: "tester" });
+  const first = createTask({ missionId, title: "First", createdBy: "tester" });
+  const second = createTask({ missionId, title: "Second", createdBy: "tester" });
+  const unwatched = createTask({ missionId, title: "Unwatched", createdBy: "tester" });
+  getDb().insert(taskWatchers).values([
+    { taskId: first.id, userId: "user-1", createdAt: "2025-01-02" },
+    { taskId: second.id, userId: "user-1", createdAt: "2025-02-01" },
+    { taskId: first.id, userId: "user-2", createdAt: "2025-01-01" },
+  ]).run();
+  return { first, second, unwatched };
+}
+
 describe("watcher repository", () => {
+  afterEach(() => {
+    realDb?.closeDb();
+    realDb = undefined;
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     _watchersStore = [];
@@ -138,25 +148,14 @@ describe("watcher repository", () => {
   });
 
   describe("getWatchersForTask", () => {
-    it("returns watchers for a task ordered by createdAt", () => {
-      _selectResult = [
-        { taskId: "task-1", userId: "user-1", createdAt: "2025-01-01" },
-        { taskId: "task-1", userId: "user-2", createdAt: "2025-01-02" },
-      ];
-
-      const result = getWatchersForTask("task-1");
-
-      expect(result).toHaveLength(2);
-      expect(result[0].userId).toBe("user-1");
-      expect(result[1].userId).toBe("user-2");
+    it("returns watchers for a task ordered by createdAt", async () => {
+      const { first } = await seedWatchers();
+      expect(getWatchersForTask(first.id).map(row => row.userId)).toEqual(["user-2", "user-1"]);
     });
 
-    it("returns empty array when no watchers", () => {
-      _selectResult = [];
-
-      const result = getWatchersForTask("task-1");
-
-      expect(result).toEqual([]);
+    it("returns empty array when no watchers", async () => {
+      const { unwatched } = await seedWatchers();
+      expect(getWatchersForTask(unwatched.id)).toEqual([]);
     });
   });
 
@@ -179,24 +178,14 @@ describe("watcher repository", () => {
   });
 
   describe("getWatchedTasksForUser", () => {
-    it("returns tasks watched by user ordered by createdAt desc", () => {
-      _selectResult = [
-        { taskId: "task-2", userId: "user-1", createdAt: "2025-02-01" },
-        { taskId: "task-1", userId: "user-1", createdAt: "2025-01-01" },
-      ];
-
-      const result = getWatchedTasksForUser("user-1");
-
-      expect(result).toHaveLength(2);
-      expect(result[0].taskId).toBe("task-2");
+    it("returns tasks watched by user ordered by createdAt desc", async () => {
+      const { first, second } = await seedWatchers();
+      expect(getWatchedTasksForUser("user-1").map(row => row.taskId)).toEqual([second.id, first.id]);
     });
 
-    it("returns empty array when user watches nothing", () => {
-      _selectResult = [];
-
-      const result = getWatchedTasksForUser("user-1");
-
-      expect(result).toEqual([]);
+    it("returns empty array when user watches nothing", async () => {
+      await seedWatchers();
+      expect(getWatchedTasksForUser("user-3")).toEqual([]);
     });
   });
 

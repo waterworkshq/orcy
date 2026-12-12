@@ -219,7 +219,7 @@ describe("Learning Loop built-in extractors", () => {
     expect(candidates).toEqual([]);
   });
 
-  it("every candidate has ≥1 citation", () => {
+  it("every candidate emitted for the task lifecycle batch has at least one citation", () => {
     const observations = [
       makeObservation({ observationId: "obs-1" }),
       makeObservation({ observationId: "obs-2", underlyingId: "row-2" }),
@@ -233,6 +233,7 @@ describe("Learning Loop built-in extractors", () => {
       habitatId: "hab-A",
     });
 
+    expect(candidates.length).toBeGreaterThan(0);
     for (const c of candidates) {
       expect(c.citations.length).toBeGreaterThanOrEqual(1);
     }

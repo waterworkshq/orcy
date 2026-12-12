@@ -853,21 +853,6 @@ function raceInjectingClient(
 }
 
 describe("checkpointAttemptWithClient transition matrix (M4 fix)", () => {
-  it("forward pending → observation SUCCEEDS and sets publishedAt the FIRST time", () => {
-    const db = getDb();
-    const attemptId = seedAttempt(db, "fwd-pending");
-
-    const result = checkpointAttemptWithClient(db, attemptId, {
-      stage: "published_pending_observation",
-    });
-    expect(result.outcome).toBe("transitioned");
-    expect(result.attempt.state).toBe("published_pending_observation");
-    expect(result.attempt.publishedAt).not.toBeNull();
-
-    // **Failure mode**: if the matrix rejected pending→observation (e.g. the
-    // legal-forward check were inverted), outcome would be "rejected_transition"
-    // and publishedAt would be null.
-  });
 
   it("forward observation → assignment SUCCEEDS and COALESCE-preserves publishedAt", () => {
     const db = getDb();

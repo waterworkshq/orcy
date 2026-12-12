@@ -1,25 +1,25 @@
-/**
- * R4 — Atomic final-approval policy gate: concurrency tests.
- *
- * Uses native better-sqlite3 (NOT sql.js) with two separate Database
- * connections to the same temp file to demonstrate genuine cross-connection
- * lock behavior. better-sqlite3 is synchronous, so "concurrency" is simulated
- * by interleaving operations across two connections — but the BEGIN IMMEDIATE
- * lock contention (SQLITE_BUSY) is real.
- *
- * These tests prove:
- * 1. BEGIN IMMEDIATE on one connection blocks BEGIN IMMEDIATE on another.
- * 2. Without serialization, interleaved reads produce stale finality decisions
- *    (the HIGH 5 concurrency bug).
- * 3. With BEGIN IMMEDIATE serialization, the second connection sees the
- *    committed state and correctly classifies itself as final.
- */
 import Database from "better-sqlite3";
 import type { Database as DatabaseType } from "better-sqlite3";
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { join } from "path";
 import { tmpdir } from "os";
-import { rmSync } from "fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { eq } from "drizzle-orm";
+import { closeDb, getDb, initDb } from "../db/index.js";
+import { pluginRuns, taskEvents, taskReviewDecisions } from "../db/schema/index.js";
+import * as habitatRepo from "../repositories/habitat.js";
+import * as columnRepo from "../repositories/column.js";
+import * as missionRepo from "../repositories/mission.js";
+import * as agentRepo from "../repositories/agent.js";
+import * as taskRepo from "../repositories/taskCrud.js";
+import * as stateMachine from "../repositories/taskStateMachine.js";
+import * as reviewerRepo from "../repositories/taskReviewer.js";
+import * as reviewRuleRepo from "../repositories/reviewRule.js";
+import * as enrollmentRepo from "../repositories/pluginEnrollment.js";
+import * as pluginManager from "../plugins/pluginManager.js";
+import { approveWithReservation } from "../services/reviewFinalityService.js";
 
 const TASK_REVIEWERS_DDL = `
   CREATE TABLE IF NOT EXISTS task_reviewers (
@@ -42,29 +42,6 @@ function seedTaskWithReviewers(db: DatabaseType, taskId: string, reviewerIds: st
   for (const rid of reviewerIds) {
     insert.run(`${taskId}-${rid}`, taskId, rid);
   }
-}
-
-function countPending(db: DatabaseType, taskId: string): number {
-  const row = db
-    .prepare(
-      "SELECT COUNT(*) as count FROM task_reviewers WHERE task_id = ? AND status = 'pending'",
-    )
-    .get(taskId) as { count: number };
-  return row.count;
-}
-
-function getReviewerStatus(db: DatabaseType, taskId: string, reviewerId: string): string {
-  const row = db
-    .prepare("SELECT status FROM task_reviewers WHERE task_id = ? AND reviewer_id = ?")
-    .get(taskId, reviewerId) as { status: string };
-  return row.status;
-}
-
-function approveReviewer(db: DatabaseType, taskId: string, reviewerId: string): void {
-  db.prepare(
-    "UPDATE task_reviewers SET status = 'approved', reviewed_at = datetime('now') " +
-      "WHERE task_id = ? AND reviewer_id = ?",
-  ).run(taskId, reviewerId);
 }
 
 describe("Final-approval concurrency (R4 — BEGIN IMMEDIATE serialization)", () => {
@@ -115,85 +92,133 @@ describe("Final-approval concurrency (R4 — BEGIN IMMEDIATE serialization)", ()
     dbB.close();
   });
 
-  it("WITHOUT serialization: interleaved reads produce stale finality (the bug)", () => {
-    const dbA = createDb();
-    const dbB = createDb();
-    seedTaskWithReviewers(dbA, "t1", ["ra", "rb"]);
+});
 
-    // Both connections read the current state BEFORE either writes.
-    // Both see 2 pending → neither classifies as the last pending reviewer.
-    const pendingA = countPending(dbA, "t1");
-    const pendingB = countPending(dbB, "t1");
-    expect(pendingA).toBe(2);
-    expect(pendingB).toBe(2);
-    // Both would skip pre-veto because neither appears to be "final."
+describe("production final approval reservation", () => {
+  let directory: string;
+  let dbPath: string;
+  let taskId: string;
+  let habitatId: string;
 
-    // Both record their approvals independently (no lock coordination).
-    approveReviewer(dbA, "t1", "ra");
-    approveReviewer(dbB, "t1", "rb");
-
-    // BUG: both reviewers are now approved, but NEITHER ran pre-veto for the
-    // final approval because both saw themselves as non-final.
-    expect(getReviewerStatus(dbA, "t1", "ra")).toBe("approved");
-    expect(getReviewerStatus(dbA, "t1", "rb")).toBe("approved");
-
-    dbA.close();
-    dbB.close();
+  beforeEach(async () => {
+    directory = mkdtempSync(join(tmpdir(), "orcy-final-approval-"));
+    dbPath = join(directory, "approvals.db");
+    await initDb(dbPath);
+    habitatId = habitatRepo.createHabitat({ name: "Approval Habitat" }).id;
+    const column = columnRepo.createColumn({ habitatId, name: "Todo" });
+    const mission = missionRepo.createMission({
+      habitatId, columnId: column.id, title: "Approval Mission", createdBy: "test",
+    });
+    reviewRuleRepo.create(habitatId, { name: "Two reviewers", requiredReviews: 2 });
+    const agentId = agentRepo.createAgent({
+      name: "Approval agent", type: "claude-code", domain: "backend",
+    }).agent.id;
+    taskId = taskRepo.createTask({ missionId: mission.id, title: "Approval Task", createdBy: "test" }).id;
+    expect(stateMachine.claimTask(taskId, agentId).success).toBe(true);
+    expect(stateMachine.startTask(taskId, agentId)).not.toBeNull();
+    expect(stateMachine.submitTask(taskId, agentId, "ready", [])).not.toBeNull();
+    reviewerRepo.create(taskId, "human", "reviewer-a");
+    reviewerRepo.create(taskId, "human", "reviewer-b");
   });
 
-  it("WITH BEGIN IMMEDIATE: serialized — second connection sees committed state (the fix)", () => {
-    const dbA = createDb();
-    const dbB = createDb();
-    seedTaskWithReviewers(dbA, "t1", ["ra", "rb"]);
-
-    // ── Process A: handles reviewer-a ──
-    dbA.exec("BEGIN IMMEDIATE");
-    // A reads: 2 pending → ra is NOT the last pending → non-final → no pre-veto.
-    expect(countPending(dbA, "t1")).toBe(2);
-    approveReviewer(dbA, "t1", "ra");
-    dbA.exec("COMMIT");
-
-    // ── Process B: handles reviewer-b ──
-    // B's BEGIN IMMEDIATE now succeeds (A released the lock).
-    dbB.exec("BEGIN IMMEDIATE");
-    // B reads: 1 pending (rb only) → rb IS the last pending → FINAL → pre-veto runs.
-    expect(countPending(dbB, "t1")).toBe(1);
-    // B sees ra as already approved (committed by A).
-    expect(getReviewerStatus(dbB, "t1", "ra")).toBe("approved");
-    approveReviewer(dbB, "t1", "rb");
-    dbB.exec("COMMIT");
-
-    // Both approvals recorded; exactly one path (B) classified itself as final.
-    expect(getReviewerStatus(dbA, "t1", "ra")).toBe("approved");
-    expect(getReviewerStatus(dbA, "t1", "rb")).toBe("approved");
-
-    dbA.close();
-    dbB.close();
+  afterEach(() => {
+    pluginManager.resetPlugins();
+    closeDb();
+    rmSync(directory, { recursive: true, force: true });
   });
 
-  it("WITH BEGIN IMMEDIATE: veto on final leaves approval unrecorded (COMMIT preserves telemetry)", () => {
-    const dbA = createDb();
-    const dbB = createDb();
-    seedTaskWithReviewers(dbA, "t1", ["ra", "rb"]);
+  function approve(reviewerId: string) {
+    return approveWithReservation({ taskId, reviewerId, reviewerType: "human" });
+  }
 
-    // A approves ra (non-final).
-    dbA.exec("BEGIN IMMEDIATE");
-    approveReviewer(dbA, "t1", "ra");
-    dbA.exec("COMMIT");
+  function decisionReviewers() {
+    return getDb().select({ reviewerId: taskReviewDecisions.reviewerId }).from(taskReviewDecisions)
+      .where(eq(taskReviewDecisions.taskId, taskId)).all().map((row) => row.reviewerId).sort();
+  }
 
-    // B starts the final approval. Inside the transaction, the pre-veto runs
-    // and decides to VETO. In the production gate, this results in COMMIT
-    // (telemetry preserved) WITHOUT recording the approval.
-    dbB.exec("BEGIN IMMEDIATE");
-    expect(countPending(dbB, "t1")).toBe(1); // rb is final
-    // Simulate: pre-veto vetoed → do NOT approve → COMMIT (telemetry persists).
-    dbB.exec("COMMIT");
+  it("records the first approval as partial while the second reviewer is pending", () => {
+    expect(approve("reviewer-a").outcome).toBe("recorded_partial");
+    expect(decisionReviewers()).toEqual(["reviewer-a"]);
+    expect(reviewerRepo.findByTaskAndReviewer(taskId, "reviewer-b", "human")?.status).toBe("pending");
+    expect(taskRepo.getTaskById(taskId)?.status).toBe("submitted");
+  });
 
-    // rb remains pending — can retry.
-    expect(getReviewerStatus(dbB, "t1", "rb")).toBe("pending");
-    expect(getReviewerStatus(dbB, "t1", "ra")).toBe("approved");
+  it("two released approval processes record one partial approval and finalize exactly once", async () => {
+    const ipc = { signal: AbortSignal.timeout(10_000) };
+    const children = ["reviewer-a", "reviewer-b"].map((reviewerId) => spawn(process.execPath, [
+      "--import", "tsx", "--input-type=module", "-e", `
+        import { initDb, closeDb } from "./src/db/index.ts";
+        import { approveWithReservation } from "./src/services/reviewFinalityService.ts";
+        const [path, taskId, reviewerId] = process.argv.slice(1);
+        await initDb(path);
+        process.once("message", () => {
+          try {
+            const result = approveWithReservation({ taskId, reviewerId, reviewerType: "human" });
+            process.send({ pid: process.pid, outcome: result.outcome });
+          } catch (error) {
+            process.send({ pid: process.pid, outcome: "error", code: error.code, message: error.message });
+          } finally {
+            closeDb();
+            process.disconnect();
+          }
+        });
+        process.send("ready");
+      `, dbPath, taskId, reviewerId,
+    ], { cwd: join(import.meta.dirname, "..", ".."), stdio: ["ignore", "ignore", "inherit", "ipc"] }));
 
-    dbA.close();
-    dbB.close();
+    try {
+      for (const [ready] of await Promise.all(children.map((child) => once(child, "message", ipc)))) {
+        expect(ready).toBe("ready");
+      }
+      const results = Promise.all(children.map((child) => once(child, "message", ipc)));
+      for (const child of children) child.send("approve");
+      const replies = (await results).map(([reply]) => reply);
+      expect(new Set(replies.map(({ pid }) => pid)).size).toBe(2);
+      expect(replies).toEqual(expect.arrayContaining([
+        expect.objectContaining({ outcome: "approved" }),
+        expect.objectContaining({ outcome: "recorded_partial" }),
+      ]));
+      expect(decisionReviewers()).toEqual(["reviewer-a", "reviewer-b"]);
+      expect(taskRepo.getTaskById(taskId)?.status).toBe("approved");
+      const events = getDb().select().from(taskEvents).where(eq(taskEvents.taskId, taskId)).all();
+      expect(events.filter((event) => event.action === "approved")).toHaveLength(1);
+    } finally {
+      await Promise.all(children.map(async (child) => {
+        if (child.exitCode !== null || child.signalCode !== null) return;
+        const exit = once(child, "exit");
+        child.kill();
+        await exit;
+      }));
+    }
+  }, 15_000);
+
+  it("commits final-approval veto telemetry while leaving the second decision pending", async () => {
+    writeFileSync(join(directory, "approval-veto.mjs"), `
+      export default {
+        manifest: {
+          id: 'approval-veto', version: '1.0.0', description: 'Final approval veto fixture',
+          contributions: [{ kind: 'lifecycleInterceptor', scope: 'habitat', phase: 'pre',
+            event: 'taskApproved', interceptorId: 'block', requires: [], priority: 0 }],
+        },
+        interceptors: { block: () => ({ allow: false, reason: 'final blocked' }) },
+      };
+    `);
+    pluginManager.setPluginDirectory(directory);
+    await pluginManager.loadPlugins();
+    enrollmentRepo.create({
+      habitatId, pluginId: "approval-veto", contributionId: "block",
+      contributionKind: "lifecycleInterceptor", enrolledBy: "test", enabled: 1,
+    });
+    pluginManager.invalidateEnrollmentCache(habitatId);
+
+    const runs = () => getDb().select().from(pluginRuns)
+      .where(eq(pluginRuns.pluginId, "approval-veto")).all();
+    expect(approve("reviewer-a").outcome).toBe("recorded_partial");
+    expect(runs()).toHaveLength(0);
+    expect(approve("reviewer-b")).toMatchObject({ outcome: "vetoed" });
+    expect(runs()).toHaveLength(1);
+    expect(decisionReviewers()).toEqual(["reviewer-a"]);
+    expect(reviewerRepo.findByTaskAndReviewer(taskId, "reviewer-b", "human")?.status).toBe("pending");
+    expect(taskRepo.getTaskById(taskId)?.status).toBe("submitted");
   });
 });

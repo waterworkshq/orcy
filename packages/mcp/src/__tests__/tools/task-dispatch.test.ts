@@ -6,17 +6,13 @@ import * as lifecycleGaps from "../../tools/lifecycle-gaps.js";
 import * as subtask from "../../tools/subtask.js";
 import * as mission from "../../tools/mission.js";
 import * as audit from "../../tools/audit.js";
-import { TASK_DISPATCH_TOOL, TASK_ACTIONS } from "../../tools/task-dispatch.js";
+import { TASK_DISPATCH_TOOL, TASK_ACTIONS, TASK_DISPATCH_HANDLER } from "../../tools/task-dispatch.js";
 import { createMockClient } from "../__fixtures__/mock-client.js";
 import { ApiClientError, type Task } from "@orcy/shared";
 
 const MISSION_ID = "00000000-0000-0000-0000-000000000001";
 
 describe("TASK_DISPATCH_TOOL", () => {
-  it("has the correct name", () => {
-    expect(TASK_DISPATCH_TOOL.name).toBe("orcy_habitat_task");
-  });
-
   // The exact enum order is locked byte-for-byte by the firewall snapshot
   // (task-firewall.test.ts); here we only assert the derived set matches the
   // handler map, so the action list has a single source (`defineActions`).
@@ -26,10 +22,6 @@ describe("TASK_DISPATCH_TOOL", () => {
     };
     expect(actionProp.enum).toHaveLength(43);
     expect(new Set(actionProp.enum)).toEqual(new Set(Object.keys(TASK_ACTIONS)));
-  });
-
-  it("requires action", () => {
-    expect(TASK_DISPATCH_TOOL.inputSchema.required).toContain("action");
   });
 });
 
@@ -249,12 +241,15 @@ describe("TASK_ACTIONS", () => {
     }
   });
 
-  it("TASK_ACTIONS record is exported and extensible", () => {
-    const extendedActions = {
-      ...TASK_ACTIONS,
-      "new-action": () => {},
-    };
-    expect(extendedActions["new-action"]).toBeDefined();
-    expect(Object.keys(extendedActions)).toHaveLength(44);
+  it("reports the exported task registry's actions when dispatch rejects an unknown action", async () => {
+    const result = await TASK_DISPATCH_HANDLER(createMockClient(), { action: "new-action" });
+
+    expect(result).toEqual({
+      isError: true,
+      content: [{
+        type: "text",
+        text: `Unknown action: new-action. Valid actions: ${Object.keys(TASK_ACTIONS).join(", ")}`,
+      }],
+    });
   });
 });

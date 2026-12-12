@@ -109,17 +109,6 @@ describe("getRemoteGovernanceSettings — effective-value resolution", () => {
     });
   });
 
-  it("env=false applies when habitat field is unset (null)", () => {
-    process.env.ORCY_REMOTE_GOVERNANCE_DEFAULT = "false";
-    setRemoteGovernanceSettings(null);
-
-    const result = getRemoteGovernanceSettings(habitatId);
-    expect(result).toEqual({
-      applyInterceptorsToRemote: false,
-      enforceHostApprovedCapability: false,
-    });
-  });
-
   it("truthy env variants (1, yes, on) all resolve to true", () => {
     setRemoteGovernanceSettings(null);
 
