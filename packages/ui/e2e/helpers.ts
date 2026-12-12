@@ -1,14 +1,31 @@
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { expect } from "@playwright/test";
-import type { APIRequestContext, Page } from "@playwright/test";
+import type { APIRequestContext, APIResponse, Page } from "@playwright/test";
 
 export const ADMIN = { username: "admin", password: "admin123" };
+
+async function retryRateLimited(
+  send: () => Promise<APIResponse>,
+  backoffMs: (retry: number) => number,
+): Promise<APIResponse> {
+  let response = await send();
+  for (let retry = 1; retry <= 4 && response.status() === 429; retry++) {
+    await response.dispose();
+    await delay(backoffMs(retry));
+    response = await send();
+  }
+  await expect(response).toBeOK();
+  return response;
+}
 
 export async function login(
   request: APIRequestContext,
 ): Promise<{ token: string; userId: string }> {
-  const res = await request.post("/api/auth/login", { data: ADMIN });
-  await expect(res).toBeOK();
+  const res = await retryRateLimited(
+    () => request.post("/api/auth/login", { data: ADMIN }),
+    (retry) => 2000 * retry,
+  );
   const body = await res.json();
   return { token: body.token, userId: body.user.id };
 }
@@ -94,10 +111,12 @@ export async function deleteHabitat(
   token: string,
   habitatId: string,
 ): Promise<void> {
-  const res = await request.delete(`/api/habitats/${habitatId}`, {
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  await expect(res).toBeOK();
+  await retryRateLimited(
+    () => request.delete(`/api/habitats/${habitatId}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    }),
+    () => 3000,
+  );
 }
 
 /**
@@ -114,11 +133,16 @@ export async function withHabitat(
   }) => Promise<void>,
 ): Promise<void> {
   const { habitat, columns } = await createHabitat(request, token, name);
+  const cleanup = () => deleteHabitat(request, token, habitat.id);
   try {
     await fn({ habitatId: habitat.id, columns, token });
-  } finally {
-    await deleteHabitat(request, token, habitat.id);
+  } catch (scenarioError) {
+    await cleanup().catch(() => {
+      console.warn(`Cleanup also failed for Habitat ${habitat.id}`);
+    });
+    throw scenarioError;
   }
+  await cleanup();
 }
 
 export async function publishTask(

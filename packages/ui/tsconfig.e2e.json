@@ -7,6 +7,7 @@
   },
   "include": [
     "e2e.harness.endpoints.ts",
+    "e2e.helpers.test.ts",
     "playwright.config.ts",
     "vite.config.ts",
     "playwright.seeded.config.ts",
