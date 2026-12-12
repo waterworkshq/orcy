@@ -54,22 +54,29 @@ async function askComponents(interactive: boolean): Promise<string[]> {
 
 async function askApiConfig(
   interactive: boolean,
-): Promise<{ port: number; host: string; autostart: boolean }> {
+): Promise<{ port: number; host: string; autostart: boolean } | null> {
   if (!interactive) return { port: 4000, host: "127.0.0.1", autostart: true };
   const { text, confirm } = await import("@clack/prompts");
   const portStr = await text({
     message: "API port?",
     defaultValue: "4000",
-    validate: (v) => (/^\d+$/.test(v ?? "") ? undefined : "Must be a number"),
+    // Empty submit accepts the offered default: Clack validation runs before
+    // its finalize step substitutes defaultValue, so pass empty through here.
+    validate: (v) => (!v || /^\d+$/.test(v) ? undefined : "Must be a number"),
   });
+  // @clack/prompts returns a cancel symbol on Ctrl-C/Esc; a non-string result
+  // means the operator canceled — signal abort instead of feeding the symbol
+  // to parseInt or carrying it into the install plan.
+  if (typeof portStr !== "string") return null;
   const host = await text({ message: "API host?", defaultValue: "127.0.0.1" });
+  if (typeof host !== "string") return null;
   const autostart = await confirm({
     message: "Install as a system service (auto-start on login)?",
     initialValue: true,
   });
   return {
-    port: parseInt(portStr as string, 10) || 3000,
-    host: (host as string) || "127.0.0.1",
+    port: parseInt(portStr, 10) || 3000,
+    host: host || "127.0.0.1",
     // @clack/prompts returns a cancel symbol on Ctrl-C/Esc; require strict `true`
     // instead of casting `as boolean` so cancellation never authorizes autostart.
     autostart: autostart === true,
@@ -343,6 +350,10 @@ async function runWizard(ctx: InstallContext, opts: WizardOptions): Promise<void
   const apiConfig = components.includes("api")
     ? await askApiConfig(interactive)
     : { port: 4000, host: "127.0.0.1", autostart: false };
+  if (!apiConfig) {
+    console.log("Aborted.");
+    return;
+  }
 
   const mcpClients = components.includes("mcp")
     ? (initMcpClients ?? (await askMcpClients(interactive)))
