@@ -212,6 +212,34 @@ describe("PluginsTab", () => {
     expect(screen.queryByText("loaded-plugin")).toBeNull();
   });
 
+  it("falls back past empty-string name and id to the served identifier", async () => {
+    mockListLoaded.mockResolvedValue({
+      plugins: [
+        {
+          id: "fallback-plugin",
+          name: "",
+          version: "1.0.0",
+          description: "Empty name description",
+        },
+        {
+          id: "",
+          pluginId: "plugin-id-fallback",
+          name: "",
+          version: "2.0.0",
+          description: "Empty id description",
+        },
+      ],
+    });
+
+    renderWithQC(<PluginsTab habitatId="h1" />);
+
+    await waitFor(() => {
+      expect(screen.getByText("fallback-plugin")).toBeTruthy();
+      expect(screen.getByText("plugin-id-fallback")).toBeTruthy();
+    });
+    expect(screen.queryByText("(unnamed)")).toBeNull();
+  });
+
   it("shows the empty state for an empty catalog", async () => {
     renderWithQC(<PluginsTab habitatId="h1" />);
 

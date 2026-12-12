@@ -90,7 +90,7 @@ function asLoadedPlugin(r: Record<string, unknown>): LoadedPluginRecord {
 }
 
 function pluginDisplayName(p: LoadedPluginRecord): string {
-  return p.name ?? p.id ?? p.pluginId ?? "(unnamed)";
+  return p.name || p.id || p.pluginId || "(unnamed)";
 }
 
 function asRun(r: Record<string, unknown>): PluginRunRecord {
@@ -219,7 +219,7 @@ export function PluginsTab({ habitatId }: PluginsTabProps) {
               <div className="space-y-2">
                 {availablePlugins.map((p) => (
                   <div
-                    key={p.id ?? p.pluginId ?? p.name}
+                    key={p.id || p.pluginId || p.name}
                     className="rounded-md border border-[var(--outline-variant)] bg-[var(--surface-container-low)] p-2.5"
                   >
                     <div className="flex items-center gap-2 flex-wrap">
@@ -260,7 +260,7 @@ export function PluginsTab({ habitatId }: PluginsTabProps) {
                 <div className="space-y-2">
                   {failedPlugins.map((p) => (
                     <div
-                      key={p.id ?? p.pluginId ?? p.name}
+                      key={p.id || p.pluginId || p.name}
                       className="rounded-md border border-[var(--outline-variant)] bg-[var(--surface-container-low)] p-2.5"
                     >
                       <span className="text-sm font-semibold">{pluginDisplayName(p)}</span>
