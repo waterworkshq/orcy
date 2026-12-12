@@ -31,7 +31,8 @@ test("theme, board column creation and modal keyboard focus", async ({ page, bro
     return route.abort();
   });
   await page.goto("https://orcy.test/");
-  await page.addStyleTag({ content: String(css.source) });
+  const stylesheet = typeof css.source === "string" ? css.source : new TextDecoder().decode(css.source);
+  await page.addStyleTag({ content: stylesheet });
   await page.addScriptTag({ type: "module", content: script.code });
 
   const background = () => page.locator("output").evaluate((element) => getComputedStyle(element).backgroundColor);

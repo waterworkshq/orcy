@@ -101,6 +101,8 @@ corepack pnpm --filter @orcy/ui exec vitest run src/components/ui/Dialog.test.ts
 
 ### Browser verification
 
+The workspace CI job runs the runtime fixture in Chrome through `corepack pnpm --filter @orcy/ui test:e2e:habitat-controls`. The default application suite excludes this server-free fixture. Use the dedicated directory command below to run the same check in all three Playwright engines.
+
 On Node 24.22.1, Playwright 1.65.2 passed Chromium 159.0.8154.6, Firefox 159.0 and WebKit 27.2. The isolated fixture bundles production CSS and the real theme store and Add Column dialog. It checks a dark variant's computed color in both directions, focus wrapping, Escape, focus return and column creation against an intercepted POST. Orcy initializes dark mode and has no user-facing theme switch. The body background stayed dark in both states. This tests a fixture toggle and a board action, leaving full-board drag and persistence for manual verification.
 
 ```sh
