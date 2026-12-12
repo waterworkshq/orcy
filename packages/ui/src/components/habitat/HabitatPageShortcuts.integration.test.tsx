@@ -627,6 +627,12 @@ describe("HabitatPage shortcut context and overlay integration", () => {
     expect(screen.getByTestId("dependency-graph-modal")).toBeInTheDocument();
     expect(screen.getByText("Habitat Statistics")).toBeInTheDocument();
 
+    // Legacy IME Escape (keyCode 229 with isComposing false) likewise must not
+    // dismiss either overlay via the shared guard or the HabitatPage listener.
+    fireEvent.keyDown(document, { key: "Escape", isComposing: false, keyCode: 229 });
+    expect(screen.getByTestId("dependency-graph-modal")).toBeInTheDocument();
+    expect(screen.getByText("Habitat Statistics")).toBeInTheDocument();
+
     fireEvent.keyDown(document, { key: "Escape" });
     await waitFor(() => expect(screen.queryByTestId("dependency-graph-modal")).toBeNull());
     expect(screen.getByText("Habitat Statistics")).toBeInTheDocument();
@@ -655,6 +661,10 @@ describe("HabitatPage shortcut context and overlay integration", () => {
 
     // Composing Escape (e.g. canceling an IME candidate) must not close the active dialog.
     dispatchKeyDown(editorTarget, "Escape", { isComposing: true });
+    expect(screen.getByRole("dialog", { name: "Create Mission" })).toBeInTheDocument();
+
+    // Legacy IME Escape (keyCode 229 with isComposing false) likewise keeps it open.
+    fireEvent.keyDown(editorTarget, { key: "Escape", isComposing: false, keyCode: 229 });
     expect(screen.getByRole("dialog", { name: "Create Mission" })).toBeInTheDocument();
 
     // Ordinary Escape closes the active dialog and restores focus to the trigger.

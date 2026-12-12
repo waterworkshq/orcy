@@ -78,7 +78,15 @@ export function useModalOverlay({ open, onClose, panelRef }: UseModalOverlayOpti
     previouslyFocusedRef.current = document.activeElement as HTMLElement | null;
 
     const handleKey = (e: KeyboardEvent) => {
-      if (e.isComposing && e.key === "Escape") return;
+      // A composing Escape cancels IME composition; keyCode 229 is the
+      // legacy signal for IME-processed keys when isComposing is false.
+      // Only Escape is suppressed so Tab trapping stays active. Stop
+      // propagation like ordinary Escape so window shortcuts ignore it;
+      // sibling document-level overlay handlers still run (same target).
+      if (e.key === "Escape" && (e.isComposing || e.keyCode === 229)) {
+        e.stopPropagation();
+        return;
+      }
       // Only the topmost active overlay owns Escape and Tab trapping.
       if (!isTopmostOverlay(overlayId)) return;
       if (e.key === "Escape") {
