@@ -395,7 +395,7 @@ describe('Documentation validation', () => {
     });
 
     it('never teaches a bare register without --api-url', () => {
-      const registerCommands = cliSection.match(/orcy daemon register [^\n`]*/g) ?? [];
+      const registerCommands = cliSection.match(/orcy daemon register[^\n`]*/g) ?? [];
       expect(registerCommands.length).toBeGreaterThan(0);
       for (const command of registerCommands) {
         expect(command, 'every standalone register example must pass --api-url').toContain('--api-url');
@@ -405,6 +405,15 @@ describe('Documentation validation', () => {
     it('documents the registration token credential as the CLI accepts it', () => {
       expect(cliSection).toContain('--registration-token');
       expect(cliSection).toContain('ORCY_REGISTRATION_TOKEN');
+      // Env credential is taught first; the flag is only a fallback.
+      expect(cliSection.indexOf('ORCY_REGISTRATION_TOKEN')).toBeLessThan(
+        cliSection.indexOf('--registration-token'),
+      );
+      expect(cliSection).toContain('visible in process arguments');
+    });
+
+    it('requires TLS via a reverse proxy for non-loopback APIs', () => {
+      expect(cliSection).toContain('use an `https://` URL with TLS terminated by a reverse proxy for any non-loopback API');
     });
 
     it('derives the port expectations from the production CLI defaults', () => {
