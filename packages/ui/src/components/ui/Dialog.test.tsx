@@ -113,19 +113,33 @@ describe("Dialog — escape closes", () => {
     );
     const input = screen.getByTestId("legacy-ime-input") as HTMLInputElement;
     const next = screen.getByTestId("legacy-ime-next");
-    input.focus();
-    fireEvent.keyDown(input, { key: "Escape", isComposing: false, keyCode: 229 });
-    expect(onClose).not.toHaveBeenCalled();
-    expect(document.activeElement).toBe(input);
-    expect(input.value).toBe("draft text");
+    const windowKeys: string[] = [];
+    const onWindowKey = (e: KeyboardEvent) => {
+      windowKeys.push(e.key);
+    };
+    window.addEventListener("keydown", onWindowKey);
+    try {
+      input.focus();
+      fireEvent.keyDown(input, { key: "Escape", isComposing: false, keyCode: 229 });
+      expect(onClose).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(input);
+      expect(input.value).toBe("draft text");
+      // The IME-cancel Escape must not reach window-level shortcut listeners.
+      expect(windowKeys).toEqual([]);
 
-    // Tab trapping stays active even with the legacy IME signal.
-    next.focus();
-    fireEvent.keyDown(next, { key: "Tab", isComposing: false, keyCode: 229 });
-    expect(document.activeElement).toBe(input);
+      // Tab trapping stays active even with the legacy IME signal.
+      next.focus();
+      fireEvent.keyDown(next, { key: "Tab", isComposing: false, keyCode: 229 });
+      expect(document.activeElement).toBe(input);
+      expect(windowKeys).toEqual(["Tab"]);
 
-    fireEvent.keyDown(input, { key: "Escape", isComposing: false });
-    expect(onClose).toHaveBeenCalledTimes(1);
+      fireEvent.keyDown(input, { key: "Escape", isComposing: false });
+      expect(onClose).toHaveBeenCalledTimes(1);
+      // Ordinary Escape still stops propagation to window listeners.
+      expect(windowKeys).toEqual(["Tab"]);
+    } finally {
+      window.removeEventListener("keydown", onWindowKey);
+    }
   });
 
   it("does not fire onClose for non-Escape keys", () => {
