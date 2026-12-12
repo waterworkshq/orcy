@@ -111,7 +111,7 @@ describe("TerminalIntentLog", () => {
     }
   });
 
-  it("scrubs and caps progress the same way when recording an outcome and when replaying a record", async () => {
+  it("removes the live token from a fresh record, and every other id from a record read back from disk", async () => {
     const agentKey = "123e4567-e89b-12d3-a456-426614174000-0123456789abcdef0123456789abcdef";
     const daemonToken = `daemon-${"a".repeat(48)}`;
     // An execution token has the shape of every other id: a record read back from disk cannot tell them apart.
@@ -143,10 +143,13 @@ describe("TerminalIntentLog", () => {
       { status: "lost", lastProgress: `session ${sessionId} task ${taskId.toUpperCase()} ran under [REDACTED]` },
     ]);
 
-    // An outcome this module records gets the same treatment, so a replay after a restart sends the same text.
+    // An outcome this module records keeps every other id as the worker printed it: while the session is
+    // live its own token is known, so exactly that one goes.
     const progress = intents.retain("daemon-session-2", "task-2", "failed", `mission ${someToken} key=${agentKey} done`);
-    expect(progress).toBe("mission [REDACTED] key=[REDACTED] done");
-    expect(log().pending[0]!.lastProgress).toBe(progress);
+    expect(progress).toBe(`mission ${someToken} key=[REDACTED] done`);
+    expect(file()[0]!.lastProgress).toBe(progress);
+    // Read back after a restart, the same record has lost that id: on disk the token can no longer be told apart.
+    expect(log().pending[0]!.lastProgress).toBe("mission [REDACTED] key=[REDACTED] done");
     // A live token is removed by value whatever its shape, in any case.
     expect(intents.retain("daemon-session-3", "task-3", "failed", "ran under LEGACY-TOKEN-xyz", "legacy-token-xyz"))
       .toBe("ran under [REDACTED]");
