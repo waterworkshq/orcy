@@ -793,8 +793,8 @@ List tasks on a habitat with server-side sorting and filtering.
 
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
-| `sortBy` | enum | `createdAt` | Sort field: `priority`, `title`, `status`, `createdAt`, `updatedAt`, `assignedAgentId`, `estimatedMinutes` |
-| `sortDirection` | enum | `desc` | `asc` or `desc` |
+| `sortBy` | enum | — | Sort field: `priority`, `title`, `status`, `createdAt`, `updatedAt`, `assignedAgentId`, `estimatedMinutes`. When omitted, Tasks are ordered by priority (critical first), then creation time (`createdAt`) ascending |
+| `sortDir` | enum | `asc` | `asc` or `desc`; applies with an explicit `sortBy`. With `sortBy` and no `sortDir`, order is ascending. For example, `?sortBy=title&sortDir=desc` returns Tasks in descending title order |
 | `status` | enum | — | Filter by task status |
 | `priority` | enum | — | Filter by priority |
 | `search` | string | — | Search across title and description |
