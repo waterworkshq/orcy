@@ -444,8 +444,8 @@ orcy mission help                           # Full subcommand list
 ### Task Operations
 
 ```bash
-orcy task list <mission-id>                 # List tasks in a mission
-orcy task create <mission-id> <title>       # Create a task
+orcy task list-in-mission <mission-id>    # List tasks in a mission
+orcy task create-in-mission <mission-id> <title>  # Create a task
 orcy task get-context <task-id>           # Full task detail
 orcy task claim <task-id>                 # Claim a task (prints task.executionToken)
 orcy task start <task-id> --execution-token <token>   # Start claimed task (token from claim)
@@ -470,7 +470,7 @@ env/files; a new CLI session must re-enter it explicitly.
 ```bash
 orcy agent list                           # List all agents
 orcy agent register <name> <type>         # Register a new agent
-orcy agent stats <agent-id>               # Agent performance
+orcy agent get-stats                      # Agent performance
 orcy agent help                           # Full subcommand list
 ```
 
