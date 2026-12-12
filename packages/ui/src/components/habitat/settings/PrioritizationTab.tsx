@@ -131,7 +131,7 @@ const CONDITIONS: Record<string, TypeConfig<PrioritizationRuleCondition>> = {
     fields: [{ kind: "number", key: "greaterThan", label: "Greater than", min: 0, fallback: 0 }],
     defaults: { type: "rejection_count", greaterThan: 3 } as PrioritizationRuleCondition,
     describe: (c) =>
-      `rejected ${(c as Extract<PrioritizationRuleCondition, { type: "rejection_count" }>).greaterThan}+ times`,
+      `rejected ${Math.floor((c as Extract<PrioritizationRuleCondition, { type: "rejection_count" }>).greaterThan) + 1}+ times`,
   },
   mission_status: {
     label: "Mission Status",

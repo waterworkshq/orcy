@@ -279,6 +279,57 @@ describe('PrioritizationTab', () => {
     expect(screen.getByText(/blocking 4\+ deps/)).toBeTruthy();
   });
 
+  it('summarizes a rejection_count condition by its effective minimum', () => {
+    const rejectionSettings = (greaterThan: number): PrioritizationSettings => ({
+      enabled: true,
+      evaluateIntervalMinutes: 5,
+      fallbackToManual: true,
+      rules: [
+        {
+          id: 'rejection-rule',
+          name: 'Rejected repeatedly',
+          enabled: true,
+          condition: { type: 'rejection_count', greaterThan },
+          action: { type: 'set_priority', value: 'high' },
+          priority: 1,
+        },
+      ],
+    });
+
+    // greaterThan is strict, so 3 first matches at four rejections.
+    render(
+      <PrioritizationTab
+        habitatId="b1"
+        boardPrioritizationSettings={rejectionSettings(3)}
+        onSaved={mockOnSaved}
+      />
+    );
+    expect(screen.getByText(/rejected 4\+ times/)).toBeTruthy();
+    expect(screen.queryByText(/rejected 3\+ times/)).toBeNull();
+    cleanup();
+
+    // A fractional threshold still first matches at the next whole count.
+    render(
+      <PrioritizationTab
+        habitatId="b1"
+        boardPrioritizationSettings={rejectionSettings(3.5)}
+        onSaved={mockOnSaved}
+      />
+    );
+    expect(screen.getByText(/rejected 4\+ times/)).toBeTruthy();
+    cleanup();
+
+    // Boundary zero first matches at one rejection.
+    render(
+      <PrioritizationTab
+        habitatId="b1"
+        boardPrioritizationSettings={rejectionSettings(0)}
+        onSaved={mockOnSaved}
+      />
+    );
+    expect(screen.getByText(/rejected 1\+ times/)).toBeTruthy();
+  });
+
   it('shows empty state when no rules', () => {
     const emptySettings: PrioritizationSettings = {
       enabled: true,
