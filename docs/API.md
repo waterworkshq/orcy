@@ -1527,7 +1527,7 @@ Get the current prioritization settings for a habitat. When no configuration is 
       },
       {
         "id": "default-blocking-many",
-        "name": "Blocking 3+ tasks → score bonus",
+        "name": "Blocking 4+ tasks → score bonus",
         "enabled": true,
         "condition": {
           "type": "dependency_count",
