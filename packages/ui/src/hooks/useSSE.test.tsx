@@ -37,11 +37,9 @@ interface MockEventSource {
   fireError: () => void;
 }
 
-const originalEventSource = globalThis.EventSource;
-
 function installMockEventSource() {
   const instances: MockEventSource[] = [];
-  (globalThis as any).EventSource = function (url: string) {
+  vi.stubGlobal("EventSource", function (url: string) {
     const handlers: Record<string, ((...args: any[]) => void) | undefined> = {};
     const inst: MockEventSource = {
       url,
@@ -56,8 +54,8 @@ function installMockEventSource() {
       fireError: () => handlers["error"]?.(),
     };
     instances.push(inst);
-    return inst as any;
-  };
+    return inst;
+  });
   return instances;
 }
 
@@ -73,12 +71,12 @@ describe("useSSE", () => {
     vi.clearAllMocks();
     mockHandleSSEEvent.mockReset();
     instances = installMockEventSource();
-    (globalThis as any).localStorage = { getItem: vi.fn(() => null) } as any;
-    (globalThis as any).fetch = vi.fn().mockResolvedValue({ ok: false }) as any;
+    vi.stubGlobal("localStorage", { getItem: vi.fn(() => null) });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false }));
   });
 
   afterEach(() => {
-    globalThis.EventSource = originalEventSource;
+    vi.unstubAllGlobals();
   });
 
   async function waitForConnect() {
@@ -151,7 +149,7 @@ describe("useSSE", () => {
       signal: AbortSignal;
       resolve: (v: unknown) => void;
     }[] = [];
-    (globalThis as any).fetch = vi.fn((url: string, opts?: { signal?: AbortSignal }) => {
+    vi.stubGlobal("fetch", vi.fn((url: string, opts?: { signal?: AbortSignal }) => {
       if (String(url).includes("/api/auth/stream-token")) {
         return new Promise((resolve) => {
           tokenRequests.push({ signal: opts!.signal as AbortSignal, resolve });
@@ -159,8 +157,8 @@ describe("useSSE", () => {
         });
       }
       return Promise.resolve({ ok: false });
-    });
-    (globalThis as any).localStorage = { getItem: vi.fn(() => "token") } as any;
+    }));
+    vi.stubGlobal("localStorage", { getItem: vi.fn(() => "token") });
 
     const { rerender } = renderHook(({ id }) => useSSE(id), {
       wrapper,
@@ -231,7 +229,7 @@ describe("useSSE", () => {
   });
 
   it("does not open a stream or fetch stream-token when habitatId is empty", async () => {
-    (globalThis as any).localStorage = { getItem: vi.fn(() => "token") } as any;
+    vi.stubGlobal("localStorage", { getItem: vi.fn(() => "token") });
     renderHook(() => useSSE(""), { wrapper });
 
     await act(async () => {
@@ -239,7 +237,7 @@ describe("useSSE", () => {
     });
 
     expect(instances).toHaveLength(0);
-    expect((globalThis as any).fetch).not.toHaveBeenCalled();
+    expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
   it("closes the active stream without opening a new one when habitatId becomes empty", async () => {
@@ -260,7 +258,7 @@ describe("useSSE", () => {
   });
 
   it.each([".", ".."])("rejects dot-segment habitatId %s without opening a stream", async (dotId) => {
-    (globalThis as any).localStorage = { getItem: vi.fn(() => "token") } as any;
+    vi.stubGlobal("localStorage", { getItem: vi.fn(() => "token") });
     renderHook(() => useSSE(dotId), { wrapper });
 
     await act(async () => {
@@ -268,7 +266,7 @@ describe("useSSE", () => {
     });
 
     expect(instances).toHaveLength(0);
-    expect((globalThis as any).fetch).not.toHaveBeenCalled();
+    expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
   it("encodes habitatId as a single path segment in both unauthenticated and authenticated SSE URLs", async () => {
@@ -276,11 +274,11 @@ describe("useSSE", () => {
     await waitForConnect();
     expect(instances[0].url).toBe("/sse/habitats/hab%2F1%3Fx%3D2%23frag/stream");
 
-    (globalThis as any).localStorage = { getItem: vi.fn(() => "auth-token") } as any;
-    (globalThis as any).fetch = vi.fn().mockResolvedValue({
+    vi.stubGlobal("localStorage", { getItem: vi.fn(() => "auth-token") });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
       ok: true,
       json: async () => ({ token: "stream+1" }),
-    }) as any;
+    }));
 
     renderHook(() => useSSE("hab/2?y=3"), { wrapper });
     await waitFor(() => expect(instances).toHaveLength(2));
