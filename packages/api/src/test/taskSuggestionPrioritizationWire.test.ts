@@ -261,7 +261,7 @@ describe("prioritization in served Task recommendations", () => {
     for (const [i, dependent] of dependents.entries()) {
       addTaskDependency(dependent.id, i < 4 ? blocker.id : control.id);
     }
-    const ruleName = "Blocking 3+ tasks → score bonus";
+    const ruleName = "Blocking 4+ tasks → score bonus";
 
     // The critical Task's three edges earn 15 roadmap points and do not meet
     // the shipped rule's strict greaterThan: 3 condition.
