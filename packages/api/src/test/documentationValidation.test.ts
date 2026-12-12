@@ -481,6 +481,84 @@ describe('Documentation validation', () => {
     });
   });
 
+  describe('SKILL.md standalone daemon registration', () => {
+    const doc = readDoc('SKILL.md');
+    const daemonStart = doc.indexOf('### Autonomous Daemon Runtime');
+    const daemonEnd = doc.indexOf('### Subscriptions', daemonStart);
+    expect(daemonStart, 'SKILL.md must keep its Autonomous Daemon Runtime section').toBeGreaterThan(-1);
+    expect(daemonEnd, 'SKILL.md must keep the Subscriptions heading that bounds the daemon section').toBeGreaterThan(daemonStart);
+    const daemonSection = doc.substring(daemonStart, daemonEnd);
+
+    // Actual command examples only: inline code spans and fenced-block lines
+    // whose content starts with the command. Prose outside code (including
+    // sentences that discuss the registered URL or token fallback) never
+    // counts as a registration example.
+    const actualRegisterCommands = (text: string): string[] => {
+      const inline = [...text.matchAll(/`([^`\n]+)`/g)]
+        .map((match) => match[1].trim())
+        .filter((command) => command.startsWith('orcy daemon register'));
+      const fenced = [...text.matchAll(/```[^\n]*\n([\s\S]*?)```/g)]
+        .flatMap((match) => match[1].split('\n').map((line) => line.trim()))
+        .filter((command) => command.startsWith('orcy daemon register'));
+      return [...inline, ...fenced];
+    };
+
+    it('shows the installer production API URL, matching HUMAN-GUIDE.md and INSTALL.md', () => {
+      const example = 'orcy daemon register --api-url http://localhost:4000 --habitat-ids';
+      expect(daemonSection).toContain(example);
+      expect(readDoc('HUMAN-GUIDE.md')).toContain(example);
+      expect(readDoc('INSTALL.md')).toContain(example);
+    });
+
+    it('distinguishes development, installer and custom configured endpoints, requiring TLS remotely', () => {
+      expect(daemonSection).toContain('http://localhost:3000');
+      expect(daemonSection).toContain('development API defaults to port 3000');
+      expect(daemonSection).toContain('installer production serve (`orcy serve start`) listens on port 4000');
+      expect(daemonSection).toContain('ORCY_API_URL');
+      expect(daemonSection).toContain('Substitute your configured host and port');
+      expect(daemonSection).toContain('use an `https://` URL with TLS terminated by a reverse proxy for any non-loopback API');
+    });
+
+    it('never teaches a bare register command example without --api-url', () => {
+      const commands = actualRegisterCommands(daemonSection);
+      expect(commands.length).toBeGreaterThan(0);
+      for (const command of commands) {
+        expect(command, 'every daemon register command example must pass an explicit --api-url').toMatch(/--api-url https?:\/\//);
+      }
+    });
+
+    it('checks installer skill copies for equivalent register examples', () => {
+      // The installer skills currently carry no registration example and need
+      // not gain a new section; any example added later must still carry its URL.
+      for (const skill of ['packages/installer/skills/orcy-mcp-usage/SKILL.md', 'packages/installer/skills/orcy-cli-usage/SKILL.md']) {
+        for (const command of actualRegisterCommands(readRootFile(skill))) {
+          expect(command, `${skill}: every daemon register command example must pass an explicit --api-url`).toMatch(/--api-url https?:\/\//);
+        }
+      }
+    });
+
+    it('documents the registration token credential as the CLI accepts it', () => {
+      expect(daemonSection).toContain('--registration-token');
+      expect(daemonSection).toContain('ORCY_REGISTRATION_TOKEN');
+      // Env credential is taught first; the flag is only a fallback.
+      expect(daemonSection.indexOf('ORCY_REGISTRATION_TOKEN')).toBeLessThan(
+        daemonSection.indexOf('--registration-token'),
+      );
+      expect(daemonSection).toContain('visible in process arguments');
+    });
+
+    it('derives the port expectations from the production CLI defaults', () => {
+      // Behavior-derived truth, as in the HUMAN-GUIDE guard above: serve
+      // defaults to port 4000 and register defaults to ORCY_API_URL or
+      // localhost:3000 in the CLI sources, so a default change without a
+      // docs update fails here instead of shipping stale URLs.
+      const serveSource = readRootFile('packages/cli/src/commands/serve.ts');
+      const daemonSource = readRootFile('packages/cli/src/commands/daemon.ts');
+      expect(serveSource).toMatch(/\.option\(\s*"--port <port>",\s*"Port to listen on",\s*"4000"\s*\)/);
+      expect(daemonSource).toMatch(/process\.env\.ORCY_API_URL\s*\?\?\s*"http:\/\/localhost:3000"/);
+    });
+  });
+
   describe('request collection cap', () => {
     // Every number comes from the production constants, never a copied
     // literal, so changing a cap without changing the docs fails here.

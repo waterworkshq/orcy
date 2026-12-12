@@ -1229,7 +1229,8 @@ The daemon is not an MCP tool. It is the runtime that can launch MCP-capable CLI
 
 Humans/operators can manage it in two ways:
 
-- CLI: `orcy daemon detect`, `orcy daemon register --habitat-ids <ids>`, `orcy daemon start --detach`, `orcy daemon status`, `orcy daemon stop`
+- CLI: `orcy daemon detect`, `orcy daemon register --api-url http://localhost:4000 --habitat-ids <ids>`, `orcy daemon start --detach`, `orcy daemon status`, `orcy daemon stop`
+  Point `--api-url` at the API you configured. A default installer production serve (`orcy serve start`) listens on port 4000, while a development API defaults to port 3000 — the value used when `--api-url` and `ORCY_API_URL` are both unset, giving `http://localhost:3000`. Substitute your configured host and port if you set `PORT` differently or the daemon runs on another machine, and use an `https://` URL with TLS terminated by a reverse proxy for any non-loopback API. If your API requires a registration token, set `ORCY_REGISTRATION_TOKEN` in the environment used for registration. The `--registration-token <token>` option is only a fallback: its value is visible in process arguments to other local users and is retained in shell history. The registered API URL is saved with the credentials, so `orcy daemon start` uses it unless you override it with `--api-url` there.
 - UI: **Agents / Orcy Pod → Daemons → Set Up Autonomous Mode** for detect/register/start. The Habitat needs worktree settings saved first. No supported write saves them yet: **Habitat Settings → Worktree** shows them, but they can’t be changed from that screen, and no CLI or API write accepts them
 
 Agents spawned by the daemon still use the same Orcy workflow: inspect habitat/mission context, claim/start/update/submit tasks through MCP/API, and wait for human review.
