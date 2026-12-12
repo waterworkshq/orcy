@@ -395,7 +395,7 @@ describe('Documentation validation', () => {
     });
 
     it('never teaches a bare register without --api-url', () => {
-      const registerCommands = cliSection.match(/orcy daemon register[^\n`]*/g) ?? [];
+      const registerCommands = cliSection.match(/orcy daemon register [^\n`]*/g) ?? [];
       expect(registerCommands.length).toBeGreaterThan(0);
       for (const command of registerCommands) {
         expect(command, 'every standalone register example must pass --api-url').toContain('--api-url');
@@ -405,6 +405,21 @@ describe('Documentation validation', () => {
     it('documents the registration token credential as the CLI accepts it', () => {
       expect(cliSection).toContain('--registration-token');
       expect(cliSection).toContain('ORCY_REGISTRATION_TOKEN');
+    });
+
+    it('derives the port expectations from the production CLI defaults', () => {
+      // Behavior-derived truth: serve defaults to port 4000 and register
+      // defaults to ORCY_API_URL or localhost:3000 in the CLI sources, so a
+      // default change without a docs update fails here instead of shipping
+      // stale URLs behind hardcoded literals.
+      const serveSource = readRootFile('packages/cli/src/commands/serve.ts');
+      const daemonSource = readRootFile('packages/cli/src/commands/daemon.ts');
+      expect(serveSource).toContain('.option("--port <port>", "Port to listen on", "4000")');
+      expect(daemonSource).toContain('process.env.ORCY_API_URL ?? "http://localhost:3000"');
+    });
+
+    it('keeps the README register example on the installer URL', () => {
+      expect(readRootFile('README.md')).toContain('orcy daemon register --api-url http://localhost:4000 --habitat-ids');
     });
   });
 
