@@ -295,7 +295,7 @@ describe("Habitat view filters", () => {
     const github = await screen.findByRole("button", { name: /GitHub candidate/ });
     expect(github).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Views" })).not.toBeInTheDocument();
-    expect(screen.queryByPlaceholderText(/Search (features|tasks)/)).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText(/Search (missions|tasks)/)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "low" })).not.toBeInTheDocument();
     expect(taskQueries()).toHaveLength(0);
     const provider = screen.getAllByRole("combobox").find((select) =>

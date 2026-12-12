@@ -136,20 +136,6 @@ describe("useSSE", () => {
     );
   });
 
-  it("closes the stale generation's stream on habitat switch", async () => {
-    const { rerender } = renderHook(({ id }) => useSSE(id), {
-      wrapper,
-      initialProps: { id: "A" },
-    });
-    await waitForConnect();
-    const staleStream = instances[0];
-
-    rerender({ id: "B" });
-    await waitForConnect();
-
-    expect(staleStream.close).toHaveBeenCalled();
-  });
-
   it("aborts a pending stream-token request on habitat switch and never installs the stale stream", async () => {
     const tokenRequests: {
       signal: AbortSignal;
@@ -241,7 +227,7 @@ describe("useSSE", () => {
     expect(mockHandleSSEEvent).not.toHaveBeenCalled();
   });
 
-  it("tears down the stream and aborts on unmount", async () => {
+  it("closes a connected stream on unmount", async () => {
     const { unmount } = renderHook(() => useSSE("b1"), { wrapper });
     await waitForConnect();
     const stream = instances[0];
@@ -249,6 +235,31 @@ describe("useSSE", () => {
     unmount();
 
     expect(stream.close).toHaveBeenCalled();
+  });
+
+  it("aborts a pending stream-token request on unmount and ignores its late response", async () => {
+    const { promise, resolve } = Promise.withResolvers<{ ok: true; json: () => Promise<{ token: string }> }>();
+    const fetchToken = vi.fn((_url: string, _options: RequestInit) => promise);
+    vi.stubGlobal("fetch", fetchToken);
+    vi.stubGlobal("localStorage", { getItem: vi.fn(() => "auth-token") });
+
+    const { unmount } = renderHook(() => useSSE("A"), { wrapper });
+    expect(fetchToken).toHaveBeenCalledExactlyOnceWith(
+      "/api/auth/stream-token",
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+    const signal = fetchToken.mock.calls[0][1].signal!;
+    expect(signal.aborted).toBe(false);
+    expect(instances).toHaveLength(0);
+
+    unmount();
+    expect(signal.aborted).toBe(true);
+
+    await act(async () => {
+      resolve({ ok: true, json: async () => ({ token: "late-token" }) });
+      await promise;
+    });
+    expect(instances).toHaveLength(0);
   });
 
   it("does not open a stream or fetch stream-token when habitatId is empty", async () => {

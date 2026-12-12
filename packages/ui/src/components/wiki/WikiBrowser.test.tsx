@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { WikiBrowser } from "./WikiBrowser.js";
@@ -147,6 +147,33 @@ it("disables the tree filters during search, notes the published scope, and rest
   expect(status.value).toBe("draft");
   expect(tag.value).toBe("ops");
   expect(screen.queryByText(/Search covers published pages/)).toBeNull();
+});
+
+it("clears the search with the clear button and restores the filtered tree", async () => {
+  mount(baseState());
+  await screen.findByText("Published Ops");
+
+  const { status, tag } = selects();
+  fireEvent.change(status, { target: { value: "draft" } });
+  fireEvent.change(tag, { target: { value: "ops" } });
+  const input = screen.getByPlaceholderText<HTMLInputElement>(/Search pages/i);
+  fireEvent.change(input, { target: { value: "deploy" } });
+  expect(await screen.findByText("Deploy notes")).toBeTruthy();
+  expect(screen.queryByText("Draft Ops")).toBeNull();
+
+  // The icon-only button is the only button in the search input wrapper.
+  fireEvent.click(within(input.parentElement!).getByRole("button"));
+  expect(input.value).toBe("");
+
+  expect(await screen.findByText("Draft Ops")).toBeTruthy();
+  expect(screen.queryByText("Deploy notes")).toBeNull();
+  expect(screen.queryByText("Published Ops")).toBeNull();
+  expect(screen.queryByText("Published Notes")).toBeNull();
+  expect(screen.queryByText("Draft Notes")).toBeNull();
+  expect(status.disabled).toBe(false);
+  expect(tag.disabled).toBe(false);
+  expect(status.value).toBe("draft");
+  expect(tag.value).toBe("ops");
 });
 
 it("keeps the failed-search state while searching", async () => {

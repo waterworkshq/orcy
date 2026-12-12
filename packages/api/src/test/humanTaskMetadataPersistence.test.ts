@@ -159,6 +159,8 @@ for (const driver of ["sqljs", "native"] as const) {
       const f = setup();
       const before = taskRow(f.taskId);
       const eventsBefore = allEvents(f.taskId);
+      getDb().run(sql`CREATE TRIGGER metadata_noop_update BEFORE UPDATE ON tasks
+        BEGIN SELECT RAISE(ABORT, 'unchanged metadata attempted a tasks UPDATE'); END`);
       const result = save(f, { title: "Task", description: "body", priority: "medium", expectedPriority: "medium" });
       expect(result).toMatchObject({ ok: true, changed: false });
       expect(taskRow(f.taskId)).toEqual(before);

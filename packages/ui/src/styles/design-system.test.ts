@@ -32,18 +32,25 @@ function keyframeEndTransform(css: string, name: string): string | undefined {
   return end?.style.getPropertyValue('transform');
 }
 
-function reducedMotionAnimation(css: string, selector: string): string | undefined {
+function findStyleRule(rules: CSSRule[], selector: string): CSSStyleRule | undefined {
+  return rules.find(
+    (rule): rule is CSSStyleRule =>
+      rule.type === CSSRule.STYLE_RULE &&
+      (rule as CSSStyleRule).selectorText.split(',').some((item) => item.trim() === selector)
+  );
+}
+
+function reducedMotionStyle(css: string, selector: string): CSSStyleDeclaration | undefined {
   const media = parseRules(css).find(
     (rule): rule is CSSMediaRule =>
       rule.type === CSSRule.MEDIA_RULE &&
       (rule as CSSMediaRule).conditionText === '(prefers-reduced-motion: reduce)'
   );
-  const rule = Array.from(media?.cssRules ?? []).find(
-    (rule): rule is CSSStyleRule =>
-      rule.type === CSSRule.STYLE_RULE &&
-      (rule as CSSStyleRule).selectorText.split(',').some((item) => item.trim() === selector)
-  );
-  return rule?.style.getPropertyValue('animation');
+  return findStyleRule(Array.from(media?.cssRules ?? []), selector)?.style;
+}
+
+function reducedMotionAnimation(css: string, selector: string): string | undefined {
+  return reducedMotionStyle(css, selector)?.getPropertyValue('animation');
 }
 
 function extractRootVar(css: string, varName: string): string | null {
@@ -99,22 +106,31 @@ describe('design-system.css', () => {
     it('defines every referenced design-system custom property in :root', () => {
       const stylesheet = css.replace(/\/\*[\s\S]*?\*\//g, '');
       const root = stylesheet.match(/:root\s*\{([^}]+)\}/)?.[1] ?? '';
-      const definedVars = new Set(
-        Array.from(root.matchAll(/(--[\w-]+)\s*:/g), ([, name]) => name)
+      const definedVars = new Map(
+        Array.from(root.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g), ([, name, value]) => [
+          name,
+          value.trim(),
+        ])
       );
       const referencedVars = new Set(
         Array.from(stylesheet.matchAll(/\bvar\(\s*(--[\w-]+)/g), ([, name]) => name)
       );
 
       expect(definedVars.size).toBeGreaterThanOrEqual(15);
+      expect(definedVars.get('--surface-rgb')).toBe('23, 26, 29');
+      expect(definedVars.get('--outline-variant-rgb')).toBe('68, 72, 77');
+      expect([...referencedVars]).toEqual(expect.arrayContaining([
+        '--surface-rgb',
+        '--outline-variant-rgb',
+      ]));
       expect([...referencedVars].filter((name) => !definedVars.has(name))).toEqual([]);
     });
   });
 
   describe('.ghost-border utilities', () => {
     it('.ghost-border has 1px border with rgba(68,72,77,0.3)', () => {
-      expect(css).toContain('.ghost-border {');
-      expect(css).toContain('border: 1px solid rgba(68, 72, 77, 0.3)');
+      const rule = findStyleRule(parseRules(css), '.ghost-border');
+      expect(rule?.style.getPropertyValue('border')).toBe('1px solid rgba(68, 72, 77, 0.3)');
     });
 
     it('.ghost-border-t has top border', () => {
@@ -126,13 +142,13 @@ describe('design-system.css', () => {
     });
 
     it('.ghost-border-b has bottom border', () => {
-      expect(css).toContain('.ghost-border-b {');
-      expect(css).toContain('border-bottom: 1px solid rgba(68, 72, 77, 0.3)');
+      const rule = findStyleRule(parseRules(css), '.ghost-border-b');
+      expect(rule?.style.getPropertyValue('border-bottom')).toBe('1px solid rgba(68, 72, 77, 0.3)');
     });
 
     it('.ghost-border-r has right border', () => {
-      expect(css).toContain('.ghost-border-r {');
-      expect(css).toContain('border-right: 1px solid rgba(68, 72, 77, 0.3)');
+      const rule = findStyleRule(parseRules(css), '.ghost-border-r');
+      expect(rule?.style.getPropertyValue('border-right')).toBe('1px solid rgba(68, 72, 77, 0.3)');
     });
   });
 
@@ -239,22 +255,6 @@ describe('design-system.css', () => {
         css.indexOf('}', css.indexOf('.glass-toast {'))
       );
       expect(toastBlock).toContain('backdrop-filter: blur(30px)');
-    });
-
-    it('defines --surface-rgb custom property', () => {
-      const rootBlock = css.slice(
-        css.indexOf(':root {'),
-        css.indexOf('}', css.indexOf(':root {'))
-      );
-      expect(rootBlock).toContain('--surface-rgb');
-    });
-
-    it('defines --outline-variant-rgb custom property', () => {
-      const rootBlock = css.slice(
-        css.indexOf(':root {'),
-        css.indexOf('}', css.indexOf(':root {'))
-      );
-      expect(rootBlock).toContain('--outline-variant-rgb');
     });
   });
 
@@ -554,13 +554,12 @@ describe('prefers-reduced-motion', () => {
     css = loadCSS();
   });
 
-  it('disables .animate-card-hover transition under reduced motion', () => {
-    const reducedMotionStart = css.indexOf('@media (prefers-reduced-motion: reduce)');
-    const reducedMotionEnd = css.lastIndexOf('}');
-    const reducedBlock = css.slice(reducedMotionStart, reducedMotionEnd);
-
-    expect(reducedBlock).toContain('.animate-card-hover');
-    expect(reducedBlock).toContain('transition: none');
+  it('disables card hover transitions and transforms under reduced motion', () => {
+    for (const selector of ['.animate-card-hover', '.animate-card-hover:hover']) {
+      const style = reducedMotionStyle(css, selector);
+      expect(style?.getPropertyValue('transition'), selector).toBe('none');
+      expect(style?.getPropertyValue('transform'), selector).toBe('none');
+    }
   });
 
   it('disables .animate-button-press animation under reduced motion', () => {

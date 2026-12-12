@@ -50,7 +50,13 @@ vi.mock("@clack/prompts", async (original) => {
     ...clack,
     confirm: (opts: Record<string, unknown>) => run(clack.confirm, opts),
     multiselect: (opts: Record<string, unknown>) => run(clack.multiselect, opts),
-    select: (opts: Record<string, unknown>) => run(clack.select, opts),
+    select: (opts: Record<string, unknown>) =>
+      run(
+        clack.select,
+        opts.message === "How would you like to proceed?"
+          ? { ...opts, initialValue: "resume" }
+          : opts,
+      ),
     text: (opts: Record<string, unknown>) => run(clack.text, opts),
   };
 });
@@ -298,7 +304,8 @@ describe("API endpoint prompt cancellation", () => {
 
   it("keeps authorized stale-journal resume effects when the port prompt is then canceled", async () => {
     const artifact = path.join(state.orcyHome, "stale-artifact.txt");
-    fs.writeFileSync(artifact, "partial");
+    const completedBytes = Buffer.from("partial");
+    fs.writeFileSync(artifact, completedBytes);
     fs.writeFileSync(
       journalFile(),
       JSON.stringify({
@@ -321,8 +328,9 @@ describe("API endpoint prompt cancellation", () => {
 
     await runCli([], "Aborted.");
 
-    // Resume (first recovery option, chosen by the harness "\r") discards the
-    // stale journal — that authorized recovery effect stands.
+    // Enter accepts the harness's explicit Resume selection. The stale
+    // journal is discarded and the completed artifact survives port cancellation.
+    expect(fs.readFileSync(artifact)).toEqual(completedBytes);
     expect(state.prompts[0]).toBe("How would you like to proceed?");
     expect(state.prompts).toContain("API port?");
     expect(state.prompts).not.toContain("API host?");

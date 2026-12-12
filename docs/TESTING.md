@@ -103,11 +103,11 @@ corepack pnpm --filter @orcy/ui exec vitest run src/components/ui/Dialog.test.ts
 
 The workspace CI job runs the runtime fixture in Chrome through `corepack pnpm --filter @orcy/ui test:e2e:habitat-controls`. The default application suite excludes this server-free fixture. Use the dedicated directory command below to run the same check in all three Playwright engines.
 
-On Node 24.22.1, Playwright 1.65.2 passed Chromium 159.0.8154.6, Firefox 159.0 and WebKit 27.2. The isolated fixture bundles production CSS and the real theme store and Add Column dialog. It checks a dark variant's computed color in both directions, focus wrapping, Escape, focus return and column creation against an intercepted POST. Orcy initializes dark mode and has no user-facing theme switch. The body background stayed dark in both states. This tests a fixture toggle and a board action, leaving full-board drag and persistence for manual verification.
+On Node 24.22.1, Playwright 1.65.2 passed Chromium 159.0.8154.6, Firefox 159.0 and WebKit 27.2. The isolated fixture bundles production CSS, the theme slice and the Add Column dialog. It checks computed background color and the stored theme value after each toggle, focus wrapping in both directions, Escape and focus return. An intercepted column creation POST echoes the submitted name, which the fixture renders through the dialog's `onAdd` callback. The manual checks below cover insertion on the live board, dragging and persistence after reload. Orcy initializes dark mode and has no user-facing theme switch.
 
 ```sh
 corepack pnpm --filter @orcy/ui exec playwright install chromium firefox webkit
-corepack pnpm --filter @orcy/ui exec playwright test -c e2e/runtime --browser=all
+corepack pnpm --filter @orcy/ui exec playwright test -c e2e/runtime --browser=all --workers=1
 ```
 
 For each proposed minimum and the preceding release, record browser build and OS. Use real Safari on macOS as WebKit cannot certify Safari. In a disposable Habitat check dark styling and readable contrast, add a column, drag a Mission across columns and reload to check persistence. Open a dialog by keyboard, cycle Tab and Shift+Tab, press Escape and check focus returns. Exact browser boundaries and other OS/architecture combinations remain unverified.

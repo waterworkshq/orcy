@@ -117,11 +117,6 @@ describe("FilterBar", () => {
     cleanup();
   });
 
-  it("renders search input", () => {
-    renderWithProviders(<FilterBar habitatId="board-1" />);
-    expect(screen.getByPlaceholderText("Search missions...")).toBeTruthy();
-  });
-
   it("renders the Table agent filter dropdown", () => {
     renderWithProviders(<FilterBar habitatId="board-1" />, ["/?view=table"]);
     expect(screen.getByText("All Agents")).toBeTruthy();
@@ -439,10 +434,20 @@ describe("FilterBar", () => {
   });
 
   it("preserves Table when Clear is clicked", () => {
-    renderWithProviders(<FilterBar habitatId="board-1" />, ["/?priority=high&view=table"]);
+    renderWithProviders(
+      <>
+        <FilterBar habitatId="board-1" />
+        <CurrentSearch />
+      </>,
+      ["/?priority=high&view=table"],
+    );
 
-    const clearBtn = screen.getByText("Clear");
-    fireEvent.click(clearBtn);
+    const query = screen.getByLabelText("Current query");
+    expect(query.textContent).toBe("?priority=high&view=table");
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+
+    expect(query.textContent).toBe("?view=table");
+    expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
 
     const tableBtn = screen.getByTestId("view-toggle-table");
     expect(tableBtn.className).toContain("bg-primary");

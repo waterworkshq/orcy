@@ -463,17 +463,6 @@ describe('Documentation validation', () => {
       expect(cliSection).toContain('use an `https://` URL with TLS terminated by a reverse proxy for any non-loopback API');
     });
 
-    it('derives the port expectations from the production CLI defaults', () => {
-      // Behavior-derived truth: serve defaults to port 4000 and register
-      // defaults to ORCY_API_URL or localhost:3000 in the CLI sources, so a
-      // default change without a docs update fails here instead of shipping
-      // stale URLs behind hardcoded literals.
-      const serveSource = readRootFile('packages/cli/src/commands/serve.ts');
-      const daemonSource = readRootFile('packages/cli/src/commands/daemon.ts');
-      expect(serveSource).toMatch(/\.option\(\s*"--port <port>",\s*"Port to listen on",\s*"4000"\s*\)/);
-      expect(daemonSource).toMatch(/process\.env\.ORCY_API_URL\s*\?\?\s*"http:\/\/localhost:3000"/);
-    });
-
     it('keeps the README register example on the installer URL', () => {
       expect(readRootFile('README.md')).toContain('orcy daemon register --api-url http://localhost:4000 --habitat-ids');
     });
@@ -598,10 +587,7 @@ describe('Documentation validation', () => {
     });
 
     it('derives the port expectations from the production CLI defaults', () => {
-      // Behavior-derived truth, as in the HUMAN-GUIDE guard above: serve
-      // defaults to port 4000 and register defaults to ORCY_API_URL or
-      // localhost:3000 in the CLI sources, so a default change without a
-      // docs update fails here instead of shipping stale URLs.
+      // Guard both CLI defaults that the daemon registration examples depend on.
       const serveSource = readRootFile('packages/cli/src/commands/serve.ts');
       const daemonSource = readRootFile('packages/cli/src/commands/daemon.ts');
       expect(serveSource).toMatch(/\.option\(\s*"--port <port>",\s*"Port to listen on",\s*"4000"\s*\)/);
