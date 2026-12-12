@@ -164,7 +164,7 @@ describe("production final approval reservation", () => {
         });
         process.send("ready");
       `, dbPath, taskId, reviewerId,
-    ], { stdio: ["ignore", "ignore", "inherit", "ipc"] }));
+    ], { cwd: join(import.meta.dirname, "..", ".."), stdio: ["ignore", "ignore", "inherit", "ipc"] }));
 
     try {
       for (const [ready] of await Promise.all(children.map((child) => once(child, "message", ipc)))) {
