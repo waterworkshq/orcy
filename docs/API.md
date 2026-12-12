@@ -1416,7 +1416,7 @@ AI-powered decomposition of a mission into tasks. The mission must have a descri
 
 ### POST /missions/:id/apply-template/:templateId
 
-Apply a mission template in the existing Mission's Habitat. Creates a Mission, the Tasks from the template's `tasksTemplate` array, and a Workflow if the template defines one.
+The Mission named in the path supplies access and Habitat context. Application instantiates a new Mission in that Habitat, with its own Tasks from the template's `tasksTemplate` array, and a Workflow if the template defines one. The Tasks are created on the new Mission, not added to the path Mission.
 
 **Auth:** JWT required (human), then the **target Mission's** derived-habitat membership check: the Mission's Habitat is resolved server-side (a missing Mission or parent Habitat is `404`); personal habitats admit any authenticated human, and on team habitats a human must be a team member — nonmembers, including global admins, receive `403` with nothing applied. As with the other guarded surfaces, the `403`/`404` distinction can reveal whether a Mission exists, and admission is evaluated at request time only. The template-side habitat check (template `habitatId` vs the Mission's Habitat) still applies after admission.
 
@@ -1426,7 +1426,7 @@ For older Task-bearing applications made with `attemptKey`, retry using the orig
 
 **Response `409` with code `TEMPLATE_APPLICATION_LEGACY_AMBIGUOUS`.** When a keyed request to the prefixed URL has no matching committed result of its own and the matching older result is recorded only under a currently equivalent bare alias in the same Habitat, the server cannot verify which stored Mission the older request used. The conflict leaves all publication data and template usage intact. Retry an older application using its original admitted URL spelling.
 
-**Response `201`** for a new publication or **`200`** on replay:
+**Response `201`** for a new publication or **`200`** on a supported replay:
 
 ```json
 {
@@ -1438,6 +1438,8 @@ For older Task-bearing applications made with `attemptKey`, retry using the orig
   "workflow": null
 }
 ```
+
+`workflow` is the new Mission's Workflow, or `null` when the template defines no Workflow.
 
 The route also returns these errors:
 
