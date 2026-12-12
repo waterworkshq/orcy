@@ -32,6 +32,8 @@ vi.mock("react-router-dom", () => ({
 }));
 
 import { WorkflowDagView } from "./WorkflowDagView.js";
+import { ApiError } from "../../api/transport.js";
+import { ApiClientError } from "@orcy/shared";
 import type { Task } from "../../types/index.js";
 
 function createWrapper() {
@@ -131,7 +133,9 @@ describe("WorkflowDagView", () => {
   });
 
   it("renders empty state when no workflow attached", async () => {
-    mockGetForMission.mockRejectedValue(new Error("404"));
+    mockGetForMission.mockRejectedValue(
+      new ApiError("No active workflow attached to this mission", 404),
+    );
 
     render(<WorkflowDagView missionId="m1" tasks={sampleTasks} isAdmin={true} />, {
       wrapper: createWrapper(),
@@ -140,6 +144,105 @@ describe("WorkflowDagView", () => {
     await waitFor(() => {
       expect(screen.getByTestId("workflow-dag-empty")).toBeTruthy();
     });
+    expect(screen.getByTestId("workflow-dag-empty").textContent).toContain(
+      "No workflow attached to this mission.",
+    );
+  });
+
+  it("renders empty state for the shared client's no-workflow 404", async () => {
+    mockGetForMission.mockRejectedValue(
+      new ApiClientError(404, "No active workflow attached to this mission"),
+    );
+
+    render(<WorkflowDagView missionId="m1" tasks={sampleTasks} isAdmin={true} />, {
+      wrapper: createWrapper(),
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("workflow-dag-empty")).toBeTruthy();
+    });
+  });
+
+  it("renders a permission message, not absence, on a 403", async () => {
+    mockGetForMission.mockRejectedValue(new ApiError("Forbidden", 403));
+
+    render(<WorkflowDagView missionId="m1" tasks={sampleTasks} isAdmin={false} />, {
+      wrapper: createWrapper(),
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("workflow-dag-denied")).toBeTruthy();
+    });
+    expect(screen.getByTestId("workflow-dag-denied").textContent).toMatch(/administrator/i);
+    expect(screen.queryByTestId("workflow-dag-empty")).toBeNull();
+  });
+
+  it("renders an error with Retry on a 500, and Retry refetches", async () => {
+    mockGetForMission.mockRejectedValueOnce(new ApiError("Internal server error", 500));
+
+    render(<WorkflowDagView missionId="m1" tasks={sampleTasks} isAdmin={true} />, {
+      wrapper: createWrapper(),
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("workflow-dag-error")).toBeTruthy();
+    });
+    expect(screen.getByTestId("workflow-dag-error").textContent).toContain(
+      "Internal server error",
+    );
+    expect(screen.queryByTestId("workflow-dag-empty")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("workflow-dag-retry"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("workflow-dag-view")).toBeTruthy();
+    });
+    expect(mockGetForMission).toHaveBeenCalledTimes(2);
+  });
+
+  it("renders an error with Retry on a network failure", async () => {
+    mockGetForMission.mockRejectedValue(new TypeError("fetch failed"));
+
+    render(<WorkflowDagView missionId="m1" tasks={sampleTasks} isAdmin={true} />, {
+      wrapper: createWrapper(),
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("workflow-dag-error")).toBeTruthy();
+    });
+    expect(screen.getByTestId("workflow-dag-error").textContent).toContain("fetch failed");
+    expect(screen.getByTestId("workflow-dag-retry")).toBeTruthy();
+    expect(screen.queryByTestId("workflow-dag-empty")).toBeNull();
+  });
+
+  it("renders an error with Retry on an aborted request", async () => {
+    mockGetForMission.mockRejectedValue(
+      new DOMException("The operation was aborted", "AbortError"),
+    );
+
+    render(<WorkflowDagView missionId="m1" tasks={sampleTasks} isAdmin={true} />, {
+      wrapper: createWrapper(),
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("workflow-dag-error")).toBeTruthy();
+    });
+    expect(screen.getByTestId("workflow-dag-retry")).toBeTruthy();
+    expect(screen.queryByTestId("workflow-dag-empty")).toBeNull();
+  });
+
+  it("renders the server message in the error state for a missing-Mission 404", async () => {
+    mockGetForMission.mockRejectedValue(new ApiError("Mission not found", 404));
+
+    render(<WorkflowDagView missionId="m1" tasks={sampleTasks} isAdmin={true} />, {
+      wrapper: createWrapper(),
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("workflow-dag-error")).toBeTruthy();
+    });
+    expect(screen.getByTestId("workflow-dag-error").textContent).toContain("Mission not found");
+    expect(screen.queryByTestId("workflow-dag-empty")).toBeNull();
   });
 
   it("renders DAG with gates and task nodes", async () => {
