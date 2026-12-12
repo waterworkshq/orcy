@@ -137,7 +137,15 @@ const agentFindingsQuerySchema = z.object({
   taskId: z.string().min(1),
   findingType: z.string().optional(),
   domain: z.string().optional(),
-  maxAgeSeconds: z.coerce.number().int().positive().max(MAX_FINDINGS_AGE_SECONDS).optional(),
+  // Strict decimal integer, as on the human route: `z.coerce.number()`
+  // would read "1e3" as 1000, "0x10" as 16, and round
+  // "1.0000000000000001" to 1 before the bounds checks run.
+  maxAgeSeconds: z
+    .string()
+    .regex(/^\d+$/)
+    .transform(Number)
+    .pipe(z.number().int().positive().max(MAX_FINDINGS_AGE_SECONDS))
+    .optional(),
   limit: z.coerce.number().int().min(1).max(25).optional(),
   maxChars: z.coerce.number().int().positive().optional(),
 });

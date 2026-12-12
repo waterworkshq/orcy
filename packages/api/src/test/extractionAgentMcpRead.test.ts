@@ -786,6 +786,21 @@ describe("Learning Loop agent MCP read surface — production dispatch integrati
     ]);
   });
 
+  it("gate 9: non-decimal maxAgeSeconds literals get the typed 400 validation response", async () => {
+    const fix = setupAgeFixture();
+
+    // Number() would reinterpret these before any bounds check ("1e3" → 1000,
+    // "0x10" → 16, " 5 " → 5, "1.0000000000000001" → 1); plain decimal only.
+    for (const value of ["1e3", "0x10", "%205", "1.0000000000000001"]) {
+      const res = await listForAge(fix, `&maxAgeSeconds=${value}`);
+
+      expect(res.statusCode, value).toBe(400);
+      const body = JSON.parse(res.body);
+      expect(body.code, value).toBe("VALIDATION_ERROR");
+      expect(body.error, value).toBe("Validation failed");
+    }
+  });
+
   it("gate 9: maxAgeSeconds above the bound returns the typed 400 validation response", async () => {
     const fix = setupAgeFixture();
 
