@@ -253,6 +253,32 @@ describe('PrioritizationTab', () => {
     expect(screen.getAllByText('Edit').length).toBe(2);
   });
 
+  it('summarizes a dependency_count condition by its effective minimum', () => {
+    const blockerSettings: PrioritizationSettings = {
+      enabled: true,
+      evaluateIntervalMinutes: 5,
+      fallbackToManual: true,
+      rules: [
+        {
+          id: 'default-blocking-many',
+          name: 'Blocking 4+ tasks → score bonus',
+          enabled: true,
+          condition: { type: 'dependency_count', greaterThan: 3, direction: 'blocking' },
+          action: { type: 'set_score_bonus', value: 15 },
+          priority: 5,
+        },
+      ],
+    };
+    render(
+      <PrioritizationTab
+        habitatId="b1"
+        boardPrioritizationSettings={blockerSettings}
+        onSaved={mockOnSaved}
+      />
+    );
+    expect(screen.getByText(/blocking 4\+ deps/)).toBeTruthy();
+  });
+
   it('shows empty state when no rules', () => {
     const emptySettings: PrioritizationSettings = {
       enabled: true,
