@@ -33,6 +33,7 @@ interface LoadedPluginRecord {
   name?: string;
   version?: string;
   description?: string;
+  error?: string;
   contributions?: LoadedPluginContribution[];
 }
 
@@ -83,8 +84,13 @@ function asLoadedPlugin(r: Record<string, unknown>): LoadedPluginRecord {
     name: typeof r.name === "string" ? r.name : undefined,
     version: typeof r.version === "string" ? r.version : undefined,
     description: typeof r.description === "string" ? r.description : undefined,
+    error: typeof r.error === "string" ? r.error : undefined,
     contributions,
   };
+}
+
+function pluginDisplayName(p: LoadedPluginRecord): string {
+  return p.name || p.id || p.pluginId || "(unnamed)";
 }
 
 function asRun(r: Record<string, unknown>): PluginRunRecord {
@@ -187,6 +193,8 @@ export function PluginsTab({ habitatId }: PluginsTabProps) {
 
   const enrollments = enrollmentsQuery.data ?? [];
   const loaded = loadedQuery.data ?? [];
+  const availablePlugins = loaded.filter((p) => !p.error);
+  const failedPlugins = loaded.filter((p) => p.error);
   const runs = runsQuery.data ?? [];
 
   return (
@@ -206,40 +214,64 @@ export function PluginsTab({ habitatId }: PluginsTabProps) {
         ) : loaded.length === 0 ? (
           <p className="text-xs text-[var(--on-surface-variant)]">No plugins loaded.</p>
         ) : (
-          <div className="space-y-2">
-            {loaded.map((p) => (
-              <div
-                key={p.id ?? p.pluginId ?? p.name}
-                className="rounded-md border border-[var(--outline-variant)] bg-[var(--surface-container-low)] p-2.5"
-              >
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-sm font-semibold">
-                    {p.name ?? p.pluginId ?? "(unnamed)"}
-                  </span>
-                  {p.version && (
-                    <code className="text-[10px] bg-[var(--surface-container-high)] px-1.5 py-0.5 rounded">
-                      {p.version}
-                    </code>
-                  )}
-                </div>
-                {p.description && (
-                  <p className="text-xs text-[var(--on-surface-variant)] mt-0.5">{p.description}</p>
-                )}
-                {p.contributions && p.contributions.length > 0 && (
-                  <div className="flex flex-wrap gap-1 mt-1.5">
-                    {p.contributions.map((c) => (
-                      <code
-                        key={c.id ?? `${c.kind}:${c.description}`}
-                        className="text-[10px] bg-[var(--surface-container-high)] text-[var(--on-surface-variant)] px-1.5 py-0.5 rounded"
-                      >
-                        {c.kind ?? "contribution"}
-                        {c.id ? `:${c.id}` : ""}
-                      </code>
-                    ))}
+          <div className="space-y-4">
+            {availablePlugins.length > 0 && (
+              <div className="space-y-2">
+                {availablePlugins.map((p) => (
+                  <div
+                    key={p.id || p.pluginId || p.name}
+                    className="rounded-md border border-[var(--outline-variant)] bg-[var(--surface-container-low)] p-2.5"
+                  >
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-sm font-semibold">{pluginDisplayName(p)}</span>
+                      {p.version && (
+                        <code className="text-[10px] bg-[var(--surface-container-high)] px-1.5 py-0.5 rounded">
+                          {p.version}
+                        </code>
+                      )}
+                    </div>
+                    {p.description && (
+                      <p className="text-xs text-[var(--on-surface-variant)] mt-0.5">
+                        {p.description}
+                      </p>
+                    )}
+                    {p.contributions && p.contributions.length > 0 && (
+                      <div className="flex flex-wrap gap-1 mt-1.5">
+                        {p.contributions.map((c) => (
+                          <code
+                            key={c.id ?? `${c.kind}:${c.description}`}
+                            className="text-[10px] bg-[var(--surface-container-high)] text-[var(--on-surface-variant)] px-1.5 py-0.5 rounded"
+                          >
+                            {c.kind ?? "contribution"}
+                            {c.id ? `:${c.id}` : ""}
+                          </code>
+                        ))}
+                      </div>
+                    )}
                   </div>
-                )}
+                ))}
               </div>
-            ))}
+            )}
+            {failedPlugins.length > 0 && (
+              <div>
+                <h4 className="text-xs font-semibold flex items-center gap-1.5 mb-2">
+                  <AlertTriangle className="h-3.5 w-3.5 text-[var(--error)]" /> Failed to load
+                </h4>
+                <div className="space-y-2">
+                  {failedPlugins.map((p) => (
+                    <div
+                      key={p.id || p.pluginId || p.name}
+                      className="rounded-md border border-[var(--outline-variant)] bg-[var(--surface-container-low)] p-2.5"
+                    >
+                      <span className="text-sm font-semibold">{pluginDisplayName(p)}</span>
+                      <p className="text-xs text-[var(--error)] mt-0.5">
+                        This plugin failed to load.
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
       </section>

@@ -145,6 +145,121 @@ describe("PluginsTab", () => {
     });
   });
 
+  it("identifies loaded and failed catalog entries by served id", async () => {
+    mockListLoaded.mockResolvedValue({
+      plugins: [
+        {
+          id: "loaded-plugin",
+          version: "1.2.3",
+          description: "Loaded description",
+        },
+        {
+          id: "failed-plugin",
+          version: "0.0.0",
+          description: "",
+          error: "Cannot load /home/operator/private/failed-plugin/index.js: boom",
+        },
+      ],
+    });
+
+    renderWithQC(<PluginsTab habitatId="h1" />);
+
+    await waitFor(() => {
+      expect(screen.getByText("loaded-plugin")).toBeTruthy();
+      expect(screen.getByText("failed-plugin")).toBeTruthy();
+    });
+
+    expect(screen.getByText("Available Plugins")).toBeTruthy();
+    expect(screen.getByText("1.2.3")).toBeTruthy();
+    expect(screen.getByText("Loaded description")).toBeTruthy();
+    expect(screen.queryByText("(unnamed)")).toBeNull();
+    expect(screen.queryByText("0.0.0")).toBeNull();
+    expect(screen.queryByText(/private/)).toBeNull();
+    expect(screen.queryByText(/boom/)).toBeNull();
+
+    const failedHeading = screen.getByText("Failed to load");
+    const failedId = screen.getByText("failed-plugin");
+    expect(
+      failedHeading.compareDocumentPosition(failedId) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    // The failed entry follows the available list
+    expect(
+      screen.getByText("loaded-plugin").compareDocumentPosition(failedHeading) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(screen.getByText("This plugin failed to load.")).toBeTruthy();
+  });
+
+  it("prefers name over served id for a loaded entry", async () => {
+    mockListLoaded.mockResolvedValue({
+      plugins: [
+        {
+          id: "loaded-plugin",
+          name: "Friendly Plugin",
+          version: "2.0.0",
+          description: "Named description",
+        },
+      ],
+    });
+
+    renderWithQC(<PluginsTab habitatId="h1" />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Friendly Plugin")).toBeTruthy();
+      expect(screen.getByText("2.0.0")).toBeTruthy();
+      expect(screen.getByText("Named description")).toBeTruthy();
+    });
+    expect(screen.queryByText("loaded-plugin")).toBeNull();
+  });
+
+  it("falls back past empty-string name and id to the served identifier", async () => {
+    mockListLoaded.mockResolvedValue({
+      plugins: [
+        {
+          id: "fallback-plugin",
+          name: "",
+          version: "1.0.0",
+          description: "Empty name description",
+        },
+        {
+          id: "",
+          pluginId: "plugin-id-fallback",
+          name: "",
+          version: "2.0.0",
+          description: "Empty id description",
+        },
+      ],
+    });
+
+    renderWithQC(<PluginsTab habitatId="h1" />);
+
+    await waitFor(() => {
+      expect(screen.getByText("fallback-plugin")).toBeTruthy();
+      expect(screen.getByText("plugin-id-fallback")).toBeTruthy();
+    });
+    expect(screen.queryByText("(unnamed)")).toBeNull();
+  });
+
+  it("shows the empty state for an empty catalog", async () => {
+    renderWithQC(<PluginsTab habitatId="h1" />);
+
+    await waitFor(() => {
+      expect(screen.getByText("No plugins loaded.")).toBeTruthy();
+    });
+    expect(screen.queryByText("Failed to load")).toBeNull();
+  });
+
+  it("keeps the error state for a failed catalog request", async () => {
+    mockListLoaded.mockRejectedValue(new Error("catalog down"));
+
+    renderWithQC(<PluginsTab habitatId="h1" />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Failed to load plugins manifest: catalog down/)).toBeTruthy();
+    });
+    expect(screen.queryByText("No plugins loaded.")).toBeNull();
+  });
+
   it("renders recent runs table rows", async () => {
     mockListRuns.mockResolvedValue([
       {
