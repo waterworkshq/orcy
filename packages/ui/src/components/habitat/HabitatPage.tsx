@@ -177,7 +177,11 @@ export function HabitatPage() {
     setMobileMenuOpen(false);
   }, [isSessionActive, setBulkSelectMode]);
 
-  useSSE(habitatId ?? "");
+  useSSE(habitatId ?? "", () => {
+    if (!habitatId) return;
+    qc.invalidateQueries({ queryKey: queryKeys.sprints.list(habitatId) });
+    qc.invalidateQueries({ queryKey: queryKeys.sprints.active(habitatId) });
+  });
   useSSENotifications();
   usePresence(habitatId);
 

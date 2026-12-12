@@ -98,6 +98,7 @@ export function SprintPlanningPanel({ habitatId, onClose }: SprintPlanningPanelP
       refresh();
     } catch (err) {
       notify.error((err as Error).message);
+      refresh();
     } finally {
       setCreating(false);
     }
@@ -111,6 +112,7 @@ export function SprintPlanningPanel({ habitatId, onClose }: SprintPlanningPanelP
       refresh();
     } catch (err) {
       notify.error((err as Error).message);
+      refresh();
     } finally {
       setActing(null);
     }
@@ -124,6 +126,7 @@ export function SprintPlanningPanel({ habitatId, onClose }: SprintPlanningPanelP
       refresh();
     } catch (err) {
       notify.error((err as Error).message);
+      refresh();
     } finally {
       setActing(null);
     }
@@ -138,6 +141,7 @@ export function SprintPlanningPanel({ habitatId, onClose }: SprintPlanningPanelP
       refresh();
     } catch (err) {
       notify.error((err as Error).message);
+      refresh();
     } finally {
       setActing(null);
     }
@@ -150,6 +154,7 @@ export function SprintPlanningPanel({ habitatId, onClose }: SprintPlanningPanelP
       refresh();
     } catch (err) {
       notify.error((err as Error).message);
+      refresh();
     } finally {
       setMissionLoading(null);
     }
@@ -162,6 +167,7 @@ export function SprintPlanningPanel({ habitatId, onClose }: SprintPlanningPanelP
       refresh();
     } catch (err) {
       notify.error((err as Error).message);
+      refresh();
     } finally {
       setMissionLoading(null);
     }
