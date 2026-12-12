@@ -254,29 +254,113 @@ describe('PrioritizationTab', () => {
   });
 
   it('summarizes a dependency_count condition by its effective minimum', () => {
-    const blockerSettings: PrioritizationSettings = {
+    const dependencySettings = (
+      greaterThan: number,
+      direction: 'blocking' | 'blocked_by',
+    ): PrioritizationSettings => ({
       enabled: true,
       evaluateIntervalMinutes: 5,
       fallbackToManual: true,
       rules: [
         {
-          id: 'default-blocking-many',
-          name: 'Blocking 4+ tasks → score bonus',
+          id: 'dep-rule',
+          name: 'Many dependencies',
           enabled: true,
-          condition: { type: 'dependency_count', greaterThan: 3, direction: 'blocking' },
+          condition: { type: 'dependency_count', greaterThan, direction },
+          action: { type: 'set_score_bonus', value: 15 },
+          priority: 5,
+        },
+      ],
+    });
+
+    // Integer threshold 3 first matches at four dependencies (shipped default).
+    render(
+      <PrioritizationTab
+        habitatId="b1"
+        boardPrioritizationSettings={dependencySettings(3, 'blocking')}
+        onSaved={mockOnSaved}
+      />
+    );
+    expect(screen.getByText(/blocking 4\+ deps/)).toBeTruthy();
+    cleanup();
+
+    // Fractional threshold 3.5 still first matches at four whole dependencies.
+    render(
+      <PrioritizationTab
+        habitatId="b1"
+        boardPrioritizationSettings={dependencySettings(3.5, 'blocking')}
+        onSaved={mockOnSaved}
+      />
+    );
+    expect(screen.getByText(/blocking 4\+ deps/)).toBeTruthy();
+    expect(screen.queryByText(/4\.5\+ deps/)).toBeNull();
+    cleanup();
+
+    // The blocked_by direction follows the same effective-minimum rule.
+    render(
+      <PrioritizationTab
+        habitatId="b1"
+        boardPrioritizationSettings={dependencySettings(3.5, 'blocked_by')}
+        onSaved={mockOnSaved}
+      />
+    );
+    expect(screen.getByText(/blocked_by 4\+ deps/)).toBeTruthy();
+    expect(screen.queryByText(/4\.5\+ deps/)).toBeNull();
+    cleanup();
+
+    // Boundary zero first matches at one dependency.
+    render(
+      <PrioritizationTab
+        habitatId="b1"
+        boardPrioritizationSettings={dependencySettings(0, 'blocking')}
+        onSaved={mockOnSaved}
+      />
+    );
+    expect(screen.getByText(/blocking 1\+ deps/)).toBeTruthy();
+  });
+
+  it('preserves a fractional dependency_count threshold on save', async () => {
+    const fractionalSettings: PrioritizationSettings = {
+      enabled: true,
+      evaluateIntervalMinutes: 5,
+      fallbackToManual: true,
+      rules: [
+        {
+          id: 'dep-rule',
+          name: 'Many dependencies',
+          enabled: true,
+          condition: { type: 'dependency_count', greaterThan: 3.5, direction: 'blocking' },
           action: { type: 'set_score_bonus', value: 15 },
           priority: 5,
         },
       ],
     };
+    mockUpdate.mockResolvedValue({ rules: fractionalSettings });
+
+    const ref = React.createRef<{ save: () => Promise<void> }>();
     render(
       <PrioritizationTab
+        ref={ref}
         habitatId="b1"
-        boardPrioritizationSettings={blockerSettings}
+        boardPrioritizationSettings={fractionalSettings}
         onSaved={mockOnSaved}
       />
     );
-    expect(screen.getByText(/blocking 4\+ deps/)).toBeTruthy();
+
+    await act(async () => {
+      await ref.current!.save();
+    });
+
+    expect(mockUpdate).toHaveBeenCalledWith(
+      'b1',
+      expect.objectContaining({
+        rules: [
+          expect.objectContaining({
+            condition: { type: 'dependency_count', greaterThan: 3.5, direction: 'blocking' },
+          }),
+        ],
+      }),
+    );
   });
 
   it('summarizes a rejection_count condition by its effective minimum', () => {

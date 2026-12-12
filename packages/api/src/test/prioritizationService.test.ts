@@ -284,6 +284,32 @@ describe('evaluateCondition: dependency_count', () => {
     const ctx = makeContext({ blockedByCountMap: new Map([[blocked.id, 5]]) });
     expect(evaluateCondition(blocked, { type: 'dependency_count', greaterThan: 3, direction: 'blocked_by' }, ctx)).toBe(true);
   });
+
+  it('matches only above the strict threshold, including fractional and zero boundaries', () => {
+    const task = createTaskWithOverrides({ title: 'Boundary' });
+    const evaluateAt = (count: number, greaterThan: number, direction: 'blocking' | 'blocked_by') => {
+      const ctx = makeContext(
+        direction === 'blocking'
+          ? { blockingCountMap: new Map([[task.id, count]]) }
+          : { blockedByCountMap: new Map([[task.id, count]]) },
+      );
+      return evaluateCondition(task, { type: 'dependency_count', greaterThan, direction }, ctx);
+    };
+
+    // Fractional 3.5 first matches at four whole dependencies, in both directions.
+    expect(evaluateAt(3, 3.5, 'blocking')).toBe(false);
+    expect(evaluateAt(4, 3.5, 'blocking')).toBe(true);
+    expect(evaluateAt(3, 3.5, 'blocked_by')).toBe(false);
+    expect(evaluateAt(4, 3.5, 'blocked_by')).toBe(true);
+
+    // Integer 3 first matches at four; boundary zero first matches at one.
+    expect(evaluateAt(3, 3, 'blocking')).toBe(false);
+    expect(evaluateAt(4, 3, 'blocking')).toBe(true);
+    expect(evaluateAt(0, 0, 'blocking')).toBe(false);
+    expect(evaluateAt(1, 0, 'blocking')).toBe(true);
+    expect(evaluateAt(0, 0, 'blocked_by')).toBe(false);
+    expect(evaluateAt(1, 0, 'blocked_by')).toBe(true);
+  });
 });
 
 describe('evaluateCondition: rejection_count', () => {
