@@ -7,6 +7,7 @@ const config = defineConfig({
     "habitat-signals-controls.spec.ts",
     "sprint-card-controls.spec.ts",
     "workflow-parallel-gates.spec.ts",
+    "runtime-matrix.spec.ts",
   ],
   use: { browserName: "chromium", channel: "chrome" },
 });
