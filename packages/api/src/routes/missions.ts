@@ -108,7 +108,7 @@ export async function missionRoutes(fastify: FastifyInstance): Promise<void> {
           throw notFound("Mission not found");
         }
 
-        const tasks = taskRepo.getTasksByMissionId(request.params.missionId);
+        const tasks = taskRepo.getTasksByExactMissionId(mission.id);
         const { events } = missionEventRepo.getMissionEventsByMissionId(
           request.params.missionId,
           50,
@@ -296,7 +296,7 @@ export async function missionRoutes(fastify: FastifyInstance): Promise<void> {
           throw notFound("Mission not found");
         }
 
-        const tasks = taskRepo.getTasksByMissionId(request.params.missionId);
+        const tasks = taskRepo.getTasksByExactMissionId(mission.id);
         return { tasks, total: tasks.length };
       },
     );

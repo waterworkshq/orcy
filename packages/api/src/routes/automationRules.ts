@@ -179,6 +179,7 @@ export async function automationRoutes(fastify: FastifyInstance): Promise<void> 
       }
       const existing = ruleRepo.getAutomationRuleById(request.params.ruleId);
       if (!existing) throw notFound("Rule not found");
+      await checkHabitatAccess(request, existing.habitatId);
       return ruleRepo.updateAutomationRule(
         request.params.ruleId,
         {
@@ -199,6 +200,7 @@ export async function automationRoutes(fastify: FastifyInstance): Promise<void> 
     async (request, _reply) => {
       const existing = ruleRepo.getAutomationRuleById(request.params.ruleId);
       if (!existing) throw notFound("Rule not found");
+      await checkHabitatAccess(request, existing.habitatId);
       ruleRepo.deleteAutomationRule(request.params.ruleId);
       return { deleted: true };
     },
@@ -240,6 +242,7 @@ export async function automationRoutes(fastify: FastifyInstance): Promise<void> 
     async (request, _reply) => {
       const existing = ruleRepo.getAutomationRuleById(request.params.ruleId);
       if (!existing) throw notFound("Rule not found");
+      await checkHabitatAccess(request, existing.habitatId);
       return ruleRepo.setRuleEnabled(request.params.ruleId, true, request.user!.id);
     },
   );
@@ -250,6 +253,7 @@ export async function automationRoutes(fastify: FastifyInstance): Promise<void> 
     async (request, _reply) => {
       const existing = ruleRepo.getAutomationRuleById(request.params.ruleId);
       if (!existing) throw notFound("Rule not found");
+      await checkHabitatAccess(request, existing.habitatId);
       return ruleRepo.setRuleEnabled(request.params.ruleId, false);
     },
   );

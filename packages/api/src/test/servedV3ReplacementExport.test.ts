@@ -240,7 +240,7 @@ describe("served replacement-declared v3 Habitat export", () => {
     expect(legacyUnknown.json().version).toBe(2);
   });
 
-  it("enforces Habitat access only for v3 while leaving v2 authorization unchanged", async () => {
+  it.each(["/api/v1", "/api"])("enforces Habitat access for both formats at %s", async (prefix) => {
     const memberId = randomUUID();
     const outsiderId = randomUUID();
     getDb()
@@ -261,15 +261,23 @@ describe("served replacement-declared v3 Habitat export", () => {
     const read = (habitatId: string, userId: string, query = "") =>
       app.inject({
         method: "GET",
-        url: `/api/habitats/${habitatId}/export${query}`,
+        url: `${prefix}/habitats/${habitatId}/export${query}`,
         headers: tokenFor(userId),
       });
 
-    expect((await read(teamHabitat.id, memberId, "?format=v3&mode=replacement")).statusCode).toBe(200);
-    expect((await read(teamHabitat.id, outsiderId, "?format=v3&mode=replacement")).statusCode).toBe(403);
-    expect((await read(teamHabitat.id, outsiderId)).statusCode).toBe(200);
-    expect((await read(randomUUID(), memberId, "?format=v3&mode=replacement")).statusCode).toBe(404);
-    expect((await read(personalHabitat.id, outsiderId, "?format=v3&mode=replacement")).statusCode).toBe(200);
+    for (const query of ["", "?format=v3&mode=replacement"]) {
+      expect((await read(teamHabitat.id, memberId, query)).statusCode).toBe(200);
+      const denied = await read(teamHabitat.id, outsiderId, query);
+      expect(denied.statusCode).toBe(403);
+      expect(denied.body).not.toContain("Team Export");
+      expect((await read(randomUUID(), memberId, query)).statusCode).toBe(404);
+      expect((await read(personalHabitat.id, outsiderId, query)).statusCode).toBe(200);
+      const anonymous = await app.inject({
+        method: "GET",
+        url: `${prefix}/habitats/${teamHabitat.id}/export${query}`,
+      });
+      expect(anonymous.statusCode).toBe(401);
+    }
   });
 
   it("declares only selected domains for replacement and never fabricates empty child dispositions", async () => {

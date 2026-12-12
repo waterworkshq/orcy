@@ -286,6 +286,7 @@ describe.each(PREFIXES)("Mission read access at %s", (prefix) => {
       vi.spyOn(missionService, "getMissionWithProgress"),
       vi.spyOn(missionService, "getMissionProgress"),
       vi.spyOn(taskRepo, "getTasksByMissionId"),
+      vi.spyOn(taskRepo, "getTasksByExactMissionId"),
       vi.spyOn(eventRepo, "getMissionEventsByMissionId"),
       vi.spyOn(linkRepo, "listByMissionId"),
       vi.spyOn(pulseRepo, "getPulsesByMission"),

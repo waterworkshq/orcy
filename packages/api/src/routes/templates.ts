@@ -146,6 +146,7 @@ export async function templateRoutes(fastify: FastifyInstance): Promise<void> {
 
       const userId = request.user?.id ?? "anonymous";
 
+      await checkHabitatAccess(request, request.params.habitatId);
       const template = templateRepo.createTemplate({
         habitatId: request.params.habitatId,
         name: parsed.data.name,

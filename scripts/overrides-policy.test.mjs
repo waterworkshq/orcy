@@ -1,8 +1,10 @@
-// Regression check for the pnpm overrides policy (pinned pnpm 9 reads
+// Regression check for the pnpm overrides policy (pinned pnpm reads
 // `pnpm.overrides`, not the npm-style top-level `overrides`): the manifest
 // must declare the policy where the pinned pnpm consumes it, and every
 // version the lockfile resolved for an overridden package must satisfy the
 // declared floor. Run: node --test scripts/ (or pnpm test:scripts).
+import semver from "semver";
+import { parse } from "yaml";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
@@ -10,33 +12,43 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 
-function escapeRegExp(value) {
-  return value.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
-}
-
-/** Every strict `pkg@X.Y.Z` occurrence in lockfile-shaped text. */
-function lockedVersions(text, pkg) {
-  const re = new RegExp(`(?:^|[\\s'"'/])${escapeRegExp(pkg)}@(\\d+\\.\\d+\\.\\d+)`, "gm");
-  return [...text.matchAll(re)].map((match) => match[1]);
-}
-
-/** `version` satisfies a `^major.minor.patch` floor, with npm caret
- * semantics: `^1.x`/`^4.x` allow anything within the major; `^0.x` (x > 0)
- * allows only patch-level bumps within the minor; `^0.0.x` is exact. */
-function satisfiesFloor(version, floor) {
-  const caret = floor.startsWith("^");
-  const base = floor.replace(/^\^/, "").split(".").map(Number);
-  const value = version.split(".").map(Number);
-  const ge = (a, b) => {
-    for (let i = 0; i < a.length; i++) {
-      if (a[i] !== b[i]) return a[i] > b[i];
+// Match package keys exactly, including scoped names. A peer suffix belongs
+// to the snapshot identity, not to the resolved dependency version.
+function lockedVersions(lockfile, selector, floor) {
+  const parent = selector.match(/^((?:@[^/]+\/)?[\w.-]+)>(?!=)(.+)$/);
+  if (parent) {
+    const versions = [];
+    for (const [key, snapshot] of Object.entries(lockfile.snapshots)) {
+      if (!key.startsWith(parent[1] + "@")) continue;
+      const version = snapshot.dependencies?.[parent[2]] ?? snapshot.optionalDependencies?.[parent[2]];
+      assert.ok(version, `${key} has no locked dependency on ${parent[2]}`);
+      versions.push(version.split("(")[0]);
     }
-    return true;
-  };
-  if (!caret) return ge(value, base);
-  if (base[0] > 0) return value[0] === base[0] && ge(value.slice(1), base.slice(1));
-  if (base[1] > 0) return value[0] === 0 && value[1] === base[1] && value[2] >= base[2];
-  return value[0] === 0 && value[1] === 0 && value[2] === base[2];
+    return versions;
+  }
+
+  const split = selector.indexOf("@", 1);
+  const name = split < 0 ? selector : selector.slice(0, split);
+  const range = split < 0 ? null : selector.slice(split + 1);
+  if (range !== null) assert.ok(semver.validRange(range), `Invalid selector: ${selector}`);
+  return Object.keys(lockfile.packages)
+    .filter((key) => key.startsWith(name + "@"))
+    .map((key) => key.slice(name.length + 1).split("(")[0])
+    // The replacement can itself be outside the vulnerable range. Unrelated
+    // majors (for example undici 8 alongside undici 7) cannot prove a match.
+    .filter((version) => !range || semver.satisfies(version, range) || semver.satisfies(version, floor));
+}
+
+function satisfiesFloor(version, floor) {
+  return semver.satisfies(version, floor.startsWith("^") ? floor : ">=" + floor);
+}
+
+function checkOverride(lockfile, selector, floor) {
+  const versions = lockedVersions(lockfile, selector, floor);
+  assert.notEqual(versions.length, 0, `no locked versions found for ${selector} — name drifted?`);
+  for (const version of versions) {
+    assert.ok(satisfiesFloor(version, floor), `${selector} resolved ${version} below or outside ${floor}`);
+  }
 }
 
 test("the resolution policy is declared under pnpm.overrides, not the ineffective top-level field", async () => {
@@ -44,7 +56,7 @@ test("the resolution policy is declared under pnpm.overrides, not the ineffectiv
   assert.equal(
     manifest.overrides,
     undefined,
-    "top-level `overrides` is npm syntax; pinned pnpm 9 silently ignores it — declare the policy under `pnpm.overrides`",
+    "top-level `overrides` is npm syntax; pinned pnpm silently ignores it — declare the policy under `pnpm.overrides`",
   );
   assert.equal(typeof manifest.pnpm?.overrides, "object");
   assert.notEqual(Object.keys(manifest.pnpm.overrides).length, 0);
@@ -52,22 +64,40 @@ test("the resolution policy is declared under pnpm.overrides, not the ineffectiv
 
 test("every locked version of an overridden package satisfies the declared floor", async () => {
   const manifest = JSON.parse(await readFile(`${root}/package.json`, "utf8"));
-  const lockfile = await readFile(`${root}/pnpm-lock.yaml`, "utf8");
-  for (const [pkg, floor] of Object.entries(manifest.pnpm.overrides)) {
-    const versions = [...new Set(lockedVersions(lockfile, pkg))];
-    assert.notEqual(versions.length, 0, `no locked versions found for ${pkg} — name drifted?`);
-    for (const version of versions) {
-      assert.ok(
-        satisfiesFloor(version, floor),
-        `${pkg}@${version} violates the declared ${floor} floor — the override is not being consumed`,
-      );
-    }
+  const lockfile = parse(await readFile(`${root}/pnpm-lock.yaml`, "utf8"));
+  assert.deepEqual(lockfile.overrides, manifest.pnpm.overrides);
+  for (const [selector, floor] of Object.entries(manifest.pnpm.overrides)) {
+    checkOverride(lockfile, selector, floor);
   }
 });
 
+test("a patched replacement cannot hide a vulnerable copy or a missing target major", () => {
+  const packages = { "undici@8.13.0": {} };
+  const check = () => checkOverride({ packages }, "undici@>=7.0.0 <7.30.1", "7.30.2");
+  assert.throws(check, /no locked versions/);
+  packages["undici@7.30.2"] = {};
+  check();
+  packages["undici@7.24.5"] = {};
+  assert.throws(check, /7\.24\.5/);
+  assert.throws(() => checkOverride({ packages }, "undici@7", "^7.30.1"), /7\.24\.5/);
+});
+
+test("a parent selector checks every matching snapshot and ignores other parents", () => {
+  const snapshots = { "other@1.0.0": { dependencies: { glob: "13.0.7" } } };
+  const check = () => checkOverride({ snapshots }, "@fastify/static>glob", "14.0.6");
+  assert.throws(check, /no locked versions/);
+  snapshots["@fastify/static@10.1.2"] = { dependencies: { glob: "14.0.6" } };
+  check();
+  snapshots["@fastify/static@10.1.1"] = { dependencies: { glob: "13.0.7" } };
+  assert.throws(check, /13\.0\.7/);
+  snapshots["@fastify/static@10.1.1"] = {};
+  assert.throws(check, /no locked dependency/);
+});
+
 test("the floor checker detects the historical drift it exists to catch", () => {
-  assert.deepEqual(lockedVersions("hono@4.12.10:\n  esbuild@0.27.7", "hono"), ["4.12.10"]);
-  assert.equal(lockedVersions("postcss-load-config@6.0.1", "postcss").length, 0);
+  const packages = { "hono@4.12.10": {}, "esbuild@0.27.7": {}, "postcss-load-config@6.0.1": {} };
+  assert.deepEqual(lockedVersions({ packages }, "hono"), ["4.12.10"]);
+  assert.equal(lockedVersions({ packages }, "postcss").length, 0);
   assert.equal(satisfiesFloor("4.12.10", "^4.12.16"), false);
   assert.equal(satisfiesFloor("4.13.13", "^4.12.16"), true);
   assert.equal(satisfiesFloor("8.5.13", "^8.5.13"), true);
