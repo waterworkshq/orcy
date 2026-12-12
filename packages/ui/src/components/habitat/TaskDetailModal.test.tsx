@@ -507,6 +507,35 @@ describe("TaskDetailModal", () => {
     expect(mockCloseModal).toHaveBeenCalledTimes(1);
   });
 
+  it("ignores legacy IME keyCode 229 Escape while clean, then closes on ordinary Escape", () => {
+    modalStoreState.isOpen = true;
+    modalStoreState.selectedTaskId = "task-1";
+
+    render(<TaskDetailModal />);
+
+    act(() => {
+      vi.advanceTimersByTime(50);
+    });
+
+    const dialog = document.querySelector('[role="dialog"]')!;
+    fireEvent.keyDown(dialog, { key: "Escape", keyCode: 229 });
+
+    act(() => {
+      vi.advanceTimersByTime(250);
+    });
+
+    expect(mockCloseModal).not.toHaveBeenCalled();
+    expect(screen.getByText("Test Task Title")).toBeInTheDocument();
+
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    act(() => {
+      vi.advanceTimersByTime(250);
+    });
+
+    expect(mockCloseModal).toHaveBeenCalledTimes(1);
+  });
+
   it("ignores composing Escape with a dirty draft and does not ask to confirm", () => {
     modalStoreState.isOpen = true;
     modalStoreState.selectedTaskId = "task-1";

@@ -264,8 +264,9 @@ export function TaskDetailModal() {
 
     const handleKey = (e: KeyboardEvent) => {
       // A composing Escape cancels IME composition; it must not dismiss
-      // the modal or start the dirty-draft confirmation.
-      if (e.isComposing && e.key === "Escape") return;
+      // the modal or start the dirty-draft confirmation. keyCode 229 is
+      // the legacy signal for IME-processed keys.
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Escape") handleClose();
     };
     document.addEventListener("keydown", handleKey);
