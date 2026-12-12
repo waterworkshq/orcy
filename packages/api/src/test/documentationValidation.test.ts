@@ -489,25 +489,28 @@ describe('Documentation validation', () => {
     expect(daemonEnd, 'SKILL.md must keep the Subscriptions heading that bounds the daemon section').toBeGreaterThan(daemonStart);
     const daemonSection = doc.substring(daemonStart, daemonEnd);
 
-    // Actual command examples only: inline code spans and fenced-block lines
-    // whose content starts with the command. Prose outside code (including
-    // sentences that discuss the registered URL or token fallback) never
-    // counts as a registration example.
+    // Actual command examples only: inline code spans and fenced-block
+    // lines containing the command anywhere (prompt- or tool-prefixed
+    // forms such as `$ orcy daemon register ...` count too). Prose outside
+    // code (including sentences that discuss the registered URL or token
+    // fallback) never counts as a registration example.
     const actualRegisterCommands = (text: string): string[] => {
+      const extractRegisterCommands = (candidate: string): string[] =>
+        [...candidate.matchAll(/orcy daemon register[^\n`]*/g)].map((match) => match[0].trim());
       const inline = [...text.matchAll(/`([^`\n]+)`/g)]
-        .map((match) => match[1].trim())
-        .filter((command) => command.startsWith('orcy daemon register'));
+        .flatMap((match) => extractRegisterCommands(match[1]));
       const fenced = [...text.matchAll(/```[^\n]*\n([\s\S]*?)```/g)]
-        .flatMap((match) => match[1].split('\n').map((line) => line.trim()))
-        .filter((command) => command.startsWith('orcy daemon register'));
+        .flatMap((match) => match[1].split('\n'))
+        .flatMap((line) => extractRegisterCommands(line));
       return [...inline, ...fenced];
     };
 
     // The documented split: cleartext HTTP only on loopback; any
     // non-loopback API must use https (TLS via a reverse proxy). Parse the
     // URL so a remote cleartext example cannot slip through a scheme check.
+    // Commander accepts both `--api-url <url>` and `--api-url=<url>`.
     const expectSafeRegisterApiUrl = (command: string, context: string): void => {
-      const apiUrl = command.match(/--api-url (https?:\/\/[^\s`]+)/)?.[1];
+      const apiUrl = command.match(/--api-url(?:=|\s+)(https?:\/\/[^\s`]+)/)?.[1];
       expect(apiUrl, `${context}: every daemon register command example must pass an explicit --api-url`).toBeTruthy();
       if (!apiUrl) return;
       let url: URL | undefined;
