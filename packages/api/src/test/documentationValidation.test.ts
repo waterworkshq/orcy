@@ -295,7 +295,7 @@ describe('Documentation validation', () => {
       expect(approveSection.substring(0, 700)).toMatch(/pending agent-typed reviewer row/i);
     });
 
-    it('POST /habitats/:habitatId/missions documents the createMissionSchema title bounds', () => {
+    it('POST /habitats/:habitatId/missions documents the createMissionSchema title, description, and acceptanceCriteria bounds', () => {
       // Truth source: the served create schema itself — the route in
       // routes/missions.ts validates POST /habitats/:habitatId/missions
       // against createMissionSchema. Slicing that one section (and requiring
@@ -323,6 +323,19 @@ describe('Documentation validation', () => {
       expect(titleRow, 'POST missions section must document a title row').toBeDefined();
       expect(titleRow).toContain('| yes |');
       expect(titleRow).toContain(`${minLength}-${maxLength} chars`);
+
+      // Optional long-text fields: public removeDefault() unwrap of the
+      // ZodDefault-wrapped strings, then the same served-boundary probes.
+      for (const field of ['description', 'acceptanceCriteria'] as const) {
+        const fieldMax = createMissionSchema.shape[field].removeDefault().maxLength;
+        expect(fieldMax, `createMissionSchema ${field} must declare a maximum length`).not.toBeNull();
+        expect(createMissionSchema.safeParse({ title: 'x', [field]: 'x'.repeat(fieldMax!) }).success).toBe(true);
+        expect(createMissionSchema.safeParse({ title: 'x', [field]: 'x'.repeat(fieldMax! + 1) }).success).toBe(false);
+        const row = section.split('\n').find((line) => line.startsWith(`| \`${field}\` |`));
+        expect(row, `POST missions section must document a ${field} row`).toBeDefined();
+        expect(row).toContain('| no |');
+        expect(row).toContain(`max ${fieldMax} chars`);
+      }
     });
   });
 

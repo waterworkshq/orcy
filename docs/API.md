@@ -989,8 +989,8 @@ Create a new mission on a habitat. The mission is placed in the first column (Ba
 |-------|------|----------|-------------|
 | `columnId` | UUID | no | Initial column (default: first column) |
 | `title` | string | yes | 1-500 chars |
-| `description` | string | no | max 5000 chars |
-| `acceptanceCriteria` | string | no | max 5000 chars |
+| `description` | string | no | max 10000 chars |
+| `acceptanceCriteria` | string | no | max 10000 chars |
 | `priority` | enum | no | `low`, `medium`, `high`, `critical` (default: `medium`) |
 | `labels` | string[] | no | Mission labels |
 | `dependsOn` | UUID[] | no | Mission IDs this mission depends on |
