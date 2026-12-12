@@ -179,8 +179,11 @@ export function HabitatPage() {
 
   useSSE(habitatId ?? "", () => {
     if (!habitatId) return;
-    qc.invalidateQueries({ queryKey: queryKeys.sprints.list(habitatId) });
-    qc.invalidateQueries({ queryKey: queryKeys.sprints.active(habitatId) });
+    // Cancel even an initial fetch, which a refetch would otherwise reuse.
+    void qc.cancelQueries({ queryKey: queryKeys.sprints.list(habitatId) });
+    void qc.invalidateQueries({ queryKey: queryKeys.sprints.list(habitatId) });
+    void qc.cancelQueries({ queryKey: queryKeys.sprints.active(habitatId) });
+    void qc.invalidateQueries({ queryKey: queryKeys.sprints.active(habitatId) });
   });
   useSSENotifications();
   usePresence(habitatId);

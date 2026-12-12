@@ -77,6 +77,23 @@ const mission = {
 function installServer(initial: SprintState) {
   const state = { sprint: { ...initial } };
   const requests: { method: string; url: string }[] = [];
+  let holdingSprintReads = false;
+  const heldReleasers: Array<() => void> = [];
+  const maybeHold = (body: unknown) => {
+    if (!holdingSprintReads) return null;
+    let release!: () => void;
+    const pending = new Promise<Response>((resolve) => {
+      release = () =>
+        resolve(
+          new Response(JSON.stringify(body), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }),
+        );
+    });
+    heldReleasers.push(release);
+    return pending;
+  };
   const respond = (body: unknown, status = 200) =>
     new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
   vi.stubGlobal("EventSource", Stream);
@@ -97,9 +114,13 @@ function installServer(initial: SprintState) {
       if (url.includes("/api/auth/stream-token")) return respond({ token: "stream" });
       if (method === "GET" && url === "/api/habitats/h1")
         return respond({ habitat: { id: "h1", name: "Habitat One" }, columns: [], missions: [mission] });
-      if (method === "GET" && url === "/api/habitats/h1/sprints") return respond({ sprints: [state.sprint] });
+      if (method === "GET" && url === "/api/habitats/h1/sprints")
+        return maybeHold({ sprints: [{ ...state.sprint }] }) ?? respond({ sprints: [state.sprint] });
       if (method === "GET" && url === "/api/habitats/h1/sprints/active")
-        return respond({ sprint: state.sprint.status === "active" ? state.sprint : null });
+        return (
+          maybeHold({ sprint: state.sprint.status === "active" ? { ...state.sprint } : null }) ??
+          respond({ sprint: state.sprint.status === "active" ? state.sprint : null })
+        );
       if (method === "POST" && /^\/api\/sprints\/[^/]+\/complete$/.test(url)) {
         if (state.sprint.status !== "active") return respond({ error: "Sprint is already completed" }, 400);
         state.sprint = { ...state.sprint, status: "completed" };
@@ -138,7 +159,18 @@ function installServer(initial: SprintState) {
     }),
   );
   const fetches = (fragment: string) => requests.filter((r) => r.method === "GET" && r.url.includes(fragment)).length;
-  return { state, requests, fetches };
+  return {
+    state,
+    requests,
+    fetches,
+    holdSprintReads: () => {
+      holdingSprintReads = true;
+    },
+    releaseSprintReads: () => {
+      holdingSprintReads = false;
+      heldReleasers.splice(0).forEach((release) => release());
+    },
+  };
 }
 
 async function renderOpenPanel() {
@@ -195,6 +227,35 @@ it("refreshes Sprint data when a stale Complete action is refused", async () => 
   await waitFor(() =>
     expect(screen.queryByRole("button", { name: "Complete sprint Sprint Alpha" })).toBeNull(),
   );
+});
+
+it("does not let a pre-gap in-flight Sprint read satisfy the reconnect invalidation", async () => {
+  const { state, requests, holdSprintReads, releaseSprintReads } = installServer(makeSprint("active"));
+  const listFetches = () =>
+    requests.filter((r) => r.method === "GET" && r.url === "/api/habitats/h1/sprints").length;
+  holdSprintReads();
+  localStorage.setItem("orcy_token", "synthetic");
+  history.replaceState({}, "", "/habitats/h1");
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: /Open sprint management/ }));
+  await waitFor(() => expect(Stream.instances).toHaveLength(1));
+  await waitFor(() => expect(listFetches()).toBe(1));
+  const heldListFetches = listFetches();
+
+  // Stream drops with the initial Sprint reads still in flight; a peer
+  // completes the Sprint before those held responses are released.
+  act(() => Stream.instances[0].emit("error"));
+  state.sprint = { ...state.sprint, status: "completed" };
+  await waitFor(() => expect(Stream.instances).toHaveLength(2), { timeout: 2500 });
+  act(() => Stream.instances[1].emit("open"));
+  await act(async () => {
+    await Promise.resolve();
+  });
+  releaseSprintReads();
+
+  await waitFor(() => expect(listFetches()).toBeGreaterThan(heldListFetches));
+  await screen.findByText("Completed");
+  expect(screen.queryByRole("button", { name: "Complete sprint Sprint Alpha" })).toBeNull();
 });
 
 it("still refreshes after a normally delivered sprint.completed event (control)", async () => {
