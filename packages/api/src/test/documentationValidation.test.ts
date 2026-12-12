@@ -503,6 +503,28 @@ describe('Documentation validation', () => {
       return [...inline, ...fenced];
     };
 
+    // The documented split: cleartext HTTP only on loopback; any
+    // non-loopback API must use https (TLS via a reverse proxy). Parse the
+    // URL so a remote cleartext example cannot slip through a scheme check.
+    const expectSafeRegisterApiUrl = (command: string, context: string): void => {
+      const apiUrl = command.match(/--api-url (https?:\/\/[^\s`]+)/)?.[1];
+      expect(apiUrl, `${context}: every daemon register command example must pass an explicit --api-url`).toBeTruthy();
+      if (!apiUrl) return;
+      let url: URL | undefined;
+      try {
+        url = new URL(apiUrl);
+      } catch {
+        url = undefined;
+      }
+      expect(url, `${context}: daemon register command example must pass a valid --api-url URL`).toBeDefined();
+      if (!url) return;
+      const loopback = ['localhost', '127.0.0.1', '::1'].includes(url.hostname);
+      expect(
+        loopback || url.protocol === 'https:',
+        `${context}: non-loopback daemon register command examples must use https:// with TLS via a reverse proxy`,
+      ).toBe(true);
+    };
+
     it('shows the installer production API URL, matching HUMAN-GUIDE.md and INSTALL.md', () => {
       const example = 'orcy daemon register --api-url http://localhost:4000 --habitat-ids';
       expect(daemonSection).toContain(example);
@@ -519,20 +541,21 @@ describe('Documentation validation', () => {
       expect(daemonSection).toContain('use an `https://` URL with TLS terminated by a reverse proxy for any non-loopback API');
     });
 
-    it('never teaches a bare register command example without --api-url', () => {
+    it('never teaches a bare or cleartext-remote register command example', () => {
       const commands = actualRegisterCommands(daemonSection);
       expect(commands.length).toBeGreaterThan(0);
       for (const command of commands) {
-        expect(command, 'every daemon register command example must pass an explicit --api-url').toMatch(/--api-url https?:\/\//);
+        expectSafeRegisterApiUrl(command, 'SKILL.md daemon section');
       }
     });
 
     it('checks installer skill copies for equivalent register examples', () => {
       // The installer skills currently carry no registration example and need
-      // not gain a new section; any example added later must still carry its URL.
+      // not gain a new section; any example added later must still pass an
+      // explicit loopback-HTTP or HTTPS --api-url.
       for (const skill of ['packages/installer/skills/orcy-mcp-usage/SKILL.md', 'packages/installer/skills/orcy-cli-usage/SKILL.md']) {
         for (const command of actualRegisterCommands(readRootFile(skill))) {
-          expect(command, `${skill}: every daemon register command example must pass an explicit --api-url`).toMatch(/--api-url https?:\/\//);
+          expectSafeRegisterApiUrl(command, skill);
         }
       }
     });
