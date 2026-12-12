@@ -84,7 +84,7 @@ export function WorkflowDagView({ missionId, tasks, isAdmin }: WorkflowDagViewPr
   const [selectedGateId, setSelectedGateId] = useState<string | null>(null);
   const markerPrefix = useId().replace(/[^a-zA-Z0-9_-]/g, "");
 
-  const { data, isLoading, error, refetch } = useQuery({
+  const { data, isLoading, isFetching, error, refetch } = useQuery({
     queryKey: ["workflow", "mission", missionId],
     queryFn: () => api.workflows.getForMission(missionId),
     staleTime: 10 * 1000,
@@ -214,6 +214,7 @@ export function WorkflowDagView({ missionId, tasks, isAdmin }: WorkflowDagViewPr
         <Button
           variant="outline"
           size="sm"
+          loading={isFetching}
           onClick={() => void refetch()}
           data-testid="workflow-dag-retry"
         >
