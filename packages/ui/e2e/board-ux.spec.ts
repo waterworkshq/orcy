@@ -24,37 +24,22 @@ import {
   createMission,
   archiveMission,
   moveMission,
+  prepareTask,
   withHabitat,
 } from "./helpers";
 
-async function connectSSE(page: Page, habitatId: string): Promise<void> {
-  await page.evaluate(async (hId: string) => {
-    const tokenRes = await fetch("/api/auth/stream-token", {
-      headers: { Authorization: `Bearer ${localStorage.getItem("orcy_token")}` },
-    });
-    const { token: streamToken } = await tokenRes.json();
-    (window as any).__sseEvents = [];
-    await new Promise<void>((resolve) => {
-      const es = new EventSource(
-        `/sse/habitats/${hId}/stream?token=${encodeURIComponent(streamToken)}`,
-      );
-      (window as any).__sse = es;
-      es.onmessage = (e) => {
-        try {
-          const event = JSON.parse(e.data);
-          (window as any).__sseEvents.push(event);
-          if (event.type === "connected") resolve();
-        } catch {}
-      };
-      es.onerror = () => resolve();
-    });
-  }, habitatId);
+// Wait for the actual board subscription before mutating data.
+async function openLiveBoard(page: Page, habitatId: string) {
+  const stream = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === `/sse/habitats/${habitatId}/stream`,
+  );
+  await page.goto(`/app/habitats/${habitatId}`);
+  expect((await stream).status()).toBe(200);
 }
 
 test.describe("TG-15: Board UX smoke tests (real browser, real network)", () => {
   test(
     "15.1: mission moved between columns via API → SSE updates board",
-    { timeout: 30000 },
     async ({ page, request }) => {
       const { token } = await login(request);
       await authenticatePage(page, token);
@@ -72,8 +57,7 @@ test.describe("TG-15: Board UX smoke tests (real browser, real network)", () => 
             columns[0].id,
           );
 
-          await page.goto(`/app/habitats/${habitatId}`);
-          await connectSSE(page, habitatId);
+          await openLiveBoard(page, habitatId);
 
           // Verify mission starts in column 0
           await expect(page.locator(`[data-testid="feature-card-${mission.id}"]`)).toBeVisible({
@@ -96,7 +80,6 @@ test.describe("TG-15: Board UX smoke tests (real browser, real network)", () => 
 
   test(
     "15.2: realtime SSE — new mission created via API appears in browser",
-    { timeout: 30000 },
     async ({ page, request }) => {
       const { token } = await login(request);
       await authenticatePage(page, token);
@@ -106,8 +89,7 @@ test.describe("TG-15: Board UX smoke tests (real browser, real network)", () => 
         request,
         `TG15-SSE-Create ${Date.now()}`,
         async ({ habitatId, columns }) => {
-          await page.goto(`/app/habitats/${habitatId}`);
-          await connectSSE(page, habitatId);
+          await openLiveBoard(page, habitatId);
 
           const title = `SSE Created ${Date.now()}`;
           const { mission } = await createMission(request, token, habitatId, title, columns[0].id);
@@ -123,12 +105,6 @@ test.describe("TG-15: Board UX smoke tests (real browser, real network)", () => 
     },
   );
 
-  // SKIPPED: Archive requires mission status "done", which can only be achieved
-  // by completing the full task lifecycle (create → claim → start → submit → approve).
-  // The updateMissionSchema doesn't accept a `status` field — there's no shortcut.
-  // The archive-specific SSE behavior (mission.updated with archived metadata) is
-  // tested at the unit level in projector.test.ts. Re-enable when a status-update
-  // API exists or when the task lifecycle e2e (18.2) is stable enough to compose.
   test("15.3: mission archived via API → archived section reflects change", async ({
     page,
     request,
@@ -150,13 +126,10 @@ test.describe("TG-15: Board UX smoke tests (real browser, real network)", () => 
           columns[0].id,
         );
 
-        // Mission must be "done" to be archivable (status defaults to "not_started")
-        await request.patch(`/api/missions/${mission.id}`, {
-          data: { status: "done", expectedVersion: 1 },
-          headers: { Authorization: `Bearer ${token}` },
-        });
-
-        // Archive via API
+        const task = await prepareTask(request, token, mission.id);
+        await task.submit();
+        await task.approve();
+        await task.complete();
         await archiveMission(request, token, mission.id);
 
         // Reload the page — the archived section should show count 1
@@ -183,7 +156,6 @@ test.describe("TG-15: Board UX smoke tests (real browser, real network)", () => 
 
   test(
     "15.4: column reorder via API → board reflects new order via SSE",
-    { timeout: 30000 },
     async ({ page, request }) => {
       const { token } = await login(request);
       await authenticatePage(page, token);
@@ -193,29 +165,23 @@ test.describe("TG-15: Board UX smoke tests (real browser, real network)", () => 
         request,
         `TG15-Reorder ${Date.now()}`,
         async ({ habitatId, columns }) => {
-          await page.goto(`/app/habitats/${habitatId}`);
-          await connectSSE(page, habitatId);
+          await openLiveBoard(page, habitatId);
 
           const firstHeader = page.locator('[data-testid^="column-header-"]').first();
-          const initialFirstName = (await firstHeader.textContent())?.trim();
+          await expect(firstHeader).toHaveAttribute("data-testid", `column-header-${columns[0].id}`);
 
           // Reorder: swap first and last
           const colIds = columns.map((c: { id: string }) => c.id);
           const reordered = [colIds[colIds.length - 1], ...colIds.slice(1, -1), colIds[0]];
-          await request.post(`/api/habitats/${habitatId}/columns/reorder`, {
+          const res = await request.post(`/api/habitats/${habitatId}/columns/reorder`, {
             data: { expectedOrder: colIds, desiredOrder: reordered },
             headers: { Authorization: `Bearer ${token}` },
           });
 
-          await expect
-            .poll(
-              async () => {
-                const header = page.locator('[data-testid^="column-header-"]').first();
-                return (await header.textContent())?.trim();
-              },
-              { timeout: 10000 },
-            )
-            .not.toBe(initialFirstName);
+          expect(res.status()).toBe(200);
+          await expect(firstHeader).toHaveAttribute("data-testid", `column-header-${reordered[0]}`, {
+            timeout: 10000,
+          });
         },
       );
     },

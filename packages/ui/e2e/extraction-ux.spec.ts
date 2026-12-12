@@ -5,59 +5,45 @@
  * tab → verify disabled-by-default → create policy via API → verify rendering
  * → verify no Wiki publish or Automation Rule affordance.
  *
- * NOTE: The ensure, fresh-rerun, and dry-run backend routes are wired. This
- * spec does not yet seed findings or exercise the complete flow: configure
- * policy → dry run → real run → accept/reject a finding through production
- * routes. Seeded browser coverage is tracked in GitHub issue #147.
- *
- * Mind the Playwright actionability/viewport trap (MEMORY): use dispatchEvent
- * or {force:true} for offscreen controls in overflow containers.
+ * The seeded harness covers enablement, extraction and review decisions.
  */
-import { test, expect } from "@playwright/test";
-import {
-  login,
-  authenticatePage,
-  createHabitat,
-  deleteHabitat,
-  withHabitat,
-} from "./helpers.js";
+import { test, expect, type Page } from "@playwright/test";
+import { login, authenticatePage, withHabitat } from "./helpers.js";
+
+async function openLearningLoop(page: Page, habitatId: string, name: string) {
+  await page.goto(`/app/habitats/${habitatId}`);
+  await expect(page.getByText(name, { exact: true }).first()).toBeAttached();
+  // The header and settings tab strip overflow at desktop test widths.
+  // Use the buttons' keyboard activation and verify both transitions.
+  await page.getByRole("button", { name: "Habitat settings", exact: true }).press("Enter");
+  await expect(page.getByText("Habitat Settings", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Learning Loop", exact: true }).press("Enter");
+  await expect(page.getByTestId("learning-loop-tab")).toBeVisible();
+}
 
 test.describe("Learning Loop / Extraction UI", () => {
   test("settings tab shows disabled-by-default state and no Wiki/Automation affordance", async ({
     page,
     request,
   }) => {
-    const { token, userId } = await login(request);
+    const { token } = await login(request);
     await authenticatePage(page, token);
 
     await withHabitat(token, request, "E2E Learning Loop", async ({ habitatId }) => {
-      // Navigate to the habitat page
-      await page.goto(`/app/habitats/${habitatId}`);
-
-      // Wait for the page to load
-      await page.waitForSelector('text="E2E Learning Loop"', { timeout: 15000 });
-
-      // Open settings dialog
-      const settingsBtn = page.locator('button:has-text("Settings"), [aria-label*="ettings"]').first();
-      await settingsBtn.click({ force: true });
-
-      // Wait for the settings dialog
-      await page.waitForSelector('text="Habitat Settings"', { timeout: 10000 });
-
-      // Click the Learning Loop tab — may be offscreen, use force
-      const loopTab = page.locator('button:has-text("Learning Loop")');
-      await loopTab.click({ force: true });
+      await openLearningLoop(page, habitatId, "E2E Learning Loop");
 
       // Verify disabled-by-default state is shown honestly
-      await page.waitForSelector('text="Disabled (off by default)"', { timeout: 10000 });
-      await expect(page.locator('text="No extraction runs occur"')).toBeVisible();
+      await page.waitForSelector('text="Learning Loop: Disabled (off by default)"', { timeout: 10000 });
+      await expect(page.getByText("No extraction runs occur")).toBeVisible();
 
-      // Verify NO Wiki publish affordance
-      await expect(page.locator('text=/publish.*wiki/i')).toHaveCount(0);
-
-      // Verify NO Automation Rule create/enable affordance
-      await expect(page.locator('text=/create.*automation.*rule/i')).toHaveCount(0);
-      await expect(page.locator('text=/enable.*automation.*rule/i')).toHaveCount(0);
+      // Other settings tabs stay mounted while hidden. Check the Learning
+      // Loop itself, plus accessible controls (including icon-only actions).
+      const tab = page.getByTestId("learning-loop-tab");
+      for (const name of [/publish.*wiki/i, /create.*automation.*rule/i, /enable.*automation.*rule/i]) {
+        await expect(tab.getByText(name)).toHaveCount(0);
+        await expect(page.getByRole("button", { name })).toHaveCount(0);
+        await expect(page.getByRole("link", { name })).toHaveCount(0);
+      }
 
       // Close dialog
       await page.keyboard.press("Escape");
@@ -65,7 +51,7 @@ test.describe("Learning Loop / Extraction UI", () => {
   });
 
   test("policy created via API renders in settings tab", async ({ page, request }) => {
-    const { token, userId } = await login(request);
+    const { token } = await login(request);
     await authenticatePage(page, token);
 
     await withHabitat(token, request, "E2E Policy Render", async ({ habitatId }) => {
@@ -85,18 +71,7 @@ test.describe("Learning Loop / Extraction UI", () => {
       expect(body.outcome).toBe("created");
       expect(body.policy.enabled).toBe(false);
 
-      // Navigate to habitat settings
-      await page.goto(`/app/habitats/${habitatId}`);
-      await page.waitForSelector('text="E2E Policy Render"', { timeout: 15000 });
-
-      // Open settings
-      const settingsBtn = page.locator('button:has-text("Settings"), [aria-label*="ettings"]').first();
-      await settingsBtn.click({ force: true });
-      await page.waitForSelector('text="Habitat Settings"', { timeout: 10000 });
-
-      // Click Learning Loop tab
-      const loopTab = page.locator('button:has-text("Learning Loop")');
-      await loopTab.click({ force: true });
+      await openLearningLoop(page, habitatId, "E2E Policy Render");
 
       // Verify the policy renders
       await page.waitForSelector('text="builtin:pattern_v1"', { timeout: 10000 });
@@ -111,7 +86,7 @@ test.describe("Learning Loop / Extraction UI", () => {
   });
 
   test("review queue shows empty state when no findings", async ({ page, request }) => {
-    const { token, userId } = await login(request);
+    const { token } = await login(request);
     await authenticatePage(page, token);
 
     await withHabitat(token, request, "E2E Empty Queue", async ({ habitatId }) => {

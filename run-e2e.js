@@ -11,7 +11,7 @@ const UI_DIR = resolve(ROOT, 'packages/ui');
 
 const DEFAULT_API_PORT = 3000;
 const UI_PORT = 5173;
-const UI_URL = `http://localhost:${UI_PORT}`;
+const UI_URL = `http://localhost:${UI_PORT}/app/`;
 
 const POLL_INTERVAL = 500;
 const HEALTH_TIMEOUT = 30_000;
@@ -269,7 +269,7 @@ async function main() {
     if (interrupted) return;
 
     log('Starting Vite dev server...');
-    spawnProcess('pnpm', ['--filter', 'ui', 'dev'], { cwd: ROOT });
+    spawnProcess('pnpm', ['--filter', 'ui', 'dev', '--base', '/app/', '--strictPort'], { cwd: ROOT });
 
     log(`Waiting for UI at ${UI_URL}...`);
     await waitForHealth(UI_URL);
