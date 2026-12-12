@@ -85,7 +85,7 @@ export function HabitatAgentMailInbox({ habitatId }: HabitatAgentMailInboxProps)
           </div>
           {showingRecentPreview && (
             <p className="mt-2 text-[10px] text-muted-foreground">
-              Showing {shownCount} of {total} recent messages
+              Showing the {shownCount} most recent of {total} messages
             </p>
           )}
         </>
