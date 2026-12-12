@@ -1,4 +1,6 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from 'vitest';
+import { mkdirSync, writeFileSync, unlinkSync, rmSync } from 'fs';
+import { join } from 'path';
 import { updateTaskFixtureForTests } from "./helpers/taskFixtures.js";
 import { initTestDb, closeDb } from '../db/index.js';
 import * as agentRepo from '../repositories/agent.js';
@@ -11,6 +13,19 @@ import { attachmentRoutes } from '../routes/attachments.js';
 import { authorizeAttachmentAccess } from '../middleware/attachmentAuth.js';
 import { getPrincipalFromRequest } from '../middleware/taskAuth.js';
 import { isAppError } from '../errors.js';
+
+// `UPLOAD_DIR` is a module-load constant in fileStorage, so it is set in
+// vi.hoisted, which vitest lifts above the imports — before any module reads
+// it. The download fixture then owns a dedicated temporary directory instead
+// of writing (and unlinking) a constant filename under whatever upload path
+// the environment supplied; a pre-existing file there is never touched.
+// vi.hoisted runs before imports: plain concatenation, no path.join.
+const env = vi.hoisted(() => {
+  const priorUploadDir = process.env.UPLOAD_DIR;
+  const uploadDir = `${process.env.TMPDIR || '/tmp'}/orcy-att-security-${process.pid}-${Date.now()}`;
+  process.env.UPLOAD_DIR = uploadDir;
+  return { uploadDir, priorUploadDir };
+});
 
 function mockReqRes(overrides: Record<string, any> = {}) {
   const request: any = {
@@ -139,6 +154,12 @@ describe('Attachment Security', () => {
   });
 
   afterEach(() => { closeDb(); });
+
+  afterAll(() => {
+    rmSync(env.uploadDir, { recursive: true, force: true });
+    if (env.priorUploadDir === undefined) delete process.env.UPLOAD_DIR;
+    else process.env.UPLOAD_DIR = env.priorUploadDir;
+  });
 
   describe('authorizeAttachmentAccess — unit', () => {
     it('allows human admin to read any attachment', () => {
@@ -437,9 +458,7 @@ describe('Attachment Security', () => {
         uploadedBy: agent1Id,
       });
 
-      const { writeFileSync, mkdirSync } = await import('fs');
-      const { join } = await import('path');
-      const uploadDir = process.env.UPLOAD_DIR || join(process.cwd(), 'uploads');
+      const uploadDir = env.uploadDir;
       mkdirSync(uploadDir, { recursive: true });
       writeFileSync(join(uploadDir, 'safe-name.txt'), 'test content');
 
@@ -481,7 +500,6 @@ describe('Attachment Security', () => {
             (capturedStream as NodeJS.ReadableStream & { destroy: () => void }).destroy();
           });
         }
-        const { unlinkSync } = await import('fs');
         try { unlinkSync(join(uploadDir, 'safe-name.txt')); } catch {}
       }
     });
