@@ -566,6 +566,29 @@ describe('Documentation validation', () => {
       }
     });
 
+    it('applies the same loopback/HTTPS rule to user-facing register examples', () => {
+      // README.md, INSTALL.md and the HUMAN-GUIDE CLI setup teach the same
+      // standalone registration; their presence pins above would not catch an
+      // added cleartext-remote example, so run the same actual-example check.
+      const humanGuide = readDoc('HUMAN-GUIDE.md');
+      const humanStart = humanGuide.indexOf('**From the CLI:**');
+      const humanEnd = humanGuide.indexOf('### Monitoring the Daemon', humanStart);
+      expect(humanStart, 'HUMAN-GUIDE.md must keep its standalone CLI daemon setup').toBeGreaterThan(-1);
+      expect(humanEnd, 'HUMAN-GUIDE.md must keep the Monitoring the Daemon heading that bounds the CLI setup').toBeGreaterThan(humanStart);
+      const userFacing: Array<[string, string]> = [
+        ['README.md', readRootFile('README.md')],
+        ['docs/INSTALL.md', readDoc('INSTALL.md')],
+        ['docs/HUMAN-GUIDE.md CLI section', humanGuide.substring(humanStart, humanEnd)],
+      ];
+      for (const [name, text] of userFacing) {
+        const commands = actualRegisterCommands(text);
+        expect(commands.length, `${name}: must keep at least one register command example`).toBeGreaterThan(0);
+        for (const command of commands) {
+          expectSafeRegisterApiUrl(command, name);
+        }
+      }
+    });
+
     it('documents the registration token credential as the CLI accepts it', () => {
       expect(daemonSection).toContain('--registration-token');
       expect(daemonSection).toContain('ORCY_REGISTRATION_TOKEN');
