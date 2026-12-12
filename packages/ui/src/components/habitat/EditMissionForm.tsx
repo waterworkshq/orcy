@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import {
   releaseAuthoringEnabled,
   titleReady,
@@ -16,6 +16,7 @@ import {
 import { Button } from "../ui/Button.js";
 import { RichTextEditor } from "../ui/RichTextEditor.js";
 import { notify } from "../../lib/toast.js";
+import { useSessionLiveness } from "../../lib/sessionState.js";
 import { useUpdateMission, useHabitat } from "../../lib/useHabitatData.js";
 import { isVersionConflict } from "../../lib/habitatMutations.js";
 import type { MissionWithProgress, TaskPriority } from "../../types/index.js";
@@ -24,6 +25,8 @@ interface EditMissionFormProps {
   open: boolean;
   onClose: () => void;
   mission: MissionWithProgress;
+  /** Identifies the parent's current Edit opening; changes end the prior presentation. */
+  presentationId?: number;
 }
 
 /**
@@ -32,7 +35,32 @@ interface EditMissionFormProps {
  * The PATCH route/schema/service/repo already support every field (incl. release-gate
  * and release-deadline). A 409 VERSION_CONFLICT surfaces a refresh hint.
  */
-export function EditMissionForm({ open, onClose, mission }: EditMissionFormProps) {
+export function EditMissionForm({ open, onClose, mission, presentationId }: EditMissionFormProps) {
+  const isSessionActive = useSessionLiveness();
+  // A save continuation acts for its starting presentation. It is superseded
+  // only while a newer presentation is showing (reopened, or another Mission
+  // with Edit open); if its presentation was merely dismissed and nothing
+  // newer is open, it still reports its outcome but does not close anything.
+  // The mutation and its cache reconciliation are unaffected either way.
+  const presentationRef = useRef(0);
+  const [presentationToken, setPresentationToken] = useState(0);
+  const [submittingPresentation, setSubmittingPresentation] = useState<number | null>(null);
+  const presentationKeyRef = useRef({ open, missionId: mission.id, presentationId });
+  const openRef = useRef(open);
+  const mountedRef = useRef(true);
+  useLayoutEffect(() => {
+    const prev = presentationKeyRef.current;
+    if (prev.open !== open || prev.missionId !== mission.id || prev.presentationId !== presentationId) {
+      presentationKeyRef.current = { open, missionId: mission.id, presentationId };
+      presentationRef.current++;
+      setPresentationToken(presentationRef.current);
+    }
+    openRef.current = open;
+  }, [open, mission.id, presentationId]);
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; presentationRef.current++; };
+  }, []);
   const {
     draft,
     title,
@@ -69,15 +97,33 @@ export function EditMissionForm({ open, onClose, mission }: EditMissionFormProps
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!titleReady(draft) || baselineVersion === undefined || baselineMissionId !== mission.id) return;
+    const presentation = presentationRef.current;
+    if (submittingPresentation === presentation) return;
+    setSubmittingPresentation(presentation);
+    // "current": still this presentation; "report-only": it ended and no
+    // newer presentation is showing; "silent": superseded by a newer showing.
+    const continuation = () => {
+      if (!isSessionActive() || !mountedRef.current) return "silent";
+      if (presentationRef.current === presentation) return "current";
+      return openRef.current ? "silent" : "report-only";
+    };
     try {
       await updateMission.mutateAsync(updateMissionInputFromDraft(draft, baselineVersion, releaseMode, baselineDueAt));
+      const outcome = continuation();
+      if (outcome === "silent") return;
       notify.success("Mission updated");
-      onClose();
+      if (outcome === "current") onClose();
     } catch (err) {
+      if (continuation() === "silent") return;
       if (isVersionConflict(err)) notify.error("This mission was edited elsewhere — refresh and try again");
       else notify.error((err as Error).message || "Failed to update mission");
+    } finally {
+      setSubmittingPresentation((current) => (current === presentation ? null : current));
     }
   }
+  // Pending is scoped to the submitting presentation: an abandoned save must
+  // not leave a reopened editor's Save disabled/loading behind it.
+  const savePending = submittingPresentation !== null && submittingPresentation === presentationToken;
 
   return (
     <Dialog open={open} onClose={onClose}>
@@ -242,8 +288,8 @@ export function EditMissionForm({ open, onClose, mission }: EditMissionFormProps
           </Button>
           <Button
             type="submit"
-            loading={updateMission.isPending}
-            disabled={updateMission.isPending || !titleReady(draft) || baselineVersion === undefined || baselineMissionId !== mission.id}
+            loading={savePending}
+            disabled={savePending || !titleReady(draft) || baselineVersion === undefined || baselineMissionId !== mission.id}
             onClick={handleSubmit}
           >
             Save Changes

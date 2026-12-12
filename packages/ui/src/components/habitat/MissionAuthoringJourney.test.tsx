@@ -3,6 +3,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { SessionStateProvider, useAccountSession } from "../../lib/sessionState.js";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MissionDetailPage } from "../../pages/MissionDetailPage.js";
+import { queryKeys } from "../../lib/queryKeys.js";
 import type { MissionWithProgress } from "../../types/index.js";
 import { CreateMissionForm } from "./CreateMissionForm.js";
 import { EditMissionForm } from "./EditMissionForm.js";
@@ -206,6 +209,251 @@ describe("Mission authoring real transport journeys", () => {
     await act(async () => { resolveWrite(new Response(JSON.stringify({ mission: base }), { status: 200 })); });
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     expect(close).not.toHaveBeenCalled();
+    expect(notify.success).not.toHaveBeenCalled();
+  });
+});
+
+// Real MissionDetailPage + EditMissionForm over a held-back PATCH transport:
+// a save result may close/report only the presentation that started it.
+describe("Mission edit stale save (real MissionDetailPage)", () => {
+  class FakeEventSource {
+    addEventListener() {}
+    removeEventListener() {}
+    close() {}
+  }
+  let serverMission: MissionWithProgress;
+  let patchWrites: Array<Record<string, unknown>>;
+  let patchMode: "hold-success" | "hold-conflict" | "hold-success-then-hold-conflict" | "success" | "conflict";
+  let settlePatch: (() => void) | undefined;
+  let patchSettlers: Array<() => void>;
+
+  beforeEach(() => {
+    serverMission = { ...base };
+    patchWrites = [];
+    patchMode = "success";
+    patchSettlers = [];
+    // Settles the oldest held PATCH, so concurrent held saves settle in order.
+    settlePatch = () => { patchSettlers.shift()?.(); };
+    localStorage.removeItem("orcy_token");
+    vi.stubGlobal("EventSource", FakeEventSource);
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (method === "PATCH" && url === "/api/missions/m1") {
+        const data = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        patchWrites.push(data);
+        const success = () => {
+          serverMission = { ...base, ...data, title: String(data.title ?? base.title), version: 4 } as MissionWithProgress;
+          return new Response(JSON.stringify({ mission: serverMission }), { status: 200 });
+        };
+        const conflict = () => new Response(
+          JSON.stringify({ error: "Version conflict", code: "VERSION_CONFLICT" }), { status: 409 });
+        if (patchMode === "hold-success") return new Promise<Response>((resolve) => { patchSettlers.push(() => resolve(success())); });
+        if (patchMode === "hold-conflict") return new Promise<Response>((resolve) => { patchSettlers.push(() => resolve(conflict())); });
+        if (patchMode === "hold-success-then-hold-conflict") {
+          const settle = patchWrites.length === 1 ? success : conflict;
+          return new Promise<Response>((resolve) => { patchSettlers.push(() => resolve(settle())); });
+        }
+        return patchMode === "conflict" ? conflict() : success();
+      }
+      if (url === "/api/missions/m1/details") {
+        return new Response(JSON.stringify({
+          mission: serverMission, tasks: [], events: [],
+          progress: { completed: 0, total: 0, percentage: 0, byStatus: {} },
+          dependencies: { dependsOn: [], blocks: [] },
+        }), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+  });
+
+  function renderPage() {
+    return render(
+      <MemoryRouter initialEntries={["/missions/m1"]}>
+        <Routes><Route path="/missions/:id" element={<MissionDetailPage />} /></Routes>
+      </MemoryRouter>, { wrapper });
+  }
+  async function openEdit() {
+    fireEvent.click(screen.getByRole("button", { name: /^edit$/i }));
+    return screen.findByDisplayValue("Original");
+  }
+  async function dismissAndReopenWithSecondDraft() {
+    fireEvent.change(screen.getByDisplayValue("Original"), { target: { value: "First draft" } });
+    save();
+    await waitFor(() => expect(patchWrites).toHaveLength(1));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await openEdit();
+    fireEvent.change(screen.getByDisplayValue("Original"), { target: { value: "Second draft" } });
+  }
+  async function dismissWithoutReopen() {
+    fireEvent.change(screen.getByDisplayValue("Original"), { target: { value: "First draft" } });
+    save();
+    await waitFor(() => expect(patchWrites).toHaveLength(1));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  }
+
+  it("stale success leaves the reopened form open with its draft and reports nothing", async () => {
+    patchMode = "hold-success";
+    renderPage();
+    await screen.findAllByText("Original");
+    await openEdit();
+    await dismissAndReopenWithSecondDraft();
+    await act(async () => { settlePatch?.(); });
+    expect(screen.getByRole("dialog", { name: "Edit mission" })).toBeTruthy();
+    expect((screen.getByDisplayValue("Second draft") as HTMLInputElement).value).toBe("Second draft");
+    // Suppressing dialog effects does not suppress cache reconciliation:
+    // the successful first save is reflected in the details query data.
+    await waitFor(() => {
+      const data = client.getQueryData<{ mission: MissionWithProgress }>(queryKeys.missions.details("m1"));
+      expect(data?.mission.title).toBe("First draft");
+    });
+    expect((screen.getByDisplayValue("Second draft") as HTMLInputElement).value).toBe("Second draft");
+    expect(notify.success).not.toHaveBeenCalled();
+    expect(notify.error).not.toHaveBeenCalled();
+    // The reopened draft still carries the baseline captured at reopen (v3),
+    // so its next save conflicts against the server's v4 and reports in place.
+    patchMode = "conflict";
+    save();
+    await waitFor(() => expect(patchWrites).toHaveLength(2));
+    expect(patchWrites[1]).toMatchObject({ title: "Second draft", version: 3 });
+    await waitFor(() => expect(notify.error).toHaveBeenCalledWith(
+      "This mission was edited elsewhere — refresh and try again"));
+    expect(screen.getByRole("dialog", { name: "Edit mission" })).toBeTruthy();
+    expect((screen.getByDisplayValue("Second draft") as HTMLInputElement).value).toBe("Second draft");
+    expect(notify.success).not.toHaveBeenCalled();
+  });
+
+  it("reopened editor's Save is enabled while the abandoned PATCH is held and sends its own PATCH", async () => {
+    patchMode = "hold-success";
+    renderPage();
+    await screen.findAllByText("Original");
+    await openEdit();
+    await dismissAndReopenWithSecondDraft();
+    const saveButton = screen.getByRole("button", { name: "Save Changes" }) as HTMLButtonElement;
+    expect(saveButton.disabled).toBe(false);
+    // A save from the reopened editor goes out while the first PATCH is held.
+    save();
+    await waitFor(() => expect(patchWrites).toHaveLength(2));
+    expect(patchWrites[1]).toMatchObject({ title: "Second draft", version: 3 });
+    // Settling the abandoned first save is silent and keeps the new draft open.
+    await act(async () => { settlePatch?.(); });
+    expect(screen.getByRole("dialog", { name: "Edit mission" })).toBeTruthy();
+    expect((screen.getByDisplayValue("Second draft") as HTMLInputElement).value).toBe("Second draft");
+    expect(notify.success).not.toHaveBeenCalled();
+    expect(notify.error).not.toHaveBeenCalled();
+    // Settling the reopened editor's own save closes it with the success toast.
+    await act(async () => { settlePatch?.(); });
+    await waitFor(() => expect(notify.success).toHaveBeenCalledTimes(1));
+    expect(notify.success).toHaveBeenCalledWith("Mission updated");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(notify.error).not.toHaveBeenCalled();
+  });
+
+  it("reopened editor's own held PATCH disables Save with a spinner until its conflict settle clears both", async () => {
+    patchMode = "hold-success-then-hold-conflict";
+    renderPage();
+    await screen.findAllByText("Original");
+    await openEdit();
+    await dismissAndReopenWithSecondDraft();
+    const saveButton = () => screen.getByRole("button", { name: "Save Changes" }) as HTMLButtonElement;
+    expect(saveButton().disabled).toBe(false);
+    save();
+    await waitFor(() => expect(patchWrites).toHaveLength(2));
+    expect(patchWrites[1]).toMatchObject({ title: "Second draft", version: 3 });
+    // The reopened editor's own PATCH is in flight: Save disabled, spinner on.
+    expect(saveButton().disabled).toBe(true);
+    expect(saveButton().querySelector("svg.animate-spin")).not.toBeNull();
+    // Settling the abandoned first save is silent and must not clear the
+    // reopened editor's own pending state.
+    await act(async () => { settlePatch?.(); });
+    expect(screen.getByRole("dialog", { name: "Edit mission" })).toBeTruthy();
+    expect((screen.getByDisplayValue("Second draft") as HTMLInputElement).value).toBe("Second draft");
+    expect(notify.success).not.toHaveBeenCalled();
+    expect(notify.error).not.toHaveBeenCalled();
+    expect(saveButton().disabled).toBe(true);
+    expect(saveButton().querySelector("svg.animate-spin")).not.toBeNull();
+    // Its conflict settle keeps the dialog and draft, and clears pending.
+    await act(async () => { settlePatch?.(); });
+    await waitFor(() => expect(notify.error).toHaveBeenCalledWith(
+      "This mission was edited elsewhere — refresh and try again"));
+    expect(screen.getByRole("dialog", { name: "Edit mission" })).toBeTruthy();
+    expect((screen.getByDisplayValue("Second draft") as HTMLInputElement).value).toBe("Second draft");
+    expect(saveButton().disabled).toBe(false);
+    expect(saveButton().querySelector("svg.animate-spin")).toBeNull();
+    expect(notify.success).not.toHaveBeenCalled();
+  });
+
+  it("stale conflict leaves the reopened form open with its draft and reports nothing", async () => {
+    patchMode = "hold-conflict";
+    renderPage();
+    await screen.findAllByText("Original");
+    await openEdit();
+    await dismissAndReopenWithSecondDraft();
+    await act(async () => { settlePatch?.(); });
+    expect(screen.getByRole("dialog", { name: "Edit mission" })).toBeTruthy();
+    expect((screen.getByDisplayValue("Second draft") as HTMLInputElement).value).toBe("Second draft");
+    expect(notify.success).not.toHaveBeenCalled();
+    expect(notify.error).not.toHaveBeenCalled();
+  });
+
+  it("dismissed without reopen: a late conflict still reports its toast and no dialog is open", async () => {
+    patchMode = "hold-conflict";
+    renderPage();
+    await screen.findAllByText("Original");
+    await openEdit();
+    await dismissWithoutReopen();
+    await act(async () => { settlePatch?.(); });
+    await waitFor(() => expect(notify.error).toHaveBeenCalledWith(
+      "This mission was edited elsewhere — refresh and try again"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(notify.success).not.toHaveBeenCalled();
+  });
+
+  it("dismissed without reopen: a late success still reports its toast and no dialog is open", async () => {
+    patchMode = "hold-success";
+    renderPage();
+    await screen.findAllByText("Original");
+    await openEdit();
+    await dismissWithoutReopen();
+    await act(async () => { settlePatch?.(); });
+    await waitFor(() => expect(notify.success).toHaveBeenCalledWith("Mission updated"));
+    await waitFor(() => {
+      const data = client.getQueryData<{ mission: MissionWithProgress }>(queryKeys.missions.details("m1"));
+      expect(data?.mission.title).toBe("First draft");
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(notify.error).not.toHaveBeenCalled();
+  });
+
+  it("current success closes its own form and query data reflects the saved values", async () => {
+    patchMode = "success";
+    renderPage();
+    await screen.findAllByText("Original");
+    await openEdit();
+    fireEvent.change(screen.getByDisplayValue("Original"), { target: { value: "Saved title" } });
+    save();
+    await waitFor(() => expect(notify.success).toHaveBeenCalledWith("Mission updated"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => {
+      const data = client.getQueryData<{ mission: MissionWithProgress }>(queryKeys.missions.details("m1"));
+      expect(data?.mission.title).toBe("Saved title");
+      expect(data?.mission.version).toBe(4);
+    });
+  });
+
+  it("current conflict preserves the draft and shows actionable feedback", async () => {
+    patchMode = "conflict";
+    renderPage();
+    await screen.findAllByText("Original");
+    await openEdit();
+    fireEvent.change(screen.getByDisplayValue("Original"), { target: { value: "Conflict draft" } });
+    save();
+    await waitFor(() => expect(notify.error).toHaveBeenCalledWith(
+      "This mission was edited elsewhere — refresh and try again"));
+    expect(screen.getByRole("dialog", { name: "Edit mission" })).toBeTruthy();
+    expect((screen.getByDisplayValue("Conflict draft") as HTMLInputElement).value).toBe("Conflict draft");
     expect(notify.success).not.toHaveBeenCalled();
   });
 });

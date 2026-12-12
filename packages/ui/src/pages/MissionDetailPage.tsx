@@ -211,6 +211,9 @@ export function MissionDetailPage() {
     "tasks" | "communication" | "activity" | "workflow"
   >("tasks");
   const [editOpen, setEditOpen] = useState(false);
+  // Each Edit opening is a distinct presentation: a save started by an
+  // earlier one must not close or report into the current one.
+  const [editPresentation, setEditPresentation] = useState(0);
 
   const { data, isLoading, error } = useQuery({
     queryKey: queryKeys.missions.details(id ?? ""),
@@ -266,7 +269,7 @@ export function MissionDetailPage() {
         <PipelineContextSidebar mission={feature} tasks={tasks} />
 
         <section className="flex-1 flex flex-col min-w-0">
-          <MissionHeader mission={feature} onEdit={() => setEditOpen(true)} />
+          <MissionHeader mission={feature} onEdit={() => { setEditPresentation((p) => p + 1); setEditOpen(true); }} />
 
           <div className="flex border-b border-[var(--outline-variant)] bg-[var(--surface-container)]/50">
             {tabs.map(({ key, label, icon: Icon }) => (
@@ -344,7 +347,7 @@ export function MissionDetailPage() {
         />
       </div>
 
-      <EditMissionForm open={editOpen} onClose={() => setEditOpen(false)} mission={feature} />
+      <EditMissionForm presentationId={editPresentation} open={editOpen} onClose={() => setEditOpen(false)} mission={feature} />
     </div>
   );
 }
