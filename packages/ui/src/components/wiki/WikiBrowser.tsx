@@ -114,8 +114,9 @@ export function WikiBrowser({ habitatId, onCreatePage }: WikiBrowserProps) {
         </div>
         <select
           value={statusFilter}
+          disabled={isSearching}
           onChange={(e) => setStatusFilter(e.target.value as "all" | WikiPageStatus)}
-          className="rounded-md border border-[var(--outline-variant)] bg-[var(--surface-container-low)] px-2 py-1.5 text-xs text-[var(--on-surface)] focus:outline-none focus:ring-1 focus:ring-[var(--primary)]"
+          className="rounded-md border border-[var(--outline-variant)] bg-[var(--surface-container-low)] px-2 py-1.5 text-xs text-[var(--on-surface)] focus:outline-none focus:ring-1 focus:ring-[var(--primary)] disabled:opacity-50 disabled:cursor-not-allowed"
         >
           {STATUS_FILTERS.map((s) => (
             <option key={s} value={s}>
@@ -125,8 +126,9 @@ export function WikiBrowser({ habitatId, onCreatePage }: WikiBrowserProps) {
         </select>
         <select
           value={tagFilter}
+          disabled={isSearching}
           onChange={(e) => setTagFilter(e.target.value)}
-          className="rounded-md border border-[var(--outline-variant)] bg-[var(--surface-container-low)] px-2 py-1.5 text-xs text-[var(--on-surface)] focus:outline-none focus:ring-1 focus:ring-[var(--primary)]"
+          className="rounded-md border border-[var(--outline-variant)] bg-[var(--surface-container-low)] px-2 py-1.5 text-xs text-[var(--on-surface)] focus:outline-none focus:ring-1 focus:ring-[var(--primary)] disabled:opacity-50 disabled:cursor-not-allowed"
         >
           <option value="">All tags</option>
           {tags.map((t) => (
@@ -135,6 +137,11 @@ export function WikiBrowser({ habitatId, onCreatePage }: WikiBrowserProps) {
             </option>
           ))}
         </select>
+        {isSearching && (
+          <span className="text-xs text-[var(--on-surface-variant)]">
+            Search covers published pages.
+          </span>
+        )}
       </div>
 
       {isSearching ? (
