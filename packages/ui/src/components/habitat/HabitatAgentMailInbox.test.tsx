@@ -86,4 +86,45 @@ describe("HabitatAgentMailInbox", () => {
     renderInbox();
     expect(await screen.findByText(/Failed to load agent mail: forbidden/)).toBeInTheDocument();
   });
+
+  function mailList(count: number): HabitatAgentMail[] {
+    return Array.from({ length: count }, (_, i) =>
+      mail({ id: `m${i + 1}`, subject: `subject-${i + 1}` }),
+    );
+  }
+
+  it("discloses visible and total counts when more mail exists than shown", async () => {
+    mockListByHabitat.mockResolvedValue({ messages: mailList(20), total: 21 });
+    renderInbox();
+    expect(await screen.findByText("subject-20")).toBeInTheDocument();
+    expect(screen.getByText("Showing 20 of 21 recent messages")).toBeInTheDocument();
+  });
+
+  it("shows no disclosure when all 20 messages are shown", async () => {
+    mockListByHabitat.mockResolvedValue({ messages: mailList(20), total: 20 });
+    renderInbox();
+    expect(await screen.findByText("subject-20")).toBeInTheDocument();
+    expect(screen.queryByText(/Showing \d+ of \d+ recent messages/)).not.toBeInTheDocument();
+  });
+
+  it("shows no disclosure when fewer than the limit are shown", async () => {
+    mockListByHabitat.mockResolvedValue({ messages: mailList(3), total: 3 });
+    renderInbox();
+    expect(await screen.findByText("subject-3")).toBeInTheDocument();
+    expect(screen.queryByText(/Showing \d+ of \d+ recent messages/)).not.toBeInTheDocument();
+  });
+
+  it("shows no disclosure while loading", () => {
+    mockListByHabitat.mockImplementation(() => new Promise(() => {}));
+    renderInbox();
+    expect(screen.getByText("Loading agent mail…")).toBeInTheDocument();
+    expect(screen.queryByText(/Showing \d+ of \d+ recent messages/)).not.toBeInTheDocument();
+  });
+
+  it("shows no disclosure on error", async () => {
+    mockListByHabitat.mockRejectedValue(new Error("forbidden"));
+    renderInbox();
+    expect(await screen.findByText(/Failed to load agent mail: forbidden/)).toBeInTheDocument();
+    expect(screen.queryByText(/Showing \d+ of \d+ recent messages/)).not.toBeInTheDocument();
+  });
 });
