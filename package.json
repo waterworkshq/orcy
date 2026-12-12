@@ -40,13 +40,13 @@
   },
   "devDependencies": {
     "@release-it/conventional-changelog": "^11.0.0",
-    "@vitest/coverage-v8": "^4.1.12",
+    "@vitest/coverage-v8": "^5.1.2",
     "git-cliff": "^2.14.2",
     "oxlint": "^1.96.0",
     "release-it": "^20.0.1",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
-    "vitest": "^4.1.12"
+    "vitest": "^5.1.2"
   },
   "pnpm": {
     "overrides": {
