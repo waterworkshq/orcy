@@ -111,18 +111,18 @@ describe("TerminalIntentLog", () => {
     }
   });
 
-  it("scrubs and caps a hand-written record before replaying it", async () => {
+  it("scrubs and caps progress the same way when recording an outcome and when replaying a record", async () => {
     const agentKey = "123e4567-e89b-12d3-a456-426614174000-0123456789abcdef0123456789abcdef";
     const daemonToken = `daemon-${"a".repeat(48)}`;
     // An execution token has the shape of every other id: a record read back from disk cannot tell them apart.
-    const taskId = "11111111-2222-4333-8444-555555555555";
-    const sessionId = "99999999-8888-7777-6666-555555555555";
+    const taskId = "abcde123-4f5a-6b7c-8d9e-0fa1b2c3d4e5";
+    const sessionId = "fedcba98-7654-3210-0fed-cba987654321";
     const someToken = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
     writeFileSync(path(), JSON.stringify([
       { ...recorded("failed", `key=${agentKey} daemon=${daemonToken}`), apiKey: "not-a-field-of-the-record" },
       recorded("completed", "x".repeat(10_001)),
       { ...recorded("released"), lastProgress: null },
-      { ...recorded("lost", `session ${sessionId} task ${taskId} ran under ${someToken}`), sessionId, taskId },
+      { ...recorded("lost", `session ${sessionId} task ${taskId.toUpperCase()} ran under ${someToken}`), sessionId, taskId },
     ]));
     const intents = log();
 
@@ -139,8 +139,16 @@ describe("TerminalIntentLog", () => {
       { status: "failed", lastProgress: "key=[REDACTED] daemon=[REDACTED]" },
       { status: "completed", lastProgress: "x".repeat(10_000) },
       { status: "released" },
-      // The record's own ids stay, the task id being the one a worker is told to print.
-      { status: "lost", lastProgress: `session ${sessionId} task ${taskId} ran under [REDACTED]` },
+      // The record's own ids stay as printed, in any case; the task id is the one a worker is told to print.
+      { status: "lost", lastProgress: `session ${sessionId} task ${taskId.toUpperCase()} ran under [REDACTED]` },
     ]);
+
+    // An outcome this module records gets the same treatment, so a replay after a restart sends the same text.
+    const progress = intents.retain("daemon-session-2", "task-2", "failed", `mission ${someToken} key=${agentKey} done`);
+    expect(progress).toBe("mission [REDACTED] key=[REDACTED] done");
+    expect(log().pending[0]!.lastProgress).toBe(progress);
+    // A live token is removed by value whatever its shape, in any case.
+    expect(intents.retain("daemon-session-3", "task-3", "failed", "ran under LEGACY-TOKEN-xyz", "legacy-token-xyz"))
+      .toBe("ran under [REDACTED]");
   });
 });

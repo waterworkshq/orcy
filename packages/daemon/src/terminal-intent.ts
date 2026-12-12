@@ -63,47 +63,44 @@ function isFinalRefusal(error: unknown): boolean {
 }
 
 /**
- * Removes the claim's execution token, which the adapter contract keeps out of
- * every file. An id reads the same in any case, and a worker may echo it in
- * upper case, so it is matched in any case.
+ * Removes the claim's execution token by value. An id reads the same in any
+ * case, and a worker may echo it in upper case, so it is matched in any case.
  */
 function scrub(progress: string, executionToken?: string): string {
   if (!executionToken) return progress;
   return progress.replaceAll(new RegExp(executionToken.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), "[REDACTED]");
 }
 
-/**
- * The progress of an outcome as the daemon keeps and sends it: the claim's
- * execution token removed, credentials redacted, and no longer than the API
- * accepts. No text (`undefined` or `null`) stays no text: the API refuses a
- * `null`, and leaving the field out keeps the progress the session row already has.
- */
-export function retainedProgress(
-  lastProgress: string | null | undefined,
-  executionToken?: string,
-): string | undefined {
-  return typeof lastProgress === "string"
-    ? redact(scrub(lastProgress, executionToken)).slice(0, API_LAST_PROGRESS_LIMIT)
-    : undefined;
-}
-
 /** The shape of an execution token — and of every other id a worker may print. */
 const ID_SHAPE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 
 /**
- * The progress of a record read back from disk. That record no longer knows its
- * claim's execution token, and the token has the shape of every other id, so
- * there any id in that shape goes except the record's own task and session ids,
- * the ones a worker is told to print. Whatever else was an id is lost from the
- * progress text; a record this module wrote was already scrubbed exactly.
+ * The one sanitizer for an outcome's progress. It runs when the outcome is
+ * recorded and again when a record is read back from disk, so the first
+ * attempt, every retry and every replay carry the same text.
+ *
+ * No text (`undefined` or `null`) stays no text: the API refuses a `null`, and
+ * leaving the field out keeps the progress the session row already has.
+ * Credentials are redacted. The claim's execution token is removed by value
+ * while it is known, and every id in its shape goes besides, because once the
+ * record is on disk that token can no longer be told apart from any other id —
+ * all but the session's own task and session ids, the ones a worker is told to
+ * print. Whatever else was an id is lost from the progress text.
+ *
+ * `own` are the session's task and session ids; `executionToken` is known only
+ * while the session is live.
  */
-function replayedProgress(intent: TerminalIntent): string | undefined {
-  const own = [intent.taskId, intent.sessionId];
-  // Credentials first: an agent key starts with an id in the token's shape.
-  return typeof intent.lastProgress === "string"
-    ? redact(intent.lastProgress).replace(ID_SHAPE, (id) => (own.includes(id) ? id : "[REDACTED]"))
-        .slice(0, API_LAST_PROGRESS_LIMIT)
-    : undefined;
+function sanitizedProgress(
+  lastProgress: string | null | undefined,
+  own: readonly string[],
+  executionToken?: string,
+): string | undefined {
+  if (typeof lastProgress !== "string") return undefined;
+  const kept = new Set(own.map((id) => id.toLowerCase()));
+  // Credentials before ids: an agent key starts with an id in the token's shape.
+  return redact(scrub(lastProgress, executionToken))
+    .replace(ID_SHAPE, (id) => (kept.has(id.toLowerCase()) ? id : "[REDACTED]"))
+    .slice(0, API_LAST_PROGRESS_LIMIT);
 }
 
 /** The record as this module keeps it: only the fields it needs, with its progress sanitized. */
@@ -159,7 +156,7 @@ export class TerminalIntentLog {
     lastProgress?: string | null,
     executionToken?: string,
   ): string | undefined {
-    const progress = retainedProgress(lastProgress, executionToken);
+    const progress = sanitizedProgress(lastProgress, [taskId, sessionId], executionToken);
     if (status === "starting" || status === "running") return progress;
     // A session's own earlier record is replaced, never duplicated.
     this.intents = this.intents.filter((intent) => intent.sessionId !== sessionId);
@@ -285,7 +282,9 @@ export class TerminalIntentLog {
       );
     }
     // Whatever wrote the file, what is replayed from it is redacted and capped like a fresh record.
-    this.intents = loaded.map((intent) => normalized(intent, replayedProgress(intent)));
+    this.intents = loaded.map((intent) =>
+      normalized(intent, sanitizedProgress(intent.lastProgress, [intent.taskId, intent.sessionId])),
+    );
     if (JSON.stringify(this.intents) !== JSON.stringify(loaded)) this.save(this.intents);
     for (const intent of this.intents) {
       if (this.now() - Date.parse(intent.recordedAt) >= TERMINAL_INTENT_RETENTION_MS) {
