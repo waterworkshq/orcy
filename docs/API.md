@@ -1416,7 +1416,7 @@ AI-powered decomposition of a mission into tasks. The mission must have a descri
 
 ### POST /missions/:id/apply-template/:templateId
 
-The Mission named in the path supplies access and Habitat context. Application instantiates a new Mission in that Habitat, with its own Tasks from the template's `tasksTemplate` array, and a Workflow if the template defines one. The Tasks are created on the new Mission, not added to the path Mission.
+The Mission named in the path supplies access and Habitat context. Application instantiates a new Mission in that Habitat, with its own Tasks from the template's `tasksTemplate` array, and a Workflow if the template defines one. The Tasks are created on the new Mission, not added to the path Mission. A supported replay of an application whose template produced no Tasks also requires access to the committed result Mission's Habitat; without it, the replay answers `403`.
 
 **Auth:** JWT required (human), then the **target Mission's** derived-habitat membership check: the Mission's Habitat is resolved server-side (a missing Mission or parent Habitat is `404`); personal habitats admit any authenticated human, and on team habitats a human must be a team member — nonmembers, including global admins, receive `403` with nothing applied. As with the other guarded surfaces, the `403`/`404` distinction can reveal whether a Mission exists, and admission is evaluated at request time only. The template-side habitat check (template `habitatId` vs the Mission's Habitat) still applies after admission.
 
@@ -1439,7 +1439,7 @@ For older Task-bearing applications made with `attemptKey`, retry using the orig
 }
 ```
 
-`workflow` is the new Mission's Workflow, or `null` when the template defines no Workflow.
+`workflow` is the new Mission's Workflow on a new publication (`201`) — `null` when the template defines no Workflow. On a supported replay (`200`) it is the Workflow stored for the committed result Mission, or `null` if none is stored.
 
 The route also returns these errors:
 
