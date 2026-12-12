@@ -1,0 +1,279 @@
+import React from "react";
+import { afterEach, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import "@testing-library/jest-dom/vitest";
+import App from "../../App.js";
+
+class Stream {
+  static instances: Stream[] = [];
+  handlers: Record<string, (event: any) => void> = {};
+  close = vi.fn();
+  constructor(public url: string) {
+    Stream.instances.push(this);
+  }
+  addEventListener(type: string, handler: (event: any) => void) {
+    this.handlers[type] = handler;
+  }
+  emit(type: string) {
+    this.handlers[type]?.({});
+  }
+  message(event: object) {
+    this.handlers.message?.({ data: JSON.stringify(event) });
+  }
+}
+
+type SprintState = {
+  id: string;
+  habitatId: string;
+  name: string;
+  goal: string;
+  startDate: string;
+  endDate: string;
+  status: string;
+  committedMissionIds: string[];
+  completedMissionIds: string[];
+  capacityMinutes: null;
+  notes: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+function makeSprint(status: string): SprintState {
+  return {
+    id: "sprint-1",
+    habitatId: "h1",
+    name: "Sprint Alpha",
+    goal: "Ship",
+    startDate: "2026-06-01",
+    endDate: "2026-06-14",
+    status,
+    committedMissionIds: ["m-1"],
+    completedMissionIds: [],
+    capacityMinutes: null,
+    notes: "",
+    createdBy: "user-1",
+    createdAt: "2026-06-01T00:00:00Z",
+    updatedAt: "2026-06-01T00:00:00Z",
+  };
+}
+
+const mission = {
+  id: "m-1",
+  habitatId: "h1",
+  title: "Mission One",
+  description: "",
+  acceptanceCriteria: "",
+  priority: "medium",
+  status: "in_progress",
+  labels: [],
+  dependsOn: [],
+  blocks: [],
+  progress: { total: 0, pending: 0, claimed: 0, inProgress: 0, submitted: 0, approved: 0, done: 0, failed: 0, rejected: 0, percentage: 0 },
+  createdAt: "2024-01-01T00:00:00Z",
+  updatedAt: "2024-01-01T00:00:00Z",
+};
+
+function installServer(initial: SprintState) {
+  const state = { sprint: { ...initial } };
+  const requests: { method: string; url: string }[] = [];
+  let holdingSprintReads = false;
+  const heldReleasers: Array<() => void> = [];
+  const maybeHold = (body: unknown) => {
+    if (!holdingSprintReads) return null;
+    let release!: () => void;
+    const pending = new Promise<Response>((resolve) => {
+      release = () =>
+        resolve(
+          new Response(JSON.stringify(body), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }),
+        );
+    });
+    heldReleasers.push(release);
+    return pending;
+  };
+  const respond = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+  vi.stubGlobal("EventSource", Stream);
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: false,
+    media: query,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+  }));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: string, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      requests.push({ method, url });
+      if (url.includes("/api/auth/stream-token")) return respond({ token: "stream" });
+      if (method === "GET" && url === "/api/habitats/h1")
+        return respond({ habitat: { id: "h1", name: "Habitat One" }, columns: [], missions: [mission] });
+      if (method === "GET" && url === "/api/habitats/h1/sprints")
+        return maybeHold({ sprints: [{ ...state.sprint }] }) ?? respond({ sprints: [state.sprint] });
+      if (method === "GET" && url === "/api/habitats/h1/sprints/active")
+        return (
+          maybeHold({ sprint: state.sprint.status === "active" ? { ...state.sprint } : null }) ??
+          respond({ sprint: state.sprint.status === "active" ? state.sprint : null })
+        );
+      if (method === "POST" && /^\/api\/sprints\/[^/]+\/complete$/.test(url)) {
+        if (state.sprint.status !== "active") return respond({ error: "Sprint is already completed" }, 400);
+        state.sprint = { ...state.sprint, status: "completed" };
+        return respond({ sprint: state.sprint });
+      }
+      if (method === "POST" && /^\/api\/sprints\/[^/]+\/(start|cancel)$/.test(url))
+        return respond({ sprint: state.sprint });
+      if (/^\/api\/sprints\/[^/]+\/metrics$/.test(url))
+        return respond({ completionPercentage: 0, completedTasks: 0, totalTasks: 1, velocity: 0, remainingDays: 7, carryOverCount: 0, plannedMinutes: null, loggedEffortMinutes: 0, isOnTrack: true, warnings: [] });
+      if (/^\/api\/sprints\/[^/]+\/burndown$/.test(url)) return respond({ data: [] });
+      if (/^\/api\/sprints\/[^/]+\/carry-over$/.test(url)) return respond({ carriedOverMissions: [], warnings: [] });
+      if (url === "/api/agents") return respond({ agents: [] });
+      if (url.endsWith("/tasks")) return respond({ tasks: [] });
+      if (url.includes("/saved-filters")) return respond({ savedFilters: [] });
+      if (url.includes("/missions")) return respond({ missions: [], total: 0 });
+      return respond({
+        missions: [],
+        total: 0,
+        savedFilters: [],
+        agents: [],
+        tasks: [],
+        data: [],
+        events: [],
+        anomalies: [],
+        columns: [],
+        sprints: [],
+        sprint: null,
+        habitat: { id: "h1", name: "Habitat One" },
+        notifications: [],
+        subscriptions: [],
+        pulse: [],
+        insights: [],
+        skills: [],
+        signals: [],
+      });
+    }),
+  );
+  const fetches = (fragment: string) => requests.filter((r) => r.method === "GET" && r.url.includes(fragment)).length;
+  return {
+    state,
+    requests,
+    fetches,
+    holdSprintReads: () => {
+      holdingSprintReads = true;
+    },
+    releaseSprintReads: () => {
+      holdingSprintReads = false;
+      heldReleasers.splice(0).forEach((release) => release());
+    },
+  };
+}
+
+async function renderOpenPanel() {
+  localStorage.setItem("orcy_token", "synthetic");
+  history.replaceState({}, "", "/habitats/h1");
+  render(<App />);
+  const opener = await screen.findByRole("button", { name: /Open sprint management/ });
+  fireEvent.click(opener);
+  await screen.findByRole("button", { name: "Complete sprint Sprint Alpha" });
+}
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  localStorage.clear();
+  Stream.instances = [];
+});
+
+it("converges an open Sprint panel after a stream-only reconnect gap", async () => {
+  const { state, fetches } = installServer(makeSprint("active"));
+  await renderOpenPanel();
+  await waitFor(() => expect(Stream.instances).toHaveLength(1));
+  const listBefore = fetches("/sprints");
+  const activeBefore = fetches("/sprints/active");
+
+  // Stream drops; a peer completes the sprint during the gap (no event reaches us).
+  act(() => Stream.instances[0].emit("error"));
+  state.sprint = { ...state.sprint, status: "completed" };
+
+  await waitFor(() => expect(Stream.instances).toHaveLength(2), { timeout: 2500 });
+  act(() => Stream.instances[1].emit("open"));
+
+  await waitFor(() => expect(fetches("/sprints")).toBeGreaterThan(listBefore));
+  await waitFor(() => expect(fetches("/sprints/active")).toBeGreaterThan(activeBefore));
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "Complete sprint Sprint Alpha" })).toBeNull(),
+  );
+});
+
+it("refreshes Sprint data when a stale Complete action is refused", async () => {
+  const { state, fetches } = installServer(makeSprint("active"));
+  await renderOpenPanel();
+  const listBefore = fetches("/sprints");
+  const activeBefore = fetches("/sprints/active");
+
+  // A peer completed it first; our panel still shows the stale Complete action.
+  state.sprint = { ...state.sprint, status: "completed" };
+  fireEvent.click(screen.getByRole("button", { name: "Complete sprint Sprint Alpha" }));
+
+  expect(await screen.findByText(/Sprint is already completed/)).toBeTruthy();
+  await waitFor(() => expect(fetches("/sprints")).toBeGreaterThan(listBefore));
+  await waitFor(() => expect(fetches("/sprints/active")).toBeGreaterThan(activeBefore));
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "Complete sprint Sprint Alpha" })).toBeNull(),
+  );
+});
+
+it("does not let a pre-gap in-flight Sprint read satisfy the reconnect invalidation", async () => {
+  const { state, requests, holdSprintReads, releaseSprintReads } = installServer(makeSprint("active"));
+  const listFetches = () =>
+    requests.filter((r) => r.method === "GET" && r.url === "/api/habitats/h1/sprints").length;
+  holdSprintReads();
+  localStorage.setItem("orcy_token", "synthetic");
+  history.replaceState({}, "", "/habitats/h1");
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: /Open sprint management/ }));
+  await waitFor(() => expect(Stream.instances).toHaveLength(1));
+  await waitFor(() => expect(listFetches()).toBe(1));
+  const heldListFetches = listFetches();
+
+  // Stream drops with the initial Sprint reads still in flight; a peer
+  // completes the Sprint before those held responses are released.
+  act(() => Stream.instances[0].emit("error"));
+  state.sprint = { ...state.sprint, status: "completed" };
+  await waitFor(() => expect(Stream.instances).toHaveLength(2), { timeout: 2500 });
+  act(() => Stream.instances[1].emit("open"));
+  await act(async () => {
+    await Promise.resolve();
+  });
+  releaseSprintReads();
+
+  await waitFor(() => expect(listFetches()).toBeGreaterThan(heldListFetches));
+  await screen.findByText("Completed");
+  expect(screen.queryByRole("button", { name: "Complete sprint Sprint Alpha" })).toBeNull();
+});
+
+it("still refreshes after a normally delivered sprint.completed event (control)", async () => {
+  const { state, fetches } = installServer(makeSprint("active"));
+  await renderOpenPanel();
+  await waitFor(() => expect(Stream.instances).toHaveLength(1));
+  const listBefore = fetches("/sprints");
+
+  state.sprint = { ...state.sprint, status: "completed" };
+  act(() =>
+    Stream.instances[0].message({
+      type: "sprint.completed",
+      data: { sprintId: "sprint-1", habitatId: "h1" },
+    }),
+  );
+
+  await waitFor(() => expect(fetches("/sprints")).toBeGreaterThan(listBefore));
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "Complete sprint Sprint Alpha" })).toBeNull(),
+  );
+});

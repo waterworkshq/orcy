@@ -177,7 +177,14 @@ export function HabitatPage() {
     setMobileMenuOpen(false);
   }, [isSessionActive, setBulkSelectMode]);
 
-  useSSE(habitatId ?? "");
+  useSSE(habitatId ?? "", () => {
+    if (!habitatId) return;
+    // Cancel even an initial fetch, which a refetch would otherwise reuse.
+    void qc.cancelQueries({ queryKey: queryKeys.sprints.list(habitatId) });
+    void qc.invalidateQueries({ queryKey: queryKeys.sprints.list(habitatId) });
+    void qc.cancelQueries({ queryKey: queryKeys.sprints.active(habitatId) });
+    void qc.invalidateQueries({ queryKey: queryKeys.sprints.active(habitatId) });
+  });
   useSSENotifications();
   usePresence(habitatId);
 

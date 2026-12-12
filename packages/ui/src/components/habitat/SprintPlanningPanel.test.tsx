@@ -443,6 +443,12 @@ describe("SprintPlanningPanel", () => {
       await waitFor(() => {
         expect(mockNotifyError).toHaveBeenCalledWith("Server error");
       });
+      expect(mockInvalidateQueries).toHaveBeenCalledWith(
+        expect.objectContaining({ queryKey: ["sprints", "list", "hab-1"] }),
+      );
+      expect(mockInvalidateQueries).toHaveBeenCalledWith(
+        expect.objectContaining({ queryKey: ["sprints", "active", "hab-1"] }),
+      );
     });
 
     it("closes the create form on successful submission", async () => {
@@ -560,6 +566,110 @@ describe("SprintPlanningPanel", () => {
       expect(screen.getByTestId("confirm-dialog")).toBeTruthy();
       fireEvent.click(screen.getByTestId("cancel-btn"));
       expect(screen.queryByTestId("confirm-dialog")).toBeNull();
+    });
+  });
+
+  describe("refused actions refresh Sprint data", () => {
+    function expectSprintRefresh() {
+      expect(mockInvalidateQueries).toHaveBeenCalledWith(
+        expect.objectContaining({ queryKey: ["sprints", "list", "hab-1"] }),
+      );
+      expect(mockInvalidateQueries).toHaveBeenCalledWith(
+        expect.objectContaining({ queryKey: ["sprints", "active", "hab-1"] }),
+      );
+    }
+
+    it("refreshes after a refused start", async () => {
+      mockSprintStart.mockRejectedValue(new Error("Sprint is already active"));
+      mockSprintsList.mockReturnValue({
+        data: { sprints: [makeSprint({ id: "s-1", name: "P", status: "planning" })] },
+        isLoading: false,
+      });
+      renderWithQC(<SprintPlanningPanel habitatId="hab-1" onClose={vi.fn()} />);
+      fireEvent.click(screen.getByRole("button", { name: /^Start sprint P$/ }));
+      await waitFor(() => {
+        expect(mockNotifyError).toHaveBeenCalledWith("Sprint is already active");
+      });
+      expectSprintRefresh();
+    });
+
+    it("refreshes after a refused complete", async () => {
+      mockSprintComplete.mockRejectedValue(new Error("Sprint is already completed"));
+      mockSprintsList.mockReturnValue({
+        data: { sprints: [makeSprint({ id: "s-1", name: "A", status: "active" })] },
+        isLoading: false,
+      });
+      renderWithQC(<SprintPlanningPanel habitatId="hab-1" onClose={vi.fn()} />);
+      fireEvent.click(screen.getByRole("button", { name: /^Complete sprint A$/ }));
+      await waitFor(() => {
+        expect(mockNotifyError).toHaveBeenCalledWith("Sprint is already completed");
+      });
+      expectSprintRefresh();
+    });
+
+    it("refreshes after a refused cancel", async () => {
+      mockSprintCancel.mockRejectedValue(new Error("Sprint is already completed"));
+      mockSprintsList.mockReturnValue({
+        data: { sprints: [makeSprint({ id: "s-1", name: "P", status: "planning" })] },
+        isLoading: false,
+      });
+      renderWithQC(<SprintPlanningPanel habitatId="hab-1" onClose={vi.fn()} />);
+      fireEvent.click(screen.getByRole("button", { name: /^Cancel sprint P$/ }));
+      fireEvent.click(screen.getByTestId("confirm-btn"));
+      await waitFor(() => {
+        expect(mockNotifyError).toHaveBeenCalledWith("Sprint is already completed");
+      });
+      expectSprintRefresh();
+    });
+
+    it("refreshes after a refused add-mission", async () => {
+      mockAddMission.mockRejectedValue(new Error("Sprint is already completed"));
+      mockSprintsList.mockReturnValue({
+        data: { sprints: [makeSprint({ id: "s-1", name: "P", status: "planning" })] },
+        isLoading: false,
+      });
+      mockMissions.mockReturnValue({
+        data: {
+          missions: [
+            { id: "m-1", title: "Mission One", progress: 0, totalTasks: 0, completedTasks: 0 },
+          ],
+        },
+        isLoading: false,
+      });
+      renderWithQC(<SprintPlanningPanel habitatId="hab-1" onClose={vi.fn()} />);
+      fireEvent.click(screen.getByText("P"));
+      fireEvent.click(screen.getByText("Mission One"));
+      await waitFor(() => {
+        expect(mockNotifyError).toHaveBeenCalledWith("Sprint is already completed");
+      });
+      expectSprintRefresh();
+    });
+
+    it("refreshes after a refused remove-mission", async () => {
+      mockRemoveMission.mockRejectedValue(new Error("Sprint is already completed"));
+      mockSprintsList.mockReturnValue({
+        data: {
+          sprints: [
+            makeSprint({ id: "s-1", name: "P", status: "planning", committedMissionIds: ["m-1"] }),
+          ],
+        },
+        isLoading: false,
+      });
+      mockMissions.mockReturnValue({
+        data: {
+          missions: [
+            { id: "m-1", title: "Mission One", progress: 0, totalTasks: 0, completedTasks: 0 },
+          ],
+        },
+        isLoading: false,
+      });
+      renderWithQC(<SprintPlanningPanel habitatId="hab-1" onClose={vi.fn()} />);
+      fireEvent.click(screen.getByText("P"));
+      fireEvent.click(screen.getByText(/^Remove$/));
+      await waitFor(() => {
+        expect(mockNotifyError).toHaveBeenCalledWith("Sprint is already completed");
+      });
+      expectSprintRefresh();
     });
   });
 
