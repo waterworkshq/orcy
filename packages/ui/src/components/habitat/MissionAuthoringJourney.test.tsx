@@ -223,7 +223,7 @@ describe("Mission edit stale save (real MissionDetailPage)", () => {
   }
   let serverMission: MissionWithProgress;
   let patchWrites: Array<Record<string, unknown>>;
-  let patchMode: "hold-success" | "hold-conflict" | "success" | "conflict";
+  let patchMode: "hold-success" | "hold-conflict" | "hold-success-then-hold-conflict" | "success" | "conflict";
   let settlePatch: (() => void) | undefined;
   let patchSettlers: Array<() => void>;
 
@@ -250,6 +250,10 @@ describe("Mission edit stale save (real MissionDetailPage)", () => {
           JSON.stringify({ error: "Version conflict", code: "VERSION_CONFLICT" }), { status: 409 });
         if (patchMode === "hold-success") return new Promise<Response>((resolve) => { patchSettlers.push(() => resolve(success())); });
         if (patchMode === "hold-conflict") return new Promise<Response>((resolve) => { patchSettlers.push(() => resolve(conflict())); });
+        if (patchMode === "hold-success-then-hold-conflict") {
+          const settle = patchWrites.length === 1 ? success : conflict;
+          return new Promise<Response>((resolve) => { patchSettlers.push(() => resolve(settle())); });
+        }
         return patchMode === "conflict" ? conflict() : success();
       }
       if (url === "/api/missions/m1/details") {
@@ -345,6 +349,40 @@ describe("Mission edit stale save (real MissionDetailPage)", () => {
     expect(notify.success).toHaveBeenCalledWith("Mission updated");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(notify.error).not.toHaveBeenCalled();
+  });
+
+  it("reopened editor's own held PATCH disables Save with a spinner until its conflict settle clears both", async () => {
+    patchMode = "hold-success-then-hold-conflict";
+    renderPage();
+    await screen.findAllByText("Original");
+    await openEdit();
+    await dismissAndReopenWithSecondDraft();
+    const saveButton = () => screen.getByRole("button", { name: "Save Changes" }) as HTMLButtonElement;
+    expect(saveButton().disabled).toBe(false);
+    save();
+    await waitFor(() => expect(patchWrites).toHaveLength(2));
+    expect(patchWrites[1]).toMatchObject({ title: "Second draft", version: 3 });
+    // The reopened editor's own PATCH is in flight: Save disabled, spinner on.
+    expect(saveButton().disabled).toBe(true);
+    expect(saveButton().querySelector("svg.animate-spin")).not.toBeNull();
+    // Settling the abandoned first save is silent and must not clear the
+    // reopened editor's own pending state.
+    await act(async () => { settlePatch?.(); });
+    expect(screen.getByRole("dialog", { name: "Edit mission" })).toBeTruthy();
+    expect((screen.getByDisplayValue("Second draft") as HTMLInputElement).value).toBe("Second draft");
+    expect(notify.success).not.toHaveBeenCalled();
+    expect(notify.error).not.toHaveBeenCalled();
+    expect(saveButton().disabled).toBe(true);
+    expect(saveButton().querySelector("svg.animate-spin")).not.toBeNull();
+    // Its conflict settle keeps the dialog and draft, and clears pending.
+    await act(async () => { settlePatch?.(); });
+    await waitFor(() => expect(notify.error).toHaveBeenCalledWith(
+      "This mission was edited elsewhere — refresh and try again"));
+    expect(screen.getByRole("dialog", { name: "Edit mission" })).toBeTruthy();
+    expect((screen.getByDisplayValue("Second draft") as HTMLInputElement).value).toBe("Second draft");
+    expect(saveButton().disabled).toBe(false);
+    expect(saveButton().querySelector("svg.animate-spin")).toBeNull();
+    expect(notify.success).not.toHaveBeenCalled();
   });
 
   it("stale conflict leaves the reopened form open with its draft and reports nothing", async () => {
