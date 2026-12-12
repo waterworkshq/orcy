@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { exportQuerySchema } from '../models/schemas.js';
 import { redactSensitiveHeaders } from '../config/integrationSecurity.js';
 
 describe('Export Redaction', () => {
@@ -69,9 +70,9 @@ describe('Export Redaction', () => {
   });
 
   describe('export defaults — unit', () => {
-    it('default export include list excludes webhooks', () => {
-      const defaultInclude = ['columns', 'missions', 'comments', 'templates'];
-      expect(defaultInclude).not.toContain('webhooks');
+    it('default export includes webhook metadata', () => {
+      const defaultInclude = exportQuerySchema.parse({}).include.split(',');
+      expect(defaultInclude).toContain('webhooks');
       expect(defaultInclude).toContain('columns');
       expect(defaultInclude).toContain('missions');
     });

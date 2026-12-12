@@ -456,8 +456,9 @@ Export a versioned snapshot of a Habitat. With no format selection, the
 response remains the compatible v2 document using the canonical
 Habitat/Mission vocabulary (`habitat.columns`, `habitat.missions`,
 `habitat.comments`, `habitat.templates`, `habitat.webhooks`). The response
-masks embedded userinfo in webhook URLs and redacts sensitive webhook
-headers. Unselected v2 sections are empty arrays. Selecting `comments`
+replaces each webhook URL with `[REDACTED]` and masks sensitive headers.
+The served importer skips legacy webhook entries. Configure destinations
+and credentials separately after import. Unselected v2 sections are empty arrays. Selecting `comments`
 includes the full Task comment history even when `missions` is omitted.
 
 An authorized operator can explicitly request a replacement-declared v3
@@ -487,10 +488,9 @@ delete. Partial artifacts remain subject to the existing linked-domain
 preflight guards. The v2 branch keeps its existing behavior, including
 accepting unknown section names.
 
-**Auth:** Human JWT required. The v3 replacement selection also requires
-Habitat access: a team non-member receives `403`, a missing Habitat returns
-`404`, and a personal Habitat remains readable. The v2 branch keeps its
-existing authorization behavior.
+Both export formats require a human JWT and access to the requested Habitat.
+Team nonmembers receive `403`. A missing Habitat returns `404`. Any
+authenticated human can export a personal Habitat.
 
 **Query Parameters:**
 
@@ -1300,7 +1300,7 @@ Restores an archived mission back to active status.
 
 ### GET /missions/:id/tasks
 
-List all tasks within a mission.
+List the Tasks stored under the resolved Mission ID. Legacy URL aliases still resolve, but a distinct Mission with a similar ID contributes no Tasks to this list, Mission details or progress totals.
 
 **Access:** `local_actor` (human JWT or local agent key). The server resolves the target Mission's persisted Habitat before reading its projections. Humans must belong to the Habitat's Team, including global admins; personal Habitats admit any authenticated human. Local agents retain access on any existing Habitat. A caller-supplied Habitat ID cannot replace this ancestry check. This applies to both `/api/v1` and deprecated `/api`.
 
@@ -4426,9 +4426,9 @@ List all templates for a habitat. Returns global templates (`habitatId = null`) 
 
 ### POST /habitats/:habitatId/templates
 
-Create a new template.
-
-**Auth:** JWT required (human)
+Creating a template requires a human JWT and access to the selected Habitat.
+Team nonmembers receive `403` and a missing Habitat returns `404`.
+Any authenticated human can create a template in a personal Habitat.
 
 **Request:**
 
@@ -7500,6 +7500,10 @@ Workflow automation engine — event-driven and scheduled rules with conditions,
 - **Denial statuses:** habitat-scoped list routes answer 403 for an agent without active work; the three rule-id routes answer 404 uniformly for a missing rule, a rule outside the caller's reach, and a no-work agent (no existence oracle).
 
 ### Rule Routes
+
+Updating, enabling, disabling or deleting a rule requires a human JWT and
+access to the Habitat stored on the rule. A missing rule returns `404`.
+Team nonmembers receive `403` and the rule remains unchanged.
 
 | Method | Route | Purpose |
 |--------|-------|---------|
