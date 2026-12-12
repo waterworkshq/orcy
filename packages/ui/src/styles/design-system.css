@@ -171,6 +171,10 @@
   border: 1px solid rgba(68, 72, 77, 0.3);
 }
 
+.ghost-border-t {
+  border-top: 1px solid rgba(68, 72, 77, 0.3);
+}
+
 .ghost-border-b {
   border-bottom: 1px solid rgba(68, 72, 77, 0.3);
 }
