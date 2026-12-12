@@ -469,7 +469,7 @@ env/files; a new CLI session must re-enter it explicitly.
 
 ```bash
 orcy agent list                           # List all agents
-orcy agent register <name> <type>         # Register a new agent
+orcy agent register <name> <type> <domain>  # Register a new agent
 orcy agent get-stats                      # Agent performance (requires ORCY_AGENT_ID)
 orcy agent help                           # Full subcommand list
 ```
