@@ -372,6 +372,42 @@ describe('Documentation validation', () => {
     });
   });
 
+  describe('HUMAN-GUIDE.md standalone daemon registration', () => {
+    const doc = readDoc('HUMAN-GUIDE.md');
+    const installDoc = readDoc('INSTALL.md');
+    const cliStart = doc.indexOf('**From the CLI:**');
+    const cliEnd = doc.indexOf('### Monitoring the Daemon');
+    expect(cliStart, 'HUMAN-GUIDE.md must keep its standalone CLI daemon setup').toBeGreaterThan(-1);
+    expect(cliEnd, 'HUMAN-GUIDE.md must keep the Monitoring the Daemon heading that bounds the CLI setup').toBeGreaterThan(cliStart);
+    const cliSection = doc.substring(cliStart, cliEnd);
+
+    it('shows the installer production API URL in the register example, matching INSTALL.md', () => {
+      expect(cliSection).toContain('orcy daemon register --api-url http://localhost:4000 --habitat-ids');
+      expect(installDoc).toContain('orcy daemon register --api-url http://localhost:4000 --habitat-ids');
+    });
+
+    it('distinguishes the development default, the installer default and custom configured values', () => {
+      expect(cliSection).toContain('http://localhost:3000');
+      expect(cliSection).toMatch(/development[^\n]*3000|3000[^\n]*development/i);
+      expect(cliSection).toMatch(/installer[^\n]*4000|4000[^\n]*installer/i);
+      expect(cliSection).toContain('ORCY_API_URL');
+      expect(cliSection).toMatch(/configured/i);
+    });
+
+    it('never teaches a bare register without --api-url', () => {
+      const registerCommands = cliSection.match(/orcy daemon register[^\n`]*/g) ?? [];
+      expect(registerCommands.length).toBeGreaterThan(0);
+      for (const command of registerCommands) {
+        expect(command, 'every standalone register example must pass --api-url').toContain('--api-url');
+      }
+    });
+
+    it('documents the registration token credential as the CLI accepts it', () => {
+      expect(cliSection).toContain('--registration-token');
+      expect(cliSection).toContain('ORCY_REGISTRATION_TOKEN');
+    });
+  });
+
   describe('request collection cap', () => {
     // Every number comes from the production constants, never a copied
     // literal, so changing a cap without changing the docs fails here.
