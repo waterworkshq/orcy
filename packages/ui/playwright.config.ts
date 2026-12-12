@@ -22,7 +22,7 @@ const config = defineConfig({
   // Playwright crashes the loader), and the seeded spec must only run against
   // its dedicated owned servers — never this shared-DB harness.
   // The Habitat controls and Sprint card controls tests are standalone, server-free component harnesses.
-  testIgnore: /learning-loop-seeded\.spec\.ts$|playwright\.seeded\.safety\.test\.ts$|habitat-signals-controls\.spec\.ts$|sprint-card-controls\.spec\.ts$|workflow-parallel-gates\.spec\.ts$/,
+  testIgnore: /runtime-matrix\.spec\.ts$|learning-loop-seeded\.spec\.ts$|playwright\.seeded\.safety\.test\.ts$|habitat-signals-controls\.spec\.ts$|sprint-card-controls\.spec\.ts$|workflow-parallel-gates\.spec\.ts$/,
   fullyParallel: false,
   forbidOnly: !!process.env.CI,
   retries: 0,

@@ -4,6 +4,114 @@ This document covers the testing strategy, how to run tests, and how to write ne
 
 ---
 
+## Runtime support matrix
+
+Use stable **Node 24.x from 24.0.0 or 26.x from 26.0.0**. Choose the latest patch in either line and reinstall after changing Node. Other majors and prereleases are outside the contract. The same floors apply to contributors pending a maintainer decision. The source installer builds the full workspace before deploying the installer with production dependencies, so a dev-only engine restriction can also break a fresh installation.
+
+| Surface | Contract and checks |
+| --- | --- |
+| Installed API | Compiled JavaScript and the production SQLite driver. A production-only install isolates runtime dependencies. It cannot build the source tree. |
+| Bootstrap and development | The root engine range and `install.sh` restrict majors to 24 and 26. The six non-UI workspace manifests say `>=24` and the UI has no engine field. Use the root contract. Both version files select 24. Corepack reads `pnpm@10.34.8`. The bootstrapper can use pinned npx and retries a failed frozen install without freezing. The checks below never use that fallback. |
+| CI | `lint-and-tests.yml` runs typecheck, lint, API shards, workspace and Chrome controls on floating 24, with a native query on 24 and 26. `production-migration.yml` keeps both floating majors and adds both exact floors, with strict production and workspace installs, a production query and a jsdom dialog test at the floors. All four run migration and compiled startup. |
+| Simulated DOM | Keep `@orcy/ui → jsdom@29.0.2`. Version 31.0.1 requires `^22.22.2 || ^24.15.0 || >=26.0.0`, excluding 24.0–24.14. Revisit separately when its entire dependency tree accepts the approved floors. Compare globals, focus, computed styles, events and cleanup in the UI suite. |
+| Browsers | No new minimum approved. Keep current CSS compatibility. The [Tailwind 4 requirements](https://tailwindcss.com/docs/compatibility) of Chrome 111, Firefox 128 and Safari 16.4 are candidates for maintainer review before any cutover. |
+
+### Local evidence
+
+Linux x64, 2026-12-12, public base `00b57d75`, Corepack pnpm 10.34.8. Each version had four independent frozen installs (production and workspace, each with engine enforcement off and on). Latest refers to the registry at measurement time.
+
+| Node | Modules ABI | Installs | Native query in production / workspace | API build and migration including compiled startup | UI build and jsdom Dialog |
+| --- | ---: | --- | --- | --- | --- |
+| 24.0.0 (floor) | 137 | 4/4 | pass / pass | pass, 34/34 | pass, 20/20 |
+| 24.22.1 | 137 | 4/4 | pass / pass | pass, 34/34 | pass, 20/20 |
+| 24.24.0 (latest) | 137 | 4/4 | pass / pass | pass, 34/34 | pass, 20/20 |
+| 26.0.0 (floor) | 147 | 4/4 | pass / pass | pass, 34/34 | pass, 20/20 |
+| 26.13.1 | 147 | 4/4 | pass / pass | pass, 34/34 | pass, 20/20 |
+| 26.15.0 (latest) | 147 | 4/4 | pass / pass | pass, 34/34 | pass, 20/20 |
+
+No engine refusals. In each strict installation, all declared Node ranges matched (150 of 449 installed production manifests declared one, 425 of 871 workspace manifests). Pre-build bin links warned about missing workspace output and pnpm skipped esbuild's install script. Builds succeeded without changing the allowlist. The 16 stubbed bootstrap preflight cases passed per row, including both floors, adjacent unsupported majors, release candidates, malformed and missing Node. These checks stop short of installing user services or testing an unfrozen retry.
+
+### Reproduction
+
+Select each exact Node above with Corepack available on PATH. Use a fresh source copy for each install below, with no parent workspace or shared native output. Disable pnpm's side-effects cache with `export npm_config_side_effects_cache=false`.
+
+```sh
+node -p '[process.version, process.versions.modules]'
+corepack pnpm --version
+corepack pnpm install --prod --frozen-lockfile
+corepack pnpm install --prod --frozen-lockfile --config.engine-strict=true
+corepack pnpm install --frozen-lockfile
+corepack pnpm install --frozen-lockfile --config.engine-strict=true
+```
+
+After each install, inspect the installed manifests (the semver path below is specific to this lockfile). For a mismatch run `corepack pnpm -r why <package>` to record the introducing path. Run the native check in both dependency sets.
+
+```sh
+node <<'JS'
+const fs = require('node:fs');
+const semver = require('./node_modules/.pnpm/semver@7.8.6/node_modules/semver');
+const files = fs.globSync('node_modules/.pnpm/*/node_modules/{*,@*/*}/package.json');
+if (!files.length) throw Error('No installed packages found');
+for (const file of files) {
+  const {name, version, engines} = JSON.parse(fs.readFileSync(file));
+  if (engines?.node && !semver.satisfies(process.version, engines.node)) {
+    console.error(name, version, engines.node);
+    process.exitCode = 1;
+  }
+}
+JS
+corepack pnpm --filter @orcy/api rebuild better-sqlite3
+(cd packages/api && node -e '
+  const db = new (require("better-sqlite3"))(":memory:");
+  const row = db.prepare("SELECT 6*7 AS answer, sqlite_version() AS sqlite").get();
+  db.close();
+  require("node:assert/strict").equal(row.answer, 42);
+  console.log(row, Object.keys(require.cache).filter(p => p.endsWith(".node")));
+')
+```
+
+The default SQLite queries passed in the production and workspace installs with engine enforcement off. Those logs record the result but do not identify the loaded binary on each Node version. Check the path printed above before attributing a result to a packaged prebuild.
+
+A separate forced source build in each strict production copy returned 42 with SQLite 3.54.1 on all six versions. To reproduce it, use matching Node headers and the node-gyp bundled with the pinned pnpm. Select the compiled binding explicitly so a missing build fails the check.
+
+```sh
+gyp="${COREPACK_HOME:-$HOME/.cache/node/corepack}/v1/pnpm/10.34.8/dist/node_modules/node-gyp/bin/node-gyp.js"
+(cd packages/api/node_modules/better-sqlite3 && node "$gyp" rebuild --release --force_build=1)
+(cd packages/api && node -e '
+  const path = require("node:path");
+  const root = path.dirname(require.resolve("better-sqlite3/package.json"));
+  const nativeBinding = path.join(root, "build/Release/better_sqlite3.node");
+  const db = new (require("better-sqlite3"))(":memory:", { nativeBinding });
+  const row = db.prepare("SELECT 6*7 AS answer, sqlite_version() AS sqlite").get();
+  db.close();
+  require("node:assert/strict").equal(row.answer, 42);
+  console.log(process.version, nativeBinding, row);
+')
+```
+
+Run the application checks in the full workspace.
+
+```sh
+corepack pnpm --filter '@orcy/api...' build
+corepack pnpm --filter @orcy/api test:production-migration
+corepack pnpm --filter @orcy/installer exec vitest run test/install-sh-bootstrap.test.ts -t 'supported Node.js preflight'
+corepack pnpm --filter @orcy/ui build
+corepack pnpm --filter @orcy/ui exec vitest run src/components/ui/Dialog.test.tsx
+```
+
+### Browser verification
+
+On Node 24.22.1, Playwright 1.65.2 passed Chromium 159.0.8154.6, Firefox 159.0 and WebKit 27.2. The isolated fixture bundles production CSS and the real theme store and Add Column dialog. It checks a dark variant's computed color in both directions, focus wrapping, Escape, focus return and column creation against an intercepted POST. Orcy initializes dark mode and has no user-facing theme switch. The body background stayed dark in both states. This tests a fixture toggle and a board action, leaving full-board drag and persistence for manual verification.
+
+```sh
+corepack pnpm --filter @orcy/ui exec playwright install chromium firefox webkit
+corepack pnpm --filter @orcy/ui exec playwright test -c e2e/runtime --browser=all
+```
+
+For each proposed minimum and the preceding release, record browser build and OS. Use real Safari on macOS as WebKit cannot certify Safari. In a disposable Habitat check dark styling and readable contrast, add a column, drag a Mission across columns and reload to check persistence. Open a dialog by keyboard, cycle Tab and Shift+Tab, press Escape and check focus returns. Exact browser boundaries and other OS/architecture combinations remain unverified.
+
+**Proposed review rule.** Maintainers review the matrix on each new Current release, LTS promotion or incompatible dependency. Follow [the Node rollover policy](../CONTRIBUTING.md#supported-nodejs-versions). Require explicit approval before narrowing either floor or browser coverage. Publish upgrade instructions, align manifests, pins, preflight, workflows and install docs together, and repeat the matrix. Roll back incompatible tooling with its lockfile.
+
 ## Testing Strategy
 
 | Layer | Framework | Location | Count |

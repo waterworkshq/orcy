@@ -28,6 +28,11 @@ jobs:
       fail-fast: false
       matrix:
         node-version: ['24', '26']
+        include:
+          - node-version: '24.0.0'
+            floor: true
+          - node-version: '26.0.0'
+            floor: true
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -58,7 +63,28 @@ jobs:
           corepack prepare "$(node -p "require('./package.json').packageManager")" --activate
           pnpm --version
 
+      - name: Verify production dependencies at the Node floor
+        if: matrix.floor
+        # Keep dev dependencies out of the native smoke, even via parent lookup.
+        run: |
+          set -o pipefail
+          prod=$(mktemp -d)
+          git archive HEAD | tar -x -C "$prod"
+          cd "$prod"
+          corepack pnpm install --prod --frozen-lockfile --config.engine-strict=true
+          corepack pnpm --filter @orcy/api rebuild better-sqlite3
+          cd packages/api
+          node -e '
+            const db = new (require("better-sqlite3"))(":memory:");
+            const row = db.prepare("SELECT 1 AS value, sqlite_version() AS sqlite").get();
+            db.close();
+            require("node:assert/strict").equal(row.value, 1);
+            console.log(process.version, process.versions.modules, row.sqlite);
+          '
+
       - name: Install dependencies
+        env:
+          npm_config_engine_strict: ${{ matrix.floor && 'true' || 'false' }}
         run: pnpm install --frozen-lockfile
 
       - name: Build shared (type dependency)
@@ -88,3 +114,7 @@ jobs:
         # corepack entry points. Fast, hermetic, no DB — mirrors the local
         # pre-push gate so the regression fails before release, not after.
         run: pnpm --filter @orcy/installer exec vitest run test/root-package-manager-boundary.test.ts
+
+      - name: Exercise jsdom at the Node floor
+        if: matrix.floor
+        run: pnpm --filter @orcy/ui exec vitest run src/components/ui/Dialog.test.tsx

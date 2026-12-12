@@ -7,6 +7,8 @@
 | Node.js | 24 (LTS) or 26 (Current) | Runtime (24 is the development default) |
 | pnpm | Pinned by `packageManager` | Package manager (development uses Corepack; `install.sh` runs the source-pinned pnpm via Corepack or `npx` without installing a global pnpm) |
 
+Use a stable release from **24.0.0** or **26.0.0** within those two majors. Prefer the latest patch. After switching Node, reinstall dependencies and rebuild under the selected version. The [runtime matrix](TESTING.md#runtime-support-matrix) lists tested patches, browser evidence and bootstrap limitations.
+
 ## Two Workflows
 
 This project has two distinct workflows that share no state — different ports, different databases, different directories.

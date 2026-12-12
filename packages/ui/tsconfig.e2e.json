@@ -14,6 +14,7 @@
     "playwright.seeded.teardown.ts",
     "vite.e2e.seeded.config.ts",
     "vitest.safety.config.ts",
+    "e2e/runtime/*",
     "e2e/learning-loop-seeded.spec.ts",
     "e2e/audit-export-download.spec.ts",
     "e2e/habitat-signals-controls.spec.ts",
