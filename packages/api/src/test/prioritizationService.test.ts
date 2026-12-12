@@ -300,6 +300,24 @@ describe('evaluateCondition: rejection_count', () => {
     const task = createTaskWithOverrides();
     expect(evaluateCondition(task, { type: 'rejection_count', greaterThan: 2 }, makeContext())).toBe(false);
   });
+
+  it('matches only above the strict threshold, including fractional and zero boundaries', () => {
+    const db = getDb();
+    const task = createTaskWithOverrides();
+    const evaluateAt = (rejectedCount: number, greaterThan: number) => {
+      db.update(tasks).set({ rejectedCount }).where(eq(tasks.id, task.id)).run();
+      const updated = taskRepo.getTaskById(task.id)!;
+      return evaluateCondition(updated, { type: 'rejection_count', greaterThan }, makeContext());
+    };
+
+    // One below the effective minimum does not match; the minimum itself does.
+    expect(evaluateAt(3, 3)).toBe(false);
+    expect(evaluateAt(4, 3)).toBe(true);
+    expect(evaluateAt(3, 3.5)).toBe(false);
+    expect(evaluateAt(4, 3.5)).toBe(true);
+    expect(evaluateAt(0, 0)).toBe(false);
+    expect(evaluateAt(1, 0)).toBe(true);
+  });
 });
 
 describe('evaluateCondition: mission_status', () => {
