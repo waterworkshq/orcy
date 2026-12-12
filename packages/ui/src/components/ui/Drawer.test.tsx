@@ -86,6 +86,32 @@ describe("Drawer — escape closes", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it("does not fire onClose for Escape with legacy IME keyCode 229 while isComposing is false", () => {
+    const onClose = vi.fn();
+    render(
+      <Drawer open onClose={onClose}>
+        <h2 id="legacy-ime-title">Legacy IME Escape</h2>
+        <input data-testid="legacy-ime-input" defaultValue="draft text" />
+        <button data-testid="legacy-ime-next">Next</button>
+      </Drawer>,
+    );
+    const input = screen.getByTestId("legacy-ime-input") as HTMLInputElement;
+    const next = screen.getByTestId("legacy-ime-next");
+    input.focus();
+    fireEvent.keyDown(input, { key: "Escape", isComposing: false, keyCode: 229 });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe("draft text");
+
+    // Tab trapping stays active even with the legacy IME signal.
+    next.focus();
+    fireEvent.keyDown(next, { key: "Tab", isComposing: false, keyCode: 229 });
+    expect(document.activeElement).toBe(input);
+
+    fireEvent.keyDown(input, { key: "Escape", isComposing: false });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   it("does not fire onClose for non-Escape keys", () => {
     const onClose = vi.fn();
     render(
