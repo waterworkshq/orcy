@@ -3,6 +3,7 @@ import { readFileSync } from 'fs';
 import { resolve } from 'path';
 import { AUTH_POLICY_IDS } from '../authPolicy.js';
 import { taskEvents } from '../db/schema/task.js';
+import { createMissionSchema } from '../models/schemas.js';
 import {
   BOARD_REQUEST_COLLECTION_CAP,
   CODE_EVIDENCE_REQUEST_COLLECTION_CAP,
@@ -292,6 +293,36 @@ describe('Documentation validation', () => {
       const rejectSection = doc.substring(doc.indexOf('POST /tasks/:id/reject'));
       expect(rejectSection.substring(0, 500)).toMatch(/human JWT \*\*or\*\* agent API key/i);
       expect(approveSection.substring(0, 700)).toMatch(/pending agent-typed reviewer row/i);
+    });
+
+    it('POST /habitats/:habitatId/missions documents the createMissionSchema title bounds', () => {
+      // Truth source: the served create schema itself — the route in
+      // routes/missions.ts validates POST /habitats/:habitatId/missions
+      // against createMissionSchema. Slicing that one section (and requiring
+      // its `yes` row) discriminates Mission creation from PATCH
+      // /missions/:id (optional title, updateMissionSchema) and from
+      // POST /missions/:missionId/task-publications (Task publication,
+      // #596 — deliberately not asserted here).
+      const titleSchema = createMissionSchema.shape.title;
+      const { minLength, maxLength } = titleSchema;
+      expect(minLength, 'createMissionSchema title must declare a minimum length').not.toBeNull();
+      expect(maxLength, 'createMissionSchema title must declare a maximum length').not.toBeNull();
+      // The declared bounds are the served bounds, not just schema metadata.
+      expect(createMissionSchema.safeParse({ title: 'x'.repeat(minLength!) }).success).toBe(true);
+      expect(createMissionSchema.safeParse({ title: 'x'.repeat(minLength! - 1) }).success).toBe(false);
+      expect(createMissionSchema.safeParse({ title: 'x'.repeat(maxLength!) }).success).toBe(true);
+      expect(createMissionSchema.safeParse({ title: 'x'.repeat(maxLength! + 1) }).success).toBe(false);
+
+      const heading = /^### POST \/habitats\/:habitatId\/missions\s*$/m.exec(doc);
+      expect(heading, 'POST /habitats/:habitatId/missions heading present in API.md').not.toBeNull();
+      const from = heading!.index;
+      const next = /^### /m.exec(doc.slice(from + heading![0].length));
+      expect(next, 'POST missions section must be bounded by a following heading').not.toBeNull();
+      const section = doc.slice(from, from + heading![0].length + next!.index);
+      const titleRow = section.split('\n').find((line) => line.startsWith('| `title` |'));
+      expect(titleRow, 'POST missions section must document a title row').toBeDefined();
+      expect(titleRow).toContain('| yes |');
+      expect(titleRow).toContain(`${minLength}-${maxLength} chars`);
     });
   });
 
