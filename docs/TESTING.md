@@ -588,7 +588,11 @@ Used by: [`perfWorkflow.test.ts`](../packages/api/src/test/perfWorkflow.test.ts)
 
 ### Vitest Configuration
 
-Vitest is configured in each package's `package.json` via the `test` script. Configuration can be extended with a `vitest.config.ts` file.
+Use each package's `test` script so its filters and build setup apply. Keep Vitest and `@vitest/coverage-v8` on the same version across the workspace.
+
+- Vitest 5 matches `-t` against the full name joined with ` > `. Interpolated strings in `$field` titles no longer include surrounding quotes. For a single test, pass its package-relative path and declaration line, e.g. `corepack pnpm --filter @orcy/api test src/test/scheduledTaskHistoryUpgrade.test.ts:260`. The build coordinator selects the file and Vitest selects the test within it.
+- Use `{ concurrent: false }` for suites that require serial execution. Mock call history clears before each test. Keep hoisted mocks at module scope and await asynchronous assertions.
+- In jsdom tests, import `@testing-library/jest-dom/vitest` for DOM matchers. Use `vi.stubGlobal` for getter-only globals such as `localStorage` and call `vi.unstubAllGlobals()` in `afterEach`.
 
 **API package (`packages/api`):**
 
