@@ -263,6 +263,9 @@ export function TaskDetailModal() {
     if (!isOpen) return;
 
     const handleKey = (e: KeyboardEvent) => {
+      // A composing Escape cancels IME composition; it must not dismiss
+      // the modal or start the dirty-draft confirmation.
+      if (e.isComposing && e.key === "Escape") return;
       if (e.key === "Escape") handleClose();
     };
     document.addEventListener("keydown", handleKey);

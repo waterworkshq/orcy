@@ -7,15 +7,25 @@ import type { Task, Agent, TaskEvent, Subtask, Task as TaskType } from "../../ty
 
 const mockOpenModal = vi.fn();
 const mockCloseModal = vi.fn();
+const mockRequestClose = vi.fn(() => Promise.resolve(true));
 
 let modalStoreState: {
   isOpen: boolean;
   selectedTaskId: string | null;
+  requestSeq?: number;
+  pending?: { seq: number; resolve: (accepted: boolean) => void } | null;
+  switchIntent?: { seq: number; taskId: string } | null;
+  draftStatus?: { dirty: boolean; saving: boolean } | null;
   openModal: typeof mockOpenModal;
   closeModal: typeof mockCloseModal;
+  requestClose?: typeof mockRequestClose;
 } = {
   isOpen: false,
   selectedTaskId: null,
+  requestSeq: 0,
+  pending: null,
+  switchIntent: null,
+  draftStatus: null,
   openModal: mockOpenModal,
   closeModal: mockCloseModal,
 };
@@ -150,6 +160,10 @@ describe("TaskDetailModal", () => {
     modalStoreState = {
       isOpen: false,
       selectedTaskId: null,
+      requestSeq: 0,
+      pending: null,
+      switchIntent: null,
+      draftStatus: null,
       openModal: mockOpenModal,
       closeModal: mockCloseModal,
     };
@@ -459,6 +473,108 @@ describe("TaskDetailModal", () => {
     });
 
     expect(mockCloseModal).toHaveBeenCalled();
+  });
+
+  // IME composition: a composing Escape cancels text composition, so the
+  // mounted modal must neither close (clean) nor start the dirty-draft
+  // confirmation. Ordinary Escape/Close/backdrop keep the guarded path.
+  it("ignores composing Escape while clean, then closes on ordinary Escape", () => {
+    modalStoreState.isOpen = true;
+    modalStoreState.selectedTaskId = "task-1";
+
+    render(<TaskDetailModal />);
+
+    act(() => {
+      vi.advanceTimersByTime(50);
+    });
+
+    const dialog = document.querySelector('[role="dialog"]')!;
+    fireEvent.keyDown(dialog, { key: "Escape", isComposing: true });
+
+    act(() => {
+      vi.advanceTimersByTime(250);
+    });
+
+    expect(mockCloseModal).not.toHaveBeenCalled();
+    expect(screen.getByText("Test Task Title")).toBeInTheDocument();
+
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    act(() => {
+      vi.advanceTimersByTime(250);
+    });
+
+    expect(mockCloseModal).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores composing Escape with a dirty draft and does not ask to confirm", () => {
+    modalStoreState.isOpen = true;
+    modalStoreState.selectedTaskId = "task-1";
+    modalStoreState.draftStatus = { dirty: true, saving: false };
+    modalStoreState.requestClose = mockRequestClose;
+
+    render(<TaskDetailModal />);
+
+    act(() => {
+      vi.advanceTimersByTime(50);
+    });
+
+    const dialog = document.querySelector('[role="dialog"]')!;
+    fireEvent.keyDown(dialog, { key: "Escape", isComposing: true });
+
+    act(() => {
+      vi.advanceTimersByTime(250);
+    });
+
+    expect(mockRequestClose).not.toHaveBeenCalled();
+    expect(mockCloseModal).not.toHaveBeenCalled();
+    expect(screen.queryByText("Unsaved changes")).not.toBeInTheDocument();
+    expect(screen.getByText("Test Task Title")).toBeInTheDocument();
+  });
+
+  it("asks to confirm on ordinary Escape with a dirty draft instead of closing directly", () => {
+    modalStoreState.isOpen = true;
+    modalStoreState.selectedTaskId = "task-1";
+    modalStoreState.draftStatus = { dirty: true, saving: false };
+    modalStoreState.requestClose = mockRequestClose;
+
+    render(<TaskDetailModal />);
+
+    act(() => {
+      vi.advanceTimersByTime(50);
+    });
+
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    act(() => {
+      vi.advanceTimersByTime(250);
+    });
+
+    expect(mockRequestClose).toHaveBeenCalledTimes(1);
+    expect(mockCloseModal).not.toHaveBeenCalled();
+  });
+
+  it("asks to confirm on Close and backdrop with a dirty draft", () => {
+    modalStoreState.isOpen = true;
+    modalStoreState.selectedTaskId = "task-1";
+    modalStoreState.draftStatus = { dirty: true, saving: false };
+    modalStoreState.requestClose = mockRequestClose;
+
+    render(<TaskDetailModal />);
+
+    act(() => {
+      vi.advanceTimersByTime(50);
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(mockRequestClose).toHaveBeenCalledTimes(1);
+
+    mockRequestClose.mockClear();
+
+    const overlay = document.querySelector('[role="dialog"]')!;
+    fireEvent.click(overlay);
+    expect(mockRequestClose).toHaveBeenCalledTimes(1);
+    expect(mockCloseModal).not.toHaveBeenCalled();
   });
 
   it("closes on backdrop click", () => {
