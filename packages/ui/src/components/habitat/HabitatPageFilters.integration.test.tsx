@@ -316,7 +316,7 @@ describe("Habitat view filters", () => {
     const { taskQueries } = mount("", { allowTasks: false });
     await screen.findByText("Alpha Mission");
     fireEvent.keyDown(document.body, { key: "/" });
-    expect(screen.getByPlaceholderText("Search features...")).toHaveFocus();
+    expect(screen.getByPlaceholderText("Search missions...")).toHaveFocus();
     switchTo("table");
     (document.activeElement as HTMLElement).blur();
     fireEvent.keyDown(document.body, { key: "/" });

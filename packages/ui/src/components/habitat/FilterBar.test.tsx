@@ -119,7 +119,7 @@ describe("FilterBar", () => {
 
   it("renders search input", () => {
     renderWithProviders(<FilterBar habitatId="board-1" />);
-    expect(screen.getByPlaceholderText("Search features...")).toBeTruthy();
+    expect(screen.getByPlaceholderText("Search missions...")).toBeTruthy();
   });
 
   it("renders the Table agent filter dropdown", () => {
@@ -485,7 +485,7 @@ describe("FilterBar", () => {
 
   it("uses default search input when no focusSearchRef provided", () => {
     renderWithProviders(<FilterBar habitatId="board-1" />);
-    const input = screen.getByPlaceholderText("Search features...");
+    const input = screen.getByPlaceholderText("Search missions...");
     expect(input).toBeTruthy();
   });
 
@@ -498,7 +498,7 @@ describe("FilterBar", () => {
   it("updates search filter on input change", () => {
     renderWithProviders(<FilterBar habitatId="board-1" />);
 
-    const input = screen.getByPlaceholderText("Search features...");
+    const input = screen.getByPlaceholderText("Search missions...");
     fireEvent.change(input, { target: { value: "hello" } });
     expect((input as HTMLInputElement).value).toBe("hello");
   });

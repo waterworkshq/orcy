@@ -347,7 +347,7 @@ describe("HabitatPage shortcut context and overlay integration", () => {
     await screen.findByText("Shortcut Context Habitat");
 
     // 1) Native board search input: typing bare shortcut keys must not cancel or trigger shortcuts.
-    const searchInput = screen.getByPlaceholderText("Search features...");
+    const searchInput = screen.getByPlaceholderText("Search missions...");
     searchInput.focus();
     for (const key of ["d", "n", "/", "?"]) {
       const ev = dispatchKeyDown(searchInput, key);
@@ -485,7 +485,7 @@ describe("HabitatPage shortcut context and overlay integration", () => {
     expect(screen.queryByTestId("dependency-graph-modal")).toBeNull();
 
     // "/" focuses FilterBar search input.
-    const searchInput = screen.getByPlaceholderText("Search features...");
+    const searchInput = screen.getByPlaceholderText("Search missions...");
     expect(document.activeElement).not.toBe(searchInput);
     const slashEv = dispatchKeyDown(document.body, "/");
     expect(slashEv.defaultPrevented).toBe(true);

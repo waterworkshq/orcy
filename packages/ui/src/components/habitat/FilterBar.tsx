@@ -217,7 +217,7 @@ export const FilterBar = React.memo(function FilterBar({
             type="text"
             value={editableParams.getAll("search").length === 1 ? editableParams.get("search")! : ""}
             onChange={(e) => updateFilter("search", e.target.value)}
-            placeholder={view === "table" ? "Search tasks..." : "Search features..."}
+            placeholder={view === "table" ? "Search tasks..." : "Search missions..."}
             className="h-9 flex-1 min-w-[200px] rounded-md border border-outline-variant bg-surface-container px-3 py-2 text-sm text-on-surface placeholder:text-on-surface-variant focus:outline-none focus:ring-2 focus:ring-primary/40 mobile-full-width"
           />
         )}
