@@ -86,7 +86,10 @@ describe('design-system.css', () => {
 
     it('.ghost-border-t has top border', () => {
       expect(css).toContain('.ghost-border-t {');
-      expect(css).toContain('border-top: 1px solid rgba(68, 72, 77, 0.3)');
+      const ruleStart = css.indexOf('.ghost-border-t {');
+      const ruleEnd = css.indexOf('}', ruleStart);
+      const ghostBorderTBlock = css.slice(ruleStart, ruleEnd);
+      expect(ghostBorderTBlock).toContain('border-top: 1px solid rgba(68, 72, 77, 0.3)');
     });
 
     it('.ghost-border-b has bottom border', () => {
