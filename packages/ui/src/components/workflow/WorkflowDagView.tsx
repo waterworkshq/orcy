@@ -55,6 +55,21 @@ const VISUAL_STATE_LABELS: Record<GateVisualState, string> = {
   failed: "Failed",
 };
 
+const NO_WORKFLOW_MESSAGE = "No active workflow attached to this mission";
+
+type WorkflowReadOutcome = "absent" | "denied" | "failed";
+
+function classifyWorkflowReadError(error: unknown): WorkflowReadOutcome {
+  const status =
+    error !== null && typeof error === "object" && "status" in error
+      ? (error as { status: unknown }).status
+      : undefined;
+  const message = error instanceof Error ? error.message : "";
+  if (status === 404 && message.includes(NO_WORKFLOW_MESSAGE)) return "absent";
+  if (status === 403) return "denied";
+  return "failed";
+}
+
 function handleSvgButtonKeyDown(e: React.KeyboardEvent, action: () => void) {
   if (e.key === "Enter" || e.key === " ") {
     e.preventDefault();
@@ -69,7 +84,7 @@ export function WorkflowDagView({ missionId, tasks, isAdmin }: WorkflowDagViewPr
   const [selectedGateId, setSelectedGateId] = useState<string | null>(null);
   const markerPrefix = useId().replace(/[^a-zA-Z0-9_-]/g, "");
 
-  const { data, isLoading, error } = useQuery({
+  const { data, isLoading, isFetching, error, refetch } = useQuery({
     queryKey: ["workflow", "mission", missionId],
     queryFn: () => api.workflows.getForMission(missionId),
     staleTime: 10 * 1000,
@@ -165,12 +180,46 @@ export function WorkflowDagView({ missionId, tasks, isAdmin }: WorkflowDagViewPr
   }
 
   if (error || !data) {
+    const outcome = error ? classifyWorkflowReadError(error) : "failed";
+
+    if (outcome === "absent") {
+      return (
+        <div
+          data-testid="workflow-dag-empty"
+          className="flex items-center justify-center rounded-md border border-dashed border-border p-8 text-sm text-muted-foreground"
+        >
+          No workflow attached to this mission.
+        </div>
+      );
+    }
+
+    if (outcome === "denied") {
+      return (
+        <div
+          data-testid="workflow-dag-denied"
+          className="flex items-center justify-center rounded-md border border-dashed border-border p-8 text-sm text-muted-foreground"
+        >
+          You need administrator access to view this workflow.
+        </div>
+      );
+    }
+
+    const message = error instanceof Error ? error.message : "Failed to load workflow.";
     return (
       <div
-        data-testid="workflow-dag-empty"
-        className="flex items-center justify-center rounded-md border border-dashed border-border p-8 text-sm text-muted-foreground"
+        data-testid="workflow-dag-error"
+        className="flex flex-col items-center justify-center gap-3 rounded-md border border-dashed border-border p-8 text-sm text-muted-foreground"
       >
-        No workflow attached to this mission.
+        <span>Failed to load workflow: {message}</span>
+        <Button
+          variant="outline"
+          size="sm"
+          loading={isFetching}
+          onClick={() => void refetch()}
+          data-testid="workflow-dag-retry"
+        >
+          Retry
+        </Button>
       </div>
     );
   }
