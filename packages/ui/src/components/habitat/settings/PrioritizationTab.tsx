@@ -123,7 +123,7 @@ const CONDITIONS: Record<string, TypeConfig<PrioritizationRuleCondition>> = {
     } as PrioritizationRuleCondition,
     describe: (c) => {
       const narrowed = c as Extract<PrioritizationRuleCondition, { type: "dependency_count" }>;
-      return `${narrowed.direction} ${narrowed.greaterThan + 1}+ deps`;
+      return `${narrowed.direction} ${Math.floor(narrowed.greaterThan) + 1}+ deps`;
     },
   },
   rejection_count: {
