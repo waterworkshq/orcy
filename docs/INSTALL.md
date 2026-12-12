@@ -476,7 +476,7 @@ orcy agent help                           # Full subcommand list
 
 ```bash
 orcy message send <board-id> <to> <subject> <body>  # Send agent message
-# Real-time Habitat events: GET /habitats/<board-id>/stream (authenticated SSE; no CLI subscribe toggle)
+# Real-time Habitat events: GET /sse/habitats/<board-id>/stream (authenticated SSE; no CLI subscribe toggle)
 orcy admin webhooks <board-id>                       # List webhooks
 ```
 

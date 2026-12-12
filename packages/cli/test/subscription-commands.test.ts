@@ -21,6 +21,7 @@ vi.mock("@orcy/shared", async (importOriginal) => {
 });
 
 import { Command } from "commander";
+import { api } from "../src/client.js";
 import { registerSubscriptionCommands } from "../src/commands/subscription.js";
 
 function createProgram() {
@@ -37,6 +38,10 @@ describe("subscription commands without served endpoints", () => {
   beforeEach(() => {
     mockPost.mockReset();
     mockPost.mockRejectedValue(new Error("API 404: Not Found"));
+    vi.mocked(api.get).mockReset();
+    vi.mocked(api.put).mockReset();
+    vi.mocked(api.patch).mockReset();
+    vi.mocked(api.delete).mockReset();
     errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     exitSpy = vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
       throw new Error(`__exit_${code}`);
@@ -57,6 +62,10 @@ describe("subscription commands without served endpoints", () => {
       ).rejects.toThrow("__exit_1");
 
       expect(mockPost).not.toHaveBeenCalled();
+      expect(api.get).not.toHaveBeenCalled();
+      expect(api.put).not.toHaveBeenCalled();
+      expect(api.patch).not.toHaveBeenCalled();
+      expect(api.delete).not.toHaveBeenCalled();
       expect(exitSpy).toHaveBeenCalledTimes(1);
       expect(exitSpy).toHaveBeenCalledWith(1);
 
@@ -64,7 +73,7 @@ describe("subscription commands without served endpoints", () => {
       const line = String(errorSpy.mock.calls[0]?.[0] ?? "");
       expect(line).not.toContain("\n");
       expect(line).toContain("does not toggle subscriptions over HTTP");
-      expect(line).toContain("GET /habitats/:id/stream");
+      expect(line).toContain("GET /sse/habitats/:id/stream");
       expect(line).toContain("orcy-cli-usage");
     },
   );

@@ -1,7 +1,7 @@
 import { withErrorHandling } from "../error-handler.js";
 
 const UNAVAILABLE =
-  "This CLI does not toggle subscriptions over HTTP. Use the served Habitat stream GET /habitats/:id/stream instead; see the installed orcy-cli-usage guide.";
+  "This CLI does not toggle subscriptions over HTTP. Use the served Habitat stream GET /sse/habitats/:id/stream instead; see the installed orcy-cli-usage guide.";
 
 /** Registers the `orcy subscription` subcommands (subscribe, unsubscribe) on the given {@link Command}. Both stay registered so existing scripts get the diagnostic below instead of an unknown-command error; neither makes a network request. */
 export function registerSubscriptionCommands(program: any) {
