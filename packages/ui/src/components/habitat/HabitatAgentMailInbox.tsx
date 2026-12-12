@@ -52,6 +52,11 @@ export function HabitatAgentMailInbox({ habitatId }: HabitatAgentMailInboxProps)
     names.set(item.agent.id, item.agent.name);
   }
 
+  const messages = mailQuery.data?.messages;
+  const total = mailQuery.data?.total;
+  const shownCount = messages?.length ?? 0;
+  const showingRecentPreview = total != null && total > shownCount;
+
   return (
     <section className="mb-5" aria-labelledby="habitat-agent-mail-heading">
       <div className="mb-2 flex items-center gap-1.5">
@@ -72,11 +77,18 @@ export function HabitatAgentMailInbox({ habitatId }: HabitatAgentMailInboxProps)
       ) : (mailQuery.data?.messages.length ?? 0) === 0 ? (
         <p className="text-xs text-muted-foreground">No agent mail in this habitat.</p>
       ) : (
-        <div className="space-y-2">
-          {mailQuery.data!.messages.map((message) => (
-            <MailRow key={message.id} message={message} names={names} />
-          ))}
-        </div>
+        <>
+          <div className="space-y-2">
+            {mailQuery.data!.messages.map((message) => (
+              <MailRow key={message.id} message={message} names={names} />
+            ))}
+          </div>
+          {showingRecentPreview && (
+            <p className="mt-2 text-[10px] text-muted-foreground">
+              Showing the {shownCount} most recent of {total} messages
+            </p>
+          )}
+        </>
       )}
     </section>
   );
