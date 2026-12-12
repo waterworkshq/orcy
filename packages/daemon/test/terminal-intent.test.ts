@@ -114,17 +114,23 @@ describe("TerminalIntentLog", () => {
   it("scrubs and caps a hand-written record before replaying it", async () => {
     const agentKey = "123e4567-e89b-12d3-a456-426614174000-0123456789abcdef0123456789abcdef";
     const daemonToken = `daemon-${"a".repeat(48)}`;
+    // An execution token has the shape of every other id: a record read back from disk cannot tell them apart.
+    const taskId = "11111111-2222-4333-8444-555555555555";
+    const someToken = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
     writeFileSync(path(), JSON.stringify([
       { ...recorded("failed", `key=${agentKey} daemon=${daemonToken}`), apiKey: "not-a-field-of-the-record" },
       recorded("completed", "x".repeat(10_001)),
       { ...recorded("released"), lastProgress: null },
+      { ...recorded("lost", `task ${taskId} ran under ${someToken}`), taskId },
     ]));
     const intents = log();
 
     // Scrubbed as soon as it is read, so nothing waits for a replay to make the record safe.
-    expect(readFileSync(path(), "utf8")).not.toContain(agentKey);
-    expect(readFileSync(path(), "utf8")).not.toContain(daemonToken);
-    expect(readFileSync(path(), "utf8")).not.toContain("not-a-field-of-the-record");
+    const stored = readFileSync(path(), "utf8");
+    expect(stored).not.toContain(agentKey);
+    expect(stored).not.toContain(daemonToken);
+    expect(stored).not.toContain(someToken);
+    expect(stored).not.toContain("not-a-field-of-the-record");
 
     const sent: unknown[] = [];
     expect(await intents.flush(async (intent) => { sent.push(terminalIntentUpdates(intent)); })).toEqual([]);
@@ -132,6 +138,8 @@ describe("TerminalIntentLog", () => {
       { status: "failed", lastProgress: "key=[REDACTED] daemon=[REDACTED]" },
       { status: "completed", lastProgress: "x".repeat(10_000) },
       { status: "released" },
+      // The record's own task id is the one a worker is told to print, so it stays.
+      { status: "lost", lastProgress: `task ${taskId} ran under [REDACTED]` },
     ]);
   });
 });

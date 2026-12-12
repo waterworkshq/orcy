@@ -82,13 +82,28 @@ export function retainedProgress(
     : undefined;
 }
 
+/** The shape of an execution token — and of every other id a worker may print. */
+const ID_SHAPE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+
 /**
- * The record as this module keeps it, whether it was just retained or read
- * back from disk: only the fields it needs, with its progress sanitized.
+ * The progress of a record read back from disk. That record no longer knows its
+ * claim's execution token, and the token has the shape of every other id, so
+ * there any id in that shape goes except the record's own task and session ids,
+ * the ones a worker is told to print. Whatever else was an id is lost from the
+ * progress text; a record this module wrote was already scrubbed exactly.
  */
-function sanitized(intent: TerminalIntent, executionToken?: string): TerminalIntent {
+function replayedProgress(intent: TerminalIntent): string | undefined {
+  const own = [intent.taskId, intent.sessionId];
+  // Credentials first: an agent key starts with an id in the token's shape.
+  return typeof intent.lastProgress === "string"
+    ? redact(intent.lastProgress).replace(ID_SHAPE, (id) => (own.includes(id) ? id : "[REDACTED]"))
+        .slice(0, API_LAST_PROGRESS_LIMIT)
+    : undefined;
+}
+
+/** The record as this module keeps it: only the fields it needs, with its progress sanitized. */
+function normalized(intent: TerminalIntent, lastProgress: string | undefined): TerminalIntent {
   const { sessionId, taskId, status, recordedAt } = intent;
-  const lastProgress = retainedProgress(intent.lastProgress, executionToken);
   return { sessionId, taskId, status, recordedAt, ...(lastProgress === undefined ? {} : { lastProgress }) };
 }
 
@@ -138,7 +153,7 @@ export class TerminalIntentLog {
     status: SessionStatus,
     lastProgress?: string | null,
     executionToken?: string,
-  ): string | null | undefined {
+  ): string | undefined {
     const progress = retainedProgress(lastProgress, executionToken);
     if (status === "starting" || status === "running") return progress;
     // A session's own earlier record is replaced, never duplicated.
@@ -147,13 +162,10 @@ export class TerminalIntentLog {
     if (this.intents.length >= MAX_TERMINAL_INTENTS && oldest) {
       this.giveUp(oldest, `only ${MAX_TERMINAL_INTENTS} outcomes are kept and a newer one arrived`);
     }
-    const intent = sanitized({
-      sessionId,
-      taskId,
-      status,
-      recordedAt: new Date(this.now()).toISOString(),
-      ...(progress === undefined ? {} : { lastProgress: progress }),
-    });
+    const intent = normalized(
+      { sessionId, taskId, status, recordedAt: new Date(this.now()).toISOString() },
+      progress,
+    );
     this.intents = [...this.intents, intent];
     if (this.save(this.intents)) return progress;
     this.intents.pop();
@@ -268,7 +280,7 @@ export class TerminalIntentLog {
       );
     }
     // Whatever wrote the file, what is replayed from it is redacted and capped like a fresh record.
-    this.intents = loaded.map((intent) => sanitized(intent));
+    this.intents = loaded.map((intent) => normalized(intent, replayedProgress(intent)));
     if (JSON.stringify(this.intents) !== JSON.stringify(loaded)) this.save(this.intents);
     for (const intent of this.intents) {
       if (this.now() - Date.parse(intent.recordedAt) >= TERMINAL_INTENT_RETENTION_MS) {
