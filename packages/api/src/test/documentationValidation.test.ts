@@ -400,6 +400,8 @@ describe('Documentation validation', () => {
       for (const command of registerCommands) {
         expect(command, 'every standalone register example must pass --api-url').toContain('--api-url');
       }
+      // Explicit standalone form (own line or bare code span), also captured above.
+      expect(cliSection).not.toMatch(/^\s*`?orcy daemon register`?\s*$/m);
     });
 
     it('documents the registration token credential as the CLI accepts it', () => {
@@ -423,8 +425,8 @@ describe('Documentation validation', () => {
       // stale URLs behind hardcoded literals.
       const serveSource = readRootFile('packages/cli/src/commands/serve.ts');
       const daemonSource = readRootFile('packages/cli/src/commands/daemon.ts');
-      expect(serveSource).toContain('.option("--port <port>", "Port to listen on", "4000")');
-      expect(daemonSource).toContain('process.env.ORCY_API_URL ?? "http://localhost:3000"');
+      expect(serveSource).toMatch(/\.option\(\s*"--port <port>",\s*"Port to listen on",\s*"4000"\s*\)/);
+      expect(daemonSource).toMatch(/process\.env\.ORCY_API_URL\s*\?\?\s*"http:\/\/localhost:3000"/);
     });
 
     it('keeps the README register example on the installer URL', () => {
