@@ -395,6 +395,9 @@ describe('Documentation validation', () => {
     });
 
     it('never teaches a bare register without --api-url', () => {
+      // Deliberately strict within this setup section: any register mention
+      // without --api-url fails, including prose. Name the command only with
+      // its URL here (see the PR description's editor note).
       const registerCommands = cliSection.match(/orcy daemon register[^\n`]*/g) ?? [];
       expect(registerCommands.length).toBeGreaterThan(0);
       for (const command of registerCommands) {
