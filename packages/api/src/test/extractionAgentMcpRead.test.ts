@@ -15,6 +15,9 @@
  * 6. Aggregate-only findings excluded (predicate filters visibility_ceiling).
  * 7. Schema exposes no mutating action (verified in MCP dispatch test).
  * 8. This test IS the production dispatch integration proof.
+ * 9. `maxAgeSeconds` is bounded at ten years (the human-route ceiling):
+ *    the accepted maximum filters, above it is a typed 400, and an omitted
+ *    or small valid age keeps its existing selection.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import Fastify, { type FastifyInstance } from "fastify";
@@ -113,10 +116,12 @@ function insertFinding(opts: {
   caveats?: string[];
   /** Task ID to create a resolvable task-lifecycle citation. Required for findings that should pass citation re-resolution. */
   resolvableTaskId?: string;
+  lastSeenAt?: string;
 }): string {
   const db = getDb();
   const findingId = uuid();
   const now = new Date().toISOString();
+  const seenAt = opts.lastSeenAt ?? now;
   const attemptId = `att-${uuid()}`;
 
   db.insert(extractedFindings).values({
@@ -141,8 +146,8 @@ function insertFinding(opts: {
     evidenceDigest: `ed-${uuid()}`,
     status: opts.status ?? "accepted",
     decisionVersion: 1,
-    firstSeenAt: now,
-    lastSeenAt: now,
+    firstSeenAt: seenAt,
+    lastSeenAt: seenAt,
     occurrenceCount: 1,
     caveats: opts.caveats ?? [],
   }).run();
@@ -711,5 +716,86 @@ describe("Learning Loop agent MCP read surface — production dispatch integrati
     expect(list.statusCode).toBe(200);
     expect(JSON.parse(list.body).findings).toHaveLength(0);
     expect(get.statusCode).toBe(404);
+  });
+
+  // -------------------------------------------------------------------------
+  // Gate 9: maxAgeSeconds upper bound (ten years, as on the human route)
+  // -------------------------------------------------------------------------
+
+  const MAX_AGE_SECONDS = 10 * 365 * 24 * 60 * 60;
+
+  function setupAgeFixture() {
+    const fix = setupHabitat({ id: "hab-AGE", agentName: "Agent AGE", taskStatus: "claimed" });
+    const twoHoursAgo = new Date(Date.now() - 7200 * 1000).toISOString();
+    insertFinding({
+      habitatId: fix.habitatId,
+      subject: "fresh finding",
+      scopeRefs: [{ scopeType: "task", scopeId: fix.taskId }],
+      resolvableTaskId: fix.taskId,
+    });
+    insertFinding({
+      habitatId: fix.habitatId,
+      subject: "old finding",
+      lastSeenAt: twoHoursAgo,
+      scopeRefs: [{ scopeType: "task", scopeId: fix.taskId }],
+      resolvableTaskId: fix.taskId,
+    });
+    return fix;
+  }
+
+  function listForAge(fix: HabitatFixture, query: string) {
+    return app.inject({
+      method: "GET",
+      url: `/habitats/${fix.habitatId}/extraction/agent/findings?taskId=${fix.taskId}${query}`,
+      headers: { "x-agent-api-key": fix.apiKey },
+    });
+  }
+
+  it("gate 9: omitted maxAgeSeconds keeps the existing selection", async () => {
+    const fix = setupAgeFixture();
+
+    const res = await listForAge(fix, "");
+
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body).findings.map((f: { subject: string }) => f.subject).toSorted()).toEqual([
+      "fresh finding",
+      "old finding",
+    ]);
+  });
+
+  it("gate 9: a small valid maxAgeSeconds still filters on lastSeenAt", async () => {
+    const fix = setupAgeFixture();
+
+    const res = await listForAge(fix, "&maxAgeSeconds=3600");
+
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body).findings.map((f: { subject: string }) => f.subject)).toEqual([
+      "fresh finding",
+    ]);
+  });
+
+  it("gate 9: the accepted maximum maxAgeSeconds returns 200 and filters", async () => {
+    const fix = setupAgeFixture();
+
+    const res = await listForAge(fix, `&maxAgeSeconds=${MAX_AGE_SECONDS}`);
+
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body).findings.map((f: { subject: string }) => f.subject).toSorted()).toEqual([
+      "fresh finding",
+      "old finding",
+    ]);
+  });
+
+  it("gate 9: maxAgeSeconds above the bound returns the typed 400 validation response", async () => {
+    const fix = setupAgeFixture();
+
+    for (const value of [`${MAX_AGE_SECONDS + 1}`, String(Number.MAX_SAFE_INTEGER), "99999999999999999999"]) {
+      const res = await listForAge(fix, `&maxAgeSeconds=${value}`);
+
+      expect(res.statusCode, value).toBe(400);
+      const body = JSON.parse(res.body);
+      expect(body.code, value).toBe("VALIDATION_ERROR");
+      expect(body.error, value).toBe("Validation failed");
+    }
   });
 });

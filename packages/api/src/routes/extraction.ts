@@ -105,10 +105,11 @@ const reviewQueueQuerySchema = z.object({
 });
 
 /**
- * Upper bound for the human max-age filter — ten years, the same ceiling the
- * MCP `orcy_learning` tool applies (`packages/mcp/src/tools/learning.ts`).
- * It also keeps the service's cutoff inside the JavaScript Date range, so an
- * out-of-range value is a typed 400 instead of an invalid-date 500.
+ * Upper bound for the human and agent max-age filters — ten years, the same
+ * ceiling the MCP `orcy_learning` tool applies
+ * (`packages/mcp/src/tools/learning.ts`). It also keeps the service's cutoff
+ * inside the JavaScript Date range, so an out-of-range value is a typed 400
+ * instead of an invalid-date 500.
  */
 const MAX_FINDINGS_AGE_SECONDS = 10 * 365 * 24 * 60 * 60;
 
@@ -136,7 +137,7 @@ const agentFindingsQuerySchema = z.object({
   taskId: z.string().min(1),
   findingType: z.string().optional(),
   domain: z.string().optional(),
-  maxAgeSeconds: z.coerce.number().int().positive().optional(),
+  maxAgeSeconds: z.coerce.number().int().positive().max(MAX_FINDINGS_AGE_SECONDS).optional(),
   limit: z.coerce.number().int().min(1).max(25).optional(),
   maxChars: z.coerce.number().int().positive().optional(),
 });
