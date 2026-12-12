@@ -7,7 +7,7 @@
  * (readonly-database failures). This gate spawns two REAL concurrent
  * invocations of the staged suite — the second staggered ~2s so its module
  * load lands mid-run of the first, the historical collision window — and
- * accepts only BOTH passing 19/19 with no residue in the constant parent.
+ * requires both full suites to pass, overlap in time and leave no residue.
  *
  * Excluded from the default suite (package.json --exclude, perfWorkflow
  * precedent; runs as `test:staged-overlap`) because it costs ~2x the staged
@@ -15,7 +15,8 @@
  * never this one. No child_process mocking anywhere.
  */
 import { spawn } from "node:child_process";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, expect, vi } from "vitest";
 
@@ -35,9 +36,9 @@ interface ChildResult {
   stderr: string;
 }
 
-function runStagedSuite(): Promise<ChildResult> {
+function runStagedSuite(report: string): Promise<ChildResult> {
   return new Promise((resolve, reject) => {
-    const child = spawn("corepack", ["pnpm", "exec", "vitest", "run", STAGED_FILE], {
+    const child = spawn("corepack", ["pnpm", "exec", "vitest", "run", STAGED_FILE, "--reporter=json", "--outputFile", report], {
       cwd: PACKAGE_ROOT,
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -54,28 +55,43 @@ function runStagedSuite(): Promise<ChildResult> {
   });
 }
 
+function readSuite(report: string) {
+  const result = JSON.parse(readFileSync(report, "utf8"));
+  expect(result.success).toBe(true);
+  expect(result.testResults).toHaveLength(1);
+  const [suite] = result.testResults;
+  expect(suite.name).toBe(join(PACKAGE_ROOT, STAGED_FILE));
+  // Preserve the current coverage floor while allowing new cases.
+  expect(result.numTotalTests).toBeGreaterThanOrEqual(24);
+  expect(result.numPassedTests).toBe(result.numTotalTests);
+  expect(suite.assertionResults).toHaveLength(result.numTotalTests);
+  const names = suite.assertionResults.map((test: { status: string; fullName: string }) => {
+    expect(test.status, test.fullName).toBe("passed");
+    return test.fullName;
+  });
+  return { names, start: suite.startTime, end: suite.endTime };
+}
+
 describe("staged enforcement two-process overlap gate", () => {
-  it("two overlapping invocations both pass 19/19 and leave no residue", async () => {
-    const first = runStagedSuite();
-    await new Promise((resolve) => setTimeout(resolve, STAGGER_MS));
-    const second = runStagedSuite();
+  it("runs the complete staged suite twice concurrently and leaves no residue", async () => {
+    const reports = mkdtempSync(join(tmpdir(), "orcy-overlap-"));
+    try {
+      const paths = [join(reports, "first.json"), join(reports, "second.json")];
+      const first = runStagedSuite(paths[0]);
+      await new Promise((resolve) => setTimeout(resolve, STAGGER_MS));
+      const results = await Promise.all([first, runStagedSuite(paths[1])]);
+      for (const [index, result] of results.entries()) {
+        expect(result.code, `child ${index + 1}: ${result.stderr.slice(-2000)} ${result.stdout.slice(-2000)}`).toBe(0);
+      }
 
-    const [firstResult, secondResult] = await Promise.all([first, second]);
+      const residue = existsSync(PARENT_DIR) ? readdirSync(PARENT_DIR) : [];
+      expect(residue, "stale entries left in .test-staged-enforcement").toEqual([]);
 
-    for (const [label, result] of [
-      ["first", firstResult],
-      ["second", secondResult],
-    ] as const) {
-      expect(
-        result.code,
-        `${label} child exited non-zero; stderr tail: ${result.stderr.slice(-2_000)}`,
-      ).toBe(0);
-      expect(result.stdout, `${label} child summary`).toContain("19 passed");
+      const [a, b] = paths.map(readSuite);
+      expect(a.names).toEqual(b.names);
+      expect(Math.max(a.start, b.start)).toBeLessThan(Math.min(a.end, b.end));
+    } finally {
+      rmSync(reports, { recursive: true, force: true });
     }
-
-    // The constant parent holds no residue once both invocations finished:
-    // each tore down only its own run-* directory.
-    const residue = existsSync(PARENT_DIR) ? readdirSync(PARENT_DIR).length : 0;
-    expect(residue, "stale entries left in .test-staged-enforcement").toBe(0);
   });
 });
