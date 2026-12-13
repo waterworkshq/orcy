@@ -3,7 +3,7 @@
  *
  * Exercises the finalized production HTTP application against disposable
  * native SQLite, including exact Task/Mission comment ownership for duplicate
- * Task titles and the legacy v2 compatibility controls.
+ * Task titles, column policy fidelity, and the legacy v2 compatibility controls.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -14,7 +14,7 @@ import jwt from "jsonwebtoken";
 import { eq } from "drizzle-orm";
 
 import { closeDb, getDb, initDb } from "../db/index.js";
-import { habitats, importAttempts, missionComments, missions, taskComments, tasks, users } from "../db/schema/index.js";
+import { columns, habitats, importAttempts, missionComments, missions, taskComments, tasks, users } from "../db/schema/index.js";
 import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
 import { getJwtSecret } from "../middleware/jwt-verification.js";
 import * as commentRepo from "../repositories/comment.js";
@@ -30,6 +30,7 @@ import * as teamRepo from "../repositories/team.js";
 import * as templateRepo from "../repositories/template.js";
 import { createHabitat } from "../services/habitatService.js";
 import { exportHabitatManifest } from "../services/habitatManifestExporter.js";
+import type { HabitatImportManifest } from "../services/importManifest/types.js";
 
 let app: HttpRuntimeHandle;
 let tempDir: string;
@@ -151,6 +152,15 @@ async function replaceHabitat(habitatId: string, payload: unknown) {
     headers: authHeader,
     payload: payload as Record<string, unknown>,
   });
+}
+
+function readColumnPolicies(habitatId: string) {
+  return getDb()
+    .select({ name: columns.name, autoAdvance: columns.autoAdvance, requiresClaim: columns.requiresClaim })
+    .from(columns)
+    .where(eq(columns.habitatId, habitatId))
+    .orderBy(columns.order)
+    .all();
 }
 
 beforeEach(async () => {
@@ -423,6 +433,118 @@ describe("served replacement-declared v3 Habitat export", () => {
       name: before.target.name,
       updatedAt: before.target.updatedAt,
     });
+  });
+});
+
+describe("served Habitat replacement column policies", () => {
+  it.each(["v3 replacement", "default v2"] as const)("round-trips explicit column policies through %s", async (format) => {
+    const { habitat } = createHabitat({ name: "Column policy source", defaultColumns: true });
+    const [todo, inProgress] = habitatRepo.getHabitatWithColumnsAndTasks(habitat.id)!.columns;
+    getDb().update(columns).set({ autoAdvance: true, requiresClaim: true }).where(eq(columns.id, todo!.id)).run();
+    getDb().update(columns).set({ autoAdvance: false, requiresClaim: false }).where(eq(columns.id, inProgress!.id)).run();
+    const sourcePolicies = readColumnPolicies(habitat.id);
+    expect(sourcePolicies.slice(0, 2)).toEqual([
+      { name: "Todo", autoAdvance: true, requiresClaim: true },
+      { name: "In Progress", autoAdvance: false, requiresClaim: false },
+    ]);
+
+    const replacement = format === "v3 replacement";
+    const targetId = replacement ? createTarget() : null;
+    if (targetId) expect(readColumnPolicies(targetId)).not.toEqual(sourcePolicies);
+    const exported = await getExport(habitat.id, replacement ? "?format=v3&mode=replacement" : "");
+    expect(exported.statusCode, exported.body).toBe(200);
+    const artifact = exported.json();
+    expect(artifact.version).toBe(replacement ? 3 : 2);
+    const exportedColumns = replacement ? artifact.domains.columns.data : artifact.habitat.columns;
+    expect.soft(exportedColumns).toMatchObject(sourcePolicies);
+
+    const imported = targetId
+      ? await replaceHabitat(targetId, artifact)
+      : await app.inject({ method: "POST", url: "/api/habitats/import", headers: authHeader, payload: artifact });
+    expect(imported.statusCode, imported.body).toBe(201);
+    const receipt = imported.json();
+    expect(receipt).toMatchObject({ outcome: "published", habitatId: targetId ?? expect.any(String) });
+    expect(receipt.habitatId).not.toBe(habitat.id);
+    expect(readColumnPolicies(receipt.habitatId)).toEqual(sourcePolicies);
+  });
+
+  it("uses the existing defaults for older v3 artifacts with omitted column policies", async () => {
+    const { habitat } = createHabitat({ name: "Older v3 column policy source", defaultColumns: true });
+    const exported = await getExport(habitat.id, "?format=v3&mode=replacement");
+    expect(exported.statusCode, exported.body).toBe(200);
+    const artifact = exported.json<HabitatImportManifest>();
+    const oldColumns = artifact.domains.columns!.data;
+    for (const column of oldColumns) {
+      delete column.autoAdvance;
+      delete column.requiresClaim;
+    }
+
+    const targetId = createTarget();
+    const expected = oldColumns.map(({ name }) => ({ name, autoAdvance: false, requiresClaim: true }));
+    expect(readColumnPolicies(targetId)).not.toEqual(expected);
+    const imported = await replaceHabitat(targetId, artifact);
+    expect(imported.statusCode, imported.body).toBe(201);
+    expect(imported.json()).toMatchObject({ outcome: "published", habitatId: targetId });
+    expect(readColumnPolicies(targetId)).toEqual(expected);
+  });
+
+  it.each([
+    [1, "autoAdvance", "false"],
+    [1, "requiresClaim", 0],
+    [2, "autoAdvance", null],
+    [2, "requiresClaim", "false"],
+  ] as const)("rejects malformed v%i %s before reserving an import", async (version, field, value) => {
+    const { habitat } = createHabitat({ name: "Legacy policy source", defaultColumns: true });
+    const exported = await getExport(habitat.id, "");
+    expect(exported.statusCode).toBe(200);
+    const { exportedAt, habitat: data } = exported.json();
+    data.columns[0][field] = value;
+    const payload = version === 1 ? { version, exportedAt, board: data } : { version, exportedAt, habitat: data };
+    const targetId = createTarget();
+    const state = () => ({
+      habitats: getDb().select().from(habitats).all(),
+      columns: getDb().select().from(columns).all(),
+      attempts: getDb().select().from(importAttempts).all(),
+    });
+    const before = state();
+    for (const url of ["/api/habitats/import", `/api/v1/habitats/${targetId}/import`]) {
+      const response = await app.inject({ method: "POST", url, headers: authHeader, payload });
+      expect(response.statusCode).toBe(422);
+      expect(response.json()).toMatchObject({
+        code: "INVALID_LEGACY_COLUMN_POLICY",
+        error: `columns[0].${field} must be a boolean when present`,
+      });
+      expect(state()).toEqual(before);
+    }
+  });
+
+  it.each(["false", 0, null])("rejects malformed column policies (%j) before replacing destination rows", async (value) => {
+    const { habitat } = createHabitat({ name: "Malformed policy source", defaultColumns: true });
+    const exported = await getExport(habitat.id, "?format=v3&mode=replacement");
+    expect(exported.statusCode, exported.body).toBe(200);
+    const artifact = exported.json();
+    Object.assign(artifact.domains.columns.data[0], { autoAdvance: value, requiresClaim: value });
+
+    const targetId = createTarget();
+    const readTarget = () => ({
+      habitat: habitatRepo.getHabitatWithColumnsAndTasks(targetId),
+      missions: getDb().select().from(missions).where(eq(missions.habitatId, targetId)).all(),
+      tasks: getDb().select().from(tasks).all(),
+    });
+    const before = readTarget();
+    const rejected = await replaceHabitat(targetId, artifact);
+    expect.soft(rejected.statusCode, rejected.body).toBe(422);
+    expect.soft(readTarget()).toEqual(before);
+    expect(rejected.json()).toMatchObject({
+      outcome: "rejected_preflight",
+      importAttemptId: artifact.manifestId,
+      errors: [
+        { field: "columns.0.autoAdvance", code: "invalid_auto_advance" },
+        { field: "columns.0.requiresClaim", code: "invalid_requires_claim" },
+      ],
+    });
+    expect(getDb().select().from(importAttempts).where(eq(importAttempts.id, artifact.manifestId)).get()?.state)
+      .toBe("rejected");
   });
 });
 

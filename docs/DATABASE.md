@@ -272,6 +272,11 @@ The diagram below is illustrative, not a full catalog; the [Schema Index](#schem
 **Constraints:** `UNIQUE(habitat_id, order)`
 **Indexes:** `idx_columns_habitat_id`, `idx_columns_next`
 
+V3 Habitat exports carry `auto_advance` and `requires_claim` as the boolean
+fields `autoAdvance` and `requiresClaim` on each entry in
+`domains.columns.data`. V3 replacement imports store both explicit values
+and use the existing column defaults when either field is omitted.
+
 #### `missions`
 
 The habitat-level cards. Missions flow through columns and contain tasks. Mission status is auto-derived from child task states.

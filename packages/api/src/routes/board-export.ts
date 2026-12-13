@@ -7,7 +7,7 @@ import { exportQuerySchema, importHabitatSchema } from "../models/schemas.js";
 import { requireHabitatAccess } from "../middleware/team.js";
 import * as anomalyService from "../services/anomalyService.js";
 import { redactSensitiveHeaders } from "../config/integrationSecurity.js";
-import { notFound, badRequest, conflictWithCode, forbidden } from "../errors.js";
+import { notFound, badRequest, conflictWithCode, forbidden, unprocessableEntity } from "../errors.js";
 import { getDb } from "../db/index.js";
 import { getHabitatById } from "../repositories/habitat.js";
 import type { ImportAttemptRow } from "../repositories/importAttempts.js";
@@ -20,7 +20,7 @@ import {
   type PrepareImportOutcome,
   type PreparedImport,
 } from "../services/importManifest/preflightImport.js";
-import { AmbiguousLegacyTitleError } from "../services/importManifest/legacyAdapter.js";
+import { AmbiguousLegacyTitleError, InvalidLegacyColumnPolicyError } from "../services/importManifest/legacyAdapter.js";
 import { publishImportAggregateWithClient } from "../services/importManifest/importPublication.js";
 import type { HabitatImportManifest } from "../services/importManifest/types.js";
 import {
@@ -299,6 +299,9 @@ async function handleManifestImportRequest(
       auditSource,
     });
   } catch (err) {
+    if (err instanceof InvalidLegacyColumnPolicyError) {
+      throw unprocessableEntity(err.message, "INVALID_LEGACY_COLUMN_POLICY");
+    }
     if (err instanceof AmbiguousLegacyTitleError) {
       throw ambiguousLegacyTitleErrorToAppError(err);
     }

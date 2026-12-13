@@ -475,6 +475,12 @@ ownership even when Tasks share a title. Legacy v2 title-based comments keep
 their existing import behavior, including the ambiguous-title refusal; use
 v3 when comment ownership must survive duplicate titles.
 
+Each column in `domains.columns.data` carries the source's `autoAdvance` and
+`requiresClaim` values as booleans, including explicit `false`. The fields
+are optional on v3 import. When omitted, `autoAdvance` defaults to `false`
+and `requiresClaim` defaults to `true`. Non-boolean values fail preflight
+with `422` before any Habitat data is replaced.
+
 For v3, `include` selects portable domains without inventing destructive
 empty domains: `missions` selects Missions, Tasks, subtasks, dependencies,
 and comments; `comments` selects comments; `columns` and `templates` select
@@ -548,6 +554,10 @@ first response as well as retries. Access denial returns `403` and a missing
 Habitat or missing published Habitat link returns `404`. If access changes
 during publication, withholding the receipt does not undo a committed import.
 Before a new Habitat exists, only the original importer can reuse the attempt.
+
+Both import routes reject a non-boolean `autoAdvance` or `requiresClaim` on
+a legacy v1/v2 column with `422 INVALID_LEGACY_COLUMN_POLICY` before reserving
+an attempt. Omitted fields retain their existing legacy defaults.
 
 For legacy v1/v2 imports on both this route and `POST /habitats/:id/import`, the
 attempt identity combines the parsed legacy content, import mode, replacement
@@ -654,8 +664,9 @@ target access and the same manifest, as described under
 Use a served v3 manifest with `mode: "replacement"` for the supported portable
 round trip, including dependencies, checklist subtasks, and exact Task and
 Mission comments. This preserves the portable structural state; it is not a
-complete Habitat clone. Column `autoAdvance` and `requiresClaim` behavior is
-not carried and returns to schema defaults. Template `tasksTemplate` and
+complete Habitat clone. Replacement preserves the exported column policies.
+Older artifacts that omit `autoAdvance` or `requiresClaim` use the default
+for that field (`false` or `true`, respectively). Template `tasksTemplate` and
 `workflowTemplate` definitions are not carried. Task and Mission execution
 state resets under the import rules. Replacement uses the existing v3 replacement identity
 behavior: `identityPolicy: "remap"` allocates fresh IDs while retaining the

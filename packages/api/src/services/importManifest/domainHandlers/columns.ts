@@ -13,6 +13,7 @@
  *   - Column `name`s are UNIQUE within the manifest (the v0.31 silent-
  *     overwrite prevention, now explicit).
  *   - Each column's `order` is a non-negative integer.
+ *   - `autoAdvance` and `requiresClaim`, when present, are booleans.
  *   - `nextColumnName`, when present, resolves against the declared column
  *     name set (the single-link chain — the v0.31 preflight's core rule).
  *   - A terminal column (`isTerminal: true`) SHOULD NOT carry a
@@ -232,6 +233,28 @@ export function validateColumns(
           "invalid_is_terminal",
           `columns[${i}].isTerminal must be a boolean`,
           { actual: typeof e.isTerminal, fieldPath: [...fieldPathBase, "isTerminal"] },
+        ),
+      );
+    }
+
+    if (e.autoAdvance !== undefined && typeof e.autoAdvance !== "boolean") {
+      errs.push(
+        domainError(
+          "columns",
+          "invalid_auto_advance",
+          `columns[${i}].autoAdvance must be a boolean when present`,
+          { actual: typeof e.autoAdvance, fieldPath: [...fieldPathBase, "autoAdvance"] },
+        ),
+      );
+    }
+
+    if (e.requiresClaim !== undefined && typeof e.requiresClaim !== "boolean") {
+      errs.push(
+        domainError(
+          "columns",
+          "invalid_requires_claim",
+          `columns[${i}].requiresClaim must be a boolean when present`,
+          { actual: typeof e.requiresClaim, fieldPath: [...fieldPathBase, "requiresClaim"] },
         ),
       );
     }

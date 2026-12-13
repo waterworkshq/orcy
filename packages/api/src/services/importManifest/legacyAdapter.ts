@@ -117,6 +117,13 @@ export class UnknownManifestVersion extends Error {
   }
 }
 
+export class InvalidLegacyColumnPolicyError extends Error {
+  constructor(index: number, field: "autoAdvance" | "requiresClaim") {
+    super(`columns[${index}].${field} must be a boolean when present`);
+    this.name = "InvalidLegacyColumnPolicyError";
+  }
+}
+
 /**
  * Thrown by {@link adaptV1} / {@link adaptV2} when the B3 ambiguity detector
  * ({@link detectAmbiguousTitleRefs}) finds any title-keyed references that
@@ -671,11 +678,7 @@ function adaptHabitatSettings(
   };
 }
 
-/**
- * Adapts the v2 columns array to v3 {@link ColumnPortable} shape. v2 column
- * policy fields (`autoAdvance`, `requiresClaim`) have no slot in v3
- * ColumnPortable — dropped with a per-column warning (explicit over silent).
- */
+/** Preserve legacy boolean policies and default missing values on older exports. */
 function adaptColumns(columnsRaw: unknown, warnings: string[]): ColumnPortable[] {
   const arr = asArray(columnsRaw);
   if (!arr) return [];
@@ -697,17 +700,13 @@ function adaptColumns(columnsRaw: unknown, warnings: string[]): ColumnPortable[]
     const nextColumnName = asNullableString(col.nextColumnName) ?? null;
     const isTerminal = asBoolean(col.isTerminal) ?? false;
 
-    // C4 absorption: column policy fields not portable to v3 ColumnPortable.
+    for (const field of ["autoAdvance", "requiresClaim"] as const) {
+      if (col[field] !== undefined && typeof col[field] !== "boolean") {
+        throw new InvalidLegacyColumnPolicyError(i, field);
+      }
+    }
     const autoAdvance = asBoolean(col.autoAdvance);
     const requiresClaim = asBoolean(col.requiresClaim);
-    const droppedPolicyFields: string[] = [];
-    if (autoAdvance === true) droppedPolicyFields.push("autoAdvance=true");
-    if (requiresClaim === true) droppedPolicyFields.push("requiresClaim=true");
-    if (droppedPolicyFields.length > 0) {
-      warnings.push(
-        `column '${name}': policy fields (${droppedPolicyFields.join(", ")}) not portable to v3 ColumnPortable — dropped`,
-      );
-    }
 
     out.push({
       sourceId,

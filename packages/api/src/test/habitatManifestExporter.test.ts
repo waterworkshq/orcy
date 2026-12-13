@@ -525,7 +525,7 @@ describe("exportHabitatManifest — per-domain emission shape", () => {
     expect(Array.isArray(env.data.settings)).toBe(false);
   });
 
-  it("columns envelope matches ColumnPortable[] (drops autoAdvance/requiresClaim; color:null drift)", () => {
+  it("columns envelope matches ColumnPortable[] and carries column policy flags", () => {
     const cols = manifest.domains.columns!.data;
     expect(cols.length).toBe(4);
     const todo = cols.find((c) => c.name === "Todo")!;
@@ -535,13 +535,14 @@ describe("exportHabitatManifest — per-domain emission shape", () => {
     expect(todo.color).toBeNull();
     expect(todo.wipLimit).toBeNull();
     expect(todo.isTerminal).toBe(false);
-    // Drift: autoAdvance/requiresClaim are NOT emitted (ColumnPortable has
-    // no slots for them).
-    expect("autoAdvance" in todo).toBe(false);
-    expect("requiresClaim" in todo).toBe(false);
+    expect(todo.autoAdvance).toBe(false);
+    expect(todo.requiresClaim).toBe(false);
     // Object carries exactly the ColumnPortable field set.
     expect(Object.keys(todo).toSorted()).toEqual(
-      ["sourceId", "name", "order", "color", "wipLimit", "nextColumnName", "isTerminal"].toSorted(),
+      [
+        "sourceId", "name", "order", "color", "wipLimit", "nextColumnName", "isTerminal",
+        "autoAdvance", "requiresClaim",
+      ].toSorted(),
     );
   });
 

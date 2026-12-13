@@ -929,7 +929,7 @@ describe("Edge cases", () => {
       }),
     );
     const col = adapted.manifest.domains.columns?.data[0];
-    // v3 ColumnPortable now carries autoAdvance/requiresClaim (IMP-2 fix).
+    expect(adapted.warnings).not.toContainEqual(expect.stringContaining("column 'Auto': policy fields"));
     expect(col?.autoAdvance).toBe(true);
     expect(col?.requiresClaim).toBe(true);
   });
