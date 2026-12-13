@@ -1178,6 +1178,7 @@ export default {
                   "0092_mission_only_template_receipts",
                   "0093_automation_event_approval",
                   "0094_audit_export_artifact_identity",
+                  "0095_human_session_version",
                 ]),
               },
             });

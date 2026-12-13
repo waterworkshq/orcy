@@ -1,5 +1,8 @@
 import type { FastifyRequest } from 'fastify';
 import jwt from 'jsonwebtoken';
+import { eq } from 'drizzle-orm';
+import { getDb } from '../db/index.js';
+import { humanSessionVersions } from '../db/schema/user.js';
 
 let _jwtSecret: string | undefined;
 
@@ -18,11 +21,35 @@ export function getJwtSecret(): string {
   return 'dev-secret-change-in-production';
 }
 
-export interface JwtUser {
+export interface HumanSession {
   id: string;
+  sessionVersion: number;
+}
+
+export interface JwtUser extends HumanSession {
   username: string;
   role: string;
   type: 'human';
+}
+
+export function isHumanSessionCurrent({ id, sessionVersion }: HumanSession): boolean {
+  const row = getDb()
+    .select({ version: humanSessionVersions.version })
+    .from(humanSessionVersions)
+    .where(eq(humanSessionVersions.userId, id))
+    .get();
+  return (row?.version ?? 0) === sessionVersion;
+}
+
+export function issueHumanToken(
+  user: Pick<JwtUser, 'id' | 'username' | 'role' | 'sessionVersion'>,
+  expiresIn: '24h' | '30s',
+): string {
+  return jwt.sign(
+    { sub: user.id, username: user.username, role: user.role, sessionVersion: user.sessionVersion },
+    getJwtSecret(),
+    { expiresIn, issuer: 'orcy' },
+  );
 }
 
 export interface ExtractJwtOptions {
@@ -54,30 +81,43 @@ export function extractAndVerifyJwt(
 
   if (!token) return { error: { message: 'Missing authentication token' } };
 
+  let payload: string | jwt.JwtPayload;
   try {
-    const payload = jwt.verify(token, getJwtSecret(), {
+    payload = jwt.verify(token, getJwtSecret(), {
       issuer: 'orcy',
       clockTolerance: 30,
-    }) as Record<string, unknown>;
-
-    if (maxQueryTokenAgeSeconds && typeof payload.iat === 'number') {
-      if (Date.now() / 1000 - payload.iat > maxQueryTokenAgeSeconds) {
-        return { error: { message: 'Query token expired', code: 'TOKEN_EXPIRED' } };
-      }
-    }
-
-    return {
-      user: {
-        id: payload.sub as string,
-        username: payload.username as string,
-        role: payload.role as string,
-        type: 'human',
-      },
-    };
+    });
   } catch (err) {
     if (err instanceof jwt.TokenExpiredError) {
       return { error: { message: 'Token expired', code: 'TOKEN_EXPIRED' } };
     }
     return { error: { message: 'Invalid token' } };
   }
+
+  if (typeof payload === 'string' || typeof payload.sub !== 'string') {
+    return { error: { message: 'Invalid token' } };
+  }
+  if (maxQueryTokenAgeSeconds && typeof payload.iat === 'number') {
+    if (Date.now() / 1000 - payload.iat > maxQueryTokenAgeSeconds) {
+      return { error: { message: 'Query token expired', code: 'TOKEN_EXPIRED' } };
+    }
+  }
+
+  // A token issued before the upgrade belongs to the first version only.
+  const sessionVersion: unknown = payload.sessionVersion === undefined ? 0 : payload.sessionVersion;
+  if (typeof sessionVersion !== 'number' || !Number.isSafeInteger(sessionVersion) || sessionVersion < 0) {
+    return { error: { message: 'Invalid token' } };
+  }
+  if (!isHumanSessionCurrent({ id: payload.sub, sessionVersion })) {
+    return { error: { message: 'Session expired. Sign in again.', code: 'TOKEN_EXPIRED' } };
+  }
+  return {
+    user: {
+      id: payload.sub,
+      username: payload.username as string,
+      role: payload.role as string,
+      sessionVersion,
+      type: 'human',
+    },
+  };
 }

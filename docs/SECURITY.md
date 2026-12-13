@@ -99,7 +99,7 @@ Human users authenticate via username/password and receive a signed JWT token.
 ```
 POST /api/auth/login { username, password }
     → Server verifies password against bcrypt hash
-    → Server creates JWT with { sub, username, role }
+    → Server creates JWT with { sub, username, role, sessionVersion }
     → Server signs with HS256 using JWT_SECRET
     → Returns { token, user }
 ```
@@ -108,8 +108,18 @@ POST /api/auth/login { username, password }
 
 1. Extract `Authorization: Bearer <token>` header
 2. Verify signature using `JWT_SECRET`
-3. Check `exp` claim — reject if expired
-4. Attach decoded payload to `request.user`
+3. Check the issuer and expiration.
+4. Check the account's persisted session version by ID, using version zero for an account with no password rotation record. Refuse a mismatch before admitting the request.
+5. Attach the verified identity to `request.user`.
+
+A successful password change or operator password reset updates the password hash
+and increments that account's session version in the same database write. Every
+earlier human session, including the one used to change the password, then
+requires fresh sign-in. A failed change leaves current sessions valid. Other
+accounts and nonhuman credentials are unaffected. Tokens issued before the
+upgrade count as version zero and continue to work until they expire or that
+account changes its password. The check also applies when recognizing the human
+rate-limit tier. Complete the API upgrade before relying on this behavior.
 
 **Same-tab account state:** The browser retires its QueryClient on logout and successful login/registration, clears account-sensitive ephemeral state and the task modal, and preserves theme. Pending queries are cancelled and pending mutation cache callbacks remain attached to the retired client. Authentication epochs reject stale credential installations; server logout is best-effort and cannot remove a newer local credential when its response arrives. SSE effects and shared bulk selections check account liveness. Originating-account checks also prevent deferred Habitat creation, preference saves, OAuth polling and Task/clone publication continuations from issuing follow-up requests with a replacement account’s credential; late settings deletion cannot navigate the replacement account, and pending audit, Habitat and attachment responses cannot start browser downloads after retirement. Completion and error notifications from the guarded Habitat, Task publication/recovery/assignment, preference, integration and attachment/export operations are also suppressed after retirement, so their titles, result counts and private server error text do not reach the next account’s global notification surface. This boundary does not undo accepted server writes or synchronize logout across tabs; server authorization remains authoritative for each request.
 
@@ -139,6 +149,11 @@ SSE and WebSocket channels use dedicated realtime auth middleware:
 - **Agents:** Authenticated via API key in headers
 - **Humans:** Authenticated via Bearer JWT in headers, or short-lived query token (`?token=`) obtained from `GET /api/auth/stream-token`
 - Stream tokens expire after 30 seconds to prevent leakage through logs/referrer headers
+- A human stream token carries the version of the session that requested it.
+  After password rotation, new human SSE admissions using an earlier token
+  fail. An established human SSE stream checks the version before each event
+  and closes on mismatch, with a periodic check every 30 seconds for idle
+  streams.
 - Both auth types also require board access authorization via `authorizeBoardAccess`
 
 ### 5. Agent Registration Auth
@@ -618,7 +633,7 @@ Rate limiting is a custom in-process middleware (`packages/api/src/middleware/ra
 
 **What it bounds.** `preHandler` runs after a route's declared schema is validated and before the handler. The limiter therefore bounds how often a handler, and any parsing the handler does itself, is reached. It does not bound the work that declared-schema validation does, and on a route that declares a schema that work runs before authentication. The request collection cap (see [Input Validation](#input-validation)) is what bounds validation work; it runs ahead of the limiter on every scope.
 
-**How the tier is selected.** The local `/api/v1` and `/api` scope limiter runs before the route's authentication guard. For those local API URLs, including their plugin-route namespaces, it classifies the presented credential read-only through the same agent-key lookup and JWT verification helpers used by the guards: a recognized agent uses its configured `rateLimitPerMinute` or 60, and a recognized human uses 500. The route's effective policy determines which credential is eligible; a credential the policy does not accept, including one on an anonymous or registration route, stays at 60. Classification adds at most one indexed agent-key read per live credential bucket, local policy, and policy-selected credential per minute and no human database read; the selected limit is cached for at most 60 seconds, an already-exhausted bucket refuses without another lookup within 60 seconds of its last classification, and expiry forces reclassification even under a sustained flood. The key's own agent/local-actor policy contexts are always remembered, so their indexed classification read cannot be churned out by other credentials. An agent-keyed bucket additionally remembers at most eight Bearer-derived contexts and evicts the oldest additional context at capacity, keeping recent-context reuse and memory bounded under rotating credentials. Classification never sets the request principal or audit actor, sends a response, or throws. Any malformed, unknown, failed, or unclassifiable credential falls back to 60. The later guard remains the sole identity-admission authority, so a verified credential that authentication or object authorization refuses still consumes its recognized role bucket and keeps the normal refusal. `/sse` does not perform this pre-admission classification, and its admission and limiter ordering are unchanged.
+**How the tier is selected.** The local `/api/v1` and `/api` scope limiter runs before the route's authentication guard. For those local API URLs, including their plugin-route namespaces, it classifies the presented credential read-only through the same agent-key lookup and JWT verification helpers used by the guards: a recognized agent uses its configured `rateLimitPerMinute` or 60, and a recognized human uses 500. The route's effective policy determines which credential is eligible; a credential the policy does not accept, including one on an anonymous or registration route, stays at 60. Classification adds at most one indexed agent-key read per live credential bucket, local policy, and policy-selected credential per minute. An exhausted agent bucket refuses without another lookup while that classification is fresh. Classification also adds one indexed session-version read per recognized human request, even when the classification is cached. A revoked token uses the fallback tier immediately. Classification is cached for at most 60 seconds, and expiry forces reclassification even under a sustained flood. The key's own agent/local-actor policy contexts are always remembered, so their indexed classification read cannot be churned out by other credentials. An agent-keyed bucket additionally remembers at most eight Bearer-derived contexts and evicts the oldest additional context at capacity, keeping recent-context reuse and memory bounded under rotating credentials. Classification never sets the request principal or audit actor, sends a response, or throws. Any malformed, unknown, failed, or unclassifiable credential falls back to 60. The later guard remains the sole identity-admission authority, so a verified credential that authentication or object authorization refuses still consumes its recognized role bucket and keeps the normal refusal. `/sse` does not perform this pre-admission classification, and its admission and limiter ordering are unchanged.
 
 | Dimension | Value |
 |-----------|-------|

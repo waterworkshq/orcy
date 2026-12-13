@@ -1,9 +1,8 @@
 import * as userRepo from "../repositories/user.js";
-import { getJwtSecret } from "../middleware/jwt-verification.js";
+import { issueHumanToken } from "../middleware/jwt-verification.js";
 import { forbidden } from "../errors.js";
 import { v4 as uuidv4 } from "uuid";
 import bcrypt from "bcryptjs";
-import jwt from "jsonwebtoken";
 
 /** Returns whether the instance still needs initial setup, which is true while no users exist. */
 export function getSetupStatus(): { needsSetup: boolean } {
@@ -34,10 +33,7 @@ export function registerInitialAdmin(input: {
     updatedAt: now,
   });
 
-  const token = jwt.sign({ sub: id, username: input.username, role: "admin" }, getJwtSecret(), {
-    expiresIn: "24h",
-    issuer: "orcy",
-  });
+  const token = issueHumanToken({ id, username: input.username, role: "admin", sessionVersion: 0 }, "24h");
 
   return {
     token,

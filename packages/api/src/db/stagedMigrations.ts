@@ -78,6 +78,8 @@ export const ENUM_CHECK_SUCCESSOR_COMPATIBILITY: Readonly<Record<string, "compat
   "0093_automation_event_approval": "requires-schema",
   // Schedule reads project the new columns and the worker persists artifact identity.
   "0094_audit_export_artifact_identity": "requires-schema",
+  // Human token issuance and admission require the persisted account version.
+  "0095_human_session_version": "requires-schema",
 };
 
 const ENUM_CHECK_SCHEMA_VERSION = "0089";

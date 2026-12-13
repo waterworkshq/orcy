@@ -55,6 +55,9 @@ import { authorizeTaskAccess } from "../middleware/realtimeAuth.js";
 
 const JWT_SECRET = "dev-secret-change-in-production";
 
+beforeEach(async () => { await initTestDb(); });
+afterEach(() => { closeDb(); });
+
 function makeToken(payload: { sub: string; username: string; role: string }): string {
   return jwt.sign(payload, JWT_SECRET, { issuer: "orcy" });
 }
@@ -158,7 +161,6 @@ describe("workflowRoutes — POST /workflows/:id/gates/:gateId/unblock", () => {
     const { createMission } = await vi.importActual<typeof import("../repositories/mission.js")>(
       "../repositories/mission.js",
     );
-    await initTestDb();
     try {
       const habitat = createHabitat({ name: "Manual unblock Habitat" });
       const column = createColumn({ habitatId: habitat.id, name: "Todo", order: 0 });

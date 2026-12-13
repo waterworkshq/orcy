@@ -5,12 +5,17 @@ import { eq } from 'drizzle-orm';
 import { logger } from '../lib/logger.js';
 import { rateLimited } from '../errors.js';
 import * as agentService from '../services/agentService.js';
-import { extractAndVerifyJwt } from './jwt-verification.js';
+import { extractAndVerifyJwt, isHumanSessionCurrent, type HumanSession } from './jwt-verification.js';
 import { formatEffectivePolicy, resolveEffectiveAuthPolicy } from '../authPolicy.js';
 
 interface RateLimitEntry {
   timestamps: number[];
-  classifications: Map<string, { limit: number; classifiedAt: number; evictable: boolean }>;
+  classifications: Map<string, RateClassification & { classifiedAt: number; evictable: boolean }>;
+}
+
+interface RateClassification {
+  limit: number;
+  humanSession?: HumanSession;
 }
 
 const DEFAULT_AGENT_LIMIT = 60;
@@ -74,33 +79,40 @@ function classificationContext(
   };
 }
 
-function getLimit(request: FastifyRequest): number {
+function classify(request: FastifyRequest, remembered?: RateClassification): RateClassification {
   try {
-    if (request.agent) return getAgentRateLimit(request.agent.id);
-    if (request.user) return DEFAULT_HUMAN_LIMIT;
+    // Cache the credential classification, but check the account version
+    // every time a cached human tier is used.
+    if (remembered) {
+      if (remembered.humanSession && !isHumanSessionCurrent(remembered.humanSession)) {
+        return { limit: DEFAULT_AGENT_LIMIT };
+      }
+      return remembered;
+    }
+    if (request.agent) return { limit: getAgentRateLimit(request.agent.id) };
+    if (request.user) return { limit: DEFAULT_HUMAN_LIMIT, humanSession: request.user };
 
     // The local API scope limiter runs before the route's admission guard.
     // Classify only a credential accepted by the route's policy, read-only and
     // without authenticating early or changing the guard's refusal behavior.
-    if (classificationContext(request) === undefined) return DEFAULT_AGENT_LIMIT;
+    if (classificationContext(request) === undefined) return { limit: DEFAULT_AGENT_LIMIT };
     const policy = resolveEffectiveAuthPolicy(request.routeOptions.config);
     const apiKey = request.headers['x-agent-api-key'] as string | undefined;
 
     if ((policy === 'agent' || policy === 'local_actor') && apiKey) {
       const agent = agentService.getAgentByApiKey(apiKey);
-      return agent?.rateLimitPerMinute ?? DEFAULT_AGENT_LIMIT;
+      return { limit: agent?.rateLimitPerMinute ?? DEFAULT_AGENT_LIMIT };
     }
-    if (policy === 'agent') return DEFAULT_AGENT_LIMIT;
 
     if (policy === 'human' || policy === 'local_actor') {
       const { user } = extractAndVerifyJwt(request, { allowBearer: true });
-      return user ? DEFAULT_HUMAN_LIMIT : DEFAULT_AGENT_LIMIT;
+      if (user) return { limit: DEFAULT_HUMAN_LIMIT, humanSession: user };
     }
-    return DEFAULT_AGENT_LIMIT;
+    return { limit: DEFAULT_AGENT_LIMIT };
   } catch (err) {
     // Classification is never admission and must never create a new refusal.
     logger.warn({ err }, 'Failed to classify request rate limit, using default');
-    return DEFAULT_AGENT_LIMIT;
+    return { limit: DEFAULT_AGENT_LIMIT };
   }
 }
 
@@ -133,34 +145,29 @@ export async function perAgentRateLimit(
   entry.timestamps = entry.timestamps.filter(ts => ts > windowStart);
 
   // Reuse only the same local policy context's fresh classification. SSE and
-  // other scopes neither consume nor overwrite it. An exhausted fresh bucket
-  // refuses without credential work; expiry forces one reclassification even
-  // when sustained refusals have kept the bucket exhausted.
+  // other scopes neither consume nor overwrite it. An exhausted fresh agent
+  // bucket refuses without another credential lookup.
   const context = classificationContext(request);
   for (const [cachedContext, cached] of entry.classifications) {
     if (now - cached.classifiedAt > WINDOW_MS) entry.classifications.delete(cachedContext);
   }
   const remembered = context === undefined ? undefined : entry.classifications.get(context.key);
-  let limit: number;
-  if (remembered !== undefined) {
-    limit = remembered.limit;
-  } else {
-    limit = getLimit(request);
-    if (context !== undefined) {
-      if (context.evictable) {
-        const boundedContexts = [...entry.classifications.entries()]
-          .filter(([, cached]) => cached.evictable);
-        if (boundedContexts.length >= MAX_CLASSIFICATION_CONTEXTS_PER_BUCKET) {
-          const oldestContext = boundedContexts[0]?.[0];
-          if (oldestContext !== undefined) entry.classifications.delete(oldestContext);
-        }
+  const classification = classify(request, remembered);
+  const { limit } = classification;
+  if (remembered === undefined && context !== undefined) {
+    if (context.evictable) {
+      const boundedContexts = [...entry.classifications.entries()]
+        .filter(([, cached]) => cached.evictable);
+      if (boundedContexts.length >= MAX_CLASSIFICATION_CONTEXTS_PER_BUCKET) {
+        const oldestContext = boundedContexts[0]?.[0];
+        if (oldestContext !== undefined) entry.classifications.delete(oldestContext);
       }
-      entry.classifications.set(context.key, {
-        limit,
-        classifiedAt: now,
-        evictable: context.evictable,
-      });
     }
+    entry.classifications.set(context.key, {
+      ...classification,
+      classifiedAt: now,
+      evictable: context.evictable,
+    });
   }
 
   entry.timestamps.push(now);

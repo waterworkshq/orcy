@@ -1,6 +1,6 @@
 import type { FastifyRequest, FastifyReply } from "fastify";
 import * as agentService from "../services/agentService.js";
-import { extractAndVerifyJwt, getJwtSecret, setJwtSecret } from "./jwt-verification.js";
+import { extractAndVerifyJwt, getJwtSecret, setJwtSecret, type JwtUser } from "./jwt-verification.js";
 import { unauthorized, forbidden } from "../errors.js";
 import { setAuditActor } from "../services/auditProvenanceContext.js";
 
@@ -12,7 +12,7 @@ export type HumanRole = "admin" | "editor" | "viewer";
 declare module "fastify" {
   interface FastifyRequest {
     agent?: Awaited<ReturnType<typeof agentService.getAgentByApiKey>>;
-    user?: { id: string; username: string; role: HumanRole; type: "human" };
+    user?: JwtUser & { role: HumanRole };
   }
 }
 

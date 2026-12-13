@@ -50,7 +50,7 @@ orcy auth logout <username>
 
 Pass `--as <username>` on each human command. Existing agent commands use their configured agent API key when no human account is selected. The API applies its existing Habitat membership and administrator checks to each request.
 
-The CLI stores the server-issued token for that API URL and username in a private file under `~/.orcy-human-sessions/`. The token lasts 24 hours. Run `orcy auth login <username>` again when it expires or the API rejects it. Sign-out deletes the selected local session, including when the API is offline. Other copies of the token stay valid until expiry.
+The CLI stores the server-issued token for that API URL and username in a private file under `~/.orcy-human-sessions/`. Run `orcy auth login <username>` again after a password change or when the token expires after 24 hours. Sign-out deletes the selected local session, including when the API is offline. Other copies of the token stay valid until expiry or password rotation.
 
 See the [CLI usage reference](../packages/installer/skills/orcy-cli-usage/SKILL.md) for integration sync and intake actions, template management, webhooks, and batch tasks. For `orcy task update`, an omitted option leaves the stored value alone, while `--description ''` clears the description and `--capabilities ''` clears the required capabilities.
 
@@ -67,6 +67,12 @@ See the [CLI usage reference](../packages/installer/skills/orcy-cli-usage/SKILL.
 Bookmarks and saved views preserve compatible Board and Table filters when you switch views. For example, a Task-only status stays in the URL when you switch to Board and applies again when you return to Table. Intake keeps provider and review status for the current visit.
 
 ## Switching accounts
+
+Changing your password in Settings ends all of your current sessions, including
+the browser session used to change it. Return to sign-in and use the new
+password on each browser or CLI where you want to keep working. An operator
+password reset has the same effect. A rejected change leaves your sessions
+valid.
 
 Choose **Logout** from the user menu to return to sign-in. Logout immediately removes the local credential and clears cached account data, selections, notifications and the open task modal, even if the server logout request fails. Signing in or creating an account starts a fresh account view in the same tab; your theme preference is retained. Pending exports and attachment downloads from the retired account will not start a browser download, and its pending settings deletion will not redirect the new account. Completion and error notices from Habitat creation/deletion, Task creation/cloning/assignment/recovery, preference saves, integration changes and attachment/export actions are emitted only while their originating session remains active; later notices are suppressed after logout or account replacement. An action the server already accepted may still complete after logout.
 

@@ -498,6 +498,13 @@
       "when": 1789021200015,
       "tag": "0094_audit_export_artifact_identity",
       "breakpoints": true
+    },
+    {
+      "idx": 71,
+      "version": "6",
+      "when": 1789021200016,
+      "tag": "0095_human_session_version",
+      "breakpoints": true
     }
   ]
 }

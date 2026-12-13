@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
 import { sseBroadcaster } from "../sse/broadcaster.js";
 import { authorizeHabitatAccess } from "../middleware/realtimeAuth.js";
+import { isHumanSessionCurrent } from "../middleware/jwt-verification.js";
 import {
   REMOTE_STREAM_FORBIDDEN_CODE,
   REMOTE_STREAM_FORBIDDEN_MESSAGE,
@@ -11,7 +12,7 @@ import {
 } from "../middleware/remoteAuth.js";
 import { inheritAuthPolicy } from "../authPolicy.js";
 import type { SSEEvent } from "../models/index.js";
-import { forbidden, AppError } from "../errors.js";
+import { forbidden, unauthorized, AppError } from "../errors.js";
 import { isTargetVisibleToParticipant } from "../services/sharedGrantVisibilityService.js";
 
 const noopUnsubscribe = (): void => {};
@@ -102,7 +103,12 @@ export async function sseRoutes(fastify: FastifyInstance): Promise<void> {
     async (request: FastifyRequest<{ Params: { habitatId: string } }>, reply: FastifyReply) => {
       const habitatId = request.params.habitatId;
       const remoteCtx = request.remoteParticipant;
+      const humanSession = request.user;
       const encoder = new TextEncoder();
+
+      if (humanSession && !isHumanSessionCurrent(humanSession)) {
+        throw unauthorized("Session expired. Sign in again.", "TOKEN_EXPIRED");
+      }
 
       // ---------------------------------------------------------------------
       // Remote stream read gate — BEFORE any header, subscription, or frame.
@@ -203,6 +209,27 @@ export async function sseRoutes(fastify: FastifyInstance): Promise<void> {
         } catch {
           // Independently guarded from the interval above.
         }
+      };
+
+      const revalidateHumanStream = (): boolean => {
+        if (!humanSession) return true;
+        if (cleanedUp) return false;
+        try {
+          if (isHumanSessionCurrent(humanSession)) return true;
+        } catch (err) {
+          try {
+            request.log.error({ err }, "human SSE session check failed");
+          } catch {
+            // Logging must not keep a stream open.
+          }
+        }
+        cleanup();
+        try {
+          reply.raw.end();
+        } catch {
+          // Already closed or otherwise unwritable.
+        }
+        return false;
       };
 
       if (remoteAnchors) {
@@ -310,16 +337,19 @@ export async function sseRoutes(fastify: FastifyInstance): Promise<void> {
           }
         });
       } else {
-        // Local human/agent stream: raw Habitat payload, unchanged.
+        // Recheck the admitted account version before sending any local frame.
         unsubscribe = sseBroadcaster.subscribe(habitatId, (event: SSEEvent) => {
-          writeFrame(event);
+          if (revalidateHumanStream()) writeFrame(event);
         });
       }
 
       // Lifecycle ownership is installed BEFORE the first frame, so a failing
       // connected-frame write still releases the subscription and the interval.
       revalidationInterval = setInterval(() => {
-        if (!remoteAnchors) return;
+        if (!remoteAnchors) {
+          revalidateHumanStream();
+          return;
+        }
         let refresh;
         try {
           refresh = refreshRemoteStreamRead(remoteAnchors, Date.now());

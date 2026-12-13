@@ -20,6 +20,13 @@ export const users = sqliteTable(
   () => [check("users_role_check", sql`role IN ('admin', 'editor', 'viewer')`)],
 );
 
+// An absent row means version zero. Keep the version even if a user row is
+// removed so an earlier signed token cannot become current again.
+export const humanSessionVersions = sqliteTable("human_session_versions", {
+  userId: text("user_id").primaryKey(),
+  version: integer("version").notNull(),
+});
+
 export const notificationPreferences = sqliteTable(
   "notification_preferences",
   {

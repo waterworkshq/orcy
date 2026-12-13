@@ -45,7 +45,7 @@ export {
 } from "./taskPublication.js";
 export { importAttempts } from "./importManifest.js";
 export { agents, agentMessages } from "./agent.js";
-export { users, organizations, teams, teamMembers, notificationPreferences } from "./user.js";
+export { users, humanSessionVersions, organizations, teams, teamMembers, notificationPreferences } from "./user.js";
 export { webhookSubscriptions, webhookDeliveries } from "./webhook.js";
 export { pulses, pulseCursors } from "./pulse.js";
 export { projectInsights } from "./insight.js";
