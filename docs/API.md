@@ -4491,6 +4491,9 @@ List all templates for a habitat. Returns global templates (`habitatId = null`) 
 Creating a template requires a human JWT and access to the selected Habitat.
 Team nonmembers receive `403` and a missing Habitat returns `404`.
 Any authenticated human can create a template in a personal Habitat.
+Optional `tasksTemplate` and `workflowTemplate` use the v3 template definition
+rules. Invalid definitions, including gates or joins that refer to missing
+Tasks, return `422 INVALID_TEMPLATE_DEFINITION` without creating a template.
 
 **Request:**
 
@@ -4528,7 +4531,11 @@ Any authenticated human can create a template in a personal Habitat.
 
 ### PATCH /templates/:id
 
-Update a template.
+Updates to Tasks, Workflow or requirements are validated together with the
+stored fields omitted from the request. Invalid combinations return
+`422 INVALID_TEMPLATE_DEFINITION` without changing the template. To remove
+Tasks referenced by a Workflow, update the Workflow in the same request or
+clear it with `workflowTemplate: null`.
 
 **Auth:** JWT required (human)
 

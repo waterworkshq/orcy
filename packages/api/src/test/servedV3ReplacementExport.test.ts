@@ -439,6 +439,37 @@ describe("served replacement-declared v3 Habitat export", () => {
 });
 
 describe("served native v3 template transfer", () => {
+  it.each(["/api", "/api/v1"])("validates authored definitions and partial updates before writing on %s", async (prefix) => {
+    const { habitatId } = seedPopulatedHabitat();
+    const create = (payload: Record<string, unknown>) => app.inject({
+      method: "POST", url: `${prefix}/habitats/${habitatId}/templates`, headers: authHeader, payload,
+    });
+    const workflowTemplate = {
+      gates: [{ upstreamTaskKey: "a", downstreamTaskKey: "b", gateType: "on_complete" }],
+    };
+    const first = { key: "a", title: "A" };
+    const definition = { name: "Authored", titlePattern: "Work", workflowTemplate };
+    const before = templateRepo.getTemplatesByHabitatId(habitatId);
+    const invalid = await create({ ...definition, tasksTemplate: [first] });
+    expect(invalid.statusCode).toBe(422);
+    expect(invalid.json().code).toBe("INVALID_TEMPLATE_DEFINITION");
+    expect(templateRepo.getTemplatesByHabitatId(habitatId)).toEqual(before);
+
+    const created = await create({ ...definition, tasksTemplate: [first, { key: "b", title: "B" }] });
+    expect(created.statusCode, created.body).toBe(201);
+    const saved = created.json().template;
+    const patch = (payload: Record<string, unknown>) => app.inject({
+      method: "PATCH", url: `${prefix}/templates/${saved.id}`, headers: authHeader, payload,
+    });
+    expect((await patch({ tasksTemplate: [first] })).statusCode).toBe(422);
+    expect((await patch({ workflowTemplate: { gates: [], joinSpecs: { missing: { mode: "all_of" } } } })).statusCode).toBe(422);
+    expect(templateRepo.getTemplateById(saved.id)).toEqual(saved);
+    const cleared = await patch({ tasksTemplate: [first], workflowTemplate: null });
+    expect(cleared.statusCode, cleared.body).toBe(200);
+    expect(cleared.json().template).toMatchObject({ tasksTemplate: [first], workflowTemplate: null });
+    expect((await getExport(habitatId, "?format=v3&mode=replacement")).statusCode).toBe(200);
+  });
+
   it("reports an invalid stored template only when the v3 export selects it", async () => {
     const { habitatId } = seedPopulatedHabitat();
     const invalid = templateRepo.createTemplate({
