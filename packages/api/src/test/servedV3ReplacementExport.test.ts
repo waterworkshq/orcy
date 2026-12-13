@@ -458,7 +458,7 @@ describe("served native v3 template transfer", () => {
       requiredDomain: "backend",
       requiredCapabilities: ["review", "test"],
       tasksTemplate: [
-        { key: "prepare", title: "Prepare {{item}}", requiredDomain: "frontend", requiredCapabilities: ["build"] },
+        { key: "prepare", title: "Prepare {{item}} {{toString}}", requiredDomain: "frontend", requiredCapabilities: ["build"] },
         { title: "Review {{item}}", order: 4, estimatedMinutes: 30, requiredDomain: "backend", requiredCapabilities: ["review"] },
       ],
       workflowTemplate: {
@@ -529,7 +529,7 @@ describe("served native v3 template transfer", () => {
     expect(result).toMatchObject({
       mission: { habitatId: targetId, title: withWorkflow.name, description: withWorkflow.descriptionPattern },
       tasks: [
-        { title: "Prepare release", requiredDomain: "frontend", requiredCapabilities: ["build"] },
+        { title: "Prepare release {{toString}}", requiredDomain: "frontend", requiredCapabilities: ["build"] },
         { title: "Review release", order: 4, estimatedMinutes: 30, requiredDomain: "backend", requiredCapabilities: ["review"] },
       ],
       workflow: {
@@ -564,6 +564,33 @@ describe("served native v3 template transfer", () => {
     expect(mismatch.statusCode, mismatch.body).toBe(409);
     expect(mismatch.body).toContain("V3_IMPORT_ATTEMPT_CONFLICT");
     expect(templateRepo.getTemplateById(actualTaskList.id)?.tasksTemplate).toEqual(taskList.tasksTemplate);
+  });
+
+  it.each([
+    ["requirements", { requiredDomain: 42, requiredCapabilities: [9] },
+      ["requiredDomain", "requiredCapabilities.0"]],
+    ["numbers", { tasksTemplate: [{ title: "Task", estimatedMinutes: -30, order: 1.5 }] },
+      ["tasksTemplate.0.estimatedMinutes", "tasksTemplate.0.order"]],
+    ["reserved keys", {
+      tasksTemplate: [{ title: "Task", key: "constructor" }],
+      workflowTemplate: { gates: [], variables: [{ key: "toString", description: "Variable" }] },
+    }, ["tasksTemplate.0.key", "workflowTemplate.variables.0.key"]],
+  ] as const)("rejects invalid template %s before replacing the destination", async (_, content, fields) => {
+    const { habitatId } = seedPopulatedHabitat();
+    const targetId = createTarget();
+    const exported = await getExport(habitatId, "?format=v3&mode=replacement");
+    expect(exported.statusCode).toBe(200);
+    const manifest = exported.json();
+    Object.assign(manifest.domains.templates.data[0].content, content);
+    const before = getDb().select().from(columns).all();
+    const response = await replaceHabitat(targetId, manifest);
+    expect(response.statusCode, response.body).toBe(422);
+    expect(response.json()).toMatchObject({
+      outcome: "rejected_preflight",
+      errors: expect.arrayContaining(fields.map(field =>
+        expect.objectContaining({ field: `templates.0.content.${field}` }))),
+    });
+    expect(getDb().select().from(columns).all()).toEqual(before);
   });
 
   it("rejects a template's invalid Task list and Workflow reference before destination writes", async () => {

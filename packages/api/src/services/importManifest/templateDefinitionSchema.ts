@@ -1,19 +1,24 @@
 import { SIGNAL_TYPES, type WorkflowFailureHandlerConfig } from "@orcy/shared";
 import { z } from "zod";
-import { BOARD_REQUEST_COLLECTION_CAP } from "../../middleware/requestCollectionCap.js";
+import { BOARD_REQUEST_COLLECTION_CAP, findOversizedCollection } from "../../middleware/requestCollectionCap.js";
 import { automationConditionSchema } from "../../models/automationConditionSchema.js";
 
+function isTemplateKey(key: string): boolean {
+  return key.length > 0 && key !== "prototype" && !Object.hasOwn(Object.prototype, key);
+}
+
+const templateKeySchema = z.string().refine(isTemplateKey, "Empty or reserved template key");
 const capabilitiesSchema = z.array(z.string()).max(BOARD_REQUEST_COLLECTION_CAP);
 
 const taskTemplateEntrySchema = z.object({
-  key: z.string().min(1).optional(),
+  key: templateKeySchema.optional(),
   title: z.string().min(1),
   description: z.string().optional(),
   priority: z.enum(["low", "medium", "high", "critical"]).optional(),
   requiredDomain: z.string().optional(),
   requiredCapabilities: capabilitiesSchema.optional(),
-  estimatedMinutes: z.number().optional(),
-  order: z.number().optional(),
+  estimatedMinutes: z.number().int().positive().optional(),
+  order: z.number().int().nonnegative().optional(),
   initialStatus: z.enum([
     "pending", "claimed", "in_progress", "submitted", "approved", "rejected", "done", "failed",
   ]).optional(),
@@ -63,13 +68,17 @@ const gateSchema = z.object({
 
 const workflowTemplateSchema = z.object({
   gates: z.array(gateSchema).max(BOARD_REQUEST_COLLECTION_CAP),
-  joinSpecs: z.record(z.string(), z.object({
+  // Check raw keys first because record parsing can discard __proto__.
+  joinSpecs: z.unknown().refine(
+    value => !value || typeof value !== "object" || Object.keys(value).every(isTemplateKey),
+    "Empty or reserved join key",
+  ).pipe(z.record(z.string(), z.object({
     mode: z.enum(["all_of", "any_of", "n_of"]),
     n: z.number().int().positive().optional(),
-  })).optional(),
+  }))).optional(),
   failureHandler: failureHandlerSchema.optional(),
   variables: z.array(z.object({
-    key: z.string().min(1),
+    key: templateKeySchema,
     description: z.string(),
     default: z.string().optional(),
     required: z.boolean().optional(),
@@ -90,7 +99,9 @@ function hasGateCycle(outgoing: Map<string, string[]>, incoming: Map<string, num
 }
 
 /** Optional v3 additions, validated independently of the historical template layout. */
-export const templateDefinitionSchema = z.object({
+const definitionSchema = z.object({
+  requiredDomain: z.string().nullable().optional(),
+  requiredCapabilities: capabilitiesSchema.optional(),
   tasksTemplate: z.array(taskTemplateEntrySchema).max(BOARD_REQUEST_COLLECTION_CAP).optional(),
   workflowTemplate: workflowTemplateSchema.nullable().optional(),
 }).superRefine(({ tasksTemplate, workflowTemplate }, ctx) => {
@@ -143,3 +154,9 @@ export const templateDefinitionSchema = z.object({
     ctx.addIssue({ code: "custom", path: ["workflowTemplate", "gates"], message: "Workflow gates form a cycle" });
   }
 });
+
+// Direct preflight callers also need the HTTP bounds before Zod follows recursive handlers.
+export const templateDefinitionSchema = z.unknown().refine(
+  value => findOversizedCollection(value, BOARD_REQUEST_COLLECTION_CAP) === null,
+  "Template content exceeds collection or nesting limits",
+).pipe(definitionSchema);

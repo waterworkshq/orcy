@@ -495,7 +495,11 @@ are carried as written and depend on the destination configuration.
 Older v3 manifests that omit the Task list or Workflow import with an empty
 Task list or no Workflow, respectively. Invalid Task or Workflow
 definitions, including dangling Task keys and gate cycles, return `422`
-during preflight. The importer uses the template name as its title pattern,
+during preflight. Domains must be strings or null at the template level,
+and capabilities must be lists of strings. Task estimates are positive
+integers in minutes and Task order is a nonnegative integer. Task, variable,
+and join keys cannot use `prototype` or names inherited from Object.prototype.
+The importer uses the template name as its title pattern,
 even when the exported Mission layout contains a different pattern.
 
 For v3, `include` selects portable domains without inventing destructive

@@ -68,7 +68,7 @@ export interface ValidatedTemplate {
   name: string;
   description: string;
   content: Record<string, unknown> &
-    Pick<TemplateContentPortable, "tasksTemplate" | "workflowTemplate">;
+    Pick<TemplateContentPortable, "requiredDomain" | "requiredCapabilities" | "tasksTemplate" | "workflowTemplate">;
   isDefault: boolean;
 }
 
@@ -346,12 +346,8 @@ export function applyTemplates(
         titlePattern: t.name,
         descriptionPattern: t.description,
         labels,
-        requiredDomain: (t.content?.["requiredDomain"] as string | null | undefined) ?? null,
-        requiredCapabilities: Array.isArray(t.content?.["requiredCapabilities"])
-          ? (t.content!["requiredCapabilities"] as unknown[]).filter(
-              (c): c is string => typeof c === "string",
-            )
-          : [],
+        requiredDomain: t.content.requiredDomain ?? null,
+        requiredCapabilities: t.content.requiredCapabilities ?? [],
         tasksTemplate: t.content.tasksTemplate ?? [],
         workflowTemplate: t.content.workflowTemplate ?? null,
         isDefault: t.isDefault,
