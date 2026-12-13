@@ -257,9 +257,7 @@ Liveness (no `/api` prefix): `200` for as long as the process serves, whatever s
 
 ### GET /ready
 
-Application readiness (no `/api` prefix), distinct from the policy readiness the assembly enforces at boot. `200` when Finding Triage enforcement is not deferred; `503` while the API is recovery-only (below). Route traffic health checks should use this route, not `/health`: a recovery-only instance is alive but must not receive requests.
-
-A `200` does not prove that every migration has applied: a withheld documented enum CHECK leaves its own entry and later ones pending while normal service continues.
+Application readiness (no `/api` prefix), distinct from framework readiness at boot. It returns `200` when the schema supports normal operation, including a compatible enum CHECK deferral. It returns `503` in recovery-only mode. Use `/ready` for traffic health checks and `/health` for liveness.
 
 **Response `200`:**
 
@@ -270,7 +268,7 @@ A `200` does not prove that every migration has applied: a withheld documented e
 }
 ```
 
-**Response `503` — recovery-only:**
+**Response `503` for deferred Finding Triage enforcement (`0068`)**
 
 ```json
 {
@@ -280,11 +278,16 @@ A `200` does not prove that every migration has applied: a withheld documented e
 }
 ```
 
+Incompatible enum CHECK deferral (`0090`) uses the same envelope with code
+`ENUM_CHECK_ENFORCEMENT_DIRTY`. Its `details` includes `enforcementMigrationId`,
+`pendingMigrations` (the held `0090` and its pending successors in journal order),
+and `blockingMigrations` (the required or unreviewed successors).
+
 ### Recovery-only mode (ADR-0053)
 
 When a deferred enforcement migration leaves the database schema behind the running version, the API boots but serves only the two routes above. Every other route — both API prefixes, realtime, the Remote Participant API, plugin routes, the root redirect, the static UI, unmatched paths, and CORS preflights — answers the same `503` before any credential is examined and before anything touches the schema. Workers, schedulers, and plugins are not running.
 
-The refusal carries the stable deferral code and no report data: the anomaly report is in `migration_preflight_attestations` and the server log, readable by whoever can reach either. Refusals are not logged per request; the server log records the mode once at boot. Clients that retry `503` (the shared API client does) keep receiving it until the database is repaired and the API restarted — see [TROUBLESHOOTING.md](TROUBLESHOOTING.md), *Enforcement migration deferred*.
+The refusal carries a stable deferral code and migration tags. The anomaly report stays in `migration_preflight_attestations` and the server log. The server records the mode once at boot. Repair the database offline and restart to restore readiness. See the enforcement and enum CHECK runbooks in [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
 
 ---
 

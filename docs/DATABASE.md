@@ -3157,7 +3157,24 @@ staged runner.
    back at its zero-anomaly guard or checked restore, persists
    `ENUM_CHECK_ENFORCEMENT_DIRTY`, and does not block clean columns. Already
    committed CHECKs are skipped on restart. The `0090` ledger row is written
-   only after all seven CHECKs exist; later entries then resume normally.
+   only after all seven CHECKs exist. Until then, `0090` and every successor
+   remain pending in journal order. The missing CHECK alone permits normal
+   service. Readiness depends on what the running version needs from the
+   withheld successors.
+
+`ENUM_CHECK_SUCCESSOR_COMPATIBILITY` in `stagedMigrations.ts` records the
+review of each successor against the schema available while `0090` is withheld.
+`0091` has a legacy fallback for daemon reads, registration, and heartbeats,
+and durable Stop returns a targeted `503` without the intent column. `0092`
+supplies mission-only template receipts, `0093` supplies Automation event approval,
+and `0094` supplies audit export artifact identity. The running API requires all
+three schemas. If any required or unreviewed successor stays pending, the API
+boots recovery-only with `ENUM_CHECK_ENFORCEMENT_DIRTY`. A restart after repair
+finishes `0090` first, then applies the pending successors in order.
+
+The production migration suite requires a compatibility review for every journal
+entry after `0090`. On adding a migration, trace the running code's consumers and
+record whether startup, workers, and request handlers can use the deferred schema.
 
 Preserved semantics: legacy `__migrations` ledger bridging, prerelease marker
 reconciliation, strictly increasing journal `when` timestamps recorded as

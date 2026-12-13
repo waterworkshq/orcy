@@ -14,11 +14,24 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { ENFORCEMENT_MIGRATION_TAGS } from "../db/enforcementMigrationTags.js";
+import { ENFORCEMENT_MIGRATION_TAGS, ENUM_CHECK_MIGRATION_TAG } from "../db/enforcementMigrationTags.js";
+import { ENUM_CHECK_SUCCESSOR_COMPATIBILITY } from "../db/stagedMigrations.js";
 
 const DRIZZLE_DIR = join(import.meta.dirname, "..", "..", "drizzle");
 
 describe("F2: migration completeness guard", () => {
+  it("requires an explicit readiness compatibility review for every successor of 0090", () => {
+    const journal = JSON.parse(
+      readFileSync(join(DRIZZLE_DIR, "meta", "_journal.json"), "utf-8"),
+    ) as { entries: { tag: string }[] };
+    const tags = journal.entries.map(({ tag }) => tag);
+    const enumIndex = tags.indexOf(ENUM_CHECK_MIGRATION_TAG);
+    expect(enumIndex).toBeGreaterThanOrEqual(0);
+    expect(Object.keys(ENUM_CHECK_SUCCESSOR_COMPATIBILITY).toSorted(),
+      "Review runtime consumers on the deferred schema in ENUM_CHECK_SUCCESSOR_COMPATIBILITY",
+    ).toEqual(tags.slice(enumIndex + 1).toSorted());
+  });
+
   it("every post-consolidation SQL file (0027+) is registered in the journal", () => {
     const journal = JSON.parse(readFileSync(join(DRIZZLE_DIR, "meta", "_journal.json"), "utf-8"));
     const journalTags = new Set<string>(journal.entries.map((e: { tag: string }) => e.tag));

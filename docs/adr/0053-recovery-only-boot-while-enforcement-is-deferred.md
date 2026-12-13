@@ -4,6 +4,8 @@ Status: accepted · 2026-11-29
 
 Amends ADR-0048 (Restored Finding Triage lifecycle). Its additive schema still lets production boot against dirty legacy data; it no longer lets production serve against it. Related: ADR-0049 (authoritative HTTP assembly), ADR-0050 (core-owned plugin HTTP routes).
 
+The follow-up applies this recovery-only mode when a withheld enum CHECK (`0090`) holds a required or unreviewed successor. [Issue #695](https://github.com/waterworkshq/orcy/issues/695) · [Migration policy](../DATABASE.md#staged-production-migration-runner-0068--0090-enforcement-protocols)
+
 When the staged production migration runner withholds Finding Triage enforcement (`0068`) because blocking preflight anomalies exist, every later journal entry stays pending with it. The schema is then behind the code that serves it, and current reads project columns it does not have. Orcy will treat that state as recovery-only: the process boots and stays alive, application readiness fails, every route except liveness and readiness answers one explicit refusal, and nothing that reads the schema — worker, scheduler, boot reconciliation, plugin discovery, detector hook, seed — runs until a restart finds enforcement no longer deferred.
 
 ## Considered options

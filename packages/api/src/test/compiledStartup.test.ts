@@ -1128,6 +1128,111 @@ export default {
         rmSync(tempRoot, { recursive: true, force: true });
       }
     }, 180_000);
+
+    it("keeps 0090 and its successors pending until an offline enum repair and restart", async () => {
+      const tempRoot = join(tmpdir(), `orcy-enum-recovery-${process.pid}-${Date.now()}`);
+      mkdirSync(tempRoot, { recursive: true });
+      const receiver = await startReceiver();
+
+      try {
+        const installed = createInstalledApiLayout({ root: tempRoot });
+        const dbPath = join(tempRoot, "enum-recovery.db");
+        writeSqliteFixture(dbPath, (db) => {
+          preparePreWatermarkDatabase(`http://127.0.0.1:${receiver.port}/hook`, false)(db);
+          db.prepare(
+            `INSERT INTO users (id, username, password_hash, role)
+             VALUES ('legacy-user', 'legacy', 'unused', 'legacy-role')`,
+          ).run();
+        });
+
+        const headers = { authorization: `Bearer ${token}` };
+        const auditPath = `/api/v1/habitats/${HABITAT_ID}/audit/schedules`;
+        const journal = JSON.parse(
+          readFileSync(join(installed.drizzleDir, "meta", "_journal.json"), "utf-8"),
+        ) as { entries: { tag: string; when: number }[] };
+        const enumIndex = journal.entries.findIndex((entry) => entry.tag === "0090_documented_enum_check_constraints");
+        const expectedLedger = journal.entries.map(({ tag, when }) => ({
+          hash: createHash("sha256").update(readFileSync(join(installed.drizzleDir, `${tag}.sql`))).digest("hex"),
+          created_at: when,
+        }));
+        const ledger = (db: Database.Database) =>
+          db.prepare("SELECT hash, created_at FROM __drizzle_migrations ORDER BY id").all();
+
+        const deferred = await launchAndWaitForHealth(
+          installed.entrypoint,
+          bootEnv(tempRoot, dbPath, await getFreePort()),
+          async (base) => {
+            const health = await fetch(`${base}/health`);
+            expect(health.status).toBe(200);
+            const ready = await fetch(`${base}/ready`);
+            const audit = await fetch(`${base}${auditPath}`, { headers });
+            expect([ready.status, audit.status]).toEqual([503, 503]);
+            const refusal = await ready.json();
+            expect(refusal).toMatchObject({
+              code: "ENUM_CHECK_ENFORCEMENT_DIRTY",
+              error: expect.stringMatching(/back up.*migration_preflight_attestations.*restart/i),
+              details: {
+                enforcementMigrationId: journal.entries[enumIndex].tag,
+                pendingMigrations: journal.entries.slice(enumIndex).map(({ tag }) => tag),
+                blockingMigrations: expect.arrayContaining([
+                  "0092_mission_only_template_receipts",
+                  "0093_automation_event_approval",
+                  "0094_audit_export_artifact_identity",
+                ]),
+              },
+            });
+            expect(await audit.json()).toEqual(refusal);
+            await sleep(3_000);
+            expect(receiver.received).toEqual([]);
+          },
+        );
+        expect((deferred.stdout + deferred.stderr).match(SCHEMA_ERROR) ?? []).toEqual([]);
+        expect(observe(dbPath, installed.drizzleDir).delivery).toEqual({ status: "pending", attempts: 1 });
+
+        const repair = new Database(dbPath);
+        try {
+          expect(ledger(repair)).toEqual(expectedLedger.slice(0, enumIndex));
+          for (const [table, columns] of [
+            ["daemon_instances", ["stop_intent"]],
+            ["mission_only_template_receipts", ["identity"]],
+            ["automation_rules", ["approved_event"]],
+            ["audit_export_schedules", ["last_scheduled_for", "last_export_path"]],
+          ] as const) {
+            const observed = repair.prepare("SELECT name FROM pragma_table_info(?)").pluck().all(table);
+            for (const column of columns) expect(observed, table).not.toContain(column);
+          }
+          expect(repair.prepare("SELECT role FROM users WHERE id = 'legacy-user'").get()).toEqual({ role: "legacy-role" });
+          repair.prepare("UPDATE users SET role = 'editor' WHERE id = 'legacy-user'").run();
+        } finally {
+          repair.close();
+        }
+
+        const restarted = await launchAndWaitForHealth(
+          installed.entrypoint,
+          bootEnv(tempRoot, dbPath, await getFreePort()),
+          async (base) => {
+            await expectReady(base);
+            const audit = await fetch(`${base}${auditPath}`, { headers });
+            expect(audit.status).toBe(200);
+            expect(await audit.json()).toEqual({ schedules: [] });
+            await expectNormalOperation(base, receiver.received);
+          },
+        );
+        expect((restarted.stdout + restarted.stderr).match(SCHEMA_ERROR) ?? []).toEqual([]);
+
+        const upgraded = new Database(dbPath, { readonly: true });
+        try {
+          expect(ledger(upgraded)).toEqual(expectedLedger);
+          expect(upgraded.prepare("SELECT role FROM users WHERE id = 'legacy-user'").get()).toEqual({ role: "editor" });
+          expect(upgraded.pragma("foreign_key_check")).toEqual([]);
+        } finally {
+          upgraded.close();
+        }
+      } finally {
+        await receiver.close();
+        rmSync(tempRoot, { recursive: true, force: true });
+      }
+    }, 180_000);
   });
 
   // -------------------------------------------------------------------------
