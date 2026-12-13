@@ -1,4 +1,4 @@
-import type { ActiveDaemonSession, DaemonApiClient } from "./api-client.js";
+import { DaemonRedirectError, type ActiveDaemonSession, type DaemonApiClient } from "./api-client.js";
 import type { RegisteredAgent } from "./types.js";
 
 // Serial writes get individual request deadlines, with a ceiling on the full
@@ -37,7 +37,8 @@ export async function recoverSessions(
 export async function recoverStartupSessions(apiClient: DaemonApiClient, agents: RegisteredAgent[]) {
   const recoveryDeadline = AbortSignal.timeout(STARTUP_RECOVERY_TIMEOUT_MS);
   const listDeadline = AbortSignal.timeout(STARTUP_REQUEST_TIMEOUT_MS);
-  const snapshot = await apiClient.getSessionSnapshot(listDeadline).catch(() => {
+  const snapshot = await apiClient.getSessionSnapshot(listDeadline).catch((error: unknown) => {
+    if (error instanceof DaemonRedirectError) throw error;
     const detail = listDeadline.aborted ? "timed out listing prior sessions" : "could not list prior sessions";
     throw new Error(`Daemon startup recovery failed: ${detail}. Check the Orcy API and daemon credentials, then restart the daemon.`);
   });

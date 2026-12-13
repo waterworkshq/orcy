@@ -28,6 +28,7 @@ vi.mock("@orcy/daemon", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@orcy/daemon")>();
   return {
     DEFAULTS: actual.DEFAULTS,
+    normalizeDaemonApiUrl: actual.normalizeDaemonApiUrl,
     resolveDaemonStartSettings: actual.resolveDaemonStartSettings,
     detectClis: mockDetectClis,
     loadConfig: mockLoadConfig,
@@ -325,7 +326,7 @@ describe("daemon start", () => {
     mockStoreLoad.mockReturnValue({
       daemonId: "daemon-abc",
       daemonToken: "dt-xyz",
-      apiUrl: "http://creds-api:3000",
+      apiUrl: "https://creds-api:3000",
       habitatIds: ["hab-1"],
       agents: [{ id: "agent-1", name: "test-agent", type: "claude-code", apiKey: "key-1" }],
       registeredAt: "2026-01-01T00:00:00Z",
@@ -342,7 +343,7 @@ describe("daemon start", () => {
 
       expect(mockPollLoopConfigs).toHaveLength(1);
       expect(mockPollLoopConfigs[0].config).toMatchObject({
-        apiUrl: "http://creds-api:3000",
+        apiUrl: "https://creds-api:3000",
         maxConcurrent: 9,
         pollIntervalSeconds: 7,
         heartbeatIntervalSeconds: 30,

@@ -38,6 +38,54 @@ describe("DaemonApiClient", () => {
     client = new DaemonApiClient(makeConfig());
   });
 
+  it.each([
+    "http://localhost.example.test:3000",
+    "http://localhost@orcy.example.test",
+    "http://127.0.0.2:3000",
+    "http://[::ffff:127.0.0.1]:3000",
+    "https://user:fixture-password@orcy.example.test",
+    "https://orcy.example.test/proxy?token=fixture-query",
+    "https://orcy.example.test/#fixture-fragment",
+    "https://orcy.example.test/?",
+    "https://orcy.example.test/#",
+    "https:orcy.example.test",
+    "https://orcy.example.test:65536",
+    "ftp://orcy.example.test",
+    "",
+  ])("rejects an invalid daemon endpoint (%s) before fetch", (apiUrl) => {
+    const connect = () => new DaemonApiClient(makeConfig({ apiUrl }));
+    expect(connect).toThrow(/HTTPS/);
+    expect(connect).not.toThrow(/fixture-/);
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it.each(["localhost", "127.0.0.1", "[::1]"])("allows loopback HTTP to %s with a custom port", async (host) => {
+    client = new DaemonApiClient(makeConfig({ apiUrl: `http://${host}:4000/proxy///` }));
+    client.setDaemonToken("fixture-daemon-token");
+    mockFetch.mockResolvedValueOnce(jsonResponse({ sessions: [] }));
+
+    await expect(client.getActiveSessions()).resolves.toEqual([]);
+    expect(mockFetch).toHaveBeenCalledWith(`http://${host}:4000/proxy/api/v1/daemon/sessions`, expect.objectContaining({
+      headers: expect.objectContaining({ "X-Daemon-Token": "fixture-daemon-token" }),
+    }));
+  });
+
+  it.each([
+    ["registration", (api: DaemonApiClient) => api.register("daemon", "host", "1", [], [])],
+    ["heartbeat", (api: DaemonApiClient) => api.heartbeat()],
+    ["claim", (api: DaemonApiClient) => api.claimNext("agent", "habitat")],
+    ["session read", (api: DaemonApiClient) => api.getActiveSessions()],
+    ["session update", (api: DaemonApiClient) => api.updateSession("session", { status: "released" })],
+  ] as const)("refuses a redirect for %s without reading its body", async (_label, request) => {
+    client.setDaemonToken("fixture-daemon-token");
+    const response = new Response("fixture-echoed-token", { status: 307, headers: { Location: "/never-follow" } });
+    mockFetch.mockResolvedValueOnce(response);
+
+    await expect(request(client)).rejects.toMatchObject({ status: 307, message: expect.stringMatching(/redirect/) });
+    expect(mockFetch).toHaveBeenCalledExactlyOnceWith(expect.any(String), expect.objectContaining({ redirect: "manual" }));
+    expect(response.bodyUsed).toBe(true);
+  });
+
   describe("register", () => {
     it("sends registration request and returns result", async () => {
       const response = {

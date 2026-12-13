@@ -27,15 +27,54 @@ function isActiveDaemonSession(value: unknown): value is ActiveDaemonSession {
     (pid === null || typeof pid === "number");
 }
 
+/** Validates a standalone daemon endpoint and preserves any reverse-proxy path prefix. */
+export function normalizeDaemonApiUrl(apiUrl: unknown): string {
+  const guidance = "Use a valid HTTPS daemon API URL (HTTP is allowed only for localhost, 127.0.0.1, or [::1]).";
+  if (typeof apiUrl !== "string" || !/^https?:\/\/[^/]/i.test(apiUrl) || /[\s\\]/.test(apiUrl)) {
+    throw new Error(guidance);
+  }
+  let url: URL;
+  try {
+    url = new URL(apiUrl);
+  } catch {
+    throw new Error(guidance);
+  }
+  const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  if (url.protocol === "http:" && !loopback) {
+    throw new Error("Remote daemon API URLs require HTTPS. Configure TLS on the API's reverse proxy and use its HTTPS URL with --api-url.");
+  }
+  if (url.username || url.password || url.href.includes("?") || url.href.includes("#")) {
+    throw new Error(`${guidance} Omit embedded credentials, queries, and fragments.`);
+  }
+  return url.origin + url.pathname.replace(/\/+$/, "");
+}
+
+export class DaemonRedirectError extends Error {
+  constructor(readonly status: number) {
+    super("The daemon API returned a redirect. Configure the final API URL and ensure the reverse proxy serves daemon routes directly.");
+  }
+}
+
 /** HTTP client for the daemon's own internal control API (register, heartbeat, claim-next, session update). */
 export class DaemonApiClient {
-  private baseUrl: string;
+  private readonly baseUrl: string;
   private daemonToken: string | null = null;
   private registrationToken: string | null;
 
   constructor(config: DaemonConfig) {
-    this.baseUrl = config.apiUrl.replace(/\/+$/, "");
+    this.baseUrl = normalizeDaemonApiUrl(config.apiUrl);
     this.registrationToken = config.registrationToken;
+  }
+
+  private async request(path: string, init: RequestInit): Promise<Response> {
+    // Fetch can forward Orcy's custom token headers across origins. Treat a
+    // redirect as a failed request so those headers stay at the configured endpoint.
+    const response = await fetch(`${this.baseUrl}/api/v1/daemon${path}`, { ...init, redirect: "manual" });
+    if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel().catch(() => {});
+      throw new DaemonRedirectError(response.status);
+    }
+    return response;
   }
 
   setDaemonToken(token: string): void {
@@ -54,7 +93,7 @@ export class DaemonApiClient {
       headers["X-Registration-Token"] = this.registrationToken;
     }
 
-    const res = await fetch(`${this.baseUrl}/api/v1/daemon/register`, {
+    const res = await this.request("/register", {
       method: "POST",
       headers,
       body: JSON.stringify({
@@ -86,7 +125,7 @@ export class DaemonApiClient {
     sessionProgresses?: Array<{ sessionId: string; lastProgress?: string }>,
   ): Promise<{ nextCheckInSeconds: number }> {
     this.requireToken();
-    const res = await fetch(`${this.baseUrl}/api/v1/daemon/heartbeat`, {
+    const res = await this.request("/heartbeat", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -105,7 +144,7 @@ export class DaemonApiClient {
 
   async claimNext(agentId: string, habitatId: string): Promise<ClaimResult | null> {
     this.requireToken();
-    const res = await fetch(`${this.baseUrl}/api/v1/daemon/tasks/claim-next`, {
+    const res = await this.request("/tasks/claim-next", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -134,7 +173,7 @@ export class DaemonApiClient {
     signal?: AbortSignal,
   ): Promise<SessionUpdateReceipt | undefined> {
     this.requireToken();
-    const res = await fetch(`${this.baseUrl}/api/v1/daemon/sessions/${sessionId}`, {
+    const res = await this.request(`/sessions/${sessionId}`, {
       method: "PATCH",
       headers: {
         "Content-Type": "application/json",
@@ -160,7 +199,7 @@ export class DaemonApiClient {
 
   async getSessionSnapshot(signal?: AbortSignal): Promise<DaemonSessionSnapshot> {
     this.requireToken();
-    const res = await fetch(`${this.baseUrl}/api/v1/daemon/sessions`, {
+    const res = await this.request("/sessions", {
       method: "GET",
       headers: {
         "Content-Type": "application/json",
