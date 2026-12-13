@@ -75,8 +75,8 @@ export interface CodeReviewSettings {
   gitlabSecret?: string | null;
   taskPattern: string;
   /**
-   * Trusted GitHub repositories whose PR webhooks this habitat accepts
-   * (fail-closed: a missing/empty allowlist refuses the PR path). Optional
+   * Trusted GitHub repositories whose PR and CI webhooks this habitat accepts.
+   * Missing or empty allowlists refuse those deliveries. Optional
    * only so legacy JSON rows that predate the field keep type-checking; the
    * matching seam treats `undefined` as `[]`.
    */

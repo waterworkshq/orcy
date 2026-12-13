@@ -466,7 +466,7 @@ The `replacement_link_id` pointer is a reference, not a content grant or a sourc
 
 ### Non-Blocking Webhook Integration
 
-Evidence linking in webhook handlers (GitHub Issues, GitLab MR, CI/CD pipelines) is wrapped in `try/catch` blocks. A failure to create evidence records does not block the primary webhook operation (mission sync, pipeline status update). Evidence linking failures are logged but never cause webhook handler errors.
+CI webhook handlers check the credential-bound Habitat’s repository allowlist before recording a run or linking evidence. Evidence linking in webhook handlers (GitHub Issues, GitLab MR, CI/CD pipelines) is wrapped in `try/catch` blocks. A failure to create evidence records does not block the primary webhook operation (mission sync, pipeline status update). Evidence linking failures are logged but never cause webhook handler errors.
 
 ### Compatibility and Report-Plan Deep Modules
 

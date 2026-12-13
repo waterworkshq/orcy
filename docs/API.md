@@ -6163,6 +6163,12 @@ Send a test event to verify webhook configuration.
 
 Receive pipeline events from CI/CD systems.
 
+After the CI credential resolves exactly one Habitat, the delivery's immutable
+repository or project ID must be on that Habitat's provider allowlist in
+`codeReviewSettings`. An empty or absent allowlist refuses that provider's
+deliveries before any pipeline, Task, code evidence, or release write. Display
+names, repository slugs, and code evidence repository settings do not grant admission.
+
 Parent run deliveries (`workflow_run` on GitHub, `pipeline` on GitLab) update the Task's CI log artifact in place for that run and role (`<name> queued`, `<name> running`, `<name> passed`, `<name> failed`, `<name> cancelled`) instead of appending duplicate links or labeling non-failure states as failed; unrelated and user-provided artifacts stay untouched. Delayed progress updates (`queued`/`in_progress`), older `run_attempt` values, older or equal provider timestamps, and updates lacking newer-attempt or timestamp evidence never regress a terminal (`success`, `failure`, `cancelled`) or further-progressed run state, while exact replays remain stable. Genuinely newer provider-backed updates — a higher GitHub `run_attempt`, or (when attempt numbers do not indicate the same or an older attempt) a strictly newer GitHub `workflow_run.updated_at` or GitLab `object_attributes.finished_at` timestamp (such as a GitLab job retry finishing with a later `finished_at` on the same pipeline ID) — are accepted.
 
 ### POST /webhooks/github-ci
@@ -6171,7 +6177,7 @@ Receive GitHub Actions workflow events (`workflow_run`, `workflow_job`).
 
 **Authentication:** HMAC signature (`x-hub-signature-256`) over the raw request body, verified against the target habitat's `ciCdSettings.githubSecret`. Configure a distinct secret per habitat: deliveries matching zero habitats (`no_matching_habitat`) or multiple habitats (`ambiguous_signature_habitat`) are refused without updating state, and task matching is scoped to the verified habitat. Unconfigured or invalid signatures return `401` when secrets are configured or remote posture is active.
 
-`workflow_job` deliveries read `repository.full_name` from the top-level payload (falling back to `workflow_job.repository.full_name` only when top-level `repository` is omitted) and return `400` (`{ "status": "error", "statusCode": 400, "error": "..." }`) when required metadata is missing or invalid.
+GitHub reads `id` and `full_name` from the top-level `repository`. When that object is omitted, it reads the event's `workflow_run.repository` or `workflow_job.repository`. The ID must match `codeReviewSettings.githubRepositories`, including for workflows that activate a release through this endpoint. `workflow_job` returns `400` (`{ "status": "error", "statusCode": 400, "error": "..." }`) for malformed job metadata.
 
 **Request (`workflow_run` example):**
 
@@ -6183,11 +6189,17 @@ Receive GitHub Actions workflow events (`workflow_run`, `workflow_job`).
     "name": "CI"
   },
   "repository": {
+    "id": 12345678,
     "full_name": "org/repo"
   },
   "workflow_run": {
     "id": 987654321,
-    "conclusion": "success"
+    "name": "CI",
+    "status": "completed",
+    "conclusion": "success",
+    "head_branch": "mission/task-uuid",
+    "head_sha": "abc123",
+    "html_url": "https://github.com/org/repo/actions/runs/987654321"
   }
 }
 ```
@@ -6201,13 +6213,15 @@ Receive GitHub Actions workflow events (`workflow_run`, `workflow_job`).
 }
 ```
 
-Possible `status` values: `processed`, `recorded` (release workflow), `ignored`, `no_matching_task`, `no_matching_habitat`, `ambiguous_signature_habitat`.
+Possible `status` values include `processed`, `recorded` (release workflow), `ignored`, `no_matching_task`, `no_matching_habitat`, and `ambiguous_signature_habitat`. Repository refusals use `invalid_repository_id` for missing or invalid IDs and `repo_not_allowed` for IDs absent from the allowlist. A pipeline delivery with an approved ID but no usable repository name returns `invalid_repository` or the job-validation `400` above.
 
 ### POST /webhooks/gitlab-ci
 
 Receive GitLab CI pipeline and job (`pipeline`, `build`) events.
 
 **Authentication:** `x-gitlab-token` matched (timing-safe) against the target habitat's `ciCdSettings.gitlabSecret`. Configure a distinct token per habitat: deliveries matching zero habitats (`no_matching_habitat`) or multiple habitats (`ambiguous_signature_habitat`) are refused without updating state, and task matching is scoped to the verified habitat. Invalid or missing tokens return `401` when tokens are configured or remote posture is active.
+
+Both event kinds require `project.id` in `codeReviewSettings.gitlabProjects`.
 
 **Request:**
 
@@ -6217,10 +6231,13 @@ Receive GitLab CI pipeline and job (`pipeline`, `build`) events.
   "object_attributes": {
     "id": 123456789,
     "status": "success",
-    "ref": "main"
+    "ref": "mission/task-uuid",
+    "sha": "abc123"
   },
   "project": {
-    "path_with_namespace": "org/repo"
+    "id": 23456789,
+    "path_with_namespace": "org/repo",
+    "web_url": "https://gitlab.com/org/repo"
   }
 }
 ```
@@ -6234,7 +6251,7 @@ Receive GitLab CI pipeline and job (`pipeline`, `build`) events.
 }
 ```
 
-Possible `status` values: `processed`, `ignored`, `no_matching_task`, `no_matching_habitat`, `ambiguous_signature_habitat`.
+Possible `status` values include `processed`, `ignored`, `no_matching_task`, `no_matching_habitat`, and `ambiguous_signature_habitat`. Repository refusals use `invalid_project_id` for missing or invalid IDs and `project_not_allowed` for IDs absent from the allowlist. An approved delivery missing its project path returns `invalid_repository`.
 
 ### GET /tasks/:id/pipeline-events
 
@@ -6278,7 +6295,7 @@ GitHub `workflow_run` and GitLab `pipeline` deliveries set the whole-run status.
 
 Receive pull request / merge request events from code review systems.
 
-PR/MR processing is bound to exactly one habitat at ingress: the request's credential (GitHub `x-hub-signature-256` HMAC over the raw body, GitLab `x-gitlab-token`) must verify against exactly ONE habitat's `codeReviewSettings` secret. Zero verifying habitats (unsigned, unknown, or the previously-allowed unsigned local-dev posture) and more than one (the same secret configured on two habitats) are both refusals with zero local writes. The resolved habitat is the only habitat consulted for task resolution, and the event's immutable repository identity — GitHub `repository.id` / GitLab `project.id` — must appear in that habitat's trusted repository allowlist (`codeReviewSettings.githubRepositories` / `gitlabProjects`) before any write. An empty or absent allowlist refuses everything (fail-closed): after upgrade, PR/MR linking and merge-approval stop until an operator configures the allowlist. Release and CI/CD webhook paths are separate and unchanged.
+PR/MR processing is bound to exactly one habitat at ingress: the request's credential (GitHub `x-hub-signature-256` HMAC over the raw body, GitLab `x-gitlab-token`) must verify against exactly ONE habitat's `codeReviewSettings` secret. Zero verifying habitats (unsigned, unknown, or the previously-allowed unsigned local-dev posture) and more than one (the same secret configured on two habitats) are both refusals with zero local writes. The resolved habitat is the only habitat consulted for task resolution, and the event's immutable repository identity — GitHub `repository.id` / GitLab `project.id` — must appear in that habitat's trusted repository allowlist (`codeReviewSettings.githubRepositories` / `gitlabProjects`) before any write. An empty or absent allowlist refuses everything (fail-closed): after upgrade, PR/MR linking and merge-approval stop until an operator configures the allowlist. CI/CD webhooks use the same allowlist with their own CI credentials.
 
 ### POST /webhooks/github
 
@@ -6362,7 +6379,7 @@ The allowlist is configured through the existing habitat settings surface (`PATC
 }
 ```
 
-`id` is the immutable provider identity (GitHub reads it from the event's `pull_request.base.repo.id`; the top-level `repository` object carries display metadata only — GitLab from `project.id`) — accepted as a canonical decimal string or a safe-integer number (`Number.isSafeInteger`, max 9007199254740991; fractional, negative, zero, and unsafe-precision values including 2^53 itself are rejected with `400`), canonicalized to a string, and used as the only matching key. `fullName` / `pathWithNamespace` are display metadata and never match. The two arrays are disjoint by type: a GitHub id is never authorized by `gitlabProjects` and vice versa. The write authority is today's habitat-settings surface — any authenticated human JWT that passes the habitat's shared access check (team member on team habitats, any authenticated human on personal habitats), with no admin-role tier.
+Settings accept `id` as a canonical decimal string or a positive safe-integer number (maximum 9007199254740991). The API canonicalizes it to a string and returns `400` for invalid settings. PR handlers read GitHub identity from `pull_request.base.repo.id`, and MR handlers use GitLab `project.id`. The [CI/CD webhook contract](#cicd-webhooks) specifies the fields for runs and jobs. Matching uses only the immutable ID. `fullName` and `pathWithNamespace` are display metadata. The two arrays are disjoint by type: a GitHub id is never authorized by `gitlabProjects` and vice versa. The write authority is today's habitat-settings surface — any authenticated human JWT that passes the habitat's shared access check (team member on team habitats, any authenticated human on personal habitats), with no admin-role tier.
 
 ### GET /tasks/:id/pull-requests
 

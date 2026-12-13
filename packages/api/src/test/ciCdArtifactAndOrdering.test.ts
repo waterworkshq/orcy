@@ -35,6 +35,12 @@ describe("CI log artifact truth and run ordering (served Fastify + SQL.js)", () 
 
     db.update(habitats)
       .set({
+        codeReviewSettings: {
+          autoApproveOnMerge: false,
+          taskPattern: "",
+          githubRepositories: [{ id: "101" }],
+          gitlabProjects: [{ id: "202" }],
+        },
         ciCdSettings: {
           githubSecret: WEBHOOK_SECRET,
           gitlabSecret: GITLAB_TOKEN,
@@ -110,7 +116,7 @@ describe("CI log artifact truth and run ordering (served Fastify + SQL.js)", () 
         conclusion: overrides.conclusion,
         head_branch: `mission/${taskId}`,
         head_sha: overrides.head_sha ?? "sha-1",
-        repository: { full_name: "waterworkshq/orcy" },
+        repository: { id: 101, full_name: "waterworkshq/orcy" },
         html_url:
           overrides.html_url ?? `https://github.com/waterworkshq/orcy/actions/runs/${runId}`,
         ...(overrides.run_attempt !== undefined ? { run_attempt: overrides.run_attempt } : {}),
@@ -143,7 +149,7 @@ describe("CI log artifact truth and run ordering (served Fastify + SQL.js)", () 
   ) {
     const payload = {
       action: overrides.status === "completed" ? "completed" : overrides.status,
-      repository: { full_name: "waterworkshq/orcy" },
+      repository: { id: 101, full_name: "waterworkshq/orcy" },
       workflow_job: {
         id: 555,
         run_id: overrides.runId,
@@ -200,6 +206,7 @@ describe("CI log artifact truth and run ordering (served Fastify + SQL.js)", () 
           queued_duration: 10,
         },
         project: {
+          id: 202,
           path_with_namespace: "waterworkshq/orcy",
           web_url: "https://gitlab.com/waterworkshq/orcy",
         },

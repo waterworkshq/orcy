@@ -39,6 +39,12 @@ describe("CI webhooks (served authenticated Fastify + SQL.js)", () => {
 
     db.update(habitats)
       .set({
+        codeReviewSettings: {
+          autoApproveOnMerge: false,
+          taskPattern: "",
+          githubRepositories: [{ id: "101" }],
+          gitlabProjects: [{ id: "202" }],
+        },
         ciCdSettings: {
           githubSecret: WEBHOOK_SECRET,
           gitlabSecret: GITLAB_TOKEN,
@@ -123,7 +129,7 @@ describe("CI webhooks (served authenticated Fastify + SQL.js)", () => {
     let res;
     if (provider === "github") {
       const status = { status: "completed", conclusion: outcome, head_branch: branch };
-      const repository = { full_name: repo };
+      const repository = { id: 101, full_name: repo };
       const payload = kind === "parent"
         ? { workflow_run: {
             ...status, id: runId, name: "CI", repository, head_sha: sha,
@@ -134,7 +140,7 @@ describe("CI webhooks (served authenticated Fastify + SQL.js)", () => {
         kind === "parent" ? "workflow_run" : "workflow_job");
     } else {
       const status = outcome === "failure" ? "failed" : outcome;
-      const project = { path_with_namespace: repo, web_url: `https://gitlab.com/${repo}` };
+      const project = { id: 202, path_with_namespace: repo, web_url: `https://gitlab.com/${repo}` };
       const payload = kind === "parent"
         ? { object_kind: "pipeline", object_attributes: { id: runId, status, ref: branch, sha } }
         : {
@@ -223,7 +229,7 @@ describe("CI webhooks (served authenticated Fastify + SQL.js)", () => {
         html_url: "https://github.com/waterworkshq/orcy/actions/runs/4242/job/9901",
       },
       repository: {
-        id: 123456,
+        id: 101,
         full_name: "waterworkshq/orcy",
       },
     };
@@ -272,6 +278,7 @@ describe("CI webhooks (served authenticated Fastify + SQL.js)", () => {
         html_url: "https://github.com/waterworkshq/orcy/actions/runs/4243/job/9902",
       },
       repository: {
+        id: 101,
         full_name: "waterworkshq/orcy",
       },
     };
@@ -297,7 +304,7 @@ describe("CI webhooks (served authenticated Fastify + SQL.js)", () => {
         conclusion: "failure",
         head_branch: `mission/${taskId}`,
         head_sha: "112233",
-        repository: { full_name: "legacy/repo" },
+        repository: { id: 101, full_name: "legacy/repo" },
         html_url: "https://github.com/legacy/repo/actions/runs/4244/job/9903",
       },
     };
@@ -339,7 +346,7 @@ describe("CI webhooks (served authenticated Fastify + SQL.js)", () => {
           conclusion: "success",
           head_branch: `mission/${tid}`,
           head_sha: "abc",
-          repository: { full_name: "legacy/repo" },
+          repository: { id: 101, full_name: "legacy/repo" },
         },
       }),
     ],
@@ -362,14 +369,14 @@ describe("CI webhooks (served authenticated Fastify + SQL.js)", () => {
       "missing workflow_job",
       () => ({
         action: "completed",
-        repository: { full_name: "waterworkshq/orcy" },
+        repository: { id: 101, full_name: "waterworkshq/orcy" },
       }),
     ],
     [
       "missing workflow_job.run_id",
       (tid: string) => ({
         action: "completed",
-        repository: { full_name: "waterworkshq/orcy" },
+        repository: { id: 101, full_name: "waterworkshq/orcy" },
         workflow_job: {
           id: 1,
           status: "completed",
@@ -383,7 +390,7 @@ describe("CI webhooks (served authenticated Fastify + SQL.js)", () => {
       "invalid workflow_job.run_id (non-positive)",
       (tid: string) => ({
         action: "completed",
-        repository: { full_name: "waterworkshq/orcy" },
+        repository: { id: 101, full_name: "waterworkshq/orcy" },
         workflow_job: {
           id: 1,
           run_id: 0,
@@ -398,7 +405,7 @@ describe("CI webhooks (served authenticated Fastify + SQL.js)", () => {
       "missing workflow_job.head_branch",
       () => ({
         action: "completed",
-        repository: { full_name: "waterworkshq/orcy" },
+        repository: { id: 101, full_name: "waterworkshq/orcy" },
         workflow_job: {
           id: 1,
           run_id: 100,
@@ -412,7 +419,7 @@ describe("CI webhooks (served authenticated Fastify + SQL.js)", () => {
       "missing workflow_job.status",
       (tid: string) => ({
         action: "completed",
-        repository: { full_name: "waterworkshq/orcy" },
+        repository: { id: 101, full_name: "waterworkshq/orcy" },
         workflow_job: {
           id: 1,
           run_id: 100,
@@ -427,7 +434,7 @@ describe("CI webhooks (served authenticated Fastify + SQL.js)", () => {
       "unrecognized workflow_job.status",
       (tid: string) => ({
         action: "completed",
-        repository: { full_name: "waterworkshq/orcy" },
+        repository: { id: 101, full_name: "waterworkshq/orcy" },
         workflow_job: {
           id: 1,
           run_id: 100,
@@ -442,7 +449,7 @@ describe("CI webhooks (served authenticated Fastify + SQL.js)", () => {
       "missing workflow_job.conclusion on completed job",
       (tid: string) => ({
         action: "completed",
-        repository: { full_name: "waterworkshq/orcy" },
+        repository: { id: 101, full_name: "waterworkshq/orcy" },
         workflow_job: {
           id: 1,
           run_id: 100,
@@ -457,7 +464,7 @@ describe("CI webhooks (served authenticated Fastify + SQL.js)", () => {
       "empty workflow_job.conclusion on completed job",
       (tid: string) => ({
         action: "completed",
-        repository: { full_name: "waterworkshq/orcy" },
+        repository: { id: 101, full_name: "waterworkshq/orcy" },
         workflow_job: {
           id: 1,
           run_id: 100,
@@ -494,7 +501,7 @@ describe("CI webhooks (served authenticated Fastify + SQL.js)", () => {
     app = await buildApp();
     const payload = {
       action: "completed",
-      repository: { full_name: "waterworkshq/orcy" },
+      repository: { id: 101, full_name: "waterworkshq/orcy" },
       workflow_job: {
         id: 1,
         run_id: 100,
@@ -520,7 +527,7 @@ describe("CI webhooks (served authenticated Fastify + SQL.js)", () => {
         conclusion: "failure",
         head_branch: `mission/${taskId}`,
         head_sha: "aaa111",
-        repository: { full_name: "waterworkshq/orcy" },
+        repository: { id: 101, full_name: "waterworkshq/orcy" },
         html_url: "https://github.com/waterworkshq/orcy/actions/runs/7777",
       },
     };
@@ -576,7 +583,7 @@ describe("CI webhooks (served authenticated Fastify + SQL.js)", () => {
 
     const payload = {
       action: "completed",
-      repository: { full_name: "waterworkshq/orcy" },
+      repository: { id: 101, full_name: "waterworkshq/orcy" },
       workflow_job: {
         id: 8801,
         run_id: 8800,
@@ -625,7 +632,7 @@ describe("CI webhooks (served authenticated Fastify + SQL.js)", () => {
 
     const payload = {
       action: "completed",
-      repository: { full_name: "waterworkshq/orcy" },
+      repository: { id: 101, full_name: "waterworkshq/orcy" },
       workflow_job: {
         id: 8802,
         run_id: 8801,
@@ -714,7 +721,7 @@ describe("CI webhooks (served authenticated Fastify + SQL.js)", () => {
     // First delivery for our habitat creates its own scoped row.
     const firstRes = await postGitHubCi(app, {
       action: "in_progress",
-      repository: { full_name: "waterworkshq/orcy" },
+      repository: { id: 101, full_name: "waterworkshq/orcy" },
       workflow_job: {
         id: 1,
         run_id: 9001,
@@ -731,7 +738,7 @@ describe("CI webhooks (served authenticated Fastify + SQL.js)", () => {
     // and leaves the other habitat's row untouched.
     const secondRes = await postGitHubCi(app, {
       action: "completed",
-      repository: { full_name: "waterworkshq/orcy" },
+      repository: { id: 101, full_name: "waterworkshq/orcy" },
       workflow_job: {
         id: 1,
         run_id: 9001,
@@ -761,7 +768,7 @@ describe("CI webhooks (served authenticated Fastify + SQL.js)", () => {
 
     const res = await postGitHubCi(app, {
       action: "completed",
-      repository: { full_name: "waterworkshq/orcy" },
+      repository: { id: 101, full_name: "waterworkshq/orcy" },
       workflow_job: {
         id: 1,
         run_id: 9002,
@@ -839,6 +846,7 @@ describe("CI webhooks (served authenticated Fastify + SQL.js)", () => {
           sha: "gl1",
         },
         project: {
+          id: 202,
           path_with_namespace: "waterworkshq/orcy",
           web_url: "https://gitlab.com/waterworkshq/orcy",
         },
@@ -877,6 +885,7 @@ describe("CI webhooks (served authenticated Fastify + SQL.js)", () => {
         sha: "gl2",
         pipeline_id: 502,
         project: {
+          id: 202,
           path_with_namespace: "waterworkshq/orcy",
           web_url: "https://gitlab.com/waterworkshq/orcy",
         },

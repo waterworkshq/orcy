@@ -67,6 +67,12 @@ export async function ciCdWebhookRoutes(fastify: FastifyInstance): Promise<void>
             (!settings.requireVersionTag ||
               /^v?\d+\.\d+\.\d+(-[a-zA-Z0-9]+(\.[a-zA-Z0-9]+)*)?$/.test(run.head_branch));
           if (isReleaseWorkflow) {
+            const refusal = ciCdService.getCiCdRepositoryRefusal(
+              habitatId,
+              "github",
+              ciCdService.getGitHubWorkflowRunRepository(workflowEvent)?.id,
+            );
+            if (refusal) return refusal;
             // Semver pre-release tags are skipped — not a real release event.
             try {
               if (isPreRelease(parseVersion(run.head_branch))) {

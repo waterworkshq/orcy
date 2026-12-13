@@ -146,7 +146,12 @@ vi.mock('../repositories/task.js', () => ({
 
 vi.mock('../repositories/habitat.js', () => ({
   listHabitats: vi.fn(() => []),
-  getHabitatById: vi.fn(),
+  getHabitatById: vi.fn(() => ({
+    codeReviewSettings: {
+      githubRepositories: [{ id: '101' }],
+      gitlabProjects: [{ id: '202' }],
+    },
+  })),
 }));
 
 describe('PipelineEvent type', () => {
@@ -226,7 +231,7 @@ describe('GitHub workflow_run event handling', () => {
         conclusion: 'success',
         head_branch: 'mission/test',
         head_sha: 'abc123',
-        repository: { full_name: 'org/repo' },
+        repository: { id: 101, full_name: 'org/repo' },
         html_url: 'https://github.com/org/repo/actions/runs/42',
       },
     }, { authorizedHabitatId: 'hab-1' });
@@ -251,6 +256,7 @@ describe('GitLab pipeline event handling', () => {
         sha: 'abc123',
       },
       project: {
+        id: 202,
         path_with_namespace: 'org/repo',
         web_url: 'https://gitlab.com/org/repo',
       },
@@ -271,6 +277,7 @@ describe('GitLab build/job event handling', () => {
       sha: 'abc123',
       pipeline_id: 100,
       project: {
+        id: 202,
         path_with_namespace: 'org/repo',
         web_url: 'https://gitlab.com/org/repo',
       },

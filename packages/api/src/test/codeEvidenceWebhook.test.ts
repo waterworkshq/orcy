@@ -483,7 +483,7 @@ describe("CI/CD Service - GitHub Workflow Run - Evidence Linking", () => {
         conclusion,
         head_branch: `mission/${TASK_ID}`,
         head_sha: "abc123",
-        repository: { full_name: "org/repo" },
+        repository: { id: 987654, full_name: "org/repo" },
         html_url: "https://github.com/org/repo/actions/runs/42",
       },
     };
@@ -590,7 +590,7 @@ describe("CI/CD Service - GitHub Workflow Job - Evidence Linking", () => {
         head_branch: `mission/${TASK_ID}`,
         head_sha: "abc123",
         run_id: 42,
-        repository: { full_name: "org/repo" },
+        repository: { id: 987654, full_name: "org/repo" },
         html_url: "https://github.com/org/repo/actions/runs/42",
       },
     };
@@ -675,6 +675,7 @@ describe("CI/CD Service - GitLab Pipeline - Evidence Linking", () => {
         sha: "abc123",
       },
       project: {
+        id: 555,
         path_with_namespace: "org/repo",
         web_url: "https://gitlab.com/org/repo",
       },
@@ -774,6 +775,7 @@ describe("CI/CD Service - GitLab Job/Build - Evidence Linking", () => {
       sha: "abc123",
       pipeline_id: 200,
       project: {
+        id: 555,
         path_with_namespace: "org/repo",
         web_url: "https://gitlab.com/org/repo",
       },
