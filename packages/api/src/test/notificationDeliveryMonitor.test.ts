@@ -58,9 +58,13 @@ describe.each(prefixes)("%s delivery monitor", (prefix) => {
   });
   it("shows the worker-authored retry timestamp", async () => {
     const delivery = seedDelivery(habitatId, "human", adminId, "slack");
-    vi.mocked(deliverSlack).mockResolvedValueOnce({ success: false, error: "HTTP 503" });
+    vi.mocked(deliverSlack).mockReset().mockResolvedValueOnce({ success: false, error: "HTTP 503" });
 
     await processNotificationQueue({ now: "2026-09-05T12:00:00.000Z" });
+    expect(deliverSlack).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ id: delivery.id }),
+      expect.objectContaining({ id: delivery.eventId }),
+    );
     const [attempt] = attemptRepo.getDeliveryAttemptsByDelivery(delivery.id);
     expect(attempt).toBeDefined();
 
