@@ -2,7 +2,7 @@ import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import Database from "better-sqlite3";
 import { writeSqliteFixture } from "./helpers/writeSqliteFixture.js";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { closeDb, getDeferredEnforcement, initDb } from "../db/index.js";
@@ -12,6 +12,7 @@ import {
   ENFORCEMENT_MIGRATION_TAG,
   hasNamedCheck,
   recordMigrationEntry,
+  runStagedProductionMigrations,
 } from "../db/stagedMigrations.js";
 import {
   ADDITIVE_SCHEMA_VERSION,
@@ -217,7 +218,7 @@ describe("documented enum CHECK constraints", () => {
     }
   });
 
-  it("archives orphaned task events, defers their actor CHECK, and keeps booting", async () => {
+  it("archives orphaned task events and reattempts their deferred actor CHECK on restart", async () => {
     const dbPath = join(TEMP_DIR, "orphaned-task-event.db");
     writeSqliteFixture(dbPath, prepareLedgerThrough0089);
     const seed = new Database(dbPath);
@@ -293,13 +294,14 @@ describe("documented enum CHECK constraints", () => {
 
     await initDb(dbPath);
 
-    // A withheld enum CHECK is NOT a recovery-only deferral — that is reserved
-    // for a deferred Finding Triage enforcement, which leaves the whole schema
-    // behind the serving code. Here only the CHECK is withheld, so normal
-    // service continues: the reads and heartbeats below must keep working.
-    expect(getDeferredEnforcement()).toBeNull();
+    expect(getDeferredEnforcement()).toMatchObject({
+      code: ENUM_CHECK_ENFORCEMENT_DIRTY_CODE,
+      enforcementMigrationId: ENUM_CHECK_MIGRATION_TAG,
+    });
 
     const raw = openRaw(dbPath);
+    // Call the repository directly to pin its bounded compatibility with the
+    // missing 0091 column independently of the API readiness gate.
     expect((raw.pragma("table_info(daemon_instances)") as Array<{ name: string }>).some((column) => column.name === "stop_intent")).toBe(false);
     const daemon = daemonRepo.createDaemon({ name: "deferred-intent", hostname: "test", maxConcurrent: 1, daemonVersion: "external", plainToken: "synthetic" });
     daemonRepo.setDaemonStatus(daemon.id, "offline");
@@ -348,6 +350,7 @@ describe("documented enum CHECK constraints", () => {
     remediate.prepare("UPDATE tasks SET priority = 'high' WHERE id = 'enum-task-dirty'").run();
     remediate.close();
     await initDb(dbPath);
+    expect(getDeferredEnforcement()).toBeNull();
 
     const enforced = openRaw(dbPath);
     expect((enforced.pragma("table_info(daemon_instances)") as Array<{ name: string }>).some((column) => column.name === "stop_intent")).toBe(true);
@@ -365,6 +368,46 @@ describe("documented enum CHECK constraints", () => {
       enforced.prepare("UPDATE tasks SET priority = 'urgent' WHERE id = 'enum-task-dirty'").run(),
     ).toThrow(/CHECK constraint failed/i);
     enforced.close();
+  });
+
+  it.each([false, true])("reviews a withheld 0090 followed by only 0091 (unreviewed successor: %s)", (unknownSuccessor) => {
+    // Exercise the native runner with the earlier journal shape. Current
+    // production includes 0092–0094, so those dependencies are tested with
+    // the full compiled API and journal separately.
+    const root = mkdtempSync(join(TEMP_DIR, "enum-prefix-"));
+    const journal = readJournal();
+    const successor = journal.entries.findIndex(({ tag }) => tag === "0091_daemon_stop_intent");
+    expect(successor).toBeGreaterThan(0);
+    const entries = journal.entries.slice(0, successor + 1);
+    for (const { tag } of entries) {
+      copyFileSync(join(DRIZZLE_DIR, `${tag}.sql`), join(root, `${tag}.sql`));
+    }
+    const futureTag = "0092_unreviewed_test_migration";
+    if (unknownSuccessor) {
+      entries.push({ tag: futureTag, when: entries[successor].when + 1 });
+      writeFileSync(join(root, `${futureTag}.sql`), "CREATE TABLE unreviewed (id INTEGER);");
+    }
+    mkdirSync(join(root, "meta"));
+    writeFileSync(join(root, "meta", "_journal.json"), JSON.stringify({ entries }));
+
+    const dbPath = join(root, "prefix.db");
+    writeSqliteFixture(dbPath, prepareLedgerThrough0089);
+    const db = openRaw(dbPath);
+    try {
+      seedTaskWorld(db, true);
+      expect(runStagedProductionMigrations(db, root)).toEqual(unknownSuccessor ? {
+        code: ENUM_CHECK_ENFORCEMENT_DIRTY_CODE,
+        enforcementMigrationId: ENUM_CHECK_MIGRATION_TAG,
+        pendingMigrations: [ENUM_CHECK_MIGRATION_TAG, "0091_daemon_stop_intent", futureTag],
+        blockingMigrations: [futureTag],
+      } : null);
+      expect(hasCheck(db, "tasks.priority")).toBe(false);
+      expect(hasCheck(db, "tasks.status")).toBe(true);
+      expect(db.prepare("SELECT created_at FROM __drizzle_migrations ORDER BY id DESC LIMIT 1").get())
+        .toEqual({ created_at: entries.find(({ tag }) => tag === "0089_user_role_default_editor")!.when });
+    } finally {
+      db.close();
+    }
   });
 
   it("rejects out-of-domain INSERT and UPDATE statements on every enforced column", async () => {

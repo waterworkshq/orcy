@@ -6,15 +6,17 @@
  * use marked per-column sections: each clean section commits independently,
  * while a dirty section rolls back at its SQL guard, persists an attestation,
  * and leaves only that column unenforced. Marked orphan archives commit before
- * their section's guard so preservation survives the rollback. The 0090 ledger row is recorded only
- * after all seven checks exist, so remediation + restart retries dirty columns
- * without repeating completed swaps.
+ * their section's guard so preservation survives the rollback. The 0090 ledger
+ * row is recorded only after all seven checks exist, so remediation + restart
+ * retries dirty columns without repeating completed swaps.
  *
  * Ledger rows retain Drizzle semantics (sha256(raw SQL), journal `when`), all
  * write reservations use BEGIN IMMEDIATE, current-schema startup is a no-op,
  * and later entries remain pending whenever an enforcement stage is deferred.
- * A deferred Finding Triage enforcement leaves the schema behind the serving
- * code, so the runner reports it and the API boots recovery-only.
+ * Finding Triage deferral always requires recovery-only boot. The enum CHECKs
+ * alone do not, but every pending successor must be reviewed for compatibility
+ * with the running code. An incompatible or unreviewed successor requires
+ * recovery-only boot. No successor can be applied past a withheld entry.
  */
 
 import { existsSync, readFileSync } from "fs";
@@ -52,20 +54,31 @@ export const ADDITIVE_WATERMARK_TAG = "0067_release_projection_epochs";
 export const TRIAGE_ENFORCEMENT_PREFLIGHT_DIRTY_CODE = "TRIAGE_ENFORCEMENT_PREFLIGHT_DIRTY";
 export const ENUM_CHECK_ENFORCEMENT_DIRTY_CODE = "ENUM_CHECK_ENFORCEMENT_DIRTY";
 
-/**
- * A deferred Finding Triage enforcement. The additive watermark is committed
- * and attested dirty, and EVERY later journal entry stays pending — so the
- * schema is behind the code that serves it, and the API boots recovery-only
- * until the anomalies are remediated and it is restarted.
- *
- * A dirty enum-CHECK column (0090) is not a deferral: only that CHECK is
- * withheld and normal service continues.
- */
-export interface DeferredEnforcement {
-  /** Stable operator-facing code; the attestation report carries the same value. */
-  code: typeof TRIAGE_ENFORCEMENT_PREFLIGHT_DIRTY_CODE;
-  enforcementMigrationId: string;
-}
+/** A deferral that leaves the API in recovery-only mode until repair and restart. */
+export type DeferredEnforcement =
+  | {
+      code: typeof TRIAGE_ENFORCEMENT_PREFLIGHT_DIRTY_CODE;
+      enforcementMigrationId: string;
+    }
+  | {
+      code: typeof ENUM_CHECK_ENFORCEMENT_DIRTY_CODE;
+      enforcementMigrationId: string;
+      pendingMigrations: string[];
+      blockingMigrations: string[];
+    };
+
+/** Review each successor on the schema it would inherit if 0090 is withheld. */
+export const ENUM_CHECK_SUCCESSOR_COMPATIBILITY: Readonly<Record<string, "compatible" | "requires-schema">> = {
+  // daemonInstance probes for stop_intent, preserves registration/read/heartbeat,
+  // and explicitly refuses durable Stop when its storage is unavailable.
+  "0091_daemon_stop_intent": "compatible",
+  // The idempotent mission-only apply route reads and writes the receipt table.
+  "0092_mission_only_template_receipts": "requires-schema",
+  // Rule creation, approval review, and gated event admission use approved_event.
+  "0093_automation_event_approval": "requires-schema",
+  // Schedule reads project the new columns and the worker persists artifact identity.
+  "0094_audit_export_artifact_identity": "requires-schema",
+};
 
 const ENUM_CHECK_SCHEMA_VERSION = "0089";
 const ENUM_CHECK_PREFLIGHT_VERSION = "001";
@@ -376,9 +389,9 @@ function applyGuardedColumnEntry(sqlite: SqliteDatabase, entry: MigrationEntry):
  * Run the staged production migration protocol on the raw better-sqlite3
  * connection. See the module docblock for the stage boundaries.
  *
- * @returns the deferral when blocking preflight anomalies withheld Finding
- *          Triage enforcement, else `null` — including when a dirty enum-CHECK
- *          column (0090) left its own entry and later ones pending.
+ * @returns a deferral when the withheld migrations leave an incompatible
+ *          schema. `null` permits normal service, including a compatible
+ *          enum CHECK deferral.
  */
 export function runStagedProductionMigrations(
   sqlite: SqliteDatabase,
@@ -474,8 +487,19 @@ export function runStagedProductionMigrations(
 
   const enumEntry = entries[enumCheckIdx];
   if (pendingEntries(sqlite, [enumEntry]).length > 0 && !applyGuardedColumnEntry(sqlite, enumEntry)) {
-    // A withheld enum CHECK is not a recovery-only deferral.
-    return null;
+    const pendingMigrations = pendingEntries(sqlite, entries.slice(enumCheckIdx)).map(
+      ({ tag }) => tag,
+    );
+    const blockingMigrations = pendingMigrations.filter(
+      (tag) => tag !== enumEntry.tag && ENUM_CHECK_SUCCESSOR_COMPATIBILITY[tag] !== "compatible",
+    );
+    if (blockingMigrations.length === 0) return null;
+    return {
+      code: ENUM_CHECK_ENFORCEMENT_DIRTY_CODE,
+      enforcementMigrationId: enumEntry.tag,
+      pendingMigrations,
+      blockingMigrations,
+    };
   }
 
   applyStage(sqlite, pendingEntries(sqlite, entries));

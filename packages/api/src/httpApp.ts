@@ -136,7 +136,7 @@ import {
 
 import { registerErrorHandler } from "./errors/plugin.js";
 import { getDeferredEnforcement, isDatabaseInitialized } from "./db/index.js";
-import type { DeferredEnforcement } from "./db/stagedMigrations.js";
+import { ENUM_CHECK_ENFORCEMENT_DIRTY_CODE, type DeferredEnforcement } from "./db/stagedMigrations.js";
 import { perAgentRateLimit } from "./middleware/rateLimit.js";
 import { requestCollectionCap } from "./middleware/requestCollectionCap.js";
 import {
@@ -417,6 +417,23 @@ export interface HttpRuntimeHandle {
  * it: `{ error, code, details }`.
  */
 function sendRecoveryOnlyRefusal(reply: FastifyReply, deferral: DeferredEnforcement): void {
+  if (deferral.code === ENUM_CHECK_ENFORCEMENT_DIRTY_CODE) {
+    reply.status(503).send({
+      error:
+        "Orcy API is in recovery-only mode: deferred enum CHECK enforcement holds migrations " +
+        "that block normal operation. Back up the database, remediate the dirty columns recorded " +
+        "in migration_preflight_attestations, and restart the API. See " +
+        'docs/TROUBLESHOOTING.md, "Enum CHECK migration deferred".',
+      code: deferral.code,
+      details: {
+        enforcementMigrationId: deferral.enforcementMigrationId,
+        pendingMigrations: deferral.pendingMigrations,
+        blockingMigrations: deferral.blockingMigrations,
+      },
+    });
+    return;
+  }
+
   reply.status(503).send({
     error:
       "Orcy API is in recovery-only mode: the Finding Triage enforcement migration is deferred, " +

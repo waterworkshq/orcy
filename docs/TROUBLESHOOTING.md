@@ -649,6 +649,40 @@ For `finding_resolution_duplicate`, delete or archive the redundant Resolution r
 
 **Never** apply `0068` by hand or via raw `migrate()`: its internal `CHECK (anomaly_count = 0)` guard aborts without a current clean attestation by design.
 
+### Enum CHECK migration deferred (ENUM_CHECK_ENFORCEMENT_DIRTY)
+
+Migration `0090` adds enum CHECK constraints one column at a time. An invalid
+legacy value or an orphaned Task Event can defer enforcement for its column.
+Clean columns still commit their CHECKs. The journal holds `0090` and every
+later migration until all seven CHECKs exist.
+
+When one of the held migrations supplies schema required by the running version,
+the API starts in recovery-only mode. `GET /health` returns `200`. `GET /ready`
+and normal requests return `503` with `ENUM_CHECK_ENFORCEMENT_DIRTY` and the held
+and blocking migration tags. Seeds, workers, schedulers, and plugins stay stopped.
+If the pending set is compatible, the same per-column diagnostic is logged
+and normal readiness remains available.
+
+1. Stop the API and back up the SQLite database before editing rows.
+2. Read the dirty attestations for `0090` and use their column and archive
+   information to inspect the affected rows.
+
+   ```sql
+   SELECT enforcement_migration_id, anomaly_report
+   FROM migration_preflight_attestations
+   WHERE enforcement_migration_id GLOB '0090_documented_enum_check_constraints:*'
+     AND clean = 0;
+   ```
+
+3. Correct each legacy value to the appropriate supported value for that row.
+   For orphaned Task Events, inspect the preserved rows in
+   `task_events_orphans_0090` and reconcile the broken Task references before
+   retrying. Follow the journal by leaving migration markers and constraints
+   for the runner to manage.
+4. Restart the API and check `GET /ready`. The runner retries the pending CHECKs,
+   then applies later migrations in order. If readiness still returns `503`,
+   reread the attestations and boot log.
+
 ---
 
 ### Old client gets 400 LEGACY_PATCH_RETIRED on triage PATCH
