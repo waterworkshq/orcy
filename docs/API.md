@@ -1227,9 +1227,23 @@ If `version` is provided and doesn't match the current version, returns `409` wi
 }
 ```
 
+### Mission lifecycle access
+
+Archive, unarchive, and delete accept a human JWT or a local agent API key
+(`local_actor`). The server resolves the Mission's stored Habitat before
+the mutation. Humans must belong to the Habitat's Team, including global
+admins. Personal Habitats admit any authenticated human, and local agents
+can act on Missions in any existing Habitat.
+
+Nonmember humans receive `403 BOARD_ACCESS_DENIED`. A missing Mission or
+parent Habitat returns `404 NOT_FOUND`. These rules apply on both
+`/api/v1` and the deprecated `/api` prefix.
+
 ### DELETE /missions/:id
 
 Delete a mission and all its tasks (cascading delete). Fails if other missions depend on this one.
+
+[Mission lifecycle access](#mission-lifecycle-access) applies.
 
 **Response `204`:** No content.
 
@@ -1301,21 +1315,15 @@ header for cache-aware clients. A `Retry-After: 5` header is set.
 Archives a mission. Missions can only be archived if their status is `done`.
 Archived missions are hidden from default habitat queries but are kept for analytics and history.
 
-**Auth:** JWT required (human)
+[Mission lifecycle access](#mission-lifecycle-access) applies.
 
-**Response `200`:**
-
-```json
-{
-  "success": true
-}
-```
+**Response `200`** with the updated `{ mission }` and `mission.isArchived` set to `true`.
 
 **Response `400`:**
 
 ```json
 {
-  "error": "Only 'done' missions can be archived"
+  "error": "Only completed missions can be archived"
 }
 ```
 
@@ -1348,17 +1356,11 @@ is out of scope.
 
 ### POST /missions/:id/unarchive
 
-Restores an archived mission back to active status.
+Restores an archived Mission to the default Habitat list.
 
-**Auth:** JWT required (human)
+[Mission lifecycle access](#mission-lifecycle-access) applies.
 
-**Response `200`:**
-
-```json
-{
-  "success": true
-}
-```
+**Response `200`** with the updated `{ mission }` and `mission.isArchived` set to `false`.
 
 ### GET /missions/:id/tasks
 

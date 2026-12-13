@@ -183,7 +183,7 @@ export async function missionRoutes(fastify: FastifyInstance): Promise<void> {
     .withTypeProvider<ZodTypeProvider>()
     .post(
       "/missions/:missionId/archive",
-      { schema: { params: missionIdParamsSchema }, config: { authPolicy: "local_actor" } },
+      { schema: { params: missionIdParamsSchema }, preHandler: [requireMissionAccess], config: { authPolicy: "local_actor" } },
       async (request, _reply) => {
         const actorId = request.agent?.id ?? request.user?.id ?? "anonymous";
         const result = missionService.archiveMission(request.params.missionId, actorId);
@@ -208,7 +208,7 @@ export async function missionRoutes(fastify: FastifyInstance): Promise<void> {
     .withTypeProvider<ZodTypeProvider>()
     .post(
       "/missions/:missionId/unarchive",
-      { schema: { params: missionIdParamsSchema }, config: { authPolicy: "local_actor" } },
+      { schema: { params: missionIdParamsSchema }, preHandler: [requireMissionAccess], config: { authPolicy: "local_actor" } },
       async (request, _reply) => {
         const actorId = request.agent?.id ?? request.user?.id ?? "anonymous";
         const result = missionService.unarchiveMission(request.params.missionId, actorId);
@@ -225,7 +225,7 @@ export async function missionRoutes(fastify: FastifyInstance): Promise<void> {
     .withTypeProvider<ZodTypeProvider>()
     .delete(
       "/missions/:missionId",
-      { schema: { params: missionIdParamsSchema }, config: { authPolicy: "local_actor" } },
+      { schema: { params: missionIdParamsSchema }, preHandler: [requireMissionAccess], config: { authPolicy: "local_actor" } },
       async (request, reply) => {
         const actorId = request.agent?.id ?? request.user?.id ?? "anonymous";
         const actorType = request.agent ? "agent" : "human";
