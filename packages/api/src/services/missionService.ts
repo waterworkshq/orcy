@@ -422,7 +422,7 @@ export function deleteMission(
   }
 }
 
-/** Moves a mission to a specific target column; side effects: persists the move, emits a `moved` mission event, and broadcasts both `mission.moved` and `mission.updated` SSE events to the habitat. The supplied `expectedVersion` is required and passed through to the repository's optimistic-concurrency check; a stale version produces a `{ staleVersion: true }` outcome with no write and no event emission. A target column that does not belong to the mission's habitat is rejected with `{ invalidTarget: true }` before any write — the invariant is also enforced at the repository boundary. */
+/** Moves a mission to a specific target column; side effects: commits the move and its `moved` history event together, then broadcasts both `mission.moved` and `mission.updated` SSE events to the habitat. The supplied `expectedVersion` is required and passed through to the repository's optimistic-concurrency check; a stale version produces a `{ staleVersion: true }` outcome with no write and no event emission. A target column that does not belong to the mission's habitat is rejected with `{ invalidTarget: true }` by the repository before any write. */
 export function moveMissionToColumn(
   missionId: string,
   toColumnId: string,
@@ -434,43 +434,44 @@ export function moveMissionToColumn(
   | { notFound: true }
   | { staleVersion: true; currentVersion: number }
   | { invalidTarget: true } {
-  const mission = missionRepo.getMissionById(missionId);
-  if (!mission) return { notFound: true };
+  const result = withImmediateMissionWrite(() => {
+    const mission = missionRepo.getMissionById(missionId);
+    if (!mission) return { notFound: true } as const;
 
-  const targetColumn = columnRepo.getColumnById(toColumnId);
-  if (!targetColumn || targetColumn.habitatId !== mission.habitatId) {
-    return { invalidTarget: true };
-  }
-
-  const fromColumnId = mission.columnId;
-  const result = missionRepo.moveMission(missionId, toColumnId, expectedVersion);
-  if (!result.success) {
-    if ("versionMismatch" in result) {
-      return { staleVersion: true, currentVersion: result.currentVersion };
+    // moveMission and createMissionEvent write through the same connection
+    // reserved above. Read the origin inside that reservation as well.
+    const moved = missionRepo.moveMission(missionId, toColumnId, expectedVersion);
+    if (!moved.success) {
+      if ("versionMismatch" in moved) {
+        return { staleVersion: true, currentVersion: moved.currentVersion } as const;
+      }
+      if ("invalidTarget" in moved) {
+        return { invalidTarget: true } as const;
+      }
+      return { notFound: true } as const;
     }
-    if ("invalidTarget" in result) {
-      return { invalidTarget: true };
-    }
-    return { notFound: true };
-  }
-  const updated = result.mission;
 
-  eventRepo.createMissionEvent({
-    missionId,
-    actorType,
-    actorId,
-    action: "moved",
-    fromColumnId,
-    toColumnId,
+    eventRepo.createMissionEvent({
+      missionId,
+      actorType,
+      actorId,
+      action: "moved",
+      fromColumnId: mission.columnId,
+      toColumnId,
+    });
+
+    return { mission: moved.mission, fromColumnId: mission.columnId };
   });
+  if (!result.mission) return result;
 
+  const { mission, fromColumnId } = result;
   sseBroadcaster.publish(mission.habitatId, {
     type: "mission.moved",
     data: { missionId, fromColumnId, toColumnId },
   });
-  sseBroadcaster.publish(mission.habitatId, { type: "mission.updated", data: updated });
+  sseBroadcaster.publish(mission.habitatId, { type: "mission.updated", data: mission });
 
-  return { mission: updated };
+  return { mission };
 }
 
 /** Returns the {@link Mission} with the given id, or null when it does not exist. */

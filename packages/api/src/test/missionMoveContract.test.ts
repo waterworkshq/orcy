@@ -9,6 +9,11 @@ import type { Column } from "../models/index.js";
 const publisherMock = vi.hoisted(() => ({ publish: vi.fn() }));
 const createMissionEventMock = vi.hoisted(() => vi.fn());
 
+vi.mock("../db/index.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../db/index.js")>(),
+  getDb: () => ({ run: vi.fn() }),
+}));
+
 vi.mock("../repositories/mission.js", () => ({
   updateMission: vi.fn(),
   getMissionById: vi.fn(),
@@ -21,7 +26,6 @@ vi.mock("../repositories/task.js", () => ({
 
 vi.mock("../repositories/column.js", () => ({
   getColumnsByHabitatId: vi.fn(),
-  getColumnById: vi.fn(() => ({ id: "to-col", habitatId: "h1" })),
 }));
 
 vi.mock("../repositories/event.js", () => ({
