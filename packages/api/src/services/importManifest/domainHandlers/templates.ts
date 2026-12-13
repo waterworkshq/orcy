@@ -8,10 +8,8 @@
  *   - `isDefault` uniqueness within the manifest (at most ONE default —
  *     prior art: `repositories/template.ts:165` rejects deleting a default
  *     template; the handler enforces the dual at-import rule).
- *   - `content` is a plain object with optional `columns`, `labels`,
- *     `missions` fields (template-scoped content — deep validation of the
- *     internal missions/columns happens at T10B apply time when the template
- *     is instantiated; M3 validates only the envelope shape).
+ *   - `content` is a plain object. Optional Task and Workflow definitions
+ *     are validated together so gates and joins only refer to this template's Tasks.
  *
  * # Forbidden fields
  *
@@ -26,12 +24,10 @@
  *
  * # resolveReferences
  *
- * Template content is template-SCOPED (the internal columns/missions are
- * anonymous — they have no cross-domain sourceIds). resolveReferences is a
- * structural no-op: the prepared payload is returned unchanged. T10B's apply
- * phase instantiates the template's internal content at write time.
+ * Workflow Task references are local keys. The normal template application
+ * resolves them to the IDs of the Tasks it creates.
  */
-import type { DomainEnvelope } from "../types.js";
+import type { DomainEnvelope, TemplateContentPortable } from "../types.js";
 import type {
   AppliedDomain,
   ApplyContext,
@@ -52,6 +48,7 @@ import {
 } from "../domainHandler.js";
 import { missionTemplates } from "../../../db/schema/habitat.js";
 import type { TaskPublicationDbClient } from "../../../repositories/taskPublication.js";
+import { templateDefinitionSchema } from "../templateDefinitionSchema.js";
 
 // ---------------------------------------------------------------------------
 // Validated + prepared shapes
@@ -70,7 +67,8 @@ export interface ValidatedTemplate {
   sourceId: string;
   name: string;
   description: string;
-  content: Record<string, unknown>;
+  content: Record<string, unknown> &
+    Pick<TemplateContentPortable, "tasksTemplate" | "workflowTemplate">;
   isDefault: boolean;
 }
 
@@ -84,7 +82,7 @@ export interface PreparedTemplate {
   templateServerId: string;
   name: string;
   description: string;
-  content: Record<string, unknown>;
+  content: ValidatedTemplate["content"];
   isDefault: boolean;
 }
 
@@ -175,19 +173,32 @@ export function validateTemplates(
       );
     }
 
-    if (e.content === null || typeof e.content !== "object" || Array.isArray(e.content)) {
+    const content = e.content;
+    const definition =
+      content !== null && typeof content === "object" && !Array.isArray(content)
+        ? templateDefinitionSchema.safeParse(content)
+        : null;
+    if (!definition) {
       errs.push(
         domainError(
           "templates",
           "invalid_content",
           `templates[${i}].content must be a plain JSON object`,
           {
-            actual:
-              e.content === null ? "null" : Array.isArray(e.content) ? "array" : typeof e.content,
+            actual: content === null ? "null" : Array.isArray(content) ? "array" : typeof content,
             fieldPath: [...fieldPathBase, "content"],
           },
         ),
       );
+    } else if (!definition.success) {
+      for (const issue of definition.error.issues) {
+        const issuePath = issue.path.map((key) => typeof key === "symbol" ? String(key) : key);
+        errs.push(
+          domainError("templates", "invalid_template_definition", issue.message, {
+            fieldPath: [...fieldPathBase, "content", ...issuePath],
+          }),
+        );
+      }
     }
 
     if (typeof e.isDefault !== "boolean") {
@@ -215,7 +226,7 @@ export function validateTemplates(
       }
     }
 
-    if (errs.length > 0) {
+    if (errs.length > 0 || !definition?.success) {
       errors.push(...errs);
       return;
     }
@@ -226,7 +237,7 @@ export function validateTemplates(
       sourceId: e.sourceId as string,
       name: e.name as string,
       description: e.description as string,
-      content: e.content as Record<string, unknown>,
+      content: { ...(content as Record<string, unknown>), ...definition.data },
       isDefault: e.isDefault as boolean,
     });
   });
@@ -295,29 +306,13 @@ export function resolveTemplatesReferences(
 // ---------------------------------------------------------------------------
 
 /**
- * Writes the template rows for `mode:"new"` imports. Each prepared
+ * Inserts template rows for new imports and the insert phase of replacements. Each prepared
  * {@link PreparedTemplate} becomes one INSERT into `mission_templates` on
  * the caller-owned tx client.
  *
- * # v3 ↔ v0.31 schema adaptation (drift 1)
- *
- * The `mission_templates` table is v0.31-shaped: it carries
- * `titlePattern` / `descriptionPattern` (legacy template-string fields)
- * but no slot for the v3 `TemplateContentPortable`'s full content graph.
- * Per drift 1, the v3 type carries Task-level template fields that have no
- * schema column (and no v3 slot in the M1 type). M1 therefore stores:
- *   - `prepared.name` → `name`
- *   - `prepared.description` → `descriptionPattern` (best-effort — the
- *     table has no free-form description, so the description lands as the
- *     pattern. The `titlePattern` defaults to `name`.)
- *   - `prepared.content.labels` → `labels` JSON (when present)
- *   - `prepared.content.missions` (the synthesized single-mission per the
- *     drift 1 adapter synthesis) is DROPPED — `tasksTemplate` stays empty
- *     (`[]`) because the M1 type has no task-level template slots. The
- *     import succeeds for the structural data; the missing-task-level-fields
- *     surfaces via the M2 adapter's per-template warnings.
- *   - `prepared.isDefault` → `isDefault` (the M3 validate-phase
- *     uniqueness rule already enforced at most one default per manifest)
+ * The historical layout mapping uses the template name as `titlePattern`
+ * and description as `descriptionPattern`. Task and Workflow definitions are
+ * stored as authored configuration and instantiated only on template application.
  *
  * # Caller-owned tx (load-bearing)
  *
@@ -357,6 +352,8 @@ export function applyTemplates(
               (c): c is string => typeof c === "string",
             )
           : [],
+        tasksTemplate: t.content.tasksTemplate ?? [],
+        workflowTemplate: t.content.workflowTemplate ?? null,
         isDefault: t.isDefault,
         createdBy: "import",
         createdAt: now,

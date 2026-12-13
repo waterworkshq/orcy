@@ -481,6 +481,23 @@ are optional on v3 import. When omitted, `autoAdvance` defaults to `false`
 and `requiresClaim` defaults to `true`. Non-boolean values fail preflight
 with `422` before any Habitat data is replaced.
 
+Each v3 template carries its optional Task list and authored Workflow in
+`domains.templates.data[].content.tasksTemplate` and
+`domains.templates.data[].content.workflowTemplate`. The same `content`
+object carries the template's `requiredDomain` and `requiredCapabilities`.
+Task entries can declare their own requirements, which are used when the
+template creates Tasks. Workflow gates and join specs refer to those entries
+by explicit key or by the positional key `task_1`, `task_2`, and so on.
+Applying the imported template resolves the keys to the newly created Task
+IDs. Automation rule IDs and assigned agent IDs in a Workflow definition
+are carried as written and depend on the destination configuration.
+
+Older v3 manifests that omit the Task list or Workflow import with an empty
+Task list or no Workflow, respectively. Invalid Task or Workflow
+definitions, including dangling Task keys and gate cycles, return `422`
+during preflight. The importer uses the template name as its title pattern,
+even when the exported Mission layout contains a different pattern.
+
 For v3, `include` selects portable domains without inventing destructive
 empty domains: `missions` selects Missions, Tasks, subtasks, dependencies,
 and comments; `comments` selects comments; `columns` and `templates` select
