@@ -1,9 +1,10 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { asc, eq } from "drizzle-orm";
+import Database from "better-sqlite3";
+import { asc, eq, sql } from "drizzle-orm";
 import jwt from "jsonwebtoken";
-import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { closeDb, getDb, initDb } from "../db/index.js";
 import { missionEvents, taskEvents } from "../db/schema/index.js";
 import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
@@ -12,23 +13,27 @@ import { createColumn } from "../repositories/column.js";
 import { createHabitat } from "../repositories/habitat.js";
 import { createMission } from "../repositories/mission.js";
 import { createTask } from "../repositories/task.js";
+import { sseBroadcaster } from "../sse/broadcaster.js";
 import type { BottleneckReport } from "../services/bottleneckService.js";
 
 const NOW = new Date("2026-06-05T12:00:00.000Z");
 const HOUR_MS = 3_600_000;
 let app: HttpRuntimeHandle | undefined;
 let directory: string;
+let databasePath: string;
 
 beforeAll(async () => {
   directory = mkdtempSync(join(tmpdir(), "orcy-mission-dwell-"));
-  await initDb(join(directory, "dwell.sqlite"));
+  databasePath = join(directory, "dwell.sqlite");
+  await initDb(databasePath);
   app = await createHttpApplication({ logger: false });
   await app.installPluginRoutes([]);
   await app.finalize();
 });
 
+afterEach(() => vi.useRealTimers());
+
 afterAll(async () => {
-  vi.useRealTimers();
   await app?.close();
   closeDb();
   rmSync(directory, { recursive: true, force: true });
@@ -143,4 +148,75 @@ it("reports completed Mission stays from authenticated board moves on native SQL
   expect(secondary.warnings.map((warning) => warning.message)).toEqual([
     expect.stringContaining("Column Todo"), expect.stringContaining("Column Done"),
   ]);
+});
+
+it("rolls back a move when history fails and publishes only after a successful retry commits", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(NOW);
+  const actorId = "move-editor";
+  const token = jwt.sign({ sub: actorId, username: actorId, role: "admin" }, getJwtSecret(), {
+    issuer: "orcy",
+  });
+  const { habitatId, todo, doing } = createBoard("Move rollback Habitat");
+  const mission = createMission({ habitatId, columnId: todo, title: "Atomic move", createdBy: actorId, displayOrder: 17 });
+  const request = () => app!.inject({
+    method: "POST",
+    url: `/api/v1/missions/${mission.id}/move`,
+    headers: { authorization: `Bearer ${token}` },
+    payload: { columnId: doing, expectedVersion: mission.version },
+  });
+
+  const reader = new Database(databasePath, { readonly: true, fileMustExist: true });
+  const readState = () => ({
+    mission: reader.prepare(
+      'SELECT column_id AS columnId, version, display_order AS displayOrder, updated_at AS updatedAt FROM missions WHERE id = ?',
+    ).get(mission.id),
+    events: reader.prepare(
+      `SELECT actor_type AS actorType, actor_id AS actorId, action,
+              from_column_id AS fromColumnId, to_column_id AS toColumnId
+       FROM mission_events WHERE mission_id = ?`,
+    ).all(mission.id),
+  });
+  const publications: ReturnType<typeof readState>[] = [];
+  const publish = vi.spyOn(sseBroadcaster, "publish").mockImplementation(() => {
+    publications.push(readState());
+  });
+  const writer = getDb();
+  try {
+    const before = readState();
+    writer.run(sql`
+      CREATE TEMP TRIGGER reject_moved_history BEFORE INSERT ON mission_events
+      WHEN NEW.action = 'moved'
+      BEGIN SELECT RAISE(ABORT, 'test history unavailable'); END
+    `);
+    vi.setSystemTime(NOW.getTime() + 1_000);
+    const failure = await request();
+    expect(failure.statusCode, failure.body).toBe(500);
+    expect(publish).not.toHaveBeenCalled();
+    expect(readState()).toEqual(before);
+
+    writer.run(sql`DROP TRIGGER reject_moved_history`);
+    const retry = await request();
+    expect(retry.statusCode, retry.body).toBe(200);
+    const moved = retry.json().mission;
+    expect(moved).toMatchObject({ id: mission.id, columnId: doing, version: mission.version + 1, displayOrder: mission.displayOrder });
+    const committed = {
+      mission: { columnId: doing, version: mission.version + 1, displayOrder: mission.displayOrder, updatedAt: moved.updatedAt },
+      events: [{ actorType: "human", actorId, action: "moved", fromColumnId: todo, toColumnId: doing }],
+    };
+    const stale = await request();
+    expect(stale.statusCode, stale.body).toBe(409);
+    expect(stale.headers["retry-after"]).toBe("5");
+    expect(stale.headers["x-current-version"]).toBe(String(mission.version + 1));
+    expect(readState()).toEqual(committed);
+    expect(publications).toEqual([committed, committed]);
+    expect(publish.mock.calls).toEqual([
+      [habitatId, { type: "mission.moved", data: { missionId: mission.id, fromColumnId: todo, toColumnId: doing } }],
+      [habitatId, { type: "mission.updated", data: moved }],
+    ]);
+  } finally {
+    publish.mockRestore();
+    reader.close();
+    writer.run(sql`DROP TRIGGER IF EXISTS reject_moved_history`);
+  }
 });
