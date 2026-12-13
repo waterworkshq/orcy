@@ -194,6 +194,8 @@ The API returns `{ "agent": {...}, "apiKey": "id-randomhex" }`. Save the `apiKey
 
 Daemon process configuration for standalone agent execution.
 
+For standalone registration, `--api-url` overrides `ORCY_API_URL`, which defaults to `http://localhost:3000`. For standalone startup, `--api-url` overrides the saved URL for one run, including with `--detach`. To persist an HTTPS URL for the same API, follow the [standalone daemon upgrade steps](INSTALL.md#upgrading-a-standalone-daemon-that-uses-remote-http).
+
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `ORCY_DAEMON_DIR` | `~/.orcy/daemon` | Data directory for daemon credentials and state. Optional. |

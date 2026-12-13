@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-export { DaemonApiClient } from "./api-client.js";
+export { DaemonApiClient, normalizeDaemonApiUrl } from "./api-client.js";
 export { loadConfig, resolveDaemonStartSettings, DEFAULTS } from "./config.js";
 export type {
   DaemonStartConfigSource,

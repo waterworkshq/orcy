@@ -694,6 +694,8 @@ The UI path runs an in-process daemon engine inside the API server. It does not 
    Point `--api-url` at the API you configured. A default installer production serve (`orcy serve start`) listens on port 4000, while a development API defaults to port 3000 — the value used when `--api-url` and `ORCY_API_URL` are both unset, giving `http://localhost:3000`. Substitute your configured host and port if you set `PORT` differently or the daemon runs on another machine, and use an `https://` URL with TLS terminated by a reverse proxy for any non-loopback API. If your API requires a registration token, set `ORCY_REGISTRATION_TOKEN` in the environment used for registration. The `--registration-token <token>` option is only a fallback: its value is visible in process arguments to other local users and is retained in shell history. The registered API URL is saved with the credentials, so `orcy daemon start` uses it unless you override it with `--api-url` there.
 5. Start: `orcy daemon start --detach`
 
+Remote HTTP endpoints saved by earlier versions now fail at startup. For a TLS reverse proxy, enter the final HTTPS URL and include the proxy path prefix if it uses one. See [standalone daemon upgrade steps](INSTALL.md#upgrading-a-standalone-daemon-that-uses-remote-http) for a one-run override, a persistent change, and recovery checks.
+
 ### Monitoring the Daemon
 
 ```bash

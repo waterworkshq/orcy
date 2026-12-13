@@ -158,6 +158,8 @@ Standalone daemon routes use a separate daemon token model:
 3. Standalone daemons send the plain token as `X-Daemon-Token` to `/daemon/*` routes.
 4. The token authorizes only the owning daemon's sessions and daemon-owned agents.
 
+The standalone daemon requires HTTPS for remote registration and daemon API traffic. It accepts plain HTTP on the parsed loopback hostnames `localhost`, `127.0.0.1`, and `[::1]`. It rejects a disallowed effective URL before sending a registration or daemon token and refuses redirects without forwarding those tokens to the redirect destination. This also applies to saved URLs on upgrade. Deploy the final HTTPS endpoint at the reverse proxy and follow the [standalone daemon upgrade steps](INSTALL.md#upgrading-a-standalone-daemon-that-uses-remote-http) to update and verify a saved URL.
+
 Human/UI daemon controls (`/daemons/*`) use normal human JWT auth and run the daemon engine inside the API process. The UI path does not write local credential files; generated managed-agent API keys are retained only in API process memory for immediate start.
 
 Daemon recovery is admin-only. It never accepts an operator assertion as proof of process death: it requires a matching durable intent, conservative same-namespace owner-termination evidence, and no active sessions. New Stop ownership is recorded only for UI registrations made by the current API process; self-reported daemon metadata is not provenance. Unsupported or ambiguous evidence is refused.
@@ -681,7 +683,7 @@ The API uses `@fastify/helmet` for security headers. `Content-Security-Policy` i
 
 | Limitation | Severity | Recommendation |
 |-----------|----------|---------------|
-| No HTTPS enforcement | High | Configure TLS via reverse proxy |
+| The API server relies on the deployer for TLS termination | High | Configure TLS via a reverse proxy for remote API access |
 | UI in-process daemon credentials are memory-only | Medium | Use standalone CLI daemon for persisted autonomous operation across API restarts |
 | No API key rotation mechanism | Medium | Implement key rotation endpoint |
 | No audit log retention policy | Low | Add TTL or archival for old events |

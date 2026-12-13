@@ -407,11 +407,20 @@ If `--max-concurrent` cannot be parsed as a number, startup warns that the daemo
 
 **Daemon credentials** for the standalone CLI daemon are stored in `~/.orcy/daemon/credentials.json` (mode 600). Agent API keys are shown once at registration — store them if needed. The UI in-process daemon keeps generated agent keys in API process memory so it can start immediately without writing credential files; if the API restarts, register a new UI daemon or use the standalone CLI daemon for persisted credentials.
 
+#### Upgrading a standalone daemon that uses remote HTTP
+
+The updated standalone daemon requires HTTPS for remote registration, startup, and daemon API requests, including configurations saved before the upgrade. HTTP remains available on `localhost`, `127.0.0.1`, and `[::1]`. Registration uses `--api-url`, then `ORCY_API_URL`, then `http://localhost:3000`. Startup uses `--api-url` or the URL saved at registration.
+
+1. Configure a TLS reverse proxy for the same Orcy API and make its certificate trusted on the daemon host. Use the final HTTPS base URL, including its path prefix if any, such as `https://orcy.example.com/orcy`. Serve the daemon routes directly at that URL because the standalone daemon refuses redirects.
+2. Try the endpoint with `orcy daemon start --api-url https://orcy.example.com/orcy`. This applies to the current run only, including when you add `--detach`.
+3. For a persistent change, stop the daemon and update just the `apiUrl` field in `~/.orcy/daemon/credentials.json` (or `credentials.json` in `ORCY_DAEMON_DIR`). Keep the file private. When moving to a different Orcy instance, register with its HTTPS URL to obtain credentials from that instance.
+4. Start again without `--api-url`. Verify that startup reports `Daemon running` in the foreground or `Daemon started` for `--detach`. For a detached daemon, check `orcy daemon status` and review `~/.orcy/logs/daemon.log` for startup recovery errors.
+
 **Environment variables:**
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `ORCY_API_URL` | `http://localhost:3000` | API server URL; use `http://localhost:4000` for installer production serve |
+| `ORCY_API_URL` | `http://localhost:3000` | Standalone registration URL when `--api-url` is omitted. Use `http://localhost:4000` for a local installer production serve or the final HTTPS URL for a remote API. |
 | `ORCY_REGISTRATION_TOKEN` | — | Registration auth token |
 | `ORCY_DAEMON_NAME` | hostname | Daemon display name |
 | `ORCY_DAEMON_DIR` | `~/.orcy/daemon` | Data directory for credentials |

@@ -13,6 +13,7 @@ import {
   detectClis,
   SUPPORTED_CLIS,
   DaemonApiClient,
+  normalizeDaemonApiUrl,
   Store,
   PollLoop,
   SessionManager,
@@ -253,6 +254,9 @@ export function registerDaemonCommands(program: any) {
           timeout?: string;
         }) => {
           if (options.detach) {
+            const saved = options.apiUrl === undefined ? new Store(getDataDir()).loadCredentials() : null;
+            if (options.apiUrl !== undefined || saved) normalizeDaemonApiUrl(options.apiUrl ?? saved?.apiUrl);
+
             const existingPid = readPid();
             if (existingPid && isRunning(existingPid)) {
               if (isStarting(existingPid)) throw new Error(`Daemon is already starting (pid ${existingPid}); startup is pending`);
@@ -268,7 +272,7 @@ export function registerDaemonCommands(program: any) {
 
             const args = [CLI_ENTRY, "daemon", "start"];
             const reservationToken = randomUUID();
-            if (options.apiUrl) args.push("--api-url", options.apiUrl);
+            if (options.apiUrl !== undefined) args.push("--api-url", options.apiUrl);
             if (options.maxConcurrent !== undefined) args.push("--max-concurrent", options.maxConcurrent);
             if (options.pollInterval !== undefined) args.push("--poll-interval", options.pollInterval);
             if (options.timeout !== undefined) args.push("--timeout", options.timeout);
