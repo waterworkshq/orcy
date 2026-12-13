@@ -53,8 +53,8 @@ export function SessionStateProvider({ children }: { children: React.ReactNode }
     clearRetiredBefore(state.generation);
     return () => clearRetiredBefore(state.generation + 1);
   }, [state.generation]);
-  function replace(token: string | null) {
-    authEpoch.current++;
+  function replace(token: string | null, { invalidateAuthAttempt = true } = {}) {
+    if (invalidateAuthAttempt) authEpoch.current++;
     const previous = current.current;
     void previous.client.cancelQueries();
     retired.current.push({ client: previous.client, generation: previous.generation });
@@ -78,7 +78,7 @@ export function SessionStateProvider({ children }: { children: React.ReactNode }
         return () => mounted.current && current.current === captured;
       },
       retireSession: () => {
-        if (mounted.current) replaceRef.current(null);
+        if (mounted.current) replaceRef.current(null, { invalidateAuthAttempt: false });
       },
     };
     const unregister = registerSessionExpirationRecovery(recovery);

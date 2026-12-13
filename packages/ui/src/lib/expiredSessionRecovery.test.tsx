@@ -4,9 +4,12 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
 import { QueryClient } from "@tanstack/react-query";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import App from "../App.js";
 import { api } from "../api/index.js";
-import { ApiError } from "../api/transport.js";
+import { ApiError, request } from "../api/transport.js";
+import { AuthPage } from "../components/auth/AuthPage.js";
+import { SessionStateProvider, useAccountSession } from "./sessionState.js";
 import { useHabitatStore } from "../store/habitatStore.js";
 import { useModalStore } from "../store/modalStore.js";
 
@@ -354,5 +357,132 @@ describe("Expired and revoked session recovery (#786)", () => {
     expect(localStorage.getItem("orcy_token")).toBe("bob-jwt");
     expect(window.location.pathname).toBe("/");
     expect(screen.getByText("Bob Habitat")).toBeInTheDocument();
+  });
+
+  it("completes a pending sign-in when an in-flight 401 TOKEN_EXPIRED retires an earlier token mid-login", async () => {
+    localStorage.setItem("orcy_token", "alice-expired");
+    history.replaceState({}, "", "/login");
+    const staleGate = deferred<Response>();
+    const loginGate = deferred<Response>();
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === "/api/auth/setup-status") return jsonResponse({ needsSetup: false });
+        if (url === "/api/auth/login" && init?.method === "POST") return loginGate.promise;
+        if (url === "/api/slow-alice") return staleGate.promise;
+        if (url === "/api/habitats") {
+          return jsonResponse({
+            habitats: [
+              {
+                id: "h-bob",
+                name: "Bob Habitat",
+                description: "",
+                columns: [],
+                teamId: null,
+                createdAt: "",
+                updatedAt: "",
+              },
+            ],
+          });
+        }
+        if (url === "/api/users/me/teams") return jsonResponse({ teams: [] });
+        if (url === "/api/auth/me") {
+          return jsonResponse({ user: { id: "u2", username: "bob", role: "admin" } });
+        }
+        if (url === "/api/agents") return jsonResponse({ agents: [] });
+        return jsonResponse({});
+      }),
+    );
+
+    render(<App />);
+
+    fireEvent.change(await screen.findByLabelText("Username"), { target: { value: "bob" } });
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "password123" } });
+
+    const stalePromise = request("/slow-alice").catch((e) => e);
+    fireEvent.click(screen.getByRole("button", { name: "Sign In" }));
+    await waitFor(() =>
+      expect(vi.mocked(fetch).mock.calls.some(([url]) => url === "/api/auth/login")).toBe(true),
+    );
+
+    // Stale request answers 401 TOKEN_EXPIRED before login resolves.
+    await act(async () => {
+      staleGate.resolve(
+        jsonResponse({ error: "Token expired", code: "TOKEN_EXPIRED" }, 401),
+      );
+    });
+    const staleErr = await stalePromise;
+    expect(staleErr).toBeInstanceOf(ApiError);
+    expect(localStorage.getItem("orcy_token")).toBeNull();
+
+    // Now the pending sign-in resolves and must succeed.
+    await act(async () => {
+      loginGate.resolve(
+        jsonResponse({
+          token: "bob-jwt",
+          user: { id: "u2", username: "bob", role: "admin" },
+        }),
+      );
+    });
+
+    expect(await screen.findByText("Bob Habitat")).toBeInTheDocument();
+    expect(localStorage.getItem("orcy_token")).toBe("bob-jwt");
+    expect(window.location.pathname).toBe("/");
+  });
+
+  it("still invalidates a pending sign-in when manual logout runs before login resolves", async () => {
+    localStorage.setItem("orcy_token", "alice-jwt");
+    const loginGate = deferred<Response>();
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === "/api/auth/setup-status") return jsonResponse({ needsSetup: false });
+        if (url === "/api/auth/login" && init?.method === "POST") return loginGate.promise;
+        return jsonResponse({});
+      }),
+    );
+
+    function ManualLogoutTrigger() {
+      const session = useAccountSession();
+      return <button onClick={() => session.logout()}>Manual logout</button>;
+    }
+
+    render(
+      <MemoryRouter initialEntries={["/login"]} useTransitions={false}>
+        <SessionStateProvider>
+          <ManualLogoutTrigger />
+          <Routes>
+            <Route path="/login" element={<AuthPage />} />
+            <Route path="/" element={<p>Bob Workspace</p>} />
+          </Routes>
+        </SessionStateProvider>
+      </MemoryRouter>,
+    );
+
+    fireEvent.change(await screen.findByLabelText("Username"), { target: { value: "bob" } });
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "password123" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sign In" }));
+    await waitFor(() =>
+      expect(vi.mocked(fetch).mock.calls.some(([url]) => url === "/api/auth/login")).toBe(true),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Manual logout" }));
+    expect(localStorage.getItem("orcy_token")).toBeNull();
+
+    await act(async () => {
+      loginGate.resolve(
+        jsonResponse({
+          token: "bob-jwt",
+          user: { id: "u2", username: "bob", role: "admin" },
+        }),
+      );
+    });
+
+    expect(localStorage.getItem("orcy_token")).toBeNull();
+    expect(screen.queryByText("Bob Workspace")).toBeNull();
   });
 });
