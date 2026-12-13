@@ -105,6 +105,7 @@ export function WikiBrowser({ habitatId, onCreatePage }: WikiBrowserProps) {
           {searchInput && (
             <button
               type="button"
+              aria-label="Clear search"
               onClick={() => setSearchInput("")}
               className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--on-surface-variant)] hover:text-[var(--on-surface)]"
             >

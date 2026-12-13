@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { WikiBrowser } from "./WikiBrowser.js";
@@ -161,8 +161,7 @@ it("clears the search with the clear button and restores the filtered tree", asy
   expect(await screen.findByText("Deploy notes")).toBeTruthy();
   expect(screen.queryByText("Draft Ops")).toBeNull();
 
-  // The icon-only button is the only button in the search input wrapper.
-  fireEvent.click(within(input.parentElement!).getByRole("button"));
+  fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
   expect(input.value).toBe("");
 
   expect(await screen.findByText("Draft Ops")).toBeTruthy();
