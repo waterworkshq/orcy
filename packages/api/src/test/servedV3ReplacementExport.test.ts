@@ -17,6 +17,7 @@ import { closeDb, getDb, initDb } from "../db/index.js";
 import { columns, habitats, importAttempts, missionComments, missionTemplates, missions, taskComments, tasks, taskWorkflowGates, users } from "../db/schema/index.js";
 import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
 import { getJwtSecret } from "../middleware/jwt-verification.js";
+import { createAgent } from "../repositories/agent.js";
 import * as commentRepo from "../repositories/comment.js";
 import * as dependencyRepo from "../repositories/dependency.js";
 import * as habitatRepo from "../repositories/habitat.js";
@@ -438,6 +439,22 @@ describe("served replacement-declared v3 Habitat export", () => {
 });
 
 describe("served native v3 template transfer", () => {
+  it("reports an invalid stored template only when the v3 export selects it", async () => {
+    const { habitatId } = seedPopulatedHabitat();
+    const invalid = templateRepo.createTemplate({
+      habitatId, name: "Broken", titlePattern: "Broken", createdBy: adminId,
+      tasksTemplate: [{ title: "Prepare", key: "prepare" }],
+      workflowTemplate: { gates: [], joinSpecs: { missing: { mode: "all_of" } } },
+    });
+    const selected = await getExport(habitatId, "?format=v3&mode=replacement");
+    expect(selected.statusCode).toBe(422);
+    expect(selected.json()).toMatchObject({ code: "INVALID_TEMPLATE_DEFINITION" });
+    expect(selected.body).toContain(invalid.id);
+    const skipped = await getExport(habitatId, "?format=v3&mode=replacement&include=columns,missions");
+    expect(skipped.statusCode).toBe(200);
+    expect(skipped.json().domains).not.toHaveProperty("templates");
+  });
+
   it("applies restored Task lists and Workflows with requirements and destination Task references", async () => {
     const { habitatId } = seedPopulatedHabitat();
     const targetId = createTarget();
@@ -450,6 +467,7 @@ describe("served native v3 template transfer", () => {
       tasksTemplate: [{ title: "Plain Task", requiredDomain: "backend", requiredCapabilities: ["test"] }],
       createdBy: adminId,
     });
+    const { agent } = createAgent({ name: "Recovery specialist", type: "codex", domain: "backend" });
     const withWorkflow = templateRepo.createTemplate({
       habitatId,
       name: "Workflow template",
@@ -471,7 +489,10 @@ describe("served native v3 template transfer", () => {
           condition: { type: "always" },
         }],
         joinSpecs: { task_2: { mode: "all_of" } },
-        failureHandler: { recoveryTaskTemplate: { title: "Recover {{item}}" } },
+        failureHandler: {
+          recoveryTaskTemplate: { title: "Recover {{item}}" },
+          agentSelector: { assignedAgentId: agent.id },
+        },
       },
       createdBy: adminId,
     });
@@ -536,7 +557,10 @@ describe("served native v3 template transfer", () => {
         missionId: result.mission.id,
         habitatId: targetId,
         resolvedVariables: { item: "release" },
-        failureHandler: { recoveryTaskTemplate: { title: "Recover release" } },
+        failureHandler: {
+          recoveryTaskTemplate: { title: "Recover release" },
+          agentSelector: { assignedAgentId: agent.id },
+        },
       },
     });
     const [upstream, downstream] = result.tasks;

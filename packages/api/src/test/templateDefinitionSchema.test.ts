@@ -28,3 +28,19 @@ it("accepts zero-based ordering and optional requirements, rejecting invalid rec
     }).success).toBe(false);
   }
 });
+
+it("uses evaluator field roots and only permits omitted operands for existence checks", () => {
+  const parse = (field: string, operator: string) => templateDefinitionSchema.safeParse({
+    tasksTemplate: [{ title: "Start" }, { title: "Finish" }],
+    workflowTemplate: {
+      gates: [{
+        upstreamTaskKey: "task_1", downstreamTaskKey: "task_2", gateType: "on_complete",
+        condition: { type: "field", field, operator },
+      }],
+    },
+  });
+  expect(parse("raw.status", "exists").success).toBe(true);
+  expect(parse("task.owner", "not_exists").success).toBe(true);
+  expect(parse("unknown.status", "exists").success).toBe(false);
+  expect(parse("raw.status", "equals").success).toBe(false);
+});

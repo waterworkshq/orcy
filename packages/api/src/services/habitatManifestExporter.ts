@@ -47,6 +47,8 @@
  */
 import { asc, inArray } from "drizzle-orm";
 
+import { unprocessableEntity } from "../errors.js";
+import { templateDefinitionSchema } from "./importManifest/templateDefinitionSchema.js";
 import { getDb } from "../db/index.js";
 import {
   missionComments as missionCommentsTable,
@@ -127,9 +129,9 @@ export function exportHabitatManifest(
   const missionList = includeMissions || includeComments
     ? missionRepo.getMissionsByHabitatId(habitatId).missions
     : [];
-  const templates = templateRepo
-    .getTemplatesByHabitatId(habitatId)
-    .filter((t) => t.habitatId === habitatId);
+  const templates = selected("templates")
+    ? templateRepo.getTemplatesByHabitatId(habitatId).filter((t) => t.habitatId === habitatId)
+    : [];
 
   // Index missions + columns by id for cross-reference resolution.
   const columnById = new Map(columns.map((c) => [c.id, c]));
@@ -418,6 +420,20 @@ function emitMissionComment(comment: MissionCommentRow): CommentPortable {
  * authored Task and Workflow definitions. The template has no column graph.
  */
 function emitTemplate(template: MissionTemplate): TemplatePortable {
+  const definition = templateDefinitionSchema.safeParse({
+    requiredDomain: template.requiredDomain,
+    requiredCapabilities: template.requiredCapabilities,
+    tasksTemplate: template.tasksTemplate,
+    workflowTemplate: template.workflowTemplate,
+  });
+  if (!definition.success) {
+    throw unprocessableEntity(
+      `Template ${template.id} has an invalid definition. Correct it before exporting templates.`,
+      "INVALID_TEMPLATE_DEFINITION",
+      { field: definition.error.issues[0]?.path.join(".") },
+    );
+  }
+  const { requiredDomain, requiredCapabilities, tasksTemplate, workflowTemplate } = definition.data;
   return {
     sourceId: template.id,
     name: template.name,
@@ -425,10 +441,10 @@ function emitTemplate(template: MissionTemplate): TemplatePortable {
     content: {
       columns: [],
       labels: template.labels,
-      requiredDomain: template.requiredDomain,
-      requiredCapabilities: template.requiredCapabilities,
-      ...(template.tasksTemplate?.length ? { tasksTemplate: template.tasksTemplate } : {}),
-      ...(template.workflowTemplate ? { workflowTemplate: template.workflowTemplate } : {}),
+      requiredDomain,
+      requiredCapabilities,
+      ...(tasksTemplate?.length ? { tasksTemplate } : {}),
+      ...(workflowTemplate ? { workflowTemplate } : {}),
       missions: [
         {
           title: template.titlePattern,

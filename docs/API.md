@@ -491,6 +491,13 @@ by explicit key or by the positional key `task_1`, `task_2`, and so on.
 Applying the imported template resolves the keys to the newly created Task
 IDs. Automation rule IDs and assigned agent IDs in a Workflow definition
 are carried as written and depend on the destination configuration.
+Local recovery agents are deployment-wide. Check targeted agent IDs before
+transferring a Workflow between deployments. Gate conditions use the same
+field roots and operands as Automation conditions.
+
+When templates are selected, v3 export checks the stored definitions before
+returning a manifest. A `422 INVALID_TEMPLATE_DEFINITION` identifies the
+template to correct. Exports that exclude templates skip this check.
 
 Older v3 manifests that omit the Task list or Workflow import with an empty
 Task list or no Workflow, respectively. Invalid Task or Workflow
