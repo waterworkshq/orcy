@@ -498,7 +498,7 @@ export function getMissionWithProgress(missionId: string): MissionWithProgress |
   const mission = missionRepo.getMissionById(missionId);
   if (!mission) return null;
 
-  const tasks = taskRepo.getTasksByMissionId(missionId);
+  const tasks = taskRepo.getTasksByExactMissionId(mission.id);
   return { ...mission, progress: computeProgress(tasks) };
 }
 
@@ -603,7 +603,7 @@ export function getMissionProgress(missionId: string): MissionProgress | null {
   const mission = missionRepo.getMissionById(missionId);
   if (!mission) return null;
 
-  const tasks = taskRepo.getTasksByMissionId(missionId);
+  const tasks = taskRepo.getTasksByExactMissionId(mission.id);
 
   const byStatus: Record<string, number> = {};
   for (const t of tasks) {

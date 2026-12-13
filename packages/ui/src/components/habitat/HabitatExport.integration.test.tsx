@@ -41,7 +41,7 @@ beforeEach(async () => {
   const task = tasks.createTask({ missionId: mission.id, title: "Synthetic task", createdBy: "user-1" });
   comments.createComment({ taskId: task.id, authorType: "human", authorId: "user-1", content: "Synthetic comment" });
   templates.createTemplate({ habitatId: habitat.id, name: "Synthetic template", titlePattern: "Example", createdBy: "user-1" });
-  webhooks.createWebhookSubscription(habitat.id, "Synthetic webhook", "https://user:password@example.test/hook", "standard", ["task.created"], { Authorization: "Bearer synthetic-secret", "X-Label": "public" });
+  webhooks.createWebhookSubscription(habitat.id, "Synthetic webhook", "https://user:password@example.test/private-hook?token=query-value#fragment-value", "standard", ["task.created"], { Authorization: "Bearer synthetic-secret", "X-Label": "public" });
   localStorage.setItem("orcy_token", jwt.default.sign({ sub: "user-1", username: "user-1", role: "admin" }, secret, { issuer: "orcy" }));
   requests = [];
   vi.stubGlobal("fetch", vi.fn(async (url: string, options: RequestInit) => {
@@ -127,8 +127,8 @@ describe("Habitat Settings export", () => {
     openExport();
     const snapshot = await download();
     expect(snapshot.missions).toMatchObject([{ title: "Synthetic mission", tasks: [{ title: "Synthetic task" }] }]);
-    expect(snapshot.webhooks).toMatchObject([{ name: "Synthetic webhook", url: "https://***@example.test/hook", headers: { Authorization: "[REDACTED]", "X-Label": "public" } }]);
-    expect(JSON.stringify(snapshot.webhooks)).not.toContain("synthetic-secret");
+    expect(snapshot.webhooks).toMatchObject([{ name: "Synthetic webhook", url: "[REDACTED]", headers: { Authorization: "[REDACTED]", "X-Label": "public" } }]);
+    expect(JSON.stringify(snapshot)).not.toMatch(/synthetic-secret|password|example\.test|private-hook|query-value|fragment-value/);
   });
 
   it("prevents an all-off selection from requesting server defaults", () => {

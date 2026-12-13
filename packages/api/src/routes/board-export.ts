@@ -84,6 +84,7 @@ export async function habitatExportRoutes(fastify: FastifyInstance): Promise<voi
         }
         return manifest;
       }
+      await requireHabitatAccess(request, _reply);
       const result = habitatService.exportHabitat(request.params.habitatId, include);
       if (!result) {
         throw notFound("Habitat not found");
@@ -100,9 +101,9 @@ export async function habitatExportRoutes(fastify: FastifyInstance): Promise<voi
           missions,
           comments,
           templates,
-          webhooks: webhooks.map(({ headers, url, ...rest }) => ({
+          webhooks: webhooks.map(({ headers, ...rest }) => ({
             ...rest,
-            url: url.replace(/\/\/[^@]+@/, "//***@"),
+            url: "[REDACTED]",
             headers: redactSensitiveHeaders(headers),
           })),
         },

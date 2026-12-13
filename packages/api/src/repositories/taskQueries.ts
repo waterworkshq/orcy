@@ -87,9 +87,8 @@ export function getTasksByMissionId(
 /**
  * Tasks whose Mission FK is exactly {@link missionId} — no `miss-` alias
  * expansion. Callers that must not absorb work owned by a distinct Mission
- * (for example a per-Mission aggregate report) use this instead of
- * {@link getTasksByMissionId}; Mission listing/status paths keep the legacy
- * alias behavior.
+ * use this after resolving the Mission, including Task lists, progress
+ * and effort reports. Status transitions retain the legacy alias behavior.
  */
 export function getTasksByExactMissionId(
   missionId: string,
