@@ -92,6 +92,42 @@ describe("useSSE", () => {
     expect(instances[0].url).toBe("/sse/habitats/b1/stream");
   });
 
+  it.each([
+    { message: "valid", delay: 1000 },
+    { message: "malformed", delay: 2000 },
+  ])("reconnects after $delay ms following a $message message", ({ message, delay }) => {
+    vi.useFakeTimers();
+    try {
+      const { unmount } = renderHook(() => useSSE("b1"), { wrapper });
+      try {
+        expect(instances).toHaveLength(1);
+        act(() => instances[0].fireError());
+        act(() => vi.advanceTimersByTime(999));
+        expect(instances).toHaveLength(1);
+        act(() => vi.advanceTimersByTime(1));
+        expect(instances).toHaveLength(2);
+
+        const event = { type: "mission.progress", data: { missionId: "m1", completed: 1, total: 2 } };
+        act(() => instances[1].deliver(message === "valid" ? JSON.stringify(event) : "{"));
+        if (message === "valid") {
+          expect(mockHandleSSEEvent).toHaveBeenCalledExactlyOnceWith(event);
+        } else {
+          expect(mockHandleSSEEvent).not.toHaveBeenCalled();
+        }
+        act(() => instances[1].fireError());
+
+        act(() => vi.advanceTimersByTime(delay - 1));
+        expect(instances).toHaveLength(2);
+        act(() => vi.advanceTimersByTime(1));
+        expect(instances).toHaveLength(3);
+      } finally {
+        unmount();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("projects fresh-generation events through the server projector", async () => {
     renderHook(() => useSSE("b1"), { wrapper });
     await waitForConnect();

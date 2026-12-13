@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import jwt from "jsonwebtoken";
 import { eq } from "drizzle-orm";
 import { closeDb, getDb, initTestDb } from "../db/index.js";
@@ -13,6 +13,11 @@ import * as eventRepo from "../repositories/notificationEvent.js";
 import * as deliveryRepo from "../repositories/notificationDelivery.js";
 import * as attemptRepo from "../repositories/notificationDeliveryAttempt.js";
 
+import { deliverSlack } from "../services/notification-channels/slack.js";
+import { processNotificationQueue } from "../services/notificationDeliveryWorker.js";
+
+vi.mock("../services/notification-channels/slack.js", () => ({ deliverSlack: vi.fn() }));
+
 let app: HttpRuntimeHandle;
 let habitatId: string;
 const prefixes = ["/api", "/api/v1"];
@@ -20,9 +25,9 @@ const adminId = "monitor-admin";
 function headers(id = adminId, role = "admin") {
   return { authorization: `Bearer ${jwt.sign({ sub: id, username: id, role }, "dev-secret-change-in-production", { issuer: "orcy" })}` };
 }
-function seedDelivery(hid: string, recipientType: "human" | "agent", recipientId: string) {
+function seedDelivery(hid: string, recipientType: "human" | "agent", recipientId: string, channel = "in_app") {
   const event = eventRepo.createNotificationEvent({ habitatId: hid, eventType: "task.assigned", sourceType: "task", severity: "info", title: "Monitor", body: "Persisted event", createdByType: "system" });
-  return deliveryRepo.createNotificationDelivery({ habitatId: hid, eventId: event.id, recipientType, recipientId, channels: ["in_app"] });
+  return deliveryRepo.createNotificationDelivery({ habitatId: hid, eventId: event.id, recipientType, recipientId, channels: [channel] });
 }
 function monitor(prefix: string, query = "", hid = habitatId) {
   return `${prefix}/habitats/${hid}/notifications/admin/delivery-monitor${query}`;
@@ -51,6 +56,30 @@ describe.each(prefixes)("%s delivery monitor", (prefix) => {
     expect(response.json().attempts).toEqual(expect.arrayContaining([failed, sent]));
     expect(response.json().attempts).toHaveLength(2);
   });
+  it("shows the worker-authored retry timestamp", async () => {
+    const delivery = seedDelivery(habitatId, "human", adminId, "slack");
+    vi.mocked(deliverSlack).mockReset().mockResolvedValueOnce({ success: false, error: "HTTP 503" });
+
+    await processNotificationQueue({ now: "2026-09-05T12:00:00.000Z" });
+    expect(deliverSlack).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ id: delivery.id }),
+      expect.objectContaining({ id: delivery.eventId }),
+    );
+    const [attempt] = attemptRepo.getDeliveryAttemptsByDelivery(delivery.id);
+    expect(attempt).toBeDefined();
+
+    const response = await app.inject({ method: "GET", url: monitor(prefix), headers: headers() });
+    expect(response.statusCode).toBe(200);
+    expect(response.json().attempts).toEqual([
+      expect.objectContaining({
+        id: attempt.id,
+        deliveryId: delivery.id,
+        status: "retry_scheduled",
+        nextRetryAt: "2026-09-05T12:00:01.000Z",
+      }),
+    ]);
+  });
+
   it("filters by the exact base channel across all recipients, including plugin history", async () => {
     const human = seedDelivery(habitatId, "human", adminId);
     const agent = seedDelivery(habitatId, "agent", "monitor-agent");
