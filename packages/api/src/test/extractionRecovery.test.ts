@@ -125,6 +125,14 @@ function makeCitation(overrides: Partial<CitationInput> = {}): CitationInput {
   };
 }
 
+function expectReconciliationToMakeNoWrites(db: ReturnType<typeof getDb>): void {
+  const before = db.get<{ count: number }>(sql`SELECT total_changes() AS count`)!;
+  expect(runExtractionReconciliationPass()).toMatchObject({
+    runningWorkItems: 0, childAttemptsCreated: 0, repairedWorkItems: 0,
+  });
+  expect(db.get(sql`SELECT total_changes() AS count`)).toEqual(before);
+}
+
 function seedTaskEvidence(db: ReturnType<typeof getDb>) {
   db.insert(columns).values({ id: "col-A", habitatId: "hab-A", name: "Todo", order: 0 }).run();
   db.insert(missions).values({ id: "mis-A", habitatId: "hab-A", columnId: "col-A", title: "Mission", createdBy: "test" }).run();
@@ -549,7 +557,7 @@ describe("Learning Loop boot recovery", () => {
   // 3. Stale attempt WITH committed findings → work-item repair (no re-run)
   // -------------------------------------------------------------------------
 
-  it("repairs work-item status when stale attempt had committed findings", () => {
+  it("settles work as succeeded when a stale attempt had already committed its result", () => {
     const db = getDb();
     const workItem = makeWorkItem(db);
     const attempt = makeRunningAttempt(db, workItem.id, {
@@ -583,120 +591,119 @@ describe("Learning Loop boot recovery", () => {
     });
     expect(persistResult.outcome).toBe("created");
 
+    const committedFindings = getFindingsByHabitatWithClient(db, "hab-A");
+    expect(committedFindings).toHaveLength(1);
     expect(getLatestAttemptWithClient(db, workItem.id)?.persistedCount).toBe(0);
 
     // Interrupt the handoff with committed findings, then repair from the marker.
     vi.spyOn(db, "get").mockImplementationOnce(() => { throw new Error("interrupted after failure write"); });
     expect(() => runExtractionReconciliationPass()).toThrow("interrupted after failure write");
 
-    const summary = runExtractionReconciliationPass();
-
-    expect(summary.staleAttempts).toBe(0);
-    expect(summary.failedAttempts).toBe(0);
-    expect(summary.childAttemptsCreated).toBe(0); // No child — findings exist.
-    expect(summary.repairedWorkItems).toBeGreaterThanOrEqual(1);
-
-    // Work item should now be terminal.
-    const wi = db
-      .select()
-      .from(extractionWorkItems)
-      .where(eq(extractionWorkItems.id, workItem.id))
-      .all()[0];
-    expect(wi?.status).oneOf(["succeeded", "partial"]);
-
-    // Finding should still exist (not re-run, not duplicated).
-    const findings = getFindingsByHabitatWithClient(db, "hab-A");
-    expect(findings.length).toBe(1);
+    expect(runExtractionReconciliationPass()).toMatchObject({
+      staleAttempts: 0, failedAttempts: 0, childAttemptsCreated: 0, repairedWorkItems: 1,
+    });
+    expect(getWorkItemByIdWithClient(db, workItem.id)).toMatchObject({
+      status: "succeeded", completedByAttemptId: attempt.id,
+    });
+    expect(getLatestAttemptWithClient(db, workItem.id)).toMatchObject({
+      id: attempt.id, attemptNo: 1, status: "failed",
+    });
+    expect(getFindingsByHabitatWithClient(db, "hab-A")).toEqual(committedFindings);
+    expectReconciliationToMakeNoWrites(db);
   });
 
   // -------------------------------------------------------------------------
   // 4. Work item in running status with terminal attempt → reconciled
   // -------------------------------------------------------------------------
 
-  it("reconciles a work item whose latest attempt terminalized but work item didn't", () => {
-    const db = getDb();
-    const workItem = makeWorkItem(db);
-    const attempt = makeRunningAttempt(db, workItem.id);
+  it.each(["succeeded", "partial", "skipped"] as const)(
+    "copies the latest attempt's %s status to unsettled work", (status) => {
+      const db = getDb();
+      const workItem = makeWorkItem(db);
+      const attempt = makeRunningAttempt(db, workItem.id);
 
-    // Terminalize the attempt as succeeded, but leave the work item in running.
-    const termResult = terminalizeAttemptWithClient(db, {
-      attemptId: attempt.id,
-      workItemId: workItem.id,
-      leaseOwner: attempt.leaseOwner,
-      leaseGeneration: attempt.leaseGeneration,
-      status: "succeeded",
-      candidateCount: 1,
-      persistedCount: 1,
-    });
-    expect(termResult.outcome).toBe("terminalized");
+      // Terminalize the attempt as succeeded, but leave the work item in running.
+      const termResult = terminalizeAttemptWithClient(db, {
+        attemptId: attempt.id,
+        workItemId: workItem.id,
+        leaseOwner: attempt.leaseOwner,
+        leaseGeneration: attempt.leaseGeneration,
+        status: "succeeded",
+        candidateCount: 1,
+        persistedCount: 1,
+      });
+      expect(termResult.outcome).toBe("terminalized");
 
-    // The work item should still be in pending/running status.
-    const wiBefore = db
-      .select()
-      .from(extractionWorkItems)
-      .where(eq(extractionWorkItems.id, workItem.id))
-      .all()[0];
-    expect(wiBefore?.status).oneOf(["pending", "running"]);
+      // The work item should still be in pending/running status.
+      const wiBefore = db
+        .select()
+        .from(extractionWorkItems)
+        .where(eq(extractionWorkItems.id, workItem.id))
+        .all()[0];
+      expect(wiBefore?.status).oneOf(["pending", "running"]);
 
-    // Persist a finding so the work item has committed data.
-    // (We need to create a second attempt since the first is terminalized.)
-    const attempt2 = createAttemptWithClient(db, {
-      workItemId: workItem.id,
-      deliveryMode: "manual",
-      leaseOwner: "owner-2",
-      leaseGeneration: 2,
-      leaseExpiresAt: "2026-12-31T23:59:59Z",
-    });
+      // Persist a finding so the work item has committed data.
+      // (We need to create a second attempt since the first is terminalized.)
+      const attempt2 = createAttemptWithClient(db, {
+        workItemId: workItem.id,
+        deliveryMode: "manual",
+        leaseOwner: "owner-2",
+        leaseGeneration: 2,
+        leaseExpiresAt: "2026-12-31T23:59:59Z",
+      });
 
-    // Persist under attempt2.
-    persistCandidateWithClient(db, {
-      attemptId: attempt2.attempt.id,
-      workItemId: workItem.id,
-      leaseOwner: "owner-2",
-      leaseGeneration: 2,
-      habitatId: "hab-A",
-      firstAttemptId: attempt2.attempt.id,
-      fingerprint: "fp-recon",
-      evidenceDigest: "ed-recon",
-      extractorKey: BUILTIN_EXTRACTOR_KEY,
-      extractorVersion: BUILTIN_EXTRACTOR_VERSION,
-      findingType: "lesson",
-      subject: "Reconciliation test",
-      body: "Finding committed before work-item finalization.",
-      confidence: 0.8,
-      sampleSize: 5,
-      completeness: "complete",
-      visibilityCeiling: "habitat_member",
-      caveats: [],
-      lineageRootId: uuid(),
-      revision: 1,
-      citations: [makeCitation()],
-      scopeRefs: [],
-    });
+      if (status !== "skipped") {
+        expect(persistCandidateWithClient(db, {
+          attemptId: attempt2.attempt.id,
+          workItemId: workItem.id,
+          leaseOwner: "owner-2",
+          leaseGeneration: 2,
+          habitatId: "hab-A",
+          firstAttemptId: attempt2.attempt.id,
+          fingerprint: "fp-recon",
+          evidenceDigest: "ed-recon",
+          extractorKey: BUILTIN_EXTRACTOR_KEY,
+          extractorVersion: BUILTIN_EXTRACTOR_VERSION,
+          findingType: "lesson",
+          subject: "Reconciliation test",
+          body: "Finding committed before work-item finalization.",
+          confidence: 0.8,
+          sampleSize: 5,
+          completeness: "complete",
+          visibilityCeiling: "habitat_member",
+          caveats: [],
+          lineageRootId: uuid(),
+          revision: 1,
+          citations: [makeCitation()],
+          scopeRefs: [],
+        }).outcome).toBe("created");
+      }
+      const committedFindings = getFindingsByHabitatWithClient(db, "hab-A");
+      expect(committedFindings).toHaveLength(status === "skipped" ? 0 : 1);
 
-    // Terminalize attempt2 as succeeded too, but DON'T terminalize the work item.
-    terminalizeAttemptWithClient(db, {
-      attemptId: attempt2.attempt.id,
-      workItemId: workItem.id,
-      leaseOwner: "owner-2",
-      leaseGeneration: 2,
-      status: "succeeded",
-      candidateCount: 1,
-      persistedCount: 1,
-    });
+      expect(terminalizeAttemptWithClient(db, {
+        attemptId: attempt2.attempt.id,
+        workItemId: workItem.id,
+        leaseOwner: "owner-2",
+        leaseGeneration: 2,
+        status,
+        candidateCount: status === "partial" ? 2 : committedFindings.length,
+        persistedCount: committedFindings.length,
+      }).outcome).toBe("terminalized");
 
-    const summary = runExtractionReconciliationPass();
-
-    // Work item should be repaired to terminal status.
-    expect(summary.repairedWorkItems).toBeGreaterThanOrEqual(1);
-
-    const wiAfter = db
-      .select()
-      .from(extractionWorkItems)
-      .where(eq(extractionWorkItems.id, workItem.id))
-      .all()[0];
-    expect(wiAfter?.status).oneOf(["succeeded", "partial"]);
-  });
+      expect(runExtractionReconciliationPass()).toMatchObject({
+        childAttemptsCreated: 0, repairedWorkItems: 1,
+      });
+      expect(getWorkItemByIdWithClient(db, workItem.id)).toMatchObject({
+        status, completedByAttemptId: attempt2.attempt.id,
+      });
+      expect(getLatestAttemptWithClient(db, workItem.id)).toMatchObject({
+        id: attempt2.attempt.id, attemptNo: 2, status,
+      });
+      expect(getFindingsByHabitatWithClient(db, "hab-A")).toEqual(committedFindings);
+      expectReconciliationToMakeNoWrites(db);
+    },
+  );
 
   // -------------------------------------------------------------------------
   // 5. Non-stale running attempt is NOT touched

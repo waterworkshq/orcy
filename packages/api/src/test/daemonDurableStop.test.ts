@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fork } from "node:child_process";
 import jwt from "jsonwebtoken";
 import Database from "better-sqlite3";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 
 const wiring = vi.hoisted(() => ({ shutdownAll: vi.fn(async () => {}), release: vi.fn(), detect: vi.fn(() => [] as Array<{ type: "claude-code"; path: string }>), onPoll: vi.fn(), sessions: [] as Array<{ id: string; agentId: string }> }));
 vi.mock("../daemon-wiring.js", () => ({
@@ -17,12 +17,15 @@ import { initDb, closeDb, getDb } from "../db/index.js";
 import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
 import { setJwtSecret } from "../middleware/jwt-verification.js";
 import * as repo from "../repositories/daemon.js";
+import { createDaemonSessionWithClient } from "../repositories/daemonSession.js";
 import * as agentRepo from "../repositories/agent.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as columnRepo from "../repositories/column.js";
 import * as missionRepo from "../repositories/mission.js";
 import * as taskRepo from "../repositories/task.js";
 import * as engine from "../services/daemonEngine.js";
+import * as taskStateMachine from "../repositories/taskStateMachine.js";
+import { daemonSessions, effectReceipts, taskEvents, tasks } from "../db/schema/index.js";
 
 let app: HttpRuntimeHandle | undefined;
 let releasePending: (() => void) | undefined;
@@ -243,22 +246,66 @@ it("keeps legacy-schema reads and heartbeats available but refuses Stop before d
 }, 120_000);
 
 
-it("cleans old sessions before polling when credentials are available", async () => {
+it("cleans only the starting daemon's old sessions and drives its Task before polling", async () => {
   dir = mkdtempSync(join(tmpdir(), "orcy-start-preflight-"));
   await initDb(join(dir, "orcy.sqlite"));
+  const db = getDb();
   const habitat = habitatRepo.createHabitat({ name: "Valid start" });
   const column = columnRepo.createColumn({ habitatId: habitat.id, name: "Todo", order: 0 });
   const mission = missionRepo.createMission({ habitatId: habitat.id, columnId: column.id, title: "Mission", createdBy: "admin" });
-  const task = taskRepo.createTask({ missionId: mission.id, title: "Task", createdBy: "admin" });
   wiring.detect.mockReturnValue([{ type: "claude-code", path: "/synthetic" }]);
-  const registration = engine.register("valid-start", [habitat.id]);
-  const session = repo.createDaemonSession({ daemonId: registration.daemonId, agentId: registration.agents[0].id, taskId: task.id, habitatId: habitat.id, workdir: "/synthetic" });
-  expect(session.status).toBe("starting");
-  const statusesAtPoll: string[] = [];
-  wiring.onPoll.mockImplementation(() => { statusesAtPoll.push(repo.getSessionById(session.id)!.status); });
-  engine.start(registration.daemonId);
-  expect(repo.getSessionById(session.id)?.status).toBe("lost");
-  expect(statusesAtPoll).toEqual(["lost"]);
+
+  function seedOwner(name: string) {
+    const { daemonId, agents: [agent] } = engine.register(name, [habitat.id]);
+    const task = taskRepo.createTask({ missionId: mission.id, title: name, createdBy: "admin" });
+    expect(taskStateMachine.claimTask(task.id, agent.id).success).toBe(true);
+    const started = taskStateMachine.startTask(task.id, agent.id);
+    expect(started).toMatchObject({ status: "in_progress", executionToken: expect.any(String) });
+    const session = createDaemonSessionWithClient(db, {
+      daemonId, agentId: agent.id, taskId: task.id, habitatId: habitat.id, workdir: dir,
+    }, started!.executionToken!);
+    expect(repo.getSessionById(session.id)?.status).toBe("starting");
+    return { daemonId, taskId: task.id, sessionId: session.id };
+  }
+
+  const restarting = seedOwner("valid-start");
+  const foreign = seedOwner("other-owner");
+  expect(repo.updateSessionStatus(foreign.sessionId, "running")?.status).toBe("running");
+
+  function taskEffects(taskId: string) {
+    return {
+      task: db.select().from(tasks).where(eq(tasks.id, taskId)).get(),
+      events: db.select().from(taskEvents).where(eq(taskEvents.taskId, taskId)).orderBy(taskEvents.id).all(),
+      receipts: db.select().from(effectReceipts).where(eq(effectReceipts.taskId, taskId)).orderBy(effectReceipts.id).all(),
+    };
+  }
+
+  function foreignState() {
+    return {
+      session: db.select().from(daemonSessions).where(eq(daemonSessions.id, foreign.sessionId)).get(),
+      ...taskEffects(foreign.taskId),
+    };
+  }
+
+  const foreignBefore = foreignState();
+  const ownBefore = taskEffects(restarting.taskId);
+  const statusesAtPoll: unknown[] = [];
+  wiring.onPoll.mockImplementation(() => {
+    statusesAtPoll.push({
+      session: repo.getSessionById(restarting.sessionId)?.status,
+      task: taskEffects(restarting.taskId).task?.status,
+    });
+  });
+
+  engine.start(restarting.daemonId, dir);
+
+  expect(repo.getSessionById(restarting.sessionId)?.status).toBe("lost");
+  expect(statusesAtPoll).toEqual([{ session: "lost", task: "failed" }]);
+  const ownAfter = taskEffects(restarting.taskId);
+  expect(ownAfter.task?.status).toBe("failed");
+  expect(ownAfter.events.filter(({ action }) => action === "failed")).toHaveLength(1);
+  expect(ownAfter.receipts).toHaveLength(ownBefore.receipts.length + 5);
+  expect(foreignState()).toEqual(foreignBefore);
 }, 120_000);
 
 it("retains a completed drain retry when startup fails before launch, without overwriting newer evidence", async () => {
