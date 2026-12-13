@@ -1,5 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { request, requestBlob, uploadFile } from "./transport.js";
+import {
+  ApiError,
+  registerSessionExpirationRecovery,
+  request,
+  requestBlob,
+  uploadFile,
+} from "./transport.js";
 
 const TOKEN = "test-jwt-token";
 
@@ -107,6 +113,64 @@ describe("transport.request", () => {
 
     await expect(request("/thing")).rejects.toThrow("Bad Gateway");
   });
+
+  it("preserves HTTP status and readable fallback on null JSON body", async () => {
+    fetchMock.mockReturnValue(jsonErr(null, 502));
+
+    const err = await request("/thing").catch((e) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect((err as ApiError).status).toBe(502);
+    expect((err as ApiError).message).toBe("HTTP 502");
+    expect((err as ApiError).body).toBeNull();
+  });
+
+  it.each(["", "   "])("uses status fallback when JSON error string is %j", async (emptyError) => {
+    fetchMock.mockReturnValue(jsonErr({ error: emptyError }, 502));
+
+    const err = await request("/thing").catch((e) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect((err as ApiError).status).toBe(502);
+    expect((err as ApiError).message).toBe("HTTP 502");
+    expect((err as ApiError).body).toEqual({ error: emptyError });
+  });
+
+  it("uses status fallback and preserves body when error field is non-string", async () => {
+    const body = { error: { detail: "Synthetic error" }, code: "UPSTREAM_FAILURE" };
+    fetchMock.mockReturnValue(jsonErr(body, 502));
+
+    const err = await request("/thing").catch((e) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect((err as ApiError).status).toBe(502);
+    expect((err as ApiError).message).toBe("HTTP 502");
+    expect((err as ApiError).body).toEqual(body);
+  });
+
+  it("uses status fallback when invalid JSON also has empty statusText", async () => {
+    fetchMock.mockReturnValue(
+      Promise.resolve({
+        ok: false,
+        status: 502,
+        statusText: "",
+        json: () => Promise.reject(new SyntaxError("Unexpected token")),
+      }),
+    );
+
+    const err = await request("/thing").catch((e) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect((err as ApiError).status).toBe(502);
+    expect((err as ApiError).message).toBe("HTTP 502");
+  });
+
+  it("preserves structured 403 error message, status, and body", async () => {
+    const body = { error: "Forbidden resource", code: "FORBIDDEN", details: { role: "viewer" } };
+    fetchMock.mockReturnValue(jsonErr(body, 403));
+
+    const err = await request("/thing").catch((e) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect((err as ApiError).status).toBe(403);
+    expect((err as ApiError).message).toBe("Forbidden resource");
+    expect((err as ApiError).body).toEqual(body);
+  });
 });
 
 describe("transport.requestBlob", () => {
@@ -132,6 +196,64 @@ describe("transport.requestBlob", () => {
     fetchMock.mockReturnValue(jsonErr({ error: "missing" }, 404));
 
     await expect(requestBlob("/attachments/1")).rejects.toThrow("missing");
+  });
+
+  it("preserves HTTP status and readable fallback on null JSON body", async () => {
+    fetchMock.mockReturnValue(jsonErr(null, 502));
+
+    const err = await requestBlob("/attachments/1").catch((e) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect((err as ApiError).status).toBe(502);
+    expect((err as ApiError).message).toBe("HTTP 502");
+    expect((err as ApiError).body).toBeNull();
+  });
+
+  it.each(["", "   "])("uses status fallback when JSON error string is %j", async (emptyError) => {
+    fetchMock.mockReturnValue(jsonErr({ error: emptyError }, 502));
+
+    const err = await requestBlob("/attachments/1").catch((e) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect((err as ApiError).status).toBe(502);
+    expect((err as ApiError).message).toBe("HTTP 502");
+    expect((err as ApiError).body).toEqual({ error: emptyError });
+  });
+
+  it("uses status fallback and preserves body when error field is non-string", async () => {
+    const body = { error: { detail: "Synthetic error" } };
+    fetchMock.mockReturnValue(jsonErr(body, 502));
+
+    const err = await requestBlob("/attachments/1").catch((e) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect((err as ApiError).status).toBe(502);
+    expect((err as ApiError).message).toBe("HTTP 502");
+    expect((err as ApiError).body).toEqual(body);
+  });
+
+  it("uses status fallback on invalid JSON with empty statusText", async () => {
+    fetchMock.mockReturnValue(
+      Promise.resolve({
+        ok: false,
+        status: 502,
+        statusText: "",
+        json: () => Promise.reject(new SyntaxError("Unexpected token")),
+      }),
+    );
+
+    const err = await requestBlob("/attachments/1").catch((e) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect((err as ApiError).status).toBe(502);
+    expect((err as ApiError).message).toBe("HTTP 502");
+  });
+
+  it("preserves structured 403 error message, status, and body", async () => {
+    const body = { error: "Attachment denied", code: "BOARD_ACCESS_DENIED" };
+    fetchMock.mockReturnValue(jsonErr(body, 403));
+
+    const err = await requestBlob("/attachments/1").catch((e) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect((err as ApiError).status).toBe(403);
+    expect((err as ApiError).message).toBe("Attachment denied");
+    expect((err as ApiError).body).toEqual(body);
   });
 });
 
@@ -221,5 +343,83 @@ describe("transport.uploadFile", () => {
     await uploadFile("/attachments", new File(["x"], "f.txt"), onProgress);
 
     expect(onProgress).toHaveBeenCalledWith(50);
+  });
+
+  it("preserves HTTP status and readable fallback on null, empty, non-string, and invalid JSON errors", async () => {
+    stubUploadXhr({ status: 502, responseText: "null" });
+    const nullErr = await uploadFile("/attachments", new File(["x"], "f.txt")).catch((e) => e);
+    expect(nullErr).toBeInstanceOf(ApiError);
+    expect((nullErr as ApiError).status).toBe(502);
+    expect((nullErr as ApiError).message).toBe("HTTP 502");
+    expect((nullErr as ApiError).body).toBeNull();
+
+    stubUploadXhr({ status: 502, responseText: JSON.stringify({ error: "" }) });
+    const emptyErr = await uploadFile("/attachments", new File(["x"], "f.txt")).catch((e) => e);
+    expect((emptyErr as ApiError).status).toBe(502);
+    expect((emptyErr as ApiError).message).toBe("HTTP 502");
+
+    stubUploadXhr({ status: 502, responseText: JSON.stringify({ error: { detail: "bad" } }) });
+    const objErr = await uploadFile("/attachments", new File(["x"], "f.txt")).catch((e) => e);
+    expect((objErr as ApiError).status).toBe(502);
+    expect((objErr as ApiError).message).toBe("HTTP 502");
+    expect((objErr as ApiError).body).toEqual({ error: { detail: "bad" } });
+
+    stubUploadXhr({ status: 502, responseText: "<html>bad gateway</html>" });
+    const badJsonErr = await uploadFile("/attachments", new File(["x"], "f.txt")).catch((e) => e);
+    expect((badJsonErr as ApiError).status).toBe(502);
+    expect((badJsonErr as ApiError).message).toBe("HTTP 502");
+  });
+});
+
+describe("transport session expiration recovery seam", () => {
+  it("notifies recovery once for active-session 401 TOKEN_EXPIRED across request, requestBlob, and uploadFile", async () => {
+    const retireSession = vi.fn();
+    let active = true;
+    const unregister = registerSessionExpirationRecovery({
+      captureSession: () => {
+        const wasActive = active;
+        return () => wasActive && active;
+      },
+      retireSession,
+    });
+
+    try {
+      fetchMock.mockReturnValue(jsonErr({ error: "Token expired", code: "TOKEN_EXPIRED" }, 401));
+      await expect(request("/habitats")).rejects.toMatchObject({ status: 401 });
+      await expect(requestBlob("/attachments/1/download")).rejects.toMatchObject({ status: 401 });
+
+      stubUploadXhr({
+        status: 401,
+        responseText: JSON.stringify({ error: "Session expired. Sign in again.", code: "TOKEN_EXPIRED" }),
+      });
+      await expect(uploadFile("/attachments", new File(["x"], "f.txt"))).rejects.toMatchObject({
+        status: 401,
+      });
+
+      expect(retireSession).toHaveBeenCalledTimes(3);
+
+      // Inactive originating session must not retire across request, requestBlob, or uploadFile
+      retireSession.mockClear();
+      active = false;
+      fetchMock.mockReturnValue(jsonErr({ error: "Token expired", code: "TOKEN_EXPIRED" }, 401));
+      await expect(request("/habitats")).rejects.toMatchObject({ status: 401 });
+      await expect(requestBlob("/attachments/1/download")).rejects.toMatchObject({ status: 401 });
+      stubUploadXhr({
+        status: 401,
+        responseText: JSON.stringify({ error: "Token expired", code: "TOKEN_EXPIRED" }),
+      });
+      await expect(uploadFile("/attachments", new File(["x"], "f.txt"))).rejects.toMatchObject({
+        status: 401,
+      });
+      expect(retireSession).not.toHaveBeenCalled();
+
+      // Missing token must not retire even when active
+      active = true;
+      localStorage.removeItem("orcy_token");
+      await expect(request("/habitats")).rejects.toMatchObject({ status: 401 });
+      expect(retireSession).not.toHaveBeenCalled();
+    } finally {
+      unregister();
+    }
   });
 });

@@ -1,6 +1,11 @@
-import React, { createContext, useContext, useEffect, useRef, useState } from "react";
+import React, { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { ApiError } from "../api/transport.js";
+import {
+  ApiError,
+  isTokenExpiredError,
+  registerSessionExpirationRecovery,
+  type SessionExpirationRecovery,
+} from "../api/transport.js";
 import { useHabitatStore } from "../store/habitatStore.js";
 import { useModalStore } from "../store/modalStore.js";
 
@@ -12,6 +17,7 @@ function createSessionClient() {
         gcTime: 10 * 60_000,
         retry: (failureCount, error: unknown) => {
           if (error instanceof ApiError && error.status === 429) return false;
+          if (isTokenExpiredError(error)) return false;
           return failureCount < 1;
         },
         refetchOnWindowFocus: false,
@@ -61,6 +67,26 @@ export function SessionStateProvider({ children }: { children: React.ReactNode }
     current.current = next;
     setState(next);
   }
+  const mounted = useRef(true);
+  const replaceRef = useRef(replace);
+  replaceRef.current = replace;
+  useLayoutEffect(() => {
+    mounted.current = true;
+    const recovery: SessionExpirationRecovery = {
+      captureSession: () => {
+        const captured = current.current;
+        return () => mounted.current && current.current === captured;
+      },
+      retireSession: () => {
+        if (mounted.current) replaceRef.current(null);
+      },
+    };
+    const unregister = registerSessionExpirationRecovery(recovery);
+    return () => {
+      mounted.current = false;
+      unregister();
+    };
+  }, []);
   return (
     <AccountSessionContext.Provider value={{
       beginAuthentication: () => ++authEpoch.current,
