@@ -233,7 +233,7 @@ export function substituteTemplateVariables(
 ): string | undefined {
   if (!text) return text ?? undefined;
   return text.replace(/\{\{\s*(\w+)\s*\}\}/g, (match, varKey: string) => {
-    return varKey in resolvedVars ? resolvedVars[varKey] : match;
+    return Object.hasOwn(resolvedVars, varKey) ? resolvedVars[varKey] : match;
   });
 }
 

@@ -55,7 +55,7 @@
  *      persistence schema (the `manifest_digest` + `manifest_summary` columns
  *      capture the prepared basis at reservation time).
  */
-import type { TaskPriority } from "@orcy/shared";
+import type { TaskPriority, TaskTemplateEntry, WorkflowTemplateDefinition } from "@orcy/shared";
 
 // ---------------------------------------------------------------------------
 // Top-level envelope (the manifest's outermost type)
@@ -371,10 +371,14 @@ export interface TemplateContentPortable {
   /** Per-Mission content the template seeds (mirrors {@link MissionPortable}
    *  minus `sourceId` + `columnName` — column resolution is template-scoped). */
   missions: Array<Omit<MissionPortable, "sourceId" | "columnName">>;
-  /** Task-level required domain for tasks spawned from this template. */
+  /** Template-level required domain. */
   requiredDomain?: string | null;
-  /** Task-level required capabilities for tasks spawned from this template. */
+  /** Template-level required capabilities. */
   requiredCapabilities?: string[];
+  /** Ordered Task definitions, including the keys used by Workflow gates and joins. */
+  tasksTemplate?: TaskTemplateEntry[];
+  /** Authored Workflow definition. Task references resolve when the template is applied. */
+  workflowTemplate?: WorkflowTemplateDefinition | null;
 }
 
 // ---------------------------------------------------------------------------

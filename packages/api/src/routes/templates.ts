@@ -10,6 +10,7 @@ import { checkHabitatAccess } from "../middleware/realtimeAuth.js";
 import { z } from "zod";
 import { badRequest, notFound, forbidden, unprocessableEntity, conflict, conflictWithCode } from "../errors.js";
 import { getDb } from "../db/index.js";
+import { templateDefinitionSchema } from "../services/importManifest/templateDefinitionSchema.js";
 import { prepareTemplateAggregate } from "../services/templateAggregatePreparation.js";
 import { publishTemplateAggregateWithClient } from "../services/templateAggregatePublication.js";
 import { reserveAttemptWithClient } from "../repositories/taskCreationAttempts.js";
@@ -25,8 +26,8 @@ const createTemplateSchema = z.object({
   labels: z.array(z.string()).optional(),
   requiredDomain: z.string().nullable().optional(),
   requiredCapabilities: z.array(z.string()).optional(),
-  tasksTemplate: z.array(z.any()).optional(),
-  workflowTemplate: z.any().optional().nullable(),
+  tasksTemplate: z.array(z.unknown()).optional(),
+  workflowTemplate: z.unknown().optional(),
 });
 
 const updateTemplateSchema = z.object({
@@ -38,9 +39,21 @@ const updateTemplateSchema = z.object({
   labels: z.array(z.string()).optional(),
   requiredDomain: z.string().nullable().optional(),
   requiredCapabilities: z.array(z.string()).optional(),
-  tasksTemplate: z.array(z.any()).optional(),
-  workflowTemplate: z.any().optional().nullable(),
+  tasksTemplate: z.array(z.unknown()).optional(),
+  workflowTemplate: z.unknown().optional(),
 });
+
+function validateDefinition(input: unknown) {
+  const result = templateDefinitionSchema.safeParse(input);
+  if (!result.success) {
+    const issue = result.error.issues[0];
+    throw unprocessableEntity(
+      `Invalid template definition at ${issue.path.join(".") || "content"}: ${issue.message}`,
+      "INVALID_TEMPLATE_DEFINITION",
+    );
+  }
+  return result.data;
+}
 
 const applyTemplateSchema = z.object({
   title: z.string().min(1).max(200).optional(),
@@ -147,6 +160,7 @@ export async function templateRoutes(fastify: FastifyInstance): Promise<void> {
       const userId = request.user?.id ?? "anonymous";
 
       await checkHabitatAccess(request, request.params.habitatId);
+      const definition = validateDefinition(parsed.data);
       const template = templateRepo.createTemplate({
         habitatId: request.params.habitatId,
         name: parsed.data.name,
@@ -154,10 +168,7 @@ export async function templateRoutes(fastify: FastifyInstance): Promise<void> {
         descriptionPattern: parsed.data.descriptionPattern,
         priority: parsed.data.priority,
         labels: parsed.data.labels,
-        requiredDomain: parsed.data.requiredDomain,
-        requiredCapabilities: parsed.data.requiredCapabilities,
-        tasksTemplate: parsed.data.tasksTemplate,
-        workflowTemplate: parsed.data.workflowTemplate,
+        ...definition,
         createdBy: userId,
       });
 
@@ -181,23 +192,28 @@ export async function templateRoutes(fastify: FastifyInstance): Promise<void> {
         throw badRequest("Validation failed", parsed.error.flatten());
       }
 
-      const template = templateRepo.updateTemplate(request.params.id, {
-        name: parsed.data.name,
-        titlePattern: parsed.data.titlePattern,
-        descriptionPattern: parsed.data.descriptionPattern,
-        priority: parsed.data.priority,
-        labels: parsed.data.labels,
-        requiredDomain: parsed.data.requiredDomain,
-        requiredCapabilities: parsed.data.requiredCapabilities,
-        tasksTemplate: parsed.data.tasksTemplate,
-        workflowTemplate: parsed.data.workflowTemplate,
-      });
-
-      if (!template) {
-        throw notFound("Template not found");
+      const { id } = request.params;
+      const { tasksTemplate, workflowTemplate, ...fields } = parsed.data;
+      if (tasksTemplate === undefined && workflowTemplate === undefined &&
+          fields.requiredDomain === undefined && fields.requiredCapabilities === undefined) {
+        const template = templateRepo.updateTemplate(id, fields);
+        if (!template) throw notFound("Template not found");
+        return { template };
       }
 
-      return { template };
+      // Reserve the writer before reading the other half of a partial definition.
+      return getDb().transaction(() => {
+        const existing = templateRepo.getTemplateById(id);
+        if (!existing) throw notFound("Template not found");
+        const definition = validateDefinition({ ...existing, ...parsed.data });
+        const template = templateRepo.updateTemplate(id, {
+          ...fields,
+          tasksTemplate: tasksTemplate === undefined ? undefined : definition.tasksTemplate,
+          workflowTemplate: workflowTemplate === undefined ? undefined : definition.workflowTemplate,
+        });
+        if (!template) throw notFound("Template not found");
+        return { template };
+      }, { behavior: "immediate" });
     },
   );
 

@@ -481,6 +481,34 @@ are optional on v3 import. When omitted, `autoAdvance` defaults to `false`
 and `requiresClaim` defaults to `true`. Non-boolean values fail preflight
 with `422` before any Habitat data is replaced.
 
+Each v3 template carries its optional Task list and authored Workflow in
+`domains.templates.data[].content.tasksTemplate` and
+`domains.templates.data[].content.workflowTemplate`. The same `content`
+object carries the template's `requiredDomain` and `requiredCapabilities`.
+Task entries can declare their own requirements, which are used when the
+template creates Tasks. Workflow gates and join specs refer to those entries
+by explicit key or by the positional key `task_1`, `task_2`, and so on.
+Applying the imported template resolves the keys to the newly created Task
+IDs. Automation rule IDs and assigned agent IDs in a Workflow definition
+are carried as written and depend on the destination configuration.
+Local recovery agents are deployment-wide. Check targeted agent IDs before
+transferring a Workflow between deployments. Gate conditions use the same
+field roots and operands as Automation conditions.
+
+When templates are selected, v3 export checks the stored definitions before
+returning a manifest. A `422 INVALID_TEMPLATE_DEFINITION` identifies the
+template to correct. Exports that exclude templates skip this check.
+
+Older v3 manifests that omit the Task list or Workflow import with an empty
+Task list or no Workflow, respectively. Invalid Task or Workflow
+definitions, including dangling Task keys and gate cycles, return `422`
+during preflight. Domains must be strings or null at the template level,
+and capabilities must be lists of strings. Task estimates are positive
+integers in minutes and Task order is a nonnegative integer. Task, variable,
+and join keys cannot use `prototype` or names inherited from Object.prototype.
+The importer uses the template name as its title pattern,
+even when the exported Mission layout contains a different pattern.
+
 For v3, `include` selects portable domains without inventing destructive
 empty domains: `missions` selects Missions, Tasks, subtasks, dependencies,
 and comments; `comments` selects comments; `columns` and `templates` select
@@ -4463,6 +4491,9 @@ List all templates for a habitat. Returns global templates (`habitatId = null`) 
 Creating a template requires a human JWT and access to the selected Habitat.
 Team nonmembers receive `403` and a missing Habitat returns `404`.
 Any authenticated human can create a template in a personal Habitat.
+Optional `tasksTemplate` and `workflowTemplate` use the v3 template definition
+rules. Invalid definitions, including gates or joins that refer to missing
+Tasks, return `422 INVALID_TEMPLATE_DEFINITION` without creating a template.
 
 **Request:**
 
@@ -4500,7 +4531,11 @@ Any authenticated human can create a template in a personal Habitat.
 
 ### PATCH /templates/:id
 
-Update a template.
+Updates to Tasks, Workflow or requirements are validated together with the
+stored fields omitted from the request. Invalid combinations return
+`422 INVALID_TEMPLATE_DEFINITION` without changing the template. To remove
+Tasks referenced by a Workflow, update the Workflow in the same request or
+clear it with `workflowTemplate: null`.
 
 **Auth:** JWT required (human)
 

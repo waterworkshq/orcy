@@ -93,6 +93,7 @@ describe("templateRoutes — workflowTemplate passthrough", () => {
       payload: {
         name: "Workflow Template",
         titlePattern: "Task {{n}}",
+        tasksTemplate: [{ key: "task_a", title: "A" }, { key: "task_b", title: "B" }],
         workflowTemplate: VALID_WORKFLOW_TEMPLATE,
       },
     });
@@ -130,6 +131,7 @@ describe("templateRoutes — workflowTemplate passthrough", () => {
     const template = templateRepo.createTemplate({
       habitatId,
       name: "Patchable",
+      tasksTemplate: [{ key: "a", title: "A" }, { key: "b", title: "B" }],
       titlePattern: "T",
       createdBy: "admin-1",
     });

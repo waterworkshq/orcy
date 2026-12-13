@@ -14,9 +14,10 @@ import jwt from "jsonwebtoken";
 import { eq } from "drizzle-orm";
 
 import { closeDb, getDb, initDb } from "../db/index.js";
-import { columns, habitats, importAttempts, missionComments, missions, taskComments, tasks, users } from "../db/schema/index.js";
+import { columns, habitats, importAttempts, missionComments, missionTemplates, missions, taskComments, tasks, taskWorkflowGates, users } from "../db/schema/index.js";
 import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
 import { getJwtSecret } from "../middleware/jwt-verification.js";
+import { createAgent } from "../repositories/agent.js";
 import * as commentRepo from "../repositories/comment.js";
 import * as dependencyRepo from "../repositories/dependency.js";
 import * as habitatRepo from "../repositories/habitat.js";
@@ -28,6 +29,7 @@ import * as subtaskRepo from "../repositories/subtask.js";
 import * as taskRepo from "../repositories/task.js";
 import * as teamRepo from "../repositories/team.js";
 import * as templateRepo from "../repositories/template.js";
+import { areAllWorkflowGatesSatisfied } from "../repositories/workflow.js";
 import { createHabitat } from "../services/habitatService.js";
 import { exportHabitatManifest } from "../services/habitatManifestExporter.js";
 import type { HabitatImportManifest } from "../services/importManifest/types.js";
@@ -433,6 +435,333 @@ describe("served replacement-declared v3 Habitat export", () => {
       name: before.target.name,
       updatedAt: before.target.updatedAt,
     });
+  });
+});
+
+describe("served native v3 template transfer", () => {
+  it.each(["/api", "/api/v1"])("validates authored definitions and partial updates before writing on %s", async (prefix) => {
+    const { habitatId } = seedPopulatedHabitat();
+    const create = (payload: Record<string, unknown>) => app.inject({
+      method: "POST", url: `${prefix}/habitats/${habitatId}/templates`, headers: authHeader, payload,
+    });
+    const workflowTemplate = {
+      gates: [{ upstreamTaskKey: "a", downstreamTaskKey: "b", gateType: "on_complete" }],
+    };
+    const first = { key: "a", title: "A" };
+    const definition = { name: "Authored", titlePattern: "Work", workflowTemplate };
+    const before = templateRepo.getTemplatesByHabitatId(habitatId);
+    const invalid = await create({ ...definition, tasksTemplate: [first] });
+    expect(invalid.statusCode).toBe(422);
+    expect(invalid.json().code).toBe("INVALID_TEMPLATE_DEFINITION");
+    expect(templateRepo.getTemplatesByHabitatId(habitatId)).toEqual(before);
+
+    const created = await create({ ...definition, tasksTemplate: [first, { key: "b", title: "B" }] });
+    expect(created.statusCode, created.body).toBe(201);
+    const saved = created.json().template;
+    const patch = (payload: Record<string, unknown>) => app.inject({
+      method: "PATCH", url: `${prefix}/templates/${saved.id}`, headers: authHeader, payload,
+    });
+    expect((await patch({ tasksTemplate: [first] })).statusCode).toBe(422);
+    expect((await patch({ workflowTemplate: { gates: [], joinSpecs: { missing: { mode: "all_of" } } } })).statusCode).toBe(422);
+    expect(templateRepo.getTemplateById(saved.id)).toEqual(saved);
+    const cleared = await patch({ tasksTemplate: [first], workflowTemplate: null });
+    expect(cleared.statusCode, cleared.body).toBe(200);
+    expect(cleared.json().template).toMatchObject({ tasksTemplate: [first], workflowTemplate: null });
+    expect((await getExport(habitatId, "?format=v3&mode=replacement")).statusCode).toBe(200);
+  });
+
+  it("reports an invalid stored template only when the v3 export selects it", async () => {
+    const { habitatId } = seedPopulatedHabitat();
+    const invalid = templateRepo.createTemplate({
+      habitatId, name: "Broken", titlePattern: "Broken", createdBy: adminId,
+      tasksTemplate: [{ title: "Prepare", key: "prepare" }],
+      workflowTemplate: { gates: [], joinSpecs: { missing: { mode: "all_of" } } },
+    });
+    const selected = await getExport(habitatId, "?format=v3&mode=replacement");
+    expect(selected.statusCode).toBe(422);
+    expect(selected.json()).toMatchObject({ code: "INVALID_TEMPLATE_DEFINITION" });
+    expect(selected.body).toContain(invalid.id);
+    const skipped = await getExport(habitatId, "?format=v3&mode=replacement&include=columns,missions");
+    expect(skipped.statusCode).toBe(200);
+    expect(skipped.json().domains).not.toHaveProperty("templates");
+  });
+
+  it("applies restored Task lists and Workflows with requirements and destination Task references", async () => {
+    const { habitatId } = seedPopulatedHabitat();
+    const targetId = createTarget();
+    const taskList = templateRepo.createTemplate({
+      habitatId,
+      name: "Task-only template",
+      titlePattern: "Original Task-only title",
+      requiredDomain: "frontend",
+      requiredCapabilities: ["review"],
+      tasksTemplate: [{ title: "Plain Task", requiredDomain: "backend", requiredCapabilities: ["test"] }],
+      createdBy: adminId,
+    });
+    const { agent } = createAgent({ name: "Recovery specialist", type: "codex", domain: "backend" });
+    const withWorkflow = templateRepo.createTemplate({
+      habitatId,
+      name: "Workflow template",
+      titlePattern: "Original Workflow title",
+      descriptionPattern: "Workflow description",
+      requiredDomain: "backend",
+      requiredCapabilities: ["review", "test"],
+      tasksTemplate: [
+        { key: "prepare", title: "Prepare {{item}} {{toString}}", requiredDomain: "frontend", requiredCapabilities: ["build"] },
+        { title: "Review {{item}}", order: 4, estimatedMinutes: 30, requiredDomain: "backend", requiredCapabilities: ["review"] },
+      ],
+      workflowTemplate: {
+        variables: [{ key: "item", description: "Item under review", required: true }],
+        gates: [{
+          upstreamTaskKey: "prepare",
+          downstreamTaskKey: "task_2",
+          gateType: "on_signal",
+          matchConfig: { signalType: "finding", subjectContains: "{{item}} is ready" },
+          condition: { type: "always" },
+        }],
+        joinSpecs: { task_2: { mode: "all_of" } },
+        failureHandler: {
+          recoveryTaskTemplate: { title: "Recover {{item}}" },
+          agentSelector: { assignedAgentId: agent.id },
+        },
+      },
+      createdBy: adminId,
+    });
+
+    const exported = await getExport(habitatId, "?format=v3&mode=replacement");
+    expect(exported.statusCode, exported.body).toBe(200);
+    const manifest: HabitatImportManifest = exported.json();
+    for (const template of [taskList, withWorkflow]) {
+      const portable = manifest.domains.templates!.data!.find((entry) => entry.sourceId === template.id);
+      expect.soft(portable?.content).toMatchObject({
+        tasksTemplate: template.tasksTemplate,
+        requiredDomain: template.requiredDomain,
+        requiredCapabilities: template.requiredCapabilities,
+      });
+      if (template.workflowTemplate) {
+        expect.soft(portable?.content).toHaveProperty("workflowTemplate", template.workflowTemplate);
+      }
+    }
+
+    const imported = await replaceHabitat(targetId, manifest);
+    expect(imported.statusCode, imported.body).toBe(201);
+    expect(imported.json()).toMatchObject({ outcome: "published", habitatId: targetId });
+    const contextMission = missionRepo.getMissionsByHabitatId(targetId).missions[0]!;
+    const restored = templateRepo.getTemplatesByHabitatId(targetId);
+    const actualTaskList = restored.find((template) => template.name === taskList.name)!;
+    const actualWithWorkflow = restored.find((template) => template.name === withWorkflow.name)!;
+    for (const [actual, original] of [[actualTaskList, taskList], [actualWithWorkflow, withWorkflow]] as const) {
+      expect(actual.id).not.toBe(original.id);
+      expect.soft(actual).toMatchObject({
+        habitatId: targetId,
+        requiredDomain: original.requiredDomain,
+        requiredCapabilities: original.requiredCapabilities,
+      });
+    }
+
+    const apply = (templateId: string, payload: Record<string, unknown> = {}) => app.inject({
+      method: "POST",
+      url: `/api/missions/${contextMission.id}/apply-template/${templateId}`,
+      headers: authHeader,
+      payload,
+    });
+    const plain = await apply(actualTaskList.id);
+    expect(plain.statusCode, plain.body).toBe(201);
+    expect.soft(plain.json()).toMatchObject({
+      mission: { title: taskList.name },
+      tasks: [{ title: "Plain Task", requiredDomain: "backend", requiredCapabilities: ["test"] }],
+      workflow: null,
+    });
+
+    const missingVariable = await apply(actualWithWorkflow.id);
+    expect.soft(missingVariable.statusCode, missingVariable.body).toBe(422);
+    const applied = await apply(actualWithWorkflow.id, { variables: { item: "release" } });
+    expect(applied.statusCode, applied.body).toBe(201);
+    const result = applied.json();
+    expect(result).toMatchObject({
+      mission: { habitatId: targetId, title: withWorkflow.name, description: withWorkflow.descriptionPattern },
+      tasks: [
+        { title: "Prepare release {{toString}}", requiredDomain: "frontend", requiredCapabilities: ["build"] },
+        { title: "Review release", order: 4, estimatedMinutes: 30, requiredDomain: "backend", requiredCapabilities: ["review"] },
+      ],
+      workflow: {
+        missionId: result.mission.id,
+        habitatId: targetId,
+        resolvedVariables: { item: "release" },
+        failureHandler: {
+          recoveryTaskTemplate: { title: "Recover release" },
+          agentSelector: { assignedAgentId: agent.id },
+        },
+      },
+    });
+    const [upstream, downstream] = result.tasks;
+    expect(result.workflow.joinSpecs).toEqual({ [downstream.id]: { mode: "all_of" } });
+    expect(getDb().select().from(taskWorkflowGates).where(eq(taskWorkflowGates.workflowId, result.workflow.id)).all())
+      .toMatchObject([{
+        missionId: result.mission.id,
+        habitatId: targetId,
+        upstreamTaskId: upstream.id,
+        downstreamTaskId: downstream.id,
+        gateType: "on_signal",
+        matchConfig: { signalType: "finding", subjectContains: "release is ready" },
+        condition: { type: "always" },
+      }]);
+    expect(areAllWorkflowGatesSatisfied(upstream.id)).toBe(true);
+    expect(areAllWorkflowGatesSatisfied(downstream.id)).toBe(false);
+
+    const retry = await replaceHabitat(targetId, manifest);
+    expect(retry.statusCode, retry.body).toBe(200);
+    expect(retry.json()).toMatchObject({ outcome: "already_exists" });
+    const changed = structuredClone(manifest);
+    const changedEntry = changed.domains.templates!.data!.find((entry) => entry.sourceId === taskList.id)!;
+    changedEntry.content.tasksTemplate![0].title = "Different Task under the same manifest ID";
+    const mismatch = await replaceHabitat(targetId, changed);
+    expect(mismatch.statusCode, mismatch.body).toBe(409);
+    expect(mismatch.body).toContain("V3_IMPORT_ATTEMPT_CONFLICT");
+    expect(templateRepo.getTemplateById(actualTaskList.id)?.tasksTemplate).toEqual(taskList.tasksTemplate);
+  });
+
+  it.each([
+    ["requirements", { requiredDomain: 42, requiredCapabilities: [9] },
+      ["requiredDomain", "requiredCapabilities.0"]],
+    ["numbers", { tasksTemplate: [{ title: "Task", estimatedMinutes: -30, order: 1.5 }] },
+      ["tasksTemplate.0.estimatedMinutes", "tasksTemplate.0.order"]],
+    ["reserved keys", {
+      tasksTemplate: [{ title: "Task", key: "constructor" }],
+      workflowTemplate: { gates: [], variables: [{ key: "toString", description: "Variable" }] },
+    }, ["tasksTemplate.0.key", "workflowTemplate.variables.0.key"]],
+  ] as const)("rejects invalid template %s before replacing the destination", async (_, content, fields) => {
+    const { habitatId } = seedPopulatedHabitat();
+    const targetId = createTarget();
+    const exported = await getExport(habitatId, "?format=v3&mode=replacement");
+    expect(exported.statusCode).toBe(200);
+    const manifest = exported.json();
+    Object.assign(manifest.domains.templates.data[0].content, content);
+    const before = getDb().select().from(columns).all();
+    const response = await replaceHabitat(targetId, manifest);
+    expect(response.statusCode, response.body).toBe(422);
+    expect(response.json()).toMatchObject({
+      outcome: "rejected_preflight",
+      errors: expect.arrayContaining(fields.map(field =>
+        expect.objectContaining({ field: `templates.0.content.${field}` }))),
+    });
+    expect(getDb().select().from(columns).all()).toEqual(before);
+  });
+
+  it("rejects a template's invalid Task list and Workflow reference before destination writes", async () => {
+    const { habitatId } = seedPopulatedHabitat();
+    const targetId = createTarget();
+    for (const name of ["Another template", "Cyclic template", "Duplicate Task keys"]) {
+      templateRepo.createTemplate({ habitatId, name, titlePattern: name, createdBy: adminId });
+    }
+    const exported = await getExport(habitatId, "?format=v3&mode=replacement");
+    expect(exported.statusCode, exported.body).toBe(200);
+    const manifest = exported.json();
+    const [invalidTask, invalidWorkflow, cyclicWorkflow, duplicateKeys] = manifest.domains.templates.data;
+    invalidTask.content.tasksTemplate = [{ title: "Invalid Task", requiredCapabilities: [9] }];
+    invalidWorkflow.content.tasksTemplate = [{ key: "present", title: "Present" }];
+    invalidWorkflow.content.workflowTemplate = {
+      gates: [{ upstreamTaskKey: "present", downstreamTaskKey: "missing", gateType: "on_complete" }],
+      joinSpecs: { missing: { mode: "all_of" } },
+    };
+    cyclicWorkflow.content.tasksTemplate = [{ key: "a", title: "A" }, { key: "b", title: "B" }];
+    cyclicWorkflow.content.workflowTemplate = {
+      gates: [
+        { upstreamTaskKey: "a", downstreamTaskKey: "b", gateType: "on_complete" },
+        { upstreamTaskKey: "b", downstreamTaskKey: "a", gateType: "on_complete" },
+      ],
+    };
+    duplicateKeys.content.tasksTemplate = [{ title: "A" }, { key: "task_1", title: "B" }];
+    templateRepo.createTemplate({ habitatId: targetId, name: "Keep template", titlePattern: "Keep title", createdBy: adminId });
+    const snapshot = () => ({
+      habitats: getDb().select().from(habitats).all(),
+      columns: getDb().select().from(columns).all(),
+      missions: getDb().select().from(missions).all(),
+      tasks: getDb().select().from(tasks).all(),
+      templates: getDb().select().from(missionTemplates).all(),
+    });
+    const before = snapshot();
+
+    const response = await replaceHabitat(targetId, manifest);
+    expect(response.statusCode, response.body).toBe(422);
+    expect(response.json()).toMatchObject({
+      outcome: "rejected_preflight",
+      errors: expect.arrayContaining([
+        expect.objectContaining({ field: "templates.0.content.tasksTemplate.0.requiredCapabilities.0" }),
+        expect.objectContaining({ field: "templates.1.content.workflowTemplate.gates.0.downstreamTaskKey" }),
+        expect.objectContaining({ field: "templates.1.content.workflowTemplate.joinSpecs.missing" }),
+        expect.objectContaining({ field: "templates.2.content.workflowTemplate.gates", message: "Workflow gates form a cycle" }),
+        expect.objectContaining({ field: "templates.3.content.tasksTemplate.1.key" }),
+      ]),
+    });
+    expect(snapshot()).toEqual(before);
+    expect(getDb().select().from(importAttempts).where(eq(importAttempts.id, manifest.manifestId)).get()?.state)
+      .toBe("rejected");
+  });
+
+  it("uses the existing template defaults for older v3 manifests and legacy v2", async () => {
+    const { habitatId } = seedPopulatedHabitat();
+    const targetId = createTarget();
+    const template = templateRepo.createTemplate({
+      habitatId,
+      name: "Template with requirements",
+      titlePattern: "Separate title pattern",
+      requiredDomain: "backend",
+      requiredCapabilities: ["test"],
+      tasksTemplate: [{ title: "Task from current template" }],
+      workflowTemplate: { gates: [] },
+      createdBy: adminId,
+    });
+
+    const v3 = await getExport(habitatId, "?format=v3&mode=replacement&include=templates");
+    expect(v3.statusCode, v3.body).toBe(200);
+    const olderManifest: HabitatImportManifest = v3.json();
+    for (const { content } of olderManifest.domains.templates!.data!) {
+      delete content.tasksTemplate;
+      delete content.workflowTemplate;
+      delete content.requiredDomain;
+      delete content.requiredCapabilities;
+    }
+    const olderImport = await replaceHabitat(targetId, olderManifest);
+    expect(olderImport.statusCode, olderImport.body).toBe(201);
+    expect(templateRepo.getTemplatesByHabitatId(targetId)).toContainEqual(expect.objectContaining({
+      habitatId: targetId,
+      name: template.name,
+      titlePattern: template.name,
+      requiredDomain: null,
+      requiredCapabilities: [],
+      tasksTemplate: [],
+      workflowTemplate: null,
+    }));
+
+    const v2 = await getExport(habitatId, "?include=templates");
+    expect(v2.statusCode, v2.body).toBe(200);
+    const legacy = v2.json();
+    expect(legacy.version).toBe(2);
+    const legacyTemplate = legacy.habitat.templates.find(({ name }: { name: string }) => name === template.name);
+    expect(legacyTemplate).toMatchObject({
+      titlePattern: template.titlePattern,
+      requiredDomain: template.requiredDomain,
+      requiredCapabilities: template.requiredCapabilities,
+    });
+    expect(legacyTemplate).not.toHaveProperty("tasksTemplate");
+    expect(legacyTemplate).not.toHaveProperty("workflowTemplate");
+    const legacyImport = await app.inject({
+      method: "POST",
+      url: "/api/habitats/import",
+      headers: authHeader,
+      payload: legacy,
+    });
+    expect(legacyImport.statusCode, legacyImport.body).toBe(201);
+    const legacyHabitatId = legacyImport.json().habitatId;
+    expect(templateRepo.getTemplatesByHabitatId(legacyHabitatId)).toContainEqual(expect.objectContaining({
+      habitatId: legacyHabitatId,
+      name: template.name,
+      requiredDomain: template.requiredDomain,
+      requiredCapabilities: template.requiredCapabilities,
+      tasksTemplate: [],
+      workflowTemplate: null,
+    }));
   });
 });
 

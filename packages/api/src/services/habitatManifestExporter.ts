@@ -34,12 +34,9 @@
  *   - **DependencyPortable.kind** — the `task_dependencies` schema has no
  *     `kind` column (composite PK `(taskId, dependsOnId)`). Emitted as
  *     `"blocks"` (the schema's default semantics).
- *   - **TemplateContentPortable.missions** — v2 templates carry task-level
- *     patterns (`titlePattern` / `descriptionPattern` / `priority` /
- *     `labels`); v3 synthesizes a single mission per template carrying those
- *     fields. Task-level fields the v3 type has no slot for
- *     (`requiredDomain` / `requiredCapabilities` /
- *     `tasksTemplate` / `workflowTemplate`) are dropped at emission.
+ *   - **TemplateContentPortable.missions** — v3 synthesizes a single Mission
+ *     layout from the template's pattern fields. The importer still sets the
+ *     stored title pattern from the template name.
  *   - **CommentPortable.author** — native v3 has a canonical `authorId`,
  *     emitted as both `resolvedActorId` (T10B resolves at apply time) AND
  *     `importedAttribution` (the validator requires a non-empty string).
@@ -50,6 +47,8 @@
  */
 import { asc, inArray } from "drizzle-orm";
 
+import { unprocessableEntity } from "../errors.js";
+import { templateDefinitionSchema } from "./importManifest/templateDefinitionSchema.js";
 import { getDb } from "../db/index.js";
 import {
   missionComments as missionCommentsTable,
@@ -130,9 +129,9 @@ export function exportHabitatManifest(
   const missionList = includeMissions || includeComments
     ? missionRepo.getMissionsByHabitatId(habitatId).missions
     : [];
-  const templates = templateRepo
-    .getTemplatesByHabitatId(habitatId)
-    .filter((t) => t.habitatId === habitatId);
+  const templates = selected("templates")
+    ? templateRepo.getTemplatesByHabitatId(habitatId).filter((t) => t.habitatId === habitatId)
+    : [];
 
   // Index missions + columns by id for cross-reference resolution.
   const columnById = new Map(columns.map((c) => [c.id, c]));
@@ -417,26 +416,35 @@ function emitMissionComment(comment: MissionCommentRow): CommentPortable {
 }
 
 /**
- * Emits a single template. Synthesizes ONE mission per template carrying the
- * template's pattern fields (drift #1: v2 templates carry task-level
- * patterns; v3 lifts them into a single mission layout). Task-level fields
- * with no v3 slot (`requiredDomain` / `requiredCapabilities` /
- * `tasksTemplate` / `workflowTemplate`) are dropped at emission — the import
- * side captures this as a per-template warning.
- *
- * `content.columns` is empty: v2 templates carry no column graph.
+ * Emits one Mission layout for the template's pattern fields, plus the
+ * authored Task and Workflow definitions. The template has no column graph.
  */
 function emitTemplate(template: MissionTemplate): TemplatePortable {
+  const definition = templateDefinitionSchema.safeParse({
+    requiredDomain: template.requiredDomain,
+    requiredCapabilities: template.requiredCapabilities,
+    tasksTemplate: template.tasksTemplate,
+    workflowTemplate: template.workflowTemplate,
+  });
+  if (!definition.success) {
+    throw unprocessableEntity(
+      `Template ${template.id} has an invalid definition. Correct it before exporting templates.`,
+      "INVALID_TEMPLATE_DEFINITION",
+      { field: definition.error.issues[0]?.path.join(".") },
+    );
+  }
+  const { requiredDomain, requiredCapabilities, tasksTemplate, workflowTemplate } = definition.data;
   return {
     sourceId: template.id,
     name: template.name,
-    // The v3 TemplatePortable has no titlePattern slot; the description
-    // pattern carries the closest semantic match (the template's
-    // free-form description).
     description: template.descriptionPattern,
     content: {
       columns: [],
       labels: template.labels,
+      requiredDomain,
+      requiredCapabilities,
+      ...(tasksTemplate?.length ? { tasksTemplate } : {}),
+      ...(workflowTemplate ? { workflowTemplate } : {}),
       missions: [
         {
           title: template.titlePattern,
