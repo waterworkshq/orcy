@@ -146,15 +146,17 @@ describe("TASK_ACTIONS", () => {
       expect(client.getTask).toHaveBeenCalledTimes(1);
       expect(client.getTask).toHaveBeenCalledWith("task-recovering");
       expect(client.createTaskInMission).not.toHaveBeenCalled();
-      expect(JSON.parse(raw.content[0].text)).toEqual({
+      const parsed = JSON.parse(raw.content[0].text) as Record<string, unknown>;
+      expect(parsed).toEqual({
         outcome: "created",
         attemptId: "attempt-recovering",
         taskId: "task-recovering",
         attemptKey: sentAttemptKey,
         recovering: true,
         recoveringState: "published_pending_observation",
-        message: expect.stringMatching(/committed.*lookup failed/i),
+        message: expect.stringMatching(/recovering.*lookup failed/i),
       });
+      expect(parsed.message).toMatch(/do not retry create-in-mission/i);
     });
 
     it("omits recovery fields when absent on a committed publication whose follow-up read rejects", async () => {
@@ -183,6 +185,8 @@ describe("TASK_ACTIONS", () => {
         attemptKey: sentAttemptKey,
         message: expect.stringMatching(/committed.*lookup failed/i),
       });
+      expect(parsed.message).not.toMatch(/recovering/i);
+      expect(parsed.message).toMatch(/do not retry create-in-mission/i);
       expect("recovering" in parsed).toBe(false);
       expect("recoveringState" in parsed).toBe(false);
     });

@@ -367,7 +367,7 @@ Output (committed publication whose follow-up lookup failed — normal result, n
   "attemptKey": "generated-attempt-uuid",
   "recovering": true,
   "recoveringState": "published_pending_observation",
-  "message": "Task committed, but the follow-up task lookup failed. Use taskId to inspect the committed task instead of retrying creation."
+  "message": "Task committed and is still recovering, and the follow-up task lookup failed. Do not retry create-in-mission (which generates a new key and creates a duplicate); check taskId or list-in-mission once recovery settles."
 }
 ```
 
