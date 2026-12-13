@@ -119,25 +119,132 @@ describe("TASK_ACTIONS", () => {
       expect(client.getTask).not.toHaveBeenCalled();
     });
 
-    it("does not create a duplicate when a published task cannot be reloaded", async () => {
+    it("returns the committed-publication receipt through TASK_DISPATCH_HANDLER when getTask rejects", async () => {
       const client = createMockClient();
-      const reloadError = new ApiClientError(404, "Task not observed yet");
+      const reloadError = new ApiClientError(503, "Service Unavailable");
       vi.mocked(client.publishTaskInMission).mockResolvedValue({
         outcome: "created",
         attemptId: "attempt-recovering",
         taskId: "task-recovering",
         recovering: true,
+        recoveringState: "published_pending_observation",
       });
       vi.mocked(client.getTask).mockRejectedValue(reloadError);
 
-      await expect(
-        TASK_ACTIONS["create-in-mission"](client, {
-          missionId: MISSION_ID,
-          title: "Recovering task",
-        }),
-      ).rejects.toBe(reloadError);
+      const raw = await TASK_DISPATCH_HANDLER(client, {
+        action: "create-in-mission",
+        missionId: MISSION_ID,
+        title: "Recovering task",
+      });
 
+      expect(raw.isError).toBeUndefined();
+      expect(client.publishTaskInMission).toHaveBeenCalledTimes(1);
+      const sentAttemptKey = vi.mocked(client.publishTaskInMission).mock.calls[0][1].attemptKey;
+      expect(sentAttemptKey).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+      );
+      expect(client.getTask).toHaveBeenCalledTimes(1);
+      expect(client.getTask).toHaveBeenCalledWith("task-recovering");
       expect(client.createTaskInMission).not.toHaveBeenCalled();
+      expect(JSON.parse(raw.content[0].text)).toEqual({
+        outcome: "created",
+        attemptId: "attempt-recovering",
+        taskId: "task-recovering",
+        attemptKey: sentAttemptKey,
+        recovering: true,
+        recoveringState: "published_pending_observation",
+        message: expect.stringMatching(/committed.*lookup failed/i),
+      });
+    });
+
+    it("omits recovery fields when absent on a committed publication whose follow-up read rejects", async () => {
+      const client = createMockClient();
+      vi.mocked(client.publishTaskInMission).mockResolvedValue({
+        outcome: "created",
+        attemptId: "attempt-settled",
+        taskId: "task-settled",
+      });
+      vi.mocked(client.getTask).mockRejectedValue(new ApiClientError(503, "Service Unavailable"));
+
+      const raw = await TASK_DISPATCH_HANDLER(client, {
+        action: "create-in-mission",
+        missionId: MISSION_ID,
+        title: "Settled task",
+      });
+
+      expect(raw.isError).toBeUndefined();
+      expect(client.publishTaskInMission).toHaveBeenCalledTimes(1);
+      const sentAttemptKey = vi.mocked(client.publishTaskInMission).mock.calls[0][1].attemptKey;
+      const parsed = JSON.parse(raw.content[0].text) as Record<string, unknown>;
+      expect(parsed).toEqual({
+        outcome: "created",
+        attemptId: "attempt-settled",
+        taskId: "task-settled",
+        attemptKey: sentAttemptKey,
+        message: expect.stringMatching(/committed.*lookup failed/i),
+      });
+      expect("recovering" in parsed).toBe(false);
+      expect("recoveringState" in parsed).toBe(false);
+    });
+
+    it("returns the reloaded task in the existing shape through TASK_DISPATCH_HANDLER on healthy reload", async () => {
+      const client = createMockClient();
+      const publishedTask = { id: "task-healthy", title: "Healthy task" } as Task;
+      vi.mocked(client.publishTaskInMission).mockResolvedValue({
+        outcome: "created",
+        attemptId: "attempt-healthy",
+        taskId: publishedTask.id,
+      });
+      vi.mocked(client.getTask).mockResolvedValue({ task: publishedTask });
+
+      const raw = await TASK_DISPATCH_HANDLER(client, {
+        action: "create-in-mission",
+        missionId: MISSION_ID,
+        title: publishedTask.title,
+      });
+
+      expect(raw.isError).toBeUndefined();
+      expect(client.publishTaskInMission).toHaveBeenCalledTimes(1);
+      expect(client.getTask).toHaveBeenCalledTimes(1);
+      expect(client.getTask).toHaveBeenCalledWith(publishedTask.id);
+      expect(JSON.parse(raw.content[0].text)).toEqual({ task: publishedTask });
+    });
+
+    it("keeps a pre-commitment publication failure as a tool error through TASK_DISPATCH_HANDLER", async () => {
+      const client = createMockClient();
+      vi.mocked(client.publishTaskInMission).mockRejectedValue(
+        new ApiClientError(409, "Publication vetoed"),
+      );
+
+      const raw = await TASK_DISPATCH_HANDLER(client, {
+        action: "create-in-mission",
+        missionId: MISSION_ID,
+        title: "Blocked task",
+      });
+
+      expect(raw.isError).toBe(true);
+      expect(raw.content[0].text).toContain("Publication vetoed");
+      expect(client.getTask).not.toHaveBeenCalled();
+      expect(client.createTaskInMission).not.toHaveBeenCalled();
+    });
+
+    it("keeps a committed-shape outcome without a taskId as a tool error through TASK_DISPATCH_HANDLER", async () => {
+      const client = createMockClient();
+      vi.mocked(client.publishTaskInMission).mockResolvedValue({
+        outcome: "created",
+        attemptId: "attempt-no-id",
+      });
+
+      const raw = await TASK_DISPATCH_HANDLER(client, {
+        action: "create-in-mission",
+        missionId: MISSION_ID,
+        title: "Missing task id",
+      });
+
+      expect(raw.isError).toBe(true);
+      expect(raw.content[0].text).toContain("attempt-no-id");
+      expect(raw.content[0].text).toContain("without a task id");
+      expect(client.getTask).not.toHaveBeenCalled();
     });
 
     it("routes update to habitatUpdateTask", () => {

@@ -358,7 +358,20 @@ orcy_habitat_task({
 })
 
 Output: { "task": { "id": "new-task-uuid", "status": "pending", "missionId": "mission-uuid", ... } }
+
+Output (committed publication whose follow-up lookup failed — normal result, not an error):
+{
+  "outcome": "created",
+  "attemptId": "attempt-uuid",
+  "taskId": "new-task-uuid",
+  "attemptKey": "generated-attempt-uuid",
+  "recovering": true,
+  "recoveringState": "published_pending_observation",
+  "message": "Task committed, but the follow-up task lookup failed. Use taskId to inspect the committed task instead of retrying creation."
+}
 ```
+
+When publication commits a task (`taskId` is present) and only the follow-up read fails, `create-in-mission` returns this receipt (carrying `outcome`, `attemptId`, `taskId`, the generated `attemptKey`, any applicable `recovering`/`recoveringState` fields, and `message`) instead of an error. Do not retry `create-in-mission` for that task (each call generates a fresh `attemptKey` and would publish a second task); inspect the committed task using `taskId`. Failures before commitment remain errors.
 
 ### Claim Task
 
