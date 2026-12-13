@@ -1,29 +1,41 @@
+import { createHash } from 'node:crypto';
+import ipaddr from 'ipaddr.js';
 import type { FastifyRequest, FastifyReply } from 'fastify';
 import { getDb } from '../db/index.js';
 import { agents } from '../db/schema/index.js';
 import { eq } from 'drizzle-orm';
 import { logger } from '../lib/logger.js';
-import { rateLimited } from '../errors.js';
+import { MAX_AGENT_RATE_LIMIT } from '../models/schemas.js';
+import { AppError, rateLimited } from '../errors.js';
+import { lookupManualInviteByToken, previewInvite } from '../services/remoteInviteService.js';
 import * as agentService from '../services/agentService.js';
+import { getDaemonByTokenHash } from '../repositories/daemon.js';
+import { hashDaemonToken } from '../lib/daemonToken.js';
 import { extractAndVerifyJwt, isHumanSessionCurrent, type HumanSession } from './jwt-verification.js';
-import { formatEffectivePolicy, resolveEffectiveAuthPolicy } from '../authPolicy.js';
+import { resolveEffectiveAuthPolicy } from '../authPolicy.js';
 
 interface RateLimitEntry {
   timestamps: number[];
-  classifications: Map<string, RateClassification & { classifiedAt: number; evictable: boolean }>;
 }
 
 interface RateClassification {
+  key: string;
   limit: number;
-  humanSession?: HumanSession;
+}
+
+interface VerifiedBearer {
+  session: HumanSession;
+  classifiedAt: number;
+  expiresAt?: number;
 }
 
 const DEFAULT_AGENT_LIMIT = 60;
 const DEFAULT_HUMAN_LIMIT = 500;
 const WINDOW_MS = 60_000;
-const MAX_CLASSIFICATION_CONTEXTS_PER_BUCKET = 8;
+const MAX_CACHED_BEARERS = 1024;
 
 const store = new Map<string, RateLimitEntry>();
+const verifiedBearers = new Map<string, VerifiedBearer>();
 
 function getAgentRateLimit(agentId: string): number {
   try {
@@ -42,85 +54,122 @@ function getAgentRateLimit(agentId: string): number {
   return DEFAULT_AGENT_LIMIT;
 }
 
-function getKey(request: FastifyRequest): string {
-  const apiKey = request.headers['x-agent-api-key'] as string | undefined;
-  if (apiKey) return `agent:${apiKey}`;
-  const authHeader = request.headers.authorization;
-  if (authHeader) return `human:${authHeader}`;
-  return `ip:${request.ip}`;
-}
+function getBearerKey(request: FastifyRequest, now: number): string | undefined {
+  const authorization = request.headers.authorization;
+  if (!authorization?.startsWith('Bearer ') || authorization.length === 7) return undefined;
 
-function classificationContext(
-  request: FastifyRequest,
-): { key: string; evictable: boolean } | undefined {
-  const url = request.routeOptions?.url ?? '';
-  if (url !== '/api' && !url.startsWith('/api/') && url !== '/api/v1' && !url.startsWith('/api/v1/')) {
+  const key = `human:${createHash('sha256').update(authorization.slice(7)).digest('hex')}`;
+  const cached = verifiedBearers.get(key);
+  if (cached && now >= cached.classifiedAt && now - cached.classifiedAt < WINDOW_MS &&
+      (cached.expiresAt === undefined || now < cached.expiresAt)) {
+    // A cached signature result still requires the live account version. An
+    // unavailable version lookup is handled by the guard after accounting.
+    if (isHumanSessionCurrent(cached.session)) return key;
+    verifiedBearers.delete(key);
     return undefined;
   }
-  const policy = resolveEffectiveAuthPolicy(request.routeOptions?.config);
-  if (policy === undefined) return undefined;
 
-  // A human-only route's bucket can still be keyed by a stray agent header.
-  // Include the credential that actually determines the tier so another
-  // Bearer value cannot inherit a cached classification in that bucket.
-  const apiKey = request.headers['x-agent-api-key'];
-  const authorization = request.headers.authorization;
-  const credential =
-    policy === 'human'
-      ? authorization
-      : policy === 'local_actor'
-        ? apiKey ?? authorization
-        : apiKey;
-  return {
-    key: JSON.stringify([`local:${formatEffectivePolicy(policy)}`, credential ?? null]),
-    // Only additional Bearer contexts on an agent-keyed bucket are evictable.
-    // Agent/local-actor key contexts perform DB reads and are always retained.
-    evictable: policy === 'human' && apiKey !== undefined && authorization !== undefined,
-  };
+  const { user, expiresAt } = extractAndVerifyJwt(request, { allowBearer: true });
+  if (!user) return undefined;
+  // Evict only signature results. Quota history must survive re-verification.
+  verifiedBearers.delete(key);
+  if (verifiedBearers.size >= MAX_CACHED_BEARERS) {
+    const oldest = verifiedBearers.keys().next().value;
+    if (oldest !== undefined) verifiedBearers.delete(oldest);
+  }
+  verifiedBearers.set(key, {
+    session: { id: user.id, sessionVersion: user.sessionVersion },
+    classifiedAt: now,
+    expiresAt,
+  });
+  return key;
 }
 
-function classify(request: FastifyRequest, remembered?: RateClassification): RateClassification {
+function addressKey(ip: string): string {
+  if (!ipaddr.IPv6.isValid(ip)) return ip;
+  const address = ipaddr.IPv6.parse(ip);
+  if (address.isIPv4MappedAddress()) return address.toIPv4Address().toString();
+  return address.parts.slice(0, 4).map(part => part.toString(16)).join(':') + '::/64';
+}
+
+function hasPresentedCredential(request: FastifyRequest): boolean {
+  const headers = request.headers;
+  return headers.authorization !== undefined ||
+    headers['x-agent-api-key'] !== undefined ||
+    headers['x-daemon-token'] !== undefined ||
+    headers['x-registration-token'] !== undefined ||
+    headers['x-orcy-remote-key'] !== undefined ||
+    headers['x-orcy-invite-token'] !== undefined ||
+    (resolveEffectiveAuthPolicy(request.routeOptions?.config) === 'realtime' &&
+      (request.query as { token?: unknown } | undefined)?.token !== undefined);
+}
+
+function classify(request: FastifyRequest, now: number): RateClassification | undefined {
   try {
-    // Cache the credential classification, but check the account version
-    // every time a cached human tier is used.
-    if (remembered) {
-      if (remembered.humanSession && !isHumanSessionCurrent(remembered.humanSession)) {
-        return { limit: DEFAULT_AGENT_LIMIT };
-      }
-      return remembered;
+    if (request.agent) {
+      return { key: `agent:${request.agent.id}`, limit: getAgentRateLimit(request.agent.id) };
     }
-    if (request.agent) return { limit: getAgentRateLimit(request.agent.id) };
-    if (request.user) return { limit: DEFAULT_HUMAN_LIMIT, humanSession: request.user };
 
-    // The local API scope limiter runs before the route's admission guard.
-    // Classify only a credential accepted by the route's policy, read-only and
-    // without authenticating early or changing the guard's refusal behavior.
-    if (classificationContext(request) === undefined) return { limit: DEFAULT_AGENT_LIMIT };
-    const policy = resolveEffectiveAuthPolicy(request.routeOptions.config);
-    const apiKey = request.headers['x-agent-api-key'] as string | undefined;
+    // Read-only classification follows the guard's credential precedence and
+    // leaves admission, request decoration, and authorization to that guard.
+    const policy = resolveEffectiveAuthPolicy(request.routeOptions?.config);
+    const url = request.routeOptions?.url ?? '';
+    const local = url === '/api' || url.startsWith('/api/');
+    const sse = url.startsWith('/sse/');
+    const realtime = sse && policy === 'realtime' &&
+      !request.headers['x-orcy-remote-key'];
+    if (!local && !realtime && !(sse && policy === 'human')) return undefined;
 
-    if ((policy === 'agent' || policy === 'local_actor') && apiKey) {
+    const apiKey = request.headers['x-agent-api-key'];
+    if ((policy === 'agent' || policy === 'local_actor' || realtime) && apiKey) {
+      if (typeof apiKey !== 'string') return undefined;
       const agent = agentService.getAgentByApiKey(apiKey);
-      return { limit: agent?.rateLimitPerMinute ?? DEFAULT_AGENT_LIMIT };
+      if (!agent) return undefined;
+      return { key: `agent:${agent.id}`, limit: agent.rateLimitPerMinute ?? DEFAULT_AGENT_LIMIT };
     }
 
-    if (policy === 'human' || policy === 'local_actor') {
-      const { user } = extractAndVerifyJwt(request, { allowBearer: true });
-      if (user) return { limit: DEFAULT_HUMAN_LIMIT, humanSession: user };
+    if (policy === 'human' || policy === 'local_actor' || realtime) {
+      const key = getBearerKey(request, now);
+      if (key) return { key, limit: DEFAULT_HUMAN_LIMIT };
     }
-    return { limit: DEFAULT_AGENT_LIMIT };
+
+    if (policy === 'manual_invite') {
+      const token = request.headers['x-orcy-invite-token'];
+      if (typeof token !== 'string' || !token) return undefined;
+      try {
+        const invite = lookupManualInviteByToken(token);
+        previewInvite(invite); // Read-only status and expiry check, without consuming the invite.
+        return { key: `invite:${invite.id}`, limit: DEFAULT_AGENT_LIMIT };
+      } catch (err) {
+        if (err instanceof AppError && err.statusCode === 400) return undefined;
+        throw err;
+      }
+    }
+
+    if (policy === 'daemon') {
+      const token = request.headers['x-daemon-token'];
+      if (typeof token !== 'string' || !token) return undefined;
+      const daemon = getDaemonByTokenHash(hashDaemonToken(token));
+      if (daemon) return { key: `daemon:${daemon.id}`, limit: DEFAULT_AGENT_LIMIT };
+    }
   } catch (err) {
-    // Classification is never admission and must never create a new refusal.
+    // Classification errors leave the existing refusal to the route guard.
     logger.warn({ err }, 'Failed to classify request rate limit, using default');
-    return { limit: DEFAULT_AGENT_LIMIT };
   }
+  return undefined;
 }
 
 function cleanup(): void {
-  const cutoff = Date.now() - WINDOW_MS;
+  const now = Date.now();
+  const cutoff = now - WINDOW_MS;
   for (const [key, entry] of store) {
     entry.timestamps = entry.timestamps.filter(ts => ts > cutoff);
     if (entry.timestamps.length === 0) store.delete(key);
+  }
+  for (const [key, cached] of verifiedBearers) {
+    if (cached.classifiedAt <= cutoff || (cached.expiresAt !== undefined && cached.expiresAt <= now)) {
+      verifiedBearers.delete(key);
+    }
   }
 }
 
@@ -132,52 +181,37 @@ export async function perAgentRateLimit(
   request: FastifyRequest,
   reply: FastifyReply
 ): Promise<void> {
-  const key = getKey(request);
   const now = Date.now();
+  const classification = classify(request, now);
+  // Only verified identities have an independent realtime budget. Invalid
+  // credentials still share the address window across all route families.
+  const realtime = classification && request.routeOptions?.url?.startsWith('/sse/');
+  const key = classification
+    ? (realtime ? `sse:${classification.key}` : classification.key)
+    : `${hasPresentedCredential(request) ? 'unusable' : 'ip'}:${addressKey(request.ip)}`;
+  const limit = realtime ? DEFAULT_AGENT_LIMIT : (classification?.limit ?? DEFAULT_AGENT_LIMIT);
   const windowStart = now - WINDOW_MS;
 
   let entry = store.get(key);
   if (!entry) {
-    entry = { timestamps: [], classifications: new Map() };
+    entry = { timestamps: [] };
     store.set(key, entry);
   }
 
   entry.timestamps = entry.timestamps.filter(ts => ts > windowStart);
-
-  // Reuse only the same local policy context's fresh classification. SSE and
-  // other scopes neither consume nor overwrite it. An exhausted fresh agent
-  // bucket refuses without another credential lookup.
-  const context = classificationContext(request);
-  for (const [cachedContext, cached] of entry.classifications) {
-    if (now - cached.classifiedAt > WINDOW_MS) entry.classifications.delete(cachedContext);
-  }
-  const remembered = context === undefined ? undefined : entry.classifications.get(context.key);
-  const classification = classify(request, remembered);
-  const { limit } = classification;
-  if (remembered === undefined && context !== undefined) {
-    if (context.evictable) {
-      const boundedContexts = [...entry.classifications.entries()]
-        .filter(([, cached]) => cached.evictable);
-      if (boundedContexts.length >= MAX_CLASSIFICATION_CONTEXTS_PER_BUCKET) {
-        const oldestContext = boundedContexts[0]?.[0];
-        if (oldestContext !== undefined) entry.classifications.delete(oldestContext);
-      }
-    }
-    entry.classifications.set(context.key, {
-      ...classification,
-      classifiedAt: now,
-      evictable: context.evictable,
-    });
-  }
-
   entry.timestamps.push(now);
+  const exceeded = entry.timestamps.length > limit;
+  // Agent overrides can rise mid-window. Trimming to a lower current
+  // limit would refund those attempts. Other counters have fixed ceilings.
+  const capacity = key.startsWith('agent:') ? Math.max(MAX_AGENT_RATE_LIMIT, limit) : limit;
+  if (entry.timestamps.length > capacity) entry.timestamps.shift();
 
   const remaining = Math.max(0, limit - entry.timestamps.length);
   reply.header('X-RateLimit-Limit', limit);
   reply.header('X-RateLimit-Remaining', remaining);
 
-  if (entry.timestamps.length > limit) {
-    const oldestInWindow = entry.timestamps[0];
+  if (exceeded) {
+    const oldestInWindow = entry.timestamps[entry.timestamps.length - limit];
     const retryAfterSeconds = Math.ceil((oldestInWindow + WINDOW_MS - now) / 1000);
     reply.header('Retry-After', retryAfterSeconds);
     throw rateLimited();

@@ -38,16 +38,16 @@ function changePassword(token: string, currentPassword: string, newPassword: str
   });
 }
 
-function profile(token: string) {
-  return app.inject({ method: "GET", url: "/api/v1/auth/me", headers: bearer(token) });
+function profile(token: string, remoteAddress?: string) {
+  return app.inject({ method: "GET", url: "/api/v1/auth/me", headers: bearer(token), remoteAddress });
 }
 
-function localActor(token: string) {
-  return app.inject({ method: "GET", url: "/api/agents", headers: bearer(token) });
+function localActor(token: string, remoteAddress?: string) {
+  return app.inject({ method: "GET", url: "/api/agents", headers: bearer(token), remoteAddress });
 }
 
-function streamToken(token: string) {
-  return app.inject({ method: "GET", url: "/api/v1/auth/stream-token", headers: bearer(token) });
+function streamToken(token: string, remoteAddress?: string) {
+  return app.inject({ method: "GET", url: "/api/v1/auth/stream-token", headers: bearer(token), remoteAddress });
 }
 
 async function register() {
@@ -116,14 +116,21 @@ describe("human session revocation", () => {
   });
 
   it("refuses human credentials without exposing session lookup failures", async () => {
+    const remoteAddress = "192.0.2.75";
     const token = await register();
+    for (const request of [profile, localActor, streamToken]) {
+      const warm = await request(token, remoteAddress);
+      expect([warm.statusCode, warm.headers["x-ratelimit-limit"]]).toEqual([200, "500"]);
+    }
     const warning = vi.spyOn(logger, "warn").mockImplementation(() => {});
     getDb().run(sql`DROP TABLE human_session_versions`);
-    for (const request of [profile, localActor, streamToken]) {
-      const response = await request(token);
+    for (const [index, request] of [profile, localActor, streamToken].entries()) {
+      const response = await request(token, remoteAddress);
       expect(response.statusCode).toBe(503);
       expect(response.json()).toMatchObject({ code: "INTERNAL_ERROR" });
       expect(response.body).not.toContain("human_session_versions");
+      expect(response.headers["x-ratelimit-limit"]).toBe("60");
+      expect(response.headers["x-ratelimit-remaining"]).toBe(String(59 - index));
     }
     expect(warning).toHaveBeenCalledWith("Human session version lookup failed");
   });
