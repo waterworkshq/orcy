@@ -70,7 +70,8 @@ function isPrivateIPv6(ip: string): boolean {
   }
   if (normalized === '::1') return true;
   if (normalized.startsWith('fc') || normalized.startsWith('fd')) return true;
-  if (normalized.startsWith('fe80')) return true;
+  const firstHextet = parseInt(normalized.split(':', 1)[0], 16);
+  if (firstHextet >= 0xfe80 && firstHextet <= 0xfebf) return true;
   if (normalized.startsWith('ff')) return true;
   if (normalized === '::' || normalized === '0:0:0:0:0:0:0:0') return true;
   return false;

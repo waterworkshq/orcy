@@ -87,10 +87,21 @@ describe('validateOutboundUrl', () => {
       expect(result.valid).toBe(false);
     });
 
-    it('rejects fe80:: (link-local)', async () => {
-      const result = await validateOutboundUrl('http://[fe80::1]/webhook');
-      expect(result.valid).toBe(false);
-    });
+    it.each(['fe80::1', 'fe90::1', 'fea0::1', 'febf::1'])(
+      'rejects %s in the IPv6 link-local range',
+      async (ip) => {
+        const result = await validateOutboundUrl(`https://[${ip}]/webhook`);
+        expect(result).toEqual({ valid: false, reason: `Private/internal IP "${ip}" is not allowed` });
+      },
+    );
+
+    it.each(['fe7f::1', 'fec0::1', '2606:4700::1111'])(
+      'accepts %s outside the IPv6 link-local range',
+      async (ip) => {
+        const result = await validateOutboundUrl(`https://[${ip}]/webhook`);
+        expect(result).toEqual({ valid: true, resolvedIps: [ip] });
+      },
+    );
 
     it('rejects ff02:: (multicast)', async () => {
       const result = await validateOutboundUrl('http://[ff02::1]/webhook');
