@@ -23,7 +23,7 @@
  * drain pass; replay returns the same.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { closeDb, initTestDb, getDb } from "../db/index.js";
 import {
   notificationEvents,
@@ -48,6 +48,7 @@ import {
   drainAutomationInbox,
   getInboxOverview,
 } from "../services/automationInboxService.js";
+import { attemptRuleRun } from "../services/automationAttemptLifecycle.js";
 import { onAutomationRunCompleted } from "../services/automationExecutor.js";
 import type { AutomationRule } from "@orcy/shared";
 
@@ -310,11 +311,87 @@ describe("FU2: crash-atomic terminal bundle + completion outbox", () => {
     expect(countOutboxRows()).toBe(1);
   });
 
+  it("rolls back delivery, run and completion when the final inbox update fails", async () => {
+    vi.stubEnv("ORCY_AUTOMATION_EXECUTE_ACTIONS", "false");
+    const habitat = setupHabitat();
+    const mission = missionRepo.createMission({
+      habitatId: habitat.id, title: "Release Mission", createdBy: "user-1",
+    });
+    const rule = createReleaseRule(habitat.id);
+    const eventId = "rel-late-inbox-fault";
+    const { inboxId } = admitReleaseShippedEventToInbox({
+      habitatId: habitat.id, eventId, payload: { eventId }, now: T0,
+    });
+    const [delivery] = deliveryRepo.listDeliveriesForInbox(inboxId);
+    const lease = crashAfterLease(delivery.id);
+    expect(lease.acquired).toBe(true);
+    const revision = revisionRepo.getRuleRevisionById(delivery.ruleRevisionId)!;
+    const beforeDelivery = deliveryRepo.getDeliveryById(delivery.id);
+    const beforeInbox = getInboxOverview(inboxId)!.inbox;
+    expect(beforeDelivery).toMatchObject({ state: "leased", leaseFence: lease.fence });
+    expect(beforeInbox).toMatchObject({ state: "pending", terminalAt: null });
+    expect(runRepo.listRunsByRule(rule.id).runs).toEqual([]);
+    expect(countOutboxRows()).toBe(0);
+
+    const db = getDb();
+    db.run(sql`
+      CREATE TEMP TRIGGER reject_terminal_inbox BEFORE UPDATE OF state ON automation_event_inbox
+      WHEN NEW.state = 'terminal'
+        AND EXISTS (
+          SELECT 1 FROM automation_rule_deliveries
+          WHERE inbox_id = NEW.id AND state = 'terminal'
+        )
+        AND EXISTS (SELECT 1 FROM automation_run_completion_outbox WHERE outcome = 'skipped')
+      BEGIN
+        SELECT RAISE(ABORT, 'final Automation inbox update rejected');
+      END
+    `);
+    let error: unknown;
+    try {
+      await attemptRuleRun({
+        rule,
+        source: "event",
+        trigger: {
+          triggerType: "release.shipped", triggerEventId: eventId, habitatId: habitat.id,
+          targetType: "mission", targetId: mission.id, payload: { eventId },
+        },
+        now: T0,
+        frozen: {
+          delivery: {
+            id: delivery.id, generation: delivery.generation, fence: lease.fence,
+            eventDedupeKey: delivery.eventDedupeKey,
+          },
+          inbox: { id: inboxId, eventType: "release.shipped", eventId },
+          revision,
+        },
+      });
+    } catch (caught) {
+      error = caught;
+    } finally {
+      db.run(sql`DROP TRIGGER reject_terminal_inbox`);
+    }
+
+    expect(deliveryRepo.getDeliveryById(delivery.id)).toEqual(beforeDelivery);
+    expect(getInboxOverview(inboxId)!.inbox).toEqual(beforeInbox);
+    expect(runRepo.listRunsByRule(rule.id).runs).toEqual([
+      expect.objectContaining({
+        status: "running", triggerEventId: eventId, targetId: mission.id,
+        skipReason: null, finishedAt: null,
+      }),
+    ]);
+    expect(countOutboxRows()).toBe(0);
+    expect(error).toMatchObject({
+      cause: expect.objectContaining({
+        message: expect.stringContaining("final Automation inbox update rejected"),
+      }),
+    });
+  });
+
   it("skip and failure terminal paths write the completion outbox row too", async () => {
     // Kill-switch skip: durable terminal skip + skipped completion outbox.
     vi.stubEnv("ORCY_AUTOMATION_EXECUTE_ACTIONS", "false");
     const h = setupHabitat();
-    createReleaseRule(h.id);
+    const rule = createReleaseRule(h.id);
     admitReleaseShippedEventToInbox({
       habitatId: h.id,
       eventId: "rel-skip-1",
@@ -328,6 +405,12 @@ describe("FU2: crash-atomic terminal bundle + completion outbox", () => {
       if (opts.outcome === "skipped") skippedHook++;
     });
 
+    expect(deliveryRepo.getDeliveryById(deliveryId)).toMatchObject({
+      state: "pending", automationRunId: null,
+    });
+    expect(runRepo.listRunsByRule(rule.id).runs).toEqual([]);
+    expect(countOutboxRows()).toBe(0);
+
     const skip = await drainAutomationInbox({ now: T0 });
     expect(skip.outcomes["skipped"]).toBe(1);
     const delivery = deliveryRepo.getDeliveryById(deliveryId)!;
@@ -336,7 +419,11 @@ describe("FU2: crash-atomic terminal bundle + completion outbox", () => {
     expect(getInboxOverview(inboxId)!.inbox.state).toBe("terminal");
     expect(countOutboxRows()).toBe(1);
     const row = getDb().select().from(automationRunCompletionOutbox).get()!;
-    expect(row.outcome).toBe("skipped");
+    const runs = runRepo.listRunsByRule(rule.id).runs;
+    expect(runs).toHaveLength(1);
+    expect(runs[0]).toMatchObject({ status: "skipped", skipReason: "disabled" });
+    expect(delivery.automationRunId).toBe(runs[0].id);
+    expect(row).toMatchObject({ runId: runs[0].id, outcome: runs[0].status });
     expect(skippedHook).toBe(1);
     unsub();
 
