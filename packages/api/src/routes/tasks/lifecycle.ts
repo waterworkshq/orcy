@@ -15,6 +15,7 @@ import {
   startTaskSchema,
 } from "../../models/schemas.js";
 import { authorizeTaskAction, getPrincipalFromRequest } from "../../middleware/taskAuth.js";
+import { authorizeMissionAccessById } from "../../middleware/realtimeAuth.js";
 import * as reviewAssignment from "../../services/reviewAssignmentService.js";
 import type { Artifact } from "../../models/index.js";
 import {
@@ -161,6 +162,9 @@ export async function taskLifecycleRoutes(fastify: FastifyInstance): Promise<voi
         }
 
         const principal = getPrincipalFromRequest(request);
+        if (principal?.type === "human") {
+          await authorizeMissionAccessById(request, task.missionId);
+        }
         const auth = authorizeTaskAction(task, principal, "approve", {
           hasPendingAgentReviewerRow: reviewAssignment.hasPendingAgentReviewerRow,
         });
@@ -169,8 +173,8 @@ export async function taskLifecycleRoutes(fastify: FastifyInstance): Promise<voi
         }
 
         // Reviewer identity derives from the authenticated principal — never
-        // the request body. Humans keep today's semantics exactly; agents are
-        // admitted only through the pending typed reviewer row above.
+        // the request body. Agents are admitted only through the pending
+        // typed reviewer row above.
         const reviewerId = principal!.id;
         const reviewerType = principal!.type;
         try {
@@ -203,6 +207,9 @@ export async function taskLifecycleRoutes(fastify: FastifyInstance): Promise<voi
         }
 
         const principal = getPrincipalFromRequest(request);
+        if (principal?.type === "human") {
+          await authorizeMissionAccessById(request, task.missionId);
+        }
         const auth = authorizeTaskAction(task, principal, "reject", {
           hasPendingAgentReviewerRow: reviewAssignment.hasPendingAgentReviewerRow,
         });

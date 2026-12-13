@@ -82,16 +82,12 @@ export async function missionCodeEvidenceRoutes(fastify: FastifyInstance): Promi
       },
     },
     async (request) => {
-      // Mission ORIGIN admission is unchanged: local_actor plus existence,
-      // no new membership predicate. Storage/event parity is the cutover:
-      // distinct trailer destinations receive the existing target-derived
-      // admission (Task→Mission→Habitat / Mission→Habitat) in first-seen
-      // order; occurrences resolving to the reporting Mission itself reuse
-      // origin admission. First 403/404 rejects the whole request with zero
-      // evidence/event effects.
+      // Admit the reporting Mission first. Distinct trailer destinations
+      // are checked in first-seen order before any evidence or event write.
       const { missionId } = request.params;
       const mission = missionRepo.getMissionById(missionId);
       if (!mission) throw notFound("Mission not found");
+      await checkHabitatAccess(request, mission.habitatId);
 
       const actor = getActor(request);
       const plan = buildReportPlan(
@@ -132,11 +128,12 @@ export async function missionCodeEvidenceRoutes(fastify: FastifyInstance): Promi
       const { missionId, linkId } = request.params;
       const mission = missionRepo.getMissionById(missionId);
       if (!mission) throw notFound("Mission not found");
+      await checkHabitatAccess(request, mission.habitatId);
 
       const actor = getActor(request);
       // Compatibility adapter: the source link must belong to the canonical
       // fetched Mission pair or its one verified legacy pair; the UPDATE
-      // fences the row's OWN stored pair. Mission admission is unchanged.
+      // fences the row's OWN stored pair.
       const corrected = codeEvidenceService.correctEvidenceLink(
         "mission",
         mission.id,
@@ -163,11 +160,11 @@ export async function missionCodeEvidenceRoutes(fastify: FastifyInstance): Promi
       const { missionId } = request.params;
       const mission = missionRepo.getMissionById(missionId);
       if (!mission) throw notFound("Mission not found");
+      await checkHabitatAccess(request, mission.habitatId);
 
       const actor = getActor(request);
       // Same transactional mark compatibility adapter as the Task route: a
       // verified legacy Mission-pair override refuses 409 before writes.
-      // Mission admission (local_actor + existence) is unchanged.
       const result = codeEvidenceService.markCodeEvidenceNotApplicable(
         "mission",
         mission.id,
@@ -192,6 +189,7 @@ export async function missionCodeEvidenceRoutes(fastify: FastifyInstance): Promi
       const { missionId } = request.params;
       const mission = missionRepo.getMissionById(missionId);
       if (!mission) throw notFound("Mission not found");
+      await checkHabitatAccess(request, mission.habitatId);
 
       const actor = getActor(request);
       // Clears the canonical override and every verified equivalent legacy
@@ -229,6 +227,7 @@ export async function missionCodeEvidenceRoutes(fastify: FastifyInstance): Promi
       const { missionId } = request.params;
       const mission = missionRepo.getMissionById(missionId);
       if (!mission) throw notFound("Mission not found");
+      await checkHabitatAccess(request, mission.habitatId);
 
       const actor = getActor(request);
       // New gaps store the fetched canonical Mission row id.
@@ -257,6 +256,7 @@ export async function missionCodeEvidenceRoutes(fastify: FastifyInstance): Promi
       const { missionId, gapId } = request.params;
       const mission = missionRepo.getMissionById(missionId);
       if (!mission) throw notFound("Mission not found");
+      await checkHabitatAccess(request, mission.habitatId);
 
       const actor = getActor(request);
       // Same canonical/verified-legacy stored-pair containment as the

@@ -10,10 +10,8 @@
  *  - Admitted cross-Habitat fan-out writes canonical ids and emits the
  *    RIGHT audit table, actual Habitat stream, and current request actor,
  *    with repeated occurrences preserving event counts.
- *  - POST /missions/:missionId/code-evidence keeps its local_actor+
- *    existence origin admission (a team-nonmember human may still report
- *    the URL Mission) while DISTINCT trailer destinations receive the
- *    existing Habitat predicate.
+ *  - Mission evidence writes authorize the URL Mission's Habitat. Linking
+ *    also authorizes each distinct trailer destination before any write.
  *  - includeHistory parses literal true/false deliberately (absent=false,
  *    other text 400); the served MCP default false no longer coerces true.
  *  - A later SSE emitter failure surfaces as an honest 500 with durable
@@ -74,8 +72,10 @@ let teamBHabitatId: string;
 let personalHabitatId: string;
 let agentKey: string;
 let agentId: string;
+let missionEvidenceAgentKey: string;
 let memberJwt: string;
 let nonmemberJwt: string;
+let nonmemberEditorJwt: string;
 let personalHumanJwt: string;
 let validRemoteKey: string;
 
@@ -253,10 +253,20 @@ beforeAll(async () => {
       updatedAt: now,
     });
   }
+  userRepo.createUser({
+    id: "teww-other-editor",
+    username: "teww-other-editor",
+    passwordHash: "not-a-real-hash",
+    role: "editor",
+    createdAt: now,
+    updatedAt: now,
+  });
   teamMemberRepo.addMember({ teamId: teamA.id, userId: "teww-member", role: "member" });
+  teamMemberRepo.addMember({ teamId: teamB.id, userId: "teww-other-editor", role: "member" });
 
   memberJwt = mint("teww-member", "admin");
   nonmemberJwt = mint("teww-nonmember", "admin");
+  nonmemberEditorJwt = mint("teww-other-editor", "editor");
   personalHumanJwt = mint("teww-personal", "admin");
 
   const agent = agentRepo.createAgent({
@@ -267,6 +277,9 @@ beforeAll(async () => {
   });
   agentId = agent.agent.id;
   agentKey = agent.plainApiKey;
+  missionEvidenceAgentKey = agentRepo.createAgent({
+    name: "teww-mission-evidence-agent", type: "claude-code", domain: "fullstack",
+  }).plainApiKey;
 
   // Valid remote-only credential (not a local actor for these routes).
   const pod = remotePodRepo.createRemotePod({ habitatId: teamAHabitatId, name: "teww-pod" });
@@ -649,34 +662,90 @@ describe("POST /tasks/:taskId/code-evidence — admission and effects", () => {
   });
 });
 
-describe("POST /missions/:missionId/code-evidence — origin/destination asymmetry", () => {
-  it("keeps local_actor+existence origin admission (nonmember human may report the URL Mission)", async () => {
-    const { missionId } = (() => {
-      const column = columnRepo.createColumn({
-        habitatId: teamAHabitatId,
-        name: `col-m-${++columnOrder}`,
-        order: columnOrder,
-        requiresClaim: false,
-      });
-      const mission = missionRepo.createMission({
-        habitatId: teamAHabitatId,
-        columnId: column.id,
-        title: "origin-parity",
-        createdBy: "seed",
-      });
-      return { missionId: mission.id };
-    })();
-
-    const res = await wire("/api/v1", "POST", `/missions/${missionId}/code-evidence`, {
-      token: nonmemberJwt,
-      body: { commits: [{ sha: "1a".padEnd(40, "0") }] },
+describe.each(PREFIXES)("Mission evidence write admission on %s", (prefix) => {
+  async function seedEvidence(path: string, actor: WireOpts) {
+    const link = await wire(prefix, "POST", path, {
+      ...actor, body: { commits: [{ sha: "1a".padEnd(40, "0") }] },
     });
-    expect(res.status).toBe(200);
-    expect(linkRowsFor("mission", missionId)).toHaveLength(1);
-    expect(missionEventsFor(missionId)).toBe(1);
+    expect(link.status).toBe(200);
+    const gap = await wire(prefix, "POST", `${path}/gaps`, {
+      ...actor, body: { reasonCode: "other" },
+    });
+    expect(gap.status).toBe(200);
+    const mark = await wire(prefix, "POST", `${path}/not-applicable`, {
+      ...actor, body: { reasonCode: "research_only" },
+    });
+    expect(mark.status).toBe(200);
+    return gap.body.gap.id as string;
+  }
+
+  it("denies all six writes before changing evidence or publishing events", async () => {
+    const { missionId } = makeTask(teamAHabitatId, "evidence-denied");
+    const path = `/missions/${missionId}/code-evidence`;
+    const gapId = await seedEvidence(path, { agentKey: missionEvidenceAgentKey });
+    const linkId = linkRowsFor("mission", missionId)[0]!.id;
+    const snapshot = () => ({
+      branches: getDb().select().from(codeBranches).all(),
+      commits: getDb().select().from(codeCommits).all(),
+      links: getDb().select().from(codeEvidenceLinks).all(),
+      gaps: getDb().select().from(codeEvidenceGaps).all(),
+      overrides: getDb().select().from(codeEvidenceCompleteness).all(),
+      events: getDb().select().from(missionEvents).all(),
+    });
+    const before = snapshot();
+    const sse = collectSse([teamAHabitatId]);
+    try {
+      for (const token of [nonmemberEditorJwt, nonmemberJwt]) {
+        for (const [method, url, body] of [
+          ["POST", path, { branch: { name: "example-branch" } }],
+          ["POST", `${path}/${linkId}/correct`, { status: "incorrect", reason: "Example" }],
+          ["POST", `${path}/not-applicable`, { reasonCode: "review_only" }],
+          ["DELETE", `${path}/not-applicable`, undefined],
+          ["POST", `${path}/gaps`, { reasonCode: "other" }],
+          ["POST", `${path}/gaps/${gapId}/resolve`, { resolutionReason: "Example" }],
+        ] as const) {
+          const response = await wire(prefix, method, url, { token, body });
+          expect(response.status, `${method} ${url}`).toBe(403);
+          expect(response.body.code).toBe("BOARD_ACCESS_DENIED");
+          expect(snapshot()).toEqual(before);
+          expect(sse.seen).toEqual([]);
+        }
+      }
+    } finally {
+      sse.stop();
+    }
   });
 
-  it("denies a distinct trailer destination the nonmember cannot access, before any write", async () => {
+  it("admits a Team member, a local agent and a human in a personal Habitat", async () => {
+    for (const [habitatId, actor] of [
+      [teamAHabitatId, { token: memberJwt }],
+      [teamAHabitatId, { agentKey: missionEvidenceAgentKey }],
+      [personalHabitatId, { token: personalHumanJwt }],
+    ] as const) {
+      const { missionId } = makeTask(habitatId, "evidence-admitted");
+      const path = `/missions/${missionId}/code-evidence`;
+      const gapId = await seedEvidence(path, actor);
+      const linkId = linkRowsFor("mission", missionId)[0]!.id;
+      const corrected = await wire(prefix, "POST", `${path}/${linkId}/correct`, {
+        ...actor, body: { status: "incorrect", reason: "Example correction" },
+      });
+      expect(corrected.status).toBe(200);
+      expect(corrected.body.link.status).toBe("incorrect");
+      const cleared = await wire(prefix, "DELETE", `${path}/not-applicable`, actor);
+      expect(cleared.status).toBe(200);
+      expect(cleared.body).toEqual({ success: true });
+      const resolved = await wire(prefix, "POST", `${path}/gaps/${gapId}/resolve`, {
+        ...actor, body: { resolutionReason: "Example resolution" },
+      });
+      expect(resolved.status).toBe(200);
+      expect(resolved.body.gap.status).toBe("resolved");
+      expect(missionEventsFor(missionId)).toBe(6);
+    }
+  });
+});
+
+describe("POST /missions/:missionId/code-evidence — trailer destinations", () => {
+  it("denies a distinct trailer destination even when the actor belongs to the reporting Team", async () => {
     const column = columnRepo.createColumn({
       habitatId: teamAHabitatId,
       name: `col-m2-${++columnOrder}`,
@@ -690,10 +759,10 @@ describe("POST /missions/:missionId/code-evidence — origin/destination asymmet
       createdBy: "seed",
     });
     const dest = makeTask(teamBHabitatId, "mission-parity-dest");
-    const before = countRows(codeEvidenceLinks);
+    const before = { links: countRows(codeEvidenceLinks), branches: countRows(codeBranches) };
 
     const res = await wire("/api/v1", "POST", `/missions/${mission.id}/code-evidence`, {
-      token: nonmemberJwt,
+      token: memberJwt,
       body: {
         branch: { name: "feature/mission-parity" },
         commits: [
@@ -702,23 +771,9 @@ describe("POST /missions/:missionId/code-evidence — origin/destination asymmet
       },
     });
     expect(res.status).toBe(403);
-    expect(countRows(codeEvidenceLinks)).toBe(before);
-    expect(countRows(codeBranches)).toBe(
-      getDb()
-        .select()
-        .from(codeBranches)
-        .all()
-        .filter((b) => b.name === "feature/mission-parity").length === 0
-        ? countRows(codeBranches)
-        : countRows(codeBranches),
-    );
-    expect(
-      getDb()
-        .select()
-        .from(codeBranches)
-        .all()
-        .filter((b) => b.name === "feature/mission-parity"),
-    ).toHaveLength(0);
+    expect(res.body.code).toBe("BOARD_ACCESS_DENIED");
+    expect(countRows(codeEvidenceLinks)).toBe(before.links);
+    expect(countRows(codeBranches)).toBe(before.branches);
   });
 
   it("fans an admitted mission trailer to the right mission stream and table", async () => {

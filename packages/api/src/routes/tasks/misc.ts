@@ -9,7 +9,7 @@ import * as gitWorktreeService from '../../services/gitWorktreeService.js';
 import { eventsQuerySchema } from '../../models/schemas.js';
 import { notFound, badRequest, serviceUnavailable, internalError } from '../../errors.js';
 import { applyDeclaredAuthPolicies } from "../../authPolicy.js";
-import { authorizeTaskAccess } from "../../middleware/realtimeAuth.js";
+import { authorizeMissionAccessById, authorizeTaskAccess } from "../../middleware/realtimeAuth.js";
 
 const taskParamsSchema = z.object({ id: z.string() });
 
@@ -39,6 +39,7 @@ export async function taskMiscRoutes(fastify: FastifyInstance): Promise<void> {
       if (!task) {
         throw notFound('Task not found');
       }
+      await authorizeMissionAccessById(request, task.missionId);
 
       if (!task.description || task.description.trim().length === 0) {
         throw badRequest('Add a description before decomposing');

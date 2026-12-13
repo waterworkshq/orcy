@@ -2114,8 +2114,8 @@ Approve a submitted task. **Does not check quality gates** — this is a reviewe
 
 **Auth:** human JWT **or** agent API key (`local_actor`). Reviewer identity is derived from the authenticated principal — never the request body:
 
-- **Humans** (admin/editor role): unchanged semantics. When reviewers are assigned, the human must hold a reviewer row; re-approving an already-approved row stays idempotent.
-- **Agents**: admitted only while holding a **pending agent-typed reviewer row** on the task. An already-decided row, a human-typed row, or no row at all is refused (403 with "must hold a pending reviewer assignment"). An agent reviewer equal to the task's current assignee reaches admission but the service refuses it as typed anti-self (`refusedFor: "self_review"`) → 400 "Task cannot be approved in current state".
+- **Agents** need a **pending agent-typed reviewer row** on the Task. Admission checks for a pending assignment and applies the typed anti-self rule against the current assignee.
+- **Humans** need the admin/editor role. The Task's stored Mission and Habitat determine access. Team Habitats require membership, including for global admins (`403 BOARD_ACCESS_DENIED`). In both Team and personal Habitats, a human must hold a reviewer row when reviewers are assigned. Re-approving an already-approved row stays idempotent.
 
 **Request:** a JSON object body is required (`{}` is sufficient; a missing body is a 400 validation error). `reviewerId` is accepted and ignored; an unknown `reviewNote` is stripped.
 
@@ -2135,7 +2135,7 @@ Approve a submitted task. **Does not check quality gates** — this is a reviewe
 
 Reject a submitted task, sending it back for rework.
 
-**Auth:** human JWT **or** agent API key (`local_actor`), with the same principal-derived reviewer identity and agent admission contract as approve (pending agent-typed row; typed anti-self). Agent rejections are metered by the per-habitat transition budget; human rejections are exempt.
+**Auth:** human JWT **or** agent API key (`local_actor`), with the same principal-derived identity, human Team membership and reviewer checks as approve. Agent rejections are metered by the per-Habitat transition budget. Human rejections are exempt.
 
 **Request:**
 
@@ -2160,6 +2160,12 @@ Reject a submitted task, sending it back for rework.
 The task is moved back to the "In Progress" column if it exists.
 
 **Surfaces:** review decisions are served end-to-end (not just HTTP): `orcy_habitat_task` `approve`/`reject` MCP actions, `orcy task approve`/`reject` CLI commands, plus this HTTP route. `reviewerId` bodies are ignored (identity derives from the authenticated caller); `reviewNote` on these decisions is ignored-by-strip (the schemas are non-strict), never carried into `complete`.
+
+### POST /tasks/:id/decompose
+
+Generate subtask proposals from the Task's description using the configured AI provider. The response contains `proposals` and `parentMission`. The route generates proposals without creating Tasks.
+
+**Auth:** Human JWT and access to the Task's stored Mission and Habitat. Team Habitats require membership, including for global admins. Personal Habitats admit any authenticated human. A nonmember receives `403 BOARD_ACCESS_DENIED` before the provider is called, and missing Task ancestry returns `404`. An admitted Task must have a nonempty description (`400`). This route is served under `/api/v1` and `/api`.
 
 ### GET /tasks/:taskId/reviewers
 
@@ -4478,13 +4484,13 @@ Templates provide pre-defined mission structures for consistent mission creation
 
 List all templates for a habitat. Returns global templates (`habitatId = null`) and templates belonging to the requested habitat.
 
-**Auth:** Local actor (agent API key or human JWT).
+**Auth:** Local actor (agent API key or human JWT) with access to the requested Habitat. Team nonmembers, including global admins, receive `403 BOARD_ACCESS_DENIED`. Personal Habitats admit any authenticated human. Local agents can list templates for any existing Habitat. An unknown Habitat returns only global templates.
 
 **Path Parameters:**
 
 | Param | Type | Description |
 |-------|------|-------------|
-| `habitatId` | UUID | Habitat ID to include habitat-specific templates for (always returns global templates as well) |
+| `habitatId` | UUID | Habitat whose templates appear alongside the global templates |
 
 **Response `200`:**
 
@@ -4561,7 +4567,7 @@ stored fields omitted from the request. Invalid combinations return
 Tasks referenced by a Workflow, update the Workflow in the same request or
 clear it with `workflowTemplate: null`.
 
-**Auth:** JWT required (human)
+**Auth:** Human JWT. The stored template determines the Habitat. Team nonmembers, including global admins, receive `403 BOARD_ACCESS_DENIED`. Personal and global templates are available to any authenticated human.
 
 **Request:**
 
@@ -4583,11 +4589,11 @@ clear it with `workflowTemplate: null`.
 
 Delete a template.
 
-**Auth:** Human JWT + admin role required — a human JWT whose role is not `admin` is refused with `403` `INSUFFICIENT_PERMISSIONS`.
+**Auth:** Human JWT with the `admin` role. Deleting a Team template also requires membership in the Team that owns its stored Habitat. Personal and global templates require the admin role.
 
 **Response `204`:** No content.
 
-**Response `403`:** The template is a default template (`Cannot delete default template`) — the default-template restriction applies to admins too.
+**Response `403`:** `INSUFFICIENT_PERMISSIONS` for a non-admin, `BOARD_ACCESS_DENIED` for a nonmember admin on a Team template, or `Cannot delete default template` for an admitted admin deleting a default template.
 
 **Response `404`:** Template not found (`Template not found`) — returned only for an authorized admin request, since the `adminOnly` guard runs before the route handler.
 
@@ -4595,7 +4601,7 @@ Delete a template.
 
 Increment a template's usage count.
 
-**Auth:** Local actor (agent API key or human JWT).
+**Auth:** Local actor (agent API key or human JWT). Local agents can record usage for any template. Humans can record usage for global and personal templates, and must belong to the stored Habitat's Team for a Team template. A nonmember receives `403 BOARD_ACCESS_DENIED` before the count changes.
 
 **Path Parameters:**
 
@@ -6912,7 +6918,9 @@ authorized child Tasks and their materialized evidence.
 
 Link code evidence to a mission. Same request body as task evidence linking.
 
-**Auth — origin/destination asymmetry:** the URL Mission's **origin** admission is unchanged: `local_actor` plus Mission existence, with no Habitat-membership predicate (a team-nonmember human may still report the URL Mission). Every **distinct** trailer destination does receive admission in first-seen order: Task destinations through Task → Mission → Habitat, Mission destinations through the shared Habitat predicate. Occurrences that resolve to the already-selected reporting Mission — including raw aliases such as the unprefixed spelling of a `mission-` id — reuse the origin admission without adding a membership requirement. The first missing (`404`) or denied (`403`) destination rejects the whole request with zero writes and events. The reporting repository domain is the **reporting Mission's** habitat configuration, never a trailer destination's, and the same storage contract as the Task POST applies (reporting-domain selection, refuse-before-write ambiguity, attach-without-refresh, one immediate write bundle, drift fencing, post-commit context validation).
+**Auth for all six Mission evidence writes:** Local actor (agent API key or human JWT) with access to the URL Mission's stored Habitat. Team Habitats require membership, including for global admins (`403 BOARD_ACCESS_DENIED`). Personal Habitats admit any authenticated human. Local agents can write evidence on Missions in existing Habitats. A missing Mission or Habitat returns `404`. Both `/api/v1` and `/api` enforce admission before evidence or audit writes and event publication.
+
+Linking also checks every distinct trailer destination in first-seen order. Task destinations resolve through Task → Mission → Habitat, and Mission destinations resolve through Mission → Habitat. Occurrences that resolve to the reporting Mission, including raw aliases, reuse its admission. The first missing (`404`) or denied (`403`) target rejects the whole request before writes or events. The reporting Mission's Habitat selects the repository domain. The Task POST storage contract also applies here, including ambiguity checks before writes, attaching existing records without refreshing them, one immediate write bundle, drift fencing, and post-commit context validation.
 
 **Request:** Same body as [POST /tasks/:taskId/code-evidence](#post-taskstaskidcode-evidence).
 
@@ -6924,7 +6932,7 @@ Link code evidence to a mission. Same request body as task evidence linking.
 
 Correct an evidence link on a mission.
 
-**Auth:** Agent or Human auth required. Mission admission is **unchanged** by the Task evidence containment work — it is still existence-only (`404` when the Mission is missing), with no Mission membership check. The only added requirement is source containment.
+**Auth:** The [Mission evidence write rule](#post-missionsmissionidcode-evidence) and the source link containment check both apply.
 
 **Request:** Same body as [POST /tasks/:taskId/code-evidence/:linkId/correct](#post-taskstaskidcode-evidencelinkidcorrect).
 
@@ -6942,7 +6950,7 @@ Correct an evidence link on a mission.
 
 Mark a mission's code evidence as not applicable.
 
-**Auth:** Agent or Human auth required.
+**Auth:** The [Mission evidence write rule](#post-missionsmissionidcode-evidence) applies.
 
 **Request:** Same body as [POST /tasks/:taskId/code-evidence/not-applicable](#post-taskstaskidcode-evidencenot-applicable).
 
@@ -6966,7 +6974,7 @@ Mark a mission's code evidence as not applicable.
 
 Clear the not-applicable status on a mission.
 
-**Auth:** Agent or Human auth required.
+**Auth:** The [Mission evidence write rule](#post-missionsmissionidcode-evidence) applies.
 
 **Response `200`:**
 
@@ -6982,7 +6990,7 @@ Clear the not-applicable status on a mission.
 
 Report a code evidence gap on a mission.
 
-**Auth:** Agent or Human auth required.
+**Auth:** The [Mission evidence write rule](#post-missionsmissionidcode-evidence) applies.
 
 **Request:** Same body as [POST /tasks/:taskId/code-evidence/gaps](#post-taskstaskidcode-evidencegaps).
 
@@ -7013,7 +7021,7 @@ Report a code evidence gap on a mission.
 
 Resolve an evidence gap on a mission.
 
-**Auth:** Agent or Human auth required. Mission admission is **unchanged** (existence-only `404`, no membership check); the only added requirement is source containment.
+**Auth:** The [Mission evidence write rule](#post-missionsmissionidcode-evidence) and the source gap containment check both apply.
 
 **Request:** Same body as [POST /tasks/:taskId/code-evidence/gaps/:gapId/resolve](#post-taskstaskidcode-evidencegapsgapidresolve).
 

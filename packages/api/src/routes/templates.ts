@@ -3,6 +3,7 @@ import { and, eq, isNotNull } from "drizzle-orm";
 import type { AuditActorRef, AuditSource, CausalContext } from "@orcy/shared";
 import * as templateRepo from "../repositories/template.js";
 import * as missionRepo from "../repositories/mission.js";
+import { getHabitatById } from "../repositories/habitat.js";
 import { tasks, workflows, taskCreationAttempts, taskCreationEnvelopes, missionOnlyTemplateReceipts } from "../db/schema/index.js";
 import { adminOnly } from "../middleware/rbac.js";
 import { requireMissionAccess } from "../middleware/team.js";
@@ -125,6 +126,15 @@ function sortRecordKeys(record: Record<string, string>): Record<string, string> 
   return sorted;
 }
 
+async function loadAccessibleTemplate(request: FastifyRequest, id: string) {
+  const template = templateRepo.getTemplateById(id);
+  if (!template) throw notFound("Template not found");
+  if (template.habitatId !== null) {
+    await checkHabitatAccess(request, template.habitatId);
+  }
+  return template;
+}
+
 /**
  * Task template management — create, list, update, delete, and track usage.
  */
@@ -136,7 +146,12 @@ export async function templateRoutes(fastify: FastifyInstance): Promise<void> {
     "/habitats/:habitatId/templates",
     { config: { authPolicy: "local_actor" } },
     async (request: FastifyRequest<{ Params: { habitatId: string } }>, _reply: FastifyReply) => {
-      const templates = templateRepo.getTemplatesByHabitatId(request.params.habitatId);
+      const { habitatId } = request.params;
+      if (!getHabitatById(habitatId)) {
+        return { templates: templateRepo.getGlobalTemplates() };
+      }
+      await checkHabitatAccess(request, habitatId);
+      const templates = templateRepo.getTemplatesByHabitatId(habitatId);
       return { templates };
     },
   );
@@ -193,6 +208,8 @@ export async function templateRoutes(fastify: FastifyInstance): Promise<void> {
       }
 
       const { id } = request.params;
+      await loadAccessibleTemplate(request, id);
+
       const { tasksTemplate, workflowTemplate, ...fields } = parsed.data;
       if (tasksTemplate === undefined && workflowTemplate === undefined &&
           fields.requiredDomain === undefined && fields.requiredCapabilities === undefined) {
@@ -222,10 +239,7 @@ export async function templateRoutes(fastify: FastifyInstance): Promise<void> {
     "/templates/:id",
     { preHandler: [adminOnly], config: { authPolicy: "human" } },
     async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
-      const template = templateRepo.getTemplateById(request.params.id);
-      if (!template) {
-        throw notFound("Template not found");
-      }
+      const template = await loadAccessibleTemplate(request, request.params.id);
 
       if (template.isDefault) {
         throw forbidden("Cannot delete default template");
@@ -245,11 +259,7 @@ export async function templateRoutes(fastify: FastifyInstance): Promise<void> {
     "/templates/:id/usage",
     { config: { authPolicy: "local_actor" } },
     async (request: FastifyRequest<{ Params: { id: string } }>, _reply: FastifyReply) => {
-      const template = templateRepo.getTemplateById(request.params.id);
-      if (!template) {
-        throw notFound("Template not found");
-      }
-
+      await loadAccessibleTemplate(request, request.params.id);
       templateRepo.incrementUsageCount(request.params.id);
       return { success: true };
     },
