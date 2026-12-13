@@ -613,13 +613,15 @@ export const createAgentSchema = z.object({
   metadata: z.record(z.string(), z.unknown()).optional(),
 });
 
+export const MAX_AGENT_RATE_LIMIT = 10_000;
+
 export const updateAgentSchema = z.object({
   name: z.string().min(1).max(50).optional(),
   type: z.enum(AGENT_TYPES).optional(),
   domain: z.string().min(1).max(50).optional(),
   capabilities: z.array(z.string()).optional(),
   metadata: z.record(z.string(), z.unknown()).optional(),
-  rateLimitPerMinute: z.number().int().min(1).max(10000).optional(),
+  rateLimitPerMinute: z.number().int().min(1).max(MAX_AGENT_RATE_LIMIT).optional(),
 });
 
 export const heartbeatSchema = z.object({

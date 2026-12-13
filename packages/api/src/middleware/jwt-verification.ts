@@ -7,6 +7,7 @@ import { getDb } from '../db/index.js';
 import { humanSessionVersions } from '../db/schema/user.js';
 
 let _jwtSecret: string | undefined;
+const CLOCK_TOLERANCE_SECONDS = 30;
 
 export function setJwtSecret(secret: string): void {
   _jwtSecret = secret;
@@ -69,7 +70,7 @@ export interface ExtractJwtOptions {
 export function extractAndVerifyJwt(
   request: FastifyRequest,
   options?: ExtractJwtOptions,
-): { user?: JwtUser; error?: { message: string; code?: string } } {
+): { user?: JwtUser; expiresAt?: number; error?: { message: string; code?: string } } {
   const {
     allowBearer = true,
     allowQueryToken = false,
@@ -93,7 +94,7 @@ export function extractAndVerifyJwt(
   try {
     payload = jwt.verify(token, getJwtSecret(), {
       issuer: 'orcy',
-      clockTolerance: 30,
+      clockTolerance: CLOCK_TOLERANCE_SECONDS,
     });
   } catch (err) {
     if (err instanceof jwt.TokenExpiredError) {
@@ -120,6 +121,7 @@ export function extractAndVerifyJwt(
     return { error: { message: 'Session expired. Sign in again.', code: 'TOKEN_EXPIRED' } };
   }
   return {
+    expiresAt: payload.exp === undefined ? undefined : (payload.exp + CLOCK_TOLERANCE_SECONDS) * 1000,
     user: {
       id: payload.sub,
       username: payload.username as string,
