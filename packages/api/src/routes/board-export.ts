@@ -209,12 +209,16 @@ function deriveImportActor(request: FastifyRequest): AuditActorRef {
   throw badRequest("Authenticated actor not found on request");
 }
 
-function requireV3ReceiptAccess(actorId: AuditActorRef["id"], attempt: ImportAttemptRow): void {
-  // A new import's reserved id is prospective. Only publication establishes
-  // a Habitat for the receipt to reference.
+function requireV3ReceiptAccess(actor: AuditActorRef, attempt: ImportAttemptRow): void {
+  if (actor.type !== "human" || !actor.id || attempt.actorType !== actor.type || attempt.actorId !== actor.id) {
+    throw conflictWithCode("V3_IMPORT_ATTEMPT_CONFLICT", new V3ImportAttemptConflictError().message);
+  }
+
+  // Only an unpublished new import can legitimately lack a Habitat.
   const habitatId = attempt.mode === "replacement" ? attempt.habitatId : attempt.createdHabitatId;
-  if (habitatId === null || (actorId !== null && humanCanAccessHabitat(habitatId, actorId))) return;
-  if (!getHabitatById(habitatId)) throw notFound("Habitat not found");
+  if (habitatId === null && attempt.mode === "new" && attempt.state !== "published") return;
+  if (habitatId && humanCanAccessHabitat(habitatId, actor.id)) return;
+  if (!habitatId || !getHabitatById(habitatId)) throw notFound("Habitat not found");
   throw forbidden("You do not have access to this habitat", "BOARD_ACCESS_DENIED");
 }
 
@@ -313,7 +317,7 @@ async function handleManifestImportRequest(
 
   if (version === 3 && prepareResult.outcome === "already_exists") {
     const { attempt } = prepareResult;
-    requireV3ReceiptAccess(actor.id, attempt);
+    requireV3ReceiptAccess(actor, attempt);
     if (
       attempt.state === "publishing" &&
       attempt.attemptId !== null &&
@@ -359,10 +363,10 @@ async function handleManifestImportRequest(
     const publishResult = publishImportAggregateWithClient(getDb(), {
       prepared: prepareResult.prepared,
     });
-    // A concurrent publisher can win the lease or commit while this request
-    // runs. Apply current access to any receipt returned by that path as well.
-    if (version === 3 && publishResult.outcome !== "published" && "importAttempt" in publishResult) {
-      requireV3ReceiptAccess(actor.id, publishResult.importAttempt);
+    // Access can change between admission and publication. Check the final
+    // receipt even when this request committed the import.
+    if (version === 3 && "importAttempt" in publishResult) {
+      requireV3ReceiptAccess(actor, publishResult.importAttempt);
     }
     const { statusCode, body: publishBody } = publishImportOutcomeToHttpResponse(publishResult);
     reply.code(statusCode).send(publishBody);

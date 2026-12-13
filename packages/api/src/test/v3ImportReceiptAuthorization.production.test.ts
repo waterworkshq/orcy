@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import jwt from "jsonwebtoken";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeDb, getDb, initDb } from "../db/index.js";
@@ -220,6 +220,49 @@ describe("v3 import receipt authorization on the registered native SQLite routes
     const denied = await submit(manifest, replacement?.id);
     expect(storedState()).toEqual(before);
     expectError(denied, 403, "BOARD_ACCESS_DENIED");
+  });
+
+  it("checks access again before returning a freshly committed receipt", async () => {
+    const manifest = await replacementManifest();
+    const target = createHabitat({ name: "Initially accessible" });
+    const org = createOrganization({ name: "Synthetic organization", slug: "test-org" });
+    const team = createTeam({ organizationId: org.id, name: "Private", slug: "private-team" });
+    // Make the target private at publication, after admission but before the response.
+    getDb().run(sql`CREATE TRIGGER change_access AFTER UPDATE OF state ON import_attempts
+      WHEN NEW.state = 'published'
+      BEGIN
+        UPDATE habitats SET team_id = (SELECT id FROM teams WHERE slug = 'private-team')
+        WHERE id = NEW.created_habitat_id;
+      END`);
+
+    const response = await submit(manifest, target.id);
+    expect(storedAttempt(manifest)).toMatchObject({ state: "published", createdHabitatId: target.id });
+    expect(storedState().habitats.find(({ id }) => id === target.id)?.teamId).toBe(team.id);
+    expectError(response, 403, "BOARD_ACCESS_DENIED");
+  });
+
+  it("refuses a published new receipt with no committed Habitat link", async () => {
+    const manifest = { ...await replacementManifest(), mode: "new" as const };
+    expect((await submit(manifest)).statusCode).toBe(201);
+    getDb().update(importAttempts).set({ createdHabitatId: null })
+      .where(eq(importAttempts.id, manifest.manifestId)).run();
+    const before = storedState();
+    const response = await submit(manifest);
+    expect(storedState()).toEqual(before);
+    expect(response.statusCode).toBe(404);
+    expect(response.json()).toEqual({ code: "NOT_FOUND", error: "Habitat not found" });
+  });
+
+  it("only replays a new reservation without a Habitat for the original importer", async () => {
+    const manifest = { ...await replacementManifest(), mode: "new" as const };
+    expect(prepareImport({
+      rawManifest: manifest, habitatId: null, actor: { type: "human", id: ORIGINAL }, auditSource: "rest_api",
+    }).outcome).toBe("prepared");
+    expect(storedAttempt(manifest)).toMatchObject({ state: "reserved", createdHabitatId: null });
+    const before = storedState();
+    expectReplay(await submit(manifest), manifest);
+    expectError(await submit(manifest, undefined, OTHER), 409, "V3_IMPORT_ATTEMPT_CONFLICT");
+    expect(storedState()).toEqual(before);
   });
 
   it("uses the winning reservation for two concurrent replacement arrivals", async () => {

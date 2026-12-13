@@ -542,9 +542,12 @@ rejected, and published attempts, including retries after a publication lease
 expires. A mismatch returns **409 `V3_IMPORT_ATTEMPT_CONFLICT`** without
 returning the stored receipt or changing import state.
 
-Receipt reuse requires current access to the replacement target or, for a
-published new import, to the Habitat that import created. Access denial returns
-`403` and a missing Habitat returns `404`.
+Returning a v3 receipt requires current access to the replacement target or,
+for a published new import, to the Habitat it created. This applies to the
+first response as well as retries. Access denial returns `403` and a missing
+Habitat or missing published Habitat link returns `404`. If access changes
+during publication, withholding the receipt does not undo a committed import.
+Before a new Habitat exists, only the original importer can reuse the attempt.
 
 For legacy v1/v2 imports on both this route and `POST /habitats/:id/import`, the
 attempt identity combines the parsed legacy content, import mode, replacement
