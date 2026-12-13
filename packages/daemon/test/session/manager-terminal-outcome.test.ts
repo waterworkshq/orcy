@@ -1,16 +1,19 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ChildProcess } from "node:child_process";
+import { WorkdirError } from "@orcy/shared";
 import type { ClaimResult, TerminalIntent, TerminalIntentEvent, TerminalIntentOptions } from "../../src/types.js";
 
 // Only the worker-spawn and worktree boundaries are stubbed. SessionManager,
 // its retained-outcome record and every terminal path run for real (#411).
-const { spawnMock, updateSessionMock } = vi.hoisted(() => ({
+const { spawnMock, updateSessionMock, validateWorktreeConfigMock, createWorkdirMock } = vi.hoisted(() => ({
   spawnMock: vi.fn(),
   updateSessionMock: vi.fn(),
+  validateWorktreeConfigMock: vi.fn<() => string | null>(() => null),
+  createWorkdirMock: vi.fn(() => ({ path: "/tmp/workdir", branch: "task/task-1", worktreePath: "/tmp/workdir" })),
 }));
 
 vi.mock("../../src/session/spawner.js", () => ({
@@ -18,11 +21,14 @@ vi.mock("../../src/session/spawner.js", () => ({
   terminateProcess: vi.fn(() => true),
 }));
 
-vi.mock("../../src/workdir.js", () => ({
-  validateWorktreeConfig: vi.fn(() => null),
-  createWorkdir: vi.fn(() => ({ path: "/tmp/workdir", branch: "task/task-1", worktreePath: "/tmp/workdir" })),
-  WorkdirError: class extends Error {},
-}));
+vi.mock("../../src/workdir.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/workdir.js")>();
+  return {
+    ...actual,
+    validateWorktreeConfig: validateWorktreeConfigMock,
+    createWorkdir: createWorkdirMock,
+  };
+});
 
 const { SessionManager } = await import("../../src/session/manager.js");
 const { TERMINAL_INTENT_FILE } = await import("../../src/terminal-intent.js");
@@ -94,6 +100,8 @@ describe("SessionManager terminal outcomes", () => {
     events = [];
     spawnMock.mockReset();
     updateSessionMock.mockReset().mockResolvedValue(undefined);
+    validateWorktreeConfigMock.mockReset().mockReturnValue(null);
+    createWorkdirMock.mockReset().mockReturnValue({ path: "/tmp/workdir", branch: "task/task-1", worktreePath: "/tmp/workdir" });
   });
 
   afterEach(() => {
@@ -159,5 +167,145 @@ describe("SessionManager terminal outcomes", () => {
       ["daemon-session-2", "failed", "Session timed out after 10s of inactivity"],
     ]);
     expect(manager.activeCount).toBe(0);
+  });
+
+  it.each([
+    {
+      name: "worktree validation",
+      arrange: () => validateWorktreeConfigMock.mockReturnValueOnce("missing settings"),
+      expectedError: WorkdirError,
+      expectedMessage: "Cannot start session: missing settings",
+      expectedProgress: "Cannot start session: missing settings",
+    },
+    {
+      name: "workdir creation",
+      arrange: () => createWorkdirMock.mockImplementationOnce(() => {
+        throw new Error("git worktree failed token=11111111-2222-4333-8444-555555555555");
+      }),
+      expectedError: WorkdirError,
+      expectedMessage: "Workdir creation failed: git worktree failed token=11111111-2222-4333-8444-555555555555",
+      expectedProgress: "Workdir creation failed: git worktree failed token=[REDACTED]",
+    },
+    {
+      name: "CLI spawn",
+      arrange: () => spawnMock.mockImplementationOnce(() => {
+        throw new Error("spawn ENOENT");
+      }),
+      expectedError: Error,
+      expectedMessage: "spawn ENOENT",
+      expectedProgress: "spawn ENOENT",
+    },
+  ])("retains and replays a failed outcome for $name when the API rejects", async (startCase) => {
+    updateSessionMock.mockRejectedValueOnce(new Error("api down"));
+    manager = build({ terminalIntents: {} });
+    startCase.arrange();
+
+    const error = await manager
+      .startSession(makeClaim(), "agent-1", "agent-key", "claude-code", "/bin/claude", SESSION)
+      .catch((err: unknown) => err);
+
+    expect(error).toBeInstanceOf(startCase.expectedError);
+    expect((error as Error).message).toBe(startCase.expectedMessage);
+    expect(manager.activeCount).toBe(0);
+    expect(manager.getSession(SESSION)).toBeUndefined();
+    expect(existsSync(join(dataDir, TERMINAL_INTENT_FILE))).toBe(true);
+    expect(record()).toMatchObject([
+      {
+        sessionId: SESSION,
+        taskId: "task-0001",
+        status: "failed",
+        lastProgress: startCase.expectedProgress,
+      },
+    ]);
+    expect(events.map((event) => event.message)).toEqual([
+      expect.stringContaining(`Session outcome not acknowledged yet: failed for session ${SESSION}`),
+    ]);
+
+    // Next daemon start replays the retained outcome once and clears the log.
+    await manager.shutdownAll();
+    updateSessionMock.mockReset().mockResolvedValue(undefined);
+    const nextStart = build({ terminalIntents: {} });
+    expect(await nextStart.replayTerminalIntents()).toEqual([]);
+    expect(updateSessionMock).toHaveBeenCalledTimes(1);
+    expect(updateSessionMock).toHaveBeenCalledWith(
+      SESSION,
+      { status: "failed", lastProgress: startCase.expectedProgress },
+      expect.any(AbortSignal),
+    );
+    expect(record()).toEqual([]);
+    expect(await nextStart.replayTerminalIntents()).toEqual([]);
+    expect(updateSessionMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries a rejected start-failure outcome in process and preserves WorkdirError", async () => {
+    manager = build({ terminalIntents: {} });
+    validateWorktreeConfigMock.mockReturnValueOnce("bad branch");
+    updateSessionMock.mockRejectedValueOnce(new Error("api down")).mockResolvedValueOnce(undefined);
+
+    const error = await manager
+      .startSession(makeClaim(), "agent-1", "agent-key", "claude-code", "/bin/claude", SESSION)
+      .catch((err: unknown) => err);
+
+    expect(updateSessionMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(updateSessionMock).toHaveBeenCalledTimes(2);
+    expect(updateSessionMock).toHaveBeenLastCalledWith(
+      SESSION,
+      { status: "failed", lastProgress: "Cannot start session: bad branch" },
+      expect.any(AbortSignal),
+    );
+    expect(error).toBeInstanceOf(WorkdirError);
+    expect(record()).toEqual([]);
+  });
+
+  it("delivers failed on each start-failure branch with an accepting API and retains completed on rejected exit", async () => {
+    const pendingOnDisk = () => (existsSync(join(dataDir, TERMINAL_INTENT_FILE)) ? record() : []);
+    manager = build({ terminalIntents: {} });
+
+    validateWorktreeConfigMock.mockReturnValueOnce("missing settings");
+    await expect(
+      manager.startSession(makeClaim(), "agent-1", "agent-key", "claude-code", "/bin/claude", "ds-val"),
+    ).rejects.toBeInstanceOf(WorkdirError);
+    expect(updateSessionMock).toHaveBeenLastCalledWith("ds-val", {
+      status: "failed",
+      lastProgress: "Cannot start session: missing settings",
+    });
+    expect(pendingOnDisk()).toEqual([]);
+
+    createWorkdirMock.mockImplementationOnce(() => {
+      throw new Error("git worktree failed");
+    });
+    await expect(
+      manager.startSession(makeClaim(), "agent-1", "agent-key", "claude-code", "/bin/claude", "ds-wd"),
+    ).rejects.toBeInstanceOf(WorkdirError);
+    expect(updateSessionMock).toHaveBeenLastCalledWith("ds-wd", {
+      status: "failed",
+      lastProgress: "Workdir creation failed: git worktree failed",
+    });
+    expect(pendingOnDisk()).toEqual([]);
+
+    spawnMock.mockImplementationOnce(() => {
+      throw new Error("spawn ENOENT");
+    });
+    await expect(
+      manager.startSession(makeClaim(), "agent-1", "agent-key", "claude-code", "/bin/claude", "ds-spawn"),
+    ).rejects.toThrow("spawn ENOENT");
+    expect(updateSessionMock).toHaveBeenLastCalledWith("ds-spawn", {
+      status: "failed",
+      lastProgress: "spawn ENOENT",
+    });
+    expect(pendingOnDisk()).toEqual([]);
+
+    // Control: normal exit against a rejecting API still records completed and replays once.
+    await start(makeClaim(), "ds-exit");
+    updateSessionMock.mockClear().mockRejectedValueOnce(new Error("api down"));
+    await callbacks.onExit(0, null);
+    expect(manager.activeCount).toBe(0);
+    expect(record()).toMatchObject([{ sessionId: "ds-exit", status: "completed" }]);
+    await manager.shutdownAll();
+    updateSessionMock.mockReset().mockResolvedValue(undefined);
+    const nextStart = build({ terminalIntents: {} });
+    expect(await nextStart.replayTerminalIntents()).toEqual([]);
+    expect(record()).toEqual([]);
   });
 });
