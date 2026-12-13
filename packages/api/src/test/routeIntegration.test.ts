@@ -207,10 +207,10 @@ describe("notification route handlers (service layer)", () => {
   });
 
   describe("admin clearance", () => {
-    it("adminClearDeliveries clears by ID", () => {
+    it("adminClearDeliveries clears by ID within the Habitat", () => {
       const habitat = setupHabitat();
       const { delivery } = createEventDelivery(habitat.id, "user-1");
-      const result = clearanceService.adminClearDeliveries([delivery.id]);
+      const result = clearanceService.adminClearDeliveries(habitat.id, [delivery.id]);
       expect(result.cleared).toBe(1);
     });
   });

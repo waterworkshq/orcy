@@ -19,14 +19,18 @@ import jwt from "jsonwebtoken";
 import { eq, sql } from "drizzle-orm";
 import { closeDb, getDb, initTestDb } from "../db/index.js";
 import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
-import { users, notificationEvents } from "../db/schema/index.js";
+import { users, notificationDeliveries, notificationEvents } from "../db/schema/index.js";
 import * as habitatRepo from "../repositories/habitat.js";
+import * as organizationRepo from "../repositories/organization.js";
+import * as teamRepo from "../repositories/team.js";
 import * as eventRepo from "../repositories/notificationEvent.js";
 import * as deliveryRepo from "../repositories/notificationDelivery.js";
 import * as attemptRepo from "../repositories/notificationDeliveryAttempt.js";
 import * as retentionRepo from "../repositories/notificationRetentionPolicy.js";
-import { runScheduledClearance } from "../services/notificationClearanceService.js";
+import { listDeliveriesForAudit } from "../repositories/auditProjection/notificationDeliveries.js";
+import * as clearanceService from "../services/notificationClearanceService.js";
 
+const { runScheduledClearance } = clearanceService;
 const prefixes = ["/api", "/api/v1"];
 const ADMIN_ID = "clear-admin";
 const VIEWER_ID = "clear-viewer";
@@ -46,9 +50,9 @@ function adminHeaders() {
 
 /** Seeds one delivery through the repository writer — in-app only, so nothing
  * can be dispatched off this fixture. */
-function seedDelivery(recipientId = "recipient-1") {
+function seedDelivery(recipientId = "recipient-1", targetHabitatId = habitatId) {
   const event = eventRepo.createNotificationEvent({
-    habitatId,
+    habitatId: targetHabitatId,
     eventType: "task.assigned",
     sourceType: "task",
     severity: "info",
@@ -57,7 +61,7 @@ function seedDelivery(recipientId = "recipient-1") {
     createdByType: "system",
   });
   const delivery = deliveryRepo.createNotificationDelivery({
-    habitatId,
+    habitatId: targetHabitatId,
     eventId: event.id,
     recipientType: "human",
     recipientId,
@@ -66,18 +70,19 @@ function seedDelivery(recipientId = "recipient-1") {
   return { event, delivery };
 }
 
-function clearUrl(prefix: string) {
-  return `${prefix}/habitats/${habitatId}/notifications/admin/clear`;
+function clearUrl(prefix: string, targetHabitatId = habitatId) {
+  return `${prefix}/habitats/${targetHabitatId}/notifications/admin/clear`;
 }
 
 function clear(
   prefix: string,
   deliveryIds: string[],
   headers: Record<string, string> = adminHeaders(),
+  targetHabitatId = habitatId,
 ) {
   return app.inject({
     method: "POST",
-    url: clearUrl(prefix),
+    url: clearUrl(prefix, targetHabitatId),
     headers,
     payload: { deliveryIds },
   });
@@ -106,6 +111,20 @@ beforeEach(async () => {
 afterEach(() => closeDb());
 
 describe.each(prefixes)("%s admin clearance receipt", (prefix) => {
+  it("passes the admitted Habitat to the clearance service", async () => {
+    const { delivery } = seedDelivery();
+    const service = vi.spyOn(clearanceService, "adminClearDeliveries")
+      .mockReturnValue({ habitatId: "admin", cleared: 0, errors: [] });
+    try {
+      const response = await clear(prefix, [delivery.id]);
+
+      expect(response.statusCode).toBe(200);
+      expect(service.mock.calls).toEqual([[habitatId, [delivery.id]]]);
+    } finally {
+      service.mockRestore();
+    }
+  });
+
   it("reports one transition for the first eligible clear", async () => {
     const { delivery } = seedDelivery();
 
@@ -168,6 +187,63 @@ describe.each(prefixes)("%s admin clearance receipt", (prefix) => {
     expect(ineligibleNow.updatedAt).toBe(ineligibleAfter.updatedAt);
   });
 
+  it("limits a mixed batch to the URL Habitat and preserves foreign audit state", async () => {
+    const org = organizationRepo.createOrganization({ name: "Clearance organization", slug: "clearance-org" });
+    const team = teamRepo.createTeam({ organizationId: org.id, name: "Clearance team", slug: "clearance-team" });
+    const privateHabitat = habitatRepo.createHabitat({ name: "Private clearance", teamId: team.id });
+    const otherHabitat = habitatRepo.createHabitat({ name: "Other personal Habitat" });
+    const local = seedDelivery("recipient-local");
+    const foreign = seedDelivery("recipient-private", privateHabitat.id);
+    const other = seedDelivery("recipient-other", otherHabitat.id);
+    eventRepo.updateEventHistorySummary(foreign.event.id, { title: "Previous summary" });
+
+    const auditBefore = [privateHabitat, otherHabitat].map(({ id }) => listDeliveriesForAudit(id));
+    expect(auditBefore).toMatchObject([
+      [{ delivery: { id: foreign.delivery.id }, event: { id: foreign.event.id } }],
+      [{ delivery: { id: other.delivery.id }, event: { id: other.event.id } }],
+    ]);
+    const denied = await clear(prefix, [foreign.delivery.id], adminHeaders(), privateHabitat.id);
+    expect(denied.statusCode).toBe(403);
+    expect(denied.json().code).toBe("BOARD_ACCESS_DENIED");
+
+    const response = await clear(prefix, [
+      foreign.delivery.id, local.delivery.id, "no-such-delivery", other.delivery.id, local.delivery.id,
+    ]);
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({
+      habitatId: "admin",
+      cleared: 1,
+      errors: [foreign.delivery.id, "no-such-delivery", other.delivery.id]
+        .map((id) => `Delivery not found: ${id}`),
+    });
+    expect(deliveryRepo.getNotificationDeliveryById(local.delivery.id)).toMatchObject({ status: "cleared" });
+    expect(eventRepo.getNotificationEventById(local.event.id)?.historySummary).toMatchObject({
+      clearedAt: expect.any(String),
+    });
+    expect([privateHabitat, otherHabitat].map(({ id }) => listDeliveriesForAudit(id))).toEqual(auditBefore);
+    expect(attemptRepo.getDeliveryAttemptsByHabitat(privateHabitat.id, { limit: 50 })).toEqual([]);
+    expect(attemptRepo.getDeliveryAttemptsByHabitat(otherHabitat.id, { limit: 50 })).toEqual([]);
+  });
+
+  it("preserves a foreign event's history when it is linked to an in-scope delivery", async () => {
+    const otherHabitat = habitatRepo.createHabitat({ name: "Other event Habitat" });
+    const foreign = seedDelivery("recipient-foreign-event", otherHabitat.id);
+    const local = seedDelivery();
+    getDb().update(notificationDeliveries)
+      .set({ eventId: foreign.event.id })
+      .where(eq(notificationDeliveries.id, local.delivery.id))
+      .run();
+    const auditBefore = listDeliveriesForAudit(otherHabitat.id);
+
+    const response = await clear(prefix, [local.delivery.id]);
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({ cleared: 1, errors: [] });
+    expect(deliveryRepo.getNotificationDeliveryById(local.delivery.id)).toMatchObject({ status: "cleared" });
+    expect(listDeliveriesForAudit(otherHabitat.id)).toEqual(auditBefore);
+  });
+
   it("keeps the route's admission outcomes", async () => {
     const { delivery } = seedDelivery();
 
@@ -193,11 +269,14 @@ describe.each(prefixes)("%s admin clearance receipt", (prefix) => {
 });
 
 describe("admin clearance receipt (repository transition)", () => {
-  it("clears a delivery once and refuses a repeat transition", async () => {
+  it("guards Habitat and terminal status in the repository transition", () => {
     const { delivery } = seedDelivery();
+    const otherHabitat = habitatRepo.createHabitat({ name: "Other clearance Habitat" });
 
-    expect(deliveryRepo.transitionDeliveryToCleared(delivery.id)).toBe(true);
-    expect(deliveryRepo.transitionDeliveryToCleared(delivery.id)).toBe(false);
+    expect(deliveryRepo.transitionDeliveryToCleared(delivery.id, otherHabitat.id)).toBe(false);
+    expect(deliveryRepo.getNotificationDeliveryById(delivery.id)).toEqual(delivery);
+    expect(deliveryRepo.transitionDeliveryToCleared(delivery.id, habitatId)).toBe(true);
+    expect(deliveryRepo.transitionDeliveryToCleared(delivery.id, habitatId)).toBe(false);
     expect(deliveryRepo.getNotificationDeliveryById(delivery.id)!.status).toBe("cleared");
   });
 });

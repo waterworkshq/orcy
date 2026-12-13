@@ -347,7 +347,7 @@ export async function notificationRoutes(fastify: FastifyInstance): Promise<void
       if (!parsed.success) {
         throw badRequest("Validation failed", parsed.error.flatten());
       }
-      return adminClearDeliveries(parsed.data.deliveryIds);
+      return adminClearDeliveries(request.params.habitatId, parsed.data.deliveryIds);
     },
   );
 

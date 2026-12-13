@@ -81,7 +81,7 @@ function clearHabitat(habitatId: string): ClearanceResult {
       );
       for (const d of candidates) {
         try {
-          const outcome = processClearance(d, true);
+          const outcome = processClearance(d, habitatId, "acknowledged");
           if (outcome.transitioned) cleared++;
           if (outcome.error !== undefined) {
             errors.push(`ack-clear ${d.id}: ${outcome.error}`);
@@ -103,7 +103,7 @@ function clearHabitat(habitatId: string): ClearanceResult {
       );
       for (const d of candidates) {
         try {
-          const outcome = processClearance(d);
+          const outcome = processClearance(d, habitatId, "failed");
           if (outcome.transitioned) cleared++;
           if (outcome.error !== undefined) {
             errors.push(`fail-clear ${d.id}: ${outcome.error}`);
@@ -120,20 +120,19 @@ function clearHabitat(habitatId: string): ClearanceResult {
   return { habitatId, cleared, errors };
 }
 
-/** Force-clears the given delivery IDs regardless of retention policy (admin override) and returns one aggregated result. */
-export function adminClearDeliveries(deliveryIds: string[]): ClearanceResult {
+/** Force-clears deliveries in the admitted Habitat regardless of retention policy. */
+export function adminClearDeliveries(habitatId: string, deliveryIds: string[]): ClearanceResult {
   const errors: string[] = [];
   let cleared = 0;
-  const habitatId = "admin";
 
   for (const id of deliveryIds) {
     try {
       const d = deliveryRepo.getNotificationDeliveryById(id);
-      if (!d) {
+      if (!d || d.habitatId !== habitatId) {
         errors.push(`Delivery not found: ${id}`);
         continue;
       }
-      const outcome = processClearance(d);
+      const outcome = processClearance(d, habitatId, "admin");
       if (outcome.transitioned) cleared++;
       if (outcome.error !== undefined) errors.push(outcome.error);
     } catch (err) {
@@ -141,7 +140,7 @@ export function adminClearDeliveries(deliveryIds: string[]): ClearanceResult {
     }
   }
 
-  return { habitatId, cleared, errors };
+  return { habitatId: "admin", cleared, errors };
 }
 
 /**
@@ -160,7 +159,11 @@ export function adminClearDeliveries(deliveryIds: string[]): ClearanceResult {
  *    already committed by then, so a failed summary write cannot un-commit
  *    it: the transition still counts and the failure is still reported.
  */
-function processClearance(delivery: NotificationDelivery, guardAcknowledgement = false): ClearanceOutcome {
+function processClearance(
+  delivery: NotificationDelivery,
+  habitatId: string,
+  kind: "admin" | "acknowledged" | "failed",
+): ClearanceOutcome {
   // A delivery already in the terminal cleared state transitions nothing.
   // Skip it entirely, as before, so a repeat stays a silent no-op.
   if (delivery.status === "cleared") {
@@ -176,22 +179,24 @@ function processClearance(delivery: NotificationDelivery, guardAcknowledgement =
     return { transitioned: false, error: err instanceof Error ? err.message : String(err) };
   }
 
-  if (guardAcknowledgement && !delivery.clearAfter) return { transitioned: false };
+  if (kind === "acknowledged" && !delivery.clearAfter) return { transitioned: false };
   if (!deliveryRepo.transitionDeliveryToCleared(
     delivery.id,
-    guardAcknowledgement && delivery.clearAfter ? { clearAfter: delivery.clearAfter } : undefined,
+    habitatId,
+    kind === "acknowledged" && delivery.clearAfter ? { clearAfter: delivery.clearAfter } : undefined,
   )) {
     return { transitioned: false };
   }
 
-  if (event) {
+  const adminHabitatId = kind === "admin" ? habitatId : undefined;
+  if (event && (adminHabitatId === undefined || event.habitatId === adminHabitatId)) {
     const summary: Record<string, unknown> = {
       clearedAt: new Date().toISOString(),
       eventType: event.eventType,
       title: event.title,
     };
     try {
-      eventRepo.updateEventHistorySummary(delivery.eventId, summary);
+      eventRepo.updateEventHistorySummary(delivery.eventId, summary, adminHabitatId);
     } catch (err) {
       // The delivery row is already cleared; the history summary failed. The
       // transition still counts — the receipt must not contradict the row.
