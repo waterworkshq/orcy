@@ -503,7 +503,7 @@ describe("authenticated local API rate limits", () => {
     });
     expect(response.statusCode).toBe(200);
     expectHeaders(response, 60, 59);
-    expectHeaders(await listAgents("/api/v1", bearer(human), remoteAddress), 500, 498);
+    expectHeaders(await listAgents("/api/v1", bearer(human), remoteAddress), 500, 499);
   });
 
   it("keeps pending, invalid and expired invite requests separate from login", async () => {
@@ -532,6 +532,34 @@ describe("authenticated local API rate limits", () => {
     expectHeaders(await listAgents("/api", {}, remoteAddress), 60, 59);
   });
 
+  it("keeps API and realtime budgets independent while presence and streams share a session", async () => {
+    const headers = bearer(humanToken());
+    const habitat = habitatRepo.createHabitat({ name: "Realtime window" });
+    for (let i = 0; i < 60; i++) {
+      const api = await listAgents(PREFIXES[i % 2]!, headers);
+      expect(api.statusCode).toBe(200);
+      expectHeaders(api, 500, 499 - i);
+    }
+    const heartbeat = () => inject({
+      method: "POST", url: "/sse/presence/heartbeat", headers,
+      payload: { sessionId: "fixture", habitatId: habitat.id },
+    });
+    for (let i = 0; i < 60; i++) {
+      const response = await heartbeat();
+      expect(response.statusCode).toBe(200);
+      expectHeaders(response, 60, 59 - i);
+    }
+    const limited = await inject({
+      method: "GET", url: `/sse/habitats/${randomUUID()}/stream`, headers,
+    });
+    expect(limited.statusCode).toBe(429);
+    expectHeaders(limited, 60, 0);
+    expect(Number(limited.headers["retry-after"])).toBeGreaterThan(0);
+    const api = await listAgents("/api", headers);
+    expect(api.statusCode).toBe(200);
+    expectHeaders(api, 500, 439);
+  });
+
   it("keeps SSE at the fallback tier while plugin routes use role tiers", async () => {
     const human = humanToken();
     const realtime = await inject({
@@ -548,7 +576,7 @@ describe("authenticated local API rate limits", () => {
       headers: bearer(human),
     });
     expect(pluginHuman.statusCode).toBe(200);
-    expectHeaders(pluginHuman, 500, 498);
+    expectHeaders(pluginHuman, 500, 499);
 
     const agent = agentFixture(7);
     const pluginAgent = await inject({
@@ -564,7 +592,7 @@ describe("authenticated local API rate limits", () => {
       method: "GET", url: `/sse/habitats/${randomUUID()}/stream`, headers: agentKey(agent.apiKey),
     });
     expect(realtimeAgent.statusCode).toBe(404);
-    expectHeaders(realtimeAgent, 60, 58);
+    expectHeaders(realtimeAgent, 60, 59);
   });
 
   it("refuses exhausted agent requests ahead of each route guard", async () => {

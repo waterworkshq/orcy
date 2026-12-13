@@ -125,13 +125,12 @@ function classify(request: FastifyRequest, now: number): RateClassification | un
       if (typeof apiKey !== 'string') return undefined;
       const agent = agentService.getAgentByApiKey(apiKey);
       if (!agent) return undefined;
-      const limit = realtime ? DEFAULT_AGENT_LIMIT : (agent.rateLimitPerMinute ?? DEFAULT_AGENT_LIMIT);
-      return { key: `agent:${agent.id}`, limit };
+      return { key: `agent:${agent.id}`, limit: agent.rateLimitPerMinute ?? DEFAULT_AGENT_LIMIT };
     }
 
     if (policy === 'human' || policy === 'local_actor' || realtime) {
       const key = getBearerKey(request, now);
-      if (key) return { key, limit: sse ? DEFAULT_AGENT_LIMIT : DEFAULT_HUMAN_LIMIT };
+      if (key) return { key, limit: DEFAULT_HUMAN_LIMIT };
     }
 
     if (policy === 'manual_invite') {
@@ -184,9 +183,13 @@ export async function perAgentRateLimit(
 ): Promise<void> {
   const now = Date.now();
   const classification = classify(request, now);
-  const unusableCredential = classification === undefined && hasPresentedCredential(request);
-  const key = classification?.key ?? `${unusableCredential ? 'unusable' : 'ip'}:${addressKey(request.ip)}`;
-  const limit = classification?.limit ?? DEFAULT_AGENT_LIMIT;
+  // Only verified identities have an independent realtime budget. Invalid
+  // credentials still share the address window across all route families.
+  const realtime = classification && request.routeOptions?.url?.startsWith('/sse/');
+  const key = classification
+    ? (realtime ? `sse:${classification.key}` : classification.key)
+    : `${hasPresentedCredential(request) ? 'unusable' : 'ip'}:${addressKey(request.ip)}`;
+  const limit = realtime ? DEFAULT_AGENT_LIMIT : (classification?.limit ?? DEFAULT_AGENT_LIMIT);
   const windowStart = now - WINDOW_MS;
 
   let entry = store.get(key);
@@ -198,12 +201,9 @@ export async function perAgentRateLimit(
   entry.timestamps = entry.timestamps.filter(ts => ts > windowStart);
   entry.timestamps.push(now);
   const exceeded = entry.timestamps.length > limit;
-  // Keep the newest attempts that could affect admission at any supported
-  // ceiling. SSE shares counters with the API, and agent overrides can rise
-  // mid-window. Trimming to today's lower limit would refund those attempts.
-  const capacity = key.startsWith('agent:') ? Math.max(MAX_AGENT_RATE_LIMIT, limit)
-    : key.startsWith('human:') ? DEFAULT_HUMAN_LIMIT
-    : DEFAULT_AGENT_LIMIT;
+  // Agent overrides can rise mid-window. Trimming to a lower current
+  // limit would refund those attempts. Other counters have fixed ceilings.
+  const capacity = key.startsWith('agent:') ? Math.max(MAX_AGENT_RATE_LIMIT, limit) : limit;
   if (entry.timestamps.length > capacity) entry.timestamps.shift();
 
   const remaining = Math.max(0, limit - entry.timestamps.length);
