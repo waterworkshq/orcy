@@ -170,4 +170,44 @@ describe("RichTextEditor aria-multiline (#657)", () => {
     });
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
   });
+
+  it("real Create Mission submits distinct HTML from both real editors", async () => {
+    const onClose = vi.fn();
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { container } = render(
+      <QueryClientProvider client={qc}>
+        <CreateMissionForm open onClose={onClose} habitatId="habitat-1" />
+      </QueryClientProvider>,
+    );
+    fireEvent.change(screen.getByPlaceholderText("Mission title"), {
+      target: { value: "  Mission with content  " },
+    });
+    const descriptionParagraph = container.querySelector('[data-placeholder="Mission description"]');
+    const criteriaParagraph = container.querySelector('[data-placeholder="What defines done for this mission"]');
+    const descriptionEditor = descriptionParagraph?.closest<HTMLElement>('[contenteditable="true"]');
+    const criteriaEditor = criteriaParagraph?.closest<HTMLElement>('[contenteditable="true"]');
+    if (!descriptionEditor || !criteriaEditor) throw new Error("Expected both editable mission fields");
+
+    const descriptionHtml = "<p>Ship the dashboard</p><p>Include activity metrics</p>";
+    const criteriaHtml = "<p>Review approved</p><p>Metrics verified</p>";
+    for (const [editor, html] of [
+      [descriptionEditor, descriptionHtml],
+      [criteriaEditor, criteriaHtml],
+    ] as const) {
+      fireEvent.paste(editor, {
+        clipboardData: { getData: (type: string) => (type === "text/html" ? html : "") },
+      });
+      expect(editor.innerHTML).toBe(html);
+    }
+
+    fireEvent.click(screen.getByRole("button", { name: "Create Mission" }));
+    await waitFor(() => expect(mockCreateMutateAsync).toHaveBeenCalledTimes(1));
+    expect(mockCreateMutateAsync.mock.calls[0][0]).toMatchObject({
+      title: "Mission with content",
+      columnId: "col-1",
+      description: descriptionHtml,
+      acceptanceCriteria: criteriaHtml,
+    });
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  });
 });

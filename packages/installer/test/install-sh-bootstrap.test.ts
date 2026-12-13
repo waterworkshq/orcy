@@ -122,15 +122,15 @@ afterAll(() => {
   }
 });
 
-/** The repo root's packageManager pin — the fake source mirrors it and the
- *  assertions follow it, so a deliberate pin bump needs no test edit. */
 const REPO_PIN = (
   JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf-8")) as {
     packageManager?: string;
   }
 ).packageManager;
 if (!REPO_PIN) throw new Error("repo packageManager pin missing");
-const PIN_RE = REPO_PIN.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// Use an independent valid pin in the runner-selection cases.
+const ARCHIVE_PIN = "pnpm@10.30.0";
 
 /** Resolve a real binary through the test process's own PATH. */
 function resolveBin(name: string): string {
@@ -478,6 +478,7 @@ if (behavior.spawnChild || behavior.namedWorker) {
 // can then say the run was cancelled.
 if (behavior.ignoreSignals) {
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => {});
+  writeFileSync(process.env.ORCY_INSTALLER_EXEC_MARKER + ".signal-ready", "");
 }
 // Reads the terminal as the wizard's prompts do — raw, until a line is in — and ends with that line.
 if (behavior.readLine) {
@@ -698,25 +699,26 @@ const justLooked = (s: Scenario, runOver: Promise<unknown>): Promise<void> =>
 
 describe("install.sh — pin-aware pnpm bootstrap (hermetic)", () => {
   it("corepack branch: resolves the extracted pin and runs install/build through it", () => {
-    const s = buildScenario({});
+    expect(REPO_PIN.split("+")[0]).not.toBe(ARCHIVE_PIN);
+    const s = buildScenario({ pin: ARCHIVE_PIN });
     const r = runInstallSh(s);
     expect(r.status).toBe(0);
 
     const lines = readLog(s);
     const curl = firstIndex(lines, /^curl/);
     const tar = firstIndex(lines, /^tar/);
-    const probe = firstIndex(lines, new RegExp(`^corepack ${PIN_RE} --version `));
-    const install = firstIndex(lines, new RegExp(`^corepack ${PIN_RE} install --frozen-lockfile `));
-    const build = firstIndex(lines, new RegExp(`^corepack ${PIN_RE} -r build `));
+    const probe = lines.findIndex((line) =>
+      line.startsWith(`corepack ${ARCHIVE_PIN} --version @PWD=`),
+    );
+    const install = lines.indexOf(
+      `corepack ${ARCHIVE_PIN} install --frozen-lockfile @PWD=${s.srcDir}`,
+    );
+    const build = lines.indexOf(`corepack ${ARCHIVE_PIN} -r build @PWD=${s.srcDir}`);
     expect(curl).toBeGreaterThanOrEqual(0);
     expect(tar).toBeGreaterThan(curl);
     expect(probe).toBeGreaterThan(tar);
     expect(install).toBeGreaterThan(probe);
     expect(build).toBeGreaterThan(install);
-
-    // Install/build run in the extracted source directory.
-    expect(lines[install!]).toContain(`@PWD=${s.srcDir}`);
-    expect(lines[build!]).toContain(`@PWD=${s.srcDir}`);
 
     // Preferred runner: npx is never invoked.
     expect(lines.some((l) => l.startsWith("npx"))).toBe(false);
@@ -727,18 +729,19 @@ describe("install.sh — pin-aware pnpm bootstrap (hermetic)", () => {
   });
 
   it("hands off a standalone installer: a production-only deploy of the built package, after the build", () => {
-    const s = buildScenario({});
+    const s = buildScenario({ pin: ARCHIVE_PIN });
     const r = runInstallSh(s, ["--yes", "--components=api"]);
     expect(r.status).toBe(0);
 
     const lines = readLog(s);
-    const build = firstIndex(lines, new RegExp(`^corepack ${PIN_RE} -r build `));
+    const build = lines.indexOf(`corepack ${ARCHIVE_PIN} -r build @PWD=${s.srcDir}`);
     // The deploy runs AFTER the build, through the same source-derived pin,
     // from the built source tree, into a staging directory beside any previous
     // installer, and is swapped in only once its entry point exists.
     const deploy = lines.indexOf(
-      `corepack ${REPO_PIN} --filter ./packages/installer deploy --prod --config.inject-workspace-packages=true ${s.installerDir}.new @PWD=${s.srcDir}`,
+      `corepack ${ARCHIVE_PIN} --filter ./packages/installer deploy --prod --config.inject-workspace-packages=true ${s.installerDir}.new @PWD=${s.srcDir}`,
     );
+    expect(build).toBeGreaterThanOrEqual(0);
     expect(deploy).toBeGreaterThan(build);
     // Production-only, and no version range is resolved afresh for code that
     // runs immediately: the deploy carries the locked dependency graph.
@@ -763,30 +766,39 @@ describe("install.sh — pin-aware pnpm bootstrap (hermetic)", () => {
   });
 
   it("npx branch: falls back to the same extracted pin when corepack is unavailable", () => {
-    const s = buildScenario({ withCorepack: false });
+    const s = buildScenario({ pin: ARCHIVE_PIN, withCorepack: false });
     const r = runInstallSh(s);
     expect(r.status).toBe(0);
 
     const lines = readLog(s);
-    const probe = firstIndex(lines, new RegExp(`^npx --yes ${PIN_RE} --version `));
-    const install = firstIndex(
-      lines,
-      new RegExp(`^npx --yes ${PIN_RE} install --frozen-lockfile `),
+    const probe = lines.findIndex((line) =>
+      line.startsWith(`npx --yes ${ARCHIVE_PIN} --version @PWD=`),
     );
-    const build = firstIndex(lines, new RegExp(`^npx --yes ${PIN_RE} -r build `));
-    expect(probe).toBeGreaterThanOrEqual(0);
+    const install = lines.indexOf(
+      `npx --yes ${ARCHIVE_PIN} install --frozen-lockfile @PWD=${s.srcDir}`,
+    );
+    const build = lines.indexOf(`npx --yes ${ARCHIVE_PIN} -r build @PWD=${s.srcDir}`);
+    const tar = firstIndex(lines, /^tar/);
+    expect(tar).toBeGreaterThanOrEqual(0);
+    expect(probe).toBeGreaterThan(tar);
     expect(install).toBeGreaterThan(probe);
     expect(build).toBeGreaterThan(install);
+    const deploy = lines.indexOf(
+      `npx --yes ${ARCHIVE_PIN} --filter ./packages/installer deploy --prod --config.inject-workspace-packages=true ${s.installerDir}.new @PWD=${s.srcDir}`,
+    );
+    expect(deploy).toBeGreaterThan(build);
     expect(lines.some((l) => l.startsWith("corepack"))).toBe(false);
     expect(fs.existsSync(s.markerPath)).toBe(true);
     expect(lines.some((l) => l.startsWith("FORBIDDEN"))).toBe(false);
   });
 
   it("fails closed with the pin in the message when neither corepack nor npx can run it", () => {
-    const s = buildScenario({ withCorepack: false, withNpx: false });
+    const s = buildScenario({ pin: ARCHIVE_PIN, withCorepack: false, withNpx: false });
     const r = runInstallSh(s);
     expect(r.status).not.toBe(0);
-    expect(`${r.stdout}\n${r.stderr}`).toMatch(new RegExp(PIN_RE));
+    expect(`${r.stdout}\n${r.stderr}`).toContain(
+      `Unable to run the pinned pnpm (${ARCHIVE_PIN}) via corepack or npx.`,
+    );
     // Extraction happened, but nothing ran after resolution failed.
     const lines = readLog(s);
     expect(lines.some((l) => l.startsWith("tar"))).toBe(true);
@@ -1021,7 +1033,8 @@ describe("install.sh — one installer run at a time", () => {
     const installerPidFile = path.join(s.home, "installer.pid");
     await until(() => fs.existsSync(installerPidFile));
     const installer = Number(fs.readFileSync(installerPidFile, "utf8"));
-    await until(() => processState(installer) === ""); // the installer is gone
+    await until(() => processState(installer) === "");
+    expect(processState(installer)).toBe("");
     const anchor = anchorOf(s.home);
     expect(anchor).toBeGreaterThan(0); // the anchor is not
     child.kill("SIGKILL");
@@ -1071,7 +1084,9 @@ describe("install.sh — one installer run at a time", () => {
     const worker = Number(fs.readFileSync(workerPidFile, "utf8"));
     // The worker's parent is gone before the stop comes, so the worker really
     // has been reparented — and only then is the stop a test of that case.
-    await until(() => processState(Number(fs.readFileSync(`${workerPidFile}.parent`, "utf8"))) === "");
+    const formerParent = Number(fs.readFileSync(`${workerPidFile}.parent`, "utf8"));
+    await until(() => processState(formerParent) === "");
+    expect(processState(formerParent)).toBe("");
     expect(isRunning(worker)).toBe(true);
     const done = onExit(child);
     child.kill("SIGTERM");
@@ -1234,7 +1249,8 @@ describe("install.sh — one installer run at a time", () => {
     const childPidFile = path.join(s.home, "child.pid");
     await until(() => fs.existsSync(childPidFile));
     const build = Number(fs.readFileSync(childPidFile, "utf8"));
-    await until(() => processState(installer) === ""); // the installer is gone
+    await until(() => processState(installer) === "");
+    expect(processState(installer)).toBe("");
     expect(isRunning(build)).toBe(true); // the worker is not
     child.kill("SIGTERM");
     await done;
@@ -1305,7 +1321,8 @@ describe("install.sh — one installer run at a time", () => {
     expect(processState(installer)).toMatch(/^T/);
     child.kill("SIGCONT");
     await new Promise<void>((resolve) => setTimeout(resolve, 300));
-    expect(processState(installer)).not.toMatch(/^T/);
+    const resumedState = processState(installer);
+    expect(resumedState).toMatch(/^[^TZ]/);
     await onExit(child);
     expect(child.exitCode).toBe(0);
     expect(fs.existsSync(s.lockDir)).toBe(false);
@@ -1318,10 +1335,11 @@ describe("install.sh — one installer run at a time", () => {
       cwd: s.home,
       stdio: ["ignore", "pipe", "pipe"],
     });
-    for (let i = 0; i < 100 && !fs.existsSync(s.markerPath); i++) {
-      await new Promise<void>((resolve) => setTimeout(resolve, 50));
-    }
-    const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+    const exited = onExit(child);
+    const ready = `${s.markerPath}.signal-ready`;
+    await until(() => fs.existsSync(ready));
+    expect(fs.existsSync(ready)).toBe(true);
+    expect(child.exitCode).toBeNull();
     child.kill("SIGTERM");
     await exited;
     expect(child.exitCode).toBe(143);
@@ -1483,7 +1501,9 @@ describe.skipIf(!SCRIPT)("install.sh — interactive handoff through a terminal"
     const s = buildScenario({ installer: { readLine: true } });
     const run = throughTerminal(s, "--yes --components=api");
     // Only once the installer has the terminal in raw mode is input its to read.
-    await until(() => fs.existsSync(path.join(s.home, "typed.ready")));
+    const ready = path.join(s.home, "typed.ready");
+    await until(() => fs.existsSync(ready));
+    expect(fs.existsSync(ready), run.output()).toBe(true);
     run.child.stdin!.write("typed at the terminal\r");
     await run.done;
     expect(run.child.exitCode, run.output()).toBe(0);
@@ -1492,9 +1512,8 @@ describe.skipIf(!SCRIPT)("install.sh — interactive handoff through a terminal"
       stdinIsTTY: true,
     });
     const typed = path.join(s.home, "typed");
-    expect(fs.existsSync(typed) ? fs.readFileSync(typed, "utf8") : run.output()).toMatch(
-      /typed at the terminal/,
-    );
+    expect(fs.existsSync(typed), run.output()).toBe(true);
+    expect(fs.readFileSync(typed, "utf8")).toBe("typed at the terminal\r");
     expect(fs.existsSync(s.lockDir)).toBe(false);
   });
 

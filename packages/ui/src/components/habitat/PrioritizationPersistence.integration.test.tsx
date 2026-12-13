@@ -7,6 +7,7 @@ import { api } from "../../api/index.js";
 import { queryKeys } from "../../lib/queryKeys.js";
 import { notify } from "../../lib/toast.js";
 import { GlassToaster } from "../ui/Toast.js";
+import { toast } from "sonner";
 import type { PrioritizationSettings, PublicHabitat } from "../../types/index.js";
 import { HabitatSettingsDialog } from "./HabitatSettingsDialog.js";
 
@@ -33,8 +34,9 @@ let db: any;
 let habitats: any;
 let habitatId: string;
 let agentKey: string;
+let memberToken: string;
 let outsiderToken: string;
-let requests: Array<{ method: string; url: string; status: number }>;
+let requests: Array<{ method: string; url: string; status: number; body?: RequestInit["body"] }>;
 
 beforeEach(async () => {
   const [fastify, zod, jwt, auth, rules, habitatRoutes, errors, orgs, teams, members, agents, schema] =
@@ -77,19 +79,21 @@ beforeEach(async () => {
   await app.register(habitatRoutes.habitatRoutes, { prefix: "/api" });
   await app.ready();
 
-  localStorage.setItem("orcy_token", token("member"));
+  memberToken = token("member");
+  localStorage.setItem("orcy_token", memberToken);
   outsiderToken = token("outsider");
   requests = [];
   vi.stubGlobal("fetch", async (url: string, options: RequestInit) => {
     const method = options.method ?? "GET";
     const response = await app.inject({ method, url, headers: options.headers, payload: options.body });
-    requests.push({ method, url, status: response.statusCode });
+    requests.push({ method, url, status: response.statusCode, body: options.body });
     return new Response(response.body, { status: response.statusCode });
   });
 });
 
 afterEach(async () => {
   cleanup();
+  toast.dismiss();
   await app?.close();
   db?.closeDb();
   localStorage.clear();
@@ -153,7 +157,9 @@ describe("Habitat Prioritization persistence", () => {
     const before = habitats.getHabitatById(habitatId);
     await save();
     expect(await screen.findByText("Prioritization rules saved")).toBeTruthy();
-    expect(requests).toContainEqual({ method: "PUT", url: `/api/habitats/${habitatId}/rules`, status: 200 });
+    expect(requests).toContainEqual(expect.objectContaining({
+      method: "PUT", url: `/api/habitats/${habitatId}/rules`, status: 200,
+    }));
     expect(await api.habitats.getPrioritizationRules(habitatId)).toEqual({ rules: enabled });
     expect(habitats.getHabitatById(habitatId)).toEqual({
       ...before, updatedAt: expect.any(String), prioritizationSettings: enabled,
@@ -223,7 +229,62 @@ describe("Habitat Prioritization persistence", () => {
     expect(habitats.getHabitatById(habitatId).prioritizationSettings).toEqual(expected);
   });
 
-  it("keeps invalid and refused saves visible and preserves the row", async () => {
+  it("preserves edited rules and interval through a failed fallback refresh and retry", async () => {
+    habitats.updateHabitat(habitatId, { prioritizationSettings: null });
+    const { rules: defaults } = await api.habitats.getPrioritizationRules(habitatId);
+    const readRules = vi.spyOn(api.habitats, "getPrioritizationRules");
+    const client = mountSettings();
+    await openPrioritization();
+    await screen.findByRole("switch", { name: "Enable Prioritization Engine" });
+    const saveButton = button("Save Prioritization Rules");
+    expect(readRules).toHaveBeenCalledTimes(1);
+
+    const changedRules = [
+      { ...defaults.rules[0]!, name: "Edited fallback rule" },
+      ...defaults.rules.slice(1),
+    ];
+    const draftJson = JSON.stringify(changedRules);
+    fireEvent.change(interval(), { target: { value: "12" } });
+    fireEvent.click(button("Advanced Mode (JSON)"));
+    fireEvent.change(screen.getByTestId("prio-rules-editor"), { target: { value: draftJson } });
+
+    const queryKey = queryKeys.habitats.prioritizationRules(habitatId);
+    await act(async () => { await client.invalidateQueries({ queryKey }); });
+    expect(readRules).toHaveBeenCalledTimes(2);
+    expect(interval()).toHaveProperty("value", "12");
+    expect(screen.getByTestId("prio-rules-editor")).toHaveProperty("value", draftJson);
+
+    readRules.mockRejectedValueOnce(new Error("Fixture refresh unavailable"));
+    await act(async () => {
+      await client.invalidateQueries({ queryKey });
+    });
+    expect(await screen.findByText("Failed to load prioritization rules.")).toBeTruthy();
+    expect(saveButton).toHaveProperty("disabled", true);
+    expect(screen.queryByLabelText("Evaluate Interval (min)")).toBeNull();
+    expect(screen.queryByTestId("prio-rules-editor")).toBeNull();
+    fireEvent.click(saveButton);
+    expect(requests.filter(({ method }) => method === "PUT")).toEqual([]);
+    expect(habitats.getHabitatById(habitatId).prioritizationSettings).toBeNull();
+
+    fireEvent.click(button("Retry"));
+    await screen.findByLabelText("Evaluate Interval (min)");
+    expect(readRules).toHaveBeenCalledTimes(4);
+    expect(interval()).toHaveProperty("value", "12");
+    expect(screen.getByTestId("prio-rules-editor")).toHaveProperty("value", draftJson);
+    await save();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const expected = { ...defaults, evaluateIntervalMinutes: 12, rules: changedRules };
+    expect(requests.filter(({ method }) => method === "PUT").map((request) => ({
+      ...request, body: JSON.parse(String(request.body)),
+    }))).toEqual([{
+      method: "PUT", url: `/api/habitats/${habitatId}/rules`, status: 200,
+      body: expected,
+    }]);
+    expect(await api.habitats.getPrioritizationRules(habitatId)).toEqual({ rules: expected });
+    expect(habitats.getHabitatById(habitatId).prioritizationSettings).toEqual(expected);
+  });
+
+  it("keeps invalid and refused saves visible and retries the preserved draft", async () => {
     const success = vi.spyOn(notify, "success");
     mountSettings();
     await openPrioritization();
@@ -237,22 +298,29 @@ describe("Habitat Prioritization persistence", () => {
     fireEvent.change(interval(), { target: { value: "12" } });
     fireEvent.click(button("Advanced Mode (JSON)"));
     const editor = screen.getByTestId("prio-rules-editor");
-    fireEvent.change(editor, {
-      target: { value: JSON.stringify([{ ...initial.rules[0], action: { type: "unsupported" } }]) },
-    });
+    const invalidJson = JSON.stringify([{ ...initial.rules[0], action: { type: "unsupported" } }]);
+    fireEvent.change(editor, { target: { value: invalidJson } });
     await save();
     await waitFor(() => expect(requests.at(-1)?.status).toBe(400));
     expect(await screen.findByTestId("prio-validation-error")).toHaveProperty(
       "textContent", "Invalid rules payload",
     );
 
-    fireEvent.change(editor, { target: { value: JSON.stringify(initial.rules) } });
+    expect(interval()).toHaveProperty("value", "12");
+    expect(screen.getByTestId("prio-rules-editor")).toHaveProperty("value", invalidJson);
+    expect(habitats.getHabitatById(habitatId)).toEqual(before);
+
+    const changedRules = [{ ...initial.rules[0], name: "Edited rule after validation refusal" }];
+    const draftJson = JSON.stringify(changedRules);
+    fireEvent.change(editor, { target: { value: draftJson } });
     localStorage.setItem("orcy_token", outsiderToken);
     await save();
     await waitFor(() => expect(requests.at(-1)?.status).toBe(403));
     expect(await screen.findByTestId("prio-validation-error")).toHaveProperty(
       "textContent", "You do not have access to this habitat",
     );
+    expect(interval()).toHaveProperty("value", "12");
+    expect(screen.getByTestId("prio-rules-editor")).toHaveProperty("value", draftJson);
     expect(success).not.toHaveBeenCalled();
     expect(habitats.getHabitatById(habitatId)).toEqual(before);
 
@@ -262,5 +330,21 @@ describe("Habitat Prioritization persistence", () => {
     expect((await app.inject({ method: "PUT", url, headers, payload: { enabled: true } })).statusCode).toBe(401);
     expect((await app.inject({ method: "PUT", url, payload: { enabled: true } })).statusCode).toBe(401);
     expect(habitats.getHabitatById(habitatId)).toEqual(before);
+
+    localStorage.setItem("orcy_token", memberToken);
+    await save();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(success).toHaveBeenCalledExactlyOnceWith("Prioritization rules saved");
+    const expected = { ...initial, enabled: true, evaluateIntervalMinutes: 12, rules: changedRules };
+    const writes = requests.filter(({ method }) => method === "PUT");
+    expect(writes.map(({ status }) => status)).toEqual([400, 403, 200]);
+    expect(writes.slice(1).map((request) => ({
+      ...request, body: JSON.parse(String(request.body)),
+    }))).toEqual([403, 200].map((status) => ({
+      method: "PUT", url, status, body: expected,
+    })));
+    expect(habitats.getHabitatById(habitatId)).toEqual({
+      ...before, updatedAt: expect.any(String), prioritizationSettings: expected,
+    });
   });
 });

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { render, screen, fireEvent, cleanup } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, cleanup } from "@testing-library/react";
 import '@testing-library/jest-dom/vitest';
 import React from "react";
 import { Dialog, DialogTitle } from "./Dialog.js";
@@ -228,7 +228,7 @@ describe("Dialog — focus trap (Tab / Shift+Tab)", () => {
 });
 
 describe("Dialog — focus management on open", () => {
-  it("focuses the panel when no focusable children exist", () => {
+  it("focuses the panel when no focusable children exist", async () => {
     render(
       <Dialog open onClose={vi.fn()}>
         <DialogTitle>No focusables</DialogTitle>
@@ -236,16 +236,12 @@ describe("Dialog — focus management on open", () => {
       </Dialog>,
     );
     // The Dialog moves focus via requestAnimationFrame.
-    return new Promise<void>((resolve) => {
-      requestAnimationFrame(() => {
-        const dialog = screen.getByRole("dialog");
-        expect(document.activeElement).toBe(dialog);
-        resolve();
-      });
-    });
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveFocus();
   });
 
-  it("focuses the first focusable child when present", () => {
+  it("focuses the first focusable child when present", async () => {
     render(
       <Dialog open onClose={vi.fn()}>
         <DialogTitle>Has focusable</DialogTitle>
@@ -253,16 +249,12 @@ describe("Dialog — focus management on open", () => {
         <button data-testid="other">Other</button>
       </Dialog>,
     );
-    return new Promise<void>((resolve) => {
-      requestAnimationFrame(() => {
-        const primary = screen.getByTestId("primary");
-        expect(document.activeElement).toBe(primary);
-        resolve();
-      });
-    });
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    const primary = screen.getByTestId("primary");
+    expect(primary).toHaveFocus();
   });
 
-  it("restores focus to the triggering control when a single Dialog closes on Escape", () => {
+  it("restores focus to the triggering control when a single Dialog closes on Escape", async () => {
     function SingleHarness() {
       const [open, setOpen] = React.useState(false);
       return (
@@ -282,14 +274,16 @@ describe("Dialog — focus management on open", () => {
     const opener = screen.getByTestId("opener");
     opener.focus();
     fireEvent.click(opener);
-    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    const inside = screen.getByTestId("inside");
+    await waitFor(() => expect(inside).toHaveFocus());
 
-    fireEvent.keyDown(document, { key: "Escape" });
+    fireEvent.keyDown(inside, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(document.activeElement).toBe(opener);
+    expect(opener).toHaveFocus();
   });
 
-  it("closes only the nested Dialog on Escape, restores outer Dialog focus, then closes outer Dialog on next Escape", () => {
+  it("closes only the nested Dialog on Escape, restores outer Dialog focus, then closes outer Dialog on next Escape", async () => {
     function NestedDialogHarness() {
       const [outerOpen, setOuterOpen] = React.useState(false);
       const [innerOpen, setInnerOpen] = React.useState(false);
@@ -318,21 +312,22 @@ describe("Dialog — focus management on open", () => {
     fireEvent.click(pageTrigger);
 
     const innerTrigger = screen.getByTestId("inner-trigger");
-    innerTrigger.focus();
+    await waitFor(() => expect(innerTrigger).toHaveFocus());
     fireEvent.click(innerTrigger);
-    expect(screen.getByText("Inner Dialog")).toBeTruthy();
+    const innerAction = screen.getByTestId("inner-action");
+    await waitFor(() => expect(innerAction).toHaveFocus());
 
-    fireEvent.keyDown(document, { key: "Escape" });
+    fireEvent.keyDown(innerAction, { key: "Escape" });
     expect(screen.queryByText("Inner Dialog")).toBeNull();
     expect(screen.getByText("Outer Dialog")).toBeTruthy();
-    expect(document.activeElement).toBe(innerTrigger);
+    expect(innerTrigger).toHaveFocus();
 
-    fireEvent.keyDown(document, { key: "Escape" });
+    fireEvent.keyDown(innerTrigger, { key: "Escape" });
     expect(screen.queryByText("Outer Dialog")).toBeNull();
-    expect(document.activeElement).toBe(pageTrigger);
+    expect(pageTrigger).toHaveFocus();
   });
 
-  it("keeps initially-open nested Dialog topmost over its parent Dialog", () => {
+  it("keeps initially-open nested Dialog topmost over its parent Dialog", async () => {
     function InitiallyOpenNestedHarness() {
       const [outerOpen, setOuterOpen] = React.useState(true);
       const [innerOpen, setInnerOpen] = React.useState(true);
@@ -349,9 +344,10 @@ describe("Dialog — focus management on open", () => {
     }
 
     render(<InitiallyOpenNestedHarness />);
-    expect(screen.getByText("Inner Initial")).toBeTruthy();
+    const innerButton = screen.getByTestId("inner-btn");
+    await waitFor(() => expect(innerButton).toHaveFocus());
 
-    fireEvent.keyDown(document, { key: "Escape" });
+    fireEvent.keyDown(innerButton, { key: "Escape" });
     expect(screen.queryByText("Inner Initial")).toBeNull();
     expect(screen.getByText("Outer Initial")).toBeTruthy();
     expect(document.activeElement).toBe(screen.getByTestId("outer-btn"));
@@ -377,7 +373,7 @@ describe("Dialog — focus management on open", () => {
     expect(document.activeElement).toBe(screen.getByTestId("last"));
   });
 
-  it("falls back inside parent Dialog when a nested Dialog and its trigger unmount in the same commit", () => {
+  it("falls back inside parent Dialog when a nested Dialog and its trigger unmount in the same commit", async () => {
     function SameCommitTriggerUnmountHarness() {
       const [outerOpen, setOuterOpen] = React.useState(true);
       const [innerOpen, setInnerOpen] = React.useState(false);
@@ -409,9 +405,10 @@ describe("Dialog — focus management on open", () => {
     const trigger = screen.getByTestId("dynamic-trigger");
     trigger.focus();
     fireEvent.click(trigger);
-    expect(screen.getByText("Inner")).toBeTruthy();
+    const inside = screen.getByTestId("inner-close");
+    await waitFor(() => expect(inside).toHaveFocus());
 
-    fireEvent.keyDown(document, { key: "Escape" });
+    fireEvent.keyDown(inside, { key: "Escape" });
     expect(screen.queryByText("Inner")).toBeNull();
     expect(screen.queryByTestId("dynamic-trigger")).toBeNull();
     expect(document.activeElement).toBe(screen.getByTestId("outer-fallback"));

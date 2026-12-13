@@ -74,6 +74,9 @@ const mission = {
   updatedAt: "2024-01-01T00:00:00Z",
 };
 
+const sprintListPath = "/api/habitats/h1/sprints";
+const activeSprintPath = "/api/habitats/h1/sprints/active";
+
 function installServer(initial: SprintState) {
   const state = { sprint: { ...initial } };
   const requests: { method: string; url: string }[] = [];
@@ -114,9 +117,9 @@ function installServer(initial: SprintState) {
       if (url.includes("/api/auth/stream-token")) return respond({ token: "stream" });
       if (method === "GET" && url === "/api/habitats/h1")
         return respond({ habitat: { id: "h1", name: "Habitat One" }, columns: [], missions: [mission] });
-      if (method === "GET" && url === "/api/habitats/h1/sprints")
+      if (method === "GET" && url === sprintListPath)
         return maybeHold({ sprints: [{ ...state.sprint }] }) ?? respond({ sprints: [state.sprint] });
-      if (method === "GET" && url === "/api/habitats/h1/sprints/active")
+      if (method === "GET" && url === activeSprintPath)
         return (
           maybeHold({ sprint: state.sprint.status === "active" ? { ...state.sprint } : null }) ??
           respond({ sprint: state.sprint.status === "active" ? state.sprint : null })
@@ -158,10 +161,9 @@ function installServer(initial: SprintState) {
       });
     }),
   );
-  const fetches = (fragment: string) => requests.filter((r) => r.method === "GET" && r.url.includes(fragment)).length;
+  const fetches = (path: string) => requests.filter((r) => r.method === "GET" && r.url === path).length;
   return {
     state,
-    requests,
     fetches,
     holdSprintReads: () => {
       holdingSprintReads = true;
@@ -194,8 +196,8 @@ it("converges an open Sprint panel after a stream-only reconnect gap", async () 
   const { state, fetches } = installServer(makeSprint("active"));
   await renderOpenPanel();
   await waitFor(() => expect(Stream.instances).toHaveLength(1));
-  const listBefore = fetches("/sprints");
-  const activeBefore = fetches("/sprints/active");
+  const listBefore = fetches(sprintListPath);
+  const activeBefore = fetches(activeSprintPath);
 
   // Stream drops; a peer completes the sprint during the gap (no event reaches us).
   act(() => Stream.instances[0].emit("error"));
@@ -204,8 +206,8 @@ it("converges an open Sprint panel after a stream-only reconnect gap", async () 
   await waitFor(() => expect(Stream.instances).toHaveLength(2), { timeout: 2500 });
   act(() => Stream.instances[1].emit("open"));
 
-  await waitFor(() => expect(fetches("/sprints")).toBeGreaterThan(listBefore));
-  await waitFor(() => expect(fetches("/sprints/active")).toBeGreaterThan(activeBefore));
+  await waitFor(() => expect(fetches(sprintListPath)).toBeGreaterThan(listBefore));
+  await waitFor(() => expect(fetches(activeSprintPath)).toBeGreaterThan(activeBefore));
   await waitFor(() =>
     expect(screen.queryByRole("button", { name: "Complete sprint Sprint Alpha" })).toBeNull(),
   );
@@ -214,33 +216,33 @@ it("converges an open Sprint panel after a stream-only reconnect gap", async () 
 it("refreshes Sprint data when a stale Complete action is refused", async () => {
   const { state, fetches } = installServer(makeSprint("active"));
   await renderOpenPanel();
-  const listBefore = fetches("/sprints");
-  const activeBefore = fetches("/sprints/active");
+  const listBefore = fetches(sprintListPath);
+  const activeBefore = fetches(activeSprintPath);
 
   // A peer completed it first; our panel still shows the stale Complete action.
   state.sprint = { ...state.sprint, status: "completed" };
   fireEvent.click(screen.getByRole("button", { name: "Complete sprint Sprint Alpha" }));
 
   expect(await screen.findByText(/Sprint is already completed/)).toBeTruthy();
-  await waitFor(() => expect(fetches("/sprints")).toBeGreaterThan(listBefore));
-  await waitFor(() => expect(fetches("/sprints/active")).toBeGreaterThan(activeBefore));
+  await waitFor(() => expect(fetches(sprintListPath)).toBeGreaterThan(listBefore));
+  await waitFor(() => expect(fetches(activeSprintPath)).toBeGreaterThan(activeBefore));
   await waitFor(() =>
     expect(screen.queryByRole("button", { name: "Complete sprint Sprint Alpha" })).toBeNull(),
   );
 });
 
 it("does not let a pre-gap in-flight Sprint read satisfy the reconnect invalidation", async () => {
-  const { state, requests, holdSprintReads, releaseSprintReads } = installServer(makeSprint("active"));
-  const listFetches = () =>
-    requests.filter((r) => r.method === "GET" && r.url === "/api/habitats/h1/sprints").length;
+  const { state, fetches, holdSprintReads, releaseSprintReads } = installServer(makeSprint("active"));
   holdSprintReads();
   localStorage.setItem("orcy_token", "synthetic");
   history.replaceState({}, "", "/habitats/h1");
   render(<App />);
   fireEvent.click(await screen.findByRole("button", { name: /Open sprint management/ }));
   await waitFor(() => expect(Stream.instances).toHaveLength(1));
-  await waitFor(() => expect(listFetches()).toBe(1));
-  const heldListFetches = listFetches();
+  await waitFor(() => {
+    expect(fetches(sprintListPath)).toBe(1);
+    expect(fetches(activeSprintPath)).toBe(1);
+  });
 
   // Stream drops with the initial Sprint reads still in flight; a peer
   // completes the Sprint before those held responses are released.
@@ -253,7 +255,10 @@ it("does not let a pre-gap in-flight Sprint read satisfy the reconnect invalidat
   });
   releaseSprintReads();
 
-  await waitFor(() => expect(listFetches()).toBeGreaterThan(heldListFetches));
+  await waitFor(() => {
+    expect(fetches(sprintListPath)).toBeGreaterThan(1);
+    expect(fetches(activeSprintPath)).toBeGreaterThan(1);
+  });
   await screen.findByText("Completed");
   expect(screen.queryByRole("button", { name: "Complete sprint Sprint Alpha" })).toBeNull();
 });
@@ -262,7 +267,7 @@ it("still refreshes after a normally delivered sprint.completed event (control)"
   const { state, fetches } = installServer(makeSprint("active"));
   await renderOpenPanel();
   await waitFor(() => expect(Stream.instances).toHaveLength(1));
-  const listBefore = fetches("/sprints");
+  const listBefore = fetches(sprintListPath);
 
   state.sprint = { ...state.sprint, status: "completed" };
   act(() =>
@@ -272,7 +277,7 @@ it("still refreshes after a normally delivered sprint.completed event (control)"
     }),
   );
 
-  await waitFor(() => expect(fetches("/sprints")).toBeGreaterThan(listBefore));
+  await waitFor(() => expect(fetches(sprintListPath)).toBeGreaterThan(listBefore));
   await waitFor(() =>
     expect(screen.queryByRole("button", { name: "Complete sprint Sprint Alpha" })).toBeNull(),
   );

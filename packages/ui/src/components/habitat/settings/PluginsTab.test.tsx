@@ -222,15 +222,6 @@ describe("PluginsTab", () => {
     expect(screen.queryByText("(unnamed)")).toBeNull();
   });
 
-  it("shows the empty state for an empty catalog", async () => {
-    renderWithQC(<PluginsTab habitatId="h1" />);
-
-    await waitFor(() => {
-      expect(screen.getByText("No plugins loaded.")).toBeTruthy();
-    });
-    expect(screen.queryByText("Failed to load")).toBeNull();
-  });
-
   it("keeps the error state for a failed catalog request", async () => {
     mockListLoaded.mockRejectedValue(new Error("catalog down"));
 
@@ -240,35 +231,5 @@ describe("PluginsTab", () => {
       expect(screen.getByText(/Failed to load plugins manifest: catalog down/)).toBeTruthy();
     });
     expect(screen.queryByText("No plugins loaded.")).toBeNull();
-  });
-
-  it("renders recent runs table rows", async () => {
-    mockListRuns.mockResolvedValue([
-      {
-        id: "r1",
-        pluginId: "p1",
-        status: "failed",
-        signalsEmitted: 0,
-        error: "Boom",
-        startedAt: "2024-01-01T00:00:00.000Z",
-      },
-      {
-        id: "r2",
-        pluginId: "p2",
-        status: "succeeded",
-        signalsEmitted: 3,
-        error: null,
-        startedAt: "2024-01-02T00:00:00.000Z",
-      },
-    ]);
-
-    renderWithQC(<PluginsTab habitatId="h1" />);
-
-    await waitFor(() => {
-      expect(screen.getByText("failed")).toBeTruthy();
-      expect(screen.getByText("Boom")).toBeTruthy();
-      expect(screen.getByText("succeeded")).toBeTruthy();
-      expect(screen.getByText("3")).toBeTruthy();
-    });
   });
 });

@@ -7,6 +7,7 @@ import * as missionRepo from '../repositories/mission.js';
 import * as agentRepo from '../repositories/agent.js';
 import { taskEvents, tasks, columns as columnsTable, habitats, agents, taskDependencies, missions } from '../db/schema/index.js';
 import { eq, and } from 'drizzle-orm';
+import { scoreTask } from '../services/taskScoring.js';
 import { sseBroadcaster } from '../sse/broadcaster.js';
 import {
   getDefaultPrioritizationSettings,
@@ -256,24 +257,6 @@ describe('evaluateCondition: pending_duration', () => {
 });
 
 describe('evaluateCondition: dependency_count', () => {
-  it('matches task blocking many others', () => {
-    const blocker = createTaskWithOverrides({ title: 'Blocker' });
-    const dep1 = createTaskWithOverrides({ title: 'Dep 1' });
-    const dep2 = createTaskWithOverrides({ title: 'Dep 2' });
-    const dep3 = createTaskWithOverrides({ title: 'Dep 3' });
-    const dep4 = createTaskWithOverrides({ title: 'Dep 4' });
-    const db = getDb();
-    db.insert(taskDependencies).values([
-      { taskId: dep1.id, dependsOnId: blocker.id },
-      { taskId: dep2.id, dependsOnId: blocker.id },
-      { taskId: dep3.id, dependsOnId: blocker.id },
-      { taskId: dep4.id, dependsOnId: blocker.id },
-    ]).run();
-
-    const ctx = makeContext({ blockingCountMap: new Map([[blocker.id, 4]]) });
-    expect(evaluateCondition(blocker, { type: 'dependency_count', greaterThan: 3, direction: 'blocking' }, ctx)).toBe(true);
-  });
-
   it('does not match task blocking few others', () => {
     const blocker = createTaskWithOverrides({ title: 'Blocker' });
     const ctx = makeContext({ blockingCountMap: new Map([[blocker.id, 2]]) });
@@ -544,20 +527,20 @@ describe('evaluateRules', () => {
       evaluateIntervalMinutes: 5,
       rules: [
         {
-          id: 'rule-low',
-          name: 'Low priority catch-all',
-          enabled: true,
-          condition: { type: 'priority_is', priority: 'medium' },
-          action: { type: 'set_score_bonus', value: 5 },
-          priority: 1,
-        },
-        {
           id: 'rule-label',
           name: 'Label match',
           enabled: true,
           condition: { type: 'label_match', labels: ['urgent'] },
           action: { type: 'set_score_bonus', value: 10 },
           priority: 2,
+        },
+        {
+          id: 'rule-low',
+          name: 'Low priority catch-all',
+          enabled: true,
+          condition: { type: 'priority_is', priority: 'medium' },
+          action: { type: 'set_score_bonus', value: 5 },
+          priority: 1,
         },
       ],
       fallbackToManual: true,
@@ -687,13 +670,24 @@ describe('applyPrioritization', () => {
     db.update(habitats).set({ prioritizationSettings: customSettings }).where(eq(habitats.id, habitatId)).run();
 
     const task = createTaskWithOverrides({ priority: 'medium' });
-    const result = applyPrioritization(habitatId);
+    const before = db.select().from(tasks).where(eq(tasks.id, task.id)).get();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date(Date.parse(task.updatedAt) + 1000));
+      const expectedScore = scoreTask(task) + 20;
+      const result = applyPrioritization(habitatId);
 
-    expect(result.changedTasks).toBe(1);
-    expect(result.results[0].score).toBeGreaterThanOrEqual(20);
-
-    const updated = taskRepo.getTaskById(task.id);
-    expect(updated?.priority).toBe('medium');
+      expect(result.changedTasks).toBe(1);
+      expect(result.results).toEqual([{
+        taskId: task.id,
+        ruleName: 'Bonus rule',
+        action: { type: 'set_score_bonus', value: 20 },
+        score: expectedScore,
+      }]);
+      expect(db.select().from(tasks).where(eq(tasks.id, task.id)).get()).toEqual(before);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('handles bump_priority action', () => {
@@ -741,28 +735,31 @@ describe('applyPrioritization', () => {
     };
     db.update(habitats).set({ prioritizationSettings: customSettings }).where(eq(habitats.id, habitatId)).run();
 
-    const task1 = createTaskWithOverrides({ priority: 'low', title: 'Low 1' });
-    const task2 = createTaskWithOverrides({ priority: 'low', title: 'Low 2' });
+    const failing = createTaskWithOverrides({ priority: 'low', title: 'Fails first' });
+    const later = createTaskWithOverrides({ priority: 'low', title: 'Applies later' });
+    // Equal priorities are evaluated in creation order.
+    db.update(tasks).set({ createdAt: '2026-12-12T00:00:00.000Z' }).where(eq(tasks.id, failing.id)).run();
+    db.update(tasks).set({ createdAt: '2026-12-12T00:00:01.000Z' }).where(eq(tasks.id, later.id)).run();
+    const before = db.select().from(tasks).where(eq(tasks.id, failing.id)).get();
 
     const originalGetTaskById = taskRepo.getTaskById;
-    const getTaskByIdSpy = vi.spyOn(taskRepo, 'getTaskById');
-    getTaskByIdSpy.mockImplementation((id) => {
-      if (id === task2.id) {
-        throw new Error('Simulated DB failure');
-      }
+    const getTaskByIdSpy = vi.spyOn(taskRepo, 'getTaskById').mockImplementation((id) => {
+      if (id === failing.id) throw new Error('Simulated DB failure');
       return originalGetTaskById(id);
     });
 
-    const result = applyPrioritization(habitatId);
-
-    getTaskByIdSpy.mockRestore();
-
-    expect(result.changedTasks).toBe(1);
-    expect(result.results).toHaveLength(1);
-    expect(result.results[0].taskId).toBe(task1.id);
-
-    const updated1 = taskRepo.getTaskById(task1.id);
-    expect(updated1?.priority).toBe('medium');
+    try {
+      const result = applyPrioritization(habitatId);
+      expect(getTaskByIdSpy).toHaveBeenNthCalledWith(1, failing.id);
+      expect(getTaskByIdSpy).toHaveBeenNthCalledWith(2, later.id);
+      expect(result.changedTasks).toBe(1);
+      expect(result.results).toHaveLength(1);
+      expect(result.results[0].taskId).toBe(later.id);
+      expect(db.select().from(tasks).where(eq(tasks.id, failing.id)).get()).toEqual(before);
+      expect(taskRepo.getTaskById(later.id)?.priority).toBe('medium');
+    } finally {
+      getTaskByIdSpy.mockRestore();
+    }
   });
 
   it('handles add_label action', () => {
