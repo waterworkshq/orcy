@@ -28,6 +28,7 @@
  *
  * All HTTP transport is mocked (fetchValidated seam) — no external sends.
  */
+import { createHmac } from "node:crypto";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { closeDb, getDb, initTestDb } from "../db/index.js";
 import { webhookDeliveries, webhookSubscriptions } from "../db/schema/index.js";
@@ -92,6 +93,7 @@ const T_PLUS_10M = "2026-01-01T00:10:00.000Z";
 interface SeedOptions {
   deliveryId?: string;
   subscriptionId: string;
+  payload?: string;
   attempts?: number;
   nextRetryAt?: string | null;
   status?: "pending" | "success" | "failed";
@@ -108,7 +110,7 @@ function seedDeliveryRow(opts: SeedOptions): string {
       id,
       subscriptionId: opts.subscriptionId,
       eventType: "webhook.delivery",
-      payload: JSON.stringify({ id, event: "webhook.delivery", data: {} }),
+      payload: opts.payload ?? JSON.stringify({ id, event: "webhook.delivery", data: {} }),
       status: opts.status ?? "pending",
       attempts: opts.attempts ?? 0,
       createdAt: T0,
@@ -125,6 +127,7 @@ function seedSubscription(opts: {
   id?: string;
   enabled?: number;
   headers?: string;
+  secret?: string;
 }): string {
   const db = getDb();
   const id = opts.id ?? `sub-${Math.random().toString(36).slice(2)}`;
@@ -136,7 +139,7 @@ function seedSubscription(opts: {
       (id, habitat_id, name, url, secret, events, headers, format, enabled, created_at, updated_at)
     VALUES
       (${id}, NULL, 'Test subscription', 'https://receiver.example.test/hook',
-       'secret-value-for-signing', '[]', ${opts.headers ?? "{}"}, 'standard',
+       ${opts.secret ?? "secret-value-for-signing"}, '[]', ${opts.headers ?? "{}"}, 'standard',
        ${opts.enabled ?? 1}, ${T0}, ${T0})
   `);
   return id;
@@ -352,9 +355,15 @@ describe("webhook retry restoration discriminators", () => {
     );
   });
 
-  it("6. stable-id uncertain redelivery: lost owner after a successful remote send re-sends with the same delivery id", async () => {
-    const subId = seedSubscription({});
-    const deliveryId = seedDeliveryRow({ subscriptionId: subId, attempts: 0, nextRetryAt: null });
+  it("6. stable-id uncertain redelivery: lost owner after a successful remote send re-sends the same signed payload and delivery id", async () => {
+    const secret = "synthetic-retry-signing-secret";
+    const subId = seedSubscription({ secret });
+    // Whitespace and non-ASCII data make JSON reserialization observable.
+    const payload = '{ "event": "webhook.delivery", "data": { "message": "café" } }';
+    const deliveryId = seedDeliveryRow({ subscriptionId: subId, payload });
+    const storedPayload = getWebhookDeliveryById(deliveryId)!.payload;
+    expect(storedPayload).toBe(payload);
+    const signature = `sha256=${createHmac("sha256", secret).update(storedPayload, "utf8").digest("hex")}`;
 
     // Owner A claims reservation 1, performs the ACTUAL send (it succeeds
     // remotely), then dies before the outcome write.
@@ -368,8 +377,8 @@ describe("webhook retry restoration discriminators", () => {
     expect(claimA.acquired).toBe(true);
     await executeHttpRequest(
       "https://receiver.example.test/hook",
-      getWebhookDeliveryById(deliveryId)!.payload,
-      null,
+      storedPayload,
+      signature,
       {},
       deliveryId,
       "webhook.delivery",
@@ -377,6 +386,8 @@ describe("webhook retry restoration discriminators", () => {
     expect(transport.calls).toHaveLength(1);
     const firstId = transport.calls[0].headers["X-Kanban-Delivery"];
     expect(firstId).toBe(deliveryId);
+    expect(transport.calls[0].body).toBe(storedPayload);
+    expect(transport.calls[0].headers["X-Kanban-Signature"]).toBe(signature);
     // (crash — no recordFencedWebhookDeliveryOutcome)
 
     // After lease expiry the worker re-claims (reservation 2) and re-sends.
@@ -385,6 +396,8 @@ describe("webhook retry restoration discriminators", () => {
 
     expect(transport.calls).toHaveLength(2);
     expect(transport.calls[1].headers["X-Kanban-Delivery"]).toBe(firstId); // stable id
+    expect(transport.calls[1].body).toBe(storedPayload);
+    expect(transport.calls[1].headers["X-Kanban-Signature"]).toBe(signature);
     const row = getWebhookDeliveryById(deliveryId)!;
     expect(row.status).toBe("success");
     expect(row.attempts).toBe(2); // two reservations spent, budget 3 respected

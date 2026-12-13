@@ -106,6 +106,7 @@ function attemptsFor(deliveryId: string) {
 beforeEach(async () => {
   await initTestDb();
   vi.clearAllMocks();
+  mockedSlack.mockReset();
   mockedPlugin.mockResolvedValue(null);
 });
 afterEach(async () => {
@@ -190,7 +191,11 @@ describe("retry with backoff and exhaustion", () => {
     let unit = stateRepo.getUnitsForDelivery(delivery.id).find((u) => u.channelKey === "slack")!;
     expect(unit.state).toBe("cooldown");
     expect(unit.nextEligibleAt).toBe("2026-09-05T12:00:01.000Z");
-    expect(attemptsFor(delivery.id)[0]).toMatchObject({ status: "retry_scheduled", attempt: 1 });
+    expect(attemptsFor(delivery.id)[0]).toMatchObject({
+      status: "retry_scheduled",
+      attempt: 1,
+      nextRetryAt: "2026-09-05T12:00:01.000Z",
+    });
 
     // Not yet due: no resend, no extra attempt.
     await processNotificationQueue({ now: "2026-09-05T12:00:00.500Z" });
