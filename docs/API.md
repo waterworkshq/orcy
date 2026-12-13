@@ -534,6 +534,18 @@ Create a new Habitat from an export document or import manifest.
 **Request:** A legacy `HabitatExportData` payload (see `GET /habitats/:id/export`)
 or a v3 manifest with `mode: "new"`.
 
+Both import routes reserve native v3 manifests by their global `manifestId`.
+An exact retry by the original authenticated principal can reuse the existing
+receipt if the mode and canonical manifest digest match. Replacement retries
+must also name the original target Habitat. These checks apply to in-flight,
+rejected, and published attempts, including retries after a publication lease
+expires. A mismatch returns **409 `V3_IMPORT_ATTEMPT_CONFLICT`** without
+returning the stored receipt or changing import state.
+
+Receipt reuse requires current access to the replacement target or, for a
+published new import, to the Habitat that import created. Access denial returns
+`403` and a missing Habitat returns `404`.
+
 For legacy v1/v2 imports on both this route and `POST /habitats/:id/import`, the
 attempt identity combines the parsed legacy content, import mode, replacement
 target, and authenticated actor. Content is hashed in a canonical form with
@@ -630,6 +642,11 @@ with explicit IDs, then retry.
 Import an export document into an existing Habitat. Returns the same
 canonical shape as `POST /habitats/import`, and raises the request collection
 cap to 16,384 per collection in the same way.
+
+A v3 manifest ID can reserve only one import globally. A replacement retry may
+reuse the receipt only for the original target and principal, with current
+target access and the same manifest, as described under
+[`POST /habitats/import`](#post-habitatsimport).
 
 Use a served v3 manifest with `mode: "replacement"` for the supported portable
 round trip, including dependencies, checklist subtasks, and exact Task and
