@@ -42,8 +42,8 @@ function makeUser(role: "admin" | "editor" | "viewer") {
   return id;
 }
 
-function token(id: string, role: "admin" | "editor" | "viewer") {
-  return jwt.sign({ sub: id, username: id, role }, getJwtSecret(), {
+function token(id: string, role: "admin" | "editor" | "viewer", sessionVersion?: number) {
+  return jwt.sign({ sub: id, username: id, role, sessionVersion }, getJwtSecret(), {
     issuer: "orcy", expiresIn: "1h",
   });
 }
@@ -236,13 +236,23 @@ describe("current Team governor authority", () => {
     else getDb().update(users).set({ role: state }).where(eq(users.id, actorId)).run();
     const i = input(operation, f);
     const before = snapshot();
-    const denied = await send(i, oldToken);
+    // Deletion revokes the old credential before the route runs. A synthetic
+    // current-version claim separately exercises the persisted-user check.
+    if (state === "deleted") {
+      const revoked = await send(i, oldToken);
+      expect(revoked.statusCode).toBe(401);
+      expect(revoked.json()).toMatchObject({ code: "TOKEN_EXPIRED" });
+      expect(snapshot()).toEqual(before);
+    }
+    const currentToken = state === "deleted" ? token(actorId, "admin", 1) : oldToken;
+    const denied = await send(i, currentToken);
     expect(denied.statusCode).toBe(403);
     expect(denied.json()).toMatchObject({ code: "FORBIDDEN" });
     expect(snapshot()).toEqual(before);
     if (state === "deleted") getDb().insert(users).values({ id: actorId, username: actorId, passwordHash: "x", role: "admin" }).run();
     else getDb().update(users).set({ role: "admin" }).where(eq(users.id, actorId)).run();
-    expect((await send(i, oldToken)).statusCode).toBe(i.status);
+    if (state === "deleted") expect((await send(i, oldToken)).statusCode).toBe(401);
+    expect((await send(i, currentToken)).statusCode).toBe(i.status);
   });
 
   it.each(operations.flatMap(operation => (["owner", "admin"] as const).map(teamRole =>
@@ -382,7 +392,9 @@ describe("current Team governor authority", () => {
     expect(snapshot()).toEqual(before);
     if (change === "deleted") getDb().insert(users).values({ id: actorId, username: actorId, passwordHash: "x", role: "admin" }).run();
     else getDb().update(users).set({ role: "editor" }).where(eq(users.id, actorId)).run();
-    expect((await send(i, actorToken)).statusCode).toBe(i.status);
+    if (change === "deleted") expect((await send(i, actorToken)).statusCode).toBe(401);
+    const restored = change === "deleted" ? token(actorId, "admin", 1) : actorToken;
+    expect((await send(i, restored)).statusCode).toBe(i.status);
   });
 
 });
