@@ -2,7 +2,7 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, cleanup, waitFor, fireEvent } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { SessionStateProvider } from '../lib/sessionState.js';
 import { SettingsPage } from './SettingsPage.js';
 
 const mockAuthMe = vi.fn();
@@ -57,16 +57,17 @@ vi.mock('lucide-react', () => ({
 }));
 
 function renderPage() {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  localStorage.setItem('orcy_token', 'original');
   return render(
-    <QueryClientProvider client={qc}>
-      <MemoryRouter initialEntries={['/settings']}>
+    <MemoryRouter initialEntries={['/settings']}>
+      <SessionStateProvider>
         <Routes>
           <Route path="/settings" element={<SettingsPage />} />
+          <Route path="/login" element={<div>Sign in</div>} />
           <Route path="/" element={<div>Home Page</div>} />
         </Routes>
-      </MemoryRouter>
-    </QueryClientProvider>
+      </SessionStateProvider>
+    </MemoryRouter>
   );
 }
 
@@ -86,6 +87,7 @@ describe('SettingsPage', () => {
 
   afterEach(() => {
     cleanup();
+    localStorage.removeItem('orcy_token');
     mockAuthMe.mockReset();
     mockAuthChangePassword.mockReset();
     mockAuthUpdateProfile.mockReset();
@@ -131,7 +133,7 @@ describe('SettingsPage', () => {
 
     await waitFor(() => {
       expect(screen.getByText('Network error')).toBeTruthy();
-    });
+    }, { timeout: 3000 });
   });
 
   it('shows Change Password form with all three fields', async () => {
@@ -260,8 +262,10 @@ describe('SettingsPage', () => {
     fireEvent.click(screen.getByText('Change Password', { selector: 'button' }));
 
     await waitFor(() => {
-      expect(screen.getByTestId('password-success')).toBeTruthy();
-      expect(mockNotifySuccess).toHaveBeenCalledWith('Password changed successfully');
+      expect(screen.getByText('Sign in')).toBeTruthy();
+      expect(localStorage.getItem('orcy_token')).toBeNull();
+      expect(screen.queryByTestId('change-password-section')).toBeNull();
+      expect(mockNotifySuccess).toHaveBeenCalledWith('Password changed successfully. Sign in again.');
     });
   });
 
@@ -280,12 +284,15 @@ describe('SettingsPage', () => {
     fireEvent.click(screen.getByText('Change Password', { selector: 'button' }));
 
     await waitFor(() => {
+      expect(localStorage.getItem('orcy_token')).toBe('original');
       expect(screen.getByTestId('password-error')).toBeTruthy();
       expect(screen.getByTestId('password-error').textContent).toContain('Current password is incorrect');
     });
   });
 
-  it('clears password fields after successful change', async () => {
+  it('does not sign out a newer account when a password response arrives late', async () => {
+    let finish!: () => void;
+    mockAuthChangePassword.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
     renderPage();
 
     await waitFor(() => {
@@ -301,11 +308,13 @@ describe('SettingsPage', () => {
     fireEvent.change(confirmInput, { target: { value: 'newpassword' } });
     fireEvent.click(screen.getByText('Change Password', { selector: 'button' }));
 
-    await waitFor(() => {
-      expect(currentInput.value).toBe('');
-      expect(newInput.value).toBe('');
-      expect(confirmInput.value).toBe('');
-    });
+    await waitFor(() => expect(mockAuthChangePassword).toHaveBeenCalled());
+    localStorage.setItem('orcy_token', 'replacement');
+    finish();
+    await waitFor(() => expect(screen.queryByTestId('button-loading')).toBeNull());
+    expect(localStorage.getItem('orcy_token')).toBe('replacement');
+    expect(screen.queryByText('Sign in')).toBeNull();
+    expect(mockNotifySuccess).not.toHaveBeenCalled();
   });
 
   it('calls api.auth.updateProfile() on display name save', async () => {

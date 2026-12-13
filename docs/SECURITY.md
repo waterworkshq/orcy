@@ -118,7 +118,10 @@ earlier human session, including the one used to change the password, then
 requires fresh sign-in. A failed change leaves current sessions valid. Other
 accounts and nonhuman credentials are unaffected. Tokens issued before the
 upgrade count as version zero and continue to work until they expire or that
-account changes its password. The check also applies when recognizing the human
+account changes its password or is deleted. The migration cannot detect changes
+or deletions made before deployment. To revoke earlier sessions for an affected
+account, reset its password again after upgrading. A failed version lookup denies
+access. The check also applies when recognizing the human
 rate-limit tier. Complete the API upgrade before relying on this behavior.
 
 **Same-tab account state:** The browser retires its QueryClient on logout and successful login/registration, clears account-sensitive ephemeral state and the task modal, and preserves theme. Pending queries are cancelled and pending mutation cache callbacks remain attached to the retired client. Authentication epochs reject stale credential installations; server logout is best-effort and cannot remove a newer local credential when its response arrives. SSE effects and shared bulk selections check account liveness. Originating-account checks also prevent deferred Habitat creation, preference saves, OAuth polling and Task/clone publication continuations from issuing follow-up requests with a replacement account’s credential; late settings deletion cannot navigate the replacement account, and pending audit, Habitat and attachment responses cannot start browser downloads after retirement. Completion and error notifications from the guarded Habitat, Task publication/recovery/assignment, preference, integration and attachment/export operations are also suppressed after retirement, so their titles, result counts and private server error text do not reach the next account’s global notification surface. This boundary does not undo accepted server writes or synchronize logout across tabs; server authorization remains authoritative for each request.

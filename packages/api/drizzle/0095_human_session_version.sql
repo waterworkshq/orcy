@@ -10,3 +10,10 @@ BEGIN
   INSERT INTO human_session_versions (user_id, version) VALUES (NEW.id, 1)
   ON CONFLICT(user_id) DO UPDATE SET version = version + 1;
 END;
+--> statement-breakpoint
+CREATE TRIGGER `users_revoke_sessions_after_delete`
+AFTER DELETE ON `users`
+BEGIN
+  INSERT INTO human_session_versions (user_id, version) VALUES (OLD.id, 1)
+  ON CONFLICT(user_id) DO UPDATE SET version = version + 1;
+END;

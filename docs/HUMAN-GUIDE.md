@@ -69,7 +69,7 @@ Bookmarks and saved views preserve compatible Board and Table filters when you s
 ## Switching accounts
 
 Changing your password in Settings ends all of your current sessions, including
-the browser session used to change it. Return to sign-in and use the new
+the browser session used to change it. Settings returns you to sign-in. Use the new
 password on each browser or CLI where you want to keep working. An operator
 password reset has the same effect. A rejected change leaves your sessions
 valid.

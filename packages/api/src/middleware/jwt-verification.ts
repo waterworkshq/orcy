@@ -33,12 +33,17 @@ export interface JwtUser extends HumanSession {
 }
 
 export function isHumanSessionCurrent({ id, sessionVersion }: HumanSession): boolean {
-  const row = getDb()
-    .select({ version: humanSessionVersions.version })
-    .from(humanSessionVersions)
-    .where(eq(humanSessionVersions.userId, id))
-    .get();
-  return (row?.version ?? 0) === sessionVersion;
+  try {
+    const row = getDb()
+      .select({ version: humanSessionVersions.version })
+      .from(humanSessionVersions)
+      .where(eq(humanSessionVersions.userId, id))
+      .get();
+    return (row?.version ?? 0) === sessionVersion;
+  } catch {
+    // Failure to read the ledger cannot establish a current session.
+    return false;
+  }
 }
 
 export function issueHumanToken(

@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import bcrypt from "bcryptjs";
+import { eq, sql } from "drizzle-orm";
 import jwt from "jsonwebtoken";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeDb, getDb, initDb } from "../db/index.js";
@@ -102,6 +103,46 @@ afterEach(async () => {
 });
 
 describe("human session revocation", () => {
+  it("accepts a pre-upgrade token only until the first password rotation", async () => {
+    const current = await register();
+    const { sub, username, role } = jwt.decode(current) as jwt.JwtPayload;
+    const legacy = jwt.sign({ sub, username, role }, process.env.JWT_SECRET!, {
+      issuer: "orcy", expiresIn: "24h",
+    });
+    expect((await profile(legacy)).statusCode).toBe(200);
+    expect((await changePassword(current, ORIGINAL_PASSWORD, NEW_PASSWORD)).statusCode).toBe(200);
+    expect((await profile(legacy)).statusCode).toBe(401);
+  });
+
+  it("refuses human credentials without exposing session lookup failures", async () => {
+    const token = await register();
+    getDb().run(sql`DROP TABLE human_session_versions`);
+    for (const request of [profile, localActor, streamToken]) {
+      const response = await request(token);
+      expect(response.statusCode).toBe(401);
+      expect(response.json()).toMatchObject({ code: "TOKEN_EXPIRED" });
+      expect(response.body).not.toContain("human_session_versions");
+    }
+  });
+
+  it.each([false, true])("revokes the current session on deletion (rotated: %s)", async (rotate) => {
+    let token = await register();
+    if (rotate) {
+      expect((await changePassword(token, ORIGINAL_PASSWORD, NEW_PASSWORD)).statusCode).toBe(200);
+      token = (await signIn("first", NEW_PASSWORD)).json<{ token: string }>().token;
+    }
+    const id = (jwt.decode(token) as jwt.JwtPayload).sub!;
+    expect((await profile(token)).statusCode).toBe(200);
+    getDb().delete(users).where(eq(users.id, id)).run();
+    expect((await profile(token)).statusCode).toBe(401);
+    getDb().insert(users).values({
+      id, username: "replacement", passwordHash: bcrypt.hashSync(NEW_PASSWORD, 4),
+    }).run();
+    expect((await profile(token)).statusCode).toBe(401);
+    const replacement = (await signIn("replacement", NEW_PASSWORD)).json<{ token: string }>().token;
+    expect((await profile(replacement)).statusCode).toBe(200);
+  });
+
   it("revokes both earlier sign-ins, derived tokens and active deliveries in the same JWT second", async () => {
     const now = Date.now();
     vi.useFakeTimers({ toFake: ["Date"] });

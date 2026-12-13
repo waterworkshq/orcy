@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Link } from 'react-router-dom';
+import { useAccountSession } from '../lib/sessionState.js';
+import { Link, useNavigate } from 'react-router-dom';
 import { api } from '../api/index.js';
 import { Button } from '../components/ui/Button.js';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/Card.js';
@@ -20,7 +21,8 @@ export function SettingsPage() {
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [passwordError, setPasswordError] = useState<string | null>(null);
-  const [passwordSuccess, setPasswordSuccess] = useState(false);
+  const session = useAccountSession();
+  const navigate = useNavigate();
 
   const [displayNameInput, setDisplayNameInput] = useState('');
   const [nameError, setNameError] = useState<string | null>(null);
@@ -37,16 +39,17 @@ export function SettingsPage() {
   }, [currentUser]);
 
   const changePasswordMutation = useMutation({
+    onMutate: () => localStorage.getItem('orcy_token'),
     mutationFn: (data: { currentPassword: string; newPassword: string }) =>
       api.auth.changePassword(data),
-    onSuccess: () => {
-      setPasswordSuccess(true);
-      setCurrentPassword('');
-      setNewPassword('');
-      setConfirmPassword('');
-      notify.success('Password changed successfully');
+    onSuccess: (_result, _data, token) => {
+      if (!session.isActive() || token !== localStorage.getItem('orcy_token')) return;
+      session.logout();
+      navigate('/login', { replace: true });
+      notify.success('Password changed successfully. Sign in again.');
     },
-    onError: (err: Error) => {
+    onError: (err: Error, _data, token) => {
+      if (!session.isActive() || token !== localStorage.getItem('orcy_token')) return;
       setPasswordError(err.message);
     },
   });
@@ -67,7 +70,6 @@ export function SettingsPage() {
   function handlePasswordSubmit(e: React.FormEvent) {
     e.preventDefault();
     setPasswordError(null);
-    setPasswordSuccess(false);
 
     if (newPassword.length < MIN_PASSWORD_LENGTH) {
       setPasswordError(`New password must be at least ${MIN_PASSWORD_LENGTH} characters`);
@@ -183,12 +185,6 @@ export function SettingsPage() {
                   {passwordError && (
                     <p className="text-sm text-error font-body" data-testid="password-error">
                       {passwordError}
-                    </p>
-                  )}
-
-                  {passwordSuccess && (
-                    <p className="text-sm text-[var(--badge-done)] font-body" data-testid="password-success">
-                      Password changed successfully.
                     </p>
                   )}
 
