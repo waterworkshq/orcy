@@ -272,6 +272,22 @@ describe("T3C happy path — full aggregate committed atomically", () => {
       requestedAssigneeId: "agent-happy",
     });
     if (prepared.outcome !== "prepared") throw new Error("prep failed");
+    const readMarkers = () => getDb()
+      .select({
+        missionId: missionRecalculationMarkers.missionId,
+        reason: missionRecalculationMarkers.reason,
+        state: missionRecalculationMarkers.state,
+      })
+      .from(missionRecalculationMarkers)
+      .all();
+    expect(missionId).not.toBe("task-happy");
+    const readPublishedTask = () => getDb()
+      .select({ id: tasks.id, missionId: tasks.missionId })
+      .from(tasks)
+      .where(eq(tasks.id, "task-happy"))
+      .get();
+    expect(readMarkers()).toEqual([]);
+    expect(readPublishedTask()).toBeUndefined();
     seedAttempt("attempt-happy");
     governTaskPublication({
       attemptId: "attempt-happy",
@@ -323,8 +339,10 @@ describe("T3C happy path — full aggregate committed atomically", () => {
     expect(p.reservation!.deadline).toBe("2099-01-01T00:00:00.000Z");
     expect(p.reservation!.state).toBe("active");
 
-    // Recalc marker intent.
+    // The committed marker targets the Mission. Exact equality also excludes a Task-keyed row.
     expect(p.recalculationMarker.missionId).toBe(missionId);
+    expect(readPublishedTask()).toEqual({ id: "task-happy", missionId });
+    expect(readMarkers()).toEqual([{ missionId, reason: "task_published", state: "pending" }]);
 
     // Checkpoint transitioned to published_pending_observation.
     expect(p.checkpoint.outcome).toBe("transitioned");

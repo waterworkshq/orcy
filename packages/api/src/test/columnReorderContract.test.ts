@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import { createHabitat } from "../repositories/habitat.js";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
@@ -113,9 +114,10 @@ function row(id: string, habitatId: string, order: number): Row {
   return { id, habitat_id: habitatId, name: id.toUpperCase(), order };
 }
 
-async function seedRealFixture() {
+async function seedRealFixture(native = false) {
   realDb = await vi.importActual<typeof import("../db/index.js")>("../db/index.js");
-  await realDb.initTestDb();
+  if (native) await realDb.initDb(":memory:");
+  else await realDb.initTestDb();
   const { id: habitatId } = createHabitat({ name: "Repository tests" });
   return habitatId;
 }
@@ -211,6 +213,48 @@ describe("columnRepo.reorderColumns — atomic OCC contract (mocked drizzle)", (
     const desired = original.toReversed();
     expect(reorderColumns(habitatId, original, desired).success).toBe(true);
     expect(getColumnsByHabitatId(habitatId).map(column => column.id)).toEqual(desired);
+  });
+
+  it("rolls back every column when the second final order write fails", async () => {
+    const habitatId = await seedRealFixture(true);
+    const original = ["Todo", "In Progress", "Review", "Done"].map((name, order) =>
+      createColumn({ habitatId, name, order }).id,
+    );
+    const desired = original.toReversed();
+    const readOrders = () =>
+      getColumnsByHabitatId(habitatId).map(({ id, order }) => ({ id, order }));
+    const before = readOrders();
+    expect(before).toEqual(original.map((id, order) => ({ id, order })));
+
+    const db = realDb!.getDb();
+    db.run(sql`
+      CREATE TEMP TRIGGER reject_second_final_order
+      BEFORE UPDATE OF "order" ON columns
+      WHEN OLD."order" < 0 AND NEW."order" = 1
+        AND EXISTS (
+          SELECT 1 FROM columns WHERE habitat_id = NEW.habitat_id AND "order" = 0
+        )
+      BEGIN
+        SELECT RAISE(ABORT, 'constraint: second final column order rejected');
+      END
+    `);
+    let error: unknown;
+    try {
+      reorderColumns(habitatId, original, desired);
+    } catch (caught) {
+      error = caught;
+    } finally {
+      db.run(sql`DROP TRIGGER reject_second_final_order`);
+    }
+    expect(readOrders()).toEqual(before);
+    expect(error).toMatchObject({
+      cause: expect.objectContaining({
+        message: expect.stringContaining("second final column order rejected"),
+      }),
+    });
+
+    expect(reorderColumns(habitatId, original, desired).success).toBe(true);
+    expect(readOrders()).toEqual(desired.map((id, order) => ({ id, order })));
   });
 
   it("validates membership before opening the transaction (foreign column rejected even with matching length)", () => {

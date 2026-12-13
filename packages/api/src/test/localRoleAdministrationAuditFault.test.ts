@@ -28,13 +28,15 @@
  * so the assertion is not tautological.
  */
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { v4 as uuid } from "uuid";
 import { getDb, closeDb, initTestDb } from "../db/index.js";
 import {
   governanceAudit,
   governanceScopes,
   habitats,
+  missions,
+  tasks,
   organizations,
   roleAssignments,
   roleDefinitions,
@@ -42,6 +44,10 @@ import {
   teams,
   users,
 } from "../db/schema/index.js";
+import { createColumn } from "../repositories/column.js";
+import { createMission } from "../repositories/mission.js";
+import { createTask } from "../repositories/taskCrud.js";
+import { materializeScopeWithClient } from "../repositories/roleFoundation.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as teamMemberRepo from "../repositories/teamMember.js";
 import * as agentRepo from "../repositories/agent.js";
@@ -365,6 +371,93 @@ describe("R2 — audit-fault rollback through REAL governance commands", () => {
     expect(getDb().select().from(governanceScopes).all().length).toBe(beforeScopes);
     expect(getDb().select().from(governanceAudit).all().length).toBe(beforeAudit);
   }, 30_000);
+
+  it("rolls back descendant custody when the final Habitat DELETE fails", () => {
+    const db = getDb();
+    db.run(sql`PRAGMA foreign_keys = ON`);
+    const column = createColumn({ habitatId, name: "Todo", order: 0 });
+    const mission = createMission({
+      habitatId, columnId: column.id, title: "Retained Mission", createdBy: ownerId,
+    });
+    const task = createTask({ missionId: mission.id, title: "Retained Task", createdBy: ownerId });
+    materializeScopeWithClient(db, "mission", mission.id);
+    materializeScopeWithClient(db, "task", task.id);
+
+    const { definition } = createCustomDefinition({
+      actorUserId: ownerId,
+      scopeKind: "habitat",
+      scopeId: habitatId,
+      scopeIncarnation: 1,
+      expectedScopeVersion: 1,
+      name: "Local reviewer",
+      permissions: ["review.assign"],
+    });
+    const grant = createAssignment({
+      actorUserId: ownerId,
+      principalType: "agent",
+      principalId: makeAgent(),
+      revisionId: firstRevisionId(definition.id),
+      scopeKind: "habitat",
+      scopeId: habitatId,
+      scopeIncarnation: 1,
+      expectedScopeVersion: scopeVersion("habitat", habitatId)!,
+    });
+    const readState = () => ({
+      habitat: db.select().from(habitats).where(eq(habitats.id, habitatId)).get(),
+      mission: db.select().from(missions).where(eq(missions.id, mission.id)).get(),
+      task: db.select().from(tasks).where(eq(tasks.id, task.id)).get(),
+      scopes: db.select().from(governanceScopes).orderBy(governanceScopes.scopeId).all(),
+      definition: db.select().from(roleDefinitions).where(eq(roleDefinitions.id, definition.id)).get(),
+      grant: db.select().from(roleAssignments).where(eq(roleAssignments.id, grant.id)).get(),
+      audit: db.select().from(governanceAudit).orderBy(governanceAudit.id).all(),
+    });
+    const before = readState();
+    expect(before.scopes).toEqual(expect.arrayContaining(
+      [habitatId, mission.id, task.id].map((scopeId) =>
+        expect.objectContaining({ scopeId, retiredAt: null }),
+      ),
+    ));
+    expect(before.definition?.retiredAt).toBeNull();
+    expect(before.grant?.revokedAt).toBeNull();
+
+    db.run(sql`
+      CREATE TEMP TRIGGER reject_final_habitat_delete BEFORE DELETE ON habitats
+      BEGIN
+        SELECT RAISE(ABORT, 'final Habitat delete rejected');
+      END
+    `);
+    let error: unknown;
+    try {
+      deleteHabitat(habitatId, { actorType: "human", actorId: ownerId });
+    } catch (caught) {
+      error = caught;
+    } finally {
+      db.run(sql`DROP TRIGGER reject_final_habitat_delete`);
+    }
+    expect(readState()).toEqual(before);
+    expect(error).toMatchObject({
+      cause: expect.objectContaining({ message: expect.stringContaining("final Habitat delete rejected") }),
+    });
+
+    deleteHabitat(habitatId, { actorType: "human", actorId: ownerId });
+    const after = readState();
+    expect(after.habitat).toBeUndefined();
+    expect(after.mission).toBeUndefined();
+    expect(after.task).toBeUndefined();
+    expect(after.definition?.retiredAt).toEqual(expect.any(String));
+    expect(after.grant?.revokedAt).toEqual(expect.any(String));
+    for (const scopeId of [habitatId, mission.id, task.id]) {
+      const original = before.scopes.find((scope) => scope.scopeId === scopeId)!;
+      expect(after.scopes).toContainEqual({
+        ...original, version: original.version + 1, retiredAt: expect.any(String),
+      });
+    }
+    expect(after.audit).toEqual(expect.arrayContaining(
+      ["habitat", "mission", "task"].map((scope) =>
+        expect.objectContaining({ operation: `${scope}.custody_retired` }),
+      ),
+    ));
+  });
 
   it("positive control: with the fault disarmed the SAME command commits every write (the wrapper is not vacuously throwing)", () => {
     // Guards against a proof that passes because the command throws for some
