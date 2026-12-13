@@ -2,6 +2,7 @@ import React, { useLayoutEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { ScheduledTasksList } from './ScheduledTasksList.js';
 import { ScheduledTaskForm, type ScheduledTaskFormData } from './ScheduledTaskForm.js';
+import { Button } from '../../ui/Button.js';
 import { api } from '../../../api/index.js';
 import { ApiError } from '../../../api/transport.js';
 import { notify } from '../../../lib/toast.js';
@@ -25,7 +26,12 @@ function ScheduledTasksView({ habitatId, credential }: ScheduledTasksTabProps & 
     return () => { active.current = false; };
   }, []);
   const isCurrentView = () => active.current && localStorage.getItem('orcy_token') === credential;
-  const { data: scheduledTasksData, isLoading: loading } = useScheduledTasks(habitatId);
+  const {
+    data: scheduledTasksData,
+    isLoading: loading,
+    isError: scheduledTasksError,
+    refetch: retryScheduledTasks,
+  } = useScheduledTasks(habitatId);
   const { data: templatesData } = useTemplates(habitatId);
   const qc = useQueryClient();
 
@@ -180,18 +186,28 @@ function ScheduledTasksView({ habitatId, credential }: ScheduledTasksTabProps & 
           onCancel={closeForm}
         />
       ) : (
-        <ScheduledTasksList
-          scheduledTasks={scheduledTasks}
-          loading={loading}
-          runningId={null}
-          runningIds={runningIds}
-          retryIds={retryIds}
-          onToggle={handleToggle}
-          onRun={handleRun}
-          onDelete={handleDelete}
-          onEdit={(task) => openForm(task)}
-          onAdd={() => openForm()}
-        />
+        <>
+          {scheduledTasksError && !scheduledTasksData && (
+            <div role="alert" className="rounded border border-border p-3 text-sm space-y-2">
+              <p>Scheduled tasks unavailable.</p>
+              <Button onClick={() => void retryScheduledTasks()}>Retry scheduled tasks</Button>
+            </div>
+          )}
+          {(loading || scheduledTasksData) && (
+            <ScheduledTasksList
+              scheduledTasks={scheduledTasks}
+              loading={loading}
+              runningId={null}
+              runningIds={runningIds}
+              retryIds={retryIds}
+              onToggle={handleToggle}
+              onRun={handleRun}
+              onDelete={handleDelete}
+              onEdit={(task) => openForm(task)}
+              onAdd={() => openForm()}
+            />
+          )}
+        </>
       )}
     </div>
   );

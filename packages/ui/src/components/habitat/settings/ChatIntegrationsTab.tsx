@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { ChatIntegrationForm } from './ChatIntegrationForm.js';
 import { ChatIntegrationList } from './ChatIntegrationList.js';
+import { Button } from '../../ui/Button.js';
 import { api } from '../../../api/index.js';
 import { notify } from '../../../lib/toast.js';
 import { useChatIntegrations } from '../../../lib/useHabitatData.js';
@@ -13,7 +14,12 @@ interface ChatIntegrationsTabProps {
 }
 
 export function ChatIntegrationsTab({ habitatId }: ChatIntegrationsTabProps) {
-  const { data: chatIntegrations = [], isLoading: chatLoading } = useChatIntegrations(habitatId);
+  const {
+    data: chatIntegrations,
+    isLoading: chatLoading,
+    isError: chatError,
+    refetch: retryChatIntegrations,
+  } = useChatIntegrations(habitatId);
   const [chatSaving, setChatSaving] = useState(false);
   const [chatFormOpen, setChatFormOpen] = useState(false);
   const [chatEditIntegration, setChatEditIntegration] = useState<ChatIntegration | null>(null);
@@ -117,16 +123,26 @@ export function ChatIntegrationsTab({ habitatId }: ChatIntegrationsTabProps) {
           onCancel={resetChatForm}
         />
       ) : (
-        <ChatIntegrationList
-          integrations={chatIntegrations}
-          testing={chatTesting}
-          onTest={handleTestChatIntegration}
-          onEdit={(integration) => openChatForm(integration)}
-          onDelete={handleDeleteChatIntegration}
-          onToggle={handleToggleChatIntegration}
-          onAdd={() => openChatForm()}
-          loading={chatLoading}
-        />
+        <>
+          {chatError && !chatIntegrations && (
+            <div role="alert" className="rounded border border-border p-3 text-sm space-y-2">
+              <p>Chat integrations unavailable.</p>
+              <Button onClick={() => void retryChatIntegrations()}>Retry chat integrations</Button>
+            </div>
+          )}
+          {(chatLoading || chatIntegrations) && (
+            <ChatIntegrationList
+              integrations={chatIntegrations ?? []}
+              testing={chatTesting}
+              onTest={handleTestChatIntegration}
+              onEdit={(integration) => openChatForm(integration)}
+              onDelete={handleDeleteChatIntegration}
+              onToggle={handleToggleChatIntegration}
+              onAdd={() => openChatForm()}
+              loading={chatLoading}
+            />
+          )}
+        </>
       )}
     </div>
   );

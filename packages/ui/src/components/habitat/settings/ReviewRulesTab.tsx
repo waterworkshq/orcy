@@ -58,7 +58,12 @@ export function ReviewRulesTab({ habitatId }: ReviewRulesTabProps) {
   const [form, setForm] = useState<RuleFormData>(DEFAULT_FORM);
   const [deleteId, setDeleteId] = useState<string | null>(null);
 
-  const { data: rules = [], isLoading: loading } = useQuery({
+  const {
+    data: rules,
+    isLoading: loading,
+    isError: rulesError,
+    refetch: retryRules,
+  } = useQuery({
     queryKey: queryKeys.reviewRules.list(habitatId),
     queryFn: () => api.reviewRules.list(habitatId).then((r) => r.reviewRules),
     enabled: !!habitatId,
@@ -195,14 +200,23 @@ export function ReviewRulesTab({ habitatId }: ReviewRulesTabProps) {
             Configure automatic reviewer assignment when tasks are submitted
           </p>
         </div>
-        {editingId !== "new" && (
+        {rules && editingId !== "new" && (
           <Button onClick={startCreate} disabled={saving}>
             Add Rule
           </Button>
         )}
       </div>
 
-      {rules.length === 0 && editingId !== "new" && (
+      {rulesError && !rules && (
+        <div role="alert" className="rounded border border-border p-3 text-sm space-y-2">
+          <p>Review rules unavailable.</p>
+          <Button onClick={() => void retryRules()}>Retry review rules</Button>
+        </div>
+      )}
+
+      {rules && (
+        <>
+          {rules.length === 0 && editingId !== "new" && (
         <div className="rounded border border-border p-6 text-center">
           <p className="text-sm text-muted-foreground">
             No review rules configured. Tasks will be approved without review.
@@ -280,6 +294,8 @@ export function ReviewRulesTab({ habitatId }: ReviewRulesTabProps) {
             </div>
           </div>
         </div>
+      )}
+        </>
       )}
 
       <details className="border border-border rounded-md">
