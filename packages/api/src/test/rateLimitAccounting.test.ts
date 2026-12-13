@@ -50,6 +50,25 @@ describe("rate limit accounting", () => {
     await expect(account(91)).rejects.toMatchObject({ statusCode: 429 });
   });
 
+  it.each([true, false])("groups IPv6 addresses by /64 and preserves IPv4 identity (presented: %s)", async presented => {
+    const app = Fastify();
+    app.get("/api/v1/fixture", { preHandler: perAgentRateLimit }, async () => ({ ok: true }));
+    const remaining = async (remoteAddress: string) => (await app.inject({
+      method: "GET", url: "/api/v1/fixture", remoteAddress,
+      headers: presented ? { authorization: "invalid" } : {},
+    })).headers["x-ratelimit-remaining"];
+    try {
+      expect(await remaining("2001:db8:1234:5::1")).toBe("59");
+      expect(await remaining("2001:0DB8:1234:0005:ffff::2")).toBe("58");
+      expect(await remaining("2001:db8:1234:6::1")).toBe("59");
+      expect(await remaining("::ffff:192.0.2.120")).toBe("59");
+      expect(await remaining("192.0.2.120")).toBe("58");
+      expect(await remaining("::ffff:c000:279")).toBe("59");
+    } finally {
+      await app.close();
+    }
+  });
+
   it.each([
     { name: "the default", trustProxy: false, peer: "192.0.2.90", remaining: "58" },
     { name: "an untrusted peer", trustProxy: "192.0.2.93", peer: "192.0.2.91", remaining: "58" },

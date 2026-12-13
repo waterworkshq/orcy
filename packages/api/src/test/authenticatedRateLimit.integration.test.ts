@@ -17,6 +17,7 @@ import * as missionRepo from "../repositories/mission.js";
 import * as orgRepo from "../repositories/organization.js";
 import * as taskRepo from "../repositories/taskCrud.js";
 import * as teamRepo from "../repositories/team.js";
+import { createManualInvite } from "../services/remoteInviteService.js";
 import * as agentService from "../services/agentService.js";
 
 const PREFIXES = ["/api/v1", "/api"] as const;
@@ -486,6 +487,49 @@ describe("authenticated local API rate limits", () => {
     });
     expect(response.statusCode).toBe(201);
     expectHeaders(response, 60, 59);
+  });
+
+  it("accounts for presence by verified session even when the address pool is exhausted", async () => {
+    const human = humanToken();
+    const habitat = habitatRepo.createHabitat({ name: "Presence quota" });
+    const remoteAddress = "192.0.2.105";
+    for (let i = 0; i < 60; i++) {
+      expect((await listAgents("/api", bearer("invalid"), remoteAddress)).statusCode).toBe(401);
+    }
+    const response = await inject({
+      method: "POST", url: "/sse/presence/heartbeat", remoteAddress,
+      headers: { ...bearer(human), "x-agent-api-key": "ignored" },
+      payload: { sessionId: "test", habitatId: habitat.id },
+    });
+    expect(response.statusCode).toBe(200);
+    expectHeaders(response, 60, 59);
+    expectHeaders(await listAgents("/api/v1", bearer(human), remoteAddress), 500, 498);
+  });
+
+  it("keeps pending, invalid and expired invite requests separate from login", async () => {
+    const habitat = habitatRepo.createHabitat({ name: "Invite quota" });
+    const issue = (expiresAt?: string) => createManualInvite({
+      habitatId: habitat.id, baselineStanding: "remote_observer", invitedBy: "fixture", expiresAt,
+    }).oneTimeToken;
+    const token = issue();
+    const expired = issue(new Date(Date.now() - 60_000).toISOString());
+    const remoteAddress = "192.0.2.106";
+    const preview = (prefix: string, value: string) => inject({
+      method: "POST", url: `${prefix}/shared/invites/preview`, remoteAddress,
+      headers: { "x-orcy-invite-token": value },
+    });
+    const invalid = await preview("/api", "invalid");
+    expect(invalid.statusCode).toBe(400);
+    expectHeaders(invalid, 60, 59);
+    const stale = await preview("/api/v1", expired);
+    expect(stale.statusCode).toBe(400);
+    expectHeaders(stale, 60, 58);
+    for (const prefix of PREFIXES) {
+      const valid = await preview(prefix, token);
+      expect(valid.statusCode).toBe(200);
+      expectHeaders(valid, 60, prefix === "/api/v1" ? 59 : 58);
+    }
+    expectHeaders(await listAgents("/api", {}, remoteAddress), 60, 59);
   });
 
   it("keeps SSE at the fallback tier while plugin routes use role tiers", async () => {

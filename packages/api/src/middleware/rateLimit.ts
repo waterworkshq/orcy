@@ -1,11 +1,13 @@
 import { createHash } from 'node:crypto';
+import ipaddr from 'ipaddr.js';
 import type { FastifyRequest, FastifyReply } from 'fastify';
 import { getDb } from '../db/index.js';
 import { agents } from '../db/schema/index.js';
 import { eq } from 'drizzle-orm';
 import { logger } from '../lib/logger.js';
 import { MAX_AGENT_RATE_LIMIT } from '../models/schemas.js';
-import { rateLimited } from '../errors.js';
+import { AppError, rateLimited } from '../errors.js';
+import { lookupManualInviteByToken, previewInvite } from '../services/remoteInviteService.js';
 import * as agentService from '../services/agentService.js';
 import { getDaemonByTokenHash } from '../repositories/daemon.js';
 import { hashDaemonToken } from '../lib/daemonToken.js';
@@ -83,6 +85,13 @@ function getBearerKey(request: FastifyRequest, now: number): string | undefined 
   return key;
 }
 
+function addressKey(ip: string): string {
+  if (!ipaddr.IPv6.isValid(ip)) return ip;
+  const address = ipaddr.IPv6.parse(ip);
+  if (address.isIPv4MappedAddress()) return address.toIPv4Address().toString();
+  return address.parts.slice(0, 4).map(part => part.toString(16)).join(':') + '::/64';
+}
+
 function hasPresentedCredential(request: FastifyRequest): boolean {
   const headers = request.headers;
   return headers.authorization !== undefined ||
@@ -90,6 +99,7 @@ function hasPresentedCredential(request: FastifyRequest): boolean {
     headers['x-daemon-token'] !== undefined ||
     headers['x-registration-token'] !== undefined ||
     headers['x-orcy-remote-key'] !== undefined ||
+    headers['x-orcy-invite-token'] !== undefined ||
     (resolveEffectiveAuthPolicy(request.routeOptions?.config) === 'realtime' &&
       (request.query as { token?: unknown } | undefined)?.token !== undefined);
 }
@@ -99,18 +109,16 @@ function classify(request: FastifyRequest, now: number): RateClassification | un
     if (request.agent) {
       return { key: `agent:${request.agent.id}`, limit: getAgentRateLimit(request.agent.id) };
     }
-    if (request.user) {
-      return { key: `human-id:${request.user.id}`, limit: DEFAULT_HUMAN_LIMIT };
-    }
 
     // Read-only classification follows the guard's credential precedence and
     // leaves admission, request decoration, and authorization to that guard.
     const policy = resolveEffectiveAuthPolicy(request.routeOptions?.config);
     const url = request.routeOptions?.url ?? '';
     const local = url === '/api' || url.startsWith('/api/');
-    const realtime = url.startsWith('/sse/') && policy === 'realtime' &&
+    const sse = url.startsWith('/sse/');
+    const realtime = sse && policy === 'realtime' &&
       !request.headers['x-orcy-remote-key'];
-    if (!local && !realtime) return undefined;
+    if (!local && !realtime && !(sse && policy === 'human')) return undefined;
 
     const apiKey = request.headers['x-agent-api-key'];
     if ((policy === 'agent' || policy === 'local_actor' || realtime) && apiKey) {
@@ -123,7 +131,20 @@ function classify(request: FastifyRequest, now: number): RateClassification | un
 
     if (policy === 'human' || policy === 'local_actor' || realtime) {
       const key = getBearerKey(request, now);
-      if (key) return { key, limit: realtime ? DEFAULT_AGENT_LIMIT : DEFAULT_HUMAN_LIMIT };
+      if (key) return { key, limit: sse ? DEFAULT_AGENT_LIMIT : DEFAULT_HUMAN_LIMIT };
+    }
+
+    if (policy === 'manual_invite') {
+      const token = request.headers['x-orcy-invite-token'];
+      if (typeof token !== 'string' || !token) return undefined;
+      try {
+        const invite = lookupManualInviteByToken(token);
+        previewInvite(invite); // Read-only status and expiry check, without consuming the invite.
+        return { key: `invite:${invite.id}`, limit: DEFAULT_AGENT_LIMIT };
+      } catch (err) {
+        if (err instanceof AppError && err.statusCode === 400) return undefined;
+        throw err;
+      }
     }
 
     if (policy === 'daemon') {
@@ -164,7 +185,7 @@ export async function perAgentRateLimit(
   const now = Date.now();
   const classification = classify(request, now);
   const unusableCredential = classification === undefined && hasPresentedCredential(request);
-  const key = classification?.key ?? `${unusableCredential ? 'unusable' : 'ip'}:${request.ip}`;
+  const key = classification?.key ?? `${unusableCredential ? 'unusable' : 'ip'}:${addressKey(request.ip)}`;
   const limit = classification?.limit ?? DEFAULT_AGENT_LIMIT;
   const windowStart = now - WINDOW_MS;
 
@@ -181,7 +202,7 @@ export async function perAgentRateLimit(
   // ceiling. SSE shares counters with the API, and agent overrides can rise
   // mid-window. Trimming to today's lower limit would refund those attempts.
   const capacity = key.startsWith('agent:') ? Math.max(MAX_AGENT_RATE_LIMIT, limit)
-    : key.startsWith('human:') || key.startsWith('human-id:') ? DEFAULT_HUMAN_LIMIT
+    : key.startsWith('human:') ? DEFAULT_HUMAN_LIMIT
     : DEFAULT_AGENT_LIMIT;
   if (entry.timestamps.length > capacity) entry.timestamps.shift();
 
