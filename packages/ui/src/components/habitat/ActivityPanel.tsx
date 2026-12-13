@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from "react";
+import React, { useId, useState, useCallback } from "react";
 import { Drawer } from "../ui/Drawer.js";
 import { Button } from "../ui/Button.js";
 import { api } from "../../api/index.js";
@@ -159,6 +159,7 @@ function EventRow({
 }
 
 export function ActivityPanel({ habitatId, onClose }: ActivityPanelProps) {
+  const titleId = useId();
   const openModal = useModalStore((s) => s.openModal);
   const [filter, setFilter] = useState<FilterType>("all");
   const [extraEvents, setExtraEvents] = useState<EnrichedHabitatEvent[]>([]);
@@ -221,9 +222,9 @@ export function ActivityPanel({ habitatId, onClose }: ActivityPanelProps) {
 
   return (
     <>
-      <Drawer open={true} onClose={onClose} className="w-full max-w-md flex flex-col">
+      <Drawer open={true} onClose={onClose} aria-labelledby={titleId} className="w-full max-w-md flex flex-col">
         <div className="flex items-center justify-between px-4 py-3 border-b">
-          <h2 className="font-semibold">Activity Feed</h2>
+          <h2 id={titleId} className="font-semibold">Activity Feed</h2>
           <div className="flex items-center gap-2">
             {habitatId && (
               <Button
