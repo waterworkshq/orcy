@@ -239,7 +239,7 @@ describe("notificationClearanceService", () => {
     const habitat = setupHabitat();
     const { delivery } = createEventDeliveryPair(habitat.id, "human", "user-1");
 
-    const results = adminClearDeliveries([delivery.id]);
+    const results = adminClearDeliveries(habitat.id, [delivery.id]);
     expect(results.cleared).toBe(1);
 
     const cleared = deliveryRepo.getNotificationDeliveryById(delivery.id);
@@ -250,15 +250,16 @@ describe("notificationClearanceService", () => {
     const habitat = setupHabitat();
     const { delivery } = createEventDeliveryPair(habitat.id, "human", "user-1");
 
-    expect(adminClearDeliveries([delivery.id])).toMatchObject({ cleared: 1, errors: [] });
+    expect(adminClearDeliveries(habitat.id, [delivery.id])).toMatchObject({ cleared: 1, errors: [] });
     expect(deliveryRepo.getNotificationDeliveryById(delivery.id)?.status).toBe("cleared");
 
-    expect(adminClearDeliveries([delivery.id])).toMatchObject({ cleared: 0, errors: [] });
+    expect(adminClearDeliveries(habitat.id, [delivery.id])).toMatchObject({ cleared: 0, errors: [] });
     expect(deliveryRepo.getNotificationDeliveryById(delivery.id)?.status).toBe("cleared");
   });
 
   it("admin clearance handles non-existent delivery", () => {
-    const results = adminClearDeliveries(["nonexistent"]);
+    const habitat = setupHabitat();
+    const results = adminClearDeliveries(habitat.id, ["nonexistent"]);
     expect(results.errors).toHaveLength(1);
     expect(results.cleared).toBe(0);
   });

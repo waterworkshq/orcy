@@ -138,12 +138,16 @@ export function getNotificationEventsBySource(
 export function updateEventHistorySummary(
   eventId: string,
   historySummary: Record<string, unknown>,
+  habitatId?: string,
 ): void {
   const db = getDb();
   try {
     db.update(notificationEvents)
       .set({ historySummary })
-      .where(eq(notificationEvents.id, eventId))
+      .where(and(
+        eq(notificationEvents.id, eventId),
+        habitatId === undefined ? undefined : eq(notificationEvents.habitatId, habitatId),
+      ))
       .run();
   } catch (err) {
     throw repositoryUpdateError("notificationEvent", err as Error, eventId);

@@ -133,7 +133,7 @@ describe("mounted notification digest timers", () => {
     expect(daily.digests()).toHaveLength(1);
     expect(new Set(getDigestItemsByDigestEvent(digest!.id).map((item) => item.includedDeliveryId)))
       .toEqual(new Set([first.id, newer.id]));
-    expect(adminClearDeliveries([first.id]).cleared).toBe(1);
+    expect(adminClearDeliveries(daily.habitat.id, [first.id]).cleared).toBe(1);
     daily.addDelivery();
 
     calendar?.();
@@ -150,7 +150,7 @@ describe("mounted notification digest timers", () => {
     clock("2026-06-01T11:45:00Z");
     const weekly = fixture("weekly", { localSendTime: "12:00" });
     const expired = weekly.addDelivery();
-    expect(adminClearDeliveries([expired.id]).cleared).toBe(1);
+    expect(adminClearDeliveries(weekly.habitat.id, [expired.id]).cleared).toBe(1);
 
     clock("2026-06-15T12:01:00Z");
     weekly.addDelivery();
