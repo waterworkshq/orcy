@@ -238,24 +238,41 @@ export function setCadence(
   return next;
 }
 
-/** Removes the cadence for a habitat — clears `wiki_settings` and deletes the registered schedule (if any). */
+/**
+ * Removes the cadence for a habitat — deletes the registered schedule and clears `wiki_settings`.
+ *
+ * **Disable is all-or-nothing**, mirroring {@link setCadence}: the current schedule id is read
+ * under the write lock, then the delete and the settings clear commit in ONE immediate
+ * transaction. A failed delete therefore rolls the whole disable back — the cadence stays
+ * enabled and runnable — instead of clearing the settings and leaving an orphaned schedule that
+ * still fires and holds the cadence's stable name.
+ */
 export function disableCadence(habitatId: string): void {
   const habitat = habitatRepo.getHabitatById(habitatId);
   if (!habitat) throw notFound(`Habitat not found: ${habitatId}`);
 
-  const priorScheduleId = habitat.wikiSettings?.scheduledTaskId ?? null;
-  if (priorScheduleId) {
-    try {
-      scheduledTaskRepo.deleteScheduledTask(priorScheduleId);
-    } catch (err) {
-      logger.warn(
-        { err, priorScheduleId, habitatId },
-        "Failed to delete wiki cadence schedule on disable",
-      );
-    }
-  }
+  getDb().transaction(
+    (tx): void => {
+      // The id is resolved under the write lock, never from the read above: a second writer can
+      // replace the cadence between that read and this transaction.
+      const current = habitatRepo.getHabitatByIdWithClient(tx, habitatId);
+      if (!current) throw notFound(`Habitat not found: ${habitatId}`);
 
-  const updatedHabitat = habitatRepo.updateHabitat(habitatId, { wikiSettings: null });
+      const priorScheduleId = current.wikiSettings?.scheduledTaskId ?? null;
+      if (priorScheduleId) {
+        scheduledTaskRepo.deleteScheduledTaskWithClient(tx, priorScheduleId);
+      }
+
+      const written = habitatRepo.updateHabitatWithClient(tx, habitatId, {
+        wikiSettings: null,
+      });
+      if (!written) throw notFound(`Habitat not found: ${habitatId}`);
+    },
+    { behavior: "immediate" },
+  );
+
+  // External effects stay outside the transaction: they must observe the committed pair.
+  const updatedHabitat = habitatRepo.getHabitatById(habitatId);
   if (updatedHabitat) {
     publishHabitatUpdate(habitatId, updatedHabitat);
   }
