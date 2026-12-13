@@ -271,6 +271,9 @@ describe("Expired and revoked session recovery (#786)", () => {
         if (url === "/api/other-401") {
           return jsonResponse({ error: "Unauthorized" }, 401);
         }
+        if (url === "/api/attachments/other-401/download") {
+          return jsonResponse({ error: "Unauthorized" }, 401);
+        }
         if (url === "/api/forbidden-403") {
           return jsonResponse({ error: "Forbidden", code: "TOKEN_EXPIRED" }, 403);
         }
@@ -284,7 +287,7 @@ describe("Expired and revoked session recovery (#786)", () => {
     await expect(api.auth.login({ username: "u", password: "wrong" })).rejects.toMatchObject({
       status: 401,
     });
-    await expect(api.attachments.download("other")).rejects.toMatchObject({ status: 200 }).catch(() => {});
+    await expect(api.attachments.download("other-401")).rejects.toMatchObject({ status: 401 });
     const { request } = await import("../api/transport.js");
     await expect(request("/other-401")).rejects.toMatchObject({ status: 401 });
     await expect(request("/forbidden-403")).rejects.toMatchObject({ status: 403 });
