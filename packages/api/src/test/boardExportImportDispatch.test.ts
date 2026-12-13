@@ -680,7 +680,7 @@ describe("T10C M3 — flag ON + replayed / already_exists → 200", () => {
     const prepared = prepareImport({
       rawManifest: manifest,
       habitatId: null,
-      actor: { type: "human", id: "admin" },
+      actor: { type: "human", id: "admin-1" },
       auditSource: "rest_api",
     });
     expect(prepared.outcome).toBe("prepared");

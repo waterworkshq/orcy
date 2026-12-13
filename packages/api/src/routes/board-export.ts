@@ -7,13 +7,16 @@ import { exportQuerySchema, importHabitatSchema } from "../models/schemas.js";
 import { requireHabitatAccess } from "../middleware/team.js";
 import * as anomalyService from "../services/anomalyService.js";
 import { redactSensitiveHeaders } from "../config/integrationSecurity.js";
-import { notFound, badRequest, conflictWithCode } from "../errors.js";
+import { notFound, badRequest, conflictWithCode, forbidden } from "../errors.js";
 import { getDb } from "../db/index.js";
+import { getHabitatById } from "../repositories/habitat.js";
+import type { ImportAttemptRow } from "../repositories/importAttempts.js";
+import { humanCanAccessHabitat } from "../repositories/teamMember.js";
 import {
-  computeManifestDigest,
   prepareImport,
   runPreflightPipeline,
   LegacyImportAttemptConflictError,
+  V3ImportAttemptConflictError,
   type PrepareImportOutcome,
   type PreparedImport,
 } from "../services/importManifest/preflightImport.js";
@@ -206,6 +209,19 @@ function deriveImportActor(request: FastifyRequest): AuditActorRef {
   throw badRequest("Authenticated actor not found on request");
 }
 
+function requireV3ReceiptAccess(actor: AuditActorRef, attempt: ImportAttemptRow): void {
+  if (actor.type !== "human" || !actor.id || attempt.actorType !== actor.type || attempt.actorId !== actor.id) {
+    throw conflictWithCode("V3_IMPORT_ATTEMPT_CONFLICT", new V3ImportAttemptConflictError().message);
+  }
+
+  // Only an unpublished new import can legitimately lack a Habitat.
+  const habitatId = attempt.mode === "replacement" ? attempt.habitatId : attempt.createdHabitatId;
+  if (habitatId === null && attempt.mode === "new" && attempt.state !== "published") return;
+  if (habitatId && humanCanAccessHabitat(habitatId, actor.id)) return;
+  if (!habitatId || !getHabitatById(habitatId)) throw notFound("Habitat not found");
+  throw forbidden("You do not have access to this habitat", "BOARD_ACCESS_DENIED");
+}
+
 /**
  * The shared dispatch body for both import routes (flag ON path). Resolves
  * the manifest version + the route's declared mode + the target habitat,
@@ -293,40 +309,30 @@ async function handleManifestImportRequest(
         { reason: err.reason },
       );
     }
+    if (err instanceof V3ImportAttemptConflictError) {
+      throw conflictWithCode("V3_IMPORT_ATTEMPT_CONFLICT", err.message);
+    }
     throw err;
   }
 
-  if (prepareResult.outcome === "prepared") {
-    const publishResult = publishImportAggregateWithClient(getDb(), {
-      prepared: prepareResult.prepared,
-    });
-    const { statusCode, body: publishBody } = publishImportOutcomeToHttpResponse(publishResult);
-    reply.code(statusCode).send(publishBody);
-    return;
-  }
-
-  if (
-    version === 3 &&
-    prepareResult.outcome === "already_exists" &&
-    prepareResult.attempt.state === "publishing" &&
-    prepareResult.attempt.attemptId !== null &&
-    prepareResult.attempt.leaseExpiresAt !== null &&
-    prepareResult.attempt.leaseExpiresAt < new Date().toISOString()
-  ) {
-    const manifest = request.body as HabitatImportManifest;
-    const manifestDigest = computeManifestDigest(manifest);
-
-    // A manifest id is the import idempotency key. Only the exact manifest
-    // that reserved this attempt may reclaim it; a different payload using
-    // the same id receives the existing-attempt response below.
-    if (manifestDigest === prepareResult.attempt.manifestDigest) {
+  if (version === 3 && prepareResult.outcome === "already_exists") {
+    const { attempt } = prepareResult;
+    requireV3ReceiptAccess(actor, attempt);
+    if (
+      attempt.state === "publishing" &&
+      attempt.attemptId !== null &&
+      attempt.leaseExpiresAt !== null &&
+      attempt.leaseExpiresAt < new Date().toISOString()
+    ) {
+      // Preparation checked the manifest digest and original request identity.
+      const manifest = request.body as HabitatImportManifest;
       const pipelineResult = runPreflightPipeline(
         manifest,
-        prepareResult.attempt.habitatId || null,
-        prepareResult.attempt.mode,
+        attempt.habitatId || null,
+        attempt.mode,
         actor,
         auditSource,
-        prepareResult.attempt.attemptId,
+        attempt.attemptId,
         [],
         false,
       );
@@ -334,7 +340,7 @@ async function handleManifestImportRequest(
       if (pipelineResult.outcome === "prepared") {
         const prepared: PreparedImport = {
           manifest: pipelineResult.manifest,
-          manifestDigest,
+          manifestDigest: attempt.manifestDigest,
           identityMap: pipelineResult.identityMap,
           preparedDomains: pipelineResult.preparedDomains,
           nativeCommentParents: true,
@@ -343,18 +349,28 @@ async function handleManifestImportRequest(
           authority: {
             caller: actor,
             auditSource,
-            governingPolicy:
-              prepareResult.attempt.mode === "new" ? "installation" : "persisted_habitat",
+            governingPolicy: attempt.mode === "new" ? "installation" : "persisted_habitat",
           },
-          prefilledAttemptId: prepareResult.attempt.attemptId,
+          prefilledAttemptId: attempt.attemptId,
           existingHabitatSnapshot: pipelineResult.existingHabitatSnapshot,
         };
-        const publishResult = publishImportAggregateWithClient(getDb(), { prepared });
-        const { statusCode, body: publishBody } = publishImportOutcomeToHttpResponse(publishResult);
-        reply.code(statusCode).send(publishBody);
-        return;
+        prepareResult = { outcome: "prepared", prepared };
       }
     }
+  }
+
+  if (prepareResult.outcome === "prepared") {
+    const publishResult = publishImportAggregateWithClient(getDb(), {
+      prepared: prepareResult.prepared,
+    });
+    // Access can change between admission and publication. Check the final
+    // receipt even when this request committed the import.
+    if (version === 3 && "importAttempt" in publishResult) {
+      requireV3ReceiptAccess(actor, publishResult.importAttempt);
+    }
+    const { statusCode, body: publishBody } = publishImportOutcomeToHttpResponse(publishResult);
+    reply.code(statusCode).send(publishBody);
+    return;
   }
 
   const { statusCode, body: prepareBody } = prepareImportOutcomeToHttpResponse(prepareResult);

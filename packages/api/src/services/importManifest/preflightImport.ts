@@ -335,8 +335,7 @@ export interface PrepareImportInput {
 }
 
 /**
- * Closed outcome of {@link prepareImport}. Never throws for a domain decision;
- * only infrastructure failures (retryable transport) throw.
+ * Closed outcome of {@link prepareImport} after input and replay admission.
  *
  *   - `prepared`          — preflight succeeded; the {@link PreparedImport} is
  *                            ready for T10B's atomic transaction. The import
@@ -353,10 +352,8 @@ export interface PrepareImportInput {
  *                            production path. T11's route dispatch decides
  *                            whether to surface this sentinel or fall through
  *                            to the legacy route.
- *   - `already_exists`    — a prior reservation with the same manifestId
- *                            already exists. The caller reads the existing
- *                            row to decide next steps (replay, status poll,
- *                            or surface the conflict).
+ *   - `already_exists`    — the prior reservation matches this request. Native
+ *                            v3 routes check current access before receipt reuse.
  */
 export type PrepareImportOutcome =
   | { outcome: "prepared"; prepared: PreparedImport }
@@ -374,6 +371,14 @@ export class LegacyImportAttemptConflictError extends Error {
   ) {
     super("Legacy import attempt identity cannot be established safely");
     this.name = "LegacyImportAttemptConflictError";
+  }
+}
+
+/** The global v3 manifest id is already reserved for a different request. */
+export class V3ImportAttemptConflictError extends Error {
+  constructor() {
+    super("The v3 manifest ID is already reserved for a different import request.");
+    this.name = "V3ImportAttemptConflictError";
   }
 }
 
@@ -1974,6 +1979,8 @@ export function runPreflightPipeline(
  *         (caller catches + maps to a 400).
  * @throws {LegacyImportAttemptConflictError} when legacy replay evidence is
  *         insufficient or a current-format row mismatches (caller maps to 409).
+ * @throws {V3ImportAttemptConflictError} when a native v3 reservation has a
+ *         different principal, mode, replacement target, or payload.
  * @throws {Error} for infrastructure failures (retryable transport).
  */
 export function prepareImport(input: PrepareImportInput): PrepareImportOutcome {
@@ -2032,19 +2039,18 @@ export function prepareImport(input: PrepareImportInput): PrepareImportOutcome {
   const manifestDigest = computeManifestDigest(resolvedManifest);
   const manifestSummary = computeManifestSummary(resolvedManifest, input.actor, mode);
 
-  // Legacy replay is evidence-gated BEFORE a reservation can write. Native v3
-  // retains its existing manifestId reservation, expiry and replay fencing.
-  const expectedLegacyEvidence: LegacyAttemptExpectedEvidence = {
+  const expectedEvidence = {
     manifestDigest,
     mode,
     targetHabitatId,
     actorType: actorTypeToImport(input.actor.type),
     actorId: actorIdOrDefault(input.actor),
   };
+  // Legacy historical reconciliation runs before a reservation can write.
   if (adapted.wasLegacyInput) {
     const currentAttempt = getImportAttemptWithClient(getDb(), resolvedManifest.manifestId);
     if (currentAttempt) {
-      if (compareLegacyAttemptEvidence(currentAttempt, expectedLegacyEvidence) !== "match") {
+      if (compareLegacyAttemptEvidence(currentAttempt, expectedEvidence) !== "match") {
         throw new LegacyImportAttemptConflictError("current_attempt_mismatch");
       }
       return { outcome: "already_exists", attempt: currentAttempt };
@@ -2064,7 +2070,7 @@ export function prepareImport(input: PrepareImportInput): PrepareImportOutcome {
             throw new LegacyImportAttemptConflictError("historical_digest_unavailable");
           }
           const comparison = compareLegacyAttemptEvidence(historicalAttempt, {
-            ...expectedLegacyEvidence,
+            ...expectedEvidence,
             manifestDigest: historicalDigest,
           });
           if (comparison === "insufficient") {
@@ -2092,14 +2098,24 @@ export function prepareImport(input: PrepareImportInput): PrepareImportOutcome {
     actor: input.actor,
   });
   if (reservation.outcome === "already_exists") {
-    // A same-id winner may have committed between the read and reservation.
-    if (
-      adapted.wasLegacyInput &&
-      compareLegacyAttemptEvidence(reservation.attempt, expectedLegacyEvidence) !== "match"
+    const { attempt } = reservation;
+    if (adapted.wasLegacyInput) {
+      // A same-id winner may have committed since the legacy lookup.
+      if (compareLegacyAttemptEvidence(attempt, expectedEvidence) !== "match") {
+        throw new LegacyImportAttemptConflictError("current_attempt_mismatch");
+      }
+    } else if (
+      // Native v3 keeps a global manifestId. Validate the winning row before
+      // returning it or letting the route use it to resume publication.
+      attempt.actorType !== expectedEvidence.actorType ||
+      attempt.actorId !== expectedEvidence.actorId ||
+      attempt.mode !== mode ||
+      (mode === "replacement" && attempt.habitatId !== targetHabitatId) ||
+      attempt.manifestDigest !== manifestDigest
     ) {
-      throw new LegacyImportAttemptConflictError("current_attempt_mismatch");
+      throw new V3ImportAttemptConflictError();
     }
-    return { outcome: "already_exists", attempt: reservation.attempt };
+    return { outcome: "already_exists", attempt };
   }
   const importAttempt = reservation.attempt;
   const prefilledAttemptId = importAttempt.attemptId;
