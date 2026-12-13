@@ -27,6 +27,7 @@ const STATUS_LABELS: Record<string, string> = {
 };
 
 export function SprintPlanningPanel({ habitatId, onClose }: SprintPlanningPanelProps) {
+  const titleId = useId();
   const queryClient = useQueryClient();
   const { data: habitatData } = useHabitat(habitatId);
   const features = habitatData?.missions ?? [];
@@ -174,9 +175,9 @@ export function SprintPlanningPanel({ habitatId, onClose }: SprintPlanningPanelP
   }
 
   return (
-    <Drawer open={true} onClose={onClose} className="w-full max-w-lg flex flex-col">
+    <Drawer open={true} onClose={onClose} aria-labelledby={titleId} className="w-full max-w-lg flex flex-col">
       <div className="flex items-center justify-between p-4 border-b border-border">
-        <h2 className="text-sm font-semibold">Sprint Management</h2>
+        <h2 id={titleId} className="text-sm font-semibold">Sprint Management</h2>
         <Button size="sm" onClick={() => setShowCreate(true)} disabled={showCreate}>
           <Plus className="h-3.5 w-3.5" /> New Sprint
         </Button>

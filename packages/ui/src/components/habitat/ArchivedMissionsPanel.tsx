@@ -1,4 +1,4 @@
-import React, { useMemo } from "react";
+import React, { useId, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import { Drawer } from "../ui/Drawer.js";
 import { Button } from "../ui/Button.js";
@@ -28,6 +28,7 @@ const taskStatusVariant: Record<string, string> = {
 };
 
 export function ArchivedFeaturesPanel({ habitatId, onClose }: ArchivedFeaturesPanelProps) {
+  const titleId = useId();
   const navigate = useNavigate();
   const qc = useQueryClient();
   const resetArchived = useResetArchivedMissions(habitatId);
@@ -76,11 +77,11 @@ export function ArchivedFeaturesPanel({ habitatId, onClose }: ArchivedFeaturesPa
   }
 
   return (
-    <Drawer open={true} onClose={onClose} className="w-full max-w-md flex flex-col">
+    <Drawer open={true} onClose={onClose} aria-labelledby={titleId} className="w-full max-w-md flex flex-col">
       <div className="flex items-center justify-between px-4 py-3 border-b">
         <div className="flex items-center gap-2">
           <Archive className="h-5 w-5 text-muted-foreground" />
-          <h2 className="font-semibold">Archived Features</h2>
+          <h2 id={titleId} className="font-semibold">Archived Features</h2>
         </div>
         <Button variant="ghost" size="sm" onClick={onClose}>
           Close

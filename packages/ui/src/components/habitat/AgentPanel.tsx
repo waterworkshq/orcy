@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useId, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Button } from "../ui/Button.js";
 import { AgentRegistrationDialog } from "../ui/AgentRegistrationDialog.js";
@@ -48,6 +48,7 @@ interface AgentPanelProps {
 }
 
 export function AgentPanel({ onClose, habitatId }: AgentPanelProps) {
+  const titleId = useId();
   const { data: boardData } = useHabitat(habitatId);
   const board = boardData?.habitat ?? null;
   const qc = useQueryClient();
@@ -85,11 +86,11 @@ export function AgentPanel({ onClose, habitatId }: AgentPanelProps) {
   }
 
   return (
-    <Drawer open={true} onClose={onClose} className="w-80">
+    <Drawer open={true} onClose={onClose} aria-labelledby={titleId} className="w-80">
       <div className="flex h-full flex-col overflow-hidden">
         <div className="flex items-center justify-between border-b px-4 py-3">
           <div className="flex items-center gap-2">
-            <h2 className="font-semibold">Agents</h2>
+            <h2 id={titleId} className="font-semibold">Agents</h2>
             <Button variant="ghost" size="sm" onClick={() => setShowAddDialog(true)}>
               <Plus className="mr-1 h-3 w-3" /> Add
             </Button>
