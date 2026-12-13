@@ -13,6 +13,7 @@ import { getHabitatById } from '../repositories/habitat.js';
 import { adminOnly } from '../middleware/rbac.js';
 import { validateOutboundUrl, filterUnsafeHeaders } from '../config/integrationSecurity.js';
 import { badRequest, notFound, internalError } from '../errors.js';
+import { z } from 'zod';
 import { applyDeclaredAuthPolicies } from "../authPolicy.js";
 import {
   isNotificationWebhookEventEntry,
@@ -71,6 +72,11 @@ function assertEventsCompatibleWithFormat(
     );
   }
 }
+
+const deliveriesQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(100).optional().default(25),
+  status: z.enum(['pending', 'success', 'failed']).optional(),
+});
 
 /**
  * Webhook subscription management — create, update, delete, rotate secrets,
@@ -265,19 +271,22 @@ export async function webhookRoutes(fastify: FastifyInstance): Promise<void> {
   );
 
   /** GET /webhooks/:id/deliveries - Get webhook delivery history. Auth: humanAuth + adminOnly. Returns deliveries */
-  fastify.get<{ Params: { id: string }; Querystring: { limit?: number } }>(
+  fastify.get<{ Params: { id: string }; Querystring: { limit?: string; status?: string } }>(
     '/webhooks/:id/deliveries',
     { preHandler: [adminOnly], config: { authPolicy: "human" } },
-    async (request: FastifyRequest<{ Params: { id: string }; Querystring: { limit?: number } }>, _reply: FastifyReply) => {
+    async (request: FastifyRequest<{ Params: { id: string }; Querystring: { limit?: string; status?: string } }>, _reply: FastifyReply) => {
       const { id } = request.params;
-      const limit = request.query.limit || 25;
+      const parsed = deliveriesQuerySchema.safeParse(request.query);
+      if (!parsed.success) {
+        throw badRequest('Invalid query', parsed.error.flatten());
+      }
 
       const subscription = getWebhookSubscriptionById(id);
       if (!subscription) {
         throw notFound('Webhook subscription not found');
       }
 
-      const deliveries = getDeliveriesForSubscription(id, limit);
+      const deliveries = getDeliveriesForSubscription(id, parsed.data.limit, parsed.data.status);
       return deliveries;
     }
   );

@@ -194,8 +194,9 @@ export function createDeliveryRecord(
 export function getDeliveriesForSubscription(
   subscriptionId: string,
   limit = 25,
+  status?: WebhookDelivery["status"],
 ): WebhookDelivery[] {
-  return listWebhookDeliveriesForSubscription(subscriptionId, limit);
+  return listWebhookDeliveriesForSubscription(subscriptionId, limit, status);
 }
 
 /** Sends a test payload to a subscription URL and reports the result. */
