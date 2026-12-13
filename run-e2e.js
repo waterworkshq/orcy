@@ -269,10 +269,10 @@ async function main() {
     if (interrupted) return;
 
     log('Starting Vite dev server...');
-    spawnProcess('pnpm', ['--filter', 'ui', 'dev'], { cwd: ROOT });
+    spawnProcess('pnpm', ['--filter', 'ui', 'dev', '--base', '/app/'], { cwd: ROOT });
 
     log(`Waiting for UI at ${UI_URL}...`);
-    await waitForHealth(UI_URL);
+    await waitForHealth(`${UI_URL}/app/`);
     if (interrupted) return;
     log('UI is ready.');
 

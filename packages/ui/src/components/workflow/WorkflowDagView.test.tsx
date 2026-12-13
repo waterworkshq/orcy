@@ -458,11 +458,12 @@ describe("WorkflowDagView", () => {
     const completeEl = screen.getByTestId("dag-gate-gate-complete");
     const approveEl = screen.getByTestId("dag-gate-gate-approve");
 
-    const paths = [
-      manualEl.querySelector("path")?.getAttribute("d"),
-      completeEl.querySelector("path")?.getAttribute("d"),
-      approveEl.querySelector("path")?.getAttribute("d"),
-    ];
+    const paths = [manualEl, completeEl, approveEl].map((gate) =>
+      gate.querySelector('path[stroke]:not([stroke="transparent"])')?.getAttribute("d")?.trim(),
+    );
+    for (const path of paths) {
+      expect(path).toMatch(/\S/);
+    }
     expect(new Set(paths).size).toBe(3);
 
     fireEvent.click(completeEl);

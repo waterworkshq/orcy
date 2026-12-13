@@ -2,7 +2,7 @@ import { test, expect } from "@playwright/test";
 import { build } from "vite";
 import { fileURLToPath } from "node:url";
 
-test("theme, board column creation and modal keyboard focus", async ({ page, browser }) => {
+test("theme toggle, modal keyboard focus and column creation callback after POST", async ({ page, browser }) => {
   console.log(browser.browserType().name(), browser.version());
   const bundle = await build({
     configFile: false,
@@ -38,12 +38,15 @@ test("theme, board column creation and modal keyboard focus", async ({ page, bro
   const background = () => page.locator("output").evaluate((element) => getComputedStyle(element).backgroundColor);
   const light = await background();
   const toggle = page.getByRole("button", { name: "Toggle theme" });
+  const storedTheme = () => page.evaluate(() => localStorage.getItem("orcy_theme"));
   await toggle.click();
   await expect(page.locator("html")).toHaveClass(/dark/);
   await expect.poll(background).not.toBe(light);
+  expect(await storedTheme()).toBe("dark");
   await toggle.click();
   await expect(page.locator("html")).not.toHaveClass(/dark/);
   await expect.poll(background).toBe(light);
+  expect(await storedTheme()).toBe("light");
 
   const add = page.getByRole("button", { name: "Add column" });
   await add.focus();
@@ -63,5 +66,6 @@ test("theme, board column creation and modal keyboard focus", async ({ page, bro
   await name.fill("Review");
   await create.click();
   await expect(dialog).toBeHidden();
+  // The fixture displays the name passed to the dialog's onAdd callback.
   await expect(page.locator("output")).toHaveText("Review");
 });

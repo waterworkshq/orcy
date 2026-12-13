@@ -208,53 +208,6 @@ describe("Phase D — Shared Habitat API", () => {
     expect(response.json().deliveries.some((delivery: { eventId: string }) => delivery.eventId === eventId)).toBe(false);
   });
 
-  it.skip("DEBUG prints routes", () => {
-    if (app) {
-      const routes = app.printRoutes({ commonPrefix: false });
-      process.stdout.write("\n\n=== ROUTES ===\n" + routes + "\n=== END ===\n\n");
-    }
-    expect(true).toBe(true);
-  });
-
-  it.skip("DEBUG inspects claim failure", async () => {
-    const setup = setupRemoteFixture();
-    const habitat = setupHabitat();
-    columnRepo.createColumn({ habitatId: habitat.id, name: "To Do" });
-    const mission = missionRepo.createMission({
-      habitatId: habitat.id,
-      title: "M",
-      createdBy: "test",
-    });
-    const task = taskRepo.createTask({
-      missionId: mission.id,
-      title: "T",
-      description: "x",
-      requiredCapabilities: [],
-      labels: [],
-      createdBy: "test",
-    });
-    const claimResult = taskStateMachine.claimTaskByRemoteParticipant(
-      task.id,
-      setup.participant.id,
-    );
-    process.stdout.write(
-      "\n\nCLAIM RESULT: " +
-        JSON.stringify(claimResult) +
-        "\n" +
-        "TASK: " +
-        JSON.stringify({
-          id: task.id,
-          status: task.status,
-          assignedAgentId: task.assignedAgentId,
-        }) +
-        "\n" +
-        "PARTICIPANT ID: " +
-        setup.participant.id +
-        "\n",
-    );
-    expect(true).toBe(true);
-  });
-
   afterEach(async () => {
     vi.restoreAllMocks();
     if (app) await app.close();

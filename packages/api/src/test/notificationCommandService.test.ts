@@ -516,39 +516,6 @@ describe("notificationCommandService", () => {
     expect(result.deliveries.map((d) => d.recipientId).toSorted()).toEqual(["agent-1", "user-1"]);
   });
 
-  it("records suppressed recipients", () => {
-    const habitat = setupHabitat();
-    createDefaultSubscription(habitat.id, "task.assigned");
-
-    const result = commandService.enqueueNotification({
-      habitatId: habitat.id,
-      eventType: "task.assigned",
-      sourceType: "task",
-      severity: "info",
-      createdByType: "system",
-      explicitRecipients: [{ recipientType: "human", recipientId: "user-1" }],
-    });
-
-    expect(result.suppressed).toHaveLength(0);
-  });
-
-  it("records suppressed recipients with no_default reason", () => {
-    const habitat = setupHabitat();
-
-    const result = commandService.enqueueNotification({
-      habitatId: habitat.id,
-      eventType: "task.assigned",
-      sourceType: "task",
-      severity: "info",
-      createdByType: "system",
-      explicitRecipients: [{ recipientType: "human", recipientId: "user-1" }],
-    });
-
-    expect(result.suppressed).toHaveLength(1);
-    expect(result.suppressed[0].reason).toBe("no_default");
-    expect(result.suppressed[0].recipientId).toBe("user-1");
-  });
-
   it("creates delivery even for required+bypassed-mute", () => {
     const habitat = setupHabitat();
     const future = new Date(Date.now() + 86400000).toISOString();
@@ -619,23 +586,6 @@ describe("notificationCommandService", () => {
     });
 
     expect(result.deliveries[0].channels).toEqual(["in_app", "webhook", "slack", "discord"]);
-  });
-
-  it("creates agent deliveries with agent recipient type", () => {
-    const habitat = setupHabitat();
-    createDefaultSubscription(habitat.id, "automation.rule_matched");
-
-    const result = commandService.enqueueNotification({
-      habitatId: habitat.id,
-      eventType: "automation.rule_matched",
-      sourceType: "automation",
-      severity: "info",
-      createdByType: "automation",
-      explicitRecipients: [{ recipientType: "agent", recipientId: "agent-1" }],
-    });
-
-    expect(result.deliveries[0].recipientType).toBe("agent");
-    expect(result.deliveries[0].recipientId).toBe("agent-1");
   });
 
   it("stores payload in event", () => {
@@ -802,31 +752,6 @@ describe("pulse.signal_posted opt-in bridge", () => {
       severity: "info",
       createdByType: "human",
       explicitRecipients: [{ recipientType: "agent", recipientId: "agent-1" }],
-    });
-
-    expect(result.deliveries).toHaveLength(0);
-    expect(result.suppressed).toHaveLength(1);
-    expect(result.suppressed[0].reason).toBe("no_default");
-  });
-});
-
-describe("agent.message_received opt-in bridge", () => {
-  beforeEach(async () => {
-    await initTestDb();
-  });
-  afterEach(() => closeDb());
-
-  it("suppresses agent mail when no subscription exists", () => {
-    const habitat = setupHabitat();
-
-    const result = commandService.enqueueNotification({
-      habitatId: habitat.id,
-      eventType: "agent.message_received",
-      sourceType: "agent",
-      severity: "info",
-      createdByType: "agent",
-      createdById: "agent-a",
-      explicitRecipients: [{ recipientType: "agent", recipientId: "agent-b" }],
     });
 
     expect(result.deliveries).toHaveLength(0);

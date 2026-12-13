@@ -1,7 +1,9 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { render, screen, fireEvent, cleanup } from "@testing-library/react";
+import "@testing-library/jest-dom/vitest";
 import React from "react";
 import { Drawer } from "./Drawer.js";
+import { HelpDrawer } from "./HelpDrawer.js";
 
 afterEach(() => {
   cleanup();
@@ -48,19 +50,31 @@ describe("Drawer — a11y wiring", () => {
       </Drawer>,
     );
     const panel = screen.getByRole("dialog");
-    expect(panel.getAttribute("aria-labelledby")).toBe("custom-title-id");
+    expect(panel).toHaveAttribute("aria-labelledby", "custom-title-id");
+    expect(panel).toHaveAccessibleName("Labelled");
   });
 
   it("auto-generates an aria-labelledby when not provided", () => {
+    const first = render(<Drawer open onClose={vi.fn()}>First panel</Drawer>);
+    const firstId = screen.getByRole("dialog").getAttribute("aria-labelledby");
+    expect(firstId).toMatch(/\S/);
+    first.unmount();
+
+    render(<Drawer open onClose={vi.fn()}>Second panel</Drawer>);
+    const secondId = screen.getByRole("dialog").getAttribute("aria-labelledby");
+    expect(secondId).toMatch(/\S/);
+    expect(secondId).not.toBe(firstId);
+  });
+
+  it("uses the generated heading ID supplied by HelpDrawer to name its dialog", () => {
     render(
-      <Drawer open onClose={vi.fn()}>
-        <h2>Generated</h2>
-      </Drawer>,
+      <HelpDrawer isOpen onClose={vi.fn()}>
+        Help content
+      </HelpDrawer>,
     );
-    const panel = screen.getByRole("dialog");
-    const labelledBy = panel.getAttribute("aria-labelledby");
-    expect(labelledBy).toBeTruthy();
-    expect(labelledBy!.length).toBeGreaterThan(0);
+    const heading = screen.getByRole("heading", { name: "Help" });
+    const panel = screen.getByRole("dialog", { name: "Help" });
+    expect(panel).toHaveAttribute("aria-labelledby", heading.id);
   });
 
   it("panel is programmatically focusable (tabIndex=-1)", () => {
@@ -141,35 +155,27 @@ describe("Drawer — overlay click closes", () => {
 });
 
 describe("Drawer — focus management", () => {
-  it("focuses the panel when no focusable children exist", () => {
+  it("focuses the panel when no focusable children exist", async () => {
     render(
       <Drawer open onClose={vi.fn()}>
         <p>Plain text only</p>
       </Drawer>,
     );
-    return new Promise<void>((resolve) => {
-      requestAnimationFrame(() => {
-        const panel = screen.getByRole("dialog");
-        expect(document.activeElement).toBe(panel);
-        resolve();
-      });
-    });
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    const panel = screen.getByRole("dialog");
+    expect(panel).toHaveFocus();
   });
 
-  it("focuses the first focusable child when present", () => {
+  it("focuses the first focusable child when present", async () => {
     render(
       <Drawer open onClose={vi.fn()}>
         <button data-testid="primary">Primary Action</button>
         <button data-testid="secondary">Other</button>
       </Drawer>,
     );
-    return new Promise<void>((resolve) => {
-      requestAnimationFrame(() => {
-        const primary = screen.getByTestId("primary");
-        expect(document.activeElement).toBe(primary);
-        resolve();
-      });
-    });
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    const primary = screen.getByTestId("primary");
+    expect(primary).toHaveFocus();
   });
 
   it("cycles focus forward (Tab on last wraps to first)", () => {

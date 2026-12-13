@@ -1,20 +1,33 @@
-import type { APIRequestContext, Page } from "@playwright/test";
+import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import { expect } from "@playwright/test";
+import type { APIRequestContext, APIResponse, Page } from "@playwright/test";
 
 export const ADMIN = { username: "admin", password: "admin123" };
+
+async function retryRateLimited(
+  send: () => Promise<APIResponse>,
+  backoffMs: (retry: number) => number,
+): Promise<APIResponse> {
+  let response = await send();
+  for (let retry = 1; retry <= 4 && response.status() === 429; retry++) {
+    await response.dispose();
+    await delay(backoffMs(retry));
+    response = await send();
+  }
+  await expect(response).toBeOK();
+  return response;
+}
 
 export async function login(
   request: APIRequestContext,
 ): Promise<{ token: string; userId: string }> {
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const res = await request.post("/api/auth/login", { data: ADMIN });
-    if (res.status() === 429) {
-      await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
-      continue;
-    }
-    const body = await res.json();
-    return { token: body.token, userId: body.user.id };
-  }
-  throw new Error("login failed after 5 retries");
+  const res = await retryRateLimited(
+    () => request.post("/api/auth/login", { data: ADMIN }),
+    (retry) => 2000 * retry,
+  );
+  const body = await res.json();
+  return { token: body.token, userId: body.user.id };
 }
 
 export async function authenticatePage(page: Page, token: string): Promise<void> {
@@ -34,6 +47,7 @@ export async function createHabitat(
     data: { name, defaultColumns: true },
     headers: { Authorization: `Bearer ${token}` },
   });
+  await expect(res).toBeOK();
   const body = await res.json();
   return {
     habitat: body.habitat,
@@ -47,11 +61,12 @@ export async function createMission(
   habitatId: string,
   title: string,
   columnId: string,
-): Promise<{ mission: { id: string; title: string } }> {
+): Promise<{ mission: { id: string; title: string; version: number } }> {
   const res = await request.post(`/api/habitats/${habitatId}/missions`, {
     data: { title, columnId },
     headers: { Authorization: `Bearer ${token}` },
   });
+  await expect(res).toBeOK();
   const body = await res.json();
   return { mission: body.mission };
 }
@@ -61,9 +76,10 @@ export async function archiveMission(
   token: string,
   missionId: string,
 ): Promise<void> {
-  await request.post(`/api/missions/${missionId}/archive`, {
+  const res = await request.post(`/api/missions/${missionId}/archive`, {
     headers: { Authorization: `Bearer ${token}` },
   });
+  await expect(res).toBeOK();
 }
 
 export async function moveMission(
@@ -73,10 +89,11 @@ export async function moveMission(
   columnId: string,
   expectedVersion: number,
 ): Promise<void> {
-  await request.post(`/api/missions/${missionId}/move`, {
+  const res = await request.post(`/api/missions/${missionId}/move`, {
     data: { columnId, expectedVersion },
     headers: { Authorization: `Bearer ${token}` },
   });
+  await expect(res).toBeOK();
 }
 
 export async function unarchiveMission(
@@ -94,16 +111,12 @@ export async function deleteHabitat(
   token: string,
   habitatId: string,
 ): Promise<void> {
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const res = await request.delete(`/api/habitats/${habitatId}`, {
+  await retryRateLimited(
+    () => request.delete(`/api/habitats/${habitatId}`, {
       headers: { Authorization: `Bearer ${token}` },
-    });
-    if (res.status() === 429) {
-      await new Promise((r) => setTimeout(r, 3000));
-      continue;
-    }
-    return;
-  }
+    }),
+    () => 3000,
+  );
 }
 
 /**
@@ -120,9 +133,43 @@ export async function withHabitat(
   }) => Promise<void>,
 ): Promise<void> {
   const { habitat, columns } = await createHabitat(request, token, name);
+  const cleanup = () => deleteHabitat(request, token, habitat.id);
   try {
     await fn({ habitatId: habitat.id, columns, token });
-  } finally {
-    await deleteHabitat(request, token, habitat.id);
+  } catch (scenarioError) {
+    await cleanup().catch(() => {
+      console.warn(`Cleanup also failed for Habitat ${habitat.id}`);
+    });
+    throw scenarioError;
   }
+  await cleanup();
+}
+
+export async function publishTask(
+  request: APIRequestContext,
+  token: string,
+  missionId: string,
+  title: string,
+): Promise<string> {
+  const headers = { Authorization: `Bearer ${token}` };
+  const res = await request.post(`/api/missions/${missionId}/task-publications`, {
+    data: { attemptKey: randomUUID(), title },
+    headers,
+  });
+  await expect(res).toBeOK();
+  // The fresh publication commits before it is eligible to be claimed.
+  expect(res.status()).toBe(202);
+  const body = await res.json();
+  expect(body).toMatchObject({
+    outcome: "created",
+    recovering: true,
+    attemptId: expect.any(String),
+    taskId: expect.any(String),
+  });
+  await expect.poll(async () => {
+    const status = await request.get(`/api/task-creation-attempts/${body.attemptId}`, { headers });
+    await expect(status).toBeOK();
+    return status.json();
+  }).toMatchObject({ state: "created", committedTaskId: body.taskId, committedMissionId: missionId });
+  return body.taskId;
 }

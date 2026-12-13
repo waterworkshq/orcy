@@ -73,88 +73,88 @@ describe("useSSE — M10 commit-to-cleanup window (real QueryClient)", () => {
     instances = installMockEventSource();
     vi.stubGlobal("localStorage", { getItem: vi.fn(() => null) });
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false }));
-    if (window.location.hash) window.location.hash = "";
   });
 
   afterEach(() => {
     vi.unstubAllGlobals();
   });
 
-  it("a stale-generation event delivered in the commit-to-cleanup window performs no effect", async () => {
+  it("fences queued archive and deletion callbacks during the commit-to-cleanup window", async () => {
     const client = makeQueryClient();
-    // Seed habitat A's detail cache with an active mission. A stale archive
-    // event for A delivered during the A->B window must not evict it, and must
-    // not touch the store or navigate.
-    client.setQueryData(queryKeys.habitats.detail("A"), {
-      habitat: { id: "A" },
-      columns: [],
-      missions: [{ id: "m1", habitatId: "A", version: 5 } as never],
-    });
-    const archivePayload: SSEEvent = {
-      type: "mission.updated",
-      data: { id: "m1", habitatId: "A", version: 4, isArchived: true } as never,
-    };
+    const cancelQueries = vi.spyOn(client, "cancelQueries");
+    const aKey = queryKeys.habitats.detail("A");
+    const bKey = queryKeys.habitats.detail("B");
+    const aMission = { id: "m1", habitatId: "A", version: 5 };
+    const bMission = { id: "m2", habitatId: "B", version: 5 };
+    const aDetail = { habitat: { id: "A" }, columns: [], missions: [aMission] };
+    const bDetail = { habitat: { id: "B" }, columns: [], missions: [bMission] };
+    client.setQueryData(aKey, aDetail);
+    client.setQueryData(bKey, bDetail);
 
-    // The stale A message handler, captured before the switch.
-    const staleHandlerRef: { current: ((e: { data: string }) => void) | null } = {
-      current: null,
+    const staleArchive = {
+      type: "mission.updated",
+      data: { ...aMission, version: 6, isArchived: true },
     };
-    // Switch driver: exposes setId so the test can re-render via React state
-    // (NOT RTL `rerender`, whose `act` wrapper flushes passive effects and
-    // would bump the generation before the window is observable).
+    const currentArchive = {
+      type: "mission.updated",
+      data: { ...bMission, version: 6, isArchived: true },
+    };
+    // Target the newly committed route so the projector's route comparison
+    // cannot mask admission of the retired listener.
+    const deletion: SSEEvent = { type: "habitat.deleted", data: { habitatId: "B" } };
     const switchRef: { current: ((id: string) => void) | null } = { current: null };
+    const deliverBeforeCleanup = vi.fn((stream: MockEventSource) => {
+      const listener = captureMessageHandler(stream);
+      listener({ data: JSON.stringify(staleArchive) });
+      listener({ data: JSON.stringify(deletion) });
+    });
+    let closesAtDelivery: number | undefined;
 
     function useHarness() {
       const [id, setId] = React.useState("A");
       switchRef.current = setId;
       useSSE(id);
-      // This layout effect fires on id change AFTER useSSE's committed-habitat
-      // layout effect (committedHabitatRef = id) but BEFORE useSSE's PASSIVE
-      // cleanup (which bumps the generation). Layout effects always precede
-      // passive effects in a commit, so the generation is still the stale
-      // subscription's here — a generation-ONLY isActive() would read true and
-      // apply the stale effect. Only the committed-habitat leg (B != A) makes
-      // isActive() false. The delivery result is fixed at this instant,
-      // independent of when passives later flush.
+      // The hook has published B in layout, while A's passive cleanup is pending.
       React.useLayoutEffect(() => {
-        if (staleHandlerRef.current) {
-          staleHandlerRef.current({ data: JSON.stringify(archivePayload) });
+        if (id === "B") {
+          closesAtDelivery = instances[0].close.mock.calls.length;
+          deliverBeforeCleanup(instances[0]);
         }
       }, [id]);
     }
 
-    renderHook(() => useHarness(), { wrapper: wrapperWith(client) });
-    await waitFor(() => expect(instances.length).toBe(1));
+    const originalUrl = window.location.href;
+    const route = "#/habitats/B";
+    try {
+      renderHook(() => useHarness(), { wrapper: wrapperWith(client) });
+      await waitFor(() => expect(instances).toHaveLength(1));
+      window.history.replaceState(null, "", route);
 
-    // Capture the stale A subscription's listener before any cleanup can run.
-    staleHandlerRef.current = captureMessageHandler(instances[0]);
-    const missionsBefore = client.getQueryData<{
-      missions: { id: string; version: number }[];
-    }>(queryKeys.habitats.detail("A"))!.missions;
+      act(() => {
+        flushSync(() => switchRef.current!("B"));
+      });
 
-    // Switch A->B. flushSync forces the synchronous commit (render + layout
-    // effects) so the stale event is delivered during the layout phase. No
-    // `act` wrapper: act would flush passive effects, but the delivery's effect
-    // is already decided during the layout effect above.
-    flushSync(() => {
-      switchRef.current!("B");
-    });
+      expect(deliverBeforeCleanup).toHaveBeenCalledExactlyOnceWith(instances[0]);
+      expect(closesAtDelivery).toBe(0);
+      expect.soft(mockHandleSSEEvent).not.toHaveBeenCalled();
+      expect.soft(cancelQueries).not.toHaveBeenCalled();
+      expect.soft(client.getQueryData(aKey)).toEqual(aDetail);
+      expect.soft(client.getQueryData(bKey)).toEqual(bDetail);
+      expect.soft(window.location.hash).toBe(route);
 
-    // Store: handleSSEEvent never ran (handler returned at the isActive gate).
-    expect(mockHandleSSEEvent).not.toHaveBeenCalled();
-    // Cache: the newer active entry is intact (archive did not evict it).
-    const missionsAfter = client.getQueryData<{
-      missions: { id: string; version: number }[];
-    }>(queryKeys.habitats.detail("A"))!.missions;
-    expect(missionsAfter).toEqual(missionsBefore);
-    expect(missionsAfter.some((m) => m.id === "m1")).toBe(true);
-    // Navigation: no redirect.
-    expect(window.location.hash).not.toBe("#/");
+      await waitFor(() => expect(instances).toHaveLength(2));
+      expect(instances[1].url).toBe("/sse/habitats/B/stream");
+      await act(async () => instances[1].deliver(JSON.stringify(currentArchive)));
+      expect(mockHandleSSEEvent).toHaveBeenCalledWith(currentArchive);
+      expect(cancelQueries).toHaveBeenCalledWith(expect.objectContaining({ queryKey: bKey }));
+      expect(client.getQueryData(bKey)).toEqual({ ...bDetail, missions: [] });
 
-    // Let the deferred passive effects flush: A tears down, B connects.
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 0));
-    });
-    await waitFor(() => expect(instances.some((i) => i.url.includes("/habitats/B/"))).toBe(true));
+      act(() => instances[1].deliver(JSON.stringify(deletion)));
+      expect(mockHandleSSEEvent).toHaveBeenCalledWith(deletion);
+      expect(client.getQueryData(bKey)).toBeUndefined();
+      expect(window.location.hash).toBe("#/");
+    } finally {
+      window.history.replaceState(null, "", originalUrl);
+    }
   });
 });

@@ -824,6 +824,55 @@ describe("automationExecutor", () => {
       return p.id;
     }
 
+    it("routes a rule-match notification to the explicitly addressed agent", async () => {
+      const habitat = setupHabitat();
+      const task = seedTaskFor(habitat.id);
+      const agent = setupAgent("Exact recipient", "backend");
+      subscriptionRepo.createSubscription({
+        habitatId: habitat.id,
+        scope: "habitat_default",
+        eventType: "automation.rule_matched",
+        channels: ["in_app"],
+      });
+      const rule = buildRule(habitat.id, {
+        trigger: { type: "event", eventType: "code_evidence.updated" },
+        actions: [{
+          type: "notify",
+          recipients: [{ type: "agent", agentId: agent.id }],
+          template: "Evidence updated",
+        }],
+      });
+      const run = {
+        ...buildRun(habitat.id, rule.id),
+        triggerType: "code_evidence.updated",
+        targetId: task.id,
+        fingerprint: `${habitat.id}:${rule.id}:code_evidence.updated:::task:${task.id}`,
+      };
+
+      const { status, actionResults } = await executeActions(rule, run, { ...emptyContext(), task });
+
+      expect(status).toBe("succeeded");
+      const { events, total } = eventRepo.listNotificationEventsByHabitat(habitat.id);
+      expect(total).toBe(1);
+      const [event] = events;
+      expect(event).toMatchObject({
+        eventType: "automation.rule_matched",
+        sourceType: "automation",
+        createdByType: "automation",
+        createdById: `rule:${rule.id}`,
+      });
+      expect(deliveryRepo.getDeliveriesByEvent(event!.id)).toEqual([
+        expect.objectContaining({ recipientType: "agent", recipientId: agent.id }),
+      ]);
+      expect(actionResults).toEqual([
+        expect.objectContaining({
+          actionType: "notify",
+          status: "succeeded",
+          result: { eventId: event!.id, outcome: "enqueued", deliveryCount: 1, suppressedCount: 0, emptyReasons: [] },
+        }),
+      ]);
+    });
+
     // GROUND: PRD N3 — "current typed review roster"; roster membership, not
     // pending-only. Old behavior null-collapsed `reviewers`.
     it("reviewers recipient now executes: whole current roster gains deliveries (was null-collapse)", async () => {

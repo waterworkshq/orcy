@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import crypto from "node:crypto";
 
 /** Deterministic JSON serializer — sorted object keys, stable array order. */
 export function stableStringify(value: unknown): string {
@@ -12,5 +12,5 @@ export function stableStringify(value: unknown): string {
 
 /** SHA-256 hex of the canonical stable-string serialization. */
 export function stableHash(s: string): string {
-  return createHash("sha256").update(s).digest("hex");
+  return crypto.createHash("sha256").update(s).digest("hex");
 }

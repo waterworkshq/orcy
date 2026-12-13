@@ -1,5 +1,59 @@
 import { test, expect } from "@playwright/test";
-import { login, authenticatePage, createMission, withHabitat } from "./helpers";
+import type { APIRequestContext } from "@playwright/test";
+import { login, authenticatePage, createMission, publishTask, withHabitat } from "./helpers";
+
+async function claimAndStartTask(request: APIRequestContext, token: string, taskId: string) {
+  const registration = await request.post("/api/agents", {
+    data: {
+      name: `e2e-agent-${Date.now()}`,
+      type: "opencode",
+      domain: "fullstack",
+      capabilities: ["typescript", "react", "nodejs"],
+    },
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  await expect(registration).toBeOK();
+  const { apiKey } = await registration.json();
+  const headers = { "X-Agent-API-Key": apiKey };
+
+  const claim = await request.post(`/api/tasks/${taskId}/claim`, { data: {}, headers });
+  await expect(claim).toBeOK();
+  const { task: claimed } = await claim.json();
+  expect(claimed).toMatchObject({ id: taskId, status: "claimed", executionToken: expect.any(String) });
+
+  const start = await request.post(`/api/tasks/${taskId}/start`, {
+    data: { executionToken: claimed.executionToken },
+    headers,
+  });
+  await expect(start).toBeOK();
+  const { task: started } = await start.json();
+  expect(started).toMatchObject({ id: taskId, status: "in_progress", executionToken: expect.any(String) });
+  return { headers, executionToken: started.executionToken as string };
+}
+
+async function completeRequiredQualityGates(
+  request: APIRequestContext,
+  token: string,
+  taskId: string,
+): Promise<void> {
+  const reportRes = await request.get(`/api/tasks/${taskId}/quality-checklist`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  await expect(reportRes).toBeOK();
+  const report = await reportRes.json();
+  expect(Array.isArray(report.checklists)).toBe(true);
+  for (const checklist of report.checklists) {
+    for (const item of checklist.items ?? []) {
+      if (item.required && !item.isCompleted) {
+        const update = await request.put(
+          `/api/tasks/${taskId}/quality-checklist/${checklist.id}/items/${item.id}`,
+          { data: { isCompleted: true }, headers: { Authorization: `Bearer ${token}` } },
+        );
+        await expect(update).toBeOK();
+      }
+    }
+  }
+}
 
 test.describe("E2E: Core Agent Workflow", () => {
   test("18.1: create habitat, create mission, verify it appears in column", async ({
@@ -14,18 +68,18 @@ test.describe("E2E: Core Agent Workflow", () => {
       const { mission } = await createMission(request, token, habitatId, title, columns[0].id);
 
       await page.goto(`/app/habitats/${habitatId}`);
-      await expect(page.locator(`[data-testid="feature-card-${mission.id}"]`)).toBeVisible({
+      const card = page.getByTestId(`column-${columns[0].id}`).getByTestId(`feature-card-${mission.id}`);
+      await expect(card).toBeVisible({
         timeout: 15000,
       });
-      await expect(page.locator(`[data-testid="feature-card-${mission.id}"]`)).toContainText(title);
+      await expect(card).toContainText(title);
     });
   });
 
   test(
-    "18.2: create task, claim, submit, approve, verify done",
-    { timeout: 60000 },
+    "18.2: create, claim, start and submit a task, then verify approval on its card",
     async ({ page, request }) => {
-      const { token, userId } = await login(request);
+      const { token } = await login(request);
       await authenticatePage(page, token);
 
       await withHabitat(
@@ -41,59 +95,29 @@ test.describe("E2E: Core Agent Workflow", () => {
             columns[0].id,
           );
 
-          const taskRes = await request.post(`/api/missions/${mission.id}/tasks`, {
-            data: { title: `Lifecycle Task ${Date.now()}` },
-            headers: { Authorization: `Bearer ${token}` },
-          });
-          const { task } = await taskRes.json();
+          const title = `Lifecycle Task ${Date.now()}`;
+          const taskId = await publishTask(request, token, mission.id, title);
+          const { headers, executionToken } = await claimAndStartTask(request, token, taskId);
 
-          const agentRes = await request.post("/api/agents", {
-            data: {
-              name: `e2e-agent-${Date.now()}`,
-              type: "opencode",
-              domain: "fullstack",
-              capabilities: ["typescript", "react", "nodejs"],
-            },
-            headers: { Authorization: `Bearer ${token}` },
-          });
-          const { apiKey } = await agentRes.json();
+          await completeRequiredQualityGates(request, token, taskId);
 
-          await request.post(`/api/tasks/${task.id}/claim`, {
+          const submit = await request.post(`/api/tasks/${taskId}/submit`, {
+            data: { executionToken, result: "E2E test completed successfully." },
+            headers,
+          });
+          await expect(submit).toBeOK();
+          expect((await submit.json()).task).toMatchObject({ id: taskId, status: "submitted" });
+
+          const approve = await request.post(`/api/tasks/${taskId}/approve`, {
             data: {},
-            headers: { "X-Agent-API-Key": apiKey },
-          });
-          await request.post(`/api/tasks/${task.id}/start`, {
-            data: {},
-            headers: { "X-Agent-API-Key": apiKey },
-          });
-
-          // Complete required quality gates
-          const reportRes = await request.get(`/api/tasks/${task.id}/quality-checklist`, {
             headers: { Authorization: `Bearer ${token}` },
           });
-          const report = await reportRes.json();
-          for (const checklist of report.checklists ?? []) {
-            for (const item of checklist.items ?? []) {
-              if (item.required && !item.isCompleted) {
-                await request.put(
-                  `/api/tasks/${task.id}/quality-checklist/${checklist.id}/items/${item.id}`,
-                  { data: { isCompleted: true }, headers: { Authorization: `Bearer ${token}` } },
-                );
-              }
-            }
-          }
-
-          await request.post(`/api/tasks/${task.id}/submit`, {
-            data: { result: "E2E test completed successfully." },
-            headers: { "X-Agent-API-Key": apiKey },
-          });
-          await request.post(`/api/tasks/${task.id}/approve`, {
-            data: { reviewerId: userId },
-            headers: { Authorization: `Bearer ${token}` },
-          });
+          await expect(approve).toBeOK();
+          expect((await approve.json()).task).toMatchObject({ id: taskId, status: "approved" });
 
           await page.goto(`/app/missions/${mission.id}`);
-          await expect(page.locator("text=Approved").first()).toBeVisible({ timeout: 10000 });
+          const card = page.getByRole("button").filter({ has: page.getByText(title, { exact: true }) });
+          await expect(card.getByText("Approved", { exact: true }).first()).toBeVisible({ timeout: 10000 });
         },
       );
     },
@@ -101,8 +125,7 @@ test.describe("E2E: Core Agent Workflow", () => {
 
   test(
     "18.3: submit task via API and verify SSE event reaches the browser",
-    { timeout: 60000 },
-    async ({ browser, request }) => {
+    async ({ page, request }) => {
       const { token } = await login(request);
 
       await withHabitat(token, request, `E2E SSE ${Date.now()}`, async ({ habitatId, columns }) => {
@@ -114,75 +137,54 @@ test.describe("E2E: Core Agent Workflow", () => {
           columns[0].id,
         );
 
-        const taskRes = await request.post(`/api/missions/${mission.id}/tasks`, {
-          data: { title: `SSE Task ${Date.now()}` },
+        const taskId = await publishTask(request, token, mission.id, `SSE Task ${Date.now()}`);
+        const { headers, executionToken } = await claimAndStartTask(request, token, taskId);
+        await completeRequiredQualityGates(request, token, taskId);
+        await authenticatePage(page, token);
+
+        const streamTokenResponse = await request.get("/api/auth/stream-token", {
           headers: { Authorization: `Bearer ${token}` },
         });
-        const { task } = await taskRes.json();
-
-        const agentRes = await request.post("/api/agents", {
-          data: {
-            name: `e2e-agent-${Date.now()}`,
-            type: "opencode",
-            domain: "fullstack",
-            capabilities: ["typescript", "react", "nodejs"],
+        await expect(streamTokenResponse).toBeOK();
+        const { token: streamToken } = await streamTokenResponse.json();
+        const subscription = await page.evaluateHandle(
+          ({ habitatId, streamToken, taskId }) => {
+            const stream = new EventSource(
+              `/sse/habitats/${habitatId}/stream?token=${encodeURIComponent(streamToken)}`,
+            );
+            const state = { connected: false, submitted: false, failed: false };
+            stream.addEventListener("message", (message) => {
+              const event = JSON.parse(message.data);
+              if (event.type === "connected" && event.data.habitatId === habitatId) {
+                state.connected = true;
+              }
+              if (event.type === "task.submitted" && event.data.taskId === taskId) {
+                state.submitted = true;
+              }
+            });
+            stream.addEventListener("error", () => {
+              state.failed = true;
+              stream.close();
+            });
+            return { stream, state };
           },
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        const { apiKey } = await agentRes.json();
+          { habitatId, streamToken, taskId },
+        );
 
-        await request.post(`/api/tasks/${task.id}/claim`, {
-          data: {},
-          headers: { "X-Agent-API-Key": apiKey },
-        });
-        await request.post(`/api/tasks/${task.id}/start`, {
-          data: {},
-          headers: { "X-Agent-API-Key": apiKey },
-        });
-
-        const context = await browser.newContext();
-        const page = await context.newPage();
         try {
-          await page.goto("/app/login");
-          await page.evaluate((t) => localStorage.setItem("orcy_token", t), token);
-
-          // Connect SSE and wait for 'connected' event
-          await page.evaluate(async (hId: string) => {
-            const tokenRes = await fetch("/api/auth/stream-token", {
-              headers: { Authorization: `Bearer ${localStorage.getItem("orcy_token")}` },
-            });
-            const { token: streamToken } = await tokenRes.json();
-            (window as any).__sseEvents = [];
-            await new Promise<void>((resolve) => {
-              const es = new EventSource(
-                `/sse/habitats/${hId}/stream?token=${encodeURIComponent(streamToken)}`,
-              );
-              es.onmessage = (e) => {
-                try {
-                  const event = JSON.parse(e.data);
-                  (window as any).__sseEvents.push(event);
-                  if (event.type === "connected") resolve();
-                } catch {}
-              };
-              es.onerror = () => resolve();
-            });
-          }, habitatId);
-
-          await request.post(`/api/tasks/${task.id}/submit`, {
-            data: { result: "SSE test submission." },
-            headers: { "X-Agent-API-Key": apiKey },
-          });
-
-          await expect
-            .poll(async () => {
-              const events: Array<{ type: string }> = await page.evaluate(
-                () => (window as any).__sseEvents || [],
-              );
-              return events.some((e) => e.type === "task.submitted");
-            })
+          await expect.poll(() => subscription.evaluate(({ state }) => state.connected || state.failed))
             .toBe(true);
+          expect(await subscription.evaluate(({ state }) => state.failed)).toBe(false);
+
+          const submit = await request.post(`/api/tasks/${taskId}/submit`, {
+            data: { executionToken, result: "SSE test submission." },
+            headers,
+          });
+          await expect(submit).toBeOK();
+          await expect.poll(() => subscription.evaluate(({ state }) => state.submitted)).toBe(true);
         } finally {
-          await context.close();
+          await subscription.evaluate(({ stream }) => stream.close());
+          await subscription.dispose();
         }
       });
     },

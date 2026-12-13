@@ -1,11 +1,11 @@
-import { readFileSync, existsSync } from "fs";
+import fs from "fs";
 import { ORCY_PATHS } from "./paths.js";
 
 function loadDotEnv(): Record<string, string> {
   const env: Record<string, string> = {};
   try {
-    if (!existsSync(ORCY_PATHS.envFile)) return env;
-    for (const line of readFileSync(ORCY_PATHS.envFile, "utf-8").split("\n")) {
+    if (!fs.existsSync(ORCY_PATHS.envFile)) return env;
+    for (const line of fs.readFileSync(ORCY_PATHS.envFile, "utf-8").split("\n")) {
       const trimmed = line.trim();
       if (!trimmed || trimmed.startsWith("#")) continue;
       const eq = trimmed.indexOf("=");
