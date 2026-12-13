@@ -41,8 +41,8 @@ function user(role: "admin" | "editor" | "viewer" = "editor") {
   getDb().insert(users).values({ id, username: id, passwordHash: "x", role }).run();
   return id;
 }
-function token(id: string, role = "editor") {
-  return jwt.sign({ sub: id, username: id, role }, getJwtSecret(), { issuer: "orcy", expiresIn: "1h" });
+function token(id: string, role = "editor", sessionVersion?: number) {
+  return jwt.sign({ sub: id, username: id, role, sessionVersion }, getJwtSecret(), { issuer: "orcy", expiresIn: "1h" });
 }
 function teamFixture() {
   const org = orgRepo.createOrganization({ name: "Metadata", slug: randomUUID() });
@@ -199,14 +199,26 @@ describe("human task metadata route", () => {
     expect(humanOnAgentRoute.statusCode).toBe(401);
   });
 
-  // GROUND: PRD E2 / DESIGN §2 — team-habitat predicate: member editor/owner-office rows allow; nonmembers (incl. deployment admin), viewer rows, and stale-editor-JWT-missing-user-row deny with TASK_METADATA_EDIT_FORBIDDEN.
+  it("rejects a deleted member's session before checking metadata permissions", async () => {
+    const f = teamFixture();
+    const id = user();
+    memberRepo.addMember({ teamId: f.team.id, userId: id, role: "member" });
+    const original = token(id);
+    getDb().delete(users).where(eq(users.id, id)).run();
+    const response = await patch(f.task.id, { ...baseline(f.task.id), title: "T" }, original);
+    expect(response.statusCode).toBe(401);
+    expect(response.json().code).toBe("TOKEN_EXPIRED");
+  });
+
+  // GROUND: PRD E2 / DESIGN §2 — team-habitat predicate: member editor/owner-office rows allow; nonmembers (incl. deployment admin), viewer rows, and missing user rows deny with TASK_METADATA_EDIT_FORBIDDEN.
   it.each([
     ["ordinary team member with editor row allows", (f: ReturnType<typeof teamFixture>) => { const u = user(); memberRepo.addMember({ teamId: f.team.id, userId: u, role: "member" }); return token(u); }, 200],
     ["team owner-office member with editor row allows", (f: ReturnType<typeof teamFixture>) => { const u = user(); memberRepo.addMember({ teamId: f.team.id, userId: u, role: "owner" }); return token(u); }, 200],
     ["team nonmember deployment admin denies", (f: ReturnType<typeof teamFixture>) => { const u = user("admin"); return token(u, "admin"); }, 403],
     ["team nonmember editor denies", () => token(user()), 403],
     ["team member viewer row denies", (f: ReturnType<typeof teamFixture>) => { const u = user("viewer"); memberRepo.addMember({ teamId: f.team.id, userId: u, role: "member" }); return token(u, "viewer"); }, 403],
-    ["team member with missing user row denies (stale editor JWT)", (f: ReturnType<typeof teamFixture>) => { const u = user(); memberRepo.addMember({ teamId: f.team.id, userId: u, role: "member" }); getDb().delete(users).where(eq(users.id, u)).run(); return token(u); }, 403],
+    // Use the post-deletion version to reach the route with a synthetic editor claim.
+    ["team member with missing user row denies (current version)", (f: ReturnType<typeof teamFixture>) => { const u = user(); memberRepo.addMember({ teamId: f.team.id, userId: u, role: "member" }); getDb().delete(users).where(eq(users.id, u)).run(); return token(u, "editor", 1); }, 403],
   ] as const)("%s", async (_name, bearerFor, status) => {
     const f = teamFixture();
     const response = await patch(f.task.id, { ...baseline(f.task.id), title: "T" }, bearerFor(f));

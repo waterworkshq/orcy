@@ -476,6 +476,18 @@ Within-mission sibling task dependencies only. Cross-mission dependencies use `m
 | `last_login_at` | TEXT | DEFAULT NULL | Last successful login |
 | `email` | TEXT | DEFAULT NULL | User email address |
 
+#### `human_session_versions`
+
+| Column | Type | Constraints | Description |
+|--------|------|-------------|-------------|
+| `user_id` | TEXT | PK, NOT NULL | Account ID. The record survives removal of a user row so an earlier JWT cannot become current again. |
+| `version` | INTEGER | NOT NULL | Version of the account's current human sessions. An absent record means version zero. |
+
+The `users_revoke_sessions_after_password_update` trigger increments this
+version in the same SQLite statement that changes a user's password hash.
+`users_revoke_sessions_after_delete` also increments it on account deletion,
+including for accounts without a previous version record.
+
 #### `task_comments`
 
 | Column | Type | Constraints | Description |
@@ -2463,6 +2475,7 @@ Relationship declarations only — no tables.
 | Table | Purpose | Detailed section |
 |-------|---------|------------------|
 | `users` | Human user accounts | ✓ |
+| `human_session_versions` | Persisted revocation versions for human accounts after password changes or account deletion | ✓ |
 | `notification_preferences` | Per-user notification channel preferences | ✓ |
 | `organizations` | Top-level organizations | ✓ |
 | `teams` | Teams within organizations | ✓ |
@@ -3120,6 +3133,7 @@ entries are:
 | `0092` | `0092_mission_only_template_receipts.sql` | Adds committed identities for explicitly keyed zero-Task template applications. Receipt insertion shares the aggregate publication transaction. Existing rows are not backfilled. A receipt survives deletion of the published Mission so the same key cannot publish another aggregate. |
 | `0093` | `0093_automation_event_approval.sql` | Adds nullable `automation_rules.approved_event` for the current affected trigger. Existing rows start with `NULL` and need explicit approval before newly forwarded events can run their actions. |
 | `0094` | `0094_audit_export_artifact_identity.sql` | Adds nullable `audit_export_schedules.last_scheduled_for` and `audit_export_schedules.last_export_path` to record the executed due occurrence and relative artifact path of the latest scheduled export run without rewriting existing rows. |
+| `0095` | `0095_human_session_version.sql` | Adds `human_session_versions` and the password-update and account-deletion triggers. Tokens issued by earlier releases continue working for accounts at version zero until the token expires or the account changes its password. |
 
 The gap `0003`–`0026` is **intentional**. Those migrations were consolidated
 into `0000_schema.sql` at the boundary commit and are deliberately NOT in the
@@ -3172,8 +3186,8 @@ review of each successor against the schema available while `0090` is withheld.
 `0091` has a legacy fallback for daemon reads, registration, and heartbeats,
 and durable Stop returns a targeted `503` without the intent column. `0092`
 supplies mission-only template receipts, `0093` supplies Automation event approval,
-and `0094` supplies audit export artifact identity. The running API requires all
-three schemas. If any required or unreviewed successor stays pending, the API
+`0094` supplies audit export artifact identity, and `0095` supplies human session
+version storage. The running API requires these schemas. If any required or unreviewed successor stays pending, the API
 boots recovery-only with `ENUM_CHECK_ENFORCEMENT_DIRTY`. A restart after repair
 finishes `0090` first, then applies the pending successors in order.
 

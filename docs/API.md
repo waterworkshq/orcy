@@ -7167,6 +7167,27 @@ Public first-run setup discovery. Returns whether the instance still needs an in
 
 Public only while no users exist. Creates the first admin user and is forbidden after setup completes.
 
+### POST /auth/change-password
+
+Requires a human bearer token and a JSON body with `currentPassword` and
+`newPassword`. A successful response is `200 {"success":true}`. Sign in with
+the new password to get a fresh token. The initiating token and all other
+earlier tokens for the account are refused on subsequent requests, including
+requests for a stream token. Previously issued stream tokens also stop working.
+An established human SSE stream closes before sending another event or at its
+next periodic check if idle.
+
+An incorrect current password returns `401 INVALID_CREDENTIALS`. A session
+invalidated by a concurrent change returns `401 TOKEN_EXPIRED`. A failed
+password change does not invalidate sessions. A revoked token no longer receives
+the human rate-limit tier. If the server cannot read the session version,
+human authentication returns `503`. Retry when the service recovers.
+
+### GET /auth/stream-token
+
+Requires a human bearer token. Returns `{"token":"..."}`, a 30-second token
+for SSE admission. The token shares the issuing session's password version.
+
 ---
 
 ## Habitat Skills

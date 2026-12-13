@@ -3,6 +3,7 @@ import Fastify, { type FastifyInstance } from "fastify";
 import { validatorCompiler, serializerCompiler } from "fastify-type-provider-zod";
 import jwt from "jsonwebtoken";
 import { registerErrorHandler } from "../errors/plugin.js";
+import { closeDb, initTestDb } from "../db/index.js";
 
 vi.mock("../services/experienceMetricsService.js", () => ({
   getExperienceMetrics: vi.fn(),
@@ -17,6 +18,9 @@ import { getExperienceMetrics } from "../services/experienceMetricsService.js";
 import { getWorkflowMetrics } from "../services/workflowMetricsService.js";
 
 const JWT_SECRET = "dev-secret-change-in-production";
+
+beforeEach(async () => { await initTestDb(); });
+afterEach(() => { closeDb(); });
 
 function makeToken(payload: { sub: string; username: string; role: string }): string {
   return jwt.sign(payload, JWT_SECRET, { issuer: "orcy" });

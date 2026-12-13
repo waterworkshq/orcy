@@ -240,7 +240,7 @@ describe("authenticated local API rate limits", () => {
     expectHeaders(response, 60, 59);
   });
 
-  it("bounds classification to one extra indexed agent read and no human read", async () => {
+  it("bounds classification to one extra indexed read for each kind of credential", async () => {
     const agent = agentFixture(7);
     const human = humanToken();
     const sqlite = (getDb() as unknown as { $client: import("better-sqlite3").Database }).$client;
@@ -250,28 +250,32 @@ describe("authenticated local API rate limits", () => {
       prepare.mockClear();
       const response = await listAgents("/api/v1", headers);
       expect(response.statusCode).toBe(200);
-      return prepare.mock.calls.map(([sql]) => sql).filter((sql) => sql.includes('from "agents"'));
+      return prepare.mock.calls.map(([sql]) => sql);
     };
+    const agentReads = (reads: string[]) => reads.filter((sql) => sql.includes('from "agents"'));
+    const versionReads = (reads: string[]) => reads.filter((sql) => sql.includes('from "human_session_versions"'));
 
     // First agent request: one key lookup in classification, the same guard
     // lookup, then the route's list read.
-    const firstAgentReads = await read(agentKey(agent.apiKey));
+    const firstAgentReads = agentReads(await read(agentKey(agent.apiKey)));
     expect(firstAgentReads).toHaveLength(3);
     expect(firstAgentReads.slice(0, 2).every((sql) => sql.includes('"api_key"'))).toBe(true);
 
     // Following request: the fresh bucket classification is reused, leaving
     // only the unchanged guard lookup and route read.
-    const followingAgentReads = await read(agentKey(agent.apiKey));
+    const followingAgentReads = agentReads(await read(agentKey(agent.apiKey)));
     expect(followingAgentReads).toHaveLength(2);
     expect(followingAgentReads[0]).toContain('"api_key"');
     expect(followingAgentReads[1]).not.toContain('"api_key"');
 
-    // Human: JWT verification is non-DB on both requests; only the route read.
-    const firstHumanReads = await read(bearer(human));
-    const followingHumanReads = await read(bearer(human));
-    expect(firstHumanReads).toHaveLength(1);
-    expect(followingHumanReads).toHaveLength(1);
-    expect(firstHumanReads[0]).not.toContain('"api_key"');
+    // Each human request checks the indexed version once in classification
+    // and once in the guard, even when the bucket classification is warm.
+    for (const reads of [await read(bearer(human)), await read(bearer(human))]) {
+      expect(versionReads(reads)).toHaveLength(2);
+      expect(versionReads(reads).every((sql) => sql.includes('"user_id" = ?'))).toBe(true);
+      expect(agentReads(reads)).toHaveLength(1);
+      expect(agentReads(reads)[0]).not.toContain('"api_key"');
+    }
   });
 
   it.each(PREFIXES)("uses the route policy for dual-credential requests on %s", async (prefix) => {

@@ -2,11 +2,10 @@ import { applyDeclaredAuthPolicies } from "../authPolicy.js";
 import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
 import { z } from "zod";
 import bcrypt from "bcryptjs";
-import jwt from "jsonwebtoken";
 import { getDb } from "../db/index.js";
-import { users } from "../db/schema/index.js";
-import { eq } from "drizzle-orm";
-import { getJwtSecret } from "../middleware/jwt-verification.js";
+import { humanSessionVersions, users } from "../db/schema/index.js";
+import { and, eq, sql } from "drizzle-orm";
+import { issueHumanToken } from "../middleware/jwt-verification.js";
 import { badRequest, unauthorized } from "../errors.js";
 import {
   getSetupStatus,
@@ -34,6 +33,12 @@ const updateProfileSchema = z.object({
   displayName: z.string().max(128).optional(),
 });
 
+// Read or compare the version alongside the password hash in one statement.
+const sessionVersion = sql<number>`coalesce((
+  select ${humanSessionVersions.version} from ${humanSessionVersions}
+  where ${humanSessionVersions.userId} = ${users.id}
+), 0)`;
+
 export async function authRoutes(fastify: FastifyInstance): Promise<void> {
   // Heterogeneous module: routes declare policy individually; this applier
   // installs their guards (a no-op on seam-constructed instances, where the
@@ -60,6 +65,7 @@ export async function authRoutes(fastify: FastifyInstance): Promise<void> {
           id: users.id,
           username: users.username,
           passwordHash: users.passwordHash,
+          sessionVersion,
           role: users.role,
         })
         .from(users)
@@ -75,17 +81,22 @@ export async function authRoutes(fastify: FastifyInstance): Promise<void> {
         throw unauthorized("Invalid credentials", "INVALID_CREDENTIALS");
       }
 
-      const token = jwt.sign(
-        { sub: row.id, username: row.username, role: row.role },
-        getJwtSecret(),
-        { expiresIn: "24h", issuer: "orcy" },
-      );
-
-      db.update(users)
+      // A password may have changed while bcrypt was yielding. Record sign-in
+      // only for the credentials we checked and issue that version of the token.
+      const signedIn = db.update(users)
         .set({ lastLoginAt: new Date().toISOString() })
-        .where(eq(users.id, row.id))
-        .run();
+        .where(and(
+          eq(users.id, row.id),
+          eq(users.passwordHash, row.passwordHash),
+          eq(sessionVersion, row.sessionVersion),
+        ))
+        .returning({ id: users.id })
+        .get();
+      if (!signedIn) {
+        throw unauthorized("Invalid credentials", "INVALID_CREDENTIALS");
+      }
 
+      const token = issueHumanToken(row, "24h");
       return { token, user: { id: row.id, username: row.username, role: row.role } };
     },
   );
@@ -94,13 +105,8 @@ export async function authRoutes(fastify: FastifyInstance): Promise<void> {
     "/auth/stream-token",
     { config: { authPolicy: "human" } },
     async (request: FastifyRequest, _reply: FastifyReply) => {
-      const user = request.user!;
-      const token = jwt.sign(
-        { sub: user.id, username: user.username, role: user.role },
-        getJwtSecret(),
-        { expiresIn: "30s", issuer: "orcy" },
-      );
-      return { token };
+      // Carry the admitted version forward even if rotation raced this request.
+      return { token: issueHumanToken(request.user!, "30s") };
     },
   );
 
@@ -146,12 +152,12 @@ export async function authRoutes(fastify: FastifyInstance): Promise<void> {
       const db = getDb();
 
       const row = db
-        .select({ id: users.id, passwordHash: users.passwordHash })
+        .select({ passwordHash: users.passwordHash })
         .from(users)
-        .where(eq(users.id, user.id))
+        .where(and(eq(users.id, user.id), eq(sessionVersion, user.sessionVersion)))
         .get();
       if (!row) {
-        throw unauthorized("User not found");
+        throw unauthorized("Session expired. Sign in again.", "TOKEN_EXPIRED");
       }
 
       const valid = await bcrypt.compare(currentPassword, row.passwordHash);
@@ -160,10 +166,18 @@ export async function authRoutes(fastify: FastifyInstance): Promise<void> {
       }
 
       const newHash = await bcrypt.hash(newPassword, 10);
-      db.update(users)
+      const changed = db.update(users)
         .set({ passwordHash: newHash, updatedAt: new Date().toISOString() })
-        .where(eq(users.id, row.id))
-        .run();
+        .where(and(
+          eq(users.id, user.id),
+          eq(sessionVersion, user.sessionVersion),
+          eq(users.passwordHash, row.passwordHash),
+        ))
+        .returning({ id: users.id })
+        .get();
+      if (!changed) {
+        throw unauthorized("Session expired. Sign in again.", "TOKEN_EXPIRED");
+      }
 
       return { success: true };
     },

@@ -10,10 +10,10 @@
  * carries no Fastify registration capability.
  *
  * Auth runs through the production policy installer inside the staged
- * assembly (`createHttpApplication`) with a stateless human JWT — no DB
- * required.
+ * assembly (`createHttpApplication`) with a human JWT and an isolated database
+ * for the revocation lookup.
  */
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import jwt from "jsonwebtoken";
@@ -23,6 +23,7 @@ import {
   type HttpRuntimeHandle,
 } from "../httpApp.js";
 import { setJwtSecret } from "../middleware/jwt-verification.js";
+import { closeDb, initTestDb } from "../db/index.js";
 import {
   validatePluginHttpRouteDeclarations,
   normalizePluginRouteMethod,
@@ -74,6 +75,7 @@ async function buildSeamApp(
   // catalog installs through the assembly's one-shot lifecycle step — the
   // same path production boot takes (runPluginBoot hands the discovery
   // catalog to installPluginRoutes).
+  await initTestDb();
   const app = await createHttpApplication({ logger });
   await app.installPluginRoutes(entries);
   await app.finalize();
@@ -97,6 +99,7 @@ function routeManifest(contributions: unknown[], pluginId = "p"): PluginModule["
 beforeEach(() => {
   setJwtSecret(JWT_SECRET);
 });
+afterEach(() => { closeDb(); });
 
 // ---------------------------------------------------------------------------
 // Normalization primitives
