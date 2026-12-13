@@ -1,6 +1,6 @@
 import { getDb } from "../db/index.js";
-import { pullRequests } from "../db/schema/index.js";
-import { eq, and, sql } from "drizzle-orm";
+import { missions, pullRequests, tasks } from "../db/schema/index.js";
+import { eq, and, getTableColumns, sql } from "drizzle-orm";
 import { v4 as uuid } from "uuid";
 import type { PullRequest } from "../models/index.js";
 import {
@@ -81,23 +81,37 @@ export function getByTaskId(taskId: string): PullRequest[] {
 }
 
 export function findByProviderAndNumber(
+  habitatId: string,
   provider: "github" | "gitlab",
   repo: string,
   prNumber: number,
 ): PullRequest | null {
-  const db = getDb();
-  const rows = db
-    .select()
+  return findPullRequestMatchesWithClient(getDb(), habitatId, provider, repo, prNumber)[0] ?? null;
+}
+
+/** Two matches are enough to distinguish a unique link from an ambiguous one. */
+export function findPullRequestMatchesWithClient(
+  client: ReturnType<typeof getDb>,
+  habitatId: string,
+  provider: "github" | "gitlab",
+  repo: string,
+  prNumber: number,
+): PullRequest[] {
+  return client
+    .select(getTableColumns(pullRequests))
     .from(pullRequests)
+    .innerJoin(tasks, eq(pullRequests.taskId, tasks.id))
+    .innerJoin(missions, eq(tasks.missionId, missions.id))
     .where(
       and(
+        eq(missions.habitatId, habitatId),
         eq(pullRequests.provider, provider),
         eq(pullRequests.repo, repo),
         eq(pullRequests.prNumber, prNumber),
       ),
     )
-    .all();
-  return rows.length > 0 ? (rows[0] as PullRequest) : null;
+    .limit(2)
+    .all() as PullRequest[];
 }
 
 export function updatePullRequest(

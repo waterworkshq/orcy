@@ -16,25 +16,23 @@
  * GitLab-side authority derives from the habitat-scoped allowlist + link
  * record + task-habitat binding instead.
  *
- * ONE `BEGIN IMMEDIATE` reservation performs: exactly-one-habitat credential
- * resolution → body parse (merged-shape gate) → body-derived immutable-id
- * allowlist admission → UNIQUE link-record match (zero or multiple exact
- * matches refuse) → task-in-verified-habitat → fresh `autoApproveOnMerge` →
- * fresh submitted status → genuine captured known-zero requirement →
- * module-private terminal CAS + `approved_generation` proof stamp + the
- * approval audit event row (an event fault rolls back everything). Only
- * best-effort post-commit effects follow.
+ * After credential verification and merge-event parsing, one
+ * `BEGIN IMMEDIATE` reservation checks the current `autoApproveOnMerge`
+ * setting and immutable-id allowlist, then requires a unique link in
+ * the verified habitat. It checks the current task status, captured
+ * known-zero requirement and review finality before committing the terminal
+ * CAS, approval proof stamp and approval audit event together. Best-effort
+ * effects follow the commit.
  */
 import { getDb } from "../../db/index.js";
 import {
   tasks,
-  missions,
   habitats,
   taskReviewRequirements,
-  pullRequests,
 } from "../../db/schema/index.js";
 import { eq, and, sql } from "drizzle-orm";
 import * as eventRepo from "../../repositories/event.js";
+import { findPullRequestMatchesWithClient } from "../../repositories/pullRequest.js";
 import { getRequirementWithClient, evaluateFinalityWithClient } from "../../repositories/reviewSafety.js";
 import {
   resolveCodeReviewHabitatIdsByGithubSignature,
@@ -214,20 +212,14 @@ export function approveTaskForMergedPR(ingress: MergeIngress): MergeApprovalOutc
         return { outcome: "no_op" as const, status: "repo_not_allowlisted" };
       }
 
-      // ── 4. UNIQUE body-derived link-record match. Zero OR MULTIPLE exact
-      // matches refuse — a FIRST-row lookup is not unique proof and cannot
-      // authorize a terminal write.
-      const links = tx
-        .select()
-        .from(pullRequests)
-        .where(
-          and(
-            eq(pullRequests.provider, ingress.provider),
-            eq(pullRequests.repo, parsed.displayRepo),
-            eq(pullRequests.prNumber, parsed.prNumber),
-          ),
-        )
-        .all();
+      // ── 4. Require a unique body-derived link in the verified habitat.
+      const links = findPullRequestMatchesWithClient(
+        tx,
+        verifiedHabitatId,
+        ingress.provider,
+        parsed.displayRepo,
+        parsed.prNumber,
+      );
       if (links.length === 0) {
         return { outcome: "no_op" as const, status: "link_record_missing" };
       }
@@ -236,18 +228,7 @@ export function approveTaskForMergedPR(ingress: MergeIngress): MergeApprovalOutc
       }
       const taskId = links[0].taskId;
 
-      // ── 5. The linked task must live in the credential-verified habitat. ─
-      const taskHabitat = tx
-        .select({ habitatId: missions.habitatId })
-        .from(tasks)
-        .innerJoin(missions, eq(tasks.missionId, missions.id))
-        .where(eq(tasks.id, taskId))
-        .get();
-      if (!taskHabitat || taskHabitat.habitatId !== verifiedHabitatId) {
-        return { outcome: "no_op" as const, status: "task_not_in_verified_habitat" };
-      }
-
-      // ── 6. Fresh status + genuine captured known-zero requirement. ──────
+      // ── 5. Fresh status + genuine captured known-zero requirement. ──────
       const preimage = tx.select().from(tasks).where(eq(tasks.id, taskId)).get() as
         | typeof tasks.$inferSelect
         | undefined;
@@ -269,7 +250,7 @@ export function approveTaskForMergedPR(ingress: MergeIngress): MergeApprovalOutc
         return { outcome: "no_op" as const, status: "review_required" };
       }
 
-      // ── 7. Terminal CAS + proof + audit event — one reservation. ────────
+      // ── 6. Terminal CAS + proof + audit event — one reservation. ────────
       const ctx: MergeTerminalContext = {
         tx,
         taskId,

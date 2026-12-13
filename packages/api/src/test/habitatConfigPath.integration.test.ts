@@ -504,7 +504,7 @@ describe("feature-review end-to-end PR webhook trace", () => {
     expect(result.taskId).toBe(task.id);
 
     // PR record persisted.
-    const pr = prRepo.findByProviderAndNumber("github", "example/repo", 4242);
+    const pr = prRepo.findByProviderAndNumber(habitatId, "github", "example/repo", 4242);
     expect(pr).not.toBeNull();
     expect(pr?.taskId).toBe(task.id);
 
@@ -588,7 +588,7 @@ describe("feature-review end-to-end PR webhook trace", () => {
     expect(closedResult.status).toBe("closed");
 
     // The PR record has been transitioned to merged.
-    const pr = prRepo.findByProviderAndNumber("github", "example/repo", 9001);
+    const pr = prRepo.findByProviderAndNumber(habitatId, "github", "example/repo", 9001);
     expect(pr?.state).toBe("merged");
 
     // The task was auto-approved.

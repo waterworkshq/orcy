@@ -245,7 +245,7 @@ describe("signed merge approval — wire-bound full operation", () => {
     const body = mergeBody(4242, "example/repo", b.prNumber);
     const out = approveTaskForMergedPR({ provider: "github", rawBody: body, signature: sign(body, a.secret) });
     expect(out.outcome).toBe("no_op");
-    expect((out as { status: string }).status).toBe("task_not_in_verified_habitat");
+    expect((out as { status: string }).status).toBe("link_record_missing");
     expect(getDb().select().from(tasks).where(eq(tasks.id, b.taskId)).get()?.status).toBe("submitted");
   });
 
@@ -382,7 +382,7 @@ describe("signed merge approval — wire-bound full operation", () => {
       const b = glSetup();
       const out = approveTaskForMergedPR({ provider: "gitlab", rawBody: glMergeBody(777, "example/group", b.iid), token: a.token });
       expect(out.outcome).toBe("no_op");
-      expect((out as { status: string }).status).toBe("task_not_in_verified_habitat");
+      expect((out as { status: string }).status).toBe("link_record_missing");
       expect(getDb().select().from(tasks).where(eq(tasks.id, b.taskId)).get()?.status).toBe("submitted");
     });
   });

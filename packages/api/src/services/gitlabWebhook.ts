@@ -176,7 +176,7 @@ export function handleMergeRequestEvent(
   const task = taskRepo.getTaskById(taskId);
   if (!task) return { status: "task_not_found" };
 
-  const existing = prRepo.findByProviderAndNumber("gitlab", repo, mrNumber);
+  const existing = prRepo.findByProviderAndNumber(resolved.habitatId, "gitlab", repo, mrNumber);
 
   if (attrs.action === "open" || attrs.action === "update" || attrs.action === "reopen") {
     let prRecord: {
@@ -205,15 +205,14 @@ export function handleMergeRequestEvent(
       });
     }
 
-    const habitatId = getHabitatIdForTask(taskId);
-    if (habitatId && prRecord) {
+    if (prRecord) {
       try {
-        codeEvidenceService.ensureEvidenceLinkForPullRequest(prRecord, "webhook", habitatId);
+        codeEvidenceService.ensureEvidenceLinkForPullRequest(prRecord, "webhook", resolved.habitatId);
       } catch {
         /* non-blocking enrichment */
       }
 
-      sseBroadcaster.publish(habitatId, {
+      sseBroadcaster.publish(resolved.habitatId, {
         type: "task.updated",
         data: task,
       });
@@ -226,32 +225,24 @@ export function handleMergeRequestEvent(
     if (existing) {
       prRepo.updatePullRequest(existing.id, { state: "merged" });
 
-      const settingsHabitatId = getHabitatIdForTask(taskId);
-      void settingsHabitatId;
-      {
-        // Review safety (fixup-2): the operation accepts ONLY the verified
-        // wire material — every authoritative field is parsed from the
-        // delivered body inside its own reservation.
-        approveTaskForMergedPR({
-          provider: "gitlab",
-          rawBody: JSON.stringify(body),
-          token: ingress.token,
-        });
+      // The approval operation derives its inputs from the delivered body
+      // and rechecks authority using the ingress token.
+      approveTaskForMergedPR({
+        provider: "gitlab",
+        rawBody: JSON.stringify(body),
+        token: ingress.token,
+      });
+
+      try {
+        codeEvidenceService.ensureEvidenceLinkForPullRequest(existing, "webhook", resolved.habitatId);
+      } catch {
+        /* non-blocking enrichment */
       }
 
-      const habitatId3 = getHabitatIdForTask(taskId);
-      if (habitatId3) {
-        try {
-          codeEvidenceService.ensureEvidenceLinkForPullRequest(existing, "webhook", habitatId3);
-        } catch {
-          /* non-blocking enrichment */
-        }
-
-        sseBroadcaster.publish(habitatId3, {
-          type: "task.updated",
-          data: task,
-        });
-      }
+      sseBroadcaster.publish(resolved.habitatId, {
+        type: "task.updated",
+        data: task,
+      });
     }
     return { status: "merged", taskId };
   }
@@ -282,12 +273,8 @@ export function handleNoteEvent(
   const repo = body.project.path_with_namespace;
   const mrNumber = body.merge_request.iid;
 
-  const existing = prRepo.findByProviderAndNumber("gitlab", repo, mrNumber);
+  const existing = prRepo.findByProviderAndNumber(resolved.habitatId, "gitlab", repo, mrNumber);
   if (!existing) return { status: "mr_not_linked" };
-
-  if (getHabitatIdForTask(existing.taskId) !== resolved.habitatId) {
-    return { status: "mr_not_linked" };
-  }
 
   return { status: "noted", taskId: existing.taskId };
 }

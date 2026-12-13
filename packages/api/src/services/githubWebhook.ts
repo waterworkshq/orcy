@@ -160,7 +160,7 @@ export function handlePullRequestEvent(
   const task = taskRepo.getTaskById(taskId);
   if (!task) return { status: "task_not_found" };
 
-  const existing = prRepo.findByProviderAndNumber("github", repo, prNumber);
+  const existing = prRepo.findByProviderAndNumber(resolved.habitatId, "github", repo, prNumber);
 
   if (body.action === "opened" || body.action === "synchronize" || body.action === "reopened") {
     let prRecord: {
@@ -189,15 +189,14 @@ export function handlePullRequestEvent(
       });
     }
 
-    const habitatId = getHabitatIdForTask(taskId);
-    if (habitatId && prRecord) {
+    if (prRecord) {
       try {
-        codeEvidenceService.ensureEvidenceLinkForPullRequest(prRecord, "webhook", habitatId);
+        codeEvidenceService.ensureEvidenceLinkForPullRequest(prRecord, "webhook", resolved.habitatId);
       } catch {
         /* non-blocking enrichment */
       }
 
-      sseBroadcaster.publish(habitatId, {
+      sseBroadcaster.publish(resolved.habitatId, {
         type: "task.updated",
         data: task,
       });
@@ -221,19 +220,16 @@ export function handlePullRequestEvent(
         });
       }
 
-      const habitatId3 = getHabitatIdForTask(taskId);
-      if (habitatId3) {
-        try {
-          codeEvidenceService.ensureEvidenceLinkForPullRequest(existing, "webhook", habitatId3);
-        } catch {
-          /* non-blocking enrichment */
-        }
-
-        sseBroadcaster.publish(habitatId3, {
-          type: "task.updated",
-          data: task,
-        });
+      try {
+        codeEvidenceService.ensureEvidenceLinkForPullRequest(existing, "webhook", resolved.habitatId);
+      } catch {
+        /* non-blocking enrichment */
       }
+
+      sseBroadcaster.publish(resolved.habitatId, {
+        type: "task.updated",
+        data: task,
+      });
     }
     return { status: "closed", taskId };
   }
@@ -260,27 +256,18 @@ export function handlePullRequestReviewEvent(
   const repo = pr.base.repo.full_name;
   const prNumber = pr.number;
 
-  const existing = prRepo.findByProviderAndNumber("github", repo, prNumber);
+  const existing = prRepo.findByProviderAndNumber(resolved.habitatId, "github", repo, prNumber);
   if (!existing) return { status: "pr_not_linked" };
-
-  // The linked task must live in the signature-resolved habitat (the
-  // cross-habitat binding applies to review updates too).
-  if (getHabitatIdForTask(existing.taskId) !== resolved.habitatId) {
-    return { status: "pr_not_linked" };
-  }
 
   const reviewStatus = mapReviewState(body.review.state);
   prRepo.updatePullRequest(existing.id, { reviewStatus });
 
   const task = taskRepo.getTaskById(existing.taskId);
   if (task) {
-    const habitatId = getHabitatIdForTask(existing.taskId);
-    if (habitatId) {
-      sseBroadcaster.publish(habitatId, {
-        type: "task.updated",
-        data: task,
-      });
-    }
+    sseBroadcaster.publish(resolved.habitatId, {
+      type: "task.updated",
+      data: task,
+    });
   }
 
   return { status: "review_updated", taskId: existing.taskId };

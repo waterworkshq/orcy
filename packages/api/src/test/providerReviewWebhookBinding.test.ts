@@ -24,12 +24,15 @@ import * as agentRepo from "../repositories/agent.js";
 import * as taskStateMachine from "../repositories/taskStateMachine.js";
 import * as eventRepo from "../repositories/event.js";
 import * as watcherRepo from "../repositories/watcher.js";
+import * as prRepoModule from "../repositories/pullRequest.js";
+import { getRequirementWithClient } from "../repositories/reviewSafety.js";
 import { rebuildCache } from "../services/habitatSecretCache.js";
 import { sseBroadcaster } from "../sse/broadcaster.js";
 import { habitatRoutes } from "../routes/habitats.js";
 import { perAgentRateLimit } from "../middleware/rateLimit.js";
 import { validatorCompiler, serializerCompiler } from "fastify-type-provider-zod";
 import { codeReviewWebhookRoutes } from "../routes/codeReviewWebhooks.js";
+import { createHttpApplication } from "../httpApp.js";
 import * as githubService from "../services/githubWebhook.js";
 import * as gitlabService from "../services/gitlabWebhook.js";
 import * as pluginManager from "../plugins/pluginManager.js";
@@ -148,7 +151,7 @@ function makePRBody(opts: {
     number: opts.number ?? 101,
     pull_request: {
       title: `[${(opts.branchTaskId ?? "").slice(0, 8)}] work`,
-      html_url: "https://github.com/example/repo/pull/101",
+      html_url: `https://github.com/example/repo/pull/${opts.number ?? 101}`,
       state: opts.merged ? "closed" : "open",
       merged: opts.merged ?? false,
       head: { ref: `mission/${opts.branchTaskId ?? ""}` },
@@ -170,6 +173,7 @@ function makePRBody(opts: {
  */
 function makeMRBody(opts: {
   action: string;
+  number?: number;
   projectId?: number | string | null;
   branchTaskId?: string;
   state?: string;
@@ -178,9 +182,9 @@ function makeMRBody(opts: {
     object_kind: "merge_request" as const,
     object_attributes: {
       action: opts.action,
-      iid: 202,
+      iid: opts.number ?? 202,
       title: `[${(opts.branchTaskId ?? "").slice(0, 8)}] work`,
-      url: "https://gitlab.com/example/repo/-/merge_requests/202",
+      url: `https://gitlab.com/example/repo/-/merge_requests/${opts.number ?? 202}`,
       state: opts.state ?? "opened",
       merge_status: "can_be_merged",
       source_branch: `mission/${opts.branchTaskId ?? ""}`,
@@ -722,7 +726,7 @@ describe("Merge approval — atomicity, effects, idempotency (GitHub happy path)
     const merged = makePRBody({ action: "closed", branchTaskId: fixture.taskId, merged: true });
     const result = githubService.handlePullRequestEvent(merged, ghSign(merged));
     expect(result.status).toBe("closed");
-    const pr = prRepoFindByNumber("github", 101);
+    const pr = prRepoFindByNumber(habitatId, "github", 101);
     expect(pr?.state).toBe("merged");
     expect(taskRepo.getTaskById(fixture.taskId)!.status).toBe("submitted");
   });
@@ -821,7 +825,7 @@ describe("PR review events — reviewStatus only, never approval", () => {
     };
     const result = githubService.handlePullRequestReviewEvent(review, ghSign(review));
     expect(result.status).toBe("review_updated");
-    expect(prRepoFindByNumber("github", 101)?.reviewStatus).toBe("approved");
+    expect(prRepoFindByNumber(habitatId, "github", 101)?.reviewStatus).toBe("approved");
     expect(taskRepo.getTaskById(fixture.taskId)!.status).toBe("submitted");
     expect(
       eventRepo.getEventsByTaskId(fixture.taskId).events.filter((e) => e.action === "approved"),
@@ -841,7 +845,7 @@ describe("PR review events — reviewStatus only, never approval", () => {
     const opened = makePRBody({ action: "opened", branchTaskId: fixture.taskId });
     // Link the PR under the victim habitat's own signature.
     githubService.handlePullRequestEvent(opened, ghSign(opened, OTHER_GH_SECRET));
-    const pr = prRepoFindByNumber("github", 101)!;
+    const pr = prRepoFindByNumber(victimHabitat, "github", 101)!;
     expect(pr.reviewStatus).toBe("pending");
 
     const review = {
@@ -853,7 +857,7 @@ describe("PR review events — reviewStatus only, never approval", () => {
     const result = githubService.handlePullRequestReviewEvent(review, ghSign(review));
     expect(result.status).toBe("pr_not_linked");
     expectZeroWrites(before, fixture.taskId);
-    expect(prRepoFindByNumber("github", 101)!.reviewStatus).toBe("pending");
+    expect(prRepoFindByNumber(victimHabitat, "github", 101)!.reviewStatus).toBe("pending");
   });
 });
 
@@ -1125,7 +1129,7 @@ describe("route wiring — ingress credentials reach the handlers", () => {
     });
     expect(res.statusCode).toBe(200);
     expect(JSON.parse(res.payload).status).toBe("linked");
-    expect(prRepoFindByNumber("github", 101)?.taskId).toBe(fixture.taskId);
+    expect(prRepoFindByNumber(habitatId, "github", 101)?.taskId).toBe(fixture.taskId);
   });
 
   it("signed GitLab MR through the route with token header links the task", async () => {
@@ -1167,7 +1171,7 @@ describe("route wiring — ingress credentials reach the handlers", () => {
     };
 
     expect((await send("open")).status).toBe("linked");
-    expect(prRepoFindByNumber("gitlab", 202)?.state).toBe("open");
+    expect(prRepoFindByNumber(habitatId, "gitlab", 202)?.state).toBe("open");
 
     expect((await send("update")).status).toBe("linked");
     expect((await send("reopen")).status).toBe("linked");
@@ -1177,7 +1181,7 @@ describe("route wiring — ingress credentials reach the handlers", () => {
 
     // PR row transitioned to merged; task approved exactly once with the
     // gitlab system provenance; full effect mask fired.
-    const pr = prRepoFindByNumber("gitlab", 202);
+    const pr = prRepoFindByNumber(habitatId, "gitlab", 202);
     expect(pr?.state).toBe("merged");
     expect(pr?.taskId).toBe(fixture.taskId);
     const task = taskRepo.getTaskById(fixture.taskId)!;
@@ -1196,16 +1200,210 @@ describe("route wiring — ingress credentials reach the handlers", () => {
     // close after merge: state transition on the row, no new approval effects.
     const eventsBefore = snapshot(fixture.taskId).events;
     expect((await send("close", "closed")).status).toBe("closed");
-    expect(prRepoFindByNumber("gitlab", 202)?.state).toBe("closed");
+    expect(prRepoFindByNumber(habitatId, "gitlab", 202)?.state).toBe("closed");
     expect(snapshot(fixture.taskId).events).toBe(eventsBefore);
   });
 });
 
-// Small helper: PR lookup used across assertions.
-import * as prRepoModule from "../repositories/pullRequest.js";
 function prRepoFindByNumber(
+  habitatId: string,
   provider: "github" | "gitlab",
   prNumber: number,
 ): ReturnType<typeof prRepoModule.findByProviderAndNumber> {
-  return prRepoModule.findByProviderAndNumber(provider, "example/repo", prNumber);
+  return prRepoModule.findByProviderAndNumber(habitatId, provider, "example/repo", prNumber);
 }
+
+function readTaskReviewState({ taskId, missionId }: Fixture) {
+  return {
+    task: taskRepo.getTaskById(taskId),
+    mission: missionRepo.getMissionById(missionId),
+    pullRequests: prRepoModule.getByTaskId(taskId),
+    evidence: getDb()
+      .select()
+      .from(codeEvidenceLinks)
+      .where(eq(codeEvidenceLinks.targetId, taskId))
+      .all(),
+    events: eventRepo.getEventsByTaskId(taskId).events,
+    requirement: getRequirementWithClient(getDb(), taskId),
+  };
+}
+
+describe("independent code-review links for a shared repository", () => {
+  it.each(["github", "gitlab"] as const)(
+    "%s links and processes deliveries within the credential's habitat",
+    async (provider) => {
+      const settings = {
+        autoApproveOnMerge: true,
+        githubRepositories: [{ id: String(TRUSTED_GH_REPO_ID) }],
+        gitlabProjects: [{ id: String(TRUSTED_GL_PROJECT_ID) }],
+      };
+      const firstSecret = "first-habitat-review-secret";
+      const secondSecret = "second-habitat-review-secret";
+      const firstHabitat = await createHabitatWithSettings("First installation", {
+        ...settings,
+        githubSecret: firstSecret,
+        gitlabSecret: firstSecret,
+      });
+      const secondHabitat = await createHabitatWithSettings("Second installation", {
+        ...settings,
+        githubSecret: secondSecret,
+        gitlabSecret: secondSecret,
+        taskPattern: "delivery/([0-9a-f-]{36})",
+      });
+      const first = await createTaskInHabitat(firstHabitat, "submitted", "First task");
+      const second = await createTaskInHabitat(secondHabitat, "submitted", "Second task");
+      rebuildCache();
+
+      const server = await createHttpApplication({ logger: false });
+      try {
+        await server.installPluginRoutes(pluginManager.getPluginRouteCatalog());
+        await server.finalize();
+
+        const send = (body: unknown, secret: string, event = "pull_request") => {
+          const { rawBody, signature } = ghSign(body, secret);
+          return server.inject({
+            method: "POST",
+            url: `/api/v1/webhooks/${provider}`,
+            payload: rawBody,
+            headers: {
+              "content-type": "application/json",
+              ...(provider === "github"
+                ? { "x-github-event": event, "x-hub-signature-256": signature }
+                : { "x-gitlab-token": secret }),
+            },
+          });
+        };
+        const sharedNumber = 303;
+        const otherNumber = 304;
+        const payload = (phase: "open" | "update" | "merge", number = sharedNumber) => {
+          // Both installations receive the same event for the same change.
+          // Their configured patterns select different task references.
+          const title = `Review delivery/${second.taskId} (${phase})`;
+          if (provider === "github") {
+            const body = makePRBody({
+              action: { open: "opened", update: "synchronize", merge: "closed" }[phase],
+              number,
+              branchTaskId: first.taskId,
+              merged: phase === "merge",
+            });
+            return { ...body, pull_request: { ...body.pull_request, title } };
+          }
+          const body = makeMRBody({
+            action: phase,
+            number,
+            branchTaskId: first.taskId,
+            state: phase === "merge" ? "merged" : "opened",
+          });
+          return { ...body, object_attributes: { ...body.object_attributes, title } };
+        };
+        const expectDelivery = async (
+          body: unknown,
+          secret: string,
+          status: string,
+          taskId: string,
+          event?: string,
+        ) => {
+          const res = await send(body, secret, event);
+          expect(res.statusCode).toBe(200);
+          expect(res.json()).toEqual({ status, taskId });
+        };
+
+        const opened = payload("open");
+        await expectDelivery(opened, firstSecret, "linked", first.taskId);
+        const firstBefore = readTaskReviewState(first);
+        expect(firstBefore.pullRequests).toHaveLength(1);
+        expect(firstBefore.evidence).toEqual([
+          expect.objectContaining({ evidenceId: firstBefore.pullRequests[0].id }),
+        ]);
+
+        publishSpy.mockClear();
+        await expectDelivery(payload("open", otherNumber), secondSecret, "linked", second.taskId);
+        const distinctLink = prRepoModule.getByTaskId(second.taskId).find(row => row.prNumber === otherNumber);
+        expect(distinctLink).toMatchObject({ taskId: second.taskId, state: "open" });
+        await expectDelivery(opened, secondSecret, "linked", second.taskId);
+        // Verify storage independently of the delivery lookup being tested.
+        const secondLink = prRepoModule.getByTaskId(second.taskId).find(row => row.prNumber === sharedNumber)!;
+        expect(secondLink).toMatchObject({ taskId: second.taskId, state: "open" });
+        expect(secondLink.id).not.toBe(firstBefore.pullRequests[0].id);
+        expect(secondLink.prUrl).toBe(firstBefore.pullRequests[0].prUrl);
+
+        await expectDelivery(payload("update"), secondSecret, "linked", second.taskId);
+        expect(prRepoFindByNumber(secondHabitat, provider, sharedNumber)).toMatchObject({
+          id: secondLink.id,
+          state: "open",
+          prTitle: expect.stringContaining("(update)"),
+        });
+
+        if (provider === "github") {
+          const { pull_request } = makePRBody({ action: "opened", number: sharedNumber });
+          const review = {
+            action: "submitted",
+            pull_request: { ...pull_request, number: sharedNumber },
+            review: { state: "approved" },
+          };
+          await expectDelivery(
+            review, secondSecret, "review_updated", second.taskId, "pull_request_review",
+          );
+          expect(prRepoFindByNumber(secondHabitat, provider, sharedNumber)?.reviewStatus)
+            .toBe("approved");
+        } else {
+          const { object_attributes, project } = makeMRBody({ action: "open", number: sharedNumber });
+          const beforeNote = readTaskReviewState(second);
+          const beforeNoteSse = publishSpy.mock.calls.length;
+          const note = {
+            object_kind: "note",
+            object_attributes: { noteable_type: "MergeRequest", note: "Reviewed" },
+            merge_request: object_attributes,
+            project,
+          };
+          await expectDelivery(note, secondSecret, "noted", second.taskId);
+          expect(readTaskReviewState(second)).toEqual(beforeNote);
+          expect(publishSpy.mock.calls).toHaveLength(beforeNoteSse);
+        }
+        expect(taskRepo.getTaskById(second.taskId)?.status).toBe("submitted");
+
+        const postSpy = vi.spyOn(pluginManager, "runPostInterceptors");
+        const merged = payload("merge");
+        const mergeStatus = provider === "github" ? "closed" : "merged";
+        await expectDelivery(merged, secondSecret, mergeStatus, second.taskId);
+        const secondAfter = readTaskReviewState(second);
+        expect(secondAfter.pullRequests).toHaveLength(2);
+        expect(secondAfter.pullRequests).toEqual(expect.arrayContaining([
+          distinctLink,
+          expect.objectContaining({ id: secondLink.id, state: "merged" }),
+        ]));
+        expect(secondAfter.evidence.map((link) => link.evidenceId).sort()).toEqual(
+          [distinctLink!.id, secondLink.id].sort(),
+        );
+        expect(secondAfter.task).toMatchObject({ status: "approved", version: second.version + 1 });
+        expect(secondAfter.requirement).toMatchObject({ state: "known_zero" });
+        expect(secondAfter.requirement!.approvedGeneration).toBe(secondAfter.requirement!.reviewGeneration);
+        expect(secondAfter.events.filter((event) => event.action === "approved")).toEqual([
+          expect.objectContaining({ actorId: `${provider}-webhook` }),
+        ]);
+        expect(readTaskReviewState(first)).toEqual(firstBefore);
+        expect(publishSpy).toHaveBeenCalledWith(
+          secondHabitat, expect.objectContaining({ type: "task.approved" }),
+        );
+        expect(new Set(publishSpy.mock.calls.map(([id]: [string, unknown]) => id)))
+          .toEqual(new Set([secondHabitat]));
+        expect(postSpy.mock.calls.filter(([, action]) => action === "taskApproved")).toEqual([
+          [second.taskId, "taskApproved", secondHabitat, expect.anything()],
+        ]);
+
+        publishSpy.mockClear();
+        await expectDelivery(merged, firstSecret, mergeStatus, first.taskId);
+        expect(taskRepo.getTaskById(first.taskId)?.status).toBe("approved");
+        expect(prRepoFindByNumber(firstHabitat, provider, sharedNumber)?.state).toBe("merged");
+        expect(readTaskReviewState(second)).toEqual(secondAfter);
+        expect(publishSpy).toHaveBeenCalledWith(
+          firstHabitat, expect.objectContaining({ type: "task.approved" }),
+        );
+        expect(new Set(publishSpy.mock.calls.map(([id]: [string, unknown]) => id)))
+          .toEqual(new Set([firstHabitat]));
+      } finally {
+        await server.close();
+      }
+    },
+  );
+});

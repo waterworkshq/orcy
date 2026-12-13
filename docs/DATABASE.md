@@ -854,6 +854,8 @@ Toggle-based reactions on pulse signals. Three fixed reaction types. Reactions a
 
 **Indexes:** `idx_pull_requests_task_id(task_id)`, `idx_pull_requests_repository_id(repository_id)`, `idx_pull_requests_branch_id(branch_id)`
 
+Webhook lookups scope provider, repository slug, and PR or MR number through the linked task's mission to its habitat. The same provider, repository slug, and number can appear in several habitats. Merge approval requires a single matching row in the resolved habitat.
+
 #### `pipeline_events`
 
 | Column | Type | Constraints | Description |

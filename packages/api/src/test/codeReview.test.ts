@@ -61,11 +61,13 @@ function createMockDb() {
     let _conditions: any[] = [];
     const chain = {
       from: () => chain,
+      innerJoin: () => chain,
       where: (...args: any[]) => {
         _conditions = args;
         return chain;
       },
       orderBy: (...args: any[]) => chain,
+      limit: () => chain,
       all: () => {
         let results = Object.values(_prs);
         for (const cond of _conditions) {
@@ -75,6 +77,9 @@ function createMockDb() {
               if (c?.col === "repo") results = results.filter((r) => r.repo === c.val);
               if (c?.col === "prNumber") results = results.filter((r) => r.prNumber === c.val);
               if (c?.col === "taskId") results = results.filter((r) => r.taskId === c.val);
+              if (c?.col === "habitatId") {
+                results = results.filter((r) => _tasks[r.taskId]?.habitatId === c.val);
+              }
             }
           }
           if (cond?.col === "id") results = results.filter((r) => r.id === cond.val);
@@ -322,6 +327,7 @@ describe("GitLab note event handling", () => {
 describe("PullRequest repository", () => {
   beforeEach(() => {
     _prs = {};
+    _tasks = {};
   });
 
   it("creates and retrieves a PR", async () => {
@@ -375,9 +381,10 @@ describe("PullRequest repository", () => {
     expect(updated!.reviewStatus).toBe("approved");
   });
 
-  it("finds PR by provider and number", async () => {
+  it("finds PR by provider and number in the task's habitat", async () => {
     const { createPullRequest, findByProviderAndNumber } =
       await import("../repositories/pullRequest.js");
+    _tasks["task-1"] = { id: "task-1", habitatId: "habitat-1", status: "pending", title: "Task" };
     createPullRequest({
       taskId: "task-1",
       provider: "github",
@@ -385,14 +392,14 @@ describe("PullRequest repository", () => {
       prNumber: 42,
       prUrl: "https://github.com/org/repo/pull/42",
     });
-    const found = findByProviderAndNumber("github", "org/repo", 42);
+    const found = findByProviderAndNumber("habitat-1", "github", "org/repo", 42);
     expect(found).not.toBeNull();
     expect(found!.prNumber).toBe(42);
   });
 
   it("returns null for non-existent PR", async () => {
     const { findByProviderAndNumber } = await import("../repositories/pullRequest.js");
-    const found = findByProviderAndNumber("github", "org/repo", 999);
+    const found = findByProviderAndNumber("habitat-1", "github", "org/repo", 999);
     expect(found).toBeNull();
   });
 });
