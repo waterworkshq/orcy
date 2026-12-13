@@ -16,8 +16,9 @@
  *   5. Wrapped UNIQUE classification (isUniqueConstraintViolation).
  *   6. Review queue keyset paging (text order, ties, filters before the limit).
  */
-import { describe, it, expect, beforeEach, afterEach, afterAll } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from "vitest";
 import { eq, and } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/better-sqlite3";
 import { v4 as uuid } from "uuid";
 import { closeDb, initDb, getDb } from "../db/index.js";
 import { join } from "node:path";
@@ -45,6 +46,8 @@ import {
   habitats,
 } from "../db/schema/index.js";
 import { isSqliteError } from "../errors/sqlite.js";
+import { requestRevision } from "../services/extractionReviewService.js";
+import { sseBroadcaster } from "../sse/broadcaster.js";
 import { FailingDbClient } from "./helpers/failingDbClient.js";
 import type { ExtractionDbClient } from "../repositories/extraction/types.js";
 
@@ -236,6 +239,86 @@ describe("B10 — better-sqlite3 parity suite", () => {
         .where(eq(extractedFindings.id, findingId)).all()[0];
       expect(finding?.decisionVersion).toBe(5); // Unchanged.
     });
+  });
+
+  it("refuses a second reviewer's stale revision request while the finding remains proposed", () => {
+    const habitatId = "hab-parity";
+    const findingId = uuid();
+    const attemptId = uuid();
+    const now = new Date().toISOString();
+    getDb().insert(extractedFindings).values({
+      id: findingId, habitatId,
+      firstAttemptId: attemptId, lastSeenAttemptId: attemptId,
+      lineageRootId: findingId, revision: 1,
+      extractorKey: "test", extractorVersion: 1,
+      findingType: "lesson", subject: "Revision feedback", body: "Body",
+      confidence: 0.8, sampleSize: 5,
+      completeness: "complete", visibilityCeiling: "habitat_member",
+      fingerprint: `fp-${findingId}`, evidenceDigest: `ed-${findingId}`,
+      status: "proposed", decisionVersion: 1,
+      firstSeenAt: now, lastSeenAt: now, occurrenceCount: 1, caveats: [],
+    }).run();
+
+    function readStoredState() {
+      const connection = new Database(DB_PATH, { readonly: true });
+      try {
+        const reader = drizzle(connection);
+        return {
+          finding: reader.select().from(extractedFindings)
+            .where(eq(extractedFindings.id, findingId)).get(),
+          reviews: reader.select().from(extractedFindingReviews)
+            .where(eq(extractedFindingReviews.findingId, findingId)).all(),
+        };
+      } finally {
+        connection.close();
+      }
+    }
+
+    function prepareReview(reviewerId: string, reason: string) {
+      const { finding } = readStoredState();
+      if (!finding) throw new Error("Reviewer could not read the seeded finding");
+      return { habitatId, findingId, reviewerId, reason, expectedDecisionVersion: finding.decisionVersion };
+    }
+
+    // Capture both reviewers' versions before either writes.
+    const firstReview = prepareReview("reviewer-a", "Clarify the supporting evidence");
+    const secondReview = prepareReview("reviewer-b", "Clarify the conclusion");
+    expect(firstReview.expectedDecisionVersion).toBe(1);
+    expect(secondReview.expectedDecisionVersion).toBe(1);
+
+    const publish = vi.spyOn(sseBroadcaster, "publish");
+    try {
+      expect(requestRevision(firstReview)).toEqual({ recorded: true });
+      const committedState = readStoredState();
+      expect(committedState.finding).toMatchObject({ status: "proposed", decisionVersion: 2 });
+      expect(committedState.reviews).toEqual([
+        expect.objectContaining({
+          findingId,
+          decision: "request_revision",
+          reason: firstReview.reason,
+          reviewerType: "human",
+          reviewerId: firstReview.reviewerId,
+          expectedDecisionVersion: 1,
+          resultingDecisionVersion: 2,
+          resolvedCitationStates: [],
+        }),
+      ]);
+
+      expect(() => requestRevision(secondReview)).toThrow(expect.objectContaining({
+        statusCode: 409,
+        code: "CONFLICT",
+        message: "Finding decision version mismatch — another reviewer acted first",
+      }));
+      expect(readStoredState()).toEqual(committedState);
+      expect(publish.mock.calls).toEqual([
+        [habitatId, {
+          type: "extraction.decision_changed",
+          data: { habitatId, findingId, decision: "request_revision" },
+        }],
+      ]);
+    } finally {
+      publish.mockRestore();
+    }
   });
 
   // ── 4. Candidate atomic rollback ────────────────────────────────
