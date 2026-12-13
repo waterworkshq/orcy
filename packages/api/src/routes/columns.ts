@@ -4,9 +4,9 @@ import { z } from "zod";
 import * as columnRepo from "../repositories/column.js";
 import { createColumnSchema, updateColumnSchema, reorderColumnsSchema } from "../models/schemas.js";
 import type { CreateColumnInput, UpdateColumnInput } from "../models/schemas.js";
-import * as habitatRepo from "../repositories/habitat.js";
 import { sseBroadcaster } from "../sse/broadcaster.js";
 import { adminOnly } from "../middleware/rbac.js";
+import { checkHabitatAccess, requireHabitatAccess } from "../middleware/team.js";
 import { notFound, badRequest, conflict, AppError } from "../errors.js";
 import { applyDeclaredAuthPolicies } from "../authPolicy.js";
 
@@ -15,16 +15,11 @@ export async function columnRoutes(fastify: FastifyInstance): Promise<void> {
 
   fastify.post<{ Params: { habitatId: string }; Body: CreateColumnInput }>(
     "/habitats/:habitatId/columns",
-    { config: { authPolicy: "human" } },
+    { preHandler: [requireHabitatAccess], config: { authPolicy: "human" } },
     async (
       request: FastifyRequest<{ Params: { habitatId: string }; Body: CreateColumnInput }>,
       reply: FastifyReply,
     ) => {
-      const habitat = habitatRepo.getHabitatById(request.params.habitatId);
-      if (!habitat) {
-        throw notFound("Habitat not found");
-      }
-
       const parsed = createColumnSchema.safeParse(request.body);
       if (!parsed.success) {
         throw badRequest("Validation failed", parsed.error.flatten());
@@ -93,7 +88,13 @@ export async function columnRoutes(fastify: FastifyInstance): Promise<void> {
         throw badRequest("Validation failed", parsed.error.flatten());
       }
 
-      const column = columnRepo.updateColumn(request.params.id, parsed.data);
+      const existing = columnRepo.getColumnById(request.params.id);
+      if (!existing) {
+        throw notFound("Column not found");
+      }
+      await checkHabitatAccess(request, existing.habitatId);
+
+      const column = columnRepo.updateColumn(existing.id, parsed.data);
       if (!column) {
         throw notFound("Column not found");
       }

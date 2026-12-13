@@ -5,6 +5,7 @@ import { getAgentStats, getAllAgentStats } from "../repositories/event.js";
 import { createAgentSchema, updateAgentSchema, heartbeatSchema } from "../models/schemas.js";
 import type { CreateAgentInput, UpdateAgentInput, HeartbeatInput } from "../models/schemas.js";
 import { adminOnly } from "../middleware/rbac.js";
+import { checkHabitatAccess } from "../middleware/team.js";
 import { badRequest, notFound, unauthorized, forbidden } from "../errors.js";
 import { normalizeAgentApiUrl } from "@orcy/shared";
 import { getSuggestionsForAgent } from "../services/taskSuggestion.js";
@@ -177,12 +178,14 @@ export async function agentRoutes(fastify: FastifyInstance): Promise<void> {
     "/agents/:id/suggestions",
     { config: { authPolicy: "local_actor" } },
     async (request: FastifyRequest<{ Params: { id: string } }>, _reply: FastifyReply) => {
-      const query = request.query as { habitatId?: string; limit?: string };
-      if (!query.habitatId) {
+      const query = request.query as { habitatId?: unknown; limit?: string };
+      const { habitatId } = query;
+      if (typeof habitatId !== "string" || !habitatId) {
         throw badRequest("habitatId query parameter is required");
       }
+      await checkHabitatAccess(request, habitatId);
       const limit = Math.min(Math.max(parseInt(query.limit ?? "5", 10) || 5, 1), 20);
-      return getSuggestionsForAgent(query.habitatId, request.params.id, limit);
+      return getSuggestionsForAgent(habitatId, request.params.id, limit);
     },
   );
 }

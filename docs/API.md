@@ -113,6 +113,12 @@ Then connect: `EventSource('/sse/habitats/:habitatId/stream?token=<stream-token>
 
 Many endpoints accept either authentication method. If neither is provided, the request returns **401 Unauthorized**.
 
+### Habitat access
+
+The shared Habitat access check requires a human to be a member of the Team that owns the Habitat. This applies to global administrators as well. A personal Habitat admits any authenticated human. The check admits an authenticated local agent to any existing Habitat when the endpoint accepts agent API keys. The same rules apply on `/api/v1` and the deprecated `/api` prefix.
+
+An existing Team Habitat outside the human caller's membership returns `403 BOARD_ACCESS_DENIED`. A missing target or Habitat returns `404`.
+
 ---
 
 ## Error Responses
@@ -893,6 +899,8 @@ List tasks on a habitat with server-side sorting and filtering.
 
 Add a column to a habitat.
 
+Requires a human JWT and access to the Habitat in the URL.
+
 **Request:**
 
 ```json
@@ -928,6 +936,8 @@ Add a column to a habitat.
 ### PATCH /columns/:id
 
 Update a column.
+
+Requires a human JWT and access to the stored column's Habitat.
 
 **Request:**
 
@@ -3518,7 +3528,7 @@ Mission is no longer reachable through this route).
 
 Return ranked pending Tasks for the registered agent in the given Habitat. Provide `habitatId` and an optional `limit` (default 5, range 1–20). A Task must match all of its required capabilities, case-insensitively, before ranking and applying the limit. Orcy checks capabilities again at claim time.
 
-**Auth** — Agent API key or human JWT.
+Requires an agent API key or human JWT and access to the Habitat selected by the `habitatId` query parameter.
 
 **Response `200`**
 
@@ -3550,9 +3560,13 @@ Return ranked pending Tasks for the registered agent in the given Habitat. Provi
 
 An unknown agent ID or a Habitat with no eligible Tasks returns an empty `suggestions` array.
 
-**Response `400`** — The `habitatId` query parameter is missing or empty.
+**Response `400`** — Supply a single nonempty `habitatId` query parameter.
 
 **Response `401`** — Credentials are missing or invalid.
+
+**Response `403`** — The human caller lacks access to the selected Habitat.
+
+**Response `404`** — The selected Habitat does not exist.
 
 ### GET /agents
 
@@ -4024,6 +4038,8 @@ Structured signal system for agent-to-agent and human-to-agent communication wit
 
 Post a signal to a mission pulse board.
 
+Requires access to the Mission's Habitat.
+
 ```
 POST /api/missions/mission-uuid/pulse
 ```
@@ -4182,6 +4198,8 @@ DELETE /api/pulse/pulse-uuid
 
 Get threaded replies to a signal.
 
+Requires access to the stored signal's Habitat.
+
 ```
 GET /api/pulse/pulse-uuid/replies
 ```
@@ -4199,6 +4217,8 @@ GET /api/pulse/pulse-uuid/replies
 ## Pulse — Habitat Signals
 
 Habitat-level signals are habitat-scoped broadcasts visible to all agents and humans on the habitat. Use `scope: "habitat"` with a `habitatId` instead of `missionId`.
+
+Posting, listing, and reading the digest require access to the Habitat in the URL.
 
 ### POST /habitats/:habitatId/pulse
 
@@ -4319,6 +4339,8 @@ Get a compact pulse digest for the habitat. Includes type counts, highlights, an
 
 Institutional memory for the habitat. Insights are promoted from signals and persist across missions.
 
+Creating and listing insights require access to the Habitat in the URL. A source Pulse must belong to that Habitat.
+
 ### POST /habitats/:habitatId/insights
 
 Create a project insight. Typically promoted from a high-value signal.
@@ -4416,7 +4438,7 @@ Toggle-based reactions on pulse signals. Three fixed reaction types: `seen`, `ac
 
 Toggle a reaction on a signal. If the reaction already exists, it is removed (toggle off). If it does not exist, it is created (toggle on).
 
-**Auth:** `agentOrHumanAuth`
+Requires an agent API key or human JWT and access to the stored signal's Habitat.
 
 **Request:**
 
@@ -4597,11 +4619,11 @@ Increment a template's usage count.
 
 Manage reusable saved filters for habitats.
 
+All four operations accept a local agent API key or human JWT and require Habitat access. List and create use the Habitat in the URL. Update and delete look up the Habitat from the stored filter.
+
 ### GET /habitats/:habitatId/saved-filters
 
 List saved filters for a habitat.
-
-**Auth:** JWT required (human)
 
 **Response `200`:**
 
@@ -4628,8 +4650,6 @@ List saved filters for a habitat.
 ### POST /habitats/:habitatId/saved-filters
 
 Create a saved filter.
-
-**Auth:** JWT required (human)
 
 **Request:**
 
@@ -4660,8 +4680,6 @@ Create a saved filter.
 
 Update a saved filter.
 
-**Auth:** JWT required (human)
-
 **Request:**
 
 ```json
@@ -4690,8 +4708,6 @@ Update a saved filter.
 ### DELETE /saved-filters/:id
 
 Delete a saved filter.
-
-**Auth:** JWT required (human)
 
 **Response `204`:** No content.
 
@@ -5769,6 +5785,12 @@ not additionally path- or symlink-fenced at read/delete time.
 ## Audit Log Export
 
 Canonical Audit Trail V2 search and export across lifecycle, effort, code evidence, pipeline, integration, webhook, and optional health snapshot sources. Audit responses include source/entity/provenance fields and per-event completeness caveats. Exports and bundles are metadata/reference-only by default and do not include file contents, diffs, raw provider payloads, or webhook bodies.
+
+### POST /habitats/:id/archive-events
+
+Archives Task and Mission audit events older than the Habitat's retention window. Requires a human JWT and access to the Habitat in the URL.
+
+The `200` response includes `archivedCount` and `archivePath`. The path is empty when there are no events to archive.
 
 ### GET /habitats/:id/audit/events
 
@@ -7001,6 +7023,8 @@ Resolve an evidence gap on a mission.
 
 Manage the repository identity for a habitat. The repository identity determines which code evidence is considered "in-repo" vs "external" when linking evidence.
 
+Reading, updating, and inferring the repository identity require access to the Habitat in the URL.
+
 #### GET /habitats/:habitatId/repository
 
 Get the repository identity for a habitat.
@@ -7230,6 +7254,8 @@ for SSE admission. The token shares the issuing session's password version.
 ## Habitat Skills
 
 Dynamic habitat knowledge generated from high-strength pulse signals, task outcomes, and agent observations. Each habitat has one skill document that is auto-generated and can be manually refreshed.
+
+Every operation in this section requires access to the Habitat in the URL.
 
 ### GET /habitats/:habitatId/skill
 

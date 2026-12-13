@@ -91,6 +91,14 @@ function createMockReply() {
   return reply;
 }
 
+async function invokeRepositoryRoute(route: CapturedRoute, request: ReturnType<typeof createMockRequest>) {
+  const reply = createMockReply();
+  for (const preHandler of route.preHandler) {
+    await preHandler(request, reply);
+  }
+  return route.handler(request, reply);
+}
+
 const mockTask = { id: "task-1", missionId: "mission-1", title: "Test Task" };
 const mockMission = { id: "mission-1", habitatId: "habitat-1", title: "Test Mission" };
 const mockHabitat = { id: "habitat-1", name: "Test Habitat" };
@@ -1448,7 +1456,7 @@ describe("GET /habitats/:habitatId/repository handler", () => {
       (r) => r.method === "GET" && r.path === "/habitats/:habitatId/repository",
     );
     const req = createMockRequest({ params: { habitatId: "habitat-1" } });
-    const result = await route!.handler(req, createMockReply());
+    const result = await invokeRepositoryRoute(route!, req);
     expect(mockGetHabitatById).toHaveBeenCalledWith("habitat-1");
     expect(mockGetByHabitatId).toHaveBeenCalledWith("habitat-1");
     expect(result).toEqual({ repository: mockRepository });
@@ -1461,7 +1469,8 @@ describe("GET /habitats/:habitatId/repository handler", () => {
       (r) => r.method === "GET" && r.path === "/habitats/:habitatId/repository",
     );
     const req = createMockRequest({ params: { habitatId: "missing" } });
-    await expect(route!.handler(req, createMockReply())).rejects.toThrow("Habitat not found");
+    await expect(invokeRepositoryRoute(route!, req)).rejects.toThrow("Habitat not found");
+    expect(mockGetByHabitatId).not.toHaveBeenCalled();
   });
 });
 
@@ -1542,7 +1551,8 @@ describe("PUT /habitats/:habitatId/repository handler", () => {
       params: { habitatId: "missing" },
       body: { provider: "github", repoSlug: "org/repo" },
     });
-    await expect(route!.handler(req, createMockReply())).rejects.toThrow("Habitat not found");
+    await expect(invokeRepositoryRoute(route!, req)).rejects.toThrow("Habitat not found");
+    expect(mockGetByHabitatId).not.toHaveBeenCalled();
   });
 
   it("passes optional fields when creating", async () => {
@@ -1713,7 +1723,8 @@ describe("POST /habitats/:habitatId/repository/infer-from-worktree handler", () 
         r.method === "POST" && r.path === "/habitats/:habitatId/repository/infer-from-worktree",
     );
     const req = createMockRequest({ params: { habitatId: "missing" }, body: {} });
-    await expect(route!.handler(req, createMockReply())).rejects.toThrow("Habitat not found");
+    await expect(invokeRepositoryRoute(route!, req)).rejects.toThrow("Habitat not found");
+    expect(mockGetByHabitatId).not.toHaveBeenCalled();
   });
 });
 
@@ -1894,7 +1905,8 @@ describe("POST /habitats/:habitatId/repository/infer-from-integration handler", 
         r.method === "POST" && r.path === "/habitats/:habitatId/repository/infer-from-integration",
     );
     const req = createMockRequest({ params: { habitatId: "missing" }, body: {} });
-    await expect(route!.handler(req, createMockReply())).rejects.toThrow("Habitat not found");
+    await expect(invokeRepositoryRoute(route!, req)).rejects.toThrow("Habitat not found");
+    expect(mockListByHabitat).not.toHaveBeenCalled();
   });
 });
 

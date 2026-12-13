@@ -82,6 +82,7 @@ import { auditExportRoutes } from "./routes/auditExport.js";
 import { auditBundleRoutes } from "./routes/auditBundle.js";
 import { habitatHealthRoutes } from "./routes/boardHealth.js";
 import { archiveOldEvents } from "./services/auditArchivalService.js";
+import { checkHabitatAccess } from "./middleware/team.js";
 import { templateRoutes } from "./routes/templates.js";
 import { workflowRoutes } from "./routes/workflow.js";
 import { metricsRoutes } from "./routes/metrics.js";
@@ -707,8 +708,8 @@ export async function createHttpApplication(
           "/habitats/:id/archive-events",
           { config: { authPolicy: "human" } },
           async (request, _reply) => {
-            const result = archiveOldEvents(request.params.id);
-            return result;
+            await checkHabitatAccess(request, request.params.id);
+            return archiveOldEvents(request.params.id);
           },
         );
       },
@@ -739,8 +740,8 @@ export async function createHttpApplication(
           "/habitats/:id/archive-events",
           { config: { authPolicy: "human" } },
           async (request, _reply) => {
-            const result = archiveOldEvents(request.params.id);
-            return result;
+            await checkHabitatAccess(request, request.params.id);
+            return archiveOldEvents(request.params.id);
           },
         );
       },

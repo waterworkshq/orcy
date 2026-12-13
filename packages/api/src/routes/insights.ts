@@ -4,6 +4,7 @@ import * as pulseRepo from "../repositories/pulse.js";
 import * as missionRepo from "../repositories/mission.js";
 import { badRequest, notFound, unauthorized, forbidden } from "../errors.js";
 import { getCallerInfo } from "./pulse-shared.js";
+import { requireHabitatAccess } from "../middleware/team.js";
 import { applyDeclaredAuthPolicies } from "../authPolicy.js";
 
 export async function insightsRoutes(fastify: FastifyInstance): Promise<void> {
@@ -11,7 +12,7 @@ export async function insightsRoutes(fastify: FastifyInstance): Promise<void> {
 
   fastify.post(
     "/habitats/:habitatId/insights",
-    { config: { authPolicy: "local_actor" } },
+    { preHandler: [requireHabitatAccess], config: { authPolicy: "local_actor" } },
     async (request, reply) => {
       const { habitatId } = request.params as { habitatId: string };
       const body = request.body as {
@@ -75,7 +76,7 @@ export async function insightsRoutes(fastify: FastifyInstance): Promise<void> {
 
   fastify.get(
     "/habitats/:habitatId/insights",
-    { config: { authPolicy: "local_actor" } },
+    { preHandler: [requireHabitatAccess], config: { authPolicy: "local_actor" } },
     async (request, _reply) => {
       const { habitatId } = request.params as { habitatId: string };
       const query = request.query as {

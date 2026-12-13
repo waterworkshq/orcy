@@ -3,7 +3,6 @@ import * as pulseRepo from "../repositories/pulse.js";
 import * as pulseService from "../services/pulseService.js";
 import * as reactionRepo from "../repositories/pulseReaction.js";
 import * as missionRepo from "../repositories/mission.js";
-import * as habitatRepo from "../repositories/habitat.js";
 import { assertPulseNotFindingEvidence } from "../services/findingTriageHistoryGuards.js";
 import { badRequest, unauthorized, notFound, forbidden } from "../errors.js";
 import { AppError, ErrorCodes } from "../errors.js";
@@ -21,7 +20,7 @@ function isBusyError(err: unknown): boolean {
 }
 import { getCallerInfo } from "./pulse-shared.js";
 import { applyDeclaredAuthPolicies } from "../authPolicy.js";
-import { requireMissionAccess } from "../middleware/team.js";
+import { checkHabitatAccess, requireHabitatAccess, requireMissionAccess } from "../middleware/team.js";
 
 const MAX_PAGINATION_LIMIT = 200;
 
@@ -47,7 +46,7 @@ export async function pulseRoutes(fastify: FastifyInstance): Promise<void> {
 
   fastify.post(
     "/missions/:missionId/pulse",
-    { config: { authPolicy: "local_actor" } },
+    { preHandler: [requireMissionAccess], config: { authPolicy: "local_actor" } },
     async (request, reply) => {
       const { missionId } = request.params as { missionId: string };
       const caller = getCallerInfo(request);
@@ -209,12 +208,13 @@ export async function pulseRoutes(fastify: FastifyInstance): Promise<void> {
       throw notFound("Pulse not found");
     }
 
+    await checkHabitatAccess(request, pulse.habitatId);
     return { items: pulseRepo.getReplies(id) };
   });
 
   fastify.post(
     "/habitats/:habitatId/pulse",
-    { config: { authPolicy: "local_actor" } },
+    { preHandler: [requireHabitatAccess], config: { authPolicy: "local_actor" } },
     async (request, reply) => {
       const { habitatId } = request.params as { habitatId: string };
       const caller = getCallerInfo(request);
@@ -237,7 +237,7 @@ export async function pulseRoutes(fastify: FastifyInstance): Promise<void> {
 
   fastify.get(
     "/habitats/:habitatId/pulse",
-    { config: { authPolicy: "local_actor" } },
+    { preHandler: [requireHabitatAccess], config: { authPolicy: "local_actor" } },
     async (request, _reply) => {
       const { habitatId } = request.params as { habitatId: string };
       const query = request.query as {
@@ -268,14 +268,9 @@ export async function pulseRoutes(fastify: FastifyInstance): Promise<void> {
 
   fastify.get(
     "/habitats/:habitatId/pulse/digest",
-    { config: { authPolicy: "local_actor" } },
+    { preHandler: [requireHabitatAccess], config: { authPolicy: "local_actor" } },
     async (request, _reply) => {
       const { habitatId } = request.params as { habitatId: string };
-
-      const habitat = habitatRepo.getHabitatById(habitatId);
-      if (!habitat) {
-        throw notFound("Habitat not found");
-      }
 
       const caller = getCallerInfo(request);
       if (!caller) {
@@ -303,6 +298,8 @@ export async function pulseRoutes(fastify: FastifyInstance): Promise<void> {
     if (!pulse) {
       throw notFound("Pulse not found");
     }
+
+    await checkHabitatAccess(request, pulse.habitatId);
 
     const caller = getCallerInfo(request);
     if (!caller) {

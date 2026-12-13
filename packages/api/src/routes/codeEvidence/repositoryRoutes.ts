@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 
 import { badRequest, notFound } from "../../errors.js";
+import { requireHabitatAccess } from "../../middleware/team.js";
 import * as habitatRepo from "../../repositories/habitat.js";
 import * as codeEvidenceRepository from "../../repositories/codeEvidenceRepository.js";
 import * as connectionRepo from "../../repositories/integrationConnection.js";
@@ -26,12 +27,10 @@ export async function repositorySettingsRoutes(fastify: FastifyInstance): Promis
     "/habitats/:habitatId/repository",
     {
       schema: { params: habitatIdParamsSchema },
+      preHandler: [requireHabitatAccess],
       config: { authPolicy: "local_actor" },
     },
     async (request) => {
-      const habitat = habitatRepo.getHabitatById(request.params.habitatId);
-      if (!habitat) throw notFound("Habitat not found");
-
       const repo = codeEvidenceRepository.getByHabitatId(request.params.habitatId);
       return { repository: repo };
     },
@@ -41,12 +40,10 @@ export async function repositorySettingsRoutes(fastify: FastifyInstance): Promis
     "/habitats/:habitatId/repository",
     {
       schema: { params: habitatIdParamsSchema, body: repositoryInputSchema },
+      preHandler: [requireHabitatAccess],
       config: { authPolicy: "human" },
     },
     async (request) => {
-      const habitat = habitatRepo.getHabitatById(request.params.habitatId);
-      if (!habitat) throw notFound("Habitat not found");
-
       const body = request.body;
       const existing = codeEvidenceRepository.getByHabitatId(request.params.habitatId);
 
@@ -84,6 +81,7 @@ export async function repositorySettingsRoutes(fastify: FastifyInstance): Promis
     "/habitats/:habitatId/repository/infer-from-worktree",
     {
       schema: { params: habitatIdParamsSchema, body: inferFromWorktreeSchema },
+      preHandler: [requireHabitatAccess],
       config: { authPolicy: "human" },
     },
     async (request) => {
@@ -130,12 +128,10 @@ export async function repositorySettingsRoutes(fastify: FastifyInstance): Promis
     "/habitats/:habitatId/repository/infer-from-integration",
     {
       schema: { params: habitatIdParamsSchema, body: inferFromIntegrationSchema },
+      preHandler: [requireHabitatAccess],
       config: { authPolicy: "human" },
     },
     async (request) => {
-      const habitat = habitatRepo.getHabitatById(request.params.habitatId);
-      if (!habitat) throw notFound("Habitat not found");
-
       const connections = connectionRepo.listByHabitat(request.params.habitatId);
       const githubConn = connections.filter((c) => c.enabled).find((c) => c.provider === "github");
 

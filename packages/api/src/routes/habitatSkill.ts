@@ -2,8 +2,8 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { SKILL_CATEGORIES } from "@orcy/shared";
 import * as skillRepo from "../repositories/habitatSkill.js";
-import * as habitatRepo from "../repositories/habitat.js";
 import * as skillService from "../services/habitatSkillService.js";
+import { requireHabitatAccess } from "../middleware/team.js";
 import { notFound, badRequest, forbidden } from "../errors.js";
 import { applyDeclaredAuthPolicies } from "../authPolicy.js";
 
@@ -27,12 +27,9 @@ export async function habitatSkillRoutes(fastify: FastifyInstance): Promise<void
 
   fastify.get(
     "/habitats/:habitatId/skill",
-    { config: { authPolicy: "local_actor" } },
+    { preHandler: [requireHabitatAccess], config: { authPolicy: "local_actor" } },
     async (request, _reply) => {
       const { habitatId } = request.params as { habitatId: string };
-
-      const habitat = habitatRepo.getHabitatById(habitatId);
-      if (!habitat) throw notFound("Habitat not found");
 
       const skill = skillRepo.getSkillByHabitatId(habitatId);
 
@@ -42,12 +39,9 @@ export async function habitatSkillRoutes(fastify: FastifyInstance): Promise<void
 
   fastify.post(
     "/habitats/:habitatId/skill/refresh",
-    { config: { authPolicy: "local_actor" } },
+    { preHandler: [requireHabitatAccess], config: { authPolicy: "local_actor" } },
     async (request, _reply) => {
       const { habitatId } = request.params as { habitatId: string };
-
-      const habitat = habitatRepo.getHabitatById(habitatId);
-      if (!habitat) throw notFound("Habitat not found");
 
       skillService.regenerateSkill(habitatId);
 
@@ -62,12 +56,9 @@ export async function habitatSkillRoutes(fastify: FastifyInstance): Promise<void
 
   fastify.post(
     "/habitats/:habitatId/skill/contribute",
-    { config: { authPolicy: "local_actor" } },
+    { preHandler: [requireHabitatAccess], config: { authPolicy: "local_actor" } },
     async (request, reply) => {
       const { habitatId } = request.params as { habitatId: string };
-
-      const habitat = habitatRepo.getHabitatById(habitatId);
-      if (!habitat) throw notFound("Habitat not found");
 
       const parsed = contributeBodySchema.safeParse(request.body);
       if (!parsed.success) {
@@ -97,12 +88,9 @@ export async function habitatSkillRoutes(fastify: FastifyInstance): Promise<void
 
   fastify.get(
     "/habitats/:habitatId/skill/signals",
-    { config: { authPolicy: "human" } },
+    { preHandler: [requireHabitatAccess], config: { authPolicy: "human" } },
     async (request, _reply) => {
       const { habitatId } = request.params as { habitatId: string };
-
-      const habitat = habitatRepo.getHabitatById(habitatId);
-      if (!habitat) throw notFound("Habitat not found");
 
       const parsed = signalsQuerySchema.safeParse(request.query);
       if (!parsed.success) {
@@ -123,12 +111,9 @@ export async function habitatSkillRoutes(fastify: FastifyInstance): Promise<void
 
   fastify.delete(
     "/habitats/:habitatId/skill/signals/:signalId",
-    { config: { authPolicy: "human" } },
+    { preHandler: [requireHabitatAccess], config: { authPolicy: "human" } },
     async (request, reply) => {
       const { habitatId, signalId } = request.params as { habitatId: string; signalId: string };
-
-      const habitat = habitatRepo.getHabitatById(habitatId);
-      if (!habitat) throw notFound("Habitat not found");
 
       const signal = skillRepo.getSignalById(signalId);
       if (!signal) throw notFound("Signal not found");

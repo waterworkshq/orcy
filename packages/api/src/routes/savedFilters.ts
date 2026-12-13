@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import * as savedFilterRepo from '../repositories/savedFilter.js';
 import { badRequest, notFound, forbidden } from '../errors.js';
 import { z } from 'zod';
+import { checkHabitatAccess, requireHabitatAccess } from "../middleware/team.js";
 import { applyDeclaredAuthPolicies } from "../authPolicy.js";
 
 const createSavedFilterSchema = z.object({
@@ -19,7 +20,7 @@ export async function savedFilterRoutes(fastify: FastifyInstance): Promise<void>
 
   fastify.get<{ Params: { habitatId: string } }>(
     '/habitats/:habitatId/saved-filters',
-    { config: { authPolicy: "local_actor" } },
+    { preHandler: [requireHabitatAccess], config: { authPolicy: "local_actor" } },
     async (request: FastifyRequest<{ Params: { habitatId: string } }>, _reply: FastifyReply) => {
       const userId = request.user?.id ?? request.agent?.id ?? 'anonymous';
       const filters = savedFilterRepo.getSavedFilters(request.params.habitatId, userId);
@@ -29,7 +30,7 @@ export async function savedFilterRoutes(fastify: FastifyInstance): Promise<void>
 
   fastify.post<{ Params: { habitatId: string }; Body: { name: string; filterConfig: Record<string, unknown> } }>(
     '/habitats/:habitatId/saved-filters',
-    { config: { authPolicy: "local_actor" } },
+    { preHandler: [requireHabitatAccess], config: { authPolicy: "local_actor" } },
     async (request, reply) => {
       const parsed = createSavedFilterSchema.safeParse(request.body);
       if (!parsed.success) {
@@ -62,6 +63,8 @@ export async function savedFilterRoutes(fastify: FastifyInstance): Promise<void>
         throw notFound('Saved filter not found');
       }
 
+      await checkHabitatAccess(request, existing.habitatId);
+
       if (existing.isBuiltin) {
         throw forbidden('Cannot modify built-in views');
       }
@@ -79,6 +82,8 @@ export async function savedFilterRoutes(fastify: FastifyInstance): Promise<void>
       if (!existing) {
         throw notFound('Saved filter not found');
       }
+
+      await checkHabitatAccess(request, existing.habitatId);
 
       if (existing.isBuiltin) {
         throw forbidden('Cannot delete built-in views');

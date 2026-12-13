@@ -238,7 +238,8 @@
       "path": "/api/habitats/:habitatId/skill/signals/:signalId",
       "surface": "api-deprecated",
       "guards": [
-        "humanAuth"
+        "humanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "human",
       "rawBodyEligible": false,
@@ -777,7 +778,8 @@
       "path": "/api/v1/habitats/:habitatId/skill/signals/:signalId",
       "surface": "api-v1",
       "guards": [
-        "humanAuth"
+        "humanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "human",
       "rawBodyEligible": false,
@@ -1836,7 +1838,8 @@
       "path": "/api/habitats/:habitatId/insights",
       "surface": "api-deprecated",
       "guards": [
-        "agentOrHumanAuth"
+        "agentOrHumanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "local_actor",
       "rawBodyEligible": false,
@@ -2082,7 +2085,8 @@
       "path": "/api/habitats/:habitatId/pulse",
       "surface": "api-deprecated",
       "guards": [
-        "agentOrHumanAuth"
+        "agentOrHumanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "local_actor",
       "rawBodyEligible": false,
@@ -2094,7 +2098,8 @@
       "path": "/api/habitats/:habitatId/pulse/digest",
       "surface": "api-deprecated",
       "guards": [
-        "agentOrHumanAuth"
+        "agentOrHumanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "local_actor",
       "rawBodyEligible": false,
@@ -2106,7 +2111,8 @@
       "path": "/api/habitats/:habitatId/repository",
       "surface": "api-deprecated",
       "guards": [
-        "agentOrHumanAuth"
+        "agentOrHumanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "local_actor",
       "rawBodyEligible": false,
@@ -2156,7 +2162,8 @@
       "path": "/api/habitats/:habitatId/saved-filters",
       "surface": "api-deprecated",
       "guards": [
-        "agentOrHumanAuth"
+        "agentOrHumanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "local_actor",
       "rawBodyEligible": false,
@@ -2181,7 +2188,8 @@
       "path": "/api/habitats/:habitatId/skill",
       "surface": "api-deprecated",
       "guards": [
-        "agentOrHumanAuth"
+        "agentOrHumanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "local_actor",
       "rawBodyEligible": false,
@@ -2193,7 +2201,8 @@
       "path": "/api/habitats/:habitatId/skill/signals",
       "surface": "api-deprecated",
       "guards": [
-        "humanAuth"
+        "humanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "human",
       "rawBodyEligible": false,
@@ -4246,7 +4255,8 @@
       "path": "/api/v1/habitats/:habitatId/insights",
       "surface": "api-v1",
       "guards": [
-        "agentOrHumanAuth"
+        "agentOrHumanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "local_actor",
       "rawBodyEligible": false,
@@ -4492,7 +4502,8 @@
       "path": "/api/v1/habitats/:habitatId/pulse",
       "surface": "api-v1",
       "guards": [
-        "agentOrHumanAuth"
+        "agentOrHumanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "local_actor",
       "rawBodyEligible": false,
@@ -4504,7 +4515,8 @@
       "path": "/api/v1/habitats/:habitatId/pulse/digest",
       "surface": "api-v1",
       "guards": [
-        "agentOrHumanAuth"
+        "agentOrHumanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "local_actor",
       "rawBodyEligible": false,
@@ -4516,7 +4528,8 @@
       "path": "/api/v1/habitats/:habitatId/repository",
       "surface": "api-v1",
       "guards": [
-        "agentOrHumanAuth"
+        "agentOrHumanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "local_actor",
       "rawBodyEligible": false,
@@ -4566,7 +4579,8 @@
       "path": "/api/v1/habitats/:habitatId/saved-filters",
       "surface": "api-v1",
       "guards": [
-        "agentOrHumanAuth"
+        "agentOrHumanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "local_actor",
       "rawBodyEligible": false,
@@ -4591,7 +4605,8 @@
       "path": "/api/v1/habitats/:habitatId/skill",
       "surface": "api-v1",
       "guards": [
-        "agentOrHumanAuth"
+        "agentOrHumanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "local_actor",
       "rawBodyEligible": false,
@@ -4603,7 +4618,8 @@
       "path": "/api/v1/habitats/:habitatId/skill/signals",
       "surface": "api-v1",
       "guards": [
-        "humanAuth"
+        "humanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "human",
       "rawBodyEligible": false,
@@ -6620,7 +6636,8 @@
       "path": "/api/habitats/:habitatId/insights",
       "surface": "api-deprecated",
       "guards": [
-        "agentOrHumanAuth"
+        "agentOrHumanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "local_actor",
       "rawBodyEligible": false,
@@ -6866,7 +6883,8 @@
       "path": "/api/habitats/:habitatId/pulse",
       "surface": "api-deprecated",
       "guards": [
-        "agentOrHumanAuth"
+        "agentOrHumanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "local_actor",
       "rawBodyEligible": false,
@@ -6878,7 +6896,8 @@
       "path": "/api/habitats/:habitatId/pulse/digest",
       "surface": "api-deprecated",
       "guards": [
-        "agentOrHumanAuth"
+        "agentOrHumanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "local_actor",
       "rawBodyEligible": false,
@@ -6890,7 +6909,8 @@
       "path": "/api/habitats/:habitatId/repository",
       "surface": "api-deprecated",
       "guards": [
-        "agentOrHumanAuth"
+        "agentOrHumanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "local_actor",
       "rawBodyEligible": false,
@@ -6940,7 +6960,8 @@
       "path": "/api/habitats/:habitatId/saved-filters",
       "surface": "api-deprecated",
       "guards": [
-        "agentOrHumanAuth"
+        "agentOrHumanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "local_actor",
       "rawBodyEligible": false,
@@ -6965,7 +6986,8 @@
       "path": "/api/habitats/:habitatId/skill",
       "surface": "api-deprecated",
       "guards": [
-        "agentOrHumanAuth"
+        "agentOrHumanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "local_actor",
       "rawBodyEligible": false,
@@ -6977,7 +6999,8 @@
       "path": "/api/habitats/:habitatId/skill/signals",
       "surface": "api-deprecated",
       "guards": [
-        "humanAuth"
+        "humanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "human",
       "rawBodyEligible": false,
@@ -9030,7 +9053,8 @@
       "path": "/api/v1/habitats/:habitatId/insights",
       "surface": "api-v1",
       "guards": [
-        "agentOrHumanAuth"
+        "agentOrHumanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "local_actor",
       "rawBodyEligible": false,
@@ -9276,7 +9300,8 @@
       "path": "/api/v1/habitats/:habitatId/pulse",
       "surface": "api-v1",
       "guards": [
-        "agentOrHumanAuth"
+        "agentOrHumanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "local_actor",
       "rawBodyEligible": false,
@@ -9288,7 +9313,8 @@
       "path": "/api/v1/habitats/:habitatId/pulse/digest",
       "surface": "api-v1",
       "guards": [
-        "agentOrHumanAuth"
+        "agentOrHumanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "local_actor",
       "rawBodyEligible": false,
@@ -9300,7 +9326,8 @@
       "path": "/api/v1/habitats/:habitatId/repository",
       "surface": "api-v1",
       "guards": [
-        "agentOrHumanAuth"
+        "agentOrHumanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "local_actor",
       "rawBodyEligible": false,
@@ -9350,7 +9377,8 @@
       "path": "/api/v1/habitats/:habitatId/saved-filters",
       "surface": "api-v1",
       "guards": [
-        "agentOrHumanAuth"
+        "agentOrHumanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "local_actor",
       "rawBodyEligible": false,
@@ -9375,7 +9403,8 @@
       "path": "/api/v1/habitats/:habitatId/skill",
       "surface": "api-v1",
       "guards": [
-        "agentOrHumanAuth"
+        "agentOrHumanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "local_actor",
       "rawBodyEligible": false,
@@ -9387,7 +9416,8 @@
       "path": "/api/v1/habitats/:habitatId/skill/signals",
       "surface": "api-v1",
       "guards": [
-        "humanAuth"
+        "humanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "human",
       "rawBodyEligible": false,
@@ -11809,7 +11839,8 @@
       "path": "/api/habitats/:habitatId/columns",
       "surface": "api-deprecated",
       "guards": [
-        "humanAuth"
+        "humanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "human",
       "rawBodyEligible": false,
@@ -11990,7 +12021,8 @@
       "path": "/api/habitats/:habitatId/insights",
       "surface": "api-deprecated",
       "guards": [
-        "agentOrHumanAuth"
+        "agentOrHumanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "local_actor",
       "rawBodyEligible": false,
@@ -12236,7 +12268,8 @@
       "path": "/api/habitats/:habitatId/pulse",
       "surface": "api-deprecated",
       "guards": [
-        "agentOrHumanAuth"
+        "agentOrHumanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "local_actor",
       "rawBodyEligible": false,
@@ -12248,7 +12281,8 @@
       "path": "/api/habitats/:habitatId/repository/infer-from-integration",
       "surface": "api-deprecated",
       "guards": [
-        "humanAuth"
+        "humanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "human",
       "rawBodyEligible": false,
@@ -12260,7 +12294,8 @@
       "path": "/api/habitats/:habitatId/repository/infer-from-worktree",
       "surface": "api-deprecated",
       "guards": [
-        "humanAuth"
+        "humanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "human",
       "rawBodyEligible": false,
@@ -12297,7 +12332,8 @@
       "path": "/api/habitats/:habitatId/saved-filters",
       "surface": "api-deprecated",
       "guards": [
-        "agentOrHumanAuth"
+        "agentOrHumanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "local_actor",
       "rawBodyEligible": false,
@@ -12322,7 +12358,8 @@
       "path": "/api/habitats/:habitatId/skill/contribute",
       "surface": "api-deprecated",
       "guards": [
-        "agentOrHumanAuth"
+        "agentOrHumanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "local_actor",
       "rawBodyEligible": false,
@@ -12334,7 +12371,8 @@
       "path": "/api/habitats/:habitatId/skill/refresh",
       "surface": "api-deprecated",
       "guards": [
-        "agentOrHumanAuth"
+        "agentOrHumanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "local_actor",
       "rawBodyEligible": false,
@@ -12970,7 +13008,8 @@
       "path": "/api/missions/:missionId/pulse",
       "surface": "api-deprecated",
       "guards": [
-        "agentOrHumanAuth"
+        "agentOrHumanAuth",
+        "authorizeMissionAccess"
       ],
       "authKind": "local_actor",
       "rawBodyEligible": false,
@@ -14182,7 +14221,8 @@
       "path": "/api/v1/habitats/:habitatId/columns",
       "surface": "api-v1",
       "guards": [
-        "humanAuth"
+        "humanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "human",
       "rawBodyEligible": false,
@@ -14363,7 +14403,8 @@
       "path": "/api/v1/habitats/:habitatId/insights",
       "surface": "api-v1",
       "guards": [
-        "agentOrHumanAuth"
+        "agentOrHumanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "local_actor",
       "rawBodyEligible": false,
@@ -14609,7 +14650,8 @@
       "path": "/api/v1/habitats/:habitatId/pulse",
       "surface": "api-v1",
       "guards": [
-        "agentOrHumanAuth"
+        "agentOrHumanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "local_actor",
       "rawBodyEligible": false,
@@ -14621,7 +14663,8 @@
       "path": "/api/v1/habitats/:habitatId/repository/infer-from-integration",
       "surface": "api-v1",
       "guards": [
-        "humanAuth"
+        "humanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "human",
       "rawBodyEligible": false,
@@ -14633,7 +14676,8 @@
       "path": "/api/v1/habitats/:habitatId/repository/infer-from-worktree",
       "surface": "api-v1",
       "guards": [
-        "humanAuth"
+        "humanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "human",
       "rawBodyEligible": false,
@@ -14670,7 +14714,8 @@
       "path": "/api/v1/habitats/:habitatId/saved-filters",
       "surface": "api-v1",
       "guards": [
-        "agentOrHumanAuth"
+        "agentOrHumanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "local_actor",
       "rawBodyEligible": false,
@@ -14695,7 +14740,8 @@
       "path": "/api/v1/habitats/:habitatId/skill/contribute",
       "surface": "api-v1",
       "guards": [
-        "agentOrHumanAuth"
+        "agentOrHumanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "local_actor",
       "rawBodyEligible": false,
@@ -14707,7 +14753,8 @@
       "path": "/api/v1/habitats/:habitatId/skill/refresh",
       "surface": "api-v1",
       "guards": [
-        "agentOrHumanAuth"
+        "agentOrHumanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "local_actor",
       "rawBodyEligible": false,
@@ -15343,7 +15390,8 @@
       "path": "/api/v1/missions/:missionId/pulse",
       "surface": "api-v1",
       "guards": [
-        "agentOrHumanAuth"
+        "agentOrHumanAuth",
+        "authorizeMissionAccess"
       ],
       "authKind": "local_actor",
       "rawBodyEligible": false,
@@ -16392,7 +16440,8 @@
       "path": "/api/habitats/:habitatId/repository",
       "surface": "api-deprecated",
       "guards": [
-        "humanAuth"
+        "humanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "human",
       "rawBodyEligible": false,
@@ -16603,7 +16652,8 @@
       "path": "/api/v1/habitats/:habitatId/repository",
       "surface": "api-v1",
       "guards": [
-        "humanAuth"
+        "humanAuth",
+        "authorizeHabitatAccess"
       ],
       "authKind": "human",
       "rawBodyEligible": false,
