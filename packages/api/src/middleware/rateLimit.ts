@@ -4,6 +4,7 @@ import { getDb } from '../db/index.js';
 import { agents } from '../db/schema/index.js';
 import { eq } from 'drizzle-orm';
 import { logger } from '../lib/logger.js';
+import { MAX_AGENT_RATE_LIMIT } from '../models/schemas.js';
 import { rateLimited } from '../errors.js';
 import * as agentService from '../services/agentService.js';
 import { getDaemonByTokenHash } from '../repositories/daemon.js';
@@ -29,6 +30,7 @@ interface VerifiedBearer {
 const DEFAULT_AGENT_LIMIT = 60;
 const DEFAULT_HUMAN_LIMIT = 500;
 const WINDOW_MS = 60_000;
+const MAX_CACHED_BEARERS = 1024;
 
 const store = new Map<string, RateLimitEntry>();
 const verifiedBearers = new Map<string, VerifiedBearer>();
@@ -67,6 +69,12 @@ function getBearerKey(request: FastifyRequest, now: number): string | undefined 
 
   const { user, expiresAt } = extractAndVerifyJwt(request, { allowBearer: true });
   if (!user) return undefined;
+  // Evict only signature results. Quota history must survive re-verification.
+  verifiedBearers.delete(key);
+  if (verifiedBearers.size >= MAX_CACHED_BEARERS) {
+    const oldest = verifiedBearers.keys().next().value;
+    if (oldest !== undefined) verifiedBearers.delete(oldest);
+  }
   verifiedBearers.set(key, {
     session: { id: user.id, sessionVersion: user.sessionVersion },
     classifiedAt: now,
@@ -82,7 +90,7 @@ function hasPresentedCredential(request: FastifyRequest): boolean {
     headers['x-daemon-token'] !== undefined ||
     headers['x-registration-token'] !== undefined ||
     headers['x-orcy-remote-key'] !== undefined ||
-    (request.routeOptions?.config?.authPolicy === 'realtime' &&
+    (resolveEffectiveAuthPolicy(request.routeOptions?.config) === 'realtime' &&
       (request.query as { token?: unknown } | undefined)?.token !== undefined);
 }
 
@@ -169,16 +177,20 @@ export async function perAgentRateLimit(
   entry.timestamps = entry.timestamps.filter(ts => ts > windowStart);
   entry.timestamps.push(now);
   const exceeded = entry.timestamps.length > limit;
-  // With a fixed ceiling, only the latest `limit` attempts can affect future
-  // decisions. Retain those even when the current request is refused.
-  if (unusableCredential && exceeded) entry.timestamps.shift();
+  // Keep the newest attempts that could affect admission at any supported
+  // ceiling. SSE shares counters with the API, and agent overrides can rise
+  // mid-window. Trimming to today's lower limit would refund those attempts.
+  const capacity = key.startsWith('agent:') ? Math.max(MAX_AGENT_RATE_LIMIT, limit)
+    : key.startsWith('human:') || key.startsWith('human-id:') ? DEFAULT_HUMAN_LIMIT
+    : DEFAULT_AGENT_LIMIT;
+  if (entry.timestamps.length > capacity) entry.timestamps.shift();
 
   const remaining = Math.max(0, limit - entry.timestamps.length);
   reply.header('X-RateLimit-Limit', limit);
   reply.header('X-RateLimit-Remaining', remaining);
 
   if (exceeded) {
-    const oldestInWindow = entry.timestamps[0];
+    const oldestInWindow = entry.timestamps[entry.timestamps.length - limit];
     const retryAfterSeconds = Math.ceil((oldestInWindow + WINDOW_MS - now) / 1000);
     reply.header('Retry-After', retryAfterSeconds);
     throw rateLimited();

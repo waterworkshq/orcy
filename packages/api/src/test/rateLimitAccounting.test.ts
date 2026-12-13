@@ -9,7 +9,7 @@ afterEach(() => {
 });
 
 describe("rate limit accounting", () => {
-  it("retains one window of bounded state for unusable credentials from one address", async () => {
+  it.each(["unusable", "ip"])("retains bounded state for the %s address pool", async (pool) => {
     vi.stubEnv("JWT_SECRET", "synthetic-rate-limit-secret");
     const now = Date.now();
     vi.useFakeTimers({ toFake: ["Date"] });
@@ -31,7 +31,7 @@ describe("rate limit accounting", () => {
     const account = (index: number) => perAgentRateLimit({
       ip: address,
       routeOptions: { url: "/api/v1/auth/me", config: { authPolicy: "human" } },
-      headers: { authorization: `Bearer unusable-fixture-${index}` },
+      headers: pool === "ip" ? {} : { authorization: `Bearer unusable-fixture-${index}` },
     } as FastifyRequest, reply);
 
     for (let attempt = 0; attempt < 90; attempt += 1) {
@@ -40,7 +40,7 @@ describe("rate limit accounting", () => {
       else await expect(account(attempt)).rejects.toMatchObject({ statusCode: 429 });
     }
     expect(writes).toHaveLength(1);
-    expect(writes[0]?.key).toBe(`unusable:${address}`);
+    expect(writes[0]?.key).toBe(`${pool}:${address}`);
     expect(writes[0]?.entry.timestamps).toHaveLength(60);
 
     // At 60 seconds plus 3 seconds the oldest of the latest 60 drops out.

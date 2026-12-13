@@ -516,6 +516,14 @@ afterAll(async () => {
 });
 
 describe("comment writes — agent-only transport (both prefixes)", () => {
+  // Give this transport matrix its own address window. Human credentials
+  // on agent-only routes share the same fallback budget across both prefixes.
+  beforeAll(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() - 61_000);
+  });
+  afterAll(() => { vi.useRealTimers(); });
+
   it("EVERY local agent (genuinely assigned to the tested Task, and unassigned) performs ALL THREE writes on team and personal Tasks through both prefixes", async () => {
     for (const prefix of PREFIXES) {
       const suffix = prefix.slice(5);

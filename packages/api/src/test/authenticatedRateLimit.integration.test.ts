@@ -90,7 +90,7 @@ beforeEach(async () => {
   process.env.SLACK_SIGNING_SECRET = "rate-limit-synthetic-slack";
   process.env.DISCORD_PUBLIC_KEY = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
   process.env.ORCY_REGISTRATION_TOKEN = "rate-limit-synthetic-registration";
-  process.env.JWT_SECRET = "rate-limit-synthetic-signing-secret";
+  process.env.JWT_SECRET = randomUUID();
   delete process.env.HOST;
   dir = mkdtempSync(join(tmpdir(), "orcy-authenticated-rate-limit-"));
   await initDb(join(dir, "http.sqlite"));
@@ -579,6 +579,21 @@ describe("authenticated local API rate limits", () => {
     expect(independent.statusCode).toBe(200);
     expectHeaders(independent, 500, 499);
   });
+
+  it("evicts cached signatures without resetting verified session counters", async () => {
+    const first = humanToken();
+    const { sub, username, role } = jwt.decode(first) as jwt.JwtPayload;
+    expectHeaders(await listAgents("/api", bearer(first)), 500, 499);
+    for (let i = 0; i < 1024; i++) {
+      const other = jwt.sign({ sub, username, role }, getJwtSecret(), {
+        issuer: "orcy", expiresIn: "1h", jwtid: String(i),
+      });
+      expectHeaders(await listAgents("/api", bearer(other)), 500, 499);
+    }
+    const verify = vi.spyOn(jwt, "verify");
+    expectHeaders(await listAgents("/api/v1", bearer(first)), 500, 498);
+    expect(verify).toHaveBeenCalledTimes(2); // Classification and admission after eviction.
+  }, 30_000);
 
   it("moves a cached Bearer to the address pool when its JWT expires inside the window", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
