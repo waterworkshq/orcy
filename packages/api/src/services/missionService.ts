@@ -135,31 +135,40 @@ export function autoAdvanceMissionColumn(
   }
 
   const fromColumnId = mission.columnId;
-  const result = missionRepo.moveMission(mission.id, targetColumnId, mission.version);
-  if (!result.success) {
-    if ("versionMismatch" in result) {
-      return { staleVersion: true, currentVersion: result.currentVersion };
+  const outcome = withImmediateMissionWrite(() => {
+    // moveMission and createMissionEvent write through the same connection
+    // reserved above, so a history-insert failure rolls back the move.
+    const result = missionRepo.moveMission(mission.id, targetColumnId, mission.version);
+    if (!result.success) {
+      if ("versionMismatch" in result) {
+        return { staleVersion: true, currentVersion: result.currentVersion } as const;
+      }
+      return { mission, columnChanged: false } as const;
     }
-    return { mission, columnChanged: false };
-  }
-  const updated = result.mission;
 
-  eventRepo.createMissionEvent({
-    missionId: mission.id,
-    actorType: "system",
-    actorId: "status-engine",
-    action: "moved",
-    fromColumnId,
-    toColumnId: targetColumnId,
-    metadata: { reason: "auto_advance", derivedStatus: newStatus, ...extraMetadata },
+    eventRepo.createMissionEvent({
+      missionId: mission.id,
+      actorType: "system",
+      actorId: "status-engine",
+      action: "moved",
+      fromColumnId,
+      toColumnId: targetColumnId,
+      metadata: { reason: "auto_advance", derivedStatus: newStatus, ...extraMetadata },
+    });
+
+    return { mission: result.mission, columnChanged: true } as const;
   });
+
+  if (!("columnChanged" in outcome) || !outcome.columnChanged) {
+    return outcome;
+  }
 
   sseBroadcaster.publish(mission.habitatId, {
     type: "mission.moved",
     data: { missionId: mission.id, fromColumnId, toColumnId: targetColumnId },
   });
 
-  return { mission: updated, columnChanged: true };
+  return outcome;
 }
 
 function applyMissionTransitionEffects(
