@@ -281,9 +281,15 @@ The API ships a **custom in-process rate-limit middleware** (`packages/api/src/m
 
 | Principal class | Key | Default limit | Override |
 |-----------------|-----|---------------|----------|
-| Agent | `X-Agent-API-Key` header — a presented agent key takes this classification even when authentication itself fails | 60 requests/min | Per-agent DB column `rateLimitPerMinute`, looked up per request |
-| Human | `Authorization` header | 500 requests/min | — |
-| Unauthenticated fallback | IP | 60 requests/min | — |
+| Agent | Verified agent ID | 60 requests/min | Per-agent DB column `rateLimitPerMinute` |
+| Human | Verified Bearer session | 500 requests/min | — |
+| Standalone daemon | Verified daemon ID | 60 requests/min | — |
+| Presented credential without a verified quota identity | Client address, in the unusable-credential pool | 60 requests/min | — |
+| No credential presented | Client address, in the credential-less pool used by login | 60 requests/min | — |
+
+The local API prefixes `/api/v1` and `/api` share these budgets. SSE keeps its 60-request ceiling. Its verified agent keys and Bearer sessions share the corresponding local API counters. See [Security posture and rate limiting](./SECURITY.md#rate-limiting) for credential selection and hook order.
+
+The limiter uses Fastify's `request.ip` for both address pools. Orcy's production assembly leaves `trustProxy` at its default of `false`, so the socket peer is authoritative and `X-Forwarded-For` is ignored. Clients using the same proxy peer IP share each address pool. If the Fastify assembly explicitly configures `trustProxy`, the limiter uses the client address Fastify resolves through that trusted chain. Trust only known proxy peers and have the ingress sanitize forwarding headers. See the [Fastify request reference](https://fastify.dev/docs/latest/Reference/Request/#ip).
 
 Storage is an in-memory `Map` — **process-local**: counters are not shared across processes or restarts. Responses that reach the limiter carry `X-RateLimit-Limit` and `X-RateLimit-Remaining`; a 429 additionally adds `Retry-After` (no `X-RateLimit-Reset` header is sent).
 
