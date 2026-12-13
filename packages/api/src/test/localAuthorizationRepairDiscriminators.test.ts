@@ -110,7 +110,7 @@ beforeEach(async () => {
 });
 
 describe("finding 5 — ancestor human adapters govern descendant Task targets", () => {
-  it("team owner/admin manage review.assign at a Task in their Habitat; sibling team denies; viewer ceiling denies", () => {
+  it("team owners manage review.assign at a Task in their Habitat; sibling team denies; viewer ceiling denies", () => {
     makeUser("h-owner", "editor");
     makeUser("h-sibowner", "editor");
     makeUser("h-viewer-owner", "viewer");
@@ -129,6 +129,36 @@ describe("finding 5 — ancestor human adapters govern descendant Task targets",
     // Viewer ceiling beats the team-owner adapter.
     expect(evaluatePermissionsWithClient(db, { type: "human", id: "h-viewer-owner" }, "review.assign", { scopeKind: "task", scopeId: taskA.id })).toEqual({ allowed: false, reason: "VIEWER_CEILING" });
     void taskB;
+  });
+
+  it("uses persisted Team admin membership for Habitat and Task decisions, subject to Team scope and the viewer ceiling", () => {
+    makeUser("team-admin-editor", "editor");
+    makeUser("team-admin-viewer", "viewer");
+    const teamId = makeTeam("admin-team");
+    const habitat = makeTeamHabitat("admin-habitat", teamId);
+    const sibling = makeTeamHabitat("admin-sibling", makeTeam("sibling-team"));
+    const task = makeTaskIn(habitat.id);
+    const siblingTask = makeTaskIn(sibling.id);
+    db.insert(teamMembers).values([
+      { id: "admin-member", teamId, userId: "team-admin-editor", role: "admin" },
+      { id: "viewer-admin-member", teamId, userId: "team-admin-viewer", role: "admin" },
+    ]).run();
+    expect(db.select().from(roleAssignments).all()).toEqual([]);
+
+    const editor = { type: "human", id: "team-admin-editor" } as const;
+    const viewer = { type: "human", id: "team-admin-viewer" } as const;
+    expect(evaluatePermissionsWithClient(db, editor, "review.configure", { scopeKind: "habitat", scopeId: habitat.id }))
+      .toEqual({ allowed: true, via: "human_adapter" });
+    expect(evaluatePermissionsWithClient(db, editor, "review.assign", { scopeKind: "task", scopeId: task.id }))
+      .toEqual({ allowed: true, via: "human_adapter" });
+    expect(evaluatePermissionsWithClient(db, editor, "review.configure", { scopeKind: "habitat", scopeId: sibling.id }))
+      .toEqual({ allowed: false, reason: "NO_ACTIVE_GRANT" });
+    expect(evaluatePermissionsWithClient(db, editor, "review.assign", { scopeKind: "task", scopeId: siblingTask.id }))
+      .toEqual({ allowed: false, reason: "NO_ACTIVE_GRANT" });
+    expect(evaluatePermissionsWithClient(db, viewer, "review.configure", { scopeKind: "habitat", scopeId: habitat.id }))
+      .toEqual({ allowed: false, reason: "VIEWER_CEILING" });
+    expect(evaluatePermissionsWithClient(db, viewer, "review.assign", { scopeKind: "task", scopeId: task.id }))
+      .toEqual({ allowed: false, reason: "VIEWER_CEILING" });
   });
 
   it("explicit personal owner of a still-personal Habitat governs its descendant Tasks", () => {

@@ -584,6 +584,37 @@ describe("review-governance proof-coverage ceiling (rev-2 items)", () => {
     });
   }
 
+  it("allows a persisted Team admin to create rules only in their Team's Habitat", async () => {
+    const owner = makeUser("editor");
+    const teamId = makeTeam(owner);
+    const editor = makeUser("editor");
+    teamMemberRepo.addMember({ teamId, userId: editor, role: "admin" });
+    const habitatId = makeTeamHabitat(teamId);
+    const siblingId = makeTeamHabitat(makeTeam(owner));
+
+    const create = await call("POST", `/api/habitats/${habitatId}/review-rules`, editor, {
+      name: "Team admin rule",
+    });
+    expect(create.statusCode).toBe(201);
+    const rules = () => getDb().select().from(reviewRules).orderBy(reviewRules.id).all();
+    const audit = () => getDb().select().from(governanceAudit).orderBy(governanceAudit.id).all();
+    const beforeRules = rules();
+    const beforeAudit = audit();
+    expect(beforeRules).toEqual([expect.objectContaining({ habitatId, name: "Team admin rule" })]);
+    expect(beforeAudit).toEqual([expect.objectContaining({
+      operation: "review_rule.create", actorType: "human", actorId: editor,
+      scopeId: habitatId, objectId: beforeRules[0]!.id,
+    })]);
+
+    const denied = await call("POST", `/api/habitats/${siblingId}/review-rules`, editor, {
+      name: "Sibling Team rule",
+    });
+    expect(denied.statusCode).toBe(403);
+    expect(denied.body).toMatchObject({ code: "AUTHORIZATION_DENIED" });
+    expect(rules()).toEqual(beforeRules);
+    expect(audit()).toEqual(beforeAudit);
+  });
+
   it("granted AGENT creates a rule via local_actor transport (explicit-grant positive)", async () => {
     const admin = makeUser("admin");
     const habitatId = makePersonalHabitat(admin);
@@ -755,6 +786,40 @@ describe("review-governance proof-coverage ceiling (rev-2 items)", () => {
     });
     expect(res.statusCode).toBe(403);
     expect(reviewerRows(taskId)).toBe(0);
+  });
+
+  it("lets a granted pending delegate add a third identity to the review roster", async () => {
+    const admin = makeUser("admin");
+    const habitatId = makePersonalHabitat(admin);
+    const taskId = makeTaskInHabitat(habitatId);
+    const executor = agentRepo.createAgent({ name: "Current executor", type: "claude-code", domain: "backend" }).agent;
+    const { agent: delegate, plainApiKey } = agentRepo.createAgent({
+      name: "Pending delegate",
+      type: "claude-code",
+      domain: "backend",
+    });
+    getDb().update(tasks)
+      .set({ status: "claimed", assignedAgentId: executor.id, delegatedToAgentId: delegate.id })
+      .where(eq(tasks.id, taskId))
+      .run();
+    grantAgentPermission(delegate.id, "review.assign", habitatId, admin);
+
+    const result = await call("POST", `/api/tasks/${taskId}/reviewers`, null, {
+      reviewerId: admin, reviewerType: "human",
+    }, plainApiKey);
+    expect(result.statusCode).toBe(201);
+    const roster = getDb().select().from(taskReviewers).where(eq(taskReviewers.taskId, taskId)).all();
+    expect(roster).toEqual([expect.objectContaining({
+      taskId, reviewerId: admin, reviewerType: "human",
+    })]);
+    expect(getDb().select().from(governanceAudit).where(eq(governanceAudit.scopeId, taskId)).all())
+      .toEqual([expect.objectContaining({
+        operation: "reviewer.add", actorType: "agent", actorId: delegate.id,
+        scopeKind: "task", objectId: roster[0]!.id,
+      })]);
+    expect(getDb().select().from(tasks).where(eq(tasks.id, taskId)).get()).toMatchObject({
+      status: "claimed", assignedAgentId: executor.id, delegatedToAgentId: delegate.id,
+    });
   });
 
   it("GET single-read snapshot: the served token is a pure function of the served rows", async () => {

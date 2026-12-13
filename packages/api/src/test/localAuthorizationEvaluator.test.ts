@@ -8,7 +8,7 @@
  * decision-time expiry, retired-incarnation refusal, own-Task denial and
  * typed principal equality — using the repos to seed the world.
  */
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { initTestDb, getDb, closeDb } from "../db/index.js";
 import * as schema from "../db/schema/index.js";
@@ -20,11 +20,14 @@ import * as agentRepo from "../repositories/agent.js";
 import { users, teamMembers, governanceScopes, roleAssignments } from "../db/schema/index.js";
 import {
   authorizeWithClient,
+  LOCAL_PERMISSION_CATALOGUE_VERSION,
   evaluatePermissionsWithClient,
   getScopeStateWithClient,
   resolveScopeChainWithClient,
   type LocalPrincipal,
 } from "../services/localAuthorization.js";
+
+import { createDefinitionWithClient } from "../repositories/roleFoundation.js";
 
 let db: ReturnType<typeof getDb>;
 
@@ -160,9 +163,10 @@ describe("agent grants", () => {
 
   function grantCoordinator(principal: LocalPrincipal, scopeKind: "team" | "habitat" | "mission" | "task", scopeId: string, expiresAt?: string) {
     makeUser("h-admin", "admin");
+    const id = `as-${Math.random()}`;
     db.insert(roleAssignments)
       .values({
-        id: `as-${Math.random()}`,
+        id,
         principalType: principal.type,
         principalId: principal.id,
         definitionId: "builtin-role-coordinator",
@@ -176,6 +180,7 @@ describe("agent grants", () => {
         expiresAt: expiresAt ?? null,
       })
       .run();
+    return id;
   }
 
   function seedTaskWithExecutor(executorAgentId: string | null) {
@@ -238,6 +243,79 @@ describe("agent grants", () => {
         scopeId: task.id,
       }),
     ).toBe(true);
+  });
+
+  it("distinguishes a pending delegate's grant from the current executor's denial", () => {
+    const executor = makeAgent("offer-executor");
+    const delegate = makeAgent("offered");
+    const { task } = seedTaskWithExecutor(executor.id);
+    db.update(schema.tasks)
+      .set({ status: "claimed", delegatedToAgentId: delegate.id })
+      .where(eq(schema.tasks.id, task.id))
+      .run();
+    const target = { scopeKind: "task", scopeId: task.id } as const;
+    const actor = { type: "agent", id: delegate.id } as const;
+    grantCoordinator({ type: "agent", id: executor.id }, "task", task.id);
+    const assignmentId = grantCoordinator(actor, "task", task.id);
+
+    expect(evaluatePermissionsWithClient(db, { type: "agent", id: executor.id }, "review.assign", target))
+      .toEqual({ allowed: false, reason: "OWN_TASK_DENIAL" });
+    expect(evaluatePermissionsWithClient(db, actor, "review.assign", target))
+      .toEqual({ allowed: true, via: "assignment", matchedAssignmentId: assignmentId });
+  });
+
+  it("honors the live qualifying grant with an expired candidate on either side", () => {
+    const actor = { type: "agent", id: makeAgent("overlapping-grants").id } as const;
+    const { habitat, task } = seedTaskWithExecutor(null);
+    const target = { scopeKind: "task", scopeId: task.id } as const;
+    const decide = () => evaluatePermissionsWithClient(db, actor, "review.assign", target);
+    const expired = "2026-01-01T00:00:00.000Z";
+    const live = "2026-01-03T00:00:00.000Z";
+
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-01-02T00:00:00.000Z"));
+    const parse = vi.spyOn(Date, "parse");
+    try {
+      expect(decide()).toEqual({ allowed: false, reason: "NO_ACTIVE_GRANT" });
+      const first = grantCoordinator(actor, "habitat", habitat.id, expired);
+      expect(decide()).toEqual({ allowed: false, reason: "EXPIRED_GRANT" });
+
+      // The active-grant unique key includes definition ID. A distinct
+      // definition and its own pinned revision can coexist at the same scope.
+      const { definition, revision } = createDefinitionWithClient(db, {
+        name: "Habitat reviewer coordinator",
+        namespaceKind: "habitat",
+        namespaceScopeId: habitat.id,
+        namespaceIncarnation: 1,
+        catalogueVersion: LOCAL_PERMISSION_CATALOGUE_VERSION,
+        permissions: ["review.assign"],
+      });
+      const second = "second-review-coordinator-grant";
+      db.insert(roleAssignments).values({
+        id: second, principalType: actor.type, principalId: actor.id,
+        definitionId: definition.id, revisionId: revision.id,
+        scopeKind: "habitat", scopeId: habitat.id, scopeIncarnation: 1,
+        state: "active", version: 1, issuerUserId: "h-admin", expiresAt: live,
+      }).run();
+
+      // The query has no ORDER BY. Swapping expiry values on the same
+      // persisted rows lets each row be the live match. Observe the first
+      // expiry parsed in each evaluation to verify that both orders ran.
+      parse.mockClear();
+      const firstDecision = decide();
+      const firstVisited = parse.mock.calls.find(([value]) => value === expired || value === live)?.[0];
+      db.update(roleAssignments).set({ expiresAt: live }).where(eq(roleAssignments.id, first)).run();
+      db.update(roleAssignments).set({ expiresAt: expired }).where(eq(roleAssignments.id, second)).run();
+      parse.mockClear();
+      const secondDecision = decide();
+      const secondVisited = parse.mock.calls.find(([value]) => value === expired || value === live)?.[0];
+
+      expect([firstVisited, secondVisited]).toEqual(expect.arrayContaining([expired, live]));
+      expect(firstDecision).toEqual({ allowed: true, via: "assignment", matchedAssignmentId: second });
+      expect(secondDecision).toEqual({ allowed: true, via: "assignment", matchedAssignmentId: first });
+    } finally {
+      parse.mockRestore();
+      clock.mockRestore();
+    }
   });
 
   it("expires grants at decision time and refuses retired incarnations", () => {
