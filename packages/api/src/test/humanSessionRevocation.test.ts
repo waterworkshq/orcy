@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeDb, getDb, initDb } from "../db/index.js";
 import { users } from "../db/schema/index.js";
 import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
+import { logger } from "../lib/logger.js";
 import { resetPassword } from "../lib/reset-password.js";
 import { createAgent } from "../repositories/agent.js";
 import { createHabitat } from "../repositories/habitat.js";
@@ -116,13 +117,15 @@ describe("human session revocation", () => {
 
   it("refuses human credentials without exposing session lookup failures", async () => {
     const token = await register();
+    const warning = vi.spyOn(logger, "warn").mockImplementation(() => {});
     getDb().run(sql`DROP TABLE human_session_versions`);
     for (const request of [profile, localActor, streamToken]) {
       const response = await request(token);
-      expect(response.statusCode).toBe(401);
-      expect(response.json()).toMatchObject({ code: "TOKEN_EXPIRED" });
+      expect(response.statusCode).toBe(503);
+      expect(response.json()).toMatchObject({ code: "INTERNAL_ERROR" });
       expect(response.body).not.toContain("human_session_versions");
     }
+    expect(warning).toHaveBeenCalledWith("Human session version lookup failed");
   });
 
   it.each([false, true])("revokes the current session on deletion (rotated: %s)", async (rotate) => {

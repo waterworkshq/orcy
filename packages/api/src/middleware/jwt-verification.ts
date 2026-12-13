@@ -1,6 +1,8 @@
 import type { FastifyRequest } from 'fastify';
 import jwt from 'jsonwebtoken';
 import { eq } from 'drizzle-orm';
+import { serviceUnavailable } from '../errors.js';
+import { logger } from '../lib/logger.js';
 import { getDb } from '../db/index.js';
 import { humanSessionVersions } from '../db/schema/user.js';
 
@@ -41,8 +43,9 @@ export function isHumanSessionCurrent({ id, sessionVersion }: HumanSession): boo
       .get();
     return (row?.version ?? 0) === sessionVersion;
   } catch {
-    // Failure to read the ledger cannot establish a current session.
-    return false;
+    // A storage outage is not evidence of revocation. Keep database details private.
+    logger.warn('Human session version lookup failed');
+    throw serviceUnavailable('Session verification temporarily unavailable');
   }
 }
 

@@ -7149,7 +7149,8 @@ next periodic check if idle.
 An incorrect current password returns `401 INVALID_CREDENTIALS`. A session
 invalidated by a concurrent change returns `401 TOKEN_EXPIRED`. A failed
 password change does not invalidate sessions. A revoked token no longer receives
-the human rate-limit tier.
+the human rate-limit tier. If the server cannot read the session version,
+human authentication returns `503`. Retry when the service recovers.
 
 ### GET /auth/stream-token
 
