@@ -74,7 +74,15 @@ function assertEventsCompatibleWithFormat(
 }
 
 const deliveriesQuerySchema = z.object({
-  limit: z.coerce.number().int().min(1).max(100).optional().default(25),
+  // Strict decimal integer (as on the extraction routes): `z.coerce.number()`
+  // would read "0x10" as 16 and "1e2" as 100 before the bounds checks run.
+  limit: z
+    .string()
+    .regex(/^\d+$/)
+    .transform(Number)
+    .pipe(z.number().int().min(1).max(100))
+    .optional()
+    .default(25),
   status: z.enum(['pending', 'success', 'failed']).optional(),
 });
 

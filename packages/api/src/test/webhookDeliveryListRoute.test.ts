@@ -148,7 +148,7 @@ describe("GET /webhooks/:id/deliveries", () => {
   });
 
   it("rejects out-of-range and malformed limits with 400 VALIDATION_ERROR, never clamping", async () => {
-    for (const value of ["0", "-1", "101", "1.5", "abc"]) {
+    for (const value of ["0", "-1", "101", "1.5", "abc", "0x10", "1e2", "%205"]) {
       const res = await listDeliveries(`?limit=${value}`);
       expect(res.statusCode, `limit=${value}: ${res.body}`).toBe(400);
       expect(res.json().code, `limit=${value}`).toBe("VALIDATION_ERROR");
