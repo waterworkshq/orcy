@@ -12,9 +12,8 @@
  *      ALL pre-statuses are covered (pending/claimed/in_progress/submitted/
  *      approved/rejected/done/failed — the full schema enum, terminal states
  *      included).
- *      Attribution is two-rooted: on the expired-lease recovery path the
- *      marker actor is the ACTUAL executing human, which may differ from the
- *      import attempt's original initiator (section 4 proves the split).
+ *      On an expired-lease retry, the marker records the authenticated
+ *      original importer (section 4 covers the retry and principal check).
  *   2. The full reset column matrix (pointers, token, delegation, retry incl.
  *      `nextRetryAt`, metrics, version bump) is unchanged by the marker work.
  *   3. Event-ROW only: zero recovery effects (no receipts, no spawned tasks).
@@ -695,23 +694,14 @@ describe("import tasks:reset — stale-token safety", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 4. Expired-lease recovery — truthful attribution with DISTINCT humans.
-//    Reservation/initiation principal A ≠ the human who actually executes the
-//    recovered reset (B). The marker records B (the actual resetting actor);
-//    the import_attempt row keeps its historical reserver A (never rewritten,
-//    never stamped with B); metadata.importAttemptId links the immutable
-//    attempt. Derived from actual code: the attempt actor is written once at
-//    reservation (importAttempts.ts reserveImportAttemptWithClient); the
-//    expired-lease reclaim updates ONLY leaseOwner/lease timestamps; the
-//    recovery route rebuilds prepared.authority.caller from the CURRENT
-//    authenticated request (board-export.ts reclaim path).
+// 4. Expired-lease recovery — the original importer resumes the reset.
 // ---------------------------------------------------------------------------
 
-describe("import tasks:reset — expired-lease recovery attribution (A reserves, B executes)", () => {
+describe("import tasks:reset — expired-lease recovery authorization and attribution", () => {
   const INITIATOR_A = "reset-initiator-a";
-  const RECOVERER_B = "reset-recoverer-b";
+  const OTHER_IMPORTER = "reset-other-importer";
 
-  it("markers attribute to the ACTUAL executing human B while the import attempt keeps initiator A", async () => {
+  it("refuses another importer and records the original importer on the recovered reset", async () => {
     const seeded = seedResetHabitat();
     const manifest = resetManifest();
 
@@ -750,9 +740,10 @@ describe("import tasks:reset — expired-lease recovery attribution (A reserves,
     expect(attemptAfterCrash?.attemptId).not.toBeNull();
 
     // Expire A's lease.
+    const leaseExpiresAt = "2000-01-01T00:00:00.000Z";
     getDb()
       .update(importAttempts)
-      .set({ leaseExpiresAt: "2000-01-01T00:00:00.000Z" })
+      .set({ leaseExpiresAt })
       .where(eq(importAttempts.id, manifest.manifestId))
       .run();
 
@@ -769,21 +760,34 @@ describe("import tasks:reset — expired-lease recovery attribution (A reserves,
     expect(anon.statusCode).toBe(401);
     expect(resetMarkers()).toHaveLength(0);
 
-    // Human B re-submits the SAME manifest id/digest through the PUBLIC
-    // route → expired-lease reclaim → the recovered publication executes.
+    const tasksBeforeRefusal = getDb().select().from(tasksTable).orderBy(tasksTable.id).all();
+    const refused = await app.inject({
+      method: "POST",
+      url: `/api/habitats/${seeded.habitatId}/import`,
+      headers: {
+        authorization: `Bearer ${makeToken({ sub: OTHER_IMPORTER, username: "reset-other", role: "admin" })}`,
+      },
+      payload: manifest,
+    });
+    expect(refused.statusCode).toBe(409);
+    expect(refused.json()).toEqual({ code: "V3_IMPORT_ATTEMPT_CONFLICT", error: expect.any(String) });
+    expect(resetMarkers()).toHaveLength(0);
+    expect(getDb().select().from(tasksTable).orderBy(tasksTable.id).all()).toEqual(tasksBeforeRefusal);
+    expect(getDb().select().from(importAttempts).where(eq(importAttempts.id, manifest.manifestId)).get())
+      .toEqual({ ...attemptAfterCrash, leaseExpiresAt });
+
     const res = await app.inject({
       method: "POST",
       url: `/api/habitats/${seeded.habitatId}/import`,
       headers: {
-        authorization: `Bearer ${makeToken({ sub: RECOVERER_B, username: "reset-recoverer", role: "admin" })}`,
+        authorization: `Bearer ${makeToken({ sub: INITIATOR_A, username: "reset-initiator", role: "admin" })}`,
       },
       payload: manifest,
     });
     expect(res.statusCode).toBe(201);
     expect(res.json().outcome).toBe("published");
 
-    // The attempt row STILL records initiator A — history not rewritten,
-    // B never stamped as the reservation actor.
+    // Publication retains the reservation's original actor.
     const attemptFinal = getDb()
       .select()
       .from(importAttempts)
@@ -792,16 +796,14 @@ describe("import tasks:reset — expired-lease recovery attribution (A reserves,
     expect(attemptFinal?.actorType).toBe("human");
     expect(attemptFinal?.actorId).toBe(INITIATOR_A);
 
-    // The markers attribute to the ACTUAL resetting actor: human B, one per
-    // task, correct preStatus, and metadata.importAttemptId linking the
-    // immutable (A-reserved) attempt row.
+    // The reset markers record the actual importer and link the same attempt.
     const markers = resetMarkers();
     expect(markers).toHaveLength(seeded.tasks.length);
     for (const seededTask of seeded.tasks) {
       const marker = markers.filter((m) => m.taskId === seededTask.id);
       expect(marker).toHaveLength(1);
       expect(marker[0].actorType).toBe("human");
-      expect(marker[0].actorId).toBe(RECOVERER_B);
+      expect(marker[0].actorId).toBe(INITIATOR_A);
       expect(marker[0].fromStatus).toBe(seededTask.preStatus);
       expect(marker[0].toStatus).toBe("pending");
       expect(marker[0].metadata.importAttemptId).toBe(manifest.manifestId);
@@ -809,8 +811,7 @@ describe("import tasks:reset — expired-lease recovery attribution (A reserves,
       expect(marker[0].metadata.mode).toBe("replacement");
       expect(marker[0].metadata.preStatus).toBe(seededTask.preStatus);
     }
-    // No initiator-identity duplication in the metadata by default — the
-    // event actor (B) + the linked attempt (A) are the two provenance roots.
+    // The event actor and linked attempt already record the provenance.
     for (const m of markers) {
       expect(m.metadata.initiatorActorId).toBeUndefined();
       expect(m.metadata.initiatorActorType).toBeUndefined();

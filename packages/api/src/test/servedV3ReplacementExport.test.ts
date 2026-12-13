@@ -488,6 +488,36 @@ describe("served Habitat replacement column policies", () => {
     expect(readColumnPolicies(targetId)).toEqual(expected);
   });
 
+  it.each([
+    [1, "autoAdvance", "false"],
+    [1, "requiresClaim", 0],
+    [2, "autoAdvance", null],
+    [2, "requiresClaim", "false"],
+  ] as const)("rejects malformed v%i %s before reserving an import", async (version, field, value) => {
+    const { habitat } = createHabitat({ name: "Legacy policy source", defaultColumns: true });
+    const exported = await getExport(habitat.id, "");
+    expect(exported.statusCode).toBe(200);
+    const { exportedAt, habitat: data } = exported.json();
+    data.columns[0][field] = value;
+    const payload = version === 1 ? { version, exportedAt, board: data } : { version, exportedAt, habitat: data };
+    const targetId = createTarget();
+    const state = () => ({
+      habitats: getDb().select().from(habitats).all(),
+      columns: getDb().select().from(columns).all(),
+      attempts: getDb().select().from(importAttempts).all(),
+    });
+    const before = state();
+    for (const url of ["/api/habitats/import", `/api/v1/habitats/${targetId}/import`]) {
+      const response = await app.inject({ method: "POST", url, headers: authHeader, payload });
+      expect(response.statusCode).toBe(422);
+      expect(response.json()).toMatchObject({
+        code: "INVALID_LEGACY_COLUMN_POLICY",
+        error: `columns[0].${field} must be a boolean when present`,
+      });
+      expect(state()).toEqual(before);
+    }
+  });
+
   it.each(["false", 0, null])("rejects malformed column policies (%j) before replacing destination rows", async (value) => {
     const { habitat } = createHabitat({ name: "Malformed policy source", defaultColumns: true });
     const exported = await getExport(habitat.id, "?format=v3&mode=replacement");

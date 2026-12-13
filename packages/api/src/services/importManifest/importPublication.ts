@@ -1013,13 +1013,9 @@ function applyHabitatSettingsDisposition(
  * states included) no longer happens with zero trail rows. The marker is
  * EVENT-ROW ONLY: no emitter postlude, no SSE/watchers/recalc hooks, no
  * receipts, no recovery effects, no meter (`updated` is unmetered; the human
- * actor is exempt regardless). Actor = the REAL human whose request executed
- * this publication (`prepared.authority.caller` — on the ordinary path the
- * same principal that reserved the import attempt; on the public expired-
- * lease recovery path a DIFFERENT legitimate human may re-drive the reserved
- * manifest, in which case the markers truthfully record the actual resetting
- * actor while the import-attempt row keeps its original reserver — the two
- * provenance roots are distinct by design and neither is rewritten). Metadata is bounded and
+ * actor is exempt regardless). The marker records `prepared.authority.caller`,
+ * the authenticated importer who executed the reset. Native v3 HTTP retries
+ * require the original importer, including after lease expiry. Metadata is bounded and
  * server-owned (`{importDisposition, importAttemptId, mode, preStatus}`);
  * event/task ids are minted server-side and nothing is accepted from the
  * upload. `preStatus` comes from the WINNING in-tx preimage — the row this

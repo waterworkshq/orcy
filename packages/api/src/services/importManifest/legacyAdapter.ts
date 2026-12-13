@@ -117,6 +117,13 @@ export class UnknownManifestVersion extends Error {
   }
 }
 
+export class InvalidLegacyColumnPolicyError extends Error {
+  constructor(index: number, field: "autoAdvance" | "requiresClaim") {
+    super(`columns[${index}].${field} must be a boolean when present`);
+    this.name = "InvalidLegacyColumnPolicyError";
+  }
+}
+
 /**
  * Thrown by {@link adaptV1} / {@link adaptV2} when the B3 ambiguity detector
  * ({@link detectAmbiguousTitleRefs}) finds any title-keyed references that
@@ -693,6 +700,11 @@ function adaptColumns(columnsRaw: unknown, warnings: string[]): ColumnPortable[]
     const nextColumnName = asNullableString(col.nextColumnName) ?? null;
     const isTerminal = asBoolean(col.isTerminal) ?? false;
 
+    for (const field of ["autoAdvance", "requiresClaim"] as const) {
+      if (col[field] !== undefined && typeof col[field] !== "boolean") {
+        throw new InvalidLegacyColumnPolicyError(i, field);
+      }
+    }
     const autoAdvance = asBoolean(col.autoAdvance);
     const requiresClaim = asBoolean(col.requiresClaim);
 
