@@ -475,6 +475,12 @@ ownership even when Tasks share a title. Legacy v2 title-based comments keep
 their existing import behavior, including the ambiguous-title refusal; use
 v3 when comment ownership must survive duplicate titles.
 
+Each column in `domains.columns.data` carries the source's `autoAdvance` and
+`requiresClaim` values as booleans, including explicit `false`. The fields
+are optional on v3 import. When omitted, `autoAdvance` defaults to `false`
+and `requiresClaim` defaults to `true`. Non-boolean values fail preflight
+with `422` before any Habitat data is replaced.
+
 For v3, `include` selects portable domains without inventing destructive
 empty domains: `missions` selects Missions, Tasks, subtasks, dependencies,
 and comments; `comments` selects comments; `columns` and `templates` select
@@ -634,8 +640,9 @@ cap to 16,384 per collection in the same way.
 Use a served v3 manifest with `mode: "replacement"` for the supported portable
 round trip, including dependencies, checklist subtasks, and exact Task and
 Mission comments. This preserves the portable structural state; it is not a
-complete Habitat clone. Column `autoAdvance` and `requiresClaim` behavior is
-not carried and returns to schema defaults. Template `tasksTemplate` and
+complete Habitat clone. Replacement preserves the exported column policies.
+Older artifacts that omit `autoAdvance` or `requiresClaim` use the default
+for that field (`false` or `true`, respectively). Template `tasksTemplate` and
 `workflowTemplate` definitions are not carried. Task and Mission execution
 state resets under the import rules. Replacement uses the existing v3 replacement identity
 behavior: `identityPolicy: "remap"` allocates fresh IDs while retaining the

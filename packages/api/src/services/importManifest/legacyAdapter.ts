@@ -671,11 +671,7 @@ function adaptHabitatSettings(
   };
 }
 
-/**
- * Adapts the v2 columns array to v3 {@link ColumnPortable} shape. v2 column
- * policy fields (`autoAdvance`, `requiresClaim`) have no slot in v3
- * ColumnPortable — dropped with a per-column warning (explicit over silent).
- */
+/** Preserve legacy boolean policies and default missing values on older exports. */
 function adaptColumns(columnsRaw: unknown, warnings: string[]): ColumnPortable[] {
   const arr = asArray(columnsRaw);
   if (!arr) return [];
@@ -697,17 +693,8 @@ function adaptColumns(columnsRaw: unknown, warnings: string[]): ColumnPortable[]
     const nextColumnName = asNullableString(col.nextColumnName) ?? null;
     const isTerminal = asBoolean(col.isTerminal) ?? false;
 
-    // C4 absorption: column policy fields not portable to v3 ColumnPortable.
     const autoAdvance = asBoolean(col.autoAdvance);
     const requiresClaim = asBoolean(col.requiresClaim);
-    const droppedPolicyFields: string[] = [];
-    if (autoAdvance === true) droppedPolicyFields.push("autoAdvance=true");
-    if (requiresClaim === true) droppedPolicyFields.push("requiresClaim=true");
-    if (droppedPolicyFields.length > 0) {
-      warnings.push(
-        `column '${name}': policy fields (${droppedPolicyFields.join(", ")}) not portable to v3 ColumnPortable — dropped`,
-      );
-    }
 
     out.push({
       sourceId,

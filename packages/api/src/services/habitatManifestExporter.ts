@@ -27,9 +27,6 @@
  *     Emitted as `null` (the type's nullable slot). Round-trips lossy: re-
  *     export of an imported habitat preserves the null (cosmetic; UI color
  *     is a planning-config concern M3/M4 may extend).
- *   - **Column autoAdvance / requiresClaim** — ColumnPortable has no slots
- *     for these v2 fields. Dropped on emission (the import-side apply
- *     defaults them per the schema).
  *   - **Mission dependsOn / blocks** — emitted from the `missions.dependsOn`
  *     + `missions.blocks` JSON columns (matches v2 precedent). The
  *     `mission_dependencies` join table is the authoritative source for
@@ -295,9 +292,8 @@ function emitHabitatSettings(habitat: Habitat): HabitatSettingsPortable {
 }
 
 /**
- * Emits a single column. `color` is `null` (the schema has no color column —
- * recorded drift). `autoAdvance` / `requiresClaim` are dropped (ColumnPortable
- * has no slots — recorded drift).
+ * Emits a single column with both stored policy flags. `color` is `null`
+ * because the schema has no color column.
  */
 function emitColumn(column: Column, columnById: Map<string, Column>): ColumnPortable {
   const nextColumnName = column.nextColumnId
@@ -311,6 +307,8 @@ function emitColumn(column: Column, columnById: Map<string, Column>): ColumnPort
     wipLimit: column.wipLimit,
     nextColumnName,
     isTerminal: column.isTerminal,
+    autoAdvance: column.autoAdvance,
+    requiresClaim: column.requiresClaim,
   };
 }
 
