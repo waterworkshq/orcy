@@ -32,7 +32,7 @@ export function registerMissionCommands(program: any) {
           if (options.priority) params.set("priority", options.priority);
           if (options.isArchived) params.set("isArchived", "true");
           params.set("limit", options.limit);
-          params.set("offset", options.offset);
+          params.set("offset", String(offset));
           const qs = params.toString();
           const result = await api.get<any>(
             `/api/habitats/${habitatId}/missions${qs ? `?${qs}` : ""}`,
