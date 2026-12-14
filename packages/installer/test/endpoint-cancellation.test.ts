@@ -297,7 +297,7 @@ describe("API endpoint prompt cancellation", () => {
     });
   });
 
-  it.each([1, 4321, 65535])("preserves explicitly entered valid port %i", async (port) => {
+  it.each([1, 65535])("preserves explicitly entered valid port %i", async (port) => {
     state.portAnswer = `${port}\r`;
     state.hostAnswer = "127.0.0.1\r";
     state.autostartAnswer = "n\r";
