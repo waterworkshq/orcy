@@ -192,12 +192,12 @@ describe.each(Object.entries(ENTRIES))("Habitat reads through the %s", (_name, e
     expect(full.digest).not.toBe("");
   }, 30_000);
 
-  it("refuses --max-tasks above the served ceiling of 50", async () => {
-    const result = await cli(entry, ["habitat", "summary", sprintId, "--max-tasks", "51"], apiKey);
+  it.each([["51", "<=50"], ["0", ">=1"]])("refuses --max-tasks %s, outside the served range 1 to 50", async (value, bound) => {
+    const result = await cli(entry, ["habitat", "summary", sprintId, "--max-tasks", value], apiKey);
     expect(result.code).not.toBe(0);
     expect(result.stdout).toBe("");
     expect(result.stderr).toContain("Validation failed");
-    expect(result.stderr).toContain("<=50");
+    expect(result.stderr).toContain(bound);
   }, 30_000);
 
   it("metrics returns the habitat time metrics", async () => {
