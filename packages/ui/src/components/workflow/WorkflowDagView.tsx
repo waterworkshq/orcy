@@ -1,4 +1,4 @@
-import React, { useId, useState, useMemo } from "react";
+import React, { useId, useState, useMemo, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { Button } from "../ui/Button.js";
@@ -171,6 +171,12 @@ export function WorkflowDagView({ missionId, tasks, isAdmin }: WorkflowDagViewPr
     });
   }, [data, taskMap]);
 
+  const readOutcome = error ? classifyWorkflowReadError(error) : "failed";
+  const [withheldMissionId, setWithheldMissionId] = useState<string | null>(null);
+  useEffect(() => {
+    if (error && data && readOutcome !== "failed") setWithheldMissionId(missionId);
+  }, [error, data, readOutcome, missionId]);
+
   if (isLoading) {
     return (
       <div className="flex items-center justify-center p-8 text-sm text-muted-foreground">
@@ -179,8 +185,9 @@ export function WorkflowDagView({ missionId, tasks, isAdmin }: WorkflowDagViewPr
     );
   }
 
-  const readOutcome = error ? classifyWorkflowReadError(error) : "failed";
-  const keepGraphOnRefreshFailure = Boolean(error && data && readOutcome === "failed");
+  const keepGraphOnRefreshFailure = Boolean(
+    error && data && readOutcome === "failed" && withheldMissionId !== missionId,
+  );
 
   if ((error && !keepGraphOnRefreshFailure) || !data) {
     const outcome = readOutcome;

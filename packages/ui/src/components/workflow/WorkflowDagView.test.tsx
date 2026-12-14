@@ -610,4 +610,23 @@ describe("WorkflowDagView", () => {
       expect(screen.queryByTestId("workflow-dag-refresh-error")).toBeNull();
     },
   );
+
+  it("does not resurrect the cached graph after absent, then a failed refetch", async () => {
+    mockGetForMission.mockReset();
+    mockGetForMission
+      .mockResolvedValueOnce(sampleWorkflow)
+      .mockRejectedValueOnce(new ApiError("No active workflow attached to this mission", 404))
+      .mockRejectedValueOnce(new ApiError("Internal server error", 500));
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<WorkflowDagView missionId="m1" tasks={sampleTasks} isAdmin={true} />, {
+      wrapper: createWrapper(qc),
+    });
+    await waitFor(() => expect(screen.getByTestId("workflow-dag-view")).toBeTruthy());
+    await qc.invalidateQueries({ queryKey: ["workflow", "mission", "m1"] });
+    await waitFor(() => expect(screen.getByTestId("workflow-dag-empty")).toBeTruthy());
+    await qc.invalidateQueries({ queryKey: ["workflow", "mission", "m1"] });
+    await waitFor(() => expect(screen.getByTestId("workflow-dag-error")).toBeTruthy());
+    expect(screen.queryByTestId("workflow-dag-view")).toBeNull();
+    expect(screen.queryByTestId("workflow-dag-refresh-error")).toBeNull();
+  });
 });
