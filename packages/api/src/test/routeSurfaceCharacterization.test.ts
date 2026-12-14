@@ -856,11 +856,14 @@ describe("production route surface characterization", () => {
         });
       });
 
-      it(`Slack command: form percent-decoding reaches the command handler under ${prefix}`, async () => {
+      it.each([
+        { encoded: "%75nknowncmd", action: "unknowncmd" },
+        { encoded: "claim%20T-123", action: "claim" },
+        { encoded: "submit%20T-123", action: "submit" },
+      ])(`Slack command: $action unknown-command handler under ${prefix}`, async ({ encoded, action }) => {
         // %75 decodes to "u": the action must arrive as "unknowncmd", not
-        // the raw "%75nknowncmd" — the unknown-command response echoes the
-        // parsed action, so the body discriminates decoded from undecoded.
-        const body = "text=%75nknowncmd&team_id=T0001";
+        // the raw "%75nknowncmd". claim/submit are not served commands.
+        const body = `text=${encoded}&team_id=T0001`;
         const ts = String(Math.floor(Date.now() / 1000));
         const sig =
           "v0=" + crypto.createHmac("sha256", SLACK_SECRET).update(`v0:${ts}:${body}`).digest("hex");
@@ -870,6 +873,7 @@ describe("production route surface characterization", () => {
           const res = await apiOnly.app.inject({
             method: "POST",
             url: `${prefix}/chat/slack/command`,
+            remoteAddress: "198.51.100.10", // outside the file's shared anonymous bucket
             headers: {
               "content-type": "application/x-www-form-urlencoded",
               "x-slack-signature": sig,
@@ -879,7 +883,7 @@ describe("production route surface characterization", () => {
           });
           expect(res.statusCode, res.body).toBe(200);
           expect(res.json().text).toBe(
-            "Unknown command: unknowncmd. Type /orcy help for available commands.",
+            `Unknown command: ${action}. Type /orcy help for available commands.`,
           );
         } finally {
           if (restore === undefined) delete process.env.ORCY_DEFAULT_HABITAT_ID;
@@ -985,6 +989,39 @@ describe("production route surface characterization", () => {
         });
         expect(res.statusCode, res.body).toBe(200);
         expect(res.json()).toEqual({ type: 1 });
+      });
+
+      it(`Discord interaction: signed unserved claim/submit get unknown-command replies under ${prefix}`, async () => {
+        const restore = process.env.ORCY_DEFAULT_HABITAT_ID;
+        process.env.ORCY_DEFAULT_HABITAT_ID = habitatId;
+        try {
+          for (const action of ["claim", "submit"]) {
+            const bytes = JSON.stringify({
+              type: 2,
+              data: { name: "orcy", options: [{ name: action, value: "" }] },
+            });
+            const { ts, sig } = discordSign(bytes);
+            const res = await apiOnly.app.inject({
+              method: "POST",
+              url: `${prefix}/chat/discord/interaction`,
+              remoteAddress: "198.51.100.11", // outside the file's shared anonymous bucket
+              headers: {
+                "content-type": "application/json",
+                "x-signature-ed25519": sig,
+                "x-signature-timestamp": ts,
+              },
+              payload: bytes,
+            });
+            expect(res.statusCode, res.body).toBe(200);
+            expect(res.json()).toMatchObject({
+              type: 4,
+              data: { content: `❌ Unknown command: ${action}. Type /orcy help for available commands.` },
+            });
+          }
+        } finally {
+          if (restore === undefined) delete process.env.ORCY_DEFAULT_HABITAT_ID;
+          else process.env.ORCY_DEFAULT_HABITAT_ID = restore;
+        }
       });
 
       it(`Discord interaction: bad signature rejected under ${prefix}`, async () => {

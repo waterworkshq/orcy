@@ -275,6 +275,9 @@ describe('Slack Service', () => {
     expect(msg).toHaveProperty('blocks');
     const blocks = (msg as { blocks: unknown[] }).blocks;
     expect(blocks.length).toBe(2);
+    const text = (blocks[1] as { text: { text: string } }).text.text;
+    expect(Array.from(text.matchAll(/`\/orcy (\w+)/g), (m) => m[1])).toEqual(['list', 'approve', 'reject', 'info', 'help']);
+    expect(text).not.toMatch(/claim|submit/);
   });
 });
 
@@ -329,6 +332,9 @@ describe('Discord Service', () => {
     expect(msg).toHaveProperty('embeds');
     const embeds = (msg as { embeds: unknown[] }).embeds;
     expect(embeds.length).toBe(1);
+    const description = (embeds[0] as { description: string }).description;
+    expect(Array.from(description.matchAll(/`\/orcy (\w+)/g), (m) => m[1])).toEqual(['list', 'approve', 'reject', 'info', 'help']);
+    expect(description).not.toMatch(/claim|submit/);
   });
 
   it('formatDiscordResponse success', async () => {

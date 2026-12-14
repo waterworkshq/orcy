@@ -156,8 +156,6 @@ export function formatSlackHelp(): object {
           type: "mrkdwn",
           text: [
             "`/orcy list` — List pending tasks",
-            "`/orcy claim T-123` — Claim a task",
-            "`/orcy submit T-123` — Submit a task for review",
             "`/orcy approve T-123` — Approve a task",
             "`/orcy reject T-123 [reason]` — Reject a task",
             "`/orcy info T-123` — Show task details",
