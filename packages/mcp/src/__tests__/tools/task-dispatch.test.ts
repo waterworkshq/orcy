@@ -24,10 +24,15 @@ describe("TASK_DISPATCH_TOOL", () => {
     expect(new Set(actionProp.enum)).toEqual(new Set(Object.keys(TASK_ACTIONS)));
   });
 
-  it("advertises limit only for get-events and get-comments", () => {
+  it("advertises limit, habitatId, and status only for supported actions", () => {
     const props = TASK_DISPATCH_TOOL.inputSchema.properties as Record<string, { description?: string }>;
     expect(props.limit.description).toMatch(/\(action=get-events, action=get-comments\)$/);
-    expect(props.limit.description).not.toContain("list-in-mission");
+    expect(props.habitatId.description).toMatch(/\(action=batch-assign, action=batch-set-priority, action=batch-delete\)$/);
+    expect(props.status.description).toMatch(/; action=update\)$/);
+    for (const key of ["limit", "habitatId", "status", "offset"] as const) {
+      expect(props[key].description).not.toContain("list-in-mission");
+    }
+    expect(props.status.description).not.toMatch(/filter/i);
     expect(props.offset.description).toContain("action=get-events, action=get-comments");
   });
 });
