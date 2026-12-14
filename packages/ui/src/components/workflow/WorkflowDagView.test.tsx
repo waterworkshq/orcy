@@ -36,8 +36,9 @@ import { ApiError } from "../../api/transport.js";
 import { ApiClientError } from "@orcy/shared";
 import type { Task } from "../../types/index.js";
 
-function createWrapper() {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function createWrapper(
+  qc = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+) {
   return function Wrapper({ children }: { children: React.ReactNode }) {
     return React.createElement(QueryClientProvider, { client: qc }, children);
   };
@@ -542,4 +543,73 @@ describe("WorkflowDagView", () => {
     expect(screen.queryByTestId("gate-unblock-btn")).toBeNull();
     expect(screen.getByText(/Admin access required/)).toBeTruthy();
   });
+
+  it("keeps the cached graph on a failed background refresh and clears it on a successful Retry", async () => {
+    const updatedWorkflow = { ...sampleWorkflow, gates: [sampleWorkflow.gates[0]] };
+    let resolveRetry: (value: typeof sampleWorkflow) => void = () => {};
+    const pendingRetry = new Promise<typeof sampleWorkflow>((resolve) => {
+      resolveRetry = resolve;
+    });
+    mockGetForMission.mockReset();
+    mockGetForMission
+      .mockResolvedValueOnce(sampleWorkflow)
+      .mockRejectedValueOnce(new ApiError("Internal server error", 500))
+      .mockImplementationOnce(() => pendingRetry);
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<WorkflowDagView missionId="m1" tasks={sampleTasks} isAdmin={true} />, {
+      wrapper: createWrapper(qc),
+    });
+    await waitFor(() => expect(screen.getByTestId("workflow-dag-view")).toBeTruthy());
+
+    await qc.invalidateQueries({ queryKey: ["workflow", "mission", "m1"] });
+
+    await waitFor(() => expect(screen.getByTestId("workflow-dag-refresh-error")).toBeTruthy());
+    expect(screen.getByTestId("workflow-dag-view")).toBeTruthy();
+    expect(screen.queryByTestId("workflow-dag-error")).toBeNull();
+    expect(screen.getByTestId("workflow-dag-refresh-error").textContent).toContain(
+      "Internal server error",
+    );
+    expect(screen.getByTestId("workflow-dag-retry")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("workflow-dag-retry"));
+    await waitFor(() =>
+      expect((screen.getByTestId("workflow-dag-retry") as HTMLButtonElement).disabled).toBe(true),
+    );
+    fireEvent.click(screen.getByTestId("workflow-dag-retry"));
+    expect(mockGetForMission).toHaveBeenCalledTimes(3);
+    resolveRetry(updatedWorkflow);
+
+    await waitFor(() => expect(screen.queryByTestId("workflow-dag-refresh-error")).toBeNull());
+    expect(screen.getByTestId("workflow-dag-view")).toBeTruthy();
+    expect(screen.getByText(/1 gate/)).toBeTruthy();
+    expect(screen.queryByText(/2 gates/)).toBeNull();
+  });
+
+  it.each([
+    [
+      "absent",
+      new ApiError("No active workflow attached to this mission", 404),
+      "workflow-dag-empty",
+    ],
+    ["denied", new ApiError("Forbidden", 403), "workflow-dag-denied"],
+  ])(
+    "shows %s instead of the cached graph when a later refetch establishes it",
+    async (_label, refetchError, expectedTestId) => {
+      mockGetForMission.mockReset();
+      mockGetForMission
+        .mockResolvedValueOnce(sampleWorkflow)
+        .mockRejectedValueOnce(refetchError);
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      render(<WorkflowDagView missionId="m1" tasks={sampleTasks} isAdmin={true} />, {
+        wrapper: createWrapper(qc),
+      });
+      await waitFor(() => expect(screen.getByTestId("workflow-dag-view")).toBeTruthy());
+
+      await qc.invalidateQueries({ queryKey: ["workflow", "mission", "m1"] });
+
+      await waitFor(() => expect(screen.getByTestId(expectedTestId)).toBeTruthy());
+      expect(screen.queryByTestId("workflow-dag-view")).toBeNull();
+      expect(screen.queryByTestId("workflow-dag-refresh-error")).toBeNull();
+    },
+  );
 });

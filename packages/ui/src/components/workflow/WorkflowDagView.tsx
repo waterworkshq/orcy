@@ -179,8 +179,11 @@ export function WorkflowDagView({ missionId, tasks, isAdmin }: WorkflowDagViewPr
     );
   }
 
-  if (error || !data) {
-    const outcome = error ? classifyWorkflowReadError(error) : "failed";
+  const readOutcome = error ? classifyWorkflowReadError(error) : "failed";
+  const keepGraphOnRefreshFailure = Boolean(error && data && readOutcome === "failed");
+
+  if ((error && !keepGraphOnRefreshFailure) || !data) {
+    const outcome = readOutcome;
 
     if (outcome === "absent") {
       return (
@@ -215,7 +218,9 @@ export function WorkflowDagView({ missionId, tasks, isAdmin }: WorkflowDagViewPr
           variant="outline"
           size="sm"
           loading={isFetching}
-          onClick={() => void refetch()}
+          onClick={() => {
+            if (!isFetching) void refetch();
+          }}
           data-testid="workflow-dag-retry"
         >
           Retry
@@ -232,6 +237,29 @@ export function WorkflowDagView({ missionId, tasks, isAdmin }: WorkflowDagViewPr
 
   return (
     <div data-testid="workflow-dag-view" className="relative">
+      {keepGraphOnRefreshFailure && (
+        <div
+          data-testid="workflow-dag-refresh-error"
+          role="alert"
+          className="mb-3 flex items-center gap-2 text-sm text-muted-foreground"
+        >
+          <span>
+            Failed to refresh workflow:{" "}
+            {error instanceof Error ? error.message : "unknown error"}
+          </span>
+          <Button
+            variant="outline"
+            size="sm"
+            loading={isFetching}
+            onClick={() => {
+              if (!isFetching) void refetch();
+            }}
+            data-testid="workflow-dag-retry"
+          >
+            Retry
+          </Button>
+        </div>
+      )}
       <div className="mb-3 flex items-center justify-between">
         <h3 className="text-sm font-semibold">
           Workflow DAG
