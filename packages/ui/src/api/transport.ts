@@ -34,12 +34,101 @@ export class ApiError extends Error {
   }
 }
 
+export interface SessionExpirationRecovery {
+  /** Capture a liveness predicate bound to the currently active session. */
+  captureSession: () => () => boolean;
+  /** Retire the current session through the account-session logout boundary. */
+  retireSession: () => void;
+}
+
+let sessionExpirationRecovery: SessionExpirationRecovery | null = null;
+
+/**
+ * Register the active account-session recovery seam without introducing an
+ * import cycle from the transport module to React session state.
+ */
+export function registerSessionExpirationRecovery(
+  recovery: SessionExpirationRecovery | null,
+): () => void {
+  sessionExpirationRecovery = recovery;
+  return () => {
+    if (sessionExpirationRecovery === recovery) {
+      sessionExpirationRecovery = null;
+    }
+  };
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function extractErrorMessage(body: unknown, status: number): string {
+  if (isPlainRecord(body) && typeof body.error === "string" && body.error.trim().length > 0) {
+    return body.error;
+  }
+  return `HTTP ${status}`;
+}
+
+/**
+ * Return true when an error represents an HTTP 401 whose parsed body carries
+ * `code: "TOKEN_EXPIRED"` (natural JWT expiry or revoked session version).
+ */
+export function isTokenExpiredError(error: unknown): error is ApiError {
+  return (
+    error instanceof ApiError &&
+    error.status === 401 &&
+    isPlainRecord(error.body) &&
+    error.body.code === "TOKEN_EXPIRED"
+  );
+}
+
+async function buildResponseApiError(res: Response): Promise<ApiError> {
+  try {
+    const body: unknown = await res.json();
+    return new ApiError(extractErrorMessage(body, res.status), res.status, body);
+  } catch {
+    const fallback =
+      typeof res.statusText === "string" && res.statusText.trim().length > 0
+        ? res.statusText
+        : `HTTP ${res.status}`;
+    return new ApiError(fallback, res.status);
+  }
+}
+
+function buildXhrApiError(xhr: XMLHttpRequest): ApiError {
+  try {
+    const body: unknown = JSON.parse(xhr.responseText);
+    return new ApiError(extractErrorMessage(body, xhr.status), xhr.status, body);
+  } catch {
+    const fallback =
+      typeof xhr.statusText === "string" && xhr.statusText.trim().length > 0
+        ? xhr.statusText
+        : `HTTP ${xhr.status}`;
+    return new ApiError(fallback, xhr.status);
+  }
+}
+
+function captureOriginatingSession(token: string | null): (() => boolean) | undefined {
+  if (!token) return undefined;
+  return sessionExpirationRecovery?.captureSession();
+}
+
+function handleSessionExpiration(
+  error: ApiError,
+  isOriginatingSessionActive: (() => boolean) | undefined,
+): void {
+  if (isTokenExpiredError(error) && isOriginatingSessionActive?.()) {
+    sessionExpirationRecovery?.retireSession();
+  }
+}
+
 function getToken(): string | null {
   return localStorage.getItem("orcy_token");
 }
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const token = getToken();
+  const isOriginatingSessionActive = captureOriginatingSession(token);
   const headers: Record<string, string> = {
     ...(options.headers as Record<string, string>),
   };
@@ -56,12 +145,9 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   });
 
   if (!res.ok) {
-    const body = await res.json().catch(() => ({ error: res.statusText }));
-    throw new ApiError(
-      (body as { error?: string }).error ?? `HTTP ${res.status}`,
-      res.status,
-      body,
-    );
+    const error = await buildResponseApiError(res);
+    handleSessionExpiration(error, isOriginatingSessionActive);
+    throw error;
   }
 
   if (res.status === 204) return {} as T;
@@ -73,6 +159,7 @@ async function requestBlob(
   options: RequestInit = {},
 ): Promise<{ blob: Blob; headers: Headers }> {
   const token = getToken();
+  const isOriginatingSessionActive = captureOriginatingSession(token);
   const headers: Record<string, string> = {
     ...(options.headers as Record<string, string>),
   };
@@ -86,12 +173,9 @@ async function requestBlob(
   });
 
   if (!res.ok) {
-    const body = await res.json().catch(() => ({ error: res.statusText }));
-    throw new ApiError(
-      (body as { error?: string }).error ?? `HTTP ${res.status}`,
-      res.status,
-      body,
-    );
+    const error = await buildResponseApiError(res);
+    handleSessionExpiration(error, isOriginatingSessionActive);
+    throw error;
   }
 
   const blob = await res.blob();
@@ -104,6 +188,7 @@ async function uploadFile<T>(
   onProgress?: (percent: number) => void,
 ): Promise<T> {
   const token = getToken();
+  const isOriginatingSessionActive = captureOriginatingSession(token);
   return new Promise<T>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", `${BASE}${path}`);
@@ -125,12 +210,9 @@ async function uploadFile<T>(
           resolve({} as T);
         }
       } else {
-        try {
-          const body = JSON.parse(xhr.responseText);
-          reject(new ApiError(body.error ?? `HTTP ${xhr.status}`, xhr.status, body));
-        } catch {
-          reject(new ApiError(`HTTP ${xhr.status}`, xhr.status));
-        }
+        const error = buildXhrApiError(xhr);
+        handleSessionExpiration(error, isOriginatingSessionActive);
+        reject(error);
       }
     });
 

@@ -1,5 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { request, requestBlob, uploadFile } from "./transport.js";
+import {
+  ApiError,
+  registerSessionExpirationRecovery,
+  request,
+  requestBlob,
+  uploadFile,
+} from "./transport.js";
 
 const TOKEN = "test-jwt-token";
 
@@ -107,6 +113,7 @@ describe("transport.request", () => {
 
     await expect(request("/thing")).rejects.toThrow("Bad Gateway");
   });
+
 });
 
 describe("transport.requestBlob", () => {
@@ -133,10 +140,12 @@ describe("transport.requestBlob", () => {
 
     await expect(requestBlob("/attachments/1")).rejects.toThrow("missing");
   });
+
 });
 
 function stubUploadXhr(opts: {
   status?: number;
+  statusText?: string;
   responseText?: string;
   fireOnSend?: "load" | "error" | "abort";
   fireProgress?: { loaded: number; total: number };
@@ -145,6 +154,7 @@ function stubUploadXhr(opts: {
   const uploadListeners: Record<string, EventListener> = {};
   const instance = {
     status: opts.status ?? 200,
+    statusText: opts.statusText ?? "",
     responseText: opts.responseText ?? "{}",
     open: vi.fn(),
     setRequestHeader: vi.fn(),
@@ -176,6 +186,84 @@ function stubUploadXhr(opts: {
   vi.stubGlobal("XMLHttpRequest", MockXHR);
   return instance;
 }
+
+/**
+ * Criterion → witness in this file (cross-file and documentation rows live in the PR body):
+ * #631 status and readable message survive a null error body → "request preserves status, message and body for null body"
+ * #631 status and readable message survive an empty error string → "request preserves status, message and body for empty error \"\""
+ * #631 status and readable message survive a blank error string → "request preserves status, message and body for blank error \"   \""
+ * #631 status and readable message survive an object-valued error → "request preserves status, message and body for object error"
+ * #631 status and readable message survive malformed JSON → "request preserves status, message and body for invalid JSON"
+ * #631 a readable statusText is preferred over the status fallback → "request preserves status, message and body for invalid JSON with statusText"
+ * #631 a structured 403 keeps its message, status and body → "request preserves status, message and body for structured 403"
+ * #786 a qualifying 401 retires the session through the registered recovery → "notifies recovery once per qualifying request across request, requestBlob, and uploadFile"
+ */
+
+/**
+ * One table of malformed error bodies, run through all three shared helpers.
+ * Each row pins the HTTP status, the readable message, and the preserved body.
+ */
+interface ErrorBodyCase {
+  label: string;
+  status: number;
+  /** Parsed body the helper must preserve; undefined means the body is not JSON. */
+  body: unknown;
+  /** Raw response text the helper receives. */
+  raw: string;
+  /** statusText the helper sees; undefined means it is empty. */
+  statusText?: string;
+  message: string;
+}
+
+const ERROR_BODY_CASES: ErrorBodyCase[] = [
+  { label: "null body", status: 502, body: null, raw: "null", message: "HTTP 502" },
+  { label: 'empty error ""', status: 502, body: { error: "" }, raw: '{"error":""}', message: "HTTP 502" },
+  { label: 'blank error "   "', status: 502, body: { error: "   " }, raw: '{"error":"   "}', message: "HTTP 502" },
+  { label: "object error", status: 502, body: { error: { detail: "Synthetic error" } }, raw: '{"error":{"detail":"Synthetic error"}}', message: "HTTP 502" },
+  { label: "invalid JSON", status: 502, body: undefined, raw: "<html>bad gateway</html>", message: "HTTP 502" },
+  { label: "invalid JSON with statusText", status: 502, body: undefined, raw: "<html>bad gateway</html>", statusText: "Bad Gateway", message: "Bad Gateway" },
+  { label: "structured 403", status: 403, body: { error: "Forbidden resource", code: "FORBIDDEN" }, raw: '{"error":"Forbidden resource","code":"FORBIDDEN"}', message: "Forbidden resource" },
+];
+
+describe("transport error bodies", () => {
+  it.each(ERROR_BODY_CASES)("request preserves status, message and body for $label", async (c) => {
+    fetchMock.mockReturnValue(
+      c.body === undefined
+        ? Promise.resolve({ ok: false, status: c.status, statusText: c.statusText ?? "", json: () => Promise.reject(new SyntaxError("Unexpected token")) })
+        : jsonErr(c.body, c.status),
+    );
+
+    const err = await request("/thing").catch((e) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect((err as ApiError).status).toBe(c.status);
+    expect((err as ApiError).message).toBe(c.message);
+    if (c.body !== undefined) expect((err as ApiError).body).toEqual(c.body);
+  });
+
+  it.each(ERROR_BODY_CASES)("requestBlob preserves status, message and body for $label", async (c) => {
+    fetchMock.mockReturnValue(
+      c.body === undefined
+        ? Promise.resolve({ ok: false, status: c.status, statusText: c.statusText ?? "", json: () => Promise.reject(new SyntaxError("Unexpected token")) })
+        : jsonErr(c.body, c.status),
+    );
+
+    const err = await requestBlob("/attachments/1").catch((e) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect((err as ApiError).status).toBe(c.status);
+    expect((err as ApiError).message).toBe(c.message);
+    if (c.body !== undefined) expect((err as ApiError).body).toEqual(c.body);
+  });
+
+  it.each(ERROR_BODY_CASES)("uploadFile preserves status, message and body for $label", async (c) => {
+    stubUploadXhr({ status: c.status, statusText: c.statusText, responseText: c.raw });
+
+    const err = await uploadFile("/attachments", new File(["x"], "f.txt")).catch((e) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect((err as ApiError).status).toBe(c.status);
+    expect((err as ApiError).message).toBe(c.message);
+    if (c.body !== undefined) expect((err as ApiError).body).toEqual(c.body);
+  });
+});
 
 describe("transport.uploadFile", () => {
   it("uploads via XHR with auth header and resolves parsed JSON", async () => {
@@ -221,5 +309,67 @@ describe("transport.uploadFile", () => {
     await uploadFile("/attachments", new File(["x"], "f.txt"), onProgress);
 
     expect(onProgress).toHaveBeenCalledWith(50);
+  });
+});
+
+describe("transport session expiration recovery seam", () => {
+  it("notifies recovery once per qualifying request across request, requestBlob, and uploadFile", async () => {
+    // Retiring the session clears the credential, as the production logout
+    // boundary does, so each helper is given a fresh session to retire.
+    const retireSession = vi.fn(() => {
+      localStorage.removeItem("orcy_token");
+    });
+    let active = true;
+    const unregister = registerSessionExpirationRecovery({
+      captureSession: () => {
+        const wasActive = active;
+        return () => wasActive && active;
+      },
+      retireSession,
+    });
+
+    try {
+      fetchMock.mockReturnValue(jsonErr({ error: "Token expired", code: "TOKEN_EXPIRED" }, 401));
+      await expect(request("/habitats")).rejects.toMatchObject({ status: 401 });
+      expect(retireSession).toHaveBeenCalledTimes(1);
+
+      localStorage.setItem("orcy_token", TOKEN);
+      await expect(requestBlob("/attachments/1/download")).rejects.toMatchObject({ status: 401 });
+      expect(retireSession).toHaveBeenCalledTimes(2);
+
+      localStorage.setItem("orcy_token", TOKEN);
+      stubUploadXhr({
+        status: 401,
+        responseText: JSON.stringify({ error: "Session expired. Sign in again.", code: "TOKEN_EXPIRED" }),
+      });
+      await expect(uploadFile("/attachments", new File(["x"], "f.txt"))).rejects.toMatchObject({
+        status: 401,
+      });
+      expect(retireSession).toHaveBeenCalledTimes(3);
+
+      // Inactive originating session must not retire across request, requestBlob, or uploadFile
+      retireSession.mockClear();
+      active = false;
+      localStorage.setItem("orcy_token", TOKEN);
+      fetchMock.mockReturnValue(jsonErr({ error: "Token expired", code: "TOKEN_EXPIRED" }, 401));
+      await expect(request("/habitats")).rejects.toMatchObject({ status: 401 });
+      await expect(requestBlob("/attachments/1/download")).rejects.toMatchObject({ status: 401 });
+      stubUploadXhr({
+        status: 401,
+        responseText: JSON.stringify({ error: "Token expired", code: "TOKEN_EXPIRED" }),
+      });
+      await expect(uploadFile("/attachments", new File(["x"], "f.txt"))).rejects.toMatchObject({
+        status: 401,
+      });
+      expect(retireSession).not.toHaveBeenCalled();
+
+      // Missing token must not retire even when active
+      active = true;
+      localStorage.removeItem("orcy_token");
+      await expect(request("/habitats")).rejects.toMatchObject({ status: 401 });
+      expect(retireSession).not.toHaveBeenCalled();
+    } finally {
+      unregister();
+    }
   });
 });
