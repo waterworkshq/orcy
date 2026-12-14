@@ -35,6 +35,7 @@ import {
   registerEndpointPlaintextSecret,
   forgetEndpointPlaintextSecret,
 } from "../services/compactRemoteWebhookDispatcher.js";
+import * as dispatcher from "../services/compactRemoteWebhookDispatcher.js";
 import jwt from "jsonwebtoken";
 
 const JWT_SECRET = "dev-secret-change-in-production";
@@ -294,6 +295,48 @@ describe("Phase E — Remote webhook endpoint management routes", () => {
     expect(res.statusCode).toBe(200);
     const body = JSON.parse(res.body);
     expect(body.status).toBe("disabled");
+  });
+
+  it("returns disabled after a URL change and keeps enabled after a description-only update", async () => {
+    const habitat = setupHabitat();
+    const pod = setupActivePod(habitat.id);
+    const created = endpointRepo.createRemoteWebhookEndpoint({
+      remotePodId: pod.id,
+      habitatId: habitat.id,
+      url: "https://example.com/webhook",
+    });
+    endpointRepo.approveRemoteWebhookEndpoint(created.id, "admin-1");
+    endpointRepo.enableRemoteWebhookEndpoint(created.id, "admin-1");
+    const headers = { authorization: `Bearer ${makeAdminToken()}` };
+    const url = `/api/habitats/${habitat.id}/remote-access/webhook-endpoints/${created.id}`;
+    const forgetSpy = vi.spyOn(dispatcher, "forgetEndpointPlaintextSecret");
+
+    const described = await app!.inject({
+      method: "PATCH",
+      url,
+      headers,
+      payload: { description: "Updated description" },
+    });
+    expect(described.statusCode).toBe(200);
+    expect(JSON.parse(described.body).status).toBe("enabled");
+    expect(forgetSpy).not.toHaveBeenCalled();
+
+    const renamed = await app!.inject({
+      method: "PATCH",
+      url,
+      headers,
+      payload: { url: "https://example.com/webhook-v2" },
+    });
+    expect(renamed.statusCode).toBe(200);
+    const stored = endpointRepo.getRemoteWebhookEndpointById(created.id);
+    expect(stored?.status).toBe("disabled");
+    expect(JSON.parse(renamed.body)).toMatchObject({
+      url: "https://example.com/webhook-v2",
+      status: stored?.status,
+    });
+    expect(forgetSpy).toHaveBeenCalledTimes(1);
+    expect(forgetSpy).toHaveBeenCalledWith(created.id);
+    forgetSpy.mockRestore();
   });
 
   it("deletes endpoint", async () => {
