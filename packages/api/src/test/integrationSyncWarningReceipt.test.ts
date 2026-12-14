@@ -151,11 +151,91 @@ describe("integration sync warning receipts", () => {
     expect(events().slice(beforeOpen).map((event) => event.action)).toEqual(["updated"]);
 
     const closed = { ...issue, status: "closed" as const };
-    syncExternalIssue(conn, closed);
-    const beforeClosedReplay = events().length;
+    const beforeClose = events().length;
     expect(syncExternalIssue(conn, closed).action).toBe("closed");
-    expect(events().slice(beforeClosedReplay).map((event) => event.action))
-      .toContain("updated");
+    expect(events().slice(beforeClose).map((event) => event.action)).toEqual(["status_changed"]);
+    const beforeClosedReplay = events().length;
+    expect(syncExternalIssue(conn, closed).action).toBe("skipped");
+    expect(events().slice(beforeClosedReplay)).toEqual([]);
+  });
+
+  it("counts an ordinary close once and refreshes provider label ownership on closed replays", async () => {
+    const sync = async (issue: ExternalIssue) => {
+      const result = await syncConnection(githubConnectionId, "manual", makeGitHubAdapter([issue]));
+      expect(syncRunRepo.getById(result.syncRunId)).toMatchObject({
+        createdCount: result.createdCount, updatedCount: result.updatedCount,
+        skippedCount: result.skippedCount, failedCount: result.failedCount,
+      });
+      return result;
+    };
+    const closed = (o: Partial<ExternalIssue> = {}) => makeGitHubIssue({ status: "closed", ...o });
+    await sync(makeGitHubIssue());
+    const missionId = missionRepo.getMissionsByHabitatId(habitatId).missions[0].id;
+    const task = taskRepo.createTask({ missionId, title: "Done task", createdBy: "tester" });
+    getDb().update(tasks).set({ status: "done" }).where(eq(tasks.id, task.id)).run();
+    missionRepo.updateMission(missionId, {
+      labels: ["bug", "local-only", "triage", "external:github"],
+    });
+    const events = () => getDb().select().from(missionEvents)
+      .where(eq(missionEvents.missionId, missionId)).all();
+    const link = () => linkRepo.listByMissionId(missionId)[0];
+    const mission = () => missionRepo.getMissionById(missionId)!;
+    const statusBefore = mission().status;
+
+    // First ordinary close: one update, one status transition, snapshot stored.
+    let before = events().length;
+    expect(await sync(closed())).toMatchObject({ updatedCount: 1, skippedCount: 0 });
+    expect(mission().status).toBe("done");
+    expect(link().providerLabels).toEqual(["bug"]);
+    const closedEvents = events().slice(before);
+    expect(closedEvents.map((e) => e.action)).toEqual(["status_changed"]);
+    expect(closedEvents[0]).toMatchObject({ fromStatus: statusBefore, toStatus: "done" });
+
+    // Identical replay: skip in both receipts, no Mission or link write, no event.
+    const missionBefore = mission();
+    const linkBefore = link();
+    before = events().length;
+    expect(await sync(closed())).toMatchObject({ updatedCount: 0, skippedCount: 1 });
+    expect(events().length).toBe(before);
+    expect(mission()).toEqual(missionBefore);
+    expect(link()).toEqual(linkBefore);
+
+    // Changed title on the done Mission: one update, no new status event.
+    before = events().length;
+    expect(await sync(closed({ title: "Renamed while closed" })))
+      .toMatchObject({ updatedCount: 1, skippedCount: 0 });
+    expect(mission().title).toBe("Renamed while closed");
+    expect(events().slice(before).map((e) => e.action)).toEqual(["updated"]);
+
+    // Provider adds a label while closed: appears once, snapshot holds it; replay skips.
+    const labeled = closed({ title: "Renamed while closed", labels: ["bug", "wontfix"] });
+    expect(await sync(labeled)).toMatchObject({ updatedCount: 1, skippedCount: 0 });
+    expect(mission().labels.filter((l) => l === "wontfix")).toHaveLength(1);
+    expect(link().providerLabels).toEqual(["bug", "wontfix"]);
+    expect(await sync(labeled)).toMatchObject({ updatedCount: 0, skippedCount: 1 });
+
+    // Provider removes it: gone from Mission and snapshot; Orcy-only label and marker stay.
+    const unlabeled = closed({ title: "Renamed while closed" });
+    expect(await sync(unlabeled)).toMatchObject({ updatedCount: 1, skippedCount: 0 });
+    expect(mission().labels).not.toContain("wontfix");
+    expect(mission().labels).toEqual(expect.arrayContaining(["local-only", "external:github"]));
+    expect(link().providerLabels).toEqual(["bug"]);
+
+    // Ownership-only change: displayed labels unchanged, snapshot stored, counts as update.
+    const owned = closed({ title: "Renamed while closed", labels: ["bug", "triage"] });
+    const labelsBefore = mission().labels;
+    before = events().length;
+    expect(await sync(owned)).toMatchObject({ updatedCount: 1, skippedCount: 0 });
+    expect(new Set(mission().labels)).toEqual(new Set(labelsBefore));
+    expect(link().providerLabels).toEqual(["bug", "triage"]);
+    expect(events().length).toBe(before);
+    expect(await sync(owned)).toMatchObject({ updatedCount: 0, skippedCount: 1 });
+
+    // Provider later drops that label: the Mission loses it.
+    expect(await sync(unlabeled)).toMatchObject({ updatedCount: 1, skippedCount: 0 });
+    expect(mission().labels).not.toContain("triage");
+    expect(mission().labels).toContain("local-only");
+    expect(link().providerLabels).toEqual(["bug"]);
   });
   it("counts a guarded closure that persists a changed link as updated, preserves warning details, and counts identical replay as skipped", async () => {
     await syncConnection(githubConnectionId, "manual", makeGitHubAdapter([makeGitHubIssue()]));

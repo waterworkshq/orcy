@@ -340,8 +340,6 @@ function applyLinkedSnapshot(
     state !== null && "type" in state && state.type === "canceled";
   const allTerminal = issue.status === "closed" &&
     taskRepo.getTasksByMissionId(missionId).every((t) => TERMINAL_TASK_STATUSES.includes(t.status));
-  const guardedClose = issue.status === "closed" && (!allTerminal || canceledLinear);
-
   const orcyOnlyLabels = currentLabels.filter((l) => !previousProviderLabels.includes(l));
   const newLabels = [...orcyOnlyLabels, ...issue.labels];
   if (!newLabels.includes(`external:${issue.provider}`)) {
@@ -355,7 +353,9 @@ function applyLinkedSnapshot(
     mission.description !== nextDescription ||
     !sameLabelSet(currentLabels, newLabels);
 
-  if (!guardedClose || missionFieldsChanged) {
+  // Closed issues (ordinary or guarded) only write Mission fields when they
+  // would change; open issues keep the always-write behaviour.
+  if (issue.status !== "closed" || missionFieldsChanged) {
     store.updateMission(missionId, {
       title: issue.title,
       description: nextDescription,
@@ -413,29 +413,44 @@ function handleExternalClose(
 ): ExternalIssueSyncResult {
   const { missionId, id: linkId } = existingLink;
   if (allTerminal && !canceledLinear) {
-    store.updateMission(missionId, { status: "done" });
+    const fromStatus = store.getMission(missionId)?.status;
+    const transition = fromStatus !== "done";
+    const linkChanged =
+      existingLink.externalStatus !== "closed" ||
+      (existingLink.externalUpdatedAt ?? null) !== (watermark ?? null) ||
+      !sameLabelSet(existingLink.providerLabels ?? [], issue.labels);
 
-    store.audit({
-      missionId,
-      actorType: "system",
-      actorId: "system:integration-sync",
-      action: "status_changed",
-      toStatus: "done",
-      metadata: integrationAuditMetadata(connection, issue, syncRunId, {
-        externalIssueLinkId: linkId,
-        externalStatus: "closed",
-      }),
-    });
+    if (!transition && !missionFieldsChanged && !linkChanged) {
+      return { action: "skipped", missionId, linkId };
+    }
+
+    if (transition) {
+      store.updateMission(missionId, { status: "done" });
+
+      store.audit({
+        missionId,
+        actorType: "system",
+        actorId: "system:integration-sync",
+        action: "status_changed",
+        fromStatus: fromStatus ?? null,
+        toStatus: "done",
+        metadata: integrationAuditMetadata(connection, issue, syncRunId, {
+          externalIssueLinkId: linkId,
+          externalStatus: "closed",
+        }),
+      });
+    }
 
     store.updateLink(linkId, {
       externalStatus: "closed",
       externalUpdatedAt: watermark,
+      providerLabels: issue.labels,
       syncStatus: "synced",
       syncWarning: null,
       lastSyncedAt: new Date().toISOString(),
     });
 
-    return { action: "closed", missionId, linkId };
+    return { action: transition ? "closed" : "updated", missionId, linkId };
   }
 
   const warning = canceledLinear
