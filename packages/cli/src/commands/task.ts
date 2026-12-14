@@ -181,7 +181,10 @@ export function registerTaskCommands(program: any) {
           throw new Error("--estimated-minutes must be a positive whole number of minutes.");
         }
         const version = options.version === undefined ? undefined : Number(options.version);
-        if (version !== undefined && !Number.isInteger(version)) {
+        if (
+          version !== undefined &&
+          (options.version.trim() === "" || !Number.isInteger(version))
+        ) {
           throw new Error("--version must be a whole number.");
         }
         const body: Record<string, any> = {};

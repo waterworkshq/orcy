@@ -465,9 +465,10 @@ describe("orcy task update — explicit clear payload", () => {
 });
 
 /**
- * `orcy task update` converts both numeric options with `Number(...)`, and the
- * served schema accepts `null` for each. An unparsable value must be refused
- * before the PATCH body is built, as `create-in-mission` already does.
+ * `orcy task update` converts both numeric options with `Number(...)`. A null
+ * estimate is accepted by the served schema and would clear the stored value;
+ * a null version is rejected. An unparsable value must be refused before the
+ * PATCH body is built, as `create-in-mission` already does.
  */
 describe("orcy task update — numeric options", () => {
   afterEach(() => vi.restoreAllMocks());
@@ -480,6 +481,8 @@ describe("orcy task update — numeric options", () => {
     ["--estimated-minutes", ""],
     ["--version", "abc"],
     ["--version", "1.5"],
+    ["--version", ""],
+    ["--version", " "],
   ])("refuses %s %s before any request", async (flag, value) => {
     const result = await update(flag, value);
     expect(mockPatch).not.toHaveBeenCalled();
