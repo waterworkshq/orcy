@@ -362,13 +362,14 @@ it.each([
   { label: "files-object", mutate: (m: any) => { m.files = { bad: true }; } },
   { label: "array", mutate: (_m: any) => [] },
   { label: "no-files", mutate: (m: any) => { delete m.files; } },
-])("refuses a malformed manifest with no journal before opening one ($label)", async ({ label, mutate }) => {
+  { label: "invalid-json", mutate: (m: any) => m, raw: "{bad json" },
+])("refuses a malformed manifest with no journal before opening one ($label)", async ({ label, mutate, raw }) => {
   const s = createHome(`no-journal-${label}`);
   expect((await runWizard(s.home, installArgs, "1.0.0")).code).toBe(0);
   expect((await runWizard(s.home, installArgs, "1.1.0")).code).toBe(0); // valid manifest still installs
   expect(fs.existsSync(s.journal)).toBe(false);
   const parsed = JSON.parse(fs.readFileSync(s.manifest, "utf8"));
-  fs.writeFileSync(s.manifest, JSON.stringify(mutate(parsed) ?? parsed));
+  fs.writeFileSync(s.manifest, raw ?? JSON.stringify(mutate(parsed) ?? parsed));
   const pinned = [s.manifest, s.apiEntry];
   const before = snapshot(pinned);
   for (let attempt = 0; attempt < 2; attempt++) {
