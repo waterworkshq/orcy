@@ -179,14 +179,14 @@ export async function remoteWebhookRoutes(fastify: FastifyInstance): Promise<voi
         throw notFound("Webhook endpoint not found");
       }
 
-      const row = endpointRepo.updateRemoteWebhookEndpoint(request.params.endpointId, {
+      let row = endpointRepo.updateRemoteWebhookEndpoint(request.params.endpointId, {
         url: body.url,
         description: body.description,
         events: body.events,
       });
       if (!row) throw notFound("Webhook endpoint not found");
       if (body.url && body.url !== existing.url) {
-        endpointRepo.disableRemoteWebhookEndpoint(request.params.endpointId);
+        row = endpointRepo.disableRemoteWebhookEndpoint(request.params.endpointId) ?? row;
         forgetEndpointPlaintextSecret(request.params.endpointId);
       }
       return toView(row);
