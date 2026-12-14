@@ -48,7 +48,8 @@ beforeAll(async () => {
   const columnId = columnRepo.createColumn({ habitatId, name: "done" }).id;
   for (const title of ["one", "two", "three"]) {
     const m = missionRepo.createMission({ habitatId, columnId, title, priority: "high", createdBy: "system" });
-    ids.push(missionRepo.updateMission(m.id, { status: "done", isArchived: true }).mission.id);
+    missionRepo.updateMission(m.id, { status: "done", isArchived: true });
+    ids.push(m.id);
   }
 }, 120_000);
 afterAll(async () => { await app?.close(); await closeDb(); if (home) rmSync(home, { recursive: true, force: true }); });
