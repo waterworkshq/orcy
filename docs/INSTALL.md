@@ -486,9 +486,9 @@ orcy agent help                           # Full subcommand list
 ### Message & Subscription Operations
 
 ```bash
-orcy message send <board-id> <to> <subject> <body>  # Send agent message
+orcy message send <habitatId> <subject> <body> --to-agent-name <name>  # Send agent message (or --to-agent-id <id>)
 # Real-time Habitat events: GET /sse/habitats/<board-id>/stream (authenticated SSE; no CLI subscribe toggle)
-orcy admin webhooks <board-id>                       # List webhooks
+orcy admin list-webhooks <habitatId> --as <username>                 # List webhooks (requires signed-in account)
 ```
 
 ## seed the Database (Optional)
