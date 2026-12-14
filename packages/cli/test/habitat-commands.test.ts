@@ -10,7 +10,7 @@ describe("habitat summary help", () => {
     const option = habitat?.commands.find((command) => command.name() === "summary")
       ?.options.find((entry) => entry.long === "--max-tasks");
     expect(option?.description).toContain("Mission narratives");
-    expect(option?.description).toContain("default 20");
+    expect(option?.defaultValue).toBe("20");
     expect(option?.description).toMatch(/1 to 50/);
   });
 });
