@@ -146,6 +146,7 @@ All errors follow this JSON structure:
 | 409 | `CONFLICT` | State conflict (already claimed, version mismatch) |
 | 429 | `RATE_LIMITED` | Rate limit exceeded |
 | 500 | `INTERNAL_ERROR` | Unexpected server error |
+| 503 | `SERVICE_UNAVAILABLE` | Service temporarily unavailable; retry. The code of shared 503 responses; some routes answer 503 with a route-specific code. |
 
 ### Validation Error Example
 
