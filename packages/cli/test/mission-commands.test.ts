@@ -7,7 +7,7 @@ import { registerMissionCommands } from "../src/commands/mission.js";
 
 afterEach(() => vi.restoreAllMocks());
 
-it.each(["-1", "1.5"])("mission list refuses --offset %s before any request", async (offset) => {
+it.each(["-1", "1.5", "9007199254740992"])("mission list refuses --offset %s before any request", async (offset) => {
   const program = new Command().exitOverride();
   registerMissionCommands(program);
   const error = vi.spyOn(console, "error").mockImplementation(() => {});
