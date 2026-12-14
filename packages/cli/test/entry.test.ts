@@ -119,6 +119,13 @@ describe("built CLI entry", () => {
     const root = await run("--version");
     expect(root.code).toBe(0);
     expect(root.stdout.trim()).toBe("1.0.0");
+
+    // Positional options bind a flag to the command it follows, so a root
+    // --version after a subcommand that has none of its own still answers.
+    const afterSubcommand = await run("habitat", "list", "--version");
+    expect(afterSubcommand.code, afterSubcommand.stderr).toBe(0);
+    expect(afterSubcommand.stdout.trim()).toBe("1.0.0");
+
     requests.length = 0;
   });
 

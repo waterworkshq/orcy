@@ -47,6 +47,29 @@ registerSkillCommands(program);
 registerTriageCommands(program);
 registerAuthCommands(program);
 
+// With positional options, the root `--version` stops at the first
+// subcommand, so `orcy habitat list --version` failed with an unknown option.
+// A command that defines its own `--version` keeps it, value or not
+// (`task update <id> --version 3`); everywhere else the flag answers like the
+// root one does.
+function rootVersionRequested(argv: string[]): boolean {
+  let command: Command | undefined = program;
+  for (const token of argv.slice(2)) {
+    if (token === "--version" || token === "-V") {
+      const claims = command?.options.some((option) => option.long === "--version" || option.short === "-V");
+      return !claims;
+    }
+    if (token.startsWith("-")) continue;
+    command = command?.commands.find((child) => child.name() === token || child.aliases().includes(token)) ?? command;
+  }
+  return false;
+}
+
+if (rootVersionRequested(process.argv)) {
+  process.stdout.write(`${program.version()}\n`);
+  process.exit(0);
+}
+
 program.parse(process.argv);
 
 if (!process.argv.slice(2).length) {
