@@ -1,40 +1,15 @@
 /**
- * GET /webhooks/:id/deliveries limit/status validation and POST
- * /webhooks/:id/rotate-secret response shape, through the registered route
- * (production app assembly; the administrator is a member of the habitat's
- * team because a bare human JWT is refused before the route), seeded with 60
- * deliveries across all three statuses.
- *
- * Acceptance criteria mapping:
- * - #802 limit=0,-1,101,1.5,abc (400 VALIDATION_ERROR, never clamped) and
- *   non-decimal 0x10/1e2/padded limits: "rejects invalid value %s with 400 VALIDATION_ERROR"
- * - #802 omitted limit returns exactly 25, bare array, newest first:
- *   "applies the default of 25 only when limit is omitted, returning every status"
- * - #802 limit=5 returns the five newest (here combined with a status filter):
+ * #802 omitted limit returns 25 of every status: "applies the default of 25 only when limit is omitted, returning every status"
+ * #802 limits 1 and 100 bound the page: "accepts the boundary limits 1 and 100"
+ * #802/#803 invalid limit or status: "rejects invalid value %s with 400 VALIDATION_ERROR"
+ * #803 status filter, newest first: "filters by status in the query and returns only that status, newest first"
+ * #802/#803 status filter before page cut:
  *   "applies status before the page is cut: status=failed&limit=5 returns the five newest failed"
- * - #802 limit=1 and limit=100 boundaries accepted and bounding:
- *   "accepts the boundary limits 1 and 100"
- * - #802/#803 non-administrator refused; unknown subscription 404:
- *   "refuses a non-administrator",
- *   "answers 404 for an unknown subscription, with and without a valid status"
- * - #802 reference states limit default 25 and range 1-100, no remaining default 20:
- *   docs/API.md GET /webhooks/:id/deliveries entry (documentationValidation.test.ts)
- * - #803 status=failed/success/pending each return only that status, newest first:
- *   "filters by status in the query and returns only that status, newest first"
- * - #803 status absent returns every status: the default-of-25 test above
- * - #803 filter applied before the page is cut: "applies status before the page is cut..."
- * - #803 status=nonsense and status=FAILED answer 400 VALIDATION_ERROR: rejection table
- * - #803 reference describes the bare array with its real fields (no deliveries,
- *   webhookId, responseStatus, attemptedAt, completedAt):
- *   "returns delivery records with exactly the stored fields" + docs/API.md entry
- * - #803 reference status row lists pending, success, failed: docs/API.md entry
- * - #807 all seven outgoing-webhook entries state "JWT required (human, admin only)"
- *   and rotate-secret states admin-only, 404, 200 secret, immediate replacement,
- *   save-when-it-arrives: docs/API.md Outgoing Webhooks section
- *   (documentationValidation.test.ts, routeIndexConformance.test.ts)
- * - #807 rotate-secret example taken from a real route response; no guard changes:
- *   "answers 200 with the new secret replacing the stored one" +
- *   "refuses a non-administrator"
+ * #802/#803 unknown subscription 404: "answers 404 for an unknown subscription, with and without a valid status"
+ * #802/#803/#807 non-admin 403: "refuses a non-administrator"
+ * #803 stored fields preserved: "returns delivery records with exactly the stored fields"
+ * #807 rotate-secret replaces secret:
+ *   "answers 200 with the new secret replacing the stored one"
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import jwt from "jsonwebtoken";
