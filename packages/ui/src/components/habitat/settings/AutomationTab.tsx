@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../../api/index.js";
 import { queryKeys } from "../../../lib/queryKeys.js";
 import { notify } from "../../../lib/toast.js";
+import { Button } from "../../ui/Button.js";
 import type { AutomationSettings, AutomationSimulationResult } from "../../../types/index.js";
 
 interface AutomationTabProps {
@@ -54,7 +55,12 @@ export const AutomationTab = forwardRef<AutomationTabHandle, AutomationTabProps>
     );
     const simulateRequestIdRef = useRef(0);
 
-    const { data: rules, isLoading } = useQuery({
+    const {
+      data: rules,
+      isLoading,
+      isError: rulesError,
+      refetch: retryRules,
+    } = useQuery({
       queryKey: queryKeys.automation.rules(habitatId),
       queryFn: () => api.automation.listRules(habitatId) as Promise<any[]>,
     });
@@ -201,6 +207,11 @@ export const AutomationTab = forwardRef<AutomationTabHandle, AutomationTabProps>
 
         {isLoading ? (
           <p className="text-xs text-muted-foreground py-4 text-center">Loading...</p>
+        ) : rulesError && !rules ? (
+          <div role="alert" className="rounded border border-border p-3 text-sm space-y-2">
+            <p>Automation rules unavailable.</p>
+            <Button onClick={() => void retryRules()}>Retry automation rules</Button>
+          </div>
         ) : (
           <>
             <div className="border border-border rounded-lg p-3 space-y-3">
