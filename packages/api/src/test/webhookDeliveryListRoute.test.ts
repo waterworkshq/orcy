@@ -149,12 +149,11 @@ describe("GET /webhooks/:id/deliveries", () => {
   });
 
   it("filters by status in the query and returns only that status, newest first", async () => {
-    for (const status of STATUSES) {
+    for (const [i, status] of STATUSES.entries()) {
       const res = await listDeliveries(`?status=${status}`);
       expect(res.statusCode, res.body).toBe(200);
-      const body = res.json();
-      expect(body.length, status).toBeGreaterThan(0);
-      expect(new Set(body.map((d: { status: string }) => d.status)), status).toEqual(new Set([status]));
+      const expected = Array.from({ length: 20 }, (_, k) => deliveryId(3 * (19 - k) + i));
+      expect(res.json().map((d: { id: string }) => d.id), status).toEqual(expected);
     }
   });
 
