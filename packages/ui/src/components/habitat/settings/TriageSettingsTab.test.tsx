@@ -154,12 +154,13 @@ describe("TriageSettingsTab", () => {
 
   it.each([
     { name: "cleared field", value: "" },
-    { name: "above the maximum", value: "999" },
-    { name: "below the minimum", value: "1" },
-  ])("blocks save with inline feedback for a $name", async ({ value }) => {
+    { name: "above every maximum", value: "999999" },
+    { name: "below every minimum", value: "-1" },
+    { name: "fractional value", value: "2.5" },
+  ])("blocks save with inline feedback for a $name on every numeric field", async ({ value }) => {
     mockUpdate.mockResolvedValue({ habitat: { id: "hab-1", triageSettings: defaultSettings } });
     const ref = createRef<TriageSettingsTabHandle>();
-    render(
+    const { container } = render(
       <TriageSettingsTab
         ref={ref}
         habitatId="hab-1"
@@ -168,12 +169,21 @@ describe("TriageSettingsTab", () => {
         onSavingChange={mockOnSavingChange}
       />,
     );
-    fireEvent.change(screen.getByTestId("field-triage-min-cluster"), { target: { value } });
-    await ref.current!.save();
-    expect(mockUpdate).not.toHaveBeenCalled();
-    await waitFor(() =>
-      expect(screen.getByTestId("error-triage-min-cluster").textContent).toMatch(/Min cluster size/),
+    const fields = Array.from(
+      container.querySelectorAll<HTMLInputElement>('[data-testid^="field-"]'),
     );
+    expect(fields.length).toBeGreaterThanOrEqual(4);
+    for (const field of fields) {
+      const fieldId = (field.getAttribute("data-testid") ?? "").replace(/^field-/, "");
+      const originalValue = field.value;
+      fireEvent.change(field, { target: { value } });
+      await ref.current!.save();
+      expect(mockUpdate).not.toHaveBeenCalled();
+      await waitFor(() =>
+        expect(screen.getByTestId(`error-${fieldId}`).textContent).toBeTruthy(),
+      );
+      fireEvent.change(field, { target: { value: originalValue } });
+    }
   });
 
   it("sends a valid edit as a number", async () => {
