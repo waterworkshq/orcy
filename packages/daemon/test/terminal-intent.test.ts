@@ -11,11 +11,13 @@ import {
 } from "../src/terminal-intent.js";
 import type { TerminalIntent, TerminalIntentEvent } from "../src/types.js";
 
-const fsyncs = vi.hoisted(() => ({ file: 0, dir: 0 }));
+const fsyncs = vi.hoisted(() => ({ file: 0, dir: 0, failCode: null as string | null }));
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
   const fsyncSync = (fd: number) => {
-    fsyncs[actual.fstatSync(fd).isDirectory() ? "dir" : "file"]++;
+    const isDir = actual.fstatSync(fd).isDirectory();
+    fsyncs[isDir ? "dir" : "file"]++;
+    if (isDir && fsyncs.failCode) throw Object.assign(new Error("directory flush failed"), { code: fsyncs.failCode });
     return actual.fsyncSync(fd);
   };
   return { ...actual, fsyncSync };
@@ -43,6 +45,9 @@ describe("TerminalIntentLog", () => {
     dataDir = mkdtempSync(join(tmpdir(), "orcy-terminal-intent-"));
     events = [];
     clock = { now: START };
+    fsyncs.file = 0;
+    fsyncs.dir = 0;
+    fsyncs.failCode = null;
   });
 
   afterEach(() => {
@@ -180,10 +185,17 @@ describe("TerminalIntentLog", () => {
   });
 
   it("flushes the temporary file and its directory once per save", () => {
-    fsyncs.file = 0;
-    fsyncs.dir = 0;
     log().retain("daemon-session-1", "task-1", "completed", "done");
     if (process.platform !== "win32") expect(statSync(path()).mode & 0o777).toBe(0o600);
-    expect(fsyncs).toEqual({ file: 1, dir: 1 });
+    expect([fsyncs.file, fsyncs.dir]).toEqual([1, process.platform === "win32" ? 0 : 1]);
+  });
+
+  it.runIf(process.platform !== "win32")("reports a warning and keeps the record when the directory flush fails", () => {
+    fsyncs.failCode = "EIO";
+    const intents = log();
+    intents.retain("daemon-session-1", "task-1", "completed", "done");
+    expect(intents.pending).toHaveLength(1);
+    expect(file()).toHaveLength(1);
+    expect(messages("warn")).toEqual([expect.stringContaining("was written, but its directory entry may not survive a crash")]);
   });
 });

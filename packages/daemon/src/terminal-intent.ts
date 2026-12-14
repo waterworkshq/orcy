@@ -318,13 +318,19 @@ export class TerminalIntentLog {
       } catch {}
       return false;
     }
+    if (process.platform === "win32") return true;
     let dirFd: number | undefined;
     try {
       dirFd = openSync(dir, "r");
       fsyncSync(dirFd);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
-      if (code !== "EINVAL" && code !== "ENOSYS" && code !== "ENOTSUP") return false;
+      if (code !== "EINVAL" && code !== "ENOSYS" && code !== "ENOTSUP") {
+        this.report(
+          "warn",
+          `Session outcome file ${this.path} was written, but its directory entry may not survive a crash (${code ?? describe(error)}).`,
+        );
+      }
     } finally {
       if (dirFd !== undefined) {
         try {
