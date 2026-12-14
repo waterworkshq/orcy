@@ -1,6 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 const mockPost = vi.hoisted(() => vi.fn());
+const writeSyncMock = vi.hoisted(() => vi.fn());
+
+vi.mock("node:fs", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:fs")>()),
+  writeSync: writeSyncMock,
+}));
 
 vi.mock("../src/client.js", () => ({
   api: {
@@ -32,7 +38,6 @@ function createProgram() {
 }
 
 describe("subscription commands without served endpoints", () => {
-  let errorSpy: ReturnType<typeof vi.spyOn>;
   let exitSpy: ReturnType<typeof vi.spyOn>;
 
   beforeEach(() => {
@@ -42,7 +47,7 @@ describe("subscription commands without served endpoints", () => {
     vi.mocked(api.put).mockReset();
     vi.mocked(api.patch).mockReset();
     vi.mocked(api.delete).mockReset();
-    errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    writeSyncMock.mockReset();
     exitSpy = vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
       throw new Error(`__exit_${code}`);
     }) as typeof process.exit);
@@ -69,8 +74,9 @@ describe("subscription commands without served endpoints", () => {
       expect(exitSpy).toHaveBeenCalledTimes(1);
       expect(exitSpy).toHaveBeenCalledWith(1);
 
-      expect(errorSpy).toHaveBeenCalledTimes(1);
-      const line = String(errorSpy.mock.calls[0]?.[0] ?? "");
+      expect(writeSyncMock).toHaveBeenCalledTimes(1);
+      expect(writeSyncMock.mock.calls[0]?.[0]).toBe(2);
+      const line = String(writeSyncMock.mock.calls[0]?.[1] ?? "").replace(/\n$/, "");
       expect(line).not.toContain("\n");
       expect(line).toContain("does not toggle subscriptions over HTTP");
       expect(line).toContain("GET /sse/habitats/:id/stream");

@@ -627,6 +627,8 @@ It checks:
 
 ### Common Errors
 
+Failed CLI commands write their formatted diagnostic to stderr synchronously and exit with status 1, so a piped stderr receives the full message.
+
 ```
 # Server not running
 > orcy habitat list

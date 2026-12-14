@@ -1,3 +1,4 @@
+import { writeSync } from "node:fs";
 import { ApiClientError } from "@orcy/shared";
 
 function formatUncertainWrite(err: unknown): string | undefined {
@@ -68,7 +69,7 @@ export function withErrorHandling<T extends AsyncActionHandler>(fn: T): T {
       await fn(...args);
     } catch (err) {
       if (reportUncertainWrite(err)) return;
-      console.error(formatError(err));
+      writeSync(2, `${formatError(err)}\n`);
       process.exit(1);
     }
   }) as T;
