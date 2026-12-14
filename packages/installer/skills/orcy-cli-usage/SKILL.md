@@ -85,7 +85,7 @@ orcy habitat update-settings <habitatId> --as <username> --name "Next sprint"
 
 ### Habitat Summary
 
-Get a temporal digest of habitat activity.
+Get a temporal digest of habitat activity. `--max-tasks <n>` caps the number of Mission narratives in the summary (default 20; accepted range 1 to 50).
 
 ```bash
 orcy habitat summary <habitatId>

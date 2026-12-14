@@ -69,7 +69,7 @@ export function registerHabitatCommands(program: Command) {
     .option("--as <username>", "Use a signed-in human account")
     .argument("<habitatId>", "Habitat UUID")
     .option("--since <range>", "Time range: 24h, 7d, 30d, all", "7d")
-    .option("--max-tasks <n>", "Max task narratives", "20")
+    .option("--max-tasks <n>", "Max Mission narratives (default 20, range 1 to 50)", "20")
     .option("--no-digest", "Exclude markdown digest")
     .action(
       withErrorHandling(
