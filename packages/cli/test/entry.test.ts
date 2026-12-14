@@ -98,6 +98,55 @@ describe("built CLI entry", () => {
     }
   });
 
+  it("gives a subcommand its own --version while the root flag still reports the CLI version", async () => {
+    requests.length = 0;
+    const update = await run("task", "update", "task-1", "--description", "d", "--version", "3");
+    expect(update.code, update.stderr).toBe(0);
+    expect(requests.at(-1)).toEqual({
+      method: "PATCH",
+      url: "/api/tasks/task-1",
+      body: { description: "d", version: 3 },
+    });
+
+    const trigger = await run("triage", "release-trigger", "habitat-test", "--version", "v0.24.0");
+    expect(trigger.code, trigger.stderr).toBe(0);
+    expect(requests.at(-1)).toEqual({
+      method: "POST",
+      url: "/api/triage/release-trigger",
+      body: { habitatId: "habitat-test", version: "v0.24.0", detectedBy: "cli" },
+    });
+
+    requests.length = 0;
+    const root = await run("--version");
+    expect(root.code).toBe(0);
+    expect(root.stdout.trim()).toBe("1.0.0");
+
+    // Positional options bind a flag to the command it follows, so a root
+    // --version after a subcommand that has none of its own still answers.
+    const afterSubcommand = await run("habitat", "list", "--version");
+    expect(afterSubcommand.code, afterSubcommand.stderr).toBe(0);
+    expect(afterSubcommand.stdout.trim()).toBe("1.0.0");
+    // The version answers before the command runs, so it calls nothing.
+    expect(requests).toEqual([]);
+
+    // The short form belongs to the root until a command defines it itself,
+    // and `task update` defines only the long `--version <n>`.
+    const shortAfterSubcommand = await run("task", "update", "task-1", "-V");
+    expect(shortAfterSubcommand.code, shortAfterSubcommand.stderr).toBe(0);
+    expect(shortAfterSubcommand.stdout.trim()).toBe("1.0.0");
+    expect(requests).toEqual([]);
+
+    // `--` ends the options, so a version flag after it is operand text.
+    const operand = await run("task", "add-comment", "task-1", "--", "--version");
+    expect(operand.code, operand.stderr).toBe(0);
+    expect(operand.stdout).not.toContain("1.0.0");
+    expect(requests).toEqual([
+      { method: "POST", url: "/api/tasks/task-1/comments", body: { content: "--version" } },
+    ]);
+
+    requests.length = 0;
+  });
+
   it("runs an unrelated command through argument handling", async () => {
     const result = await run("task", "list-in-mission", "mission-test");
     expect(result.code, result.stderr).toBe(0);
