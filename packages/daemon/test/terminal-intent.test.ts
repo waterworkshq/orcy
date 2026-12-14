@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -11,6 +11,15 @@ import {
 } from "../src/terminal-intent.js";
 import type { TerminalIntent, TerminalIntentEvent } from "../src/types.js";
 
+const fsyncs = vi.hoisted(() => ({ file: 0, dir: 0 }));
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  const fsyncSync = (fd: number) => {
+    fsyncs[actual.fstatSync(fd).isDirectory() ? "dir" : "file"]++;
+    return actual.fsyncSync(fd);
+  };
+  return { ...actual, fsyncSync };
+});
 const START = Date.parse("2026-06-01T00:00:00.000Z");
 
 let dataDir: string;
@@ -153,5 +162,28 @@ describe("TerminalIntentLog", () => {
     // A live token is removed by value whatever its shape, in any case.
     expect(intents.retain("daemon-session-3", "task-3", "failed", "ran under LEGACY-TOKEN-xyz", "legacy-token-xyz"))
       .toBe("ran under [REDACTED]");
+  });
+
+  it.runIf(process.platform !== "win32")("forces a stale 0o644 temporary to 0o600", () => {
+    const stale = `${path()}.${process.pid}.tmp`;
+    writeFileSync(stale, "stale", { mode: 0o644 });
+    chmodSync(stale, 0o644);
+    log().retain("daemon-session-1", "task-1", "completed", "done");
+    expect(statSync(path()).mode & 0o777).toBe(0o600);
+  });
+
+  it.runIf(process.platform !== "win32")("creates a missing data directory at 0o700", () => {
+    const created = join(dataDir, "created");
+    new TerminalIntentLog(created, { onEvent: (event) => events.push(event) }, () => clock.now)
+      .retain("daemon-session-1", "task-1", "completed", "done");
+    expect(statSync(created).mode & 0o777).toBe(0o700);
+  });
+
+  it("flushes the temporary file and its directory once per save", () => {
+    fsyncs.file = 0;
+    fsyncs.dir = 0;
+    log().retain("daemon-session-1", "task-1", "completed", "done");
+    if (process.platform !== "win32") expect(statSync(path()).mode & 0o777).toBe(0o600);
+    expect(fsyncs).toEqual({ file: 1, dir: 1 });
   });
 });

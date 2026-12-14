@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fchmodSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { SESSION_STATUSES } from "@orcy/shared/types";
 import type {
@@ -297,20 +297,42 @@ export class TerminalIntentLog {
     }
   }
 
-  /** Writes the whole record through a temporary file, so an interrupted write cannot lose it. */
+  /** Writes the whole record through a temporary file, forcing its mode and flushing it and its directory before publishing it. */
   private save(intents: TerminalIntent[]): boolean {
     const temporary = `${this.path}.${process.pid}.tmp`;
+    const dir = dirname(this.path);
     try {
-      mkdirSync(dirname(this.path), { recursive: true });
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
       writeFileSync(temporary, JSON.stringify(intents), { mode: 0o600 });
+      const fd = openSync(temporary, "r");
+      try {
+        fchmodSync(fd, 0o600);
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
       renameSync(temporary, this.path);
-      return true;
     } catch {
       try {
         rmSync(temporary, { force: true });
       } catch {}
       return false;
     }
+    let dirFd: number | undefined;
+    try {
+      dirFd = openSync(dir, "r");
+      fsyncSync(dirFd);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "EINVAL" && code !== "ENOSYS" && code !== "ENOTSUP") return false;
+    } finally {
+      if (dirFd !== undefined) {
+        try {
+          closeSync(dirFd);
+        } catch {}
+      }
+    }
+    return true;
   }
 
   private report(level: TerminalIntentEvent["level"], message: string): void {
