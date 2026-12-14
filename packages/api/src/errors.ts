@@ -109,7 +109,7 @@ export function internalError(message: string, details?: unknown): AppError {
 }
 
 export function serviceUnavailable(message: string, details?: unknown): AppError {
-  return new AppError(503, ErrorCodes.INTERNAL_ERROR, message, details);
+  return new AppError(503, ErrorCodes.SERVICE_UNAVAILABLE, message, details);
 }
 
 export function unprocessableEntity(message: string, code: string, details?: unknown): AppError {

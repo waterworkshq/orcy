@@ -127,7 +127,7 @@ describe("human session revocation", () => {
     for (const [index, request] of [profile, localActor, streamToken].entries()) {
       const response = await request(token, remoteAddress);
       expect(response.statusCode).toBe(503);
-      expect(response.json()).toMatchObject({ code: "INTERNAL_ERROR" });
+      expect(response.json()).toMatchObject({ code: "SERVICE_UNAVAILABLE", error: "Session verification temporarily unavailable" });
       expect(response.body).not.toContain("human_session_versions");
       expect(response.headers["x-ratelimit-limit"]).toBe("60");
       expect(response.headers["x-ratelimit-remaining"]).toBe(String(59 - index));

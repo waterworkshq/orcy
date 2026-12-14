@@ -6,7 +6,7 @@
 import { describe, it, expect } from "vitest";
 import Fastify, { type FastifyInstance } from "fastify";
 import { registerErrorHandler } from "../errors/plugin.js";
-import { AppError } from "../errors.js";
+import { AppError, internalError, serviceUnavailable } from "../errors.js";
 
 describe("error handler — Retry-After for retryable AppErrors", () => {
   it("a 503 AppError with retryAfterMs returns 503 + Retry-After + typed code", async () => {
@@ -27,6 +27,35 @@ describe("error handler — Retry-After for retryable AppErrors", () => {
     expect(res.statusCode).toBe(503);
     expect(res.headers["retry-after"]).toBe("1"); // ceil(250/1000), min 1s
     expect(res.json().code).toBe("SERVICE_UNAVAILABLE");
+    await app.close();
+  });
+
+  it("serviceUnavailable() answers 503 SERVICE_UNAVAILABLE; internalError() stays 500 INTERNAL_ERROR", async () => {
+    const app: FastifyInstance = Fastify({ logger: false });
+    await registerErrorHandler(app);
+    app.get("/unavailable", async () => {
+      throw serviceUnavailable("dependency state changed; retry", { retryable: true });
+    });
+    app.get("/fault", async () => {
+      throw internalError("unexpected fault", { faultId: "f-1" });
+    });
+    await app.ready();
+
+    const unavailable = await app.inject({ method: "GET", url: "/unavailable" });
+    expect(unavailable.statusCode).toBe(503);
+    expect(unavailable.json()).toMatchObject({
+      error: "dependency state changed; retry",
+      code: "SERVICE_UNAVAILABLE",
+      details: { retryable: true },
+    });
+
+    const fault = await app.inject({ method: "GET", url: "/fault" });
+    expect(fault.statusCode).toBe(500);
+    expect(fault.json()).toMatchObject({
+      error: "unexpected fault",
+      code: "INTERNAL_ERROR",
+      details: { faultId: "f-1" },
+    });
     await app.close();
   });
 
