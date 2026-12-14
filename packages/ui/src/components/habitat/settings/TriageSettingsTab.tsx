@@ -24,33 +24,21 @@ type TriageNumericFieldKey =
   | "agentQualityMinSample";
 
 interface NumericFieldSpec {
+  label: string;
   min: number;
   max: number;
-  constraint: string;
 }
 
 const TRIAGE_NUMERIC_SPECS: Record<TriageNumericFieldKey, NumericFieldSpec> = {
-  minClusterSize: {
-    min: 2,
-    max: 20,
-    constraint: "Min cluster size must be a whole number between 2 and 20.",
-  },
-  clusterWindowDays: {
-    min: 1,
-    max: 90,
-    constraint: "Cluster window (days) must be a whole number between 1 and 90.",
-  },
-  agentQualityThreshold: {
-    min: 0,
-    max: 100,
-    constraint: "Agent quality threshold must be a whole number between 0 and 100.",
-  },
-  agentQualityMinSample: {
-    min: 1,
-    max: 50,
-    constraint: "Agent quality min sample must be a whole number between 1 and 50.",
-  },
+  minClusterSize: { label: "Min cluster size", min: 2, max: 20 },
+  clusterWindowDays: { label: "Cluster window (days)", min: 1, max: 90 },
+  agentQualityThreshold: { label: "Agent quality threshold", min: 0, max: 100 },
+  agentQualityMinSample: { label: "Agent quality min sample", min: 1, max: 50 },
 };
+
+function constraintFor(spec: NumericFieldSpec): string {
+  return `${spec.label} must be a whole number between ${spec.min} and ${spec.max}.`;
+}
 
 function validateNumericDraft(value: string, spec: NumericFieldSpec): number | undefined {
   const parsed = value.trim() === "" ? NaN : Number(value);
@@ -98,7 +86,7 @@ export const TriageSettingsTab = forwardRef<TriageSettingsTabHandle, TriageSetti
           if (!prev[key]) return prev;
           const spec = TRIAGE_NUMERIC_SPECS[key];
           if (validateNumericDraft(value, spec) === undefined) {
-            return { ...prev, [key]: spec.constraint };
+            return { ...prev, [key]: constraintFor(spec) };
           }
           const next = { ...prev };
           delete next[key];
@@ -126,7 +114,7 @@ export const TriageSettingsTab = forwardRef<TriageSettingsTabHandle, TriageSetti
         const valid = validateNumericDraft(drafts[key], spec);
         parsedValues[key] = valid;
         if (valid === undefined) {
-          validationErrors[key] = spec.constraint;
+          validationErrors[key] = constraintFor(spec);
         }
       }
       if (Object.keys(validationErrors).length > 0) {
@@ -168,20 +156,20 @@ export const TriageSettingsTab = forwardRef<TriageSettingsTabHandle, TriageSetti
               label="Min cluster size"
               value={minClusterSize}
               onChange={handleFieldChange("minClusterSize", setMinClusterSize)}
-              min={2}
-              max={20}
+              min={TRIAGE_NUMERIC_SPECS.minClusterSize.min}
+              max={TRIAGE_NUMERIC_SPECS.minClusterSize.max}
               id="triage-min-cluster"
-              description="Minimum signals to form a cluster (2–20)"
+              description={`Minimum signals to form a cluster (${TRIAGE_NUMERIC_SPECS.minClusterSize.min}–${TRIAGE_NUMERIC_SPECS.minClusterSize.max})`}
               error={fieldErrors.minClusterSize}
             />
             <NumberField
               label="Cluster window (days)"
               value={clusterWindowDays}
               onChange={handleFieldChange("clusterWindowDays", setClusterWindowDays)}
-              min={1}
-              max={90}
+              min={TRIAGE_NUMERIC_SPECS.clusterWindowDays.min}
+              max={TRIAGE_NUMERIC_SPECS.clusterWindowDays.max}
               id="triage-window"
-              description="Time window for clustering (1–90)"
+              description={`Time window for clustering (${TRIAGE_NUMERIC_SPECS.clusterWindowDays.min}–${TRIAGE_NUMERIC_SPECS.clusterWindowDays.max})`}
               error={fieldErrors.clusterWindowDays}
             />
           </div>
@@ -190,20 +178,20 @@ export const TriageSettingsTab = forwardRef<TriageSettingsTabHandle, TriageSetti
               label="Agent quality threshold"
               value={agentQualityThreshold}
               onChange={handleFieldChange("agentQualityThreshold", setAgentQualityThreshold)}
-              min={0}
-              max={100}
+              min={TRIAGE_NUMERIC_SPECS.agentQualityThreshold.min}
+              max={TRIAGE_NUMERIC_SPECS.agentQualityThreshold.max}
               id="triage-quality-threshold"
-              description="Score below which a finding fires (0–100)"
+              description={`Score below which a finding fires (${TRIAGE_NUMERIC_SPECS.agentQualityThreshold.min}–${TRIAGE_NUMERIC_SPECS.agentQualityThreshold.max})`}
               error={fieldErrors.agentQualityThreshold}
             />
             <NumberField
               label="Agent quality min sample"
               value={agentQualityMinSample}
               onChange={handleFieldChange("agentQualityMinSample", setAgentQualityMinSample)}
-              min={1}
-              max={50}
+              min={TRIAGE_NUMERIC_SPECS.agentQualityMinSample.min}
+              max={TRIAGE_NUMERIC_SPECS.agentQualityMinSample.max}
               id="triage-quality-sample"
-              description="Min sample size for the quality score (1–50)"
+              description={`Min sample size for the quality score (${TRIAGE_NUMERIC_SPECS.agentQualityMinSample.min}–${TRIAGE_NUMERIC_SPECS.agentQualityMinSample.max})`}
               error={fieldErrors.agentQualityMinSample}
             />
           </div>
