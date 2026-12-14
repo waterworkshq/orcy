@@ -12,6 +12,10 @@ import {
 } from "../repositories/events/event-habitat.js";
 import { periodRangeBounds } from "../repositories/events/stats-helpers.js";
 import { agents, columns, habitats, missions, taskEvents, tasks } from "../db/schema/index.js";
+import Fastify from "fastify";
+import { serializerCompiler, validatorCompiler } from "fastify-type-provider-zod";
+import jwt from "jsonwebtoken";
+import { habitatAnalyticsRoutes } from "../routes/board-analytics.js";
 
 function minutesAgo(minutes: number): string {
   return new Date(Date.now() - minutes * 60_000).toISOString();
@@ -274,6 +278,40 @@ describe("event-board repository", () => {
       expect(withoutTotal.total).toBe(0);
       expect(withoutTotal.events.map((e) => e.id)).toEqual(["e3", "e2"]);
       expect(callsWithoutTotal).toBe(callsWithTotal - 1);
+    });
+
+    it("orders mixed-format timestamps by instant across pages through the activity route", async () => {
+      const fx = createHabitatFixture("Mixed Formats");
+      const rows: Array<[string, string]> = [
+        ["evt-iso", "2026-05-27T05:00:00.000Z"],
+        ["evt-space", "2026-05-27 06:30:00"],
+        ["evt-tie-a", "2026-05-27T07:00:00.000Z"],
+        ["evt-tie-b", "2026-05-27T12:30:00+05:30"],
+      ];
+      for (const [id, timestamp] of rows) insertEvent({ id, taskId: fx.task.id, action: "created", timestamp });
+      const app = Fastify({ logger: false });
+      app.setValidatorCompiler(validatorCompiler);
+      app.setSerializerCompiler(serializerCompiler);
+      await app.register(habitatAnalyticsRoutes, { prefix: "/api" });
+      await app.ready();
+      const token = jwt.sign({ sub: "user-1", username: "user-1", role: "admin" }, "dev-secret-change-in-production", { issuer: "orcy" });
+      const get = async (q: string) => {
+        const r = await app.inject({ method: "GET", url: `/api/habitats/${fx.habitat.id}/events?${q}`, headers: { authorization: `Bearer ${token}` } });
+        expect(r.statusCode).toBe(200);
+        return r.json() as { events: Array<{ id: string; timestamp: string }>; total: number };
+      };
+      const expected = ["evt-tie-b", "evt-tie-a", "evt-space", "evt-iso"];
+      const p1 = await get("limit=2&offset=0");
+      const p2 = await get("limit=2&offset=2");
+      const joined = [...p1.events, ...p2.events];
+      expect(joined.map((e) => e.id)).toEqual(expected);
+      expect(joined.map((e) => e.timestamp)).toEqual(["2026-05-27T12:30:00+05:30", "2026-05-27T07:00:00.000Z", "2026-05-27 06:30:00", "2026-05-27T05:00:00.000Z"]);
+      expect(p1.total).toBe(4);
+      const since = await get(`limit=10&since=${encodeURIComponent("2026-05-27T06:00:00.000Z")}`);
+      expect(since.events.map((e) => e.id)).toEqual(["evt-tie-b", "evt-tie-a", "evt-space"]);
+      expect(since.total).toBe(3);
+      expect(getEventsByHabitatId(fx.habitat.id, 500, 0, { since: "2026-05-27T00:00:00.000Z", until: "2026-05-28T00:00:00.000Z", includeTotal: false }).events.map((e) => e.id)).toEqual(expected);
+      await app.close();
     });
   });
 
