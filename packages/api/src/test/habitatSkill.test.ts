@@ -594,6 +594,9 @@ describe("habitatSkillService", () => {
       const repeated = contributeSignal(habitat.id, { insight: legacyText })!;
       expect(repeated.id).toBe(legacy.id);
       expect(skillRepo.getSignalById(legacy.id)!.frequency).toBe(2);
+      const normRepeat = contributeSignal(habitat.id, { insight: `${prefix.toUpperCase()} LEGACY!` })!;
+      expect(normRepeat.id).toBe(legacy.id);
+      expect(skillRepo.getSignalById(legacy.id)!.frequency).toBe(3);
       expect(skillRepo.getSignalsByHabitat(habitat.id).total).toBe(2);
     });
   });

@@ -425,7 +425,7 @@ export function contributeSignal(
       const legacyKey = normalize(subject);
       if (legacyKey !== clusterKey) {
         const legacy = repo.findSignalByClusterKey(habitatId, legacyKey);
-        if (legacy?.summary === opts.insight) {
+        if (legacy?.summary != null && normalize(legacy.summary) === clusterKey) {
           existing = legacy;
         }
       }
