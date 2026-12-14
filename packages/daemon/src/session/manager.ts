@@ -130,30 +130,22 @@ export class SessionManager implements ISessionManager {
   ): Promise<ActiveSession> {
     const validationError = validateWorktreeConfig(claim);
     if (validationError) {
+      const message = `Cannot start session: ${validationError}`;
       if (daemonSessionId) {
-        await this.sessionUpdater.updateSession(daemonSessionId, {
-          status: "failed",
-          lastProgress: redact(`Cannot start session: ${validationError}`),
-        });
+        await this.settleStartFailure(daemonSessionId, claim, message);
       }
-      throw new WorkdirError(`Cannot start session: ${validationError}`);
+      throw new WorkdirError(message);
     }
 
     let workdirResult;
     try {
       workdirResult = createWorkdir(claim, this.dataDir);
     } catch (err) {
+      const message = `Workdir creation failed: ${err instanceof Error ? err.message : String(err)}`;
       if (daemonSessionId) {
-        await this.sessionUpdater.updateSession(daemonSessionId, {
-          status: "failed",
-          lastProgress: redact(
-            `Workdir creation failed: ${err instanceof Error ? err.message : String(err)}`,
-          ),
-        });
+        await this.settleStartFailure(daemonSessionId, claim, message);
       }
-      throw new WorkdirError(
-        `Workdir creation failed: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      throw new WorkdirError(message);
     }
 
     const sessionId = daemonSessionId ?? randomUUID();
@@ -228,15 +220,11 @@ export class SessionManager implements ISessionManager {
         this.children.delete(sessionId);
       }
       if (daemonSessionId) {
-        // Best-effort terminal write (same policy as every other terminal
-        // path): a rejected reconciliation must not mask the original spawn
-        // failure nor skip the eviction below.
-        try {
-          await this.sessionUpdater.updateSession(daemonSessionId, {
-            status: "failed",
-            lastProgress: redact(err instanceof Error ? err.message : String(err)),
-          });
-        } catch {}
+        await this.settleStartFailure(
+          daemonSessionId,
+          claim,
+          err instanceof Error ? err.message : String(err),
+        );
       }
       this.sessions.delete(sessionId);
       this.workspaces.delete(sessionId);
@@ -448,14 +436,33 @@ export class SessionManager implements ISessionManager {
     await this.failSession(sessionId, error.message);
   }
 
+  // A rejected start-failure write stays recorded for retry and must not mask
+  // the WorkdirError or spawn failure nor skip session cleanup.
+  private async settleStartFailure(
+    daemonSessionId: string,
+    claim: ClaimResult,
+    message: string,
+  ): Promise<void> {
+    try {
+      await this.settleOutcome(
+        daemonSessionId,
+        claim.task.id,
+        claim.task.executionToken ?? "",
+        "failed",
+        redact(message),
+      );
+    } catch {}
+  }
+
   /**
    * Writes a terminal status the daemon already knows: every exit, process
-   * error, timeout and release. With outcome retention the status is recorded
-   * before this attempt, so one the API does not acknowledge is retried and
-   * replayed at the next start instead of being forgotten. The progress is
-   * sanitized once and the same value is recorded and sent first, so the first
-   * attempt and every retry carry the same text. Without retention the write is
-   * exactly what it was, as for the embedded engine.
+   * error, timeout, release, and start failure. With outcome retention the
+   * status is recorded before this attempt, so one the API does not
+   * acknowledge is retried and replayed at the next start instead of being
+   * forgotten. The progress is sanitized once and the same value is recorded
+   * and sent first, so the first attempt and every retry carry the same text.
+   * Without retention the write is exactly what it was, as for the embedded
+   * engine.
    */
   private async settleTerminal(
     session: ActiveSession,
@@ -463,9 +470,26 @@ export class SessionManager implements ISessionManager {
     lastProgress?: string | null,
     release?: (sessionId: string) => Promise<SessionUpdateReceipt | void>,
   ): Promise<void> {
-    const sessionId = session.daemonSessionId ?? session.id;
+    return this.settleOutcome(
+      session.daemonSessionId ?? session.id,
+      session.taskId,
+      this.executionTokens.get(session),
+      status,
+      lastProgress,
+      release,
+    );
+  }
+
+  private async settleOutcome(
+    sessionId: string,
+    taskId: string,
+    executionToken: string | undefined,
+    status: SessionStatus,
+    lastProgress?: string | null,
+    release?: (sessionId: string) => Promise<SessionUpdateReceipt | void>,
+  ): Promise<void> {
     const progress = this.terminalIntents
-      ? this.terminalIntents.retain(sessionId, session.taskId, status, lastProgress, this.executionTokens.get(session))
+      ? this.terminalIntents.retain(sessionId, taskId, status, lastProgress, executionToken)
       : lastProgress;
     let receipt: SessionUpdateReceipt | void;
     try {
