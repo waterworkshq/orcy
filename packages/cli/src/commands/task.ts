@@ -169,8 +169,9 @@ export function registerTaskCommands(program: any) {
     .option("--version <n>", "Optimistic locking version")
     .action(
       withErrorHandling(async (taskId: string, options: any) => {
-        // The update schema accepts null for both, so an unparsable value
-        // would otherwise clear the stored estimate or version.
+        // A null estimate is accepted by the update schema and would clear the
+        // stored value; a null version is rejected by the server. Refuse an
+        // unparsable value here either way, as create-in-mission does.
         const estimatedMinutes =
           options.estimatedMinutes === undefined ? undefined : Number(options.estimatedMinutes);
         if (
