@@ -3,7 +3,8 @@
  * `'6h'`, `'45m'`, `'2w'`) into an ISO timestamp representing `now - duration`.
  *
  * Returns `null` for unparseable input so the caller can choose to skip the filter rather
- * than silently widen the window. Units are matched case-insensitively and tolerate the
+ * than silently widen the window, and also for a parsed magnitude outside the range a `Date`
+ * can represent. Units are matched case-insensitively and tolerate the
  * singular/plural/abbreviated forms of each unit. Sub-millisecond (`ms`) is intentionally
  * NOT supported — the smallest unit is seconds.
  *
@@ -31,5 +32,7 @@ export function parseDurationWindow(
   else if (unit.startsWith("d")) ms = n * 24 * 60 * 60 * 1000;
   else if (unit.startsWith("w")) ms = n * 7 * 24 * 60 * 60 * 1000;
   else return null;
-  return new Date(now.getTime() - ms).toISOString();
+  const since = new Date(now.getTime() - ms);
+  if (Number.isNaN(since.getTime())) return null;
+  return since.toISOString();
 }
