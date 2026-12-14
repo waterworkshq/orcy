@@ -218,9 +218,7 @@ export function WorkflowDagView({ missionId, tasks, isAdmin }: WorkflowDagViewPr
           variant="outline"
           size="sm"
           loading={isFetching}
-          onClick={() => {
-            if (!isFetching) void refetch();
-          }}
+          onClick={() => void refetch()}
           data-testid="workflow-dag-retry"
         >
           Retry
@@ -251,9 +249,7 @@ export function WorkflowDagView({ missionId, tasks, isAdmin }: WorkflowDagViewPr
             variant="outline"
             size="sm"
             loading={isFetching}
-            onClick={() => {
-              if (!isFetching) void refetch();
-            }}
+            onClick={() => void refetch()}
             data-testid="workflow-dag-retry"
           >
             Retry

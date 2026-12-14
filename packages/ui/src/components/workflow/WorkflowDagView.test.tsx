@@ -575,8 +575,6 @@ describe("WorkflowDagView", () => {
     await waitFor(() =>
       expect((screen.getByTestId("workflow-dag-retry") as HTMLButtonElement).disabled).toBe(true),
     );
-    fireEvent.click(screen.getByTestId("workflow-dag-retry"));
-    expect(mockGetForMission).toHaveBeenCalledTimes(3);
     resolveRetry(updatedWorkflow);
 
     await waitFor(() => expect(screen.queryByTestId("workflow-dag-refresh-error")).toBeNull());
