@@ -25,7 +25,7 @@ import {
   isJournalViable,
   orphanedAgentIds,
 } from "./lifecycle.js";
-import { classifyWizardJournal, hasPathEntry } from "./ledger-validation.js";
+import { classifyWizardJournal, describeManifestIssue, hasPathEntry, inspectLedgerFile } from "./ledger-validation.js";
 
 export interface WizardOptions {
   components?: string[];
@@ -198,6 +198,17 @@ function failPreservedLedger(
   );
 }
 
+function failMalformedManifest(reason: string, mFile: string): never {
+  console.error("Error: malformed or unreadable installation manifest detected.");
+  console.error(`  Detail: ${reason}`);
+  console.error(`  Manifest: ${mFile}`);
+  console.error("  No journal was opened; the manifest and installed artifacts were preserved unchanged.");
+  console.error("  To resolve: inspect and back up the manifest, repair or remove it manually, then re-run.");
+  throw new Error(
+    `malformed installation manifest (${reason}) — no journal was opened and nothing was changed; repair or remove ${mFile} manually before retrying`,
+  );
+}
+
 export async function wizard(opts: WizardOptions = {}): Promise<void> {
   const ctx = getContext();
   await withInstallTransaction(ctx.homeDir, () => runWizard(ctx, opts));
@@ -342,6 +353,14 @@ async function runWizard(ctx: InstallContext, opts: WizardOptions): Promise<void
         );
       }
     } // end classification
+  } else {
+    const mInspect = inspectLedgerFile(mFile);
+    if (mInspect.status === "error") {
+      failMalformedManifest(`install manifest (${mFile}) ${mInspect.reason}`, mFile);
+    } else if (mInspect.status === "ok") {
+      const issue = describeManifestIssue(mInspect.data);
+      if (issue !== null) failMalformedManifest(`install manifest (${mFile}) ${issue}`, mFile);
+    }
   }
 
   console.log("orcy -- Installation wizard\n");
