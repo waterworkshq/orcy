@@ -419,8 +419,17 @@ export function contributeSignal(
     const subject =
       opts.insight.length > 120 ? opts.insight.slice(0, 120).trimEnd() + "..." : opts.insight;
 
-    const normalized = normalize(subject);
-    const existing = repo.findSignalByClusterKey(habitatId, normalized);
+    const clusterKey = normalize(opts.insight);
+    let existing = repo.findSignalByClusterKey(habitatId, clusterKey);
+    if (!existing) {
+      const legacyKey = normalize(subject);
+      if (legacyKey !== clusterKey) {
+        const legacy = repo.findSignalByClusterKey(habitatId, legacyKey);
+        if (legacy?.summary === opts.insight) {
+          existing = legacy;
+        }
+      }
+    }
 
     if (existing) {
       repo.updateSignal(existing.id, {
@@ -432,7 +441,7 @@ export function contributeSignal(
 
     return repo.createSignal({
       habitatId,
-      clusterKey: normalized,
+      clusterKey,
       skillCategory: category,
       sourceSignalType: "manual_contribution",
       sourceType: "manual",

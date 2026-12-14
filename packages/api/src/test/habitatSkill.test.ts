@@ -556,6 +556,46 @@ describe("habitatSkillService", () => {
       expect(signals.total).toBe(1);
       expect(signals.signals[0].frequency).toBe(2);
     });
+
+    it("keeps distinct rows when long insights share the first 120 characters", () => {
+      const { habitat } = setupHabitat();
+      const prefix = "p".repeat(125);
+      const first = contributeSignal(habitat.id, { insight: `${prefix} first` })!;
+      const second = contributeSignal(habitat.id, { insight: `${prefix} second` })!;
+      expect(second.id).not.toBe(first.id);
+      const signals = skillRepo.getSignalsByHabitat(habitat.id);
+      expect(signals.total).toBe(2);
+      expect(signals.signals.map((s) => s.summary).sort()).toEqual([`${prefix} first`, `${prefix} second`]);
+    });
+
+    it("reinforces a long insight when the exact full text repeats", () => {
+      const { habitat } = setupHabitat();
+      const insight = `${"r".repeat(125)} exact`;
+      const first = contributeSignal(habitat.id, { insight })!;
+      const second = contributeSignal(habitat.id, { insight })!;
+      expect(second.id).toBe(first.id);
+      expect(second.clusterKey).toBe(first.clusterKey);
+      expect(skillRepo.getSignalsByHabitat(habitat.id).signals[0].frequency).toBe(2);
+      expect(skillRepo.getSignalsByHabitat(habitat.id).total).toBe(1);
+    });
+
+    it("preserves legacy truncated-key rows across variants and repeats", () => {
+      const { habitat } = setupHabitat();
+      const prefix = "l".repeat(125);
+      const legacyText = `${prefix} legacy`;
+      const subject = legacyText.slice(0, 120).trimEnd() + "...";
+      const legacy = skillRepo.createSignal({
+        habitatId: habitat.id, clusterKey: normalize(subject), skillCategory: "agent_insight",
+        sourceSignalType: "manual_contribution", sourceType: "manual", subject, summary: legacyText, strength: 0.3,
+      });
+      const variant = contributeSignal(habitat.id, { insight: `${prefix} variant` })!;
+      expect(variant.id).not.toBe(legacy.id);
+      expect(skillRepo.getSignalById(legacy.id)).toMatchObject({ frequency: 1, summary: legacyText });
+      const repeated = contributeSignal(habitat.id, { insight: legacyText })!;
+      expect(repeated.id).toBe(legacy.id);
+      expect(skillRepo.getSignalById(legacy.id)!.frequency).toBe(2);
+      expect(skillRepo.getSignalsByHabitat(habitat.id).total).toBe(2);
+    });
   });
 
   describe("generateSkillDocument", () => {
