@@ -418,7 +418,9 @@ function handleExternalClose(
     const linkChanged =
       existingLink.externalStatus !== "closed" ||
       (existingLink.externalUpdatedAt ?? null) !== (watermark ?? null) ||
-      !sameLabelSet(existingLink.providerLabels ?? [], issue.labels);
+      !sameLabelSet(existingLink.providerLabels ?? [], issue.labels) ||
+      existingLink.syncStatus !== "synced" ||
+      existingLink.syncWarning !== null;
 
     if (!transition && !missionFieldsChanged && !linkChanged) {
       return { action: "skipped", missionId, linkId };

@@ -236,6 +236,18 @@ describe("integration sync warning receipts", () => {
     expect(mission().labels).not.toContain("triage");
     expect(mission().labels).toContain("local-only");
     expect(link().providerLabels).toEqual(["bug"]);
+
+    // A stale warning left on the link by an earlier guarded close is refreshed
+    // once the close becomes ordinary, then the identical replay skips.
+    linkRepo.update(link().id, {
+      syncStatus: "warning",
+      syncWarning: "External issue closed while Orcy mission has active tasks",
+    });
+    before = events().length;
+    expect(await sync(unlabeled)).toMatchObject({ updatedCount: 1, skippedCount: 0 });
+    expect(link()).toMatchObject({ syncStatus: "synced", syncWarning: null });
+    expect(events().length).toBe(before);
+    expect(await sync(unlabeled)).toMatchObject({ updatedCount: 0, skippedCount: 1 });
   });
   it("counts a guarded closure that persists a changed link as updated, preserves warning details, and counts identical replay as skipped", async () => {
     await syncConnection(githubConnectionId, "manual", makeGitHubAdapter([makeGitHubIssue()]));
