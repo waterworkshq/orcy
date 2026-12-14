@@ -733,6 +733,8 @@ Output:
 }
 ```
 
+The `list-in-mission` action returns all Tasks in the Mission and takes no paging.
+
 #### Create Task in Mission
 
 Create a task within a mission.

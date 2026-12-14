@@ -118,8 +118,7 @@ const f = {
     { description: "Artifact links (action=submit, action=complete)" },
   ),
   limit: field.number({
-    description:
-      "Max items to return (action=list-in-mission, action=get-events, action=get-comments)",
+    description: "Max items to return (action=get-events, action=get-comments)",
   }),
   offset: field.number({
     description: "Items to skip for pagination (action=get-events, action=get-comments)",

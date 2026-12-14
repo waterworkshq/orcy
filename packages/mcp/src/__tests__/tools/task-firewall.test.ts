@@ -316,7 +316,7 @@ describe("orcy_habitat_task — ListTools descriptor (firewall)", () => {
               "type": "string",
             },
             "limit": {
-              "description": "Max items to return (action=list-in-mission, action=get-events, action=get-comments)",
+              "description": "Max items to return (action=get-events, action=get-comments)",
               "type": "number",
             },
             "linkId": {
