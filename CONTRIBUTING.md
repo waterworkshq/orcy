@@ -2,6 +2,17 @@
 
 Thank you for contributing! This guide covers setting up your dev environment, code conventions, and the PR process.
 
+## Contribution model
+
+- Anyone may open issues and submit fork-based pull requests for any area of the project. Opening an issue first is optional, not a contribution gate.
+- External comments and reviews are welcome, but they are non-binding. Only the repository owner can authoritatively approve or merge PRs, push to this repository, create tags or releases, or grant access.
+- Previous contributions do not automatically grant write, approval, or merge privileges.
+- Reviews happen as maintainer time permits, without a guaranteed response time. Proposals may receive change requests, be declined, or be closed when stale.
+
+## Security reports and secrets
+
+Use **Security → Report a vulnerability** for suspected vulnerabilities. Do not disclose them through public issues or PRs. Never include real credentials, sensitive logs, or other secrets in a contribution.
+
 ---
 
 ## Prerequisites
@@ -44,7 +55,7 @@ corepack pnpm install
 ### 2. Start the API in dev mode
 
 ```bash
-pnpm dev:api
+corepack pnpm dev:api
 ```
 
 The API runs at `http://127.0.0.1:3000` with pino-pretty logging.
@@ -52,7 +63,7 @@ The API runs at `http://127.0.0.1:3000` with pino-pretty logging.
 ### 3. Start the UI in dev mode
 
 ```bash
-pnpm dev:ui
+corepack pnpm dev:ui
 ```
 
 The UI runs at `http://localhost:5173` and proxies `/api` and `/sse` to the API.
@@ -60,7 +71,7 @@ The UI runs at `http://localhost:5173` and proxies `/api` and `/sse` to the API.
 ### 4. Seed sample data (optional)
 
 ```bash
-pnpm db:seed
+corepack pnpm db:seed
 ```
 
 This creates a sample board (`Sprint 24`), 10 tasks across domains, and 2 agents.
@@ -201,30 +212,30 @@ Stale paths that should not be referenced:
 
 ```bash
 # Development
-pnpm dev:api          # Start API with hot reload
-pnpm dev:ui           # Start UI with HMR
-pnpm dev:mcp          # Start MCP server
+corepack pnpm dev:api        # Start API with hot reload
+corepack pnpm dev:ui         # Start UI with HMR
+corepack pnpm dev:mcp        # Start MCP server
 
 # Building
-pnpm build            # Build all packages
-pnpm build:api        # Build API only
-pnpm build:ui         # Build UI only
-pnpm build:mcp        # Build MCP only
+corepack pnpm build          # Build all packages
+corepack pnpm build:api      # Build API only
+corepack pnpm build:ui       # Build UI only
+corepack pnpm build:mcp      # Build MCP only
 
 # Testing
-pnpm test             # Run all tests
-pnpm test:api         # Run API tests (vitest)
-pnpm --filter mcp test  # Run MCP tests
+corepack pnpm test           # Run all tests
+corepack pnpm test:api       # Run API tests (vitest)
+corepack pnpm --filter @orcy/mcp test  # Run MCP tests
 
 # Type checking
-pnpm typecheck        # TypeScript --noEmit for all packages
+corepack pnpm typecheck      # TypeScript --noEmit for all packages
 
 # Linting
-pnpm lint             # Lint all packages
+corepack pnpm lint           # Lint all packages
 
 # Database
-# pnpm db:migrate       # Not needed — migrations run automatically on API startup
-pnpm db:seed          # Seed sample data
+# corepack pnpm db:migrate  # Not needed — migrations run automatically on API startup
+corepack pnpm db:seed        # Seed sample data
 ```
 
 ---
@@ -295,7 +306,7 @@ The MCP server uses a **consolidated dispatch pattern**. New actions are added t
 **Quick summary:**
 
 1. Edit the Drizzle schema in `packages/api/src/db/schema/` (e.g., `board.ts`, `cicd.ts`)
-2. Generate the migration: `cd packages/api && pnpm drizzle-kit generate --name <descriptive_name>`
+2. Generate the migration: `cd packages/api && corepack pnpm drizzle-kit generate --name <descriptive_name>`
 3. Review the emitted SQL, journal entry, and snapshot
 4. Update `packages/api/src/test/schemaValidation.test.ts` if table/index counts changed
 5. Run tests and the production-migration gate: `corepack pnpm --filter @orcy/api test && corepack pnpm -r typecheck && corepack pnpm lint && corepack pnpm --filter @orcy/api test:production-migration`
@@ -316,27 +327,45 @@ The MCP server uses a **consolidated dispatch pattern**. New actions are added t
 
 ## Pull Request Process
 
-1. **Create a feature branch** from `main`: `git checkout -b feature/short-description`
-2. **Make your changes** following the code conventions above
-3. **Run checks before pushing**:
+External contributors use a fork. Maintainers with repository write access may instead branch in `origin`; the owner's direct-push workflow is unchanged.
+
+1. **Fork and clone the repository**, then add the canonical repository as `upstream`:
 
    ```bash
-   pnpm typecheck
-   pnpm lint
-   pnpm test
+   git clone https://github.com/<your-account>/orcy.git
+   cd orcy
+   git remote add upstream https://github.com/waterworkshq/orcy.git
    ```
 
-4. **Push and open a PR** with a clear description of what changed and why
-5. **Ensure CI passes** — all tests, type checks, and lint must be green
-6. **Request review** from a maintainer
+2. **Create a feature branch** from current `upstream/main`:
+
+   ```bash
+   git fetch upstream
+   git switch -c feature/short-description upstream/main
+   ```
+
+3. **Make your changes** following the code conventions above.
+4. **Run checks before pushing**:
+
+   ```bash
+   corepack pnpm typecheck
+   corepack pnpm lint
+   corepack pnpm test
+   ```
+
+5. **Push to your fork and open a PR** with a clear description of what changed and why.
+6. **Wait for workflow approval if requested.** Workflow runs from all external contributors require owner approval before they start, including runs from repeat contributors and newly triggered runs.
+7. **Prepare the PR for merge:** keep it up to date with `main`, pass every required CI check, resolve review conversations, and obtain one authoritative owner approval. New commits dismiss stale approvals and require a fresh review.
+
+Only the owner can authoritatively approve or merge the PR. Approval feedback from other readers is welcome but does not provide merge authorization.
+
+> **Maintainer note:** Run external code locally only in a clean environment without personal credentials, even when CI is green.
 
 ### Production-migration safety
 
-Database changes carry a mandatory safety check that is enforced **locally
-before a `main` push** and **verified independently in GitHub Actions after
-the push**.
+Database changes carry mandatory safety checks. External contributions are verified in GitHub Actions before merge. Owner direct pushes to `main` retain local pre-push prevention and independent hosted verification after the push.
 
-**Local prevention (pre-push hook).** A checkout-local `.git/hooks/pre-push`
+**Local prevention for owner direct pushes (pre-push hook).** Fork contributors do not need to install this hook to submit a PR. A checkout-local `.git/hooks/pre-push`
 hook runs the focused migration suites before any push to `refs/heads/main`
 and blocks the push on failure. The suites read the working tree of the
 checkout the push starts from, so the hook runs them only when that checkout
@@ -352,9 +381,10 @@ build output) are the checkout's own and are not rebuilt; the hosted workflow
 below remains the clean-environment verification. The hook's source is
 committed at `hooks/pre-push`; install it into your checkout with
 `bash scripts/install-hooks.sh` — `.git/hooks/` is never tracked by git
-itself, so installation is per-machine and idempotent. Until installed, a
-checkout's only main-push protections are the post-push CI workflow and the
-branch ruleset below. Other branch pushes are not gated.
+itself, so installation is per-machine and idempotent. Until installed, an
+owner's direct `main` push has only post-push CI as its hosted verification;
+the configured owner bypass deliberately permits that push. Other branch pushes
+are not gated by this hook.
 
 **Editing CI workflows.** The repository's gitignore excludes dot-directories,
 with a root-anchored exception for `.github/` (`!/.github/`): new workflow
@@ -367,15 +397,21 @@ Run the same suites on demand:
 corepack pnpm --filter @orcy/api test:production-migration
 ```
 
-**Remote post-push verification (GitHub Actions).** The
+**Hosted verification (GitHub Actions).** The
 `production-migration` workflow (`.github/workflows/production-migration.yml`)
-re-runs the same suites from a clean checkout on every `main` push (and pull
-request). It is independent clean-environment verification — the solo
-direct-to-`main` workflow does not gate merges on a required status check.
+re-runs the same suites from a clean checkout on every `main` push and pull
+request. For external PRs it is part of the required pre-merge verification;
+for owner direct `main` pushes it remains post-push verification.
 
-**Branch protection.** A lightweight active ruleset on `main` blocks branch
-deletion and non-fast-forward (`--force`) pushes. It does not require pull
-requests or reviews.
+**Branch ruleset and merges.** The active ruleset on `main` blocks branch
+deletion and non-fast-forward (`--force`) pushes. External PRs must satisfy the
+approval, CI, freshness, and conversation-resolution requirements above. Only
+the owner's GitHub user has an always-on bypass, preserving direct pushes and
+releases.
+
+The owner may override CI only for a demonstrated flake or infrastructure
+failure after attempting a rerun; the reason must be recorded in the PR.
+Genuine code or test failures must not be overridden.
 
 The focused suites cover:
 
@@ -442,9 +478,12 @@ sqlite3 orcy.db "SELECT * FROM tasks LIMIT 5;"
 
 ## Release Process
 
-1. Update version in root `package.json` and all package `package.json` files
-2. Update `CHANGELOG.md` with the new version
-3. Run full test suite: `pnpm test && pnpm typecheck`
-4. Build all packages: `pnpm build`
-5. Tag the release: `git tag v1.x.x`
-6. Push tag: `git push origin v1.x.x`
+Releases are maintainer-only. Do not manually create tags or GitHub releases.
+
+Preview a release with `corepack pnpm release:dry`. Maintainers use:
+
+- `corepack pnpm release:patch` for patch releases
+- `corepack pnpm release:minor` for minor releases
+- `corepack pnpm release:major` for major releases
+
+These commands use `release-it` to bump versions, generate the changelog, tag and push the release, and create the GitHub release. Every release requires hand-written operator notes at `docs/releases/vX.Y.Z.md` before running the release command. See `AGENTS.md` for the repository's release conventions.
