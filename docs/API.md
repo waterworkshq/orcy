@@ -6022,7 +6022,7 @@ Configure webhooks to receive notifications when habitat events occur.
 
 List all webhook subscriptions.
 
-**Auth:** JWT required (human)
+**Auth:** JWT required (human, admin only)
 
 **Response `200`:**
 
@@ -6047,7 +6047,7 @@ List all webhook subscriptions.
 
 Create a webhook subscription.
 
-**Auth:** JWT required (human)
+**Auth:** JWT required (human, admin only)
 
 **Request:**
 
@@ -6090,7 +6090,7 @@ Create a webhook subscription.
 
 Update a webhook subscription.
 
-**Auth:** JWT required (human)
+**Auth:** JWT required (human, admin only)
 
 **Request:**
 
@@ -6113,7 +6113,7 @@ Update a webhook subscription.
 
 Delete a webhook subscription.
 
-**Auth:** JWT required (human)
+**Auth:** JWT required (human, admin only)
 
 **Response `204`:** No content.
 
@@ -6121,38 +6121,43 @@ Delete a webhook subscription.
 
 Get delivery log for an outgoing webhook subscription. Diagnostic response bodies retain at most 1,024 UTF-16 code units from an 8,192-byte fetch-decoded prefix. A large response body alone does not turn an HTTP 2xx into failure; response prefixes are diagnostics, not complete receiver output.
 
-**Auth:** JWT required (human)
+**Auth:** JWT required (human, admin only)
 
 **Query Parameters:**
 
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
-| `limit` | integer | 20 | Results (max 100) |
-| `status` | enum | — | Filter: `success`, `failed` |
+| `limit` | integer | 25 | Results, 1–100 |
+| `status` | enum | — | Filter: `pending`, `success`, `failed` |
 
-**Response `200`:**
+**Response `200`:** a bare array of delivery records, newest first.
 
 ```json
-{
-  "deliveries": [
-    {
-      "id": "delivery-uuid",
-      "webhookId": "webhook-uuid",
-      "eventType": "task.submitted",
-      "status": "success",
-      "responseStatus": 200,
-      "attemptedAt": "2026-04-04T12:00:00.000Z",
-      "completedAt": "2026-04-04T12:00:01.000Z"
-    }
-  ]
-}
+[
+  {
+    "id": "delivery-uuid",
+    "subscriptionId": "webhook-uuid",
+    "eventType": "task.submitted",
+    "payload": "{}",
+    "status": "success",
+    "statusCode": 200,
+    "responseBody": null,
+    "attempts": 1,
+    "createdAt": "2026-04-04T12:00:00.000Z",
+    "lastAttemptAt": null,
+    "nextRetryAt": null,
+    "leaseOwner": null,
+    "leaseFence": null,
+    "leaseExpiresAt": null
+  }
+]
 ```
 
 ### POST /webhooks/:id/test
 
 Send a test event to verify webhook configuration.
 
-**Auth:** JWT required (human)
+**Auth:** JWT required (human, admin only)
 
 **Response `200`:**
 
@@ -6162,6 +6167,30 @@ Send a test event to verify webhook configuration.
   "statusCode": 200
 }
 ```
+
+### POST /webhooks/:id/rotate-secret
+
+Rotate a webhook subscription's signing secret. The new secret replaces the old one immediately; the old secret stops working at once.
+
+**Auth:** JWT required (human, admin only)
+
+**Path Parameters:**
+
+| Param | Type | Description |
+|-------|------|-------------|
+| `id` | UUID | Webhook subscription id |
+
+**Response `200`:**
+
+```json
+{
+  "secret": "d8d93bdd102a81874a32d3ad6c82e5b42431bc02fe021b3be083da19f0ebfe7d"
+}
+```
+
+**Response `404`:** unknown subscription.
+
+> **Important:** Save the new `secret` when it arrives — it is used for HMAC-SHA256 request signing, and later reads show the subscription's secret only masked.
 
 ---
 

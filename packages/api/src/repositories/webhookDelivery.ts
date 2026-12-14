@@ -304,12 +304,17 @@ export function listRetryEligibleWebhookDeliveries(
 export function listWebhookDeliveriesForSubscription(
   subscriptionId: string,
   limit = 25,
+  status?: WebhookDeliveryRecord["status"],
 ): WebhookDeliveryRecord[] {
   const db = getDb();
+  const conditions = [eq(webhookDeliveries.subscriptionId, subscriptionId)];
+  if (status !== undefined) {
+    conditions.push(eq(webhookDeliveries.status, status));
+  }
   return db
     .select()
     .from(webhookDeliveries)
-    .where(eq(webhookDeliveries.subscriptionId, subscriptionId))
+    .where(and(...conditions))
     .orderBy(sql`${webhookDeliveries.createdAt} DESC`)
     .limit(limit)
     .all();
