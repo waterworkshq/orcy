@@ -25,7 +25,7 @@ export function registerMissionCommands(program: any) {
         ) => {
           const offset = Number(options.offset);
           if (options.offset.trim() === "" || !Number.isSafeInteger(offset) || offset < 0) {
-            throw new Error("--offset must be a whole number of 0 or more.");
+            throw new Error("--offset must be a whole number between 0 and 9007199254740991.");
           }
           const params = new URLSearchParams();
           if (options.status) params.set("status", options.status);

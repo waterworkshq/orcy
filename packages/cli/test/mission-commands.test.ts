@@ -13,6 +13,6 @@ it.each(["-1", "1.5", "9007199254740992"])("mission list refuses --offset %s bef
   const error = vi.spyOn(console, "error").mockImplementation(() => {});
   vi.spyOn(process, "exit").mockImplementation(((code?: number) => { throw new Error(`__exit_${code}`); }) as never);
   await expect(program.parseAsync(["node", "orcy", "mission", "list", "h-1", "--offset", offset])).rejects.toThrow("__exit_1");
-  expect(error).toHaveBeenCalledWith("--offset must be a whole number of 0 or more.");
+  expect(error).toHaveBeenCalledWith("--offset must be a whole number between 0 and 9007199254740991.");
   expect(mockGet).not.toHaveBeenCalled();
 });
