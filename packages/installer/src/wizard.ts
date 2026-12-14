@@ -62,7 +62,12 @@ async function askApiConfig(
     defaultValue: "4000",
     // Empty submit accepts the offered default: Clack validation runs before
     // its finalize step substitutes defaultValue, so pass empty through here.
-    validate: (v) => (!v || /^\d+$/.test(v) ? undefined : "Must be a number"),
+    validate: (v) => {
+      if (!v) return undefined;
+      if (!/^\d+$/.test(v)) return "Must be a number";
+      const port = parseInt(v, 10);
+      return port >= 1 && port <= 65535 ? undefined : "Must be between 1 and 65535";
+    },
   });
   // @clack/prompts returns a cancel symbol on Ctrl-C/Esc; a non-string result
   // means the operator canceled — signal abort instead of feeding the symbol
@@ -75,7 +80,7 @@ async function askApiConfig(
     initialValue: true,
   });
   return {
-    port: parseInt(portStr, 10) || 3000,
+    port: parseInt(portStr, 10),
     host: host || "127.0.0.1",
     // @clack/prompts returns a cancel symbol on Ctrl-C/Esc; require strict `true`
     // instead of casting `as boolean` so cancellation never authorizes autostart.
