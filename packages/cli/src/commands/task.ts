@@ -169,6 +169,20 @@ export function registerTaskCommands(program: any) {
     .option("--version <n>", "Optimistic locking version")
     .action(
       withErrorHandling(async (taskId: string, options: any) => {
+        // The update schema accepts null for both, so an unparsable value
+        // would otherwise clear the stored estimate or version.
+        const estimatedMinutes =
+          options.estimatedMinutes === undefined ? undefined : Number(options.estimatedMinutes);
+        if (
+          estimatedMinutes !== undefined &&
+          (!Number.isInteger(estimatedMinutes) || estimatedMinutes <= 0)
+        ) {
+          throw new Error("--estimated-minutes must be a positive whole number of minutes.");
+        }
+        const version = options.version === undefined ? undefined : Number(options.version);
+        if (version !== undefined && !Number.isInteger(version)) {
+          throw new Error("--version must be a whole number.");
+        }
         const body: Record<string, any> = {};
         if (options.title) body.title = options.title;
         // An option passed with an empty value is an explicit clear, not an
@@ -181,9 +195,8 @@ export function registerTaskCommands(program: any) {
             options.capabilities.trim() === ""
               ? []
               : options.capabilities.split(",").map((s: string) => s.trim());
-        if (options.estimatedMinutes !== undefined)
-          body.estimatedMinutes = Number(options.estimatedMinutes);
-        if (options.version !== undefined) body.version = Number(options.version);
+        if (estimatedMinutes !== undefined) body.estimatedMinutes = estimatedMinutes;
+        if (version !== undefined) body.version = version;
         const normId = normalizeTaskId(taskId);
         const result = await api.patch<any>(`/api/tasks/${normId}`, body);
         console.log(JSON.stringify(result, null, 2));

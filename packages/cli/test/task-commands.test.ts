@@ -36,6 +36,28 @@ function createProgram() {
   return program;
 }
 
+class Exited extends Error {}
+
+/** Runs one invocation to completion. The CLI exits on failure, so the exit is captured as a marker. */
+async function runArgv(argv: string[]) {
+  let exited = false;
+  // Collected per invocation: a second run re-spies the same console method.
+  const stdout: unknown[] = [];
+  const stderr: unknown[] = [];
+  vi.spyOn(process, "exit").mockImplementation((() => {
+    exited = true;
+    throw new Exited();
+  }) as never);
+  vi.spyOn(console, "log").mockImplementation((...lines: unknown[]) => { stdout.push(...lines); });
+  vi.spyOn(console, "error").mockImplementation((...lines: unknown[]) => { stderr.push(...lines); });
+  try {
+    await createProgram().parseAsync(["node", "orcy", ...argv]);
+  } catch (err) {
+    if (!(err instanceof Exited)) throw err;
+  }
+  return { exited, stdout, stderr };
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   mockPost.mockResolvedValue({ task: { id: "t" } });
@@ -204,38 +226,11 @@ describe("orcy task reject — review decision command", () => {
  * live server cannot be talked into (the resumable 503s).
  */
 describe("orcy task create-in-mission — publication payload and outcome reporting", () => {
-  class Exited extends Error {}
-
   // Restores the process/console spies even when a test fails midway.
   afterEach(() => vi.restoreAllMocks());
 
-  /** Runs one invocation to completion. The CLI exits on failure, so the exit is captured as a marker. */
-  async function run(...args: string[]) {
-    let exited = false;
-    // Collected per invocation: a second run re-spies the same console method.
-    const stdout: unknown[] = [];
-    const stderr: unknown[] = [];
-    vi.spyOn(process, "exit").mockImplementation((() => {
-      exited = true;
-      throw new Exited();
-    }) as never);
-    vi.spyOn(console, "log").mockImplementation((...lines: unknown[]) => { stdout.push(...lines); });
-    vi.spyOn(console, "error").mockImplementation((...lines: unknown[]) => { stderr.push(...lines); });
-    try {
-      await createProgram().parseAsync([
-        "node",
-        "orcy",
-        "task",
-        "create-in-mission",
-        "mission-1",
-        "A task",
-        ...args,
-      ]);
-    } catch (err) {
-      if (!(err instanceof Exited)) throw err;
-    }
-    return { exited, stdout, stderr };
-  }
+  const run = (...args: string[]) =>
+    runArgv(["task", "create-in-mission", "mission-1", "A task", ...args]);
 
   const served = (status: number, body: Record<string, unknown>) =>
     mockPost.mockRejectedValue(new ApiClientError(status, JSON.stringify(body)));
@@ -466,5 +461,39 @@ describe("orcy task update — explicit clear payload", () => {
     expect(body).toEqual({ title: "Updated title" });
     expect("description" in body).toBe(false);
     expect("requiredCapabilities" in body).toBe(false);
+  });
+});
+
+/**
+ * `orcy task update` converts both numeric options with `Number(...)`, and the
+ * served schema accepts `null` for each. An unparsable value must be refused
+ * before the PATCH body is built, as `create-in-mission` already does.
+ */
+describe("orcy task update — numeric options", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  const update = (...args: string[]) => runArgv(["task", "update", "task-1", ...args]);
+
+  it.each([
+    ["--estimated-minutes", "abc"],
+    ["--estimated-minutes", "1.5"],
+    ["--estimated-minutes", ""],
+    ["--version", "abc"],
+    ["--version", "1.5"],
+  ])("refuses %s %s before any request", async (flag, value) => {
+    const result = await update(flag, value);
+    expect(mockPatch).not.toHaveBeenCalled();
+    expect(result.exited).toBe(true);
+    expect(result.stderr.join("\n")).toContain(
+      flag === "--version" ? "--version must be a whole number" : "must be a positive whole number",
+    );
+  });
+
+  it.each([
+    ["--estimated-minutes", "30", { estimatedMinutes: 30 }],
+    ["--version", "2", { version: 2 }],
+  ])("sends %s %s as a number", async (flag, value, body) => {
+    await update(flag, value);
+    expect(mockPatch.mock.calls[0][1]).toEqual(body);
   });
 });
