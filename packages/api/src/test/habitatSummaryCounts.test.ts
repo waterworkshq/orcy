@@ -306,6 +306,7 @@ describe("Habitat summary complete period counts", () => {
       { missionId: mission.id, action: "status_changed", fromStatus: "done", toStatus: "in_progress", timestamp: isoAt(WEEK_AGO_MS + 1_000), actorId: agentId },
       { missionId: mission.id, action: "status_changed", fromStatus: "in_progress", toStatus: "done", timestamp: isoAt(WEEK_AGO_MS + 2_000), actorId: agentId },
       { missionId: mission.id, action: "status_changed", fromStatus: "not_started", toStatus: "done", timestamp: isoAt(WEEK_AGO_MS), actorId: agentId },
+      { missionId: mission.id, action: "status_changed", toStatus: "done", timestamp: isoAt(WEEK_AGO_MS + 500), actorId: agentId },
       { missionId: mission.id, action: "status_changed", fromStatus: "in_progress", toStatus: "done", timestamp: NOW_ISO, actorId: agentId },
       { missionId: mission.id, action: "completed", timestamp: isoAt(MONTH_AGO_MS + 1_000), actorId: agentId },
       { missionId: mission.id, action: "status_changed", fromStatus: "not_started", toStatus: "done", timestamp: isoAt(MONTH_AGO_MS), actorId: agentId },
@@ -316,12 +317,12 @@ describe("Habitat summary complete period counts", () => {
     vi.setSystemTime(NOW_MS);
     const withDigest = await fetchSummary(habitat.id, "?since=30d");
     const [last7, earlier] = withDigest.recentActivity;
-    expect(last7.metrics).toMatchObject({ missionsCompleted: 3, missionsCreated: 0 });
+    expect(last7.metrics).toMatchObject({ missionsCompleted: 4, missionsCreated: 0 });
     expect(earlier.metrics).toMatchObject({ missionsCompleted: 3, missionsCreated: 0 });
-    expect(withDigest.digest).toContain("Missions completed: 3 |");
+    expect(withDigest.digest).toContain("Missions completed: 4 |");
 
     const withoutDigest = await fetchSummary(habitat.id, "?since=30d&includeDigest=false");
-    expect(withoutDigest.recentActivity.map((p: any) => p.metrics.missionsCompleted)).toEqual([3, 3]);
+    expect(withoutDigest.recentActivity.map((p: any) => p.metrics.missionsCompleted)).toEqual([4, 3]);
   });
 
   it("preserves period labels and end-exclusive boundaries for 24h, 7d, and all", async () => {
