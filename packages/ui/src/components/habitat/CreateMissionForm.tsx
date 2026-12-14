@@ -67,6 +67,7 @@ export function CreateMissionForm({ open, onClose, habitatId }: CreateMissionFor
   // is open; "silent" suppresses both when superseded or session-retired.
   const presentationRef = useRef<number | null>(null);
   const [presentationToken, setPresentationToken] = useState<number | null>(null);
+  const submittingPresentationRef = useRef<number | null>(null);
   const [submittingPresentation, setSubmittingPresentation] = useState<number | null>(null);
   const openRef = useRef(open);
   const mountedRef = useRef(true);
@@ -74,10 +75,6 @@ export function CreateMissionForm({ open, onClose, habitatId }: CreateMissionFor
   useLayoutEffect(() => {
     mountedRef.current = true;
     openRef.current = open;
-    const prevToken = presentationRef.current;
-    if (prevToken !== null) {
-      openCreatePresentations.delete(prevToken);
-    }
     if (open) {
       const token = ++nextCreatePresentationId;
       presentationRef.current = token;
@@ -113,7 +110,8 @@ export function CreateMissionForm({ open, onClose, habitatId }: CreateMissionFor
     e.preventDefault();
     if (!titleReady(draft) || !columnId) return;
     const presentation = presentationRef.current;
-    if (presentation === null || submittingPresentation === presentation) return;
+    if (presentation === null || submittingPresentationRef.current === presentation) return;
+    submittingPresentationRef.current = presentation;
     setSubmittingPresentation(presentation);
     const continuation = () => {
       if (!isSessionActive()) return "silent";
@@ -135,6 +133,9 @@ export function CreateMissionForm({ open, onClose, habitatId }: CreateMissionFor
       if (continuation() === "silent") return;
       notify.error((err as Error).message);
     } finally {
+      if (submittingPresentationRef.current === presentation) {
+        submittingPresentationRef.current = null;
+      }
       if (mountedRef.current) {
         setSubmittingPresentation((current) => (current === presentation ? null : current));
       }
