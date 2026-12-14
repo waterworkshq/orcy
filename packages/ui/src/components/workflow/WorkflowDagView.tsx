@@ -172,12 +172,24 @@ export function WorkflowDagView({ missionId, tasks, isAdmin }: WorkflowDagViewPr
   }, [data, taskMap]);
 
   const readOutcome = error ? classifyWorkflowReadError(error) : "failed";
-  const [withheldMissionId, setWithheldMissionId] = useState<string | null>(null);
+  const [withheldMissionIds, setWithheldMissionIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   useEffect(() => {
     if (!error && data) {
-      setWithheldMissionId(null);
+      setWithheldMissionIds((prev) => {
+        if (!prev.has(missionId)) return prev;
+        const next = new Set(prev);
+        next.delete(missionId);
+        return next;
+      });
     } else if (error && data && readOutcome !== "failed") {
-      setWithheldMissionId(missionId);
+      setWithheldMissionIds((prev) => {
+        if (prev.has(missionId)) return prev;
+        const next = new Set(prev);
+        next.add(missionId);
+        return next;
+      });
     }
   }, [error, data, readOutcome, missionId]);
 
@@ -190,7 +202,7 @@ export function WorkflowDagView({ missionId, tasks, isAdmin }: WorkflowDagViewPr
   }
 
   const keepGraphOnRefreshFailure = Boolean(
-    error && data && readOutcome === "failed" && withheldMissionId !== missionId,
+    error && data && readOutcome === "failed" && !withheldMissionIds.has(missionId),
   );
 
   if ((error && !keepGraphOnRefreshFailure) || !data) {
