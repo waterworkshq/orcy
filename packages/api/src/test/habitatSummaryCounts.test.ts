@@ -8,6 +8,7 @@ import * as columnRepo from "../repositories/column.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as missionRepo from "../repositories/mission.js";
 import * as taskRepo from "../repositories/task.js";
+import * as taskService from "../services/tasks/index.js";
 import { MS_PER_DAY } from "../services/analyticsDate.js";
 import { updateTaskFixtureForTests } from "./helpers/taskFixtures.js";
 
@@ -51,6 +52,8 @@ function insertMissionEventsBatch(
     timestamp: string;
     actorId?: string;
     actorType?: (typeof missionEvents.$inferInsert)["actorType"];
+    fromStatus?: (typeof missionEvents.$inferInsert)["fromStatus"];
+    toStatus?: (typeof missionEvents.$inferInsert)["toStatus"];
   }>,
 ) {
   const db = getDb();
@@ -60,6 +63,8 @@ function insertMissionEventsBatch(
     actorType: row.actorType ?? ("agent" as const),
     actorId: row.actorId ?? "agent-seed",
     action: row.action,
+    fromStatus: row.fromStatus ?? null,
+    toStatus: row.toStatus ?? null,
     metadata: {},
     timestamp: row.timestamp,
   }));
@@ -277,6 +282,46 @@ describe("Habitat summary complete period counts", () => {
 
     expect(summary.digest).toContain("## Activity: Last 7 Days");
     expect(summary.digest).toContain("## Activity: Earlier This Month");
+  });
+
+  it("counts each Mission completion transition across lifecycle, legacy, reopen, and period boundaries", async () => {
+    vi.setSystemTime(NOW_MS - 60_000);
+    const { habitat, todoCol } = createHabitatWorkspace("Completion Transitions");
+    const mission = missionRepo.createMission({
+      habitatId: habitat.id,
+      columnId: todoCol.id,
+      title: "Lifecycle Mission",
+      createdBy: "human-1",
+    });
+    const task = taskRepo.createTask({ missionId: mission.id, title: "Finish", createdBy: "human-1" });
+    expect(taskService.claimTask(task.id, agentId).success).toBe(true);
+    expect(taskService.startTask(task.id, agentId)).not.toBeNull();
+    expect(taskService.submitTask(task.id, agentId, "done", []).task?.status).toBe("submitted");
+    expect(taskService.completeTask(task.id, agentId, undefined, undefined, true).task?.status).toBe("done");
+
+    insertMissionEventsBatch([
+      { missionId: mission.id, action: "moved", timestamp: isoAt(WEEK_AGO_MS + 3_000), actorId: agentId },
+      { missionId: mission.id, action: "status_changed", fromStatus: "in_progress", toStatus: "review", timestamp: isoAt(WEEK_AGO_MS + 4_000), actorId: agentId },
+      { missionId: mission.id, action: "status_changed", fromStatus: "done", toStatus: "done", timestamp: isoAt(WEEK_AGO_MS + 5_000), actorId: agentId },
+      { missionId: mission.id, action: "status_changed", fromStatus: "done", toStatus: "in_progress", timestamp: isoAt(WEEK_AGO_MS + 1_000), actorId: agentId },
+      { missionId: mission.id, action: "status_changed", fromStatus: "in_progress", toStatus: "done", timestamp: isoAt(WEEK_AGO_MS + 2_000), actorId: agentId },
+      { missionId: mission.id, action: "status_changed", fromStatus: "not_started", toStatus: "done", timestamp: isoAt(WEEK_AGO_MS), actorId: agentId },
+      { missionId: mission.id, action: "status_changed", fromStatus: "in_progress", toStatus: "done", timestamp: NOW_ISO, actorId: agentId },
+      { missionId: mission.id, action: "completed", timestamp: isoAt(MONTH_AGO_MS + 1_000), actorId: agentId },
+      { missionId: mission.id, action: "status_changed", fromStatus: "not_started", toStatus: "done", timestamp: isoAt(MONTH_AGO_MS), actorId: agentId },
+      { missionId: mission.id, action: "status_changed", fromStatus: "done", toStatus: "in_progress", timestamp: isoAt(MONTH_AGO_MS + 2_000), actorId: agentId },
+      { missionId: mission.id, action: "status_changed", fromStatus: "in_progress", toStatus: "done", timestamp: isoAt(MONTH_AGO_MS + 3_000), actorId: agentId },
+    ]);
+
+    vi.setSystemTime(NOW_MS);
+    const withDigest = await fetchSummary(habitat.id, "?since=30d");
+    const [last7, earlier] = withDigest.recentActivity;
+    expect(last7.metrics).toMatchObject({ missionsCompleted: 3, missionsCreated: 0 });
+    expect(earlier.metrics).toMatchObject({ missionsCompleted: 3, missionsCreated: 0 });
+    expect(withDigest.digest).toContain("Missions completed: 3 |");
+
+    const withoutDigest = await fetchSummary(habitat.id, "?since=30d&includeDigest=false");
+    expect(withoutDigest.recentActivity.map((p: any) => p.metrics.missionsCompleted)).toEqual([3, 3]);
   });
 
   it("preserves period labels and end-exclusive boundaries for 24h, 7d, and all", async () => {
