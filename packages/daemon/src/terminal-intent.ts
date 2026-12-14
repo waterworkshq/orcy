@@ -297,14 +297,14 @@ export class TerminalIntentLog {
     }
   }
 
-  /** Writes the whole record through a temporary file, forcing its mode and flushing it and its directory before publishing it. */
+  /** Writes the whole record through a temporary file, forcing its mode and flushing it before publishing it, then flushes its directory. */
   private save(intents: TerminalIntent[]): boolean {
     const temporary = `${this.path}.${process.pid}.tmp`;
     const dir = dirname(this.path);
     try {
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       writeFileSync(temporary, JSON.stringify(intents), { mode: 0o600 });
-      const fd = openSync(temporary, "r");
+      const fd = openSync(temporary, "r+");
       try {
         fchmodSync(fd, 0o600);
         fsyncSync(fd);
