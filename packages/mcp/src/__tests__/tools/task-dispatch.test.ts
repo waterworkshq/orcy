@@ -23,6 +23,18 @@ describe("TASK_DISPATCH_TOOL", () => {
     expect(actionProp.enum).toHaveLength(43);
     expect(new Set(actionProp.enum)).toEqual(new Set(Object.keys(TASK_ACTIONS)));
   });
+
+  it("advertises limit, habitatId, and status only for supported actions", () => {
+    const props = TASK_DISPATCH_TOOL.inputSchema.properties as Record<string, { description?: string }>;
+    expect(props.limit.description).toMatch(/\(action=get-events, action=get-comments\)$/);
+    expect(props.habitatId.description).toMatch(/\(action=batch-assign, action=batch-set-priority, action=batch-delete\)$/);
+    expect(props.status.description).toMatch(/; action=update\)$/);
+    for (const key of ["limit", "habitatId", "status", "offset"] as const) {
+      expect(props[key].description).not.toContain("list-in-mission");
+    }
+    expect(props.status.description).not.toMatch(/filter/i);
+    expect(props.offset.description).toContain("action=get-events, action=get-comments");
+  });
 });
 
 describe("TASK_ACTIONS", () => {
@@ -362,5 +374,17 @@ describe("TASK_ACTIONS", () => {
         text: `Unknown action: new-action. Valid actions: ${Object.keys(TASK_ACTIONS).join(", ")}`,
       }],
     });
+  });
+
+  it.each([
+    { action: "list-in-mission", args: { missionId: MISSION_ID, limit: 1 }, method: "listTasksInMission" as const, reply: { tasks: [{ id: "t-1" }, { id: "t-2" }], total: 2 }, expectedCall: [MISSION_ID] },
+    { action: "get-comments", args: { taskId: "t-1", limit: 1, offset: 2 }, method: "getTaskComments" as const, reply: { comments: [], total: 0 }, expectedCall: ["t-1", { limit: 1, offset: 2 }] },
+  ])("dispatch $action paging contract", async ({ action, args, method, reply, expectedCall }) => {
+    const client = createMockClient();
+    vi.mocked(client[method]).mockResolvedValue(reply as never);
+    const raw = await TASK_DISPATCH_HANDLER(client, { action, ...args });
+    expect(raw.isError).toBeUndefined();
+    expect(client[method]).toHaveBeenCalledWith(...expectedCall);
+    if (action === "list-in-mission") expect(JSON.parse(raw.content[0].text).tasks).toHaveLength(2);
   });
 });

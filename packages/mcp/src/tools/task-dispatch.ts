@@ -65,7 +65,7 @@ const f = {
   }),
   habitatId: field.string({
     description:
-      "Habitat UUID (action=list-in-mission, action=batch-assign, action=batch-set-priority, action=batch-delete)",
+      "Habitat UUID (action=batch-assign, action=batch-set-priority, action=batch-delete)",
   }),
   executionToken: field.string({
     description:
@@ -118,8 +118,7 @@ const f = {
     { description: "Artifact links (action=submit, action=complete)" },
   ),
   limit: field.number({
-    description:
-      "Max items to return (action=list-in-mission, action=get-events, action=get-comments)",
+    description: "Max items to return (action=get-events, action=get-comments)",
   }),
   offset: field.number({
     description: "Items to skip for pagination (action=get-events, action=get-comments)",
@@ -128,7 +127,10 @@ const f = {
   parentId: field.string({
     description: "Optional parent comment UUID to reply to (action=add-comment)",
   }),
-  status: field.string({ description: "Filter by mission status (action=list-in-mission)" }),
+  status: field.string({
+    description:
+      "Task status transition (in_progress, submitted, approved, done, failed; action=update)",
+  }),
   dependsOnTaskId: field.string({
     description: "The UUID of the task that must be completed first (action=add-dependency)",
   }),
