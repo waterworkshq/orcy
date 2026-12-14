@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   createMissionInputFromDraft,
   releaseAuthoringEnabled,
@@ -19,6 +19,11 @@ import { notify } from "../../lib/toast.js";
 import { useSessionLiveness } from "../../lib/sessionState.js";
 import { useTemplates, useCreateMission, useHabitat } from "../../lib/useHabitatData.js";
 import type { TaskPriority } from "../../types/index.js";
+
+// Tracks open Create presentations across conditional mount/unmount cycles so an
+// unmounted continuation knows whether a newer Create dialog is currently showing.
+let nextCreatePresentationId = 0;
+const openCreatePresentations = new Set<number>();
 
 interface CreateMissionFormProps {
   open: boolean;
@@ -57,6 +62,36 @@ export function CreateMissionForm({ open, onClose, habitatId }: CreateMissionFor
   } = useMissionAuthoring(open);
   const createMission = useCreateMission(habitatId);
   const isSessionActive = useSessionLiveness();
+  // A create continuation acts only for its starting presentation: "current"
+  // toasts and closes; "report-only" toasts when dismissed and nothing newer
+  // is open; "silent" suppresses both when superseded or session-retired.
+  const presentationRef = useRef<number | null>(null);
+  const [presentationToken, setPresentationToken] = useState<number | null>(null);
+  const submittingPresentationRef = useRef<number | null>(null);
+  const [submittingPresentation, setSubmittingPresentation] = useState<number | null>(null);
+  const openRef = useRef(open);
+  const mountedRef = useRef(true);
+
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    openRef.current = open;
+    if (open) {
+      const token = ++nextCreatePresentationId;
+      presentationRef.current = token;
+      openCreatePresentations.add(token);
+      setPresentationToken(token);
+      return () => {
+        mountedRef.current = false;
+        openCreatePresentations.delete(token);
+        presentationRef.current = null;
+      };
+    }
+    presentationRef.current = null;
+    setPresentationToken(null);
+    return () => {
+      mountedRef.current = false;
+    };
+  }, [open, habitatId]);
   // Feature-based habitats hide release-gate/deadline authoring (RM-6). Existing gates still display.
   const releaseMode = boardData ? releaseAuthoringEnabled(boardData) : false;
 
@@ -74,16 +109,41 @@ export function CreateMissionForm({ open, onClose, habitatId }: CreateMissionFor
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!titleReady(draft) || !columnId) return;
+    const presentation = presentationRef.current;
+    if (presentation === null || submittingPresentationRef.current === presentation) return;
+    submittingPresentationRef.current = presentation;
+    setSubmittingPresentation(presentation);
+    const continuation = () => {
+      if (!isSessionActive()) return "silent";
+      if (mountedRef.current && openRef.current && presentationRef.current === presentation) {
+        return "current";
+      }
+      for (const active of openCreatePresentations) {
+        if (active > presentation) return "silent";
+      }
+      return "report-only";
+    };
     try {
       await createMission.mutateAsync(createMissionInputFromDraft(draft, columnId, acceptanceCriteria, releaseMode));
-      if (!isSessionActive()) return;
+      const outcome = continuation();
+      if (outcome === "silent") return;
       notify.success(`Mission "${title.trim()}" created`);
-      onClose();
+      if (outcome === "current") onClose();
     } catch (err) {
-      if (!isSessionActive()) return;
+      if (continuation() === "silent") return;
       notify.error((err as Error).message);
+    } finally {
+      if (submittingPresentationRef.current === presentation) {
+        submittingPresentationRef.current = null;
+      }
+      if (mountedRef.current) {
+        setSubmittingPresentation((current) => (current === presentation ? null : current));
+      }
     }
   }
+  // Scope pending state to the submitting presentation so an abandoned create
+  // cannot leave a reopened dialog's submit button disabled/spinning.
+  const createPending = submittingPresentation !== null && submittingPresentation === presentationToken;
 
   return (
     <Dialog open={open} onClose={onClose}>
@@ -265,8 +325,8 @@ export function CreateMissionForm({ open, onClose, habitatId }: CreateMissionFor
           </Button>
           <Button
             type="submit"
-            loading={createMission.isPending}
-            disabled={createMission.isPending || !titleReady(draft)}
+            loading={createPending}
+            disabled={createPending || !titleReady(draft)}
           >
             Create Mission
           </Button>

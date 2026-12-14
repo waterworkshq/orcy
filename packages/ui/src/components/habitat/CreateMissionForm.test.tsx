@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent, cleanup, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, cleanup, waitFor, act } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import React from "react";
+import React, { useState } from "react";
 import { CreateMissionForm } from "./CreateMissionForm.js";
 
 const mockCreateFeature = vi.fn();
@@ -135,7 +135,8 @@ describe("CreateMissionForm", () => {
           }),
         );
       });
-      await waitFor(() => expect(mockNotifySuccess).toHaveBeenCalled());
+      await waitFor(() => expect(mockNotifySuccess).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(defaultProps.onClose).toHaveBeenCalledTimes(1));
     });
 
     it("invalidates RQ cache after successful creation", async () => {
@@ -195,6 +196,82 @@ describe("CreateMissionForm", () => {
 
       rerender(<CreateMissionForm {...defaultProps} />);
       expect(screen.getByPlaceholderText<HTMLInputElement>("Mission title").value).toBe("");
+    });
+  });
+
+  describe("Late continuation guard", () => {
+    async function submitAndCancel(reopen = true) {
+      let settle!: (value: unknown) => void;
+      let fail!: (reason: unknown) => void;
+      const closeSpy = vi.fn();
+      mockCreateFeature.mockImplementationOnce(
+        () => new Promise((res, rej) => { settle = res; fail = rej; }),
+      );
+      function Host() {
+        const [open, setOpen] = useState(true);
+        return (
+          <>
+            <button type="button" onClick={() => setOpen(true)}>Reopen</button>
+            {open && (
+              <CreateMissionForm
+                open={open}
+                onClose={() => { closeSpy(); setOpen(false); }}
+                habitatId="habitat-1"
+              />
+            )}
+          </>
+        );
+      }
+      render(<Host />, { wrapper: createTestWrapper() });
+      fireEvent.change(screen.getByPlaceholderText("Mission title"), { target: { value: "First mission" } });
+      fireEvent.click(screen.getByRole("button", { name: "Create Mission" }));
+      await waitFor(() => expect(mockCreateFeature).toHaveBeenCalledTimes(1));
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      closeSpy.mockClear();
+      if (reopen) {
+        fireEvent.click(screen.getByRole("button", { name: "Reopen" }));
+        fireEvent.change(screen.getByPlaceholderText("Mission title"), { target: { value: "Second draft" } });
+        const reopenedCreateButton = screen.getByRole("button", { name: "Create Mission" }) as HTMLButtonElement;
+        expect(reopenedCreateButton.disabled).toBe(false);
+        expect(reopenedCreateButton.querySelector(".animate-spin")).toBeNull();
+      }
+      return { settle, fail, closeSpy };
+    }
+
+    it("keeps a reopened dialog and second draft open when an abandoned create succeeds late", async () => {
+      const invalidateSpy = vi.spyOn(QueryClient.prototype, "invalidateQueries");
+      const { settle } = await submitAndCancel();
+      await act(async () => { settle({ feature: { id: "feat-1", title: "First mission" } }); });
+      expect(screen.getByRole("dialog", { name: "Create Mission" })).toBeTruthy();
+      expect(screen.getByPlaceholderText<HTMLInputElement>("Mission title").value).toBe("Second draft");
+      expect(mockNotifySuccess).not.toHaveBeenCalled();
+      expect(mockNotifyError).not.toHaveBeenCalled();
+      expect(mockCreateFeature).toHaveBeenCalledTimes(1);
+      await waitFor(() => {
+        expect(invalidateSpy).toHaveBeenCalledWith(expect.objectContaining({ queryKey: ["habitats", "detail", "habitat-1"] }));
+      });
+      invalidateSpy.mockRestore();
+    });
+
+    it("silences a late create failure after Cancel and reopen", async () => {
+      const { fail } = await submitAndCancel();
+      await act(async () => { fail(new Error("Server error")); });
+      expect(screen.getByRole("dialog", { name: "Create Mission" })).toBeTruthy();
+      expect(screen.getByPlaceholderText<HTMLInputElement>("Mission title").value).toBe("Second draft");
+      expect(mockNotifySuccess).not.toHaveBeenCalled();
+      expect(mockNotifyError).not.toHaveBeenCalled();
+      expect(mockCreateFeature).toHaveBeenCalledTimes(1);
+    });
+
+    it("reports a late success after Cancel without reopening", async () => {
+      const { settle, closeSpy } = await submitAndCancel(false);
+      await act(async () => { settle({ feature: { id: "feat-1", title: "First mission" } }); });
+      expect(mockNotifySuccess).toHaveBeenCalledTimes(1);
+      expect(mockNotifyError).not.toHaveBeenCalled();
+      expect(closeSpy).not.toHaveBeenCalled();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(mockCreateFeature).toHaveBeenCalledTimes(1);
     });
   });
 });
