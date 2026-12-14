@@ -110,7 +110,7 @@ export async function missionRoutes(fastify: FastifyInstance): Promise<void> {
 
         const tasks = taskRepo.getTasksByExactMissionId(mission.id);
         const { events } = missionEventRepo.getMissionEventsByMissionId(
-          request.params.missionId,
+          mission.id,
           50,
         );
         const dependencies = {

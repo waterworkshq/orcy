@@ -9,6 +9,7 @@ import { getJwtSecret } from "../middleware/jwt-verification.js";
 import { missions } from "../db/schema/index.js";
 import { createColumn } from "../repositories/column.js";
 import { createTask } from "../repositories/task.js";
+import { createMissionEvent } from "../repositories/events/event-feature.js";
 
 let app: HttpRuntimeHandle;
 let habitatId: string;
@@ -52,6 +53,7 @@ describe.each(["/api/v1", "/api"])("missionTaskScope at %s", (prefix) => {
       getDb().insert(missions).values({
         id: key, habitatId: target, columnId: column.id, title: key, createdBy: "member",
       }).run();
+      createMissionEvent({ missionId: key, actorType: "human", actorId: "member", action: "created" });
       return createTask({ missionId: key, title: key, createdBy: "member" });
     }
     const own = seed(id, other.id);
@@ -70,7 +72,13 @@ describe.each(["/api/v1", "/api"])("missionTaskScope at %s", (prefix) => {
         }
         if (suffix === "/progress" || suffix === "/tasks") expect(data.total).toBe(1);
         else expect(data.mission.progress.total).toBe(1);
-        if (suffix === "/details") expect(data.progress.total).toBe(1);
+        if (suffix === "/details") {
+          expect(data.progress.total).toBe(1);
+          expect(data.mission.id).toBe(task.missionId);
+          expect(data.events).toEqual([
+            expect.objectContaining({ missionId: task.missionId, action: "created" }),
+          ]);
+        }
       }
     }
   });
