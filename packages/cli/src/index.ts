@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { writeSync } from "node:fs";
 import { Command } from "commander";
 import { registerHabitatCommands } from "./commands/habitat.js";
 import { registerMissionCommands } from "./commands/mission.js";
@@ -51,22 +52,30 @@ registerAuthCommands(program);
 // subcommand, so `orcy habitat list --version` failed with an unknown option.
 // A command that defines its own `--version` keeps it, value or not
 // (`task update <id> --version 3`); everywhere else the flag answers like the
-// root one does.
+// root one does. `--` ends the options, so a literal `--version` after it is
+// an operand (`task add-comment <id> -- --version` posts that comment), and
+// the short `-V` is claimed only by a command that defines the short form.
 function rootVersionRequested(argv: string[]): boolean {
   let command: Command | undefined = program;
   for (const token of argv.slice(2)) {
+    if (token === "--") break;
     if (token === "--version" || token === "-V") {
-      const claims = command?.options.some((option) => option.long === "--version" || option.short === "-V");
+      const claims = command?.options.some((option) =>
+        token === "--version" ? option.long === "--version" : option.short === "-V"
+      );
+
       return !claims;
     }
     if (token.startsWith("-")) continue;
     command = command?.commands.find((child) => child.name() === token || child.aliases().includes(token)) ?? command;
   }
+
   return false;
 }
 
 if (rootVersionRequested(process.argv)) {
-  process.stdout.write(`${program.version()}\n`);
+  // A piped stdout can still hold the write when exit runs, so write it now.
+  writeSync(1, `${program.version()}\n`);
   process.exit(0);
 }
 
