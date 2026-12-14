@@ -196,7 +196,7 @@ function stubUploadXhr(opts: {
  * #631 status and readable message survive malformed JSON → "request preserves status, message and body for invalid JSON"
  * #631 a readable statusText is preferred over the status fallback → "request preserves status, message and body for invalid JSON with statusText"
  * #631 a structured 403 keeps its message, status and body → "request preserves status, message and body for structured 403"
- * #786 a qualifying 401 retires the session through the registered recovery → "notifies recovery once for active-session 401 TOKEN_EXPIRED across request, requestBlob, and uploadFile"
+ * #786 a qualifying 401 retires the session through the registered recovery → "notifies recovery once per qualifying request across request, requestBlob, and uploadFile"
  */
 
 /**
@@ -313,7 +313,7 @@ describe("transport.uploadFile", () => {
 });
 
 describe("transport session expiration recovery seam", () => {
-  it("notifies recovery once for active-session 401 TOKEN_EXPIRED across request, requestBlob, and uploadFile", async () => {
+  it("notifies recovery once per qualifying request across request, requestBlob, and uploadFile", async () => {
     // Retiring the session clears the credential, as the production logout
     // boundary does, so each helper is given a fresh session to retire.
     const retireSession = vi.fn(() => {
