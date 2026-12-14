@@ -231,6 +231,7 @@ export function getRelevantInsights(
     .select()
     .from(projectInsights)
     .where(where)
+    .orderBy(sql`rowid`)
     .limit(limit)
     .offset(offset)
     .all();

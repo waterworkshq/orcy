@@ -4395,7 +4395,7 @@ Create a project insight. Typically promoted from a high-value signal.
 
 ### GET /habitats/:habitatId/insights
 
-List project insights for a habitat. Optionally filter by relevance tags.
+List project insights for a habitat. Optionally filter by relevance tags. When `tags` is supplied, matching active insights are listed in insertion order.
 
 **Auth:** `agentOrHumanAuth`
 
