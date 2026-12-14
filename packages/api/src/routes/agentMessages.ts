@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
+import { z } from 'zod';
 import * as agentMessageRepo from '../repositories/agentMessage.js';
 import * as agentRepo from '../repositories/agent.js';
 import { sseBroadcaster } from '../sse/broadcaster.js';
@@ -10,6 +11,23 @@ import { applyDeclaredAuthPolicies } from "../authPolicy.js";
 export function requireSelfAgent(request: FastifyRequest, agentId: string): boolean {
   return request.agent?.id === agentId;
 }
+
+const agentMessagesPagingSchema = z.object({
+  limit: z
+    .string()
+    .regex(/^\d+$/)
+    .transform(Number)
+    .pipe(z.number().int().min(1).max(100))
+    .optional()
+    .default(50),
+  offset: z
+    .string()
+    .regex(/^\d+$/)
+    .transform(Number)
+    .pipe(z.number().int().min(0).max(Number.MAX_SAFE_INTEGER))
+    .optional()
+    .default(0),
+});
 
 export async function agentMessageRoutes(fastify: FastifyInstance): Promise<void> {
   applyDeclaredAuthPolicies(fastify);
@@ -105,12 +123,16 @@ export async function agentMessageRoutes(fastify: FastifyInstance): Promise<void
       }
 
       const query = request.query as { unreadOnly?: string; taskId?: string; limit?: string; offset?: string };
+      const paging = agentMessagesPagingSchema.safeParse(request.query ?? {});
+      if (!paging.success) {
+        throw badRequest('Validation failed', paging.error.flatten());
+      }
 
       const result = agentMessageRepo.getMessagesByAgent(agentId, {
         unreadOnly: query.unreadOnly === 'true',
         taskId: query.taskId,
-        limit: query.limit ? parseInt(query.limit, 10) : undefined,
-        offset: query.offset ? parseInt(query.offset, 10) : undefined,
+        limit: paging.data.limit,
+        offset: paging.data.offset,
       });
 
       const unreadCount = agentMessageRepo.getUnreadCount(agentId);

@@ -70,6 +70,23 @@ const manualRunSchema = z
   })
   .strict();
 
+const runsListQuerySchema = z.object({
+  limit: z
+    .string()
+    .regex(/^\d+$/)
+    .transform(Number)
+    .pipe(z.number().int().min(1).max(200))
+    .optional()
+    .default(50),
+  offset: z
+    .string()
+    .regex(/^\d+$/)
+    .transform(Number)
+    .pipe(z.number().int().min(0).max(Number.MAX_SAFE_INTEGER))
+    .optional()
+    .default(0),
+});
+
 export async function automationRoutes(fastify: FastifyInstance): Promise<void> {
   applyDeclaredAuthPolicies(fastify);
 
@@ -411,12 +428,17 @@ export async function automationRoutes(fastify: FastifyInstance): Promise<void> 
     { config: { authPolicy: "local_actor" } },
     async (request, _reply) => {
       const { ruleId } = request.params;
-      const limit = request.query.limit ? Number(request.query.limit) : 50;
-      const offset = request.query.offset ? Number(request.query.offset) : 0;
       const rule = ruleRepo.getAutomationRuleById(ruleId);
       if (!rule) throw notFound("Rule not found");
       await authorizeRuleAccess(request, rule);
-      const result = runRepo.listRunsByRule(ruleId, { limit, offset });
+      const parsed = runsListQuerySchema.safeParse(request.query ?? {});
+      if (!parsed.success) {
+        throw badRequest("Validation failed", parsed.error.flatten());
+      }
+      const result = runRepo.listRunsByRule(ruleId, {
+        limit: parsed.data.limit,
+        offset: parsed.data.offset,
+      });
       if (request.agent) {
         return { runs: result.runs.map(projectRunForAgent), total: result.total };
       }
@@ -430,12 +452,17 @@ export async function automationRoutes(fastify: FastifyInstance): Promise<void> 
     { preHandler: [requireHabitatAccess], config: { authPolicy: "local_actor" } },
     async (request, _reply) => {
       const { habitatId } = request.params;
-      const limit = request.query.limit ? Number(request.query.limit) : 50;
-      const offset = request.query.offset ? Number(request.query.offset) : 0;
       if (request.agent) {
         assertAgentWorkGate(request.agent.id, habitatId);
       }
-      const result = runRepo.listRunsByHabitat(habitatId, { limit, offset });
+      const parsed = runsListQuerySchema.safeParse(request.query ?? {});
+      if (!parsed.success) {
+        throw badRequest("Validation failed", parsed.error.flatten());
+      }
+      const result = runRepo.listRunsByHabitat(habitatId, {
+        limit: parsed.data.limit,
+        offset: parsed.data.offset,
+      });
       if (request.agent) {
         return { runs: result.runs.map(projectRunForAgent), total: result.total };
       }

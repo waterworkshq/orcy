@@ -68,6 +68,23 @@ const deliveryMonitorQuerySchema = z.object({
   limit: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(1).max(100)).optional(),
 });
 
+const recipientListQuerySchema = z.object({
+  limit: z
+    .string()
+    .regex(/^\d+$/)
+    .transform(Number)
+    .pipe(z.number().int().min(1).max(200))
+    .optional()
+    .default(50),
+  offset: z
+    .string()
+    .regex(/^\d+$/)
+    .transform(Number)
+    .pipe(z.number().int().min(0).max(Number.MAX_SAFE_INTEGER))
+    .optional()
+    .default(0),
+});
+
 /**
  * The authenticated recipient principal. `request.agent` wins when the
  * caller presented an agent API key (policy `local_actor`); otherwise the
@@ -100,11 +117,13 @@ export async function notificationRoutes(fastify: FastifyInstance): Promise<void
     async (request, _reply) => {
       const { habitatId } = request.params;
       const principal = requestPrincipal(request);
-      const limit = request.query.limit ? Number(request.query.limit) : 50;
-      const offset = request.query.offset ? Number(request.query.offset) : 0;
+      const parsed = recipientListQuerySchema.safeParse(request.query ?? {});
+      if (!parsed.success) {
+        throw badRequest("Validation failed", parsed.error.flatten());
+      }
       const result = deliveryRepo.getActiveInbox(habitatId, principal.type, principal.id, {
-        limit,
-        offset,
+        limit: parsed.data.limit,
+        offset: parsed.data.offset,
       });
       return result;
     },
@@ -119,11 +138,13 @@ export async function notificationRoutes(fastify: FastifyInstance): Promise<void
     async (request, _reply) => {
       const { habitatId } = request.params;
       const principal = requestPrincipal(request);
-      const limit = request.query.limit ? Number(request.query.limit) : 50;
-      const offset = request.query.offset ? Number(request.query.offset) : 0;
+      const parsed = recipientListQuerySchema.safeParse(request.query ?? {});
+      if (!parsed.success) {
+        throw badRequest("Validation failed", parsed.error.flatten());
+      }
       const result = deliveryRepo.getDeliveryHistory(habitatId, principal.type, principal.id, {
-        limit,
-        offset,
+        limit: parsed.data.limit,
+        offset: parsed.data.offset,
       });
       return result;
     },

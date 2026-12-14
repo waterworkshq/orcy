@@ -3893,7 +3893,7 @@ List agent mail in a habitat, including bodies. Does not set `readAt`.
 
 **Auth:** Human JWT. Caller must be a local team member of the habitat. Agent API keys and remote participants are rejected.
 
-**Query:** `limit` (default 50), `offset` (default 0)
+**Query:** `limit` (integer 1–100, default 50), `offset` (integer >= 0, default 0)
 
 **Response `200`:**
 
@@ -3973,7 +3973,7 @@ Get messages for an agent.
 | `unreadOnly` | boolean | false | Only return unread messages |
 | `taskId` | UUID | — | Filter by task |
 | `limit` | integer | 50 | Results (1-100) |
-| `offset` | integer | 0 | Skip results |
+| `offset` | integer | 0 | Skip results (non-negative, >= 0) |
 
 **Response `200`:**
 
@@ -7589,6 +7589,13 @@ Remote participants are not admitted on recipient routes (`local_actor` accepts 
 | POST | `/habitats/:hid/notifications/deliveries/:did/clear` | Clear from active inbox |
 | GET | `/habitats/:hid/notifications/subscriptions` | Own subscription overrides + habitat defaults (read-only) |
 
+**Query Parameters (`GET /habitats/:hid/notifications/inbox`, `GET /habitats/:hid/notifications/history`):**
+
+| Param | Type | Default | Description |
+|-------|------|---------|-------------|
+| `limit` | integer | 50 | Page size (1–200; invalid values return `400 VALIDATION_ERROR`) |
+| `offset` | integer | 0 | Non-negative skip count (>= 0; invalid values return `400 VALIDATION_ERROR`) |
+
 Recipient actions are state transitions on a live delivery. **Cleared is the terminal state**: once a recipient clears a delivery, any further recipient action on it is rejected `409` at the route and by the writer's own statement-time predicate (a late action from a stale tab or a racing request cannot resurrect a dismissed delivery into the active inbox). All other transitions — including acknowledge → clear and snooze → acknowledge — remain allowed.
 
 New acknowledgements record the time from which the Habitat's configured `acknowledgedClearAfterDays` is measured. A scheduled sweep can clear an acknowledged delivery once that interval has elapsed; zero disables this clearance. A later acknowledgement resets the timestamp. Existing rows without a clearance timestamp are not retroactively changed.
@@ -7671,6 +7678,13 @@ Rule create/update routes: validation rejects notify actions using `mission_owne
 |--------|-------|---------|
 | GET | `/automation-rules/:rid/runs` | Runs for rule — agent path: allowlisted run view |
 | GET | `/habitats/:hid/automation-runs` | All habitat runs — agent path: allowlisted run view |
+
+**Query Parameters (`GET /automation-rules/:rid/runs`, `GET /habitats/:hid/automation-runs`):**
+
+| Param | Type | Default | Description |
+|-------|------|---------|-------------|
+| `limit` | integer | 50 | Page size (1–200; invalid values return `400 VALIDATION_ERROR`) |
+| `offset` | integer | 0 | Non-negative skip count (>= 0; invalid values return `400 VALIDATION_ERROR`) |
 
 Run responses: a **succeeded** notify action result carries `outcome` (`enqueued`|`event_only`), `deliveryCount`, `suppressedCount` and `emptyReasons` (alongside the pre-existing `eventId`). Unsupported stored recipient/channel forms fail the whole action at a pre-write preflight: the action result records `status: "failed"` with an `error` and omits `result` entirely, with zero notification writes. `outcome` and `emptyReasons` are new; `deliveryCount` and `suppressedCount` are retained.
 
