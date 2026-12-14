@@ -288,8 +288,10 @@ describe("API endpoint prompt cancellation", () => {
 
     await runCli([], "Installation complete");
 
-    expect(state.promptOutput).toContain(message);
-    expect(state.promptOutput.match(/API port\?/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
+    const output = state.promptOutput;
+    const errorIndex = output.indexOf(message);
+    expect(errorIndex).toBeGreaterThanOrEqual(0);
+    expect(output.indexOf("API port?", errorIndex)).toBeGreaterThan(errorIndex);
     expect(state.journalIntents[0]?.apiConfig).toEqual({
       port: 5050,
       host: "127.0.0.1",
