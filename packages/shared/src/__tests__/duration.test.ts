@@ -15,6 +15,17 @@ describe("parseDurationWindow", () => {
     expect(parseDurationWindow("7 fortnights", now)).toBeNull();
   });
 
+  it.each(["10000000000 days", "9999999999 weeks", "99999999999999999999999999 seconds"])(
+    "returns null when %s is beyond the Date range",
+    (input) => {
+      expect(parseDurationWindow(input, now)).toBeNull();
+    },
+  );
+
+  it("returns now for a zero duration", () => {
+    expect(parseDurationWindow("0 days", now)).toBe(now.toISOString());
+  });
+
   it.each([
     ["7 days", 7 * 24 * 60 * 60_000],
     ["30 days", 30 * 24 * 60 * 60_000],
