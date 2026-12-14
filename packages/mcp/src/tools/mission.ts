@@ -256,8 +256,9 @@ export async function missionCreateTask(
     estimatedMinutes?: number;
   },
 ) {
+  const attemptKey = randomUUID();
   const publication = await client.publishTaskInMission(args.missionId, {
-    attemptKey: randomUUID(),
+    attemptKey,
     title: args.title,
     ...(args.description !== undefined && { description: args.description }),
     ...(args.priority !== undefined && { priority: args.priority }),
@@ -267,10 +268,28 @@ export async function missionCreateTask(
     }),
     ...(args.estimatedMinutes !== undefined && { estimatedMinutes: args.estimatedMinutes }),
   });
-  if (publication.taskId === undefined) {
+  if (!publication.taskId) {
     throw new Error(`Task publication ${publication.attemptId} completed without a task id`);
   }
-  return client.getTask(publication.taskId);
+  // Publication already committed this Task; preserve its receipt instead of
+  // turning a failed follow-up read into a tool error.
+  try {
+    return await client.getTask(publication.taskId);
+  } catch {
+    return {
+      outcome: publication.outcome,
+      attemptId: publication.attemptId,
+      taskId: publication.taskId,
+      attemptKey,
+      ...(publication.recovering !== undefined && { recovering: publication.recovering }),
+      ...(publication.recoveringState !== undefined && {
+        recoveringState: publication.recoveringState,
+      }),
+      message: publication.recovering
+        ? "Task committed and is still recovering, and the follow-up task lookup failed. Do not retry create-in-mission (which generates a new key and creates a duplicate); check taskId or list-in-mission once recovery settles."
+        : "Task committed, but the follow-up task lookup failed. Do not retry create-in-mission (which generates a new key and creates a duplicate); inspect the committed task using taskId.",
+    };
+  }
 }
 
 /**
