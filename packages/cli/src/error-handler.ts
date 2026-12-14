@@ -69,7 +69,11 @@ export function withErrorHandling<T extends AsyncActionHandler>(fn: T): T {
       await fn(...args);
     } catch (err) {
       if (reportUncertainWrite(err)) return;
-      writeSync(2, `${formatError(err)}\n`);
+      try {
+        writeSync(2, `${formatError(err)}\n`);
+      } catch {
+        // stderr is closed or its reader is gone; still fail the command.
+      }
       process.exit(1);
     }
   }) as T;

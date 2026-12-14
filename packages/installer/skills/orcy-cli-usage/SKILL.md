@@ -627,7 +627,7 @@ It checks:
 
 ### Common Errors
 
-Failed CLI commands write their formatted diagnostic to stderr synchronously and exit with status 1, so a piped stderr receives the full message.
+Commands that fail inside the CLI's error wrapper write their formatted diagnostic to stderr synchronously and exit with status 1, so a piped stderr receives the full message.
 
 ```
 # Server not running
