@@ -24,7 +24,7 @@ vi.mock("../../../lib/toast.js", () => ({
 }));
 
 vi.mock("../../ui/NumberField.js", () => ({
-  NumberField: ({ label, value, onChange, id }: any) => (
+  NumberField: ({ label, value, onChange, id, error }: any) => (
     <div>
       <label htmlFor={id}>{label}</label>
       <input
@@ -33,6 +33,7 @@ vi.mock("../../ui/NumberField.js", () => ({
         value={value}
         onChange={(e: any) => onChange(e.target.value)}
       />
+      {error && <p data-testid={`error-${id}`}>{error}</p>}
     </div>
   ),
 }));
@@ -149,6 +150,62 @@ describe("TriageSettingsTab", () => {
       }),
     );
     expect(mockNotifySuccess).toHaveBeenCalled();
+  });
+
+  it.each([
+    { name: "cleared field", value: "" },
+    { name: "above every maximum", value: "999999" },
+    { name: "below every minimum", value: "-1" },
+    { name: "fractional value", value: "2.5" },
+  ])("blocks save with inline feedback for a $name on every numeric field", async ({ value }) => {
+    mockUpdate.mockResolvedValue({ habitat: { id: "hab-1", triageSettings: defaultSettings } });
+    const ref = createRef<TriageSettingsTabHandle>();
+    const { container } = render(
+      <TriageSettingsTab
+        ref={ref}
+        habitatId="hab-1"
+        boardTriageSettings={defaultSettings}
+        onUpdate={mockOnUpdate}
+        onSavingChange={mockOnSavingChange}
+      />,
+    );
+    const fields = Array.from(
+      container.querySelectorAll<HTMLInputElement>('[data-testid^="field-"]'),
+    );
+    expect(fields.length).toBeGreaterThanOrEqual(4);
+    for (const field of fields) {
+      const fieldId = (field.getAttribute("data-testid") ?? "").replace(/^field-/, "");
+      const originalValue = field.value;
+      fireEvent.change(field, { target: { value } });
+      await ref.current!.save();
+      expect(mockUpdate).not.toHaveBeenCalled();
+      await waitFor(() =>
+        expect(screen.getByTestId(`error-${fieldId}`).textContent).toBeTruthy(),
+      );
+      fireEvent.change(field, { target: { value: originalValue } });
+    }
+  });
+
+  it("sends a valid edit as a number", async () => {
+    mockUpdate.mockResolvedValue({ habitat: { id: "hab-1", triageSettings: defaultSettings } });
+    const ref = createRef<TriageSettingsTabHandle>();
+    render(
+      <TriageSettingsTab
+        ref={ref}
+        habitatId="hab-1"
+        boardTriageSettings={defaultSettings}
+        onUpdate={mockOnUpdate}
+        onSavingChange={mockOnSavingChange}
+      />,
+    );
+    fireEvent.change(screen.getByTestId("field-triage-min-cluster"), { target: { value: "5" } });
+    await ref.current!.save();
+    expect(mockUpdate).toHaveBeenCalledWith(
+      "hab-1",
+      expect.objectContaining({
+        triageSettings: expect.objectContaining({ minClusterSize: 5 }),
+      }),
+    );
   });
 
   it("surfaces error on save failure", async () => {
