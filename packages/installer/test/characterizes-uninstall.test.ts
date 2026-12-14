@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import fs from "node:fs";
 import "./helpers/setup.js";
 import {
@@ -39,7 +39,14 @@ describe("uninstall", () => {
     const targetPath = createdEntry!.path;
     expect(fs.existsSync(targetPath)).toBe(true);
 
+    const logs: string[] = [];
+    const logSpy = vi.spyOn(console, "log").mockImplementation(((...args: unknown[]) => {
+      logs.push(args.join(" "));
+    }) as typeof console.log);
     await uninstallAll(ctx);
+    logSpy.mockRestore();
+    const completions = logs.filter((line) => line.includes("Uninstall complete."));
+    expect(completions, "successful uninstall still claims completion once").toHaveLength(1);
 
     // B1 pin: the recorded dir is removed (file-removal path runs).
     expect(fs.existsSync(targetPath), "recorded created dir removed on uninstall").toBe(false);

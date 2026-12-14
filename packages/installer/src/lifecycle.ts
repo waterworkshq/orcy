@@ -652,11 +652,12 @@ export async function uninstallAll(
   if (!hadFailure) {
     const manifestPath = path.join(ctx.orcyHome, "install-manifest.json");
     if (fs.existsSync(manifestPath)) fs.unlinkSync(manifestPath);
+    // Claim completion only when nothing failed; the failure branch names the retry.
+    console.log("    Uninstall complete.");
   } else {
     console.log("    Some entries could not be removed. Manifest preserved for retry.");
   }
 
-  console.log("    Uninstall complete.");
   return { hadFailure, agentDeletion, blockedCode };
 }
 

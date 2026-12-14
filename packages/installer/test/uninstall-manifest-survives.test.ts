@@ -50,7 +50,15 @@ describe("P2.3 (B4): manifest survives partial uninstall failure", () => {
     }) as typeof fs.rmSync);
 
     // 4. Uninstall — should warn and continue, NOT delete the manifest.
+    const logs: string[] = [];
+    const logSpy = vi.spyOn(console, "log").mockImplementation(((...args: unknown[]) => {
+      logs.push(args.join(" "));
+    }) as typeof console.log);
     await uninstallAll(getContext());
+    logSpy.mockRestore();
+    const output = logs.join("\n");
+    expect(output, "no completion claim after a failed removal").not.toContain("Uninstall complete.");
+    expect(output, "retry guidance still printed").toContain("Manifest preserved for retry.");
 
     // 5. Manifest survives so the user can retry.
     expect(
