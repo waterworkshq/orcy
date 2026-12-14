@@ -111,7 +111,10 @@ orcy mission list <habitatId>
 orcy mission list <habitatId> --status in_progress
 orcy mission list <habitatId> --priority high --limit 10
 orcy mission list <habitatId> --is-archived
+orcy mission list <habitatId> --is-archived --limit 100 --offset 100
 ```
+
+A page holds at most 100 Missions; use `--offset` to advance through the rest.
 
 ### Create Mission
 
