@@ -32,6 +32,10 @@ function makeRepo() {
       '  mkdir -p "packages/$name/dist/types" || exit 1',
       '  touch "packages/$name/dist/index.d.ts" "packages/$name/dist/types/index.js" "packages/$name/dist/types/index.d.ts"',
       'fi',
+      'if [ "$name" = "cli" ]; then',
+      '  mkdir -p "packages/$name/dist/commands" || exit 1',
+      '  touch "packages/$name/dist/index.d.ts" "packages/$name/dist/commands/habitat.js" "packages/$name/dist/commands/habitat.d.ts"',
+      'fi',
       "",
     ].join("\n"),
   );
@@ -156,6 +160,41 @@ test("reuses emitted API modules and rebuilds when a transitive module is missin
       `${root}|pnpm --filter @orcy/api build --noEmitOnError`,
     ]);
   });
+});
+
+test("reuses emitted CLI modules and rebuilds when a command module is missing", () => {
+  const cliBuild = (root) => `${root}|pnpm --filter @orcy/cli build --noEmitOnError`;
+  for (const { state, output, verifyRestored } of [
+    { state: "cold output", output: "none", verifyRestored: false },
+    { state: "partial output", output: "partial", verifyRestored: false },
+    { state: "complete output", output: "complete", verifyRestored: false },
+    { state: "partial module restored", output: "partial", verifyRestored: true },
+  ]) {
+    inRepo((root) => {
+      const source = join(root, "packages/cli/src");
+      const dist = join(root, "packages/cli/dist");
+      if (output !== "none") {
+        markBuilt(root, "cli");
+        writeFileSync(join(dist, "index.d.ts"), "export {};\n");
+      }
+      mkdirSync(join(source, "commands"), { recursive: true });
+      writeFileSync(join(source, "index.ts"), "export {};\n");
+      writeFileSync(join(source, "commands/habitat.ts"), "export {};\n");
+      if (output === "complete") {
+        mkdirSync(join(dist, "commands"), { recursive: true });
+        for (const entry of ["commands/habitat.js", "commands/habitat.d.ts"]) {
+          writeFileSync(join(dist, entry), "export {};\n");
+        }
+      }
+
+      withFakeCorepack(root, () => {
+        ensureWorkspaceBuild(root, "cli");
+        if (verifyRestored) ensureWorkspaceBuild(root, "cli");
+      });
+      const expected = output === "complete" ? [] : [cliBuild(root)];
+      assert.deepEqual(buildsRequested(root), expected, state);
+    });
+  }
 });
 
 test("a failed build throws and stops before the next package", () => {

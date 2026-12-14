@@ -20,7 +20,7 @@ import { relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const REPO_ROOT = fileURLToPath(new URL("..", import.meta.url));
-const REQUIRES_SOURCE_OUTPUT = new Set(["shared", "daemon", "api"]);
+const REQUIRES_SOURCE_OUTPUT = new Set(["shared", "daemon", "api", "cli"]);
 const SHARED_EXPORTS = ["index.js", "index.d.ts", "types/index.js", "types/index.d.ts"];
 
 function hasSourceOutput(sourceDir, distDir) {
