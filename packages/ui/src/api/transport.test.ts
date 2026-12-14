@@ -314,8 +314,8 @@ describe("transport.uploadFile", () => {
 
 describe("transport session expiration recovery seam", () => {
   it("notifies recovery once for active-session 401 TOKEN_EXPIRED across request, requestBlob, and uploadFile", async () => {
-    // Retiring the session clears the credential and replaces the session object,
-    // so only the first qualifying response can reach the recovery callback.
+    // Retiring the session clears the credential, as the production logout
+    // boundary does, so each helper is given a fresh session to retire.
     const retireSession = vi.fn(() => {
       localStorage.removeItem("orcy_token");
     });
@@ -331,8 +331,13 @@ describe("transport session expiration recovery seam", () => {
     try {
       fetchMock.mockReturnValue(jsonErr({ error: "Token expired", code: "TOKEN_EXPIRED" }, 401));
       await expect(request("/habitats")).rejects.toMatchObject({ status: 401 });
-      await expect(requestBlob("/attachments/1/download")).rejects.toMatchObject({ status: 401 });
+      expect(retireSession).toHaveBeenCalledTimes(1);
 
+      localStorage.setItem("orcy_token", TOKEN);
+      await expect(requestBlob("/attachments/1/download")).rejects.toMatchObject({ status: 401 });
+      expect(retireSession).toHaveBeenCalledTimes(2);
+
+      localStorage.setItem("orcy_token", TOKEN);
       stubUploadXhr({
         status: 401,
         responseText: JSON.stringify({ error: "Session expired. Sign in again.", code: "TOKEN_EXPIRED" }),
@@ -340,8 +345,7 @@ describe("transport session expiration recovery seam", () => {
       await expect(uploadFile("/attachments", new File(["x"], "f.txt"))).rejects.toMatchObject({
         status: 401,
       });
-
-      expect(retireSession).toHaveBeenCalledTimes(1);
+      expect(retireSession).toHaveBeenCalledTimes(3);
 
       // Inactive originating session must not retire across request, requestBlob, or uploadFile
       retireSession.mockClear();
