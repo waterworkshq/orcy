@@ -186,8 +186,7 @@ export async function remoteWebhookRoutes(fastify: FastifyInstance): Promise<voi
       });
       if (!row) throw notFound("Webhook endpoint not found");
       if (body.url && body.url !== existing.url) {
-        row = endpointRepo.disableRemoteWebhookEndpoint(request.params.endpointId);
-        if (!row) throw notFound("Webhook endpoint not found");
+        row = endpointRepo.disableRemoteWebhookEndpoint(request.params.endpointId) ?? row;
         forgetEndpointPlaintextSecret(request.params.endpointId);
       }
       return toView(row);
