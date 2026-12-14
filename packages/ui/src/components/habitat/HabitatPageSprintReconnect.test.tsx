@@ -168,9 +168,9 @@ function installServer(initial: SprintState) {
     holdSprintReads: () => {
       holdingSprintReads = true;
     },
-    releaseSprintReads: () => {
+    releaseSprintReads: (fromIndex = 0) => {
       holdingSprintReads = false;
-      heldReleasers.splice(0).forEach((release) => release());
+      heldReleasers.splice(fromIndex).forEach((release) => release());
     },
   };
 }
@@ -268,6 +268,7 @@ it("still refreshes after a normally delivered sprint.completed event (control)"
   await renderOpenPanel();
   await waitFor(() => expect(Stream.instances).toHaveLength(1));
   const listBefore = fetches(sprintListPath);
+  const activeBefore = fetches(activeSprintPath);
 
   state.sprint = { ...state.sprint, status: "completed" };
   act(() =>
@@ -277,8 +278,53 @@ it("still refreshes after a normally delivered sprint.completed event (control)"
     }),
   );
 
-  await waitFor(() => expect(fetches(sprintListPath)).toBeGreaterThan(listBefore));
+  await waitFor(() => {
+    expect(fetches(sprintListPath)).toBe(listBefore + 1);
+    expect(fetches(activeSprintPath)).toBe(activeBefore + 1);
+  });
   await waitFor(() =>
     expect(screen.queryByRole("button", { name: "Complete sprint Sprint Alpha" })).toBeNull(),
   );
+  expect(fetches(sprintListPath)).toBe(listBefore + 1);
+  expect(fetches(activeSprintPath)).toBe(activeBefore + 1);
+});
+
+it("does not let a pre-event held Sprint read satisfy a delivered sprint.completed invalidation", async () => {
+  const { state, fetches, holdSprintReads, releaseSprintReads } = installServer(makeSprint("active"));
+  holdSprintReads();
+  localStorage.setItem("orcy_token", "synthetic");
+  history.replaceState({}, "", "/habitats/h1");
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: /Open sprint management/ }));
+  await waitFor(() => expect(Stream.instances).toHaveLength(1));
+  await waitFor(() => {
+    expect(fetches(sprintListPath)).toBe(1);
+    expect(fetches(activeSprintPath)).toBe(1);
+  });
+
+  state.sprint = { ...state.sprint, status: "completed" };
+  act(() =>
+    Stream.instances[0].message({
+      type: "sprint.completed",
+      data: { sprintId: "sprint-1", habitatId: "h1" },
+    }),
+  );
+
+  await waitFor(() => {
+    expect(fetches(sprintListPath)).toBe(2);
+    expect(fetches(activeSprintPath)).toBe(2);
+  });
+
+  releaseSprintReads(2);
+  await screen.findByText("Completed");
+  expect(screen.queryByRole("button", { name: "Complete sprint Sprint Alpha" })).toBeNull();
+
+  releaseSprintReads();
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 0));
+  });
+  expect(screen.getByText("Completed")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Complete sprint Sprint Alpha" })).toBeNull();
+  expect(fetches(sprintListPath)).toBe(2);
+  expect(fetches(activeSprintPath)).toBe(2);
 });

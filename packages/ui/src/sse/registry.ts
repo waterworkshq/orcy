@@ -348,8 +348,15 @@ async function cancelAffectedQueries(
 
 const sprintServerHandler = defineSSEHandler<SSEEventType>({
   server: ({ event, queryClient, subscriptionHabitatId }) => {
-    queryClient.invalidateQueries({ queryKey: queryKeys.sprints.list(subscriptionHabitatId) });
-    queryClient.invalidateQueries({ queryKey: queryKeys.sprints.active(subscriptionHabitatId) });
+    // Cancel in-flight data-less Sprint reads before invalidating so a pre-event
+    // request cannot satisfy the refresh after the event arrives.
+    for (const queryKey of [
+      queryKeys.sprints.list(subscriptionHabitatId),
+      queryKeys.sprints.active(subscriptionHabitatId),
+    ]) {
+      void queryClient.cancelQueries({ queryKey });
+      void queryClient.invalidateQueries({ queryKey });
+    }
     queryClient.invalidateQueries({ queryKey: queryKeys.missions.list(subscriptionHabitatId) });
     queryClient.invalidateQueries({
       queryKey: queryKeys.habitats.detail(subscriptionHabitatId),
