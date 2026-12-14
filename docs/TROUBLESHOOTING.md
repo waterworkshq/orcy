@@ -731,7 +731,7 @@ All API errors follow this format:
 | 409 | `CONFLICT` | State conflict (task already claimed, version mismatch) |
 | 429 | `RATE_LIMITED` | Rate limit exceeded |
 | 500 | `INTERNAL_ERROR` | Unexpected server error |
-| 503 | `SERVICE_UNAVAILABLE` | Service unavailable |
+| 503 | `SERVICE_UNAVAILABLE` | Service unavailable (shared helper's code — some 503s carry specific codes) |
 
 ### Validation Error Details
 
