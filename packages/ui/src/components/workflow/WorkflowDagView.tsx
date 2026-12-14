@@ -1,4 +1,4 @@
-import React, { useId, useState, useMemo } from "react";
+import React, { useId, useState, useMemo, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { Button } from "../ui/Button.js";
@@ -171,6 +171,28 @@ export function WorkflowDagView({ missionId, tasks, isAdmin }: WorkflowDagViewPr
     });
   }, [data, taskMap]);
 
+  const readOutcome = error ? classifyWorkflowReadError(error) : "failed";
+  const [withheldMissionIds, setWithheldMissionIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  useEffect(() => {
+    if (!error && data) {
+      setWithheldMissionIds((prev) => {
+        if (!prev.has(missionId)) return prev;
+        const next = new Set(prev);
+        next.delete(missionId);
+        return next;
+      });
+    } else if (error && data && readOutcome !== "failed") {
+      setWithheldMissionIds((prev) => {
+        if (prev.has(missionId)) return prev;
+        const next = new Set(prev);
+        next.add(missionId);
+        return next;
+      });
+    }
+  }, [error, data, readOutcome, missionId]);
+
   if (isLoading) {
     return (
       <div className="flex items-center justify-center p-8 text-sm text-muted-foreground">
@@ -179,8 +201,12 @@ export function WorkflowDagView({ missionId, tasks, isAdmin }: WorkflowDagViewPr
     );
   }
 
-  if (error || !data) {
-    const outcome = error ? classifyWorkflowReadError(error) : "failed";
+  const keepGraphOnRefreshFailure = Boolean(
+    error && data && readOutcome === "failed" && !withheldMissionIds.has(missionId),
+  );
+
+  if ((error && !keepGraphOnRefreshFailure) || !data) {
+    const outcome = readOutcome;
 
     if (outcome === "absent") {
       return (
@@ -232,6 +258,27 @@ export function WorkflowDagView({ missionId, tasks, isAdmin }: WorkflowDagViewPr
 
   return (
     <div data-testid="workflow-dag-view" className="relative">
+      {keepGraphOnRefreshFailure && (
+        <div
+          data-testid="workflow-dag-refresh-error"
+          role="alert"
+          className="mb-3 flex items-center gap-2 text-sm text-muted-foreground"
+        >
+          <span>
+            Failed to refresh workflow:{" "}
+            {error instanceof Error ? error.message : "unknown error"}
+          </span>
+          <Button
+            variant="outline"
+            size="sm"
+            loading={isFetching}
+            onClick={() => void refetch()}
+            data-testid="workflow-dag-retry"
+          >
+            Retry
+          </Button>
+        </div>
+      )}
       <div className="mb-3 flex items-center justify-between">
         <h3 className="text-sm font-semibold">
           Workflow DAG
