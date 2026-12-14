@@ -98,6 +98,30 @@ describe("built CLI entry", () => {
     }
   });
 
+  it("gives a subcommand its own --version while the root flag still reports the CLI version", async () => {
+    requests.length = 0;
+    const update = await run("task", "update", "task-1", "--description", "d", "--version", "3");
+    expect(update.code, update.stderr).toBe(0);
+    expect(requests.at(-1)).toEqual({
+      method: "PATCH",
+      url: "/api/tasks/task-1",
+      body: { description: "d", version: 3 },
+    });
+
+    const trigger = await run("triage", "release-trigger", "habitat-test", "--version", "v0.24.0");
+    expect(trigger.code, trigger.stderr).toBe(0);
+    expect(requests.at(-1)).toEqual({
+      method: "POST",
+      url: "/api/triage/release-trigger",
+      body: { habitatId: "habitat-test", version: "v0.24.0", detectedBy: "cli" },
+    });
+
+    const root = await run("--version");
+    expect(root.code).toBe(0);
+    expect(root.stdout.trim()).toBe("1.0.0");
+    requests.length = 0;
+  });
+
   it("runs an unrelated command through argument handling", async () => {
     const result = await run("task", "list-in-mission", "mission-test");
     expect(result.code, result.stderr).toBe(0);

@@ -21,6 +21,15 @@ const program = new Command();
 
 program.name("orcy").description("Orcy — orchestrate your AI fleet").version("1.0.0");
 
+// `program.version()` registers `--version` on the root command, and commander
+// answered it before a subcommand could read its own: `orcy task update <id>
+// --version 3` printed the CLI version and exited, and `orcy triage
+// release-trigger --version v0.24.0` never triggered (#831). Positional options
+// bind each flag to the command it follows, so both subcommands keep the flag
+// their help, skill and tests document, and the root `orcy --version` still
+// prints the CLI version.
+program.enablePositionalOptions();
+
 registerHabitatCommands(program);
 registerMissionCommands(program);
 registerTaskCommands(program);
