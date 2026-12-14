@@ -629,4 +629,24 @@ describe("WorkflowDagView", () => {
     expect(screen.queryByTestId("workflow-dag-view")).toBeNull();
     expect(screen.queryByTestId("workflow-dag-refresh-error")).toBeNull();
   });
+
+  it("keeps the recovered graph on a failed refetch after a successful read clears the latch", async () => {
+    mockGetForMission.mockReset();
+    mockGetForMission
+      .mockResolvedValueOnce(sampleWorkflow)
+      .mockRejectedValueOnce(new ApiError("No active workflow attached to this mission", 404))
+      .mockResolvedValueOnce(sampleWorkflow)
+      .mockRejectedValueOnce(new ApiError("Internal server error", 500));
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<WorkflowDagView missionId="m1" tasks={sampleTasks} isAdmin={true} />, { wrapper: createWrapper(qc) });
+    await waitFor(() => expect(screen.getByTestId("workflow-dag-view")).toBeTruthy());
+    await qc.invalidateQueries({ queryKey: ["workflow", "mission", "m1"] });
+    await waitFor(() => expect(screen.getByTestId("workflow-dag-empty")).toBeTruthy());
+    await qc.invalidateQueries({ queryKey: ["workflow", "mission", "m1"] });
+    await waitFor(() => expect(screen.getByTestId("workflow-dag-view")).toBeTruthy());
+    await qc.invalidateQueries({ queryKey: ["workflow", "mission", "m1"] });
+    await waitFor(() => expect(screen.getByTestId("workflow-dag-refresh-error")).toBeTruthy());
+    expect(screen.getByTestId("workflow-dag-view")).toBeTruthy();
+    expect(screen.queryByTestId("workflow-dag-error")).toBeNull();
+  });
 });

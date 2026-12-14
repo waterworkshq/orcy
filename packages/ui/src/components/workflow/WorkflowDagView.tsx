@@ -174,7 +174,11 @@ export function WorkflowDagView({ missionId, tasks, isAdmin }: WorkflowDagViewPr
   const readOutcome = error ? classifyWorkflowReadError(error) : "failed";
   const [withheldMissionId, setWithheldMissionId] = useState<string | null>(null);
   useEffect(() => {
-    if (error && data && readOutcome !== "failed") setWithheldMissionId(missionId);
+    if (!error && data) {
+      setWithheldMissionId(null);
+    } else if (error && data && readOutcome !== "failed") {
+      setWithheldMissionId(missionId);
+    }
   }, [error, data, readOutcome, missionId]);
 
   if (isLoading) {
