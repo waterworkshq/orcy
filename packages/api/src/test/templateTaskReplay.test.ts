@@ -268,4 +268,65 @@ describe("keyed Task-bearing template application", () => {
     expect(replay.json()).toEqual(first.json());
     expectCounts(1, 2);
   });
+
+  it("returns the active replacement Workflow on replay after the original was detached", async () => {
+    const first = await apply(bareId);
+    expect(first.statusCode).toBe(201);
+    const originalWorkflowId = first.json().workflow.id;
+
+    const detached = await app.inject({
+      method: "DELETE",
+      url: `/api/v1/workflows/${originalWorkflowId}`,
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(detached.statusCode).toBe(200);
+
+    const [upstream, downstream] = first.json().tasks;
+    const attached = await app.inject({
+      method: "POST",
+      url: `/api/v1/missions/${first.json().mission.id}/workflow`,
+      headers: { authorization: `Bearer ${token}` },
+      payload: {
+        definition: {
+          gates: [{ upstreamTaskKey: upstream.id, downstreamTaskKey: downstream.id, gateType: "on_complete" }],
+        },
+      },
+    });
+    expect(attached.statusCode).toBe(201);
+    const replacement = attached.json().workflow;
+    expect(replacement.id).not.toBe(originalWorkflowId);
+
+    const before = readPublicationState();
+    const replay = await apply(bareId);
+    expect(replay.statusCode).toBe(200);
+    expect(replay.json()).toEqual({
+      mission: first.json().mission,
+      tasks: first.json().tasks,
+      workflow: replacement,
+    });
+    expect(readPublicationState()).toEqual(before);
+  });
+
+  it("returns workflow: null on replay when the result Mission has only detached Workflow history", async () => {
+    const first = await apply(bareId);
+    expect(first.statusCode).toBe(201);
+
+    const detached = await app.inject({
+      method: "DELETE",
+      url: `/api/v1/workflows/${first.json().workflow.id}`,
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(detached.statusCode).toBe(200);
+
+    const before = readPublicationState();
+    const replay = await apply(bareId);
+    expect(replay.statusCode).toBe(200);
+    expect(replay.json()).toEqual({
+      mission: first.json().mission,
+      tasks: first.json().tasks,
+      workflow: null,
+    });
+    expect(readPublicationState()).toEqual(before);
+    expectCounts(1);
+  });
 });

@@ -517,8 +517,11 @@ export async function templateRoutes(fastify: FastifyInstance): Promise<void> {
           ? missionRepo.getMissionById(replayMissionId)
           : null;
         const replayedWorkflow = replayMissionId
-          ? (db.select().from(workflows).where(eq(workflows.missionId, replayMissionId)).get() ??
-            null)
+          ? (db
+              .select()
+              .from(workflows)
+              .where(and(eq(workflows.missionId, replayMissionId), eq(workflows.status, "active")))
+              .get() ?? null)
           : null;
         reply.code(200).send({
           mission: replayedMission,
