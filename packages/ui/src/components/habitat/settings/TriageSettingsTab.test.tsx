@@ -24,7 +24,7 @@ vi.mock("../../../lib/toast.js", () => ({
 }));
 
 vi.mock("../../ui/NumberField.js", () => ({
-  NumberField: ({ label, value, onChange, id }: any) => (
+  NumberField: ({ label, value, onChange, id, error }: any) => (
     <div>
       <label htmlFor={id}>{label}</label>
       <input
@@ -33,6 +33,7 @@ vi.mock("../../ui/NumberField.js", () => ({
         value={value}
         onChange={(e: any) => onChange(e.target.value)}
       />
+      {error && <p data-testid={`error-${id}`}>{error}</p>}
     </div>
   ),
 }));
@@ -149,6 +150,52 @@ describe("TriageSettingsTab", () => {
       }),
     );
     expect(mockNotifySuccess).toHaveBeenCalled();
+  });
+
+  it.each([
+    { name: "cleared field", value: "" },
+    { name: "above the maximum", value: "999" },
+    { name: "below the minimum", value: "1" },
+  ])("blocks save with inline feedback for a $name", async ({ value }) => {
+    mockUpdate.mockResolvedValue({ habitat: { id: "hab-1", triageSettings: defaultSettings } });
+    const ref = createRef<TriageSettingsTabHandle>();
+    render(
+      <TriageSettingsTab
+        ref={ref}
+        habitatId="hab-1"
+        boardTriageSettings={defaultSettings}
+        onUpdate={mockOnUpdate}
+        onSavingChange={mockOnSavingChange}
+      />,
+    );
+    fireEvent.change(screen.getByTestId("field-triage-min-cluster"), { target: { value } });
+    await ref.current!.save();
+    expect(mockUpdate).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(screen.getByTestId("error-triage-min-cluster").textContent).toMatch(/Min cluster size/),
+    );
+  });
+
+  it("sends a valid edit as a number", async () => {
+    mockUpdate.mockResolvedValue({ habitat: { id: "hab-1", triageSettings: defaultSettings } });
+    const ref = createRef<TriageSettingsTabHandle>();
+    render(
+      <TriageSettingsTab
+        ref={ref}
+        habitatId="hab-1"
+        boardTriageSettings={defaultSettings}
+        onUpdate={mockOnUpdate}
+        onSavingChange={mockOnSavingChange}
+      />,
+    );
+    fireEvent.change(screen.getByTestId("field-triage-min-cluster"), { target: { value: "5" } });
+    await ref.current!.save();
+    expect(mockUpdate).toHaveBeenCalledWith(
+      "hab-1",
+      expect.objectContaining({
+        triageSettings: expect.objectContaining({ minClusterSize: 5 }),
+      }),
+    );
   });
 
   it("surfaces error on save failure", async () => {
