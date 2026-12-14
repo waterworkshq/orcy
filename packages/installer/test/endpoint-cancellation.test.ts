@@ -8,8 +8,9 @@ const state = vi.hoisted(() => {
   return {
     tempHome: "",
     orcyHome: "",
-    portAnswer: "4000\r",
+    portAnswer: "4000\r" as string | string[],
     hostAnswer: "127.0.0.1\r",
+    promptOutput: "",
     autostartAnswer: "\r",
     finalAnswer: "\r",
     prompts: [] as string[],
@@ -31,19 +32,23 @@ vi.mock("@clack/prompts", async (original) => {
     input.isTTY = true;
     input.setRawMode = () => {};
     const output = new Writable({
-      write(_chunk, _encoding, callback) {
+      write(chunk, _encoding, callback) {
+        state.promptOutput += chunk.toString();
         callback();
       },
     });
     const message = String(opts.message ?? "");
     state.prompts.push(message);
     const result = fn({ ...opts, input, output });
-    let reply = "\r";
+    let reply: string | string[] = "\r";
     if (message === "API port?") reply = state.portAnswer;
     else if (message === "API host?") reply = state.hostAnswer;
     else if (message === "Install as a system service (auto-start on login)?") reply = state.autostartAnswer;
     else if (message === "Proceed with installation?") reply = state.finalAnswer;
-    setImmediate(() => input.write(reply));
+    const replies = Array.isArray(reply) ? reply : [reply];
+    setImmediate(() =>
+      input.write(replies.map((r, i) => (i === 0 ? r : `\x15${r}`)).join("")),
+    );
     return result;
   };
   return {
@@ -187,6 +192,7 @@ beforeEach(() => {
   process.exitCode = savedExitCode;
   state.portAnswer = "4000\r";
   state.hostAnswer = "127.0.0.1\r";
+  state.promptOutput = "";
   state.autostartAnswer = "\r";
   state.finalAnswer = "\r";
   state.prompts = [];
@@ -269,6 +275,45 @@ describe("API endpoint prompt cancellation", () => {
     expectNoInstallSideEffects();
   });
 
+  it.each([
+    ["0", "Must be between 1 and 65535"],
+    ["65536", "Must be between 1 and 65535"],
+    ["99999", "Must be between 1 and 65535"],
+    ["abc", "Must be a number"],
+  ])("rejects port %s with validation feedback and re-prompts", async (invalid, message) => {
+    state.portAnswer = [`${invalid}\r`, "5050\r"];
+    state.hostAnswer = "127.0.0.1\r";
+    state.autostartAnswer = "n\r";
+    state.finalAnswer = "y\r";
+
+    await runCli([], "Installation complete");
+
+    const output = state.promptOutput;
+    const errorIndex = output.indexOf(message);
+    expect(errorIndex).toBeGreaterThanOrEqual(0);
+    expect(output.indexOf("API port?", errorIndex)).toBeGreaterThan(errorIndex);
+    expect(state.journalIntents[0]?.apiConfig).toEqual({
+      port: 5050,
+      host: "127.0.0.1",
+      autostart: false,
+    });
+  });
+
+  it.each([1, 65535])("preserves explicitly entered valid port %i", async (port) => {
+    state.portAnswer = `${port}\r`;
+    state.hostAnswer = "127.0.0.1\r";
+    state.autostartAnswer = "n\r";
+    state.finalAnswer = "y\r";
+
+    await runCli([], "Installation complete");
+
+    expect(state.journalIntents[0]?.apiConfig).toEqual({
+      port,
+      host: "127.0.0.1",
+      autostart: false,
+    });
+  });
+
   it("installs with explicitly entered valid port and host", async () => {
     state.portAnswer = "5050\r";
     state.hostAnswer = "0.0.0.0\r";
@@ -287,6 +332,7 @@ describe("API endpoint prompt cancellation", () => {
     expect(env).toContain("HOST=0.0.0.0");
   });
 
+  // Host defaults through the `host || "127.0.0.1"` fallback: this test still passes with the host prompt defaultValue removed.
   it("accepts both offered defaults on Enter", async () => {
     state.portAnswer = "\r";
     state.hostAnswer = "\r";
