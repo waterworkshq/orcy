@@ -37,7 +37,7 @@ Remote posture requires `JWT_SECRET` (strong, not a known weak value) and `ORCY_
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `DB_PATH` | `orcy.db` (workspace root) | SQLite database file path. PostgreSQL selection is code-level via `setDriver('postgres')`, not env-driven |
+| `DB_PATH` | `~/.orcy/orcy.db` (`getDefaultDbPath()`) | SQLite database file path; development scripts set `./orcy-dev.db`. SQLite via `better-sqlite3` is the shipped database; the dialect helper PostgreSQL branch is a seam with no driver and `setDriver('postgres')` is not a supported setup |
 
 ### File Storage & Uploads
 
@@ -154,8 +154,8 @@ For Jira API tokens, users can create a token at <https://id.atlassian.com/manag
 | Rate limit defaults | 60/min agent, 500/min human, 60/min unauthenticated fallback; per-agent override via `rateLimitPerMinute` DB column | `packages/api/src/middleware/rateLimit.ts`, installed on selected scopes via `packages/api/src/httpApp.ts` |
 | Stale task threshold | 30 minutes | `releaseStaleTasks(30)` in `packages/api/src/services/scheduler.ts` |
 | Stale check interval | 60 seconds | `startAllSchedulers` in `packages/api/src/services/scheduler.ts` |
-| Database file | `orcy.db` | Workspace root, via `DB_PATH` env var |
-| Database driver | `better-sqlite3` | Use `setDriver('postgres')` for PostgreSQL |
+| Database file | `~/.orcy/orcy.db` | `getDefaultDbPath()` under `ORCY_HOME`; development scripts set `DB_PATH=./orcy-dev.db` |
+| Database driver | `better-sqlite3` | SQLite is the shipped database; the dialect helper PostgreSQL branch is a seam with no driver |
 | bcrypt rounds | 10 | Hardcoded in `src/routes/auth.ts` |
 | JWT algorithm | HS256 | Hardcoded in `src/middleware/auth.ts` |
 | First admin user | Setup form in production | Development may seed `admin / admin123` outside production |

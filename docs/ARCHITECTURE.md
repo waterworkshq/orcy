@@ -500,20 +500,19 @@ packages/mcp/
   src/tools/mission-dispatch.ts              — code evidence + scoped audit bundle actions
 ```
 
-**Decision:** Use `better-sqlite3` for production storage; `sql.js` (WASM) only for test environments.
+**Decision:** Use SQLite via `better-sqlite3` for production storage; `sql.js` (WASM) only for test environments. The PostgreSQL branch in dialect helpers is a seam with no driver.
 
 **Rationale:**
 
 - Native SQLite bindings provide better production behavior than sql.js
 - Zero external database dependency — file-based with WAL mode
 - Easy to reset (delete `orcy.db`)
-- Drizzle ORM provides cross-database support (SQLite/PostgreSQL via dialect)
 
 **Trade-offs:**
 
 - No concurrent write support under heavy load
 - No replication or clustering
-- SQLite-specific SQL (not portable to PostgreSQL without dialect changes)
+- SQLite-specific SQL; the dialect helper seam does not provide a runnable PostgreSQL backend
 
 ### ADR-3: SSE over WebSocket
 
@@ -575,12 +574,11 @@ packages/mcp/
 
 ### ADR-7: Drizzle ORM with better-sqlite3
 
-**Decision:** Migrate from raw parameterized SQL to Drizzle ORM with better-sqlite3 as the primary database driver.
+**Decision:** Migrate from raw parameterized SQL to Drizzle ORM with SQLite via `better-sqlite3` as the shipped database driver.
 
 **Rationale:**
 
 - Type-safe schema definition with automatic TypeScript type inference
-- Cross-database support via dialect helpers (SQLite/PostgreSQL)
 - Drizzle Kit for schema management
 - Native SQLite bindings provide superior production behavior to sql.js
 - Still allows raw SQL for complex queries when needed
@@ -589,7 +587,7 @@ packages/mcp/
 
 - Additional abstraction layer
 - Learning Drizzle API required
-- PostgreSQL support requires driver switching via `setDriver('postgres')`
+- PostgreSQL is not implemented: `setDriver('postgres')` only selects the helper expression branch, and no driver is declared or wired
 
 ### ADR-8: React Query for Server State Caching
 

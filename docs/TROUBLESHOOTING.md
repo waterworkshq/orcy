@@ -122,7 +122,7 @@ pnpm install
 
 - This should be rare — the API serializes writes
 - If it persists, check for long-running transactions
-- For production, migrate to PostgreSQL (see [DATABASE.md](./DATABASE.md))
+- There is no PostgreSQL backend to migrate to; PostgreSQL is not implemented (see [DATABASE.md](./DATABASE.md))
 
 ### Database file growing large
 
@@ -761,9 +761,6 @@ docker compose down
 
 # Delete database
 rm orcy.db
-
-# Delete Docker volumes (PostgreSQL + Redis data)
-docker compose down -v
 
 # Reinstall dependencies
 rm -rf node_modules packages/*/node_modules
