@@ -128,18 +128,12 @@ describe("CodeEvidenceRepository", () => {
 
   it("clears nullable fields sent as null and keeps omitted fields", () => {
     const habitatId = seedHabitat();
-    codeEvidenceRepository.create({
-      habitatId, provider: "github", providerBaseUrl: "https://github.com", externalId: "ext-1",
-      repoSlug: "org/repo", displayName: "Main", localPath: "/srv/repo",
-    });
+    codeEvidenceRepository.create({ habitatId, provider: "github", providerBaseUrl: "https://github.com", externalId: "ext-1", repoSlug: "org/repo", displayName: "Main", localPath: "/srv/repo" });
     const cleared = repositoryInputSchema.parse({ providerBaseUrl: null, displayName: null, localPath: null });
     codeEvidenceRepository.updateByHabitatId(habitatId, cleared);
     const row = codeEvidenceRepository.getByHabitatId(habitatId)!;
-    expect(row.providerBaseUrl).toBeNull();
-    expect(row.displayName).toBeNull();
-    expect(row.localPath).toBeNull();
-    expect(row.repoSlug).toBe("org/repo");
-    expect(row.externalId).toBe("ext-1");
+    expect([row.providerBaseUrl, row.displayName, row.localPath]).toEqual([null, null, null]);
+    expect(row).toMatchObject({ repoSlug: "org/repo", externalId: "ext-1" });
     codeEvidenceRepository.updateByHabitatId(habitatId, repositoryInputSchema.parse({ displayName: "Renamed" }));
     expect(codeEvidenceRepository.getByHabitatId(habitatId)!.displayName).toBe("Renamed");
   });
