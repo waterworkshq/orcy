@@ -726,6 +726,18 @@ export interface AuditClient {
   getMissionAuditBundle(missionId: string): Promise<unknown>;
 }
 
+export interface InsightListFilters {
+  signalType?: string;
+  isActive?: boolean;
+  limit?: number;
+  offset?: number;
+}
+
+export interface InsightListResponse {
+  items: ProjectInsight[];
+  total: number;
+}
+
 export interface InsightClient {
   promoteInsight(
     habitatId: string,
@@ -736,10 +748,7 @@ export interface InsightClient {
       body?: string;
     },
   ): Promise<{ insight: ProjectInsight }>;
-  getInsights(
-    habitatId: string,
-    options?: { limit?: number; offset?: number },
-  ): Promise<{ insights: ProjectInsight[] }>;
+  getInsights(habitatId: string, options?: InsightListFilters): Promise<InsightListResponse>;
   deactivateInsight(habitatId: string, insightId: string): Promise<void>;
   getRelevantInsights(habitatId: string, tags: string[]): Promise<ProjectInsight[]>;
 }

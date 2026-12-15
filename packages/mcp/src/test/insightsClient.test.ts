@@ -1,0 +1,59 @@
+import { resetConfig } from "@orcy/shared";
+import { afterEach, expect, it, vi } from "vitest";
+import { closeDb, initTestDb } from "../../../api/src/db/index.js";
+import { createHttpApplication } from "../../../api/src/httpApp.js";
+import { createAgent } from "../../../api/src/repositories/agent.js";
+import { createHabitat } from "../../../api/src/repositories/habitat.js";
+import { createInsight } from "../../../api/src/repositories/insight.js";
+import { KanbanApiClient } from "../api.js";
+import type { InsightClient } from "../api/interfaces.js";
+
+afterEach(async () => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  resetConfig();
+  await closeDb();
+});
+
+it("gets the Insights items and total from Fastify through the MCP client", async () => {
+  await initTestDb();
+  const { agent, plainApiKey } = createAgent({ name: "Insight reader", type: "codex", domain: "backend" });
+  const habitat = createHabitat({ name: "Insight fixtures" });
+  const seed = { habitatId: habitat.id, promotedBy: agent.id };
+  const first = createInsight({ ...seed, signalType: "finding", subject: "First fixture" });
+  const second = createInsight({ ...seed, signalType: "finding", subject: "Second fixture" });
+  createInsight({ ...seed, signalType: "question", subject: "Other signal" });
+  vi.stubEnv("ORCY_AGENT_ID", agent.id);
+  vi.stubEnv("ORCY_API_KEY", plainApiKey);
+  vi.stubEnv("ORCY_REMOTE_KEY", "");
+  resetConfig();
+
+  const app = await createHttpApplication({ logger: false });
+  try {
+    await app.installPluginRoutes([]);
+    await app.finalize();
+    vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+      const request = new Request(input, init);
+      const url = new URL(request.url);
+      expect(url.origin).toBe("http://insights.test");
+      expect(request.method).toBe("GET");
+      const response = await app.inject({
+        method: "GET",
+        url: url.pathname + url.search,
+        headers: Object.fromEntries(request.headers),
+      });
+      return new Response(response.body, {
+        status: response.statusCode,
+        headers: { "content-type": "application/json" },
+      });
+    });
+
+    const client: InsightClient = new KanbanApiClient("http://insights.test");
+    const page = await client.getInsights(habitat.id, { signalType: "finding", isActive: true, limit: 1 });
+    expect(page.items).toHaveLength(1);
+    expect([first.id, second.id]).toContain(page.items[0].id);
+    expect(page.total).toBe(2);
+  } finally {
+    await app.close();
+  }
+});
