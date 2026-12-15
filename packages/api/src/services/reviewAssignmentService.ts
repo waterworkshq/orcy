@@ -51,11 +51,12 @@ function doesRuleMatch(rule: ReviewRule, task: Task): boolean {
 }
 
 /**
- * Returns habitat team members annotated with their current pending review count, optionally excluding a single user; returns an empty list when the habitat or its team is missing.
+ * Returns habitat team members annotated with their current pending review count, optionally excluding a single user; returns an empty list when the habitat or its team is missing. Pass `includePendingReviewCount: false` to skip the workload projection (count 0) for strategies that do not read it.
  */
 export function getEligibleReviewers(
   habitatId: string,
   excludeUserId?: string,
+  options?: { includePendingReviewCount?: boolean },
 ): EligibleReviewer[] {
   const db = getDb();
   const habitat = db
@@ -88,7 +89,10 @@ export function getEligibleReviewers(
       displayName: u.displayName,
       // Typed workload (B3): the EFFECTIVE current-generation projection —
       // stale rows on advanced generations do not inflate workload.
-      pendingReviewCount: projectedPendingCountByReviewer(getDb(), u.id, "human"),
+      pendingReviewCount:
+        options?.includePendingReviewCount === false
+          ? 0
+          : projectedPendingCountByReviewer(getDb(), u.id, "human"),
     }));
 }
 
@@ -103,6 +107,10 @@ export function resetRoundRobinCounter(habitatId?: string): void {
   if (habitatId) roundRobinCounters.delete(habitatId);
   else roundRobinCounters.clear();
 }
+
+// Strategies whose selectReviewer branch reads pendingReviewCount; any such
+// branch must be added here or the allocator passes it a count of 0.
+const STRATEGIES_NEEDING_WORKLOAD: ReadonlySet<ReviewRuleStrategy> = new Set(["least_loaded"]);
 
 function selectReviewer(
   reviewers: EligibleReviewer[],
@@ -357,9 +365,9 @@ function assignHumanReviewersLocked(
     }
   }
 
-  const eligible = getEligibleReviewers(rule.habitatId, excludeReviewerId).filter(
-    (r) => !excludeIds.includes(r.id),
-  );
+  const eligible = getEligibleReviewers(rule.habitatId, excludeReviewerId, {
+    includePendingReviewCount: STRATEGIES_NEEDING_WORKLOAD.has(rule.assignmentStrategy),
+  }).filter((r) => !excludeIds.includes(r.id));
   if (eligible.length === 0) {
     return { assigned: [], skipped: true, reason: "no_eligible_reviewers" };
   }

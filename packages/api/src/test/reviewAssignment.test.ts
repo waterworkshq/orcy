@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { getDb, closeDb, initTestDb } from '../db/index.js';
 import * as habitatRepo from '../repositories/habitat.js';
 import * as columnRepo from '../repositories/column.js';
@@ -11,6 +11,7 @@ import * as taskStateMachine from "../repositories/taskStateMachine.js";
 import * as taskService from "../services/tasks/index.js";
 import { listReviewersWithToken, removeReviewerCommand } from "../services/reviewGovernance.js";
 import { decisionsForGenerationWithClient, getRequirementWithClient } from "../repositories/reviewSafety.js";
+import * as reviewSafety from "../repositories/reviewSafety.js";
 import { tasks, columns as columnsTable, habitats, users, teamMembers, teams, organizations } from '../db/schema/index.js';
 import { eq } from 'drizzle-orm';
 import {
@@ -329,6 +330,45 @@ describe('human reviewer allocation on resubmit', () => {
       expect.objectContaining({ reviewerId: userIds[1], reviewerType: 'human' }),
     ]);
     expect(taskReviewerRepo.getByTaskId(task.id)).toContainEqual(agentRow);
+  });
+});
+
+describe('human workload projection', () => {
+  const humanCalls = (spy: { mock: { calls: readonly unknown[][] } }) => spy.mock.calls.filter((c) => c[2] === 'human').length;
+  it.each(['fixed', 'round_robin', 'random'] as const)('skips workload for %s and selects as before', (strategy) => {
+    const { userIds } = setupTeamWithUsers(habitatId, ['alice', 'bob', 'carol']);
+    reviewRuleRepo.create(habitatId, { name: 'Rule', assignmentStrategy: strategy, requiredReviews: strategy === 'fixed' ? 2 : 1, fixedReviewerIds: strategy === 'fixed' ? userIds : [] });
+    resetRoundRobinCounter();
+    const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
+    const spy = vi.spyOn(reviewSafety, 'projectedPendingCountByReviewer');
+    try {
+      const result = assignReviewers(createTestTask().id, habitatId);
+      expect(humanCalls(spy)).toBe(0);
+      if (strategy === 'fixed') expect(new Set(result.assigned.map((r) => r.reviewerId)).size).toBe(2);
+      else expect(result.assigned).toEqual([expect.objectContaining({ reviewerId: userIds[0] })]);
+    } finally { randomSpy.mockRestore(); spy.mockRestore(); }
+  });
+  it('requests workload for least_loaded and picks the least loaded', () => {
+    const { userIds } = setupTeamWithUsers(habitatId, ['alice', 'bob', 'carol']);
+    reviewRuleRepo.create(habitatId, { name: 'Rule', assignmentStrategy: 'least_loaded', requiredReviews: 1 });
+    taskReviewerRepo.create(captureTestTask(createTestTask()).id, 'human', userIds[0]);
+    const spy = vi.spyOn(reviewSafety, 'projectedPendingCountByReviewer');
+    const result = assignReviewers(createTestTask().id, habitatId);
+    expect(result.assigned[0].reviewerId).toBe(userIds[1]);
+    expect(humanCalls(spy)).toBe(3);
+    spy.mockRestore();
+  });
+  it('never selects creator or excluded reviewer; a full roster skips with no projection', () => {
+    const { userIds } = setupTeamWithUsers(habitatId, ['alice', 'bob', 'carol']);
+    reviewRuleRepo.create(habitatId, { name: 'Rule', assignmentStrategy: 'fixed', fixedReviewerIds: userIds, requiredReviews: 1 });
+    const task = taskRepo.createTask({ missionId, title: 'self-review', createdBy: userIds[0] });
+    const spy = vi.spyOn(reviewSafety, 'projectedPendingCountByReviewer');
+    expect(assignReviewers(task.id, habitatId, userIds[1]).assigned[0].reviewerId).toBe(userIds[2]);
+    expect(humanCalls(spy)).toBe(0);
+    spy.mockClear();
+    expect(assignReviewers(task.id, habitatId, userIds[1])).toMatchObject({ skipped: true, reason: 'no_reviewer_selected' });
+    expect(humanCalls(spy)).toBe(0);
+    spy.mockRestore();
   });
 });
 
