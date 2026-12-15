@@ -221,12 +221,14 @@ export function getMissionEventCountsByPeriods(
     buildPeriodAggregateSql(
       sql`
         SELECT
-          ${missionEvents.action} AS action,
+          CASE WHEN ${missionEvents.action} = 'created' THEN 'created' ELSE 'completed' END AS action,
           ${normalizedTimestamp} AS ts
         FROM ${missionEvents}
         INNER JOIN ${missions} ON ${missionEvents.missionId} = ${missions.id}
         WHERE ${missions.habitatId} = ${habitatId}
-          AND ${missionEvents.action} IN ('completed', 'created')
+          AND (${missionEvents.action} IN ('completed', 'created')
+            OR (${missionEvents.action} = 'status_changed' AND ${missionEvents.toStatus} = 'done'
+              AND (${missionEvents.fromStatus} IS NULL OR ${missionEvents.fromStatus} <> 'done')))
           ${coarsePredicates.length > 0 ? sql`AND ${sql.join(coarsePredicates, sql` AND `)}` : sql``}
       `,
       normalizedPeriods,

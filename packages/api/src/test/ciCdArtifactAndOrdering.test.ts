@@ -915,4 +915,38 @@ describe("CI log artifact truth and run ordering (served Fastify + SQL.js)", () 
       "CI running",
     ]);
   });
+
+  it("sets parseable updatedAt on insert/update and normalizes legacy placeholder rows on read", async () => {
+    app = await buildApp();
+    await postGitHubRun(app, { id: 9001, status: "in_progress", conclusion: null, run_attempt: 1 });
+    const [created] = await readPipelineEvents(app);
+    expect(created.updatedAt).toBe(created.createdAt);
+    expect(Number.isFinite(Date.parse(String(created.updatedAt)))).toBe(true);
+    const db = getDb();
+    expect(db.select().from(pipelineEvents).where(eq(pipelineEvents.id, String(created.id))).get()?.updatedAt).toBe(created.createdAt);
+
+    await new Promise((r) => setTimeout(r, 10));
+    await postGitHubRun(app, { id: 9001, status: "completed", conclusion: "success", run_attempt: 1 });
+    const [updated] = await readPipelineEvents(app);
+    expect(Date.parse(String(updated.updatedAt))).toBeGreaterThan(Date.parse(String(updated.createdAt)));
+    expect(db.select().from(pipelineEvents).where(eq(pipelineEvents.id, String(updated.id))).get()?.updatedAt).toBe(updated.updatedAt);
+
+    const base = { taskId, provider: "github" as const, repo: "waterworkshq/orcy", status: "success" as const, branch: `mission/${taskId}` };
+    db.insert(pipelineEvents).values([
+      { id: "pe-legacy-valid", ...base, runId: "9002", createdAt: "2026-01-01T00:00:00.000Z" },
+      { id: "pe-legacy-bad", ...base, runId: "9003", createdAt: "(datetime('now'))" },
+      { id: "pe-legacy-null", ...base, runId: "9004", createdAt: null },
+      { id: "pe-real", ...base, runId: "9005", createdAt: "2026-01-02T00:00:00.000Z", updatedAt: "2026-01-03T00:00:00.000Z" },
+    ]).run();
+    const byRun = Object.fromEntries((await readPipelineEvents(app)).map((r) => [r.runId, r]));
+    expect(byRun["9002"].updatedAt).toBe("2026-01-01T00:00:00.000Z");
+    expect(byRun["9003"].updatedAt).toBeNull();
+    expect(byRun["9004"].updatedAt).toBeNull();
+    expect(byRun["9005"].updatedAt).toBe("2026-01-03T00:00:00.000Z");
+    expect(pipelineRepo.updatePipelineEvent("pe-real", {})?.updatedAt).toBe("2026-01-03T00:00:00.000Z");
+    expect(pipelineRepo.getById("pe-legacy-valid")?.updatedAt).toBe("2026-01-01T00:00:00.000Z");
+    expect(pipelineRepo.findByProviderAndRunId("github", "waterworkshq/orcy", "9002")?.updatedAt).toBe("2026-01-01T00:00:00.000Z");
+    expect(pipelineRepo.findByProviderAndRunIdForHabitat("github", "waterworkshq/orcy", "9002", habitatId, taskId)?.updatedAt).toBe("2026-01-01T00:00:00.000Z");
+    expect(pipelineRepo.getAll().find((r) => r.id === "pe-legacy-valid")?.updatedAt).toBe("2026-01-01T00:00:00.000Z");
+  });
 });

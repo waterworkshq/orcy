@@ -74,3 +74,25 @@ it("counts only this Habitat's open tasks and inherits their Mission deadline", 
   expect(getHabitatMetrics(first.habitat.id).overdueTasks).toBe(2);
   expect(getHabitatMetrics("missing-habitat").overdueTasks).toBe(0);
 });
+
+it("reads Mission deadlines as UTC instants for the on-time completion rate", () => {
+  const { habitat, columns } = createHabitat({ name: "On-time metrics", defaultColumns: true });
+  const completedAt = "2026-06-15T11:30:00.000Z";
+  const deadlines = ["2026-06-15T12:00:00", "2026-06-15T17:30:00+05:30", "2026-06-15T11:30:00", null, "not a date"];
+  for (const dueAt of deadlines) {
+    const mission = createMission({ habitatId: habitat.id, columnId: columns[0].id,
+      title: "Deadline", createdBy: "test-user", dueAt });
+    const task = createTask({ missionId: mission.id, title: "Done task", createdBy: "test-user" });
+    getDb().update(tasks).set({ status: "done", completedAt }).where(eq(tasks.id, task.id)).run();
+  }
+  const hostTz = process.env.TZ;
+  try {
+    for (const tz of ["UTC", "Asia/Kolkata"]) {
+      process.env.TZ = tz;
+      expect(getHabitatMetrics(habitat.id).onTimeCompletionRate).toBe(0.8);
+    }
+  } finally {
+    if (hostTz === undefined) delete process.env.TZ;
+    else process.env.TZ = hostTz;
+  }
+});

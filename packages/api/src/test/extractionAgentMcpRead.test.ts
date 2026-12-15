@@ -813,4 +813,37 @@ describe("Learning Loop agent MCP read surface — production dispatch integrati
       expect(body.error, value).toBe("Validation failed");
     }
   });
+
+  it.each([
+    ["limit", "0x10"], ["limit", "1e2"], ["limit", "1.5"], ["limit", "26"],
+    ["maxChars", "1e3"], ["maxChars", "1.0000000000000001"], ["maxChars", "0"],
+  ])("gate 10: %s=%s is refused with VALIDATION_ERROR and changes nothing", async (param, value) => {
+    const fix = setupAgeFixture();
+    const before = (await listForAge(fix, "")).body;
+    const res = await listForAge(fix, `&${param}=${value}`);
+    expect(res.statusCode, value).toBe(400);
+    expect(JSON.parse(res.body).code, value).toBe("VALIDATION_ERROR");
+    expect((await listForAge(fix, "")).body).toBe(before);
+  });
+  it("gate 10: valid decimals and omitted defaults keep rows and text", async () => {
+    const fix = setupAgeFixture();
+    for (let i = 0; i < 10; i++) insertFinding({
+      habitatId: fix.habitatId, subject: `extra ${i}`, body: i === 0 ? "B".repeat(5000) : "extra body",
+      lastSeenAt: new Date(Date.now() - (i + 3) * 3600_000).toISOString(),
+      scopeRefs: [{ scopeType: "task", scopeId: fix.taskId }], resolvableTaskId: fix.taskId });
+    const get = async (query: string) => {
+      const res = await listForAge(fix, query);
+      expect(res.statusCode, query).toBe(200);
+      return JSON.parse(res.body).findings;
+    };
+    const omitted = await get("");
+    expect(omitted).toEqual(await get("&maxChars=4000"));
+    const all = await get("&limit=25");
+    expect(all).toHaveLength(12);
+    expect(all.slice(0, 10)).toEqual(omitted);
+    expect(await get("&limit=1")).toEqual(omitted.slice(0, 1));
+    const capped = await get("&maxChars=1");
+    expect(capped.map((f: { id: string }) => f.id)).toEqual(omitted.map((f: { id: string }) => f.id));
+    expect(capped.every((f: { subject: string; body: string }) => f.subject.length <= 1 && f.body.length <= 1)).toBe(true);
+  });
 });

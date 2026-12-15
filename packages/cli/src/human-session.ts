@@ -17,7 +17,7 @@ import { join } from "node:path";
 import { ApiClientError, createApiClient, getOrcyConfig } from "@orcy/shared";
 import { api } from "./client.js";
 
-function humanBaseUrl(): string {
+export function humanBaseUrl(): string {
   let url: URL;
   try {
     url = new URL(getOrcyConfig().apiUrl);

@@ -152,7 +152,10 @@ journals are held for manual reconciliation), or if either
 `~/.orcy/install-journal.json` or `~/.orcy/install-manifest.json` is malformed
 or unreadable, the wizard preserves both ledgers and installed artifacts
 untouched and reports manual inspection and recovery guidance instead of
-automatically clearing or rolling back.
+automatically clearing or rolling back. The same refusal applies when no
+journal exists but an existing `~/.orcy/install-manifest.json` is malformed
+or unreadable: the wizard opens no journal and changes nothing, and instead
+names the manifest path and asks for manual repair or removal before re-running.
 
 When recovery rolls back an interrupted install that recorded service
 artifacts, the wizard first confirms service teardown — a successful

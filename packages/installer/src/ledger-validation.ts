@@ -92,7 +92,7 @@ export function isValidManifest(data: unknown): data is Manifest {
   return describeManifestIssue(data) === null;
 }
 
-function describeManifestIssue(data: unknown): string | null {
+export function describeManifestIssue(data: unknown): string | null {
   if (!isPlainObject(data)) return "is not a JSON object";
   if (data.version !== undefined && typeof data.version !== "number") {
     return "has a non-numeric version field";

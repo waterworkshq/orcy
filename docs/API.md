@@ -146,6 +146,7 @@ All errors follow this JSON structure:
 | 409 | `CONFLICT` | State conflict (already claimed, version mismatch) |
 | 429 | `RATE_LIMITED` | Rate limit exceeded |
 | 500 | `INTERNAL_ERROR` | Unexpected server error |
+| 500 | `CHECKLIST_ATTACHMENT_FAILED` | Required checklist snapshot could not be attached during local Task start; retry the start |
 | 503 | `SERVICE_UNAVAILABLE` | Service temporarily unavailable; retry. The code of shared 503 responses; some routes answer 503 with a route-specific code. |
 
 ### Validation Error Example
@@ -717,7 +718,7 @@ Habitat is changed.
 
 ### GET /habitats/:id/events
 
-Get habitat-wide activity feed (all events across all tasks on the habitat).
+Get habitat-wide activity feed (all events across all tasks on the habitat). Events are ordered newest first by event instant across stored timestamp formats, with event id descending for equal instants; each row keeps its raw stored timestamp.
 
 **Query Parameters:**
 
@@ -1967,7 +1968,7 @@ Start working on a claimed task — or RESTART a rejected task for rework (the o
 - `claimed → in_progress`: preserves `task.executionToken` byte-identically.
 - `rejected → in_progress`: the reject preserved the claim token X as the *rejected-continuation token*; present X here and this start atomically mints the rework token **Y**, returned in the response's `task.executionToken`. The exact-X daemon session (if any) rebinds to Y in the same transaction; an X owner's session classified stale by the existing heartbeat policy is terminalized `lost` instead (keeps X — its later recovery drive no-ops against the rework epoch by design). **Capture Y from YOUR start response** — never from a task GET (the GET refresh is forbidden by pinning discipline), never the original claim token. A process still presenting X after the mint gets `409 EPOCH_MISMATCH` — that fencing is desired.
 
-**Required checklists:** the start also attaches the Task's required checklist snapshots (see [Quality Gates](#quality-gates)) and saves them as one unit with the transition. A failed snapshot write refuses the whole start with `500` `REPOSITORY_ERROR`: the Task keeps its prior status and execution token and no partial checklist is left behind, so retry the start — it attaches exactly one snapshot per required template. Until a start succeeds, a `claimed` or `rejected` Task assigned to a local agent is missing each required template that has no instance on it: its quality report answers `blocked` and validation answers `passed: false` (see [POST /tasks/:id/quality-checklist/validate](#post-tasksidquality-checklistvalidate)).
+**Required checklists:** the start also attaches the Task's required checklist snapshots (see [Quality Gates](#quality-gates)) and saves them as one unit with the transition. A failed snapshot write refuses the whole start with `500` `CHECKLIST_ATTACHMENT_FAILED`: the Task keeps its prior status and execution token and no partial checklist is left behind, so retry the start — it attaches exactly one snapshot per required template. Until a start succeeds, a `claimed` or `rejected` Task assigned to a local agent is missing each required template that has no instance on it: its quality report answers `blocked` and validation answers `passed: false` (see [POST /tasks/:id/quality-checklist/validate](#post-tasksidquality-checklistvalidate)).
 
 **Request:**
 
@@ -4395,7 +4396,7 @@ Create a project insight. Typically promoted from a high-value signal.
 
 ### GET /habitats/:habitatId/insights
 
-List project insights for a habitat. Optionally filter by relevance tags.
+List project insights for a habitat. Optionally filter by relevance tags. When `tags` is supplied, matching active insights are listed in insertion order.
 
 **Auth:** `agentOrHumanAuth`
 
@@ -4404,14 +4405,14 @@ List project insights for a habitat. Optionally filter by relevance tags.
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
 | `tags` | string | — | Comma-separated relevance tags to match |
-| `limit` | number | 50 | Max results |
-| `offset` | number | 0 | Pagination offset |
+| `limit` | integer | 50 (5 with `tags`) | Page size (1–200; invalid values return `400 VALIDATION_ERROR`) |
+| `offset` | integer | 0 | Non-negative pagination offset (>= 0; invalid values return `400 VALIDATION_ERROR`) |
 
 **Response `200`:**
 
 ```json
 {
-  "insights": [
+  "items": [
     {
       "id": "insight-uuid",
       "habitatId": "habitat-uuid",
@@ -5451,7 +5452,7 @@ Trigger a manual sync. Pull external issues from the connected provider and reco
 }
 ```
 
-The connection's `lastSyncStatus` mirrors the run outcome. `createdCount` includes both new Missions and new intake candidates. `updatedCount` includes updates, closures, and guarded closures that persist changes with a warning. A closure is guarded when the external issue closes while the Mission has non-terminal Tasks, or when a Linear issue is canceled. `skippedCount` includes genuine skips and identical guarded-warning replays that persist no change. For example, a guarded close that changes its link counts as one update; replaying the unchanged issue counts as one skip. A warning alone can leave the run status as `success`.
+The connection's `lastSyncStatus` mirrors the run outcome. `createdCount` includes both new Missions and new intake candidates. `updatedCount` includes updates, closures, and guarded closures that persist changes with a warning. A closure is guarded when the external issue closes while the Mission has non-terminal Tasks, or when a Linear issue is canceled. `skippedCount` includes genuine skips and identical guarded-warning replays that persist no change. For example, a guarded close that changes its link counts as one update; replaying the unchanged issue counts as one skip. An ordinary closure (the linked Mission has only terminal Tasks and the issue is not a canceled Linear issue) counts once as an update when it first moves the Mission to `done`; replaying the identical closed issue against the already-done Mission counts as a skip and writes nothing. A warning alone can leave the run status as `success`.
 
 Individual issue failures increment `failedCount`. If the run reaches the end of issue processing with failures, it reports `partial` when it counted any creates or updates and `failed` otherwise.
 
@@ -6299,6 +6300,8 @@ GitHub `workflow_run` and GitLab `pipeline` deliveries set the whole-run status.
 
 **Behaviour change:** a missing Task used to answer `200` with an empty array; it is now `404 Task not found`. An **existing** Task with no pipeline rows still answers `200` with `[]`.
 
+New events record `updatedAt` equal to `createdAt` on insert and update it on accepted changes; older rows holding the legacy placeholder text return `createdAt` when valid or `null` otherwise.
+
 **Response `200`:**
 
 ```json
@@ -6319,7 +6322,7 @@ GitHub `workflow_run` and GitLab `pipeline` deliveries set the whole-run status.
       "verificationState": null,
       "metadata": null,
       "createdAt": "2026-12-09T07:03:09.259Z",
-      "updatedAt": "(datetime('now'))"
+      "updatedAt": "2026-12-09T07:03:09.259Z"
     }
   ]
 }
@@ -7389,7 +7392,7 @@ Any other `skillCategory` value is rejected with `400`. When the field is omitte
 }
 ```
 
-The response carries only the signal's `id`, `clusterKey` and `strength`. `clusterKey` is server-generated: the contributed insight is capped at a 120-character subject, normalized (lowercased, punctuation stripped), and the key shows at most the first 80 normalized characters followed by `#` and a hash of the entire normalized subject. `strength` is server-assigned: a newly created signal starts at `0.3`, and an insight that clusters into an existing signal reinforces that signal (its `frequency` increases) instead of creating a new one — so the returned `strength` is whatever the stored signal already carries, not a guaranteed value.
+The response carries only the signal's `id`, `clusterKey` and `strength`. `clusterKey` is server-generated from the full normalized insight (lowercased, punctuation stripped), and the key shows at most the first 80 normalized characters followed by `#` and a hash of the entire normalized insight (while the display `subject` is sliced to 120 characters and suffixed with `...` when longer). `strength` is server-assigned: a newly created signal starts at `0.3`, and a contribution whose normalized text matches a stored signal (or a legacy truncated-key row with a matching normalized `summary`) reinforces that signal (its `frequency` increases) instead of creating a new one — so the returned `strength` is whatever the stored signal already carries, not a guaranteed value.
 
 ### GET /habitats/:habitatId/skill/signals
 
@@ -8441,8 +8444,8 @@ List accepted findings readable by the calling agent in the context of the suppl
 | `findingType` | No | Filter by finding type (narrows only) |
 | `domain` | No | Filter by domain (narrows only) |
 | `maxAgeSeconds` | No | Exclude findings older than this (positive whole seconds, max 315360000 — ten years) |
-| `limit` | No | Max results (default 10, hard limit 25) |
-| `maxChars` | No | Server-owned total character budget for subject+body combined (default 4000, hard max 8000) |
+| `limit` | No | Max results (default 10, hard limit 25, positive whole number written in plain decimal) |
+| `maxChars` | No | Server-owned total character budget for subject+body combined (default 4000, hard max 8000, positive whole number written in plain decimal) |
 
 **Response:** `{ findings: AgentFindingView[] }` — bounded summaries, no drill-down for aggregate-only findings.
 

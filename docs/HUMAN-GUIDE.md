@@ -37,7 +37,7 @@ When reviewers are assigned, their approvals are required for completion; review
 
 ## Using the CLI as a human
 
-Use your Orcy username and password to sign in to the API configured by `ORCY_API_URL`. Human sign-in uses HTTPS for remote APIs and also accepts HTTP on loopback. The password prompt hides input. If a script reads the password from a secret manager, pipe one line into `orcy auth login <username> --password-stdin`.
+Use your Orcy username and password to sign in to the API configured by `ORCY_API_URL`. Human sign-in uses HTTPS for remote APIs and accepts plain HTTP only on the parsed loopback hostnames `localhost`, `127.0.0.1`, and `[::1]`; other spellings, such as `127.0.0.2` and `localhost.`, require HTTPS. The password prompt hides input. If a script reads the password from a secret manager, pipe one line into `orcy auth login <username> --password-stdin`.
 
 ```bash
 orcy auth login <username>

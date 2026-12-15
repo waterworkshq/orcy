@@ -146,8 +146,18 @@ const agentFindingsQuerySchema = z.object({
     .transform(Number)
     .pipe(z.number().int().positive().max(MAX_FINDINGS_AGE_SECONDS))
     .optional(),
-  limit: z.coerce.number().int().min(1).max(25).optional(),
-  maxChars: z.coerce.number().int().positive().optional(),
+  limit: z
+    .string()
+    .regex(/^\d+$/)
+    .transform(Number)
+    .pipe(z.number().int().min(1).max(25))
+    .optional(),
+  maxChars: z
+    .string()
+    .regex(/^\d+$/)
+    .transform(Number)
+    .pipe(z.number().int().positive())
+    .optional(),
 });
 
 const freshRerunBodySchema = z.object({
