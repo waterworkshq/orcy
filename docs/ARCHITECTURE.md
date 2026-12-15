@@ -507,13 +507,13 @@ packages/mcp/
 - Native SQLite bindings provide better production behavior than sql.js
 - Zero external database dependency — file-based with WAL mode
 - Easy to reset (delete `orcy.db`)
-- Drizzle ORM provides cross-database support (SQLite/PostgreSQL via dialect)
+- SQLite via `better-sqlite3` is the shipped database; the PostgreSQL branch in dialect helpers is a seam with no driver
 
 **Trade-offs:**
 
 - No concurrent write support under heavy load
 - No replication or clustering
-- SQLite-specific SQL (not portable to PostgreSQL without dialect changes)
+- SQLite-specific SQL; the dialect helper seam does not provide a runnable PostgreSQL backend
 
 ### ADR-3: SSE over WebSocket
 
@@ -580,7 +580,7 @@ packages/mcp/
 **Rationale:**
 
 - Type-safe schema definition with automatic TypeScript type inference
-- Cross-database support via dialect helpers (SQLite/PostgreSQL)
+- Dialect helpers hold a PostgreSQL expression branch as a seam with no driver or supported setup
 - Drizzle Kit for schema management
 - Native SQLite bindings provide superior production behavior to sql.js
 - Still allows raw SQL for complex queries when needed
@@ -589,7 +589,7 @@ packages/mcp/
 
 - Additional abstraction layer
 - Learning Drizzle API required
-- PostgreSQL support requires driver switching via `setDriver('postgres')`
+- PostgreSQL is not implemented: `setDriver('postgres')` only selects the helper expression branch, and no driver is declared or wired
 
 ### ADR-8: React Query for Server State Caching
 

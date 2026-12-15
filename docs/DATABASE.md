@@ -10,7 +10,7 @@ The API uses **Drizzle ORM** with **better-sqlite3** for production. A separate 
 - File-based persistence via SQLite WAL mode
 - In-memory during runtime (fast reads via sqlite_vec potentially)
 - Single writer (SQLite limitation)
-- PostgreSQL supported via `setDriver('postgres')` in dialect helpers
+- SQLite is the shipped database; the PostgreSQL branch in dialect helpers is a seam with no driver or supported setup
 
 **Drizzle configuration:**
 
@@ -2510,11 +2510,11 @@ Relationship declarations only — no tables.
 
 ## Dialect Helpers
 
-The `packages/api/src/db/dialect-helpers.ts` file provides cross-database compatibility:
+The `packages/api/src/db/dialect-helpers.ts` file holds a PostgreSQL expression branch as a seam with no driver and no supported setup; SQLite via `better-sqlite3` is the shipped database:
 
 ```typescript
-setDriver('sqlite' | 'postgres')  // Switch database driver
-getDriver()                        // Get current driver
+setDriver('sqlite' | 'postgres')  // Select helper expression branch (SQLite is the shipped driver)
+getDriver()                        // Get current helper branch
 cycleTimeMinutes(completedAt, startedAt)  // Date diff in minutes
 nowExpr()                          // Current timestamp
 dateDayExpr(column)               // Truncate to day
@@ -2617,16 +2617,11 @@ keep NULL keys outside the index), `lease_token` / `lease_expires_at`
 `signals_committed_at` (set-once marker written with the signal batch in the
 composer transaction — never regenerated).
 
-### PostgreSQL Path
+### PostgreSQL Seam (Not Implemented)
 
-Set the driver via `setDriver('postgres')` before initializing:
+PostgreSQL is not implemented and has no supported setup. SQLite via `better-sqlite3` is the shipped database. `packages/api/src/db/dialect-helpers.ts` holds a PostgreSQL branch in `cycleTimeMinutes`, `nowExpr`, and `dateDayExpr`; nothing calls `setDriver('postgres')` and no PostgreSQL driver is declared. The branch only selects PostgreSQL-flavored SQL expressions in those helpers; `initDb()` always opens SQLite.
 
-```typescript
-setDriver('postgres');
-await initDb();
-```
-
-Then Drizzle uses PostgreSQL-compatible SQL. Key differences:
+Expression differences in the unused helper branch:
 
 | SQLite | PostgreSQL |
 |--------|-----------|
