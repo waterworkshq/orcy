@@ -165,6 +165,18 @@ describe("workdir", () => {
 
       expect(() => createWorkdir(claim as any, tempDir)).toThrow(WorkdirError);
     });
+
+    it("refuses Windows drive and UNC paths with platform diagnostic while keeping generic error for relative paths", () => {
+      for (const winPath of ["C:\\Users\\name\\repo", "C:/Users/name/repo", "\\\\fileserver\\share\\repo"]) {
+        expect(() => createWorkdir(makeClaim(winPath) as any, tempDir)).toThrow(
+          /must be an absolute path starting with '\/'.*native Windows paths are not supported/,
+        );
+      }
+      expect(() => createWorkdir(makeClaim("relative/path") as any, tempDir)).toThrow(
+        /^repoPath must be an absolute path$/,
+      );
+      expect(execFileSyncMock).not.toHaveBeenCalled();
+    });
   });
 
   describe("gcWorkdirs", () => {
