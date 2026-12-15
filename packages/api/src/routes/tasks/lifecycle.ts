@@ -20,6 +20,7 @@ import * as reviewAssignment from "../../services/reviewAssignmentService.js";
 import type { Artifact } from "../../models/index.js";
 import {
   AppError,
+  ErrorCodes,
   notFound,
   unauthorized,
   forbidden,
@@ -30,6 +31,7 @@ import {
   unprocessableEntity,
   InterceptorVetoError,
 } from "../../errors.js";
+import { RepositoryError } from "../../errors/repository.js";
 import { applyDeclaredAuthPolicies } from "../../authPolicy.js";
 import { authorizeRecoveryWithClient } from "../../services/reviewRecoveryService.js";
 import { getDb } from "../../db/index.js";
@@ -138,15 +140,30 @@ export async function taskLifecycleRoutes(fastify: FastifyInstance): Promise<voi
         // omitted/null/no-body token maps to null (typed identically); the
         // disjunction inside the authority tx decides allow vs 409.
         const parsed = request.body;
-        const result = taskService.startTask(
-          request.params.id,
-          agentId,
-          parsed?.executionToken ?? null,
-        );
-        if (!result) {
-          throw conflict("Cannot start task in current state");
+        try {
+          const result = taskService.startTask(
+            request.params.id,
+            agentId,
+            parsed?.executionToken ?? null,
+          );
+          if (!result) {
+            throw conflict("Cannot start task in current state");
+          }
+          return { task: result };
+        } catch (err) {
+          if (
+            err instanceof RepositoryError &&
+            (err.entity === "taskQualityChecklist" || err.entity === "taskQualityChecklistItem")
+          ) {
+            throw new AppError(
+              500,
+              ErrorCodes.CHECKLIST_ATTACHMENT_FAILED,
+              err.message,
+              err.details,
+            );
+          }
+          throw err;
         }
-        return { task: result };
       },
     );
 

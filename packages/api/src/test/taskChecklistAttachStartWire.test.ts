@@ -293,7 +293,8 @@ describe.each(PREFIXES)("required checklist attachment on %s", (prefix) => {
       disarmAttachFault();
     }
     expect(refused.status).toBe(500);
-    expect(refused.body.code).toBe("REPOSITORY_ERROR");
+    expect(refused.body.code).toBe("CHECKLIST_ATTACHMENT_FAILED");
+    expect(refused.body.error).toBe("Failed to create taskQualityChecklistItem");
     expect(refused.body.details).toMatchObject({ entity: "taskQualityChecklistItem", operation: "create" });
     // The fault fired at its stage: after a snapshot parent and its first item.
     expect(JSON.stringify(refused.body.details)).toContain(ATTACH_FAULT_MESSAGE);
@@ -396,7 +397,8 @@ describe.each(PREFIXES)("required checklist attachment on %s", (prefix) => {
       disarmParentFault();
     }
     expect(refused.status).toBe(500);
-    expect(refused.body.code).toBe("REPOSITORY_ERROR");
+    expect(refused.body.code).toBe("CHECKLIST_ATTACHMENT_FAILED");
+    expect(refused.body.error).toBe("Failed to create taskQualityChecklist");
     expect(refused.body.details).toMatchObject({ entity: "taskQualityChecklist", operation: "create" });
     expect(JSON.stringify(refused.body.details)).toContain(PARENT_FAULT_MESSAGE);
     // No snapshot at all: the gate reads blocked on every required template,
@@ -455,6 +457,7 @@ describe.each(PREFIXES)("required checklist attachment on %s", (prefix) => {
       disarmAttachFault();
     }
     expect(reached.status).toBe(500);
+    expect(reached.body.code).toBe("CHECKLIST_ATTACHMENT_FAILED");
     expect(JSON.stringify(reached.body.details)).toContain(ATTACH_FAULT_MESSAGE);
     expect(snapshots(taskId)).toEqual([]);
     expect(taskState(taskId)).toEqual(claimed);
