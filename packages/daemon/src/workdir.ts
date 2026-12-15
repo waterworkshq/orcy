@@ -35,7 +35,7 @@ export interface OwnedWorktree {
 const SAFE_BRANCH_RE = /^[a-zA-Z0-9._/-]+$/;
 const WINDOWS_DRIVE_PATH_RE = /^[a-zA-Z]:[/\\]/;
 const WINDOWS_DRIVE_PATH_DETAIL =
-  "must be an absolute path starting with '/' (native Windows paths are not supported by standalone daemon worktree sessions)";
+  "must be an absolute path starting with '/' (native Windows paths are not supported by daemon worktree sessions)";
 
 function validateRepoPath(repoPath: string): string {
   if (!repoPath || typeof repoPath !== "string") {
@@ -278,8 +278,12 @@ export function cleanupOwnedWorkdir(workspace: OwnedWorktree): WorktreeCleanupSt
   const unverified = (detail: string): WorktreeCleanupStatus =>
     preserved(`ownership could not be verified: ${detail}`);
 
+  if (typeof workspace.worktreePath === "string" && WINDOWS_DRIVE_PATH_RE.test(workspace.worktreePath)) {
+    return preserved(`worktreePath ${WINDOWS_DRIVE_PATH_DETAIL}`);
+  }
   if (
     !workspace.worktreePath ||
+    !workspace.worktreePath.startsWith("/") ||
     !workspace.taskId ||
     !workspace.habitatId ||
     !isSafePathSegment(workspace.habitatId) ||
@@ -288,11 +292,6 @@ export function cleanupOwnedWorkdir(workspace: OwnedWorktree): WorktreeCleanupSt
     !SAFE_BRANCH_RE.test(workspace.branch)
   ) {
     return unverified("invalid workspace descriptor");
-  }
-  if (!workspace.worktreePath.startsWith("/")) {
-    return WINDOWS_DRIVE_PATH_RE.test(workspace.worktreePath)
-      ? preserved(`worktreePath ${WINDOWS_DRIVE_PATH_DETAIL}`)
-      : unverified("invalid workspace descriptor");
   }
 
   let repoPath: string;

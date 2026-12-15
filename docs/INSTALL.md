@@ -399,7 +399,7 @@ orcy daemon status                     # Show daemon ID, agents, registration in
 The daemon lets AI CLIs work tasks autonomously without manual session management:
 
 1. **Ensure CLIs are installed** — `orcy daemon detect` or the UI setup wizard shows which CLIs are found
-2. **Worktree settings** — each habitat needs `gitWorktreeSettings` (repo path, branch prefix) so the daemon knows where to create workspaces. No supported write saves them yet: **Habitat Settings → Worktree** shows them, but they can’t be changed from that screen, and no CLI or API route accepts them. Standalone daemon worktree sessions require absolute POSIX paths starting with `/` for both the repository and worktree paths; native Windows drive paths are refused.
+2. **Worktree settings** — each habitat needs `gitWorktreeSettings` (repo path, branch prefix) so the daemon knows where to create workspaces. No supported write saves them yet: **Habitat Settings → Worktree** shows them, but they can’t be changed from that screen, and no CLI or API route accepts them. Daemon worktree sessions (both the standalone daemon and the API's in-process daemon) require absolute POSIX paths starting with `/` for both the repository and worktree paths; native Windows drive paths are refused.
 3. **Register the daemon** — `orcy daemon register --api-url http://localhost:4000 --habitat-ids <id1,id2>` or the UI setup wizard creates daemon identity and managed agents
 4. **Start the daemon** — `orcy daemon start` or the UI **Start** button begins the poll loop: claim tasks, spawn CLIs, monitor sessions, report progress
 5. **Monitor** — `orcy daemon status` shows CLI daemon state; the UI **Daemons** section shows online/offline state and active sessions
