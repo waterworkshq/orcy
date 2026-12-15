@@ -1410,39 +1410,145 @@ List the Tasks stored under the resolved Mission ID. Legacy URL aliases still re
 
 ### POST /missions/:missionId/task-publications
 
-Create a task within a mission. Triggers mission status recalculation.
+Publish a Task within a Mission. Triggers Mission status recalculation. The server allocates the Task's `order` (`max(order) + 1` within the Mission); the retired `order` request field is not accepted.
+
+**Access:** `local_actor` (human JWT or local agent key). The server resolves the target Mission's Habitat and checks membership (`403 BOARD_ACCESS_DENIED` for a nonmember human on a team Habitat; personal Habitats admit any authenticated human). Returns `401 UNAUTHORIZED` for missing credentials, `404 NOT_FOUND` when the Mission or its parent Habitat is missing, and `403 FORBIDDEN` when the Mission is archived.
 
 **Request:**
 
 ```json
 {
+  "attemptKey": "publish-refresh-token-rotation-01",
   "title": "Add refresh token rotation",
   "description": "Implement refresh token rotation with 7-day expiry",
   "priority": "medium",
   "requiredDomain": "backend",
   "requiredCapabilities": ["typescript", "postgresql"],
   "estimatedMinutes": 120,
-  "order": 3
+  "labels": ["auth"],
+  "dependsOn": ["3f6b8c2e-9a4d-4e1f-8b2a-7c5d9e0f1a2b"],
+  "assignment": { "kind": "auto" }
 }
 ```
 
 | Field | Type | Required | Constraints |
 |-------|------|----------|-------------|
-| `title` | string | yes | 1-200 chars |
-| `description` | string | no | max 5000 chars |
+| `attemptKey` | string | yes | Min 1 char. Client-supplied retry identity for one logical creation, scoped per `(rest_api, missionId)` |
+| `title` | string | yes | 1-500 chars |
+| `description` | string | no | max 10000 chars |
 | `priority` | enum | no | `low`, `medium`, `high`, `critical` (default: `medium`) |
 | `requiredDomain` | string/null | no | Required agent domain |
 | `requiredCapabilities` | string[] | no | Required agent capabilities |
-| `estimatedMinutes` | integer/null | no | Estimated duration in minutes |
-| `order` | integer | no | Sort order within mission |
+| `estimatedMinutes` | integer/null | no | Positive integer (> 0), estimated duration in minutes |
+| `labels` | string[] | no | Task labels |
+| `dependsOn` | UUID[] | no | Task IDs this Task depends on |
+| `assignment` | object | no | `{ "kind": "auto" }` (default) or `{ "kind": "targeted", "agentId": "<id>" }` (`agentId` min 1 char) |
+| `targetedAssignmentDeadline` | datetime | no | ISO 8601 timestamp (`YYYY-MM-DDTHH:MM:SSZ`) bounding the targeted-assignment reservation; **required** when `assignment.kind` is `"targeted"` |
 
-**Response `201`:**
+These are the served Task bounds from `taskPublicationSchema`. Mission creation (`POST /habitats/:habitatId/missions` and `PATCH /missions/:id`) has its own title and description contract, and the Mission create form keeps a separate 200-character title cap (see #700).
+
+A body that fails schema validation — including a missing `attemptKey`, an empty or over-length `title`, an over-length `description`, a non-positive `estimatedMinutes`, or `assignment.kind: "targeted"` without `targetedAssignmentDeadline` — returns `400 VALIDATION_ERROR` before an attempt is reserved.
+
+**Same-key retries:** Generate one `attemptKey` per logical Task creation and reuse it across timeouts, repeated clicks, and retries against the same Mission.
+
+- **Same key + unchanged payload:** A still-`pending` attempt resumes prepare → govern → publish. An attempt that already committed but has not settled answers `202` again without creating a duplicate Task. Once the attempt is terminal, the retry answers `200` with the stored outcome and runs no governance, publish, or assignment side effects.
+- **Same key + changed payload:** The request fingerprint covers the target Mission, work-definition fields, assignment intent, and `targetedAssignmentDeadline` (excluding caller provenance and `attemptKey`; array order of `labels`, `requiredCapabilities`, and `dependsOn` is normalized before hashing). Reusing the key with a different fingerprint returns `409 rejected_fingerprint` (`packages/api/src/services/taskCreationPublication.ts` `computeRequestFingerprint`, `packages/api/src/repositories/taskCreationAttempts.ts` `resolveExisting`). Submit a corrected payload under a new `attemptKey`.
+
+**Outcome envelopes:** `publicationResultToHttpResponse` (`packages/api/src/routes/helpers/taskPublicationHttp.ts`) maps the publication outcome to these status codes and bodies:
+
+**Response `201` — created (terminal):**
 
 ```json
 {
-  "task": { "id": "new-task-uuid", "missionId": "mission-uuid", "status": "pending", "..." }
+  "outcome": "created",
+  "attemptId": "attempt-uuid",
+  "taskId": "task-uuid"
 }
 ```
+
+Defensive fallback in the `created` branch (`taskPublicationHttp.ts`). A normal fresh publish commits the Task and answers `202` below while observation and assignment run in the background; once settled, a same-key retry answers `200`.
+
+**Response `202` — recovering (committed, awaiting observation or assignment):**
+
+```json
+{
+  "outcome": "created",
+  "attemptId": "attempt-uuid",
+  "taskId": "task-uuid",
+  "recovering": true,
+  "recoveringState": "published_pending_observation"
+}
+```
+
+Returned by the `created` + `recovering` branch (`taskPublicationHttp.ts`). The Task aggregate is already committed — `taskId` is safe to link to. `recoveringState` is `published_pending_observation` or `published_pending_assignment`. A recovering Task is never mapped to `500`.
+
+To read a recovering attempt, poll **`GET /task-creation-attempts/:attemptId`** with the `attemptId` from the `202` body using the same `local_actor` credentials (Habitat membership required; `404` if unknown or inaccessible). It returns `200` with `{ attemptId, state, habitatId, reservedAt, publishedAt, completedAt, committedTaskId, committedMissionId, envelopeEventId, reservationId, terminalOutcome, terminalResult, leaseOwner, leaseExpiresAt }`, where `state` is `pending`, `published_pending_observation`, `published_pending_assignment`, `created`, `created_unassigned`, `rejected_validation`, `vetoed`, or `batch_rejected` (`routes/taskCreationAttempts.ts` `taskCreationAttemptRoutes`, `repositories/taskCreationAttempts.ts` `getAttemptStatus`).
+
+**Response `200` — replayed (same key + unchanged payload after settling):**
+
+```json
+{
+  "outcome": "replayed",
+  "attemptId": "attempt-uuid",
+  "taskId": "task-uuid"
+}
+```
+
+Returned by the `replayed` branch (`taskPublicationHttp.ts`). `outcome` is `"replayed"` so callers can distinguish an idempotent retry from a fresh publish; the remaining stored terminal fields (`taskId`, `publication`, `errors`, `veto`, `assignmentFailure`) are forwarded verbatim, with `taskId` backfilled from the committed envelope row when an older terminal omitted it. A replayed refusal carries its stored `errors` or `veto` instead of `taskId`.
+
+**Refused outcomes:**
+
+- **`422` — `rejected_validation`:** the body passed the request schema, but Task preparation rejected it (for example `mission_inactive` when the Mission is `done`). Terminal — a same-key retry replays the refusal.
+
+  ```json
+  {
+    "outcome": "rejected_validation",
+    "attemptId": "attempt-uuid",
+    "errors": [{ "field": "targetMissionId", "code": "mission_inactive", "message": "..." }]
+  }
+  ```
+
+- **`403` — `vetoed`:** an enrolled `taskCreated` interceptor refused creation. Terminal — a same-key retry replays the refusal.
+
+  ```json
+  {
+    "outcome": "vetoed",
+    "attemptId": "attempt-uuid",
+    "veto": { "interceptorKey": "...", "reason": "...", "pluginRunId": null }
+  }
+  ```
+
+- **`409` — `rejected_fingerprint`:** the same `attemptKey` was reused with a changed payload. Retry with a new `attemptKey` for the corrected payload, or the original payload to read the existing attempt.
+
+  ```json
+  {
+    "outcome": "rejected_fingerprint",
+    "attemptId": "attempt-uuid",
+    "message": "corrected payload requires a new attempt key"
+  }
+  ```
+
+- **`503` — `guard_mismatch` or `governance_denied`:** pre-commit re-verification found state drift or a stale/missing governance decision. Nothing committed; retry with the **same** `attemptKey` and unchanged payload so the adapter re-prepares and re-governs.
+
+  ```json
+  {
+    "outcome": "guard_mismatch",
+    "attemptId": "attempt-uuid",
+    "reasons": [{ "field": "...", "code": "...", "message": "..." }]
+  }
+  ```
+
+  ```json
+  {
+    "outcome": "governance_denied",
+    "attemptId": "attempt-uuid",
+    "kind": "stale_enrollment_fingerprint",
+    "reason": "...",
+    "interceptorKey": "..."
+  }
+  ```
+
+  `governance_denied.kind` is `phase1_sentinel`, `stale_enrollment_fingerprint`, `missing_decision`, or `veto`; `interceptorKey` is present when attributable to an enrolled interceptor.
 
 ### GET /missions/:id/progress
 
