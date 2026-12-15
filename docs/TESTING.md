@@ -6,30 +6,30 @@ This document covers the testing strategy, how to run tests, and how to write ne
 
 ## Runtime support matrix
 
-Use stable **Node 24.x from 24.0.0 or 26.x from 26.0.0**. Choose the latest patch in either line and reinstall after changing Node. Other majors and prereleases are outside the contract. The same floors apply to contributors pending a maintainer decision. The source installer builds the full workspace before deploying the installer with production dependencies, so a dev-only engine restriction can also break a fresh installation.
+Use stable **Node 24.x from 24.24.0 or 26.x from 26.15.0**. Choose the latest patch in either line and reinstall after changing Node. Other majors and prereleases are outside the contract. The same floors apply to contributors. The source installer builds the full workspace before deploying the installer with production dependencies, so a dev-only engine restriction can also break a fresh installation.
 
 | Surface | Contract and checks |
 | --- | --- |
 | Installed API | Compiled JavaScript and the production SQLite driver. A production-only install isolates runtime dependencies. It cannot build the source tree. |
-| Bootstrap and development | The root engine range and `install.sh` restrict majors to 24 and 26. The six non-UI workspace manifests say `>=24` and the UI has no engine field. Use the root contract. Both version files select 24. Corepack reads `pnpm@10.34.8`. The bootstrapper can use pinned npx and retries a failed frozen install without freezing. The checks below never use that fallback. |
+| Bootstrap and development | The root engine range and `install.sh` enforce the same floors in majors 24 and 26. The six non-UI workspace manifests state the same range and the UI has no engine field. Use the root contract. Both version files select 24. Corepack reads `pnpm@10.34.8`. The bootstrapper can use pinned npx and retries a failed frozen install without freezing. The checks below never use that fallback. |
 | CI | `lint-and-tests.yml` runs typecheck, lint, API shards, workspace and Chrome controls on floating 24, with a native query on 24 and 26. `production-migration.yml` keeps both floating majors and adds both exact floors, with strict production and workspace installs, a production query and a jsdom dialog test at the floors. All four run migration and compiled startup. |
-| Simulated DOM | Keep `@orcy/ui → jsdom@29.0.2`. Version 31.0.1 requires `^22.22.2 || ^24.15.0 || >=26.0.0`, excluding 24.0–24.14. Revisit separately when its entire dependency tree accepts the approved floors. Compare globals, focus, computed styles, events and cleanup in the UI suite. |
+| Simulated DOM | Keep `@orcy/ui → jsdom@29.0.2`. Version 31.0.1 requires `^22.22.2 || ^24.15.0 || >=26.0.0`, which both floors satisfy; the bump is its own change. Compare globals, focus, computed styles, events and cleanup in the UI suite. |
 | Browsers | No new minimum approved. Keep current CSS compatibility. The [Tailwind 4 requirements](https://tailwindcss.com/docs/compatibility) of Chrome 111, Firefox 128 and Safari 16.4 are candidates for maintainer review before any cutover. |
 
 ### Local evidence
 
-Linux x64, 2026-12-12, public base `00b57d75`, Corepack pnpm 10.34.8. Each version had four independent frozen installs (production and workspace, each with engine enforcement off and on). Latest refers to the registry at measurement time.
+Linux x64, 2026-12-12, public base `00b57d75`, Corepack pnpm 10.34.8. Each version had four independent frozen installs (production and workspace, each with engine enforcement off and on). The floor rows are the current minimum releases.
 
 | Node | Modules ABI | Installs | Native query in production / workspace | API build and migration including compiled startup | UI build and jsdom Dialog |
 | --- | ---: | --- | --- | --- | --- |
-| 24.0.0 (floor) | 137 | 4/4 | pass / pass | pass, 34/34 | pass, 20/20 |
+| 24.0.0 (below floor) | 137 | 4/4 | pass / pass | pass, 34/34 | pass, 20/20 |
 | 24.22.1 | 137 | 4/4 | pass / pass | pass, 34/34 | pass, 20/20 |
-| 24.24.0 (latest) | 137 | 4/4 | pass / pass | pass, 34/34 | pass, 20/20 |
-| 26.0.0 (floor) | 147 | 4/4 | pass / pass | pass, 34/34 | pass, 20/20 |
+| 24.24.0 (floor) | 137 | 4/4 | pass / pass | pass, 34/34 | pass, 20/20 |
+| 26.0.0 (below floor) | 147 | 4/4 | pass / pass | pass, 34/34 | pass, 20/20 |
 | 26.13.1 | 147 | 4/4 | pass / pass | pass, 34/34 | pass, 20/20 |
-| 26.15.0 (latest) | 147 | 4/4 | pass / pass | pass, 34/34 | pass, 20/20 |
+| 26.15.0 (floor) | 147 | 4/4 | pass / pass | pass, 34/34 | pass, 20/20 |
 
-No engine refusals. In each strict installation, all declared Node ranges matched (150 of 449 installed production manifests declared one, 425 of 871 workspace manifests). Pre-build bin links warned about missing workspace output and pnpm skipped esbuild's install script. Builds succeeded without changing the allowlist. The 16 stubbed bootstrap preflight cases passed per row, including both floors, adjacent unsupported majors, release candidates, malformed and missing Node. These checks stop short of installing user services or testing an unfrozen retry.
+No engine refusals. In each strict installation, all declared Node ranges matched (150 of 449 installed production manifests declared one, 425 of 871 workspace manifests). Pre-build bin links warned about missing workspace output and pnpm skipped esbuild's install script. Builds succeeded without changing the allowlist. The 19 stubbed bootstrap preflight cases passed per row, including both floors, adjacent unsupported majors, release candidates, malformed and missing Node. These checks stop short of installing user services or testing an unfrozen retry.
 
 ### Reproduction
 

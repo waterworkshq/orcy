@@ -23,7 +23,7 @@ This guide covers deploying Orcy to production environments.
 
 ## Prerequisites
 
-- Node.js 24 (LTS) or 26 (Current) (see [CONTRIBUTING.md](../CONTRIBUTING.md#supported-nodejs-versions))
+- Node.js 24 (LTS) from 24.24.0 or 26 (Current) from 26.15.0 (see [CONTRIBUTING.md](../CONTRIBUTING.md#supported-nodejs-versions))
 - pnpm (pinned by `packageManager`, activated via Corepack). If Corepack is not installed (Node.js 26 does not bundle it), run `npm install -g corepack@0.34.2` before `corepack enable`.
 - A domain name with DNS configured (for production)
 - TLS certificates (Let's Encrypt recommended, for production)

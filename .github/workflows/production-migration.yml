@@ -29,9 +29,9 @@ jobs:
       matrix:
         node-version: ['24', '26']
         include:
-          - node-version: '24.0.0'
+          - node-version: '24.24.0'
             floor: true
-          - node-version: '26.0.0'
+          - node-version: '26.15.0'
             floor: true
     steps:
       - name: Checkout

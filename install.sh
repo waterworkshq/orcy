@@ -11,25 +11,39 @@ ORCY_HOME="${HOME}/.orcy"
 echo "==> orcy installer"
 
 # Check Node (keep in sync with root package.json engines.node: Node 24 LTS and 26 Current)
+NODE_FLOOR_24="24.24.0"
+NODE_FLOOR_26="26.15.0"
 NODE_VERSION=$(node --version 2>/dev/null || echo "")
 if [ -z "$NODE_VERSION" ]; then
-  echo "Node.js not found. Orcy supports Node.js 24 (LTS) and 26 (Current): https://nodejs.org"
+  echo "Node.js not found. Orcy supports Node.js 24 (LTS) from $NODE_FLOOR_24 and 26 (Current) from $NODE_FLOOR_26: https://nodejs.org"
   exit 1
 fi
 NODE_MAJOR=""
+NODE_MINOR=""
+NODE_PATCH=""
 case "$NODE_VERSION" in
   *'
 '*) ;;
-  *) NODE_MAJOR=$(printf '%s\n' "$NODE_VERSION" | sed -n 's/^v\([0-9][0-9]*\)\.[0-9][0-9]*\.[0-9][0-9]*$/\1/p') ;;
-esac
-case "$NODE_MAJOR" in
-  24|26) ;;
   *)
-    echo "Unsupported Node.js version: $NODE_VERSION. Orcy supports Node.js 24 (LTS) and 26 (Current)."
-    exit 1
+    NODE_MAJOR=$(printf '%s\n' "$NODE_VERSION" | sed -n 's/^v0*\([0-9][0-9]*\)\.[0-9][0-9]*\.[0-9][0-9]*$/\1/p')
+    NODE_MINOR=$(printf '%s\n' "$NODE_VERSION" | sed -n 's/^v[0-9][0-9]*\.0*\([0-9][0-9]*\)\.[0-9][0-9]*$/\1/p')
+    NODE_PATCH=$(printf '%s\n' "$NODE_VERSION" | sed -n 's/^v[0-9][0-9]*\.[0-9][0-9]*\.0*\([0-9][0-9]*\)$/\1/p')
     ;;
 esac
-echo "    Node $NODE_VERSION found"
+NODE_FLOOR=""
+case "$NODE_MAJOR" in
+  24) NODE_FLOOR="$NODE_FLOOR_24" ;;
+  26) NODE_FLOOR="$NODE_FLOOR_26" ;;
+esac
+FLOOR_MINOR=${NODE_FLOOR#*.}
+FLOOR_MINOR=${FLOOR_MINOR%%.*}
+FLOOR_PATCH=${NODE_FLOOR##*.}
+if [ -n "$NODE_FLOOR" ] && { [ "$NODE_MINOR" -gt "$FLOOR_MINOR" ] || { [ "$NODE_MINOR" -eq "$FLOOR_MINOR" ] && [ "$NODE_PATCH" -ge "$FLOOR_PATCH" ]; }; }; then
+  echo "    Node $NODE_VERSION found"
+else
+  echo "Unsupported Node.js version: $NODE_VERSION. Orcy supports Node.js 24 (LTS) from $NODE_FLOOR_24 and 26 (Current) from $NODE_FLOOR_26."
+  exit 1
+fi
 
 # One installer run at a time per ORCY_HOME: two would race on the source tree,
 # the staged installer, its promotion and the tree the wizard rebuilds. The lock

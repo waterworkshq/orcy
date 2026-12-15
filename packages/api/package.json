@@ -10,7 +10,7 @@
     "drizzle"
   ],
   "engines": {
-    "node": ">=24"
+    "node": ">=24.24.0 <25.0.0 || >=26.15.0 <27.0.0"
   },
   "bin": {
     "orcy-api": "./dist/index.js"
