@@ -177,7 +177,7 @@ function eventMatchesExportFilters(
  * Returns the canonical {@link CanonicalAuditEventResult} for a habitat after
  * applying export filters, including the events, any warnings, and a
  * completeness summary. `instantTimeBounds` is set by the served reporting
- * routes; an internal cutoff, such as a scheduled export's window, keeps text order.
+ * routes and by the scheduled export's window; other callers keep text order.
  */
 export function getCanonicalAuditEvents(
   habitatId: string,
@@ -253,7 +253,7 @@ export function generateAuditExportContent(habitatId: string, query: AuditExport
 
 /**
  * Renders the audit export payload for a file. `instantTimeBounds` is set by
- * the served export route; scheduled exports keep text order for their window.
+ * the served export route and the scheduled export; other callers keep text order.
  */
 export function generateAuditExport(
   habitatId: string,

@@ -236,12 +236,14 @@ export function archiveOldEvents(habitatId: string): ArchiveResult {
     until: cutoff,
     entityType: "task",
     order: "asc",
+    instantTimeBounds: true,
   });
   const missionResult = queryAuditEvents({
     habitatId,
     until: cutoff,
     entityType: "mission",
     order: "asc",
+    instantTimeBounds: true,
   });
   const events = [...taskResult.events, ...missionResult.events].toSorted((a, b) => {
     const time = a.occurredAt.localeCompare(b.occurredAt);
