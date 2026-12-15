@@ -63,8 +63,10 @@ async function pidGoneWithin(pid, timeoutMs = 2_000) {
     try {
       process.kill(pid, 0);
     } catch (err) {
-      if (err.code !== "ESRCH") throw err;
-      return true;
+      if (err.code === "ESRCH") return true;
+      // EPERM: the process exists under another user — alive, keep waiting.
+      // Any other error (e.g. an invalid pid) is a broken probe: fail loudly.
+      if (err.code !== "EPERM") throw err;
     }
     if (Date.now() >= deadline) return false;
     await new Promise((resolve) => setTimeout(resolve, 50));
