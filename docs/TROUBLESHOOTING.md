@@ -504,7 +504,7 @@ All three must be set. If `ORCY_API_KEY` or `ORCY_AGENT_ID` is empty, the server
 1. The daemon log — `Session outcome not acknowledged yet` names the session and the outcome being retried; `Session outcome acknowledged` confirms delivery.
 2. `terminal-intents.json` in the daemon's data directory (`~/.orcy/daemon` or `ORCY_DAEMON_DIR`) holds the outcomes still owed, including failed session starts (worktree validation, workdir creation, and CLI spawn). It carries no credential and keeps at most 64 outcomes for 24 hours each.
 3. `Daemon startup stopped` at start — the API refused or did not answer the replay. Check the API and daemon credentials, then restart the daemon.
-4. `Session outcome unresolved` — the outcome was given up (24 hours, the 64-record limit, a record dated after the daemon's clock, or a final refusal). The session now follows the crash recovery above: a daemon silent for ten minutes or a daemon restart lets that recovery settle the row.
+4. `Session outcome unresolved` — the outcome was given up (24 hours, the 64-record limit, a record dated more than five minutes ahead of the daemon's clock, or a final refusal). The session now follows the crash recovery above: a daemon silent for ten minutes or a daemon restart lets that recovery settle the row.
 
 ---
 

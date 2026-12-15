@@ -16,6 +16,8 @@ export const TERMINAL_INTENT_FILE = "terminal-intents.json";
 export const MAX_TERMINAL_INTENTS = 64;
 /** How long an unacknowledged outcome is retried before it is given up. */
 export const TERMINAL_INTENT_RETENTION_MS = 24 * 60 * 60 * 1000;
+/** A small backward clock step must not drop an outcome that is still being retried. */
+export const TERMINAL_INTENT_CLOCK_SKEW_MS = 5 * 60 * 1000;
 /** Bound on one delivery request and on one delivery pass — the startup recovery's deadlines. */
 export const TERMINAL_INTENT_REQUEST_TIMEOUT_MS = 20_000;
 export const TERMINAL_INTENT_PASS_TIMEOUT_MS = 60_000;
@@ -260,7 +262,7 @@ export class TerminalIntentLog {
   private giveUpReason(intent: TerminalIntent): string | undefined {
     const now = this.now();
     const recorded = Date.parse(intent.recordedAt);
-    if (recorded > now) return `its record is dated ${new Date(recorded).toISOString()}, after the daemon's clock (${new Date(now).toISOString()})`;
+    if (recorded - now > TERMINAL_INTENT_CLOCK_SKEW_MS) return `its record is dated ${new Date(recorded).toISOString()}, more than ${TERMINAL_INTENT_CLOCK_SKEW_MS / 60_000} minutes after the daemon's clock (${new Date(now).toISOString()})`;
     if (now - recorded >= TERMINAL_INTENT_RETENTION_MS) return `${RETENTION_HOURS} hours passed without an acknowledgement`;
   }
 

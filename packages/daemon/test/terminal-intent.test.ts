@@ -107,7 +107,7 @@ describe("TerminalIntentLog", () => {
 
   it("gives up an outcome dated after the daemon's clock, at the next start and before a retry", async () => {
     const future = new Date(START + 3_600_000).toISOString();
-    const reason = (dated: string, now: number) => `its record is dated ${dated}, after the daemon's clock (${new Date(now).toISOString()})`;
+    const reason = (dated: string, now: number) => `its record is dated ${dated}, more than 5 minutes after the daemon's clock (${new Date(now).toISOString()})`;
     writeFileSync(path(), JSON.stringify([{ ...recorded(), recordedAt: future }]));
     expect(log().pending).toEqual([]);
     expect(file()).toEqual([]);
@@ -131,6 +131,15 @@ describe("TerminalIntentLog", () => {
     const accepted = vi.fn(async () => undefined);
     expect(await onTime.flush(accepted)).toEqual([]);
     expect(accepted).toHaveBeenCalledTimes(1);
+    expect(messages("error")).toEqual([]);
+
+    // Control: a record dated one minute ahead is within the skew tolerance and is delivered.
+    events = [];
+    writeFileSync(path(), JSON.stringify([{ ...recorded(), sessionId: "daemon-session-4", recordedAt: new Date(START + 60_000).toISOString() }]));
+    const skewed = log();
+    const deliverSkewed = vi.fn(async () => undefined);
+    expect(await skewed.flush(deliverSkewed)).toEqual([]);
+    expect(deliverSkewed).toHaveBeenCalledTimes(1);
     expect(messages("error")).toEqual([]);
   });
 
