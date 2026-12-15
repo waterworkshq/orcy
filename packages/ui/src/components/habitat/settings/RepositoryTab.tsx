@@ -90,12 +90,13 @@ export const RepositoryTab = forwardRef<RepositoryTabHandle, RepositoryTabProps>
     const handleSave = useCallback(async () => {
       setSaving(true);
       try {
+        if (!synced) throw new Error("Repository identity is not loaded");
         const result = await api.codeEvidence.updateRepository(habitatId, {
           provider: provider || undefined,
-          providerBaseUrl: synced ? providerBaseUrl.trim() || null : undefined,
-          repoSlug: synced ? repoSlug.trim() || null : undefined,
-          displayName: synced ? displayName.trim() || null : undefined,
-          localPath: synced ? localPath.trim() || null : undefined,
+          providerBaseUrl: providerBaseUrl.trim() || null,
+          repoSlug: repoSlug.trim() || null,
+          displayName: displayName.trim() || null,
+          localPath: localPath.trim() || null,
         });
         setVerificationState(result.repository.verificationState);
         await queryClient.invalidateQueries({ queryKey: repoQueryKey });

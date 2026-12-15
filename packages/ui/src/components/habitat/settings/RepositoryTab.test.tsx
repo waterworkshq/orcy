@@ -24,16 +24,14 @@ describe("RepositoryTab clear", () => {
     expect(mockUpdate.mock.calls[0][1]).toMatchObject({ displayName: null, providerBaseUrl: "https://github.com" });
     expect(JSON.parse(JSON.stringify(mockUpdate.mock.calls[0][1])).displayName).toBeNull();
   });
-  it("omits nullable fields when saved before the repository loads", async () => {
+  it("refuses to save before the repository loads", async () => {
     let release!: (value: { repository: typeof repository }) => void;
     mockGet.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
     const ref = createRef<RepositoryTabHandle>();
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(<QueryClientProvider client={client}><RepositoryTab ref={ref} habitatId="h1" onSavingChange={() => {}} /></QueryClientProvider>);
-    const saving = ref.current!.save();
-    await waitFor(() => expect(mockUpdate).toHaveBeenCalledTimes(1));
-    const body = JSON.parse(JSON.stringify(mockUpdate.mock.calls[0][1]));
-    expect(body).toEqual({});
-    release({ repository }); await act(async () => { await saving; });
+    await expect(ref.current!.save()).rejects.toThrow("Repository identity is not loaded");
+    expect(mockUpdate).not.toHaveBeenCalled();
+    release({ repository }); await act(async () => {});
   });
 });
