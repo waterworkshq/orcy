@@ -102,15 +102,15 @@ describe("HabitatPulsePanel", () => {
   });
 
   it("closes the composer via Cancel and backdrop click without submitting", () => {
-    const { container } = renderPanel();
+    renderPanel();
     const post = screen.getByRole("button", { name: "Post" });
     fireEvent.click(post);
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(screen.queryByText("Post Habitat Signal")).not.toBeInTheDocument();
     fireEvent.click(post);
-    const backdrop =
-      container.querySelector<HTMLElement>('[aria-hidden="true"]') ??
-      container.querySelector<HTMLElement>(".fixed.inset-0")!;
+    const dialog = screen.getByRole("dialog", { name: "Post Habitat Signal" });
+    const backdrop = dialog.previousElementSibling as HTMLElement;
+    expect(backdrop).toHaveAttribute("aria-hidden", "true");
     fireEvent.click(backdrop);
     expect(screen.queryByText("Post Habitat Signal")).not.toBeInTheDocument();
     expect(postHabitat).not.toHaveBeenCalled();
