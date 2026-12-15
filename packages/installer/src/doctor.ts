@@ -34,14 +34,14 @@ export async function doctor(): Promise<void> {
   }
 
   try {
-    const res = await fetch(`${ctx.apiUrl}/health`, { signal: AbortSignal.timeout(30_000) });
+    const res = await fetch(`${ctx.apiUrl}/health`);
     const ok = res.ok;
     await res.body?.cancel().catch(() => {});
     console.log(`${ok ? "OK" : "FAIL"} API reachable at ${ctx.apiUrl}`);
     if (!ok) allGood = false;
     else {
       try {
-        const ready = await fetch(`${ctx.apiUrl}/ready`, { signal: AbortSignal.timeout(30_000) });
+        const ready = await fetch(`${ctx.apiUrl}/ready`);
         await ready.body?.cancel().catch(() => {});
         if (ready.status === 200) console.log(`OK API ready`);
         else if (ready.status === 503) { console.log(`FAIL API in recovery-only mode (pending migration) — not usable yet`); allGood = false; }
