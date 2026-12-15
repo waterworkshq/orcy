@@ -27,7 +27,7 @@ afterEach(() => { vi.useRealTimers(); closeDb(); });
 describe("stored mission deadlines across served routes", () => {
   it("reads offsetless UTC, keeps offsets, enforces boundaries, and rejects unreadable text", async () => {
     await initTestDb();
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: ["Date"] });
     setJwtSecret("test-secret");
     const app = Fastify({ logger: false }).setValidatorCompiler(validatorCompiler).setSerializerCompiler(serializerCompiler);
     await Promise.all([app.register(sprintRoutes, { prefix: "/api" }), app.register(habitatAnalyticsRoutes, { prefix: "/api" })]);
