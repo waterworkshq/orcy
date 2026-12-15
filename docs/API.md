@@ -3362,7 +3362,7 @@ Mission events (`mission_events` table) use a separate set of actions:
 | `updated` | Mission updated |
 | `moved` | Mission moved between columns |
 | `status_changed` | Mission status derived from tasks |
-| `completed` | Mission completed (declared only; no current write path records it; completion is recorded as status_changed to done) |
+| `completed` | Mission completed (legacy rows only; no current write path records it; completion is recorded as status_changed to done) |
 | `deleted` | Mission deleted |
 | `dependency_resolved` | Mission dependency resolved (declared only; no current write path records it) |
 | `code_evidence_linked` | Code evidence linked to the Mission |
