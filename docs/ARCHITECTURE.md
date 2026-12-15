@@ -500,14 +500,13 @@ packages/mcp/
   src/tools/mission-dispatch.ts              — code evidence + scoped audit bundle actions
 ```
 
-**Decision:** Use `better-sqlite3` for production storage; `sql.js` (WASM) only for test environments.
+**Decision:** Use SQLite via `better-sqlite3` for production storage; `sql.js` (WASM) only for test environments. The PostgreSQL branch in dialect helpers is a seam with no driver.
 
 **Rationale:**
 
 - Native SQLite bindings provide better production behavior than sql.js
 - Zero external database dependency — file-based with WAL mode
 - Easy to reset (delete `orcy.db`)
-- SQLite via `better-sqlite3` is the shipped database; the PostgreSQL branch in dialect helpers is a seam with no driver
 
 **Trade-offs:**
 
@@ -575,12 +574,11 @@ packages/mcp/
 
 ### ADR-7: Drizzle ORM with better-sqlite3
 
-**Decision:** Migrate from raw parameterized SQL to Drizzle ORM with better-sqlite3 as the primary database driver.
+**Decision:** Migrate from raw parameterized SQL to Drizzle ORM with SQLite via `better-sqlite3` as the shipped database driver.
 
 **Rationale:**
 
 - Type-safe schema definition with automatic TypeScript type inference
-- Dialect helpers hold a PostgreSQL expression branch as a seam with no driver or supported setup
 - Drizzle Kit for schema management
 - Native SQLite bindings provide superior production behavior to sql.js
 - Still allows raw SQL for complex queries when needed
