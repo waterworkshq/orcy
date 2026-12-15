@@ -14,9 +14,12 @@ describe('validateOutboundUrl', () => {
     delete process.env.ORCY_SSRF_ALLOWLIST;
     delete process.env.NODE_ENV;
     delete process.env.HOST;
+    vi.spyOn(dns.promises, 'resolve4').mockResolvedValue(['93.184.216.34']);
+    vi.spyOn(dns.promises, 'resolve6').mockRejectedValue(new Error('no AAAA'));
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     process.env = originalEnv;
   });
 
@@ -526,9 +529,20 @@ describe('chatService sendTestMessage SSRF blocking', () => {
 });
 
 describe('outbound surfaces fetch pinned via fetchValidated', () => {
+  const originalEnv = process.env;
+
   beforeEach(() => {
+    process.env = { ...originalEnv };
+    delete process.env.ORCY_SSRF_ALLOWLIST;
+    delete process.env.NODE_ENV;
+    delete process.env.HOST;
     vi.spyOn(dns.promises, 'resolve4').mockResolvedValue(['93.184.216.34']);
     vi.spyOn(dns.promises, 'resolve6').mockRejectedValue(new Error('no AAAA'));
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    process.env = originalEnv;
   });
 
   it('slack send fetches pinned, fail-closed on redirects', async () => {
@@ -556,7 +570,6 @@ describe('outbound surfaces fetch pinned via fetchValidated', () => {
       vi.unstubAllGlobals();
     }
   });
-});
   it("webhook-delivery executeHttpRequest fetches pinned via fetchValidated", async () => {
     const fetchSpy = vi.fn(async (_u: string, _i?: RequestInit) => new Response('ok', { status: 202 }));
     vi.stubGlobal('fetch', fetchSpy);
@@ -577,3 +590,4 @@ describe('outbound surfaces fetch pinned via fetchValidated', () => {
       vi.unstubAllGlobals();
     }
   });
+});
