@@ -108,6 +108,10 @@ export function resetRoundRobinCounter(habitatId?: string): void {
   else roundRobinCounters.clear();
 }
 
+// Strategies whose selectReviewer branch reads pendingReviewCount; any such
+// branch must be added here or the allocator passes it a count of 0.
+const STRATEGIES_NEEDING_WORKLOAD: ReadonlySet<ReviewRuleStrategy> = new Set(["least_loaded"]);
+
 function selectReviewer(
   reviewers: EligibleReviewer[],
   strategy: ReviewRuleStrategy,
@@ -362,7 +366,7 @@ function assignHumanReviewersLocked(
   }
 
   const eligible = getEligibleReviewers(rule.habitatId, excludeReviewerId, {
-    includePendingReviewCount: rule.assignmentStrategy === "least_loaded",
+    includePendingReviewCount: STRATEGIES_NEEDING_WORKLOAD.has(rule.assignmentStrategy),
   }).filter((r) => !excludeIds.includes(r.id));
   if (eligible.length === 0) {
     return { assigned: [], skipped: true, reason: "no_eligible_reviewers" };
