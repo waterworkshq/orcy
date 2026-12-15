@@ -718,7 +718,7 @@ Habitat is changed.
 
 ### GET /habitats/:id/events
 
-Get habitat-wide activity feed (all events across all tasks on the habitat).
+Get habitat-wide activity feed (all events across all tasks on the habitat). Events are ordered newest first by event instant across stored timestamp formats, with event id descending for equal instants; each row keeps its raw stored timestamp.
 
 **Query Parameters:**
 

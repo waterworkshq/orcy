@@ -113,7 +113,7 @@ export function getEventsByHabitatId(
     .leftJoin(fromColumns, eq(taskEvents.fromColumnId, fromColumns.id))
     .leftJoin(toColumns, eq(taskEvents.toColumnId, toColumns.id))
     .where(whereClause)
-    .orderBy(desc(taskEvents.timestamp))
+    .orderBy(desc(normalizedTimestamp), desc(taskEvents.id))
     .limit(limit)
     .offset(offset)
     .all();
