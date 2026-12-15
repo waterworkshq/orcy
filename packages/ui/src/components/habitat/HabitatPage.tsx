@@ -184,6 +184,8 @@ export function HabitatPage() {
     void qc.invalidateQueries({ queryKey: queryKeys.sprints.list(habitatId) });
     void qc.cancelQueries({ queryKey: queryKeys.sprints.active(habitatId) });
     void qc.invalidateQueries({ queryKey: queryKeys.sprints.active(habitatId) });
+    void qc.cancelQueries({ queryKey: queryKeys.habitats.detail(habitatId) });
+    void qc.invalidateQueries({ queryKey: queryKeys.habitats.detail(habitatId) });
   });
   useSSENotifications();
   usePresence(habitatId);

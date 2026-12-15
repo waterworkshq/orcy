@@ -1,6 +1,6 @@
 import React from "react";
 import { afterEach, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
 import App from "../../App.js";
 
@@ -74,14 +74,17 @@ const mission = {
   updatedAt: "2024-01-01T00:00:00Z",
 };
 
+const habitatPath = "/api/habitats/h1";
 const sprintListPath = "/api/habitats/h1/sprints";
 const activeSprintPath = "/api/habitats/h1/sprints/active";
 
 function installServer(initial: SprintState) {
-  const state = { sprint: { ...initial } };
+  const state = { sprint: { ...initial }, missions: [mission, { ...mission, id: "m-2", title: "Mission Two" }] };
   const requests: { method: string; url: string }[] = [];
   let holdingSprintReads = false;
+  let holdingHabitatReads = false;
   const heldReleasers: Array<() => void> = [];
+  const heldHabitatReleasers: Array<() => void> = [];
   const maybeHold = (body: unknown) => {
     if (!holdingSprintReads) return null;
     let release!: () => void;
@@ -97,6 +100,7 @@ function installServer(initial: SprintState) {
     heldReleasers.push(release);
     return pending;
   };
+  const maybeHoldHabitat = (body: unknown) => holdingHabitatReads ? new Promise<Response>((resolve) => heldHabitatReleasers.push(() => resolve(new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } })))) : null;
   const respond = (body: unknown, status = 200) =>
     new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
   vi.stubGlobal("EventSource", Stream);
@@ -115,8 +119,8 @@ function installServer(initial: SprintState) {
       const method = (init?.method ?? "GET").toUpperCase();
       requests.push({ method, url });
       if (url.includes("/api/auth/stream-token")) return respond({ token: "stream" });
-      if (method === "GET" && url === "/api/habitats/h1")
-        return respond({ habitat: { id: "h1", name: "Habitat One" }, columns: [], missions: [mission] });
+      if (method === "GET" && url === habitatPath)
+        return maybeHoldHabitat({ habitat: { id: "h1", name: "Habitat One" }, columns: [], missions: state.missions.map((m) => ({ ...m })) }) ?? respond({ habitat: { id: "h1", name: "Habitat One" }, columns: [], missions: state.missions });
       if (method === "GET" && url === sprintListPath)
         return maybeHold({ sprints: [{ ...state.sprint }] }) ?? respond({ sprints: [state.sprint] });
       if (method === "GET" && url === activeSprintPath)
@@ -172,6 +176,8 @@ function installServer(initial: SprintState) {
       holdingSprintReads = false;
       heldReleasers.splice(fromIndex).forEach((release) => release());
     },
+    holdHabitatReads: () => { holdingHabitatReads = true; },
+    releaseHabitatReads: () => { holdingHabitatReads = false; heldHabitatReleasers.splice(0).forEach((r) => r()); },
   };
 }
 
@@ -182,6 +188,20 @@ async function renderOpenPanel() {
   const opener = await screen.findByRole("button", { name: /Open sprint management/ });
   fireEvent.click(opener);
   await screen.findByRole("button", { name: "Complete sprint Sprint Alpha" });
+}
+
+async function expandPanel() {
+  fireEvent.click(await screen.findByRole("button", { name: /Open sprint management/ }));
+  const panel = within(screen.getByRole("dialog", { name: "Sprint Management" }));
+  fireEvent.click(await panel.findByText("Sprint Alpha"));
+  return panel;
+}
+
+async function renderExpandedPanel() {
+  localStorage.setItem("orcy_token", "synthetic");
+  history.replaceState({}, "", "/habitats/h1");
+  render(<App />);
+  return expandPanel();
 }
 
 afterEach(() => {
@@ -327,4 +347,46 @@ it("does not let a pre-event held Sprint read satisfy a delivered sprint.complet
   expect(screen.queryByRole("button", { name: "Complete sprint Sprint Alpha" })).toBeNull();
   expect(fetches(sprintListPath)).toBe(2);
   expect(fetches(activeSprintPath)).toBe(2);
+});
+
+it("refreshes open Sprint panel Mission data after a stream-only reconnect gap", async () => {
+  const { state, fetches } = installServer(makeSprint("planning"));
+  const panel = await renderExpandedPanel();
+  await panel.findByText("Mission Two");
+  await waitFor(() => expect(Stream.instances).toHaveLength(1));
+  const detailBefore = fetches(habitatPath);
+
+  act(() => Stream.instances[0].emit("error"));
+  state.missions = [{ ...mission, title: "Mission One Renamed" }];
+  await waitFor(() => expect(Stream.instances).toHaveLength(2), { timeout: 2500 });
+  act(() => Stream.instances[1].emit("open"));
+
+  await waitFor(() => expect(fetches(habitatPath)).toBeGreaterThan(detailBefore));
+  await panel.findByText("Mission One Renamed");
+  expect(panel.queryByText("Mission One")).toBeNull();
+  expect(panel.queryByText("Mission Two")).toBeNull();
+  expect(fetches("/api/habitats/h2")).toBe(0);
+});
+
+it("does not let a pre-gap in-flight Habitat read satisfy the reconnect refresh", async () => {
+  const { state, fetches, holdHabitatReads, releaseHabitatReads } = installServer(makeSprint("planning"));
+  holdHabitatReads();
+  localStorage.setItem("orcy_token", "synthetic");
+  history.replaceState({}, "", "/habitats/h1");
+  render(<App />);
+  await waitFor(() => expect(Stream.instances).toHaveLength(1));
+  await waitFor(() => expect(fetches(habitatPath)).toBeGreaterThan(0));
+  const detailBefore = fetches(habitatPath);
+
+  // Cold first Habitat read still in flight (no data yet) when the stream drops.
+  act(() => Stream.instances[0].emit("error"));
+  state.missions = [{ ...mission, title: "Mission One Renamed" }];
+  await waitFor(() => expect(Stream.instances).toHaveLength(2), { timeout: 2500 });
+  act(() => Stream.instances[1].emit("open"));
+  await act(async () => { await Promise.resolve(); });
+  releaseHabitatReads();
+
+  await waitFor(() => expect(fetches(habitatPath)).toBeGreaterThan(detailBefore));
+  const panel = await expandPanel();
+  await panel.findByText("Mission One Renamed");
 });
