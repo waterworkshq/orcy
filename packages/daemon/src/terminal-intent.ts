@@ -229,8 +229,9 @@ export class TerminalIntentLog {
     for (const intent of this.intents) {
       // Its own first attempt may have settled it while an earlier request was in flight.
       if (!this.intents.includes(intent)) continue;
-      if (this.now() - Date.parse(intent.recordedAt) >= TERMINAL_INTENT_RETENTION_MS) {
-        this.giveUp(intent, `${RETENTION_HOURS} hours passed without an acknowledgement`);
+      const reason = this.giveUpReason(intent);
+      if (reason) {
+        this.giveUp(intent, reason);
         continue;
       }
       let receipt: SessionUpdateReceipt | void;
@@ -253,6 +254,14 @@ export class TerminalIntentLog {
       }
     }
     return unacknowledged;
+  }
+
+  /** Why an outcome is given up now, or undefined while it may still be delivered. */
+  private giveUpReason(intent: TerminalIntent): string | undefined {
+    const now = this.now();
+    const recorded = Date.parse(intent.recordedAt);
+    if (recorded > now) return `its record is dated ${new Date(recorded).toISOString()}, after the daemon's clock (${new Date(now).toISOString()})`;
+    if (now - recorded >= TERMINAL_INTENT_RETENTION_MS) return `${RETENTION_HOURS} hours passed without an acknowledgement`;
   }
 
   /** Forgets an outcome and says so. If the write fails it resurfaces at the next start and is given up again. */
@@ -291,9 +300,8 @@ export class TerminalIntentLog {
     this.intents = loaded.map((intent) => normalized(intent, replayedProgress(intent)));
     if (JSON.stringify(this.intents) !== JSON.stringify(loaded)) this.save(this.intents);
     for (const intent of this.intents) {
-      if (this.now() - Date.parse(intent.recordedAt) >= TERMINAL_INTENT_RETENTION_MS) {
-        this.giveUp(intent, `${RETENTION_HOURS} hours passed without an acknowledgement`);
-      }
+      const reason = this.giveUpReason(intent);
+      if (reason) this.giveUp(intent, reason);
     }
   }
 
