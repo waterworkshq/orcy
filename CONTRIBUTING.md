@@ -27,7 +27,7 @@ Use **Security → Report a vulnerability** for suspected vulnerabilities. Do no
 
 ## Supported Node.js versions
 
-Orcy supports the latest Node.js LTS major and the latest Current major. The current matrix is **Node 24 (LTS)** and **Node 26 (Current)**. Development uses the LTS pin in `.node-version` for fnm and `.nvmrc` for nvm; the root `engines.node` range describes the supported majors rather than pinning one exact release.
+Orcy supports the latest Node.js LTS major and the latest Current major. The current matrix is **Node 24 (LTS)** and **Node 26 (Current)**. Development uses the LTS pin in `.node-version` for fnm and `.nvmrc` for nvm; the root `engines.node` range states the supported majors and the lowest release of each line, and does not pin one exact release.
 
 See the [runtime support matrix](docs/TESTING.md#runtime-support-matrix) for exact floors, measured versions and how to check a dependency update.
 

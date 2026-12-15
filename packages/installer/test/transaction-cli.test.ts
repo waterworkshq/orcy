@@ -10,6 +10,8 @@ const installer = path.resolve(import.meta.dirname, "..");
 const entry = path.join(root, "dist", "index.js");
 const preload = path.join(import.meta.dirname, "helpers", "transaction-cli-preload.mjs");
 const install = ["--yes", "--components=cli"];
+// Report a version far above any floor of the 24 line, so the bootstrap preflight passes on whatever Node a runner or developer has and a later raise does not break it.
+const SUPPORTED_NODE_VERSION: string = "v24.9999.999";
 
 beforeAll(() => {
   fs.symlinkSync(path.join(installer, "node_modules"), path.join(root, "node_modules"), "junction");
@@ -196,6 +198,7 @@ it.skipIf(process.platform === "win32")("holds both distinct locks through the a
   };
   // Substitute archive contents and package-manager staging only. The real
   // shell, supervisor, anchor and compiled installer manage both locks.
+  stub("node", `if [ "$1" = "--version" ]; then echo "${SUPPORTED_NODE_VERSION}"; exit 0; fi\nexec "${process.execPath}" "$@"`);
   stub("curl", 'for arg do dest=$arg; done\nprintf fixture > "$dest"\n');
   stub("tar", 'while [ "$1" != -C ]; do shift; done\nprintf \'{"packageManager":"pnpm@10.0.0"}\' > "$2/package.json"\n');
   stub("corepack", String.raw`

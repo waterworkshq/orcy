@@ -39,7 +39,7 @@ Open-source MCP server that gives AI coding agents a shared task board with tran
 
 ## Quick Start
 
-Requires **Node.js 24 (LTS) or 26 (Current)** (`install.sh` verifies the Node version up front and runs the source-pinned pnpm via Corepack or `npx` without installing a global pnpm).
+Requires **Node.js 24 (LTS) from 24.24.0 or 26 (Current) from 26.15.0** (`install.sh` verifies the Node version up front and runs the source-pinned pnpm via Corepack or `npx` without installing a global pnpm).
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/waterworkshq/orcy/main/install.sh | bash

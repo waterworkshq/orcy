@@ -132,6 +132,9 @@ if (!REPO_PIN) throw new Error("repo packageManager pin missing");
 // Use an independent valid pin in the runner-selection cases.
 const ARCHIVE_PIN = "pnpm@10.30.0";
 
+// Report a version far above any floor of the 24 line, so the suite passes on whatever Node a runner or developer has and a later raise does not break it; the preflight block drives explicit versions.
+const DEFAULT_NODE_VERSION: string = "v24.9999.999";
+
 /** Resolve a real binary through the test process's own PATH. */
 function resolveBin(name: string): string {
   for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
@@ -344,9 +347,13 @@ function buildScenario(opts: {
         "",
       ].join("\n"),
     );
-    writeStub(stubDir, "node", `exec "${realNode}" --require "${preload}" "$@"`);
+    writeStub(stubDir, "node", `if [ "$1" = "--version" ]; then echo "${DEFAULT_NODE_VERSION}"; exit 0; fi\nexec "${realNode}" --require "${preload}" "$@"`);
   } else if (!("nodeVersion" in opts)) {
-    fs.symlinkSync(realNode, path.join(stubDir, "node"));
+    writeStub(
+      stubDir,
+      "node",
+      `if [ "$1" = "--version" ]; then echo "${DEFAULT_NODE_VERSION}"; exit 0; fi\nexec "${realNode}" "$@"`,
+    );
   } else if (opts.nodeVersion !== null) {
     writeStub(
       stubDir,
@@ -1586,7 +1593,7 @@ describe("install.sh — the supervisor reaches node intact", () => {
 });
 
 describe("install.sh — supported Node.js preflight", () => {
-  it.each(["v24.0.0", "v24.11.1", "v26.0.0", "v26.3.2"])(
+  it.each(["v24.24.0", "v24.25.0", "v26.15.0", "v26.16.0"])(
     "proceeds past preflight for supported Node version %s",
     (nodeVersion) => {
       const s = buildScenario({ nodeVersion });
@@ -1601,22 +1608,23 @@ describe("install.sh — supported Node.js preflight", () => {
     const s = buildScenario({ nodeVersion: null });
     const r = runInstallSh(s);
     expect(r.status).not.toBe(0);
-    expect(`${r.stdout}\n${r.stderr}`).toMatch(/Node\.js not found.*24.*26/);
+    expect(`${r.stdout}\n${r.stderr}`).toMatch(/Node\.js not found.*supports .*24\.24\.0.*26\.15\.0/);
     expect(logLines(s)).toEqual([]);
     expect(fs.existsSync(s.markerPath)).toBe(false);
   });
 
   it.each([
     "v20.19.0", "v22.14.0", "v23.11.1", "v24.0.0-rc.1",
+    "v24.23.9", "v24.24.0-rc.1",
     "v25.0.0", "v25.9.0", "v26.0.0-rc.1", "v27.0.0",
-    "v24.", "v26.not-a-version", "invalid",
+    "v26.14.9", "v24.", "v26.not-a-version", "invalid",
   ])(
     "stops before download for unsupported Node version %s",
     (nodeVersion) => {
       const s = buildScenario({ nodeVersion });
       const r = runInstallSh(s);
       expect(r.status).not.toBe(0);
-      expect(`${r.stdout}\n${r.stderr}`).toMatch(/Unsupported Node\.js version.*24.*26/);
+      expect(`${r.stdout}\n${r.stderr}`).toMatch(/Unsupported Node\.js version: .*supports .*24\.24\.0.*26\.15\.0/);
       expect(logLines(s)).toEqual([]);
       expect(fs.existsSync(s.markerPath)).toBe(false);
     },
