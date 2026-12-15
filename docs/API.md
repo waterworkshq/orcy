@@ -1410,7 +1410,7 @@ List the Tasks stored under the resolved Mission ID. Legacy URL aliases still re
 
 ### POST /missions/:missionId/task-publications
 
-Publish a Task within a Mission. Triggers Mission status recalculation. The server allocates the Task's `order` (`max(order) + 1` within the Mission); the retired `order` request field is not accepted.
+Publish a Task within a Mission. Triggers Mission status recalculation. The server allocates the Task's `order` (`max(order) + 1` within the Mission). The retired `order` request field is not part of the served schema: because the body schema is non-strict, a supplied `order` is silently stripped (ignored, not a `400`) and cannot override the server-allocated value.
 
 **Access:** `local_actor` (human JWT or local agent key). Errors are evaluated in this order: `400 VALIDATION_ERROR` from Fastify schema validation for a malformed body (before any `preHandler` hook runs), then `401 UNAUTHORIZED` from the `agentOrHumanAuth` guard for missing or invalid credentials, then `404 NOT_FOUND` from `requireMissionAccess` if the target Mission or its Habitat is missing, then `403` from authorization and state checks. Humans must belong to the Habitat's Team, including global admins; personal Habitats admit any authenticated human; a nonmember human receives `403 BOARD_ACCESS_DENIED`. Local agent keys are not Habitat-scoped — `checkHabitatAccess` admits an authenticated local agent on any existing Habitat. Archived Missions reject publication with `403 FORBIDDEN`.
 
