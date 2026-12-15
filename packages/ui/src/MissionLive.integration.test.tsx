@@ -801,13 +801,17 @@ it("reconciles Mission and Task comment lists on stream open, for this Mission o
     <Watch queryKey={queryKeys.missionComments.list("m2")} fn={fn("mc2")} />
     <Watch queryKey={queryKeys.tasks.comments("t1")} fn={fn("tc1")} />
     <Watch queryKey={queryKeys.tasks.comments("t9")} fn={fn("tc9")} />
+    <Watch queryKey={queryKeys.comments.list("t1")} fn={fn("lc1")} />
+    <Watch queryKey={queryKeys.comments.list("t9")} fn={fn("lc9")} />
   </>)}</QueryClientProvider>);
   await screen.findAllByText("Before update");
   await waitFor(() => expect(Stream.instances).toHaveLength(1));
-  await waitFor(() => expect([counts.get("mc1"), counts.get("tc1"), t1Reads(taskReads)]).toEqual([1, 1, 1]));
+  // comments.list(t1) is shared with the page panels: one fetch runs one
+  // observer's queryFn, so the watcher counter and panel reads sum to its fetches.
+  await waitFor(() => expect([counts.get("mc1"), counts.get("tc1"), (counts.get("lc1") ?? 0) + t1Reads(taskReads)]).toEqual([1, 1, 1]));
   act(() => Stream.instances[0].emit("open"));
-  await waitFor(() => expect([counts.get("mc1"), counts.get("tc1"), t1Reads(taskReads)]).toEqual([2, 2, 2]));
-  expect([counts.get("mc2"), counts.get("tc9")]).toEqual([1, 1]);
+  await waitFor(() => expect([counts.get("mc1"), counts.get("tc1"), (counts.get("lc1") ?? 0) + t1Reads(taskReads)]).toEqual([2, 2, 2]));
+  expect([counts.get("mc2"), counts.get("tc9"), counts.get("lc9")]).toEqual([1, 1, 1]);
   expect(qc.getQueryState(queryKeys.missionComments.list("m2"))?.isInvalidated).toBe(false);
   expect(qc.getQueryState(queryKeys.tasks.comments("t9"))?.isInvalidated).toBe(false);
 });
