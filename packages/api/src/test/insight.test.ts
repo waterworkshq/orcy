@@ -301,4 +301,21 @@ describe("GET /habitats/:habitatId/insights", () => {
     await expectPage("h-60/insights?tags=t60&limit=5&offset=55", tagIds.slice(55, 60), 60);
     await expectPage("h-60/insights?limit=7&offset=10", plainIds.slice(10, 17), 60);
   });
+
+  it.each(["tags=a&tags=b", "tags=t60&tags=t60"])("rejects repeated %s on both prefixes", async (q) => {
+    for (const prefix of ["/api", "/api/v1"]) {
+      const res = await app.inject({ method: "GET", url: `${prefix}/habitats/h-60/insights?${q}`, headers });
+      const label = `${prefix} ${q}`;
+      expect(res.statusCode, `${label} ${res.body}`).toBe(400);
+      expect(res.json().code, label).toBe("VALIDATION_ERROR");
+    }
+  });
+
+  it("splits comma-separated tags and rejects more than 100", async () => {
+    await expectPage("h-60/insights?tags=none,t60", tagIds.slice(0, 5), 60);
+    const tags = (n: number) => Array.from({ length: n }, (_, i) => `t${i}`).join(",");
+    expect((await get(`h-60/insights?tags=${tags(100)}`)).statusCode).toBe(200);
+    const res = await get(`h-60/insights?tags=${tags(101)}`);
+    expect([res.statusCode, res.json().code]).toEqual([400, "VALIDATION_ERROR"]);
+  });
 });
