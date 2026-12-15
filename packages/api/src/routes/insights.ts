@@ -9,6 +9,7 @@ import { requireHabitatAccess } from "../middleware/team.js";
 import { applyDeclaredAuthPolicies } from "../authPolicy.js";
 
 const insightsQuerySchema = z.object({
+  tags: z.string().optional(),
   limit: z
     .string()
     .regex(/^\d+$/)
@@ -108,8 +109,8 @@ export async function insightsRoutes(fastify: FastifyInstance): Promise<void> {
         throw badRequest("Validation failed", paging.error.flatten());
       }
 
-      if (query.tags) {
-        const tags = query.tags
+      if (paging.data.tags) {
+        const tags = paging.data.tags
           .split(",")
           .map((t) => t.trim())
           .filter(Boolean);
