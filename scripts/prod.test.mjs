@@ -56,6 +56,23 @@ async function killRunnerAndStubs(child, exited, pids, dir) {
   await rm(dir, { recursive: true, force: true });
 }
 
+// A SIGKILLed pid can answer kill(pid, 0) briefly after its killer exits, so post-escalation liveness is a bounded wait, not one sample.
+async function pidGoneWithin(pid, timeoutMs = 2_000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      process.kill(pid, 0);
+    } catch (err) {
+      if (err.code === "ESRCH") return true;
+      // EPERM: the process exists under another user — alive, keep waiting.
+      // Any other error (e.g. an invalid pid) is a broken probe: fail loudly.
+      if (err.code !== "EPERM") throw err;
+    }
+    if (Date.now() >= deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
 async function runProd(logPath, buildExitCode, overrides = {}) {
   const env = {
     ...process.env,
@@ -286,18 +303,23 @@ test("a service that ignores SIGTERM is force-killed after the grace window", as
     assert.notEqual(exitCode, "timeout", "runner never exited");
     assert.equal(exitCode, 0);
 
-    // The stubborn group must be dead by now (SIGKILL after the shrunk
-    // grace) and the runner must not have exited before the grace elapsed.
-    let dead = false;
-    try {
-      process.kill(stubbornPid, 0);
-    } catch {
-      dead = true;
-    }
-    assert.equal(dead, true, "stubborn service still alive after grace — no SIGKILL escalation");
+    // The stubborn group must be dead within a bounded wait (SIGKILL after
+    // the shrunk grace), and the runner must not have exited before it elapsed.
+    assert.equal(await pidGoneWithin(stubbornPid), true, "stubborn service still alive after grace — no SIGKILL escalation");
     assert.ok(Date.now() - startedAt >= 1_500, "runner exited before the grace window elapsed");
   } finally {
     await killRunnerAndStubs(child, exited, killPids, dir);
+  }
+});
+
+test("bounded liveness wait reports a surviving process as alive", async () => {
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1 << 30)"], { stdio: "ignore" });
+  const exited = new Promise((resolve) => child.once("close", resolve));
+  try {
+    assert.equal(await pidGoneWithin(child.pid, 300), false);
+  } finally {
+    child.kill("SIGKILL");
+    await exited;
   }
 });
 
