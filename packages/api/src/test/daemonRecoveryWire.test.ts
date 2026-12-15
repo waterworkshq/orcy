@@ -61,15 +61,17 @@ function freePort(): Promise<number> {
   });
 }
 
-/** Pids carrying exactly this test's ORCY_DAEMON_DIR marker in /proc environ (Linux; CI platform). Reads environ only, never cmdlines. */
+/** Whether one pid carries exactly this test's ORCY_DAEMON_DIR marker. Reads environ only, never cmdlines. */
+function pidHasMarker(pid: number, dataDir: string): boolean {
+  try { return readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").includes(`ORCY_DAEMON_DIR=${dataDir}`); } catch { return false; }
+}
+
+/** Pids carrying exactly this test's ORCY_DAEMON_DIR marker in /proc environ (Linux; CI platform). */
 function ownedDaemonPids(dataDir: string): number[] {
   if (process.platform !== "linux") return [];
   const found: number[] = [];
   for (const name of readdirSync("/proc")) {
-    if (!/^\d+$/.test(name)) continue;
-    try {
-      if (readFileSync(`/proc/${name}/environ`, "utf8").split("\0").includes(`ORCY_DAEMON_DIR=${dataDir}`)) found.push(Number(name));
-    } catch { /* exited or not ours to read */ }
+    if (/^\d+$/.test(name) && pidHasMarker(Number(name), dataDir)) found.push(Number(name));
   }
   return found;
 }
@@ -78,7 +80,7 @@ function ownedDaemonPids(dataDir: string): number[] {
 async function stopOwnedDaemon(dataDir: string): Promise<void> {
   const signalOwned = (sig: NodeJS.Signals) => {
     for (const pid of ownedDaemonPids(dataDir)) {
-      if (ownedDaemonPids(dataDir).includes(pid)) { try { process.kill(pid, sig); } catch { /* already gone */ } }
+      if (pidHasMarker(pid, dataDir)) { try { process.kill(pid, sig); } catch { /* already gone */ } }
     }
   };
   const waitGone = async (ms: number) => {
@@ -312,12 +314,10 @@ describe("standalone CLI startup recovery", () => {
     const home = mkdtempSync(join(tmpdir(), "orcy-cli-recovery-"));
     const dataDir = join(home, "data");
     // Best-effort interruption cover (vitest allows handlers, not SIGKILL): stop the owned daemon before exiting.
-    const stopOnSignal = () => { void stopOwnedDaemon(dataDir).then(() => {
-      if (ownedDaemonPids(dataDir).length === 0) rmSync(home, { recursive: true, force: true });
+    const stopOnSignal = () => { void stopOwnedDaemon(dataDir).catch(() => {}).then(() => {
+      try { if (ownedDaemonPids(dataDir).length === 0) rmSync(home, { recursive: true, force: true }); } catch { /* best effort */ }
       process.exit(130);
     }); };
-    process.once("SIGINT", stopOnSignal);
-    process.once("SIGTERM", stopOnSignal);
     const runDir = join(home, ".orcy/run");
     const pidPath = join(runDir, "daemon.pid");
     const logPath = join(home, ".orcy/logs/daemon.log");
@@ -372,6 +372,8 @@ describe("standalone CLI startup recovery", () => {
     // heartbeat observation window to avoid exhausting the fixture's IP quota.
     const start = ["start", "--detach", "--poll-interval", "60"];
     try {
+      process.once("SIGINT", stopOnSignal);
+      process.once("SIGTERM", stopOnSignal);
       await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
       // Match daemon-wiring's lazy import. The production migration workflow
       // typechecks the API before building @orcy/daemon.
@@ -445,7 +447,13 @@ describe("standalone CLI startup recovery", () => {
       process.off("SIGINT", stopOnSignal);
       process.off("SIGTERM", stopOnSignal);
       try {
-        await stopOwnedDaemon(dataDir);
+        // Non-Linux fallback: marker scan unavailable, so keep the previous pid-file stop (verbatim prior behaviour; not executed on Linux CI).
+        if (process.platform === "linux") {
+          await stopOwnedDaemon(dataDir);
+        } else if (existsSync(pidPath)) {
+          await run(["stop"]);
+          await expect.poll(() => existsSync(pidPath)).toBe(false);
+        }
       } finally {
         proxy.closeAllConnections();
         await new Promise<void>((resolve) => proxy.close(() => resolve()));
@@ -464,6 +472,16 @@ describe("standalone CLI startup recovery", () => {
       await stopOwnedDaemon(join(otherDir, "not-the-sleeper"));
       expect(ownedDaemonPids(otherDir)).toContain(sleeper.pid);
       expect(() => process.kill(sleeper.pid!, 0)).not.toThrow();
+      const ownedDir = join(otherDir, "owned");
+      const owned = spawn(process.execPath, ["-e", "setInterval(()=>{},1000)"], {
+        env: { ...process.env, ORCY_DAEMON_DIR: ownedDir }, stdio: "ignore",
+      });
+      try {
+        await expect.poll(() => ownedDaemonPids(ownedDir)).toContain(owned.pid);
+        await stopOwnedDaemon(ownedDir);
+        expect(ownedDaemonPids(ownedDir)).toEqual([]);
+        expect(ownedDaemonPids(otherDir)).toContain(sleeper.pid);
+      } finally { owned.kill("SIGKILL"); }
     } finally {
       sleeper.kill("SIGKILL");
       rmSync(otherDir, { recursive: true, force: true });
