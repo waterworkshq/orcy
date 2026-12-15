@@ -1,3 +1,4 @@
+import { storedDeadlineEpochMs } from "../lib/storedDeadline.js";
 import { storedSprintEpochMs } from "../lib/storedSprint.js";
 import type { TaskPriority, TaskStatus } from "../models/index.js";
 import * as predictionRepo from "../repositories/prediction.js";
@@ -374,7 +375,8 @@ export function estimateCompletionDates(
       daysOffset,
       confidence,
     );
-    const daysUntilDue = row.dueAt ? (new Date(row.dueAt).getTime() - now) / MS_PER_DAY : null;
+    const dueMs = row.dueAt ? storedDeadlineEpochMs(row.dueAt) : null;
+    const daysUntilDue = dueMs !== null ? (dueMs - now) / MS_PER_DAY : null;
     const daysUntilEstimated = daysOffset;
 
     estimates.push({
@@ -415,9 +417,9 @@ export function detectAtRiskTasks(habitatId: string, estimates: TaskEstimate[]):
 
   for (const est of estimates) {
     if (est.dueAt && est.estimatedCompletionAt) {
-      const dueDate = new Date(est.dueAt).getTime();
+      const dueDate = storedDeadlineEpochMs(est.dueAt);
       const estDate = new Date(est.estimatedCompletionAt).getTime();
-      if (estDate > dueDate) {
+      if (dueDate !== null && estDate > dueDate) {
         const daysOver = (estDate - dueDate) / MS_PER_DAY;
         const severity: AtRiskTask["severity"] =
           daysOver > 3 ? "critical" : daysOver > 1 ? "high" : "medium";

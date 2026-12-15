@@ -1,4 +1,5 @@
 import { and, eq, inArray, notInArray, sql } from "drizzle-orm";
+import { storedDeadlineEpochMs } from "../lib/storedDeadline.js";
 import { storedSprintEpochMs } from "../lib/storedSprint.js";
 import { getDb } from "../db/index.js";
 import { habitats, missions, taskDependencies, taskEvents, tasks } from "../db/schema/index.js";
@@ -259,7 +260,8 @@ function buildCarryOverReasons(
     .from(missions)
     .where(eq(missions.id, missionId))
     .get();
-  if (missionRow?.dueAt && new Date(missionRow.dueAt).getTime() < now.getTime()) {
+  const dueMs = missionRow?.dueAt ? storedDeadlineEpochMs(missionRow.dueAt) : null;
+  if (dueMs !== null && dueMs < now.getTime()) {
     reasons.push({
       code: "overdue",
       message: "Mission due date is in the past.",
