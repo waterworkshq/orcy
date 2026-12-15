@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import { z } from "zod";
 import * as insightRepo from "../repositories/insight.js";
 import * as pulseRepo from "../repositories/pulse.js";
 import * as missionRepo from "../repositories/mission.js";
@@ -6,6 +7,22 @@ import { badRequest, notFound, unauthorized, forbidden } from "../errors.js";
 import { getCallerInfo } from "./pulse-shared.js";
 import { requireHabitatAccess } from "../middleware/team.js";
 import { applyDeclaredAuthPolicies } from "../authPolicy.js";
+
+const insightsQuerySchema = z.object({
+  limit: z
+    .string()
+    .regex(/^\d+$/)
+    .transform(Number)
+    .pipe(z.number().int().min(1).max(200))
+    .optional(),
+  offset: z
+    .string()
+    .regex(/^\d+$/)
+    .transform(Number)
+    .pipe(z.number().int().min(0).max(Number.MAX_SAFE_INTEGER))
+    .optional()
+    .default(0),
+});
 
 export async function insightsRoutes(fastify: FastifyInstance): Promise<void> {
   applyDeclaredAuthPolicies(fastify);
@@ -79,32 +96,37 @@ export async function insightsRoutes(fastify: FastifyInstance): Promise<void> {
     { preHandler: [requireHabitatAccess], config: { authPolicy: "local_actor" } },
     async (request, _reply) => {
       const { habitatId } = request.params as { habitatId: string };
-      const query = request.query as {
+      const query = (request.query ?? {}) as {
         signalType?: string;
         isActive?: string;
         limit?: string;
         offset?: string;
         tags?: string;
       };
+      const paging = insightsQuerySchema.safeParse(query);
+      if (!paging.success) {
+        throw badRequest("Validation failed", paging.error.flatten());
+      }
 
       if (query.tags) {
         const tags = query.tags
           .split(",")
           .map((t) => t.trim())
           .filter(Boolean);
-        const insights = insightRepo.getRelevantInsights(
+        const result = insightRepo.getRelevantInsights(
           habitatId,
           tags,
-          query.limit ? parseInt(query.limit, 10) : 5,
+          paging.data.limit ?? 5,
+          paging.data.offset,
         );
-        return { items: insights, total: insights.length };
+        return { items: result.insights, total: result.total };
       }
 
       const result = insightRepo.getInsightsByHabitat(habitatId, {
         signalType: query.signalType as pulseRepo.SignalType | undefined,
         isActive: query.isActive !== undefined ? query.isActive === "true" : undefined,
-        limit: query.limit ? parseInt(query.limit, 10) : undefined,
-        offset: query.offset ? parseInt(query.offset, 10) : undefined,
+        limit: paging.data.limit ?? 50,
+        offset: paging.data.offset,
       });
 
       return { items: result.insights, total: result.total };

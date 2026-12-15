@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { habitats, projectInsights } from "../db/schema/index.js";
+import jwt from "jsonwebtoken";
+import { habitats, projectInsights, users } from "../db/schema/index.js";
 import { getDb } from "../db/index.js";
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
+import { getJwtSecret } from "../middleware/jwt-verification.js";
+import { describe, it, expect, vi, beforeAll, beforeEach, afterAll, afterEach } from "vitest";
 
 let _insertRun = vi.fn();
 let _updateRun = vi.fn();
@@ -52,9 +55,13 @@ function createMockDb() {
 
 // Keep the existing mock fixtures for their original cases.
 let realDb: typeof import("../db/index.js") | undefined;
-vi.mock("../db/index.js", () => ({
-  getDb: () => realDb ? realDb.getDb() : createMockDb(),
-}));
+vi.mock("../db/index.js", async (importActual) => {
+  const actual = await importActual<typeof import("../db/index.js")>();
+  return {
+    ...actual,
+    getDb: () => (realDb ? realDb.getDb() : createMockDb()),
+  };
+});
 
 
 vi.mock("uuid", () => ({ v4: vi.fn(() => realDb ? randomUUID() : "insight-uuid") }));
@@ -211,15 +218,87 @@ describe("insight repository", () => {
 
   describe("getRelevantInsights", () => {
     it("returns empty when no tags", () => {
-      expect(getRelevantInsights("h1", [])).toEqual([]);
+      expect(getRelevantInsights("h1", [])).toEqual({ insights: [], total: 0 });
     });
     it("returns matching insights", async () => {
       await seedInsights();
-      expect(getRelevantInsights("h1", ["tag1"]).map(insight => insight.id)).toEqual(["match"]);
+      const res = getRelevantInsights("h1", ["tag1"]);
+      expect(res.total).toBe(1);
+      expect(res.insights.map(insight => insight.id)).toEqual(["match"]);
     });
     it("returns empty when no matches", async () => {
       await seedInsights();
-      expect(getRelevantInsights("h1", ["unknown"])).toEqual([]);
+      expect(getRelevantInsights("h1", ["unknown"])).toEqual({ insights: [], total: 0 });
     });
+  });
+});
+
+describe("GET /habitats/:habitatId/insights", () => {
+  let app: HttpRuntimeHandle;
+  let headers: Record<string, string>;
+  let tagIds: string[];
+  let plainIds: string[];
+  const get = (path: string) => app.inject({ method: "GET", url: `/api/habitats/${path}`, headers });
+  const expectPage = async (path: string, expected: string[], total: number) => {
+    const res = await get(path);
+    expect(res.statusCode, path).toBe(200);
+    expect(res.json().items.map((r: { id: string }) => r.id)).toEqual(expected);
+    expect(res.json().total).toBe(total);
+  };
+
+  beforeAll(async () => {
+    realDb = await vi.importActual<typeof import("../db/index.js")>("../db/index.js");
+    await realDb.initTestDb();
+    getDb().insert(users).values({ id: "u-paging", username: "u-paging", passwordHash: "h", role: "editor" }).run();
+    headers = { authorization: `Bearer ${jwt.sign({ sub: "u-paging", username: "u-paging", role: "editor" }, getJwtSecret(), { issuer: "orcy" })}` };
+    getDb().insert(habitats).values([{ id: "h-60", name: "H60" }, { id: "h-205", name: "H205" }]).run();
+    const seed = (hid: string, count: number, tag: string) =>
+      Array.from({ length: count }, (_, i) => {
+        const ts = new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString();
+        return { id: `${hid}-${String(i).padStart(3, "0")}`, habitatId: hid, signalType: "finding", subject: `S${i}`, body: "", relevanceTags: [tag], promotedBy: "u-paging", promotedAt: ts, isActive: true, createdAt: ts };
+      });
+    const rows60 = seed("h-60", 60, "t60");
+    getDb().insert(projectInsights).values([...rows60, ...seed("h-205", 205, "t205")]).run();
+    tagIds = rows60.map((r) => r.id);
+    plainIds = tagIds.toReversed();
+    app = await createHttpApplication({ logger: false });
+    await app.installPluginRoutes([]);
+    await app.finalize();
+  });
+
+  afterAll(async () => {
+    await app?.close();
+    realDb?.closeDb();
+    realDb = undefined;
+  });
+
+  it.each([
+    "limit=-1", "limit=0", "limit=abc", "limit=1.5", "limit=201",
+    "limit=0x10", "limit=1e2", "offset=-1", "offset=abc", "offset=1.5",
+  ])("rejects %s with 400 VALIDATION_ERROR on both branches", async (param) => {
+    for (const prefix of ["", "tags=t60&"]) {
+      const res = await get(`h-60/insights?${prefix}${param}`);
+      expect(res.statusCode, `${prefix}${param}`).toBe(400);
+      expect(res.json().code, `${prefix}${param}`).toBe("VALIDATION_ERROR");
+    }
+  });
+
+  it("caps limit=200 on >200 matching insights and keeps full total on both branches", async () => {
+    for (const query of ["limit=200", "tags=t205&limit=200"]) {
+      const res = await get(`h-205/insights?${query}`);
+      expect(res.statusCode, query).toBe(200);
+      expect(res.json().items).toHaveLength(200);
+      expect(res.json().total).toBe(205);
+    }
+  });
+
+  it("preserves default limits (50 plain, 5 with tags) and full total on 60 insights", async () => {
+    await expectPage("h-60/insights", plainIds.slice(0, 50), 60);
+    await expectPage("h-60/insights?tags=t60", tagIds.slice(0, 5), 60);
+  });
+
+  it("applies valid limit and offset in existing order with full total on both branches", async () => {
+    await expectPage("h-60/insights?tags=t60&limit=5&offset=55", tagIds.slice(55, 60), 60);
+    await expectPage("h-60/insights?limit=7&offset=10", plainIds.slice(10, 17), 60);
   });
 });

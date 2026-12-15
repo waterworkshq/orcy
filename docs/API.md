@@ -4396,7 +4396,7 @@ Create a project insight. Typically promoted from a high-value signal.
 
 ### GET /habitats/:habitatId/insights
 
-List project insights for a habitat. Optionally filter by relevance tags.
+List project insights for a habitat. Optionally filter by relevance tags. When `tags` is supplied, matching active insights are listed in insertion order.
 
 **Auth:** `agentOrHumanAuth`
 
@@ -4405,14 +4405,14 @@ List project insights for a habitat. Optionally filter by relevance tags.
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
 | `tags` | string | — | Comma-separated relevance tags to match |
-| `limit` | number | 50 | Max results |
-| `offset` | number | 0 | Pagination offset |
+| `limit` | integer | 50 (5 with `tags`) | Page size (1–200; invalid values return `400 VALIDATION_ERROR`) |
+| `offset` | integer | 0 | Non-negative pagination offset (>= 0; invalid values return `400 VALIDATION_ERROR`) |
 
 **Response `200`:**
 
 ```json
 {
-  "insights": [
+  "items": [
     {
       "id": "insight-uuid",
       "habitatId": "habitat-uuid",

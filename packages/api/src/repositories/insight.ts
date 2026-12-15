@@ -205,8 +205,9 @@ export function getRelevantInsights(
   habitatId: string,
   tags: string[],
   limit = 5,
-): ProjectInsight[] {
-  if (tags.length === 0) return [];
+  offset = 0,
+): { insights: ProjectInsight[]; total: number } {
+  if (tags.length === 0) return { insights: [], total: 0 };
   const db = getDb();
 
   const tagConditions = sql.join(
@@ -217,18 +218,23 @@ export function getRelevantInsights(
     sql` OR `,
   );
 
+  const where = and(
+    eq(projectInsights.habitatId, habitatId),
+    eq(projectInsights.isActive, true),
+    tagConditions,
+  );
+
+  const totalRows = db.select({ total: count() }).from(projectInsights).where(where).all();
+  const total = totalRows[0]?.total ?? 0;
+
   const rows = db
     .select()
     .from(projectInsights)
-    .where(
-      and(
-        eq(projectInsights.habitatId, habitatId),
-        eq(projectInsights.isActive, true),
-        tagConditions,
-      ),
-    )
+    .where(where)
+    .orderBy(sql`rowid`)
     .limit(limit)
+    .offset(offset)
     .all();
 
-  return rows.map(rowToInsight);
+  return { insights: rows.map(rowToInsight), total };
 }
