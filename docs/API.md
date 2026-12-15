@@ -4404,7 +4404,7 @@ List project insights for a habitat. Optionally filter by relevance tags. When `
 
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
-| `tags` | string | — | Comma-separated relevance tags to match (one string; repeated or non-string values return `400 VALIDATION_ERROR`) |
+| `tags` | string | — | Comma-separated relevance tags to match (one string, at most 20 tags; repeated, non-string, or more than 20 values return `400 VALIDATION_ERROR`) |
 | `limit` | integer | 50 (5 with `tags`) | Page size (1–200; invalid values return `400 VALIDATION_ERROR`) |
 | `offset` | integer | 0 | Non-negative pagination offset (>= 0; invalid values return `400 VALIDATION_ERROR`) |
 

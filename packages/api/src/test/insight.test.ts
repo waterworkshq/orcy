@@ -311,7 +311,9 @@ describe("GET /habitats/:habitatId/insights", () => {
     }
   });
 
-  it("splits comma-separated tags", async () => {
+  it("splits comma-separated tags and rejects more than 20", async () => {
     await expectPage("h-60/insights?tags=none,t60", tagIds.slice(0, 5), 60);
+    const res = await get(`h-60/insights?tags=${Array.from({ length: 21 }, (_, i) => `t${i}`).join(",")}`);
+    expect([res.statusCode, res.json().code]).toEqual([400, "VALIDATION_ERROR"]);
   });
 });
