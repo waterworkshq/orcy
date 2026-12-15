@@ -10,8 +10,8 @@ const installer = path.resolve(import.meta.dirname, "..");
 const entry = path.join(root, "dist", "index.js");
 const preload = path.join(import.meta.dirname, "helpers", "transaction-cli-preload.mjs");
 const install = ["--yes", "--components=cli"];
-// Report a supported version so the bootstrap preflight passes on whatever Node a runner or developer has.
-const SUPPORTED_NODE_VERSION: string = "v24.24.0";
+// Report a version far above any floor of the 24 line, so the bootstrap preflight passes on whatever Node a runner or developer has and a later raise does not break it.
+const SUPPORTED_NODE_VERSION: string = "v24.9999.999";
 
 beforeAll(() => {
   fs.symlinkSync(path.join(installer, "node_modules"), path.join(root, "node_modules"), "junction");

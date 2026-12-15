@@ -132,8 +132,8 @@ if (!REPO_PIN) throw new Error("repo packageManager pin missing");
 // Use an independent valid pin in the runner-selection cases.
 const ARCHIVE_PIN = "pnpm@10.30.0";
 
-// Report a supported version so the suite passes on whatever Node a runner or developer has; the preflight block drives explicit versions.
-const DEFAULT_NODE_VERSION: string = "v24.24.0";
+// Report a version far above any floor of the 24 line, so the suite passes on whatever Node a runner or developer has and a later raise does not break it; the preflight block drives explicit versions.
+const DEFAULT_NODE_VERSION: string = "v24.9999.999";
 
 /** Resolve a real binary through the test process's own PATH. */
 function resolveBin(name: string): string {
