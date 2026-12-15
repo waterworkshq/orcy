@@ -16,17 +16,23 @@ export function registerMissionCommands(program: any) {
     .option("--priority <priority>", "Filter by priority (low, medium, high, critical)")
     .option("--is-archived", "List archived missions instead of active")
     .option("--limit <n>", "Max results", "20")
+    .option("--offset <n>", "Missions to skip", "0")
     .action(
       withErrorHandling(
         async (
           habitatId: string,
-          options: { status?: string; priority?: string; isArchived?: boolean; limit: string },
+          options: { status?: string; priority?: string; isArchived?: boolean; limit: string; offset: string },
         ) => {
+          const offset = Number(options.offset);
+          if (options.offset.trim() === "" || !Number.isSafeInteger(offset) || offset < 0) {
+            throw new Error("--offset must be a whole number between 0 and 9007199254740991.");
+          }
           const params = new URLSearchParams();
           if (options.status) params.set("status", options.status);
           if (options.priority) params.set("priority", options.priority);
           if (options.isArchived) params.set("isArchived", "true");
           params.set("limit", options.limit);
+          params.set("offset", String(offset));
           const qs = params.toString();
           const result = await api.get<any>(
             `/api/habitats/${habitatId}/missions${qs ? `?${qs}` : ""}`,
