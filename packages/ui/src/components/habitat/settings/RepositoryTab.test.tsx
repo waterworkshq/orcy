@@ -30,7 +30,7 @@ describe("RepositoryTab clear", () => {
     const ref = createRef<RepositoryTabHandle>();
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(<QueryClientProvider client={client}><RepositoryTab ref={ref} habitatId="h1" onSavingChange={() => {}} /></QueryClientProvider>);
-    await expect(ref.current!.save()).rejects.toThrow("Repository identity is not loaded");
+    await act(async () => { await expect(ref.current!.save()).rejects.toThrow("Repository identity is not loaded"); });
     expect(mockUpdate).not.toHaveBeenCalled();
     release({ repository }); await act(async () => {});
   });
