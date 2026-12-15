@@ -132,6 +132,9 @@ if (!REPO_PIN) throw new Error("repo packageManager pin missing");
 // Use an independent valid pin in the runner-selection cases.
 const ARCHIVE_PIN = "pnpm@10.30.0";
 
+// Report a supported version so the suite passes on whatever Node a runner or developer has; the preflight block drives explicit versions.
+const DEFAULT_NODE_VERSION: string = "v24.24.0";
+
 /** Resolve a real binary through the test process's own PATH. */
 function resolveBin(name: string): string {
   for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
@@ -344,9 +347,13 @@ function buildScenario(opts: {
         "",
       ].join("\n"),
     );
-    writeStub(stubDir, "node", `exec "${realNode}" --require "${preload}" "$@"`);
+    writeStub(stubDir, "node", `if [ "$1" = "--version" ]; then echo "${DEFAULT_NODE_VERSION}"; exit 0; fi\nexec "${realNode}" --require "${preload}" "$@"`);
   } else if (!("nodeVersion" in opts)) {
-    fs.symlinkSync(realNode, path.join(stubDir, "node"));
+    writeStub(
+      stubDir,
+      "node",
+      `if [ "$1" = "--version" ]; then echo "${DEFAULT_NODE_VERSION}"; exit 0; fi\nexec "${realNode}" "$@"`,
+    );
   } else if (opts.nodeVersion !== null) {
     writeStub(
       stubDir,
