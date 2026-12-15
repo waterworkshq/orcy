@@ -391,11 +391,11 @@ export interface RepositoryIdentity {
 /** Partial input used when resolving or registering a {@link RepositoryIdentity} from external signals. */
 export interface RepositoryIdentityInput {
   provider?: string;
-  providerBaseUrl?: string;
-  externalId?: string;
-  repoSlug?: string;
-  displayName?: string;
-  localPath?: string;
+  providerBaseUrl?: string | null;
+  externalId?: string | null;
+  repoSlug?: string | null;
+  displayName?: string | null;
+  localPath?: string | null;
 }
 
 /** Input for marking an existing link as incorrect, removed, or superseded. */

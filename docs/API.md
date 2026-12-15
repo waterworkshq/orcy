@@ -7251,11 +7251,13 @@ Create or update the repository identity for a habitat. If a repository identity
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `provider` | string | yes* | Git provider (`github`, `gitlab`, `local`, `external`). Required when creating. |
-| `providerBaseUrl` | string | no | Base URL for self-hosted instances |
-| `externalId` | string | no | External account/repository ID |
-| `repoSlug` | string | yes* | Repository slug (e.g., `owner/repo`). Required when creating. |
-| `displayName` | string | no | Human-readable name |
-| `localPath` | string | no | Local filesystem path to the repo |
+| `providerBaseUrl` | string \| null | no | Base URL for self-hosted instances |
+| `externalId` | string \| null | no | External account/repository ID |
+| `repoSlug` | string \| null | yes* | Repository slug (e.g., `owner/repo`). Required when creating. |
+| `displayName` | string \| null | no | Human-readable name |
+| `localPath` | string \| null | no | Local filesystem path to the repo |
+
+For the nullable fields, sending `null` clears the stored value, while omitting the field leaves the stored value unchanged.
 
 **Response `200`:**
 

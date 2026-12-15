@@ -60,11 +60,11 @@ export function getById(id: string) {
 export function create(input: {
   habitatId: string;
   provider: string;
-  providerBaseUrl?: string;
-  externalId?: string;
-  repoSlug?: string;
-  displayName?: string;
-  localPath?: string;
+  providerBaseUrl?: string | null;
+  externalId?: string | null;
+  repoSlug?: string | null;
+  displayName?: string | null;
+  localPath?: string | null;
   verificationState?: CodeEvidenceVerificationState;
 }) {
   const db = getDb();
@@ -148,11 +148,11 @@ export function updateByHabitatId(
   habitatId: string,
   updates: {
     provider?: string;
-    providerBaseUrl?: string;
-    externalId?: string;
-    repoSlug?: string;
-    displayName?: string;
-    localPath?: string;
+    providerBaseUrl?: string | null;
+    externalId?: string | null;
+    repoSlug?: string | null;
+    displayName?: string | null;
+    localPath?: string | null;
     verificationState?: CodeEvidenceVerificationState;
   },
 ) {

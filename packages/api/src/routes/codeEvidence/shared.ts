@@ -99,11 +99,11 @@ export const gapResolveSchema = z.object({
 
 export const repositoryInputSchema = z.object({
   provider: z.string().optional(),
-  providerBaseUrl: z.string().optional(),
-  externalId: z.string().optional(),
-  repoSlug: z.string().optional(),
-  displayName: z.string().optional(),
-  localPath: z.string().optional(),
+  providerBaseUrl: z.string().nullable().optional(),
+  externalId: z.string().nullable().optional(),
+  repoSlug: z.string().nullable().optional(),
+  displayName: z.string().nullable().optional(),
+  localPath: z.string().nullable().optional(),
 });
 
 export const inferFromWorktreeSchema = z.object({

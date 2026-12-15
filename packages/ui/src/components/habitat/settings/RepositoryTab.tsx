@@ -58,12 +58,17 @@ export const RepositoryTab = forwardRef<RepositoryTabHandle, RepositoryTabProps>
     const [inferring, setInferring] = useState<"worktree" | "integration" | null>(null);
     const [verificationState, setVerificationState] =
       useState<CodeEvidenceVerificationState | null>(null);
+    const [synced, setSynced] = useState(false);
 
     useEffect(() => {
       onSavingChange(saving);
     }, [saving, onSavingChange]);
 
     useEffect(() => {
+      if (repoData === undefined) {
+        setSynced(false);
+        return;
+      }
       if (repo) {
         setProvider(repo.provider ?? "");
         setProviderBaseUrl(repo.providerBaseUrl ?? "");
@@ -79,17 +84,19 @@ export const RepositoryTab = forwardRef<RepositoryTabHandle, RepositoryTabProps>
         setLocalPath("");
         setVerificationState(null);
       }
-    }, [repo]);
+      setSynced(true);
+    }, [repo, repoData]);
 
     const handleSave = useCallback(async () => {
       setSaving(true);
       try {
+        if (!synced) throw new Error("Repository identity is not loaded");
         const result = await api.codeEvidence.updateRepository(habitatId, {
           provider: provider || undefined,
-          providerBaseUrl: providerBaseUrl.trim() || undefined,
-          repoSlug: repoSlug.trim() || undefined,
-          displayName: displayName.trim() || undefined,
-          localPath: localPath.trim() || undefined,
+          providerBaseUrl: providerBaseUrl.trim() || null,
+          repoSlug: repoSlug.trim() || null,
+          displayName: displayName.trim() || null,
+          localPath: localPath.trim() || null,
         });
         setVerificationState(result.repository.verificationState);
         await queryClient.invalidateQueries({ queryKey: repoQueryKey });
@@ -107,6 +114,7 @@ export const RepositoryTab = forwardRef<RepositoryTabHandle, RepositoryTabProps>
       repoSlug,
       displayName,
       localPath,
+      synced,
       queryClient,
       repoQueryKey,
     ]);
