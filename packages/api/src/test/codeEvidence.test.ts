@@ -10,6 +10,7 @@ import * as codeEvidenceLinkRepo from "../repositories/codeEvidenceLinkRepositor
 import * as codeEvidenceCompletenessRepo from "../repositories/codeEvidenceCompletenessRepository.js";
 import * as codeEvidenceGapRepo from "../repositories/codeEvidenceGapRepository.js";
 import * as habitatRepo from "../repositories/habitat.js";
+import { repositoryInputSchema } from "../routes/codeEvidence/shared.js";
 import * as habitatService from "../services/habitatService.js";
 import * as missionRepo from "../repositories/mission.js";
 import * as taskRepo from "../repositories/task.js";
@@ -123,6 +124,32 @@ describe("CodeEvidenceRepository", () => {
 
     expect(updated!.provider).toBe("github");
     expect(updated!.verificationState).toBe("verified");
+  });
+
+  it("clears nullable fields sent as null and keeps omitted fields", () => {
+    const habitatId = seedHabitat();
+    codeEvidenceRepository.create({
+      habitatId, provider: "github", providerBaseUrl: "https://github.com", externalId: "ext-1",
+      repoSlug: "org/repo", displayName: "Main", localPath: "/srv/repo",
+    });
+    const cleared = repositoryInputSchema.parse({ providerBaseUrl: null, displayName: null, localPath: null });
+    codeEvidenceRepository.updateByHabitatId(habitatId, cleared);
+    const row = codeEvidenceRepository.getByHabitatId(habitatId)!;
+    expect(row.providerBaseUrl).toBeNull();
+    expect(row.displayName).toBeNull();
+    expect(row.localPath).toBeNull();
+    expect(row.repoSlug).toBe("org/repo");
+    expect(row.externalId).toBe("ext-1");
+    codeEvidenceRepository.updateByHabitatId(habitatId, repositoryInputSchema.parse({ displayName: "Renamed" }));
+    expect(codeEvidenceRepository.getByHabitatId(habitatId)!.displayName).toBe("Renamed");
+  });
+
+  it("refuses provider null and stores null fields on create", () => {
+    expect(() => repositoryInputSchema.parse({ provider: null })).toThrow();
+    const habitatId = seedHabitat();
+    const input = repositoryInputSchema.parse({ provider: "github", repoSlug: "org/repo", displayName: null });
+    const repo = codeEvidenceRepository.create({ habitatId, ...input, provider: input.provider! })!;
+    expect(repo.displayName).toBeNull();
   });
 
   it("deletes a repository by ID", () => {

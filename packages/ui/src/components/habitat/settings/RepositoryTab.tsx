@@ -86,10 +86,10 @@ export const RepositoryTab = forwardRef<RepositoryTabHandle, RepositoryTabProps>
       try {
         const result = await api.codeEvidence.updateRepository(habitatId, {
           provider: provider || undefined,
-          providerBaseUrl: providerBaseUrl.trim() || undefined,
-          repoSlug: repoSlug.trim() || undefined,
-          displayName: displayName.trim() || undefined,
-          localPath: localPath.trim() || undefined,
+          providerBaseUrl: providerBaseUrl.trim() || null,
+          repoSlug: repoSlug.trim() || null,
+          displayName: displayName.trim() || null,
+          localPath: localPath.trim() || null,
         });
         setVerificationState(result.repository.verificationState);
         await queryClient.invalidateQueries({ queryKey: repoQueryKey });
