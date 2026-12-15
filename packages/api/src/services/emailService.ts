@@ -219,6 +219,7 @@ export function commentMentionedTemplate(
   habitatName: string,
   mentionedByName: string,
   commentContent: string,
+  itemLabel = "Task",
 ): EmailPayload {
   const safeTaskTitle = escapeHtml(taskTitle);
   const safeHabitatName = escapeHtml(habitatName);
@@ -231,7 +232,7 @@ export function commentMentionedTemplate(
       "You Were Mentioned",
       `<p style="margin: 0 0 12px; color: #374151;">You were mentioned in a comment.</p>
        <table style="width: 100%; border-collapse: collapse;">
-         <tr><td style="padding: 8px 0; color: #6b7280; font-size: 14px;">Task:</td><td style="padding: 8px 0; font-weight: 600; color: #1f2937;">${safeTaskTitle}</td></tr>
+         <tr><td style="padding: 8px 0; color: #6b7280; font-size: 14px;">${escapeHtml(itemLabel)}:</td><td style="padding: 8px 0; font-weight: 600; color: #1f2937;">${safeTaskTitle}</td></tr>
          <tr><td style="padding: 8px 0; color: #6b7280; font-size: 14px;">Habitat:</td><td style="padding: 8px 0; color: #1f2937;">${safeHabitatName}</td></tr>
          <tr><td style="padding: 8px 0; color: #6b7280; font-size: 14px;">Mentioned by:</td><td style="padding: 8px 0; color: #1f2937;">${safeMentionedByName}</td></tr>
        </table>

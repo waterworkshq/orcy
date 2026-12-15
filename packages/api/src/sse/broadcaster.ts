@@ -200,6 +200,7 @@ class SSEBroadcaster {
               missionId: event.data.missionId,
               mentionedUserId: event.data.mentionedId,
               mentionedByName: event.data.mentionedName,
+              commentContent: (event.data as Record<string, unknown>).commentContent as string | undefined,
             },
             "comment.mentioned",
           );

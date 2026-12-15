@@ -11,8 +11,9 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import type { FastifyRequest } from "fastify";
-import Fastify from "fastify";
 import jwt from "jsonwebtoken";
+import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
+import * as agentRepo from "../repositories/agent.js";
 import { and, eq, sql } from "drizzle-orm";
 
 // SMTP env must be set before emailService.ts loads (it reads env at module
@@ -57,9 +58,6 @@ import { processEvent, type NotificationEventType } from "../services/notificati
 import { checkHabitatAccess } from "../middleware/realtimeAuth.js";
 import { getJwtSecret } from "../middleware/jwt-verification.js";
 import { notificationPreferences } from "../db/schema/index.js";
-import { registerErrorHandler } from "../errors/plugin.js";
-import { notificationPrefRoutes } from "../routes/notificationPreferences.js";
-import { notificationRoutes } from "../routes/notifications.js";
 import * as subscriptionRepo from "../repositories/notificationSubscription.js";
 
 const TASK_TITLE = "Proof Secret Title Alpha";
@@ -112,7 +110,7 @@ function seedTeamHabitatWorld() {
     title: TASK_TITLE,
     createdBy: "proof-actor",
   });
-  return { teamId: team.id, habitatId: habitat.id, taskId: task.id };
+  return { teamId: team.id, habitatId: habitat.id, missionId: mission.id, taskId: task.id };
 }
 
 function seedPersonalHabitatWorld() {
@@ -152,15 +150,14 @@ function fireEvent(eventType: NotificationEventType, habitatId: string, taskId: 
 }
 
 describe("legacy email preference inheritance", () => {
-  let app: ReturnType<typeof Fastify>;
+  let app: HttpRuntimeHandle;
 
   beforeEach(async () => {
     await initTestDb();
     sentEnvelopes.length = 0;
-    app = Fastify({ logger: false });
-    await registerErrorHandler(app);
-    await app.register(notificationPrefRoutes, { prefix: "/api" });
-    await app.register(notificationRoutes, { prefix: "/api" });
+    app = await createHttpApplication({ logger: false });
+    await app.installPluginRoutes([]);
+    await app.finalize();
   });
 
   afterEach(async () => {
@@ -412,6 +409,34 @@ describe("legacy email preference inheritance", () => {
     await saved("PUT", preferences, { taskAssigned: true });
     await saved("PUT", preferences, { inherit: true });
     expect(subscriptions()).toEqual(original);
+  });
+
+  it("queues Mission mention email from a Mission comment and honors preference opt-out", async () => {
+    const { missionId, taskId } = seedTeamHabitatWorld();
+    const auth = { authorization: `Bearer ${jwt.sign({ sub: "proof-actor", username: "proof-actor", role: "editor" }, getJwtSecret(), { issuer: "orcy" })}` };
+    const comment = (content: string) =>
+      app.inject({ method: "POST", url: `/api/missions/${missionId}/comments`, headers: auth, payload: { content } });
+    const content = "Please review this @proof-member-admin";
+    const response = await comment(content);
+    expect(response.statusCode, response.body).toBe(201);
+    expect(response.json().comment.mentions).toMatchObject([{ mentionedType: "human", mentionedId: "proof-member-admin" }]);
+    await vi.waitFor(() => expect(sendsTo(MEMBER_ADMIN_EMAIL)).toHaveLength(1));
+    const [missionMail] = sendsTo(MEMBER_ADMIN_EMAIL);
+    expect(missionMail).toMatchObject({ subject: expect.stringContaining("Proof Mission"), html: expect.stringContaining(">Mission:</td>") });
+    expect(missionMail.html).toContain(content);
+    sentEnvelopes.length = 0;
+    prefRepo.upsertPreferences("proof-member-admin", null, { taskMentioned: false });
+    const optOut = await comment("Opted out @proof-member-admin");
+    expect(optOut.statusCode, optOut.body).toBe(201);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(sentEnvelopes).toEqual([]);
+    prefRepo.upsertPreferences("proof-member-admin", null, { taskMentioned: true });
+    const { plainApiKey } = agentRepo.createAgent({ name: "proof-mention-agent", type: "codex", domain: "ops" });
+    const taskResponse = await app.inject({ method: "POST", url: `/api/tasks/${taskId}/comments`,
+      headers: { "x-agent-api-key": plainApiKey }, payload: { content: "Task ping @proof-member-admin" } });
+    expect(taskResponse.statusCode, taskResponse.body).toBe(201);
+    await vi.waitFor(() => expect(sendsTo(MEMBER_ADMIN_EMAIL)).toHaveLength(1));
+    expect(sendsTo(MEMBER_ADMIN_EMAIL)[0]).toMatchObject({ subject: `You were mentioned in: ${TASK_TITLE}`, html: expect.stringContaining(">Task:</td>") });
   });
 });
 

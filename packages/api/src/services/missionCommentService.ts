@@ -4,6 +4,7 @@ import { resolveMentions } from "./commentHelper.js";
 import { sseBroadcaster } from "../sse/broadcaster.js";
 import { getMissionById } from "../repositories/mission.js";
 import { notFound, forbidden, badRequest } from "../errors.js";
+import type { SSEEvent } from "../models/index.js";
 
 /** Creates a comment on a mission, resolves `@mentions`, and emits `mission.commented` plus per-mention `mission.mentioned` SSE events to the habitat. */
 export function addComment(
@@ -83,8 +84,9 @@ export function addComment(
         mentionedId: mention.mentionedId,
         mentionedName: mention.mentionedName ?? mention.mentionText.slice(1),
         habitatId: mission.habitatId,
+        commentContent: content,
       },
-    });
+    } as SSEEvent);
   }
 
   return enrichedComment;
