@@ -101,26 +101,25 @@ describe("HabitatPulsePanel", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
-  it("closes the composer via Cancel and backdrop click without submitting", async () => {
+  it("closes the composer via Cancel, backdrop click, and Escape while a post is pending", async () => {
     renderPanel();
     const post = screen.getByRole("button", { name: "Post" });
-    fireEvent.click(post);
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(screen.queryByText("Post Habitat Signal")).not.toBeInTheDocument();
-    fireEvent.click(post);
-    const dialog = screen.getByRole("dialog", { name: "Post Habitat Signal" });
-    const backdrop = dialog.previousElementSibling as HTMLElement;
-    expect(backdrop).toHaveAttribute("aria-hidden", "true");
-    fireEvent.click(backdrop);
-    expect(screen.queryByText("Post Habitat Signal")).not.toBeInTheDocument();
-    expect(postHabitat).not.toHaveBeenCalled();
     postHabitat.mockReturnValue(new Promise(() => {}));
     fireEvent.click(post);
     fireEvent.change(screen.getByPlaceholderText("Signal subject..."), { target: { value: "Pending" } });
     fireEvent.click(screen.getByRole("button", { name: "Post Signal" }));
     await screen.findByText("Posting...");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByText("Post Habitat Signal")).not.toBeInTheDocument();
+    fireEvent.click(post);
+    const backdrop = screen.getByRole("dialog", { name: "Post Habitat Signal" }).previousElementSibling as HTMLElement;
+    expect(backdrop).toHaveAttribute("aria-hidden", "true");
+    fireEvent.click(backdrop);
+    expect(screen.queryByText("Post Habitat Signal")).not.toBeInTheDocument();
+    fireEvent.click(post);
     fireEvent.keyDown(document, { key: "Escape" });
-    expect(screen.getByRole("dialog", { name: "Post Habitat Signal" })).toBeInTheDocument();
+    expect(screen.queryByText("Post Habitat Signal")).not.toBeInTheDocument();
+    expect(postHabitat).toHaveBeenCalledTimes(1);
   });
 
   it("posts a signal and invalidates the habitat pulse list", async () => {

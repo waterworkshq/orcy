@@ -201,9 +201,7 @@ function HabitatPulseComposeDialog({
   return (
     <Dialog
       open={open}
-      onClose={() => {
-        if (!mutation.isPending) onClose();
-      }}
+      onClose={onClose}
       contentClassName="!max-w-md !p-0 border border-[var(--outline-variant)] bg-[var(--surface)]/95 shadow-xl"
     >
       <div className="p-6" style={{ backdropFilter: "blur(12px)" }}>
@@ -267,7 +265,6 @@ function HabitatPulseComposeDialog({
               type="button"
               onClick={onClose}
               className="px-3 py-1.5 rounded-lg text-xs text-[var(--on-surface-variant)] hover:bg-[var(--surface-container-high)] transition-colors"
-              disabled={mutation.isPending}
             >
               Cancel
             </button>
