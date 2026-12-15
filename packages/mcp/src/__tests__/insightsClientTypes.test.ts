@@ -7,4 +7,7 @@ it("declares the served Insights page and list filters on both client surfaces",
   type InsightPage = Promise<{ items: ProjectInsight[]; total: number }>;
   expectTypeOf<ReturnType<KanbanApiClient["getInsights"]>>().toEqualTypeOf<InsightPage>();
   expectTypeOf<InsightClient["getInsights"]>().toEqualTypeOf<KanbanApiClient["getInsights"]>();
+
+  type AcceptedFilters = { signalType?: string; isActive?: boolean; limit?: number; offset?: number };
+  expectTypeOf<Parameters<InsightClient["getInsights"]>[1]>().toEqualTypeOf<AcceptedFilters | undefined>();
 });
