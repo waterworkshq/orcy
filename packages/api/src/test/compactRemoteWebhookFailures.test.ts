@@ -392,6 +392,18 @@ describe("Compact remote webhook failure visibility", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["socket hung up", null])("contains a non-Error transport rejection: %s", async (rejection) => {
+    const { endpoint, input, received } = setupDispatch();
+    fetchMock.mockRejectedValue(rejection);
+
+    expect(await dispatchCompactRemoteEvent(input)).toEqual({ dispatched: 0, failed: 1, skipped: 0 });
+    expect(received).toEqual([expect.objectContaining({ data: expect.objectContaining({ error: String(rejection) }) })]);
+    expect(deliveryRepo.listRemoteWebhookDeliveriesForEndpoint(endpoint.id)).toEqual([
+      expect.objectContaining({ status: "failed", statusCode: null, responseBody: String(rejection), attempts: 1 }),
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   // GROUND: MIGRATION-TASKS T8 8.5b — intended contract flip: the intent
   // module commits the Event even when the audience is empty
   // (outcome:"event_only"); the old admins.length>0 early-out is gone.

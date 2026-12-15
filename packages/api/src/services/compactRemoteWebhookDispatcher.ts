@@ -137,6 +137,7 @@ export async function dispatchCompactRemoteEvent(
     });
 
     let failureReason: string | undefined;
+    let transportFailed = false;
     let responseOk = false;
     let responseStatus: number | null = null;
     let responseBody = "";
@@ -155,15 +156,22 @@ export async function dispatchCompactRemoteEvent(
       responseOk = res.ok;
       responseStatus = res.status;
     } catch (err) {
-      failureReason = (err as Error).message;
+      transportFailed = true;
+      if (err instanceof Error) {
+        failureReason = err.message;
+      } else if (typeof err === "object" && err !== null && "message" in err && typeof err.message === "string") {
+        failureReason = err.message;
+      } else {
+        failureReason = String(err);
+      }
     }
 
     // Settlement follows what happened on the wire and never throws: a
     // failed write leaves the row as created and is logged by the helper,
     // so the failure report below and later endpoints still run.
     let settled = true;
-    if (failureReason !== undefined) {
-      settled = settleDelivery(input.habitatId, endpoint.id, delivery.id, "failed", null, failureReason);
+    if (transportFailed) {
+      settled = settleDelivery(input.habitatId, endpoint.id, delivery.id, "failed", null, failureReason ?? "Unknown error");
       result.failed += 1;
     } else if (responseOk) {
       settleDelivery(input.habitatId, endpoint.id, delivery.id, "success", responseStatus, responseBody.slice(0, 2000));
