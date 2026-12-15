@@ -105,6 +105,9 @@ export function FindingTriageList({
         <ul className="divide-y divide-border rounded-lg border border-border">
           {findings.map((f) => {
             const expanded = expandedId === f.id;
+            const corroboratingPulseIds = [...new Set(f.corroboratingPulseIds)].filter(
+              (pid) => pid !== f.pulseId,
+            );
             return (
               <li key={f.id}>
                 <button
@@ -115,7 +118,7 @@ export function FindingTriageList({
                   <div className="min-w-0">
                     <p className="truncate text-sm font-medium">{f.clusterKey}</p>
                     <p className="truncate text-xs text-muted-foreground">
-                      {f.findingKind} · {f.corroboratingPulseIds.length + 1} pulse(s)
+                      {f.findingKind} · {corroboratingPulseIds.length + 1} pulse(s)
                     </p>
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
@@ -139,11 +142,11 @@ export function FindingTriageList({
                     <Detail label="Corrective mission" value={f.correctiveMissionId ?? "—"} />
                     <Detail label="Triaged by" value={f.triagedById ?? "—"} />
                     <Detail label="Created" value={new Date(f.createdAt).toLocaleString()} />
-                    {f.corroboratingPulseIds.length > 0 && (
+                    {corroboratingPulseIds.length > 0 && (
                       <div>
                         <p className="text-muted-foreground">Corroborating pulses</p>
                         <ul className="ml-3 list-disc">
-                          {f.corroboratingPulseIds.map((pid) => (
+                          {corroboratingPulseIds.map((pid) => (
                             <li key={pid}>{pid}</li>
                           ))}
                         </ul>
