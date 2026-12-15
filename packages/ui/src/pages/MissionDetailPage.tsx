@@ -96,9 +96,29 @@ function MissionStream({ missionId, habitatId }: { missionId: string; habitatId:
     dirty.current = true;
     scheduleRefresh();
   };
+  // Cancel each list's in-flight read first so a pre-gap page cannot land
+  // as current, then invalidate — only this Mission's and its Tasks' lists.
+  const reconcileComments = () => {
+    if (!active.current || !isSessionActive()) return;
+    const current = client.getQueryData<{ tasks: { id: string }[] }>(queryKeys.missions.details(missionId));
+    const keys = [
+      queryKeys.missionComments.list(missionId),
+      ...(current?.tasks ?? []).flatMap((task) => [
+        queryKeys.tasks.comments(task.id),
+        queryKeys.comments.list(task.id),
+      ]),
+    ];
+    for (const queryKey of keys) {
+      void client.cancelQueries({ queryKey });
+      void client.invalidateQueries({ queryKey });
+    }
+  };
   useSSE(habitatId, undefined, {
     // Reconcile changes between the details read and each stream opening.
-    onOpen: refresh,
+    onOpen: () => {
+      reconcileComments();
+      refresh();
+    },
     onEvent: (event) => {
       if (!active.current) return;
       if (

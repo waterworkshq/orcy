@@ -172,6 +172,17 @@ function invalidateTaskComments<T extends SSEEventType>(context: ServerProjectio
   }
 }
 
+function invalidateMissionComments<T extends SSEEventType>(context: ServerProjectionContext<T>): void {
+  const missionId =
+    "missionId" in context.event.data
+      ? (context.event.data as { missionId?: string }).missionId
+      : undefined;
+  if (!missionId) return;
+  const queryKey = queryKeys.missionComments.list(missionId);
+  void context.queryClient.cancelQueries({ queryKey });
+  void context.queryClient.invalidateQueries({ queryKey });
+}
+
 /**
  * Coalesce the habitat-scoped invalidation pair across task-lifecycle bursts:
  * one trailing-window flush per habitat per QueryClient instead of one
@@ -667,8 +678,12 @@ export const SSE_EVENT_REGISTRY = {
       invalidateMissionRepresentations(queryClient, event.data.missionId);
     },
   }),
-  "mission.commented": noopHandler,
-  "mission.comment_deleted": noopHandler,
+  "mission.commented": defineSSEHandler<"mission.commented">({
+    server: invalidateMissionComments,
+  }),
+  "mission.comment_deleted": defineSSEHandler<"mission.comment_deleted">({
+    server: invalidateMissionComments,
+  }),
   "mission.mentioned": noopHandler,
   "task.priority_changed": defineSSEHandler<"task.priority_changed">({
     server: (context) => {
