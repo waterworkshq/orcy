@@ -630,6 +630,8 @@ It checks:
 
 ### Common Errors
 
+Commands that fail inside the CLI's error wrapper write their formatted diagnostic to stderr synchronously and exit with status 1, so a piped stderr receives the full message.
+
 ```
 # Server not running
 > orcy habitat list

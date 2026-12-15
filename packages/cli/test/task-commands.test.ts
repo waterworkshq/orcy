@@ -16,6 +16,15 @@ import { ApiClientError } from "@orcy/shared";
 
 const mockPost = vi.hoisted(() => vi.fn());
 const mockPatch = vi.hoisted(() => vi.fn());
+const writeSyncMock = vi.hoisted(() => vi.fn());
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...actual,
+    writeSync: (...args: [number, string]) => writeSyncMock(...args) ?? actual.writeSync(...(args as [any, any])),
+  };
+});
 
 vi.mock("../src/client.js", () => ({
   api: {
@@ -50,6 +59,11 @@ async function runArgv(argv: string[]) {
   }) as never);
   vi.spyOn(console, "log").mockImplementation((...lines: unknown[]) => { stdout.push(...lines); });
   vi.spyOn(console, "error").mockImplementation((...lines: unknown[]) => { stderr.push(...lines); });
+  writeSyncMock.mockReset().mockImplementation((fd: number, text: string) => {
+    if (fd !== 2) return undefined;
+    stderr.push(text.replace(/\n$/, ""));
+    return Buffer.byteLength(text);
+  });
   try {
     await createProgram().parseAsync(["node", "orcy", ...argv]);
   } catch (err) {
