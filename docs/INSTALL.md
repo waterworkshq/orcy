@@ -171,11 +171,12 @@ not start a fresh install, and exits nonzero.
 If the service manager refuses setup, `orcy-install service install` exits
 with status 1. During wizard setup, a manager refusal leaves the packages
 installed and the wizard reports that service startup failed. During
-`orcy-install update`, service installation or startup failures during either
-recorded service replay or migration from an old `~/.kanban` install exit with
-status 1. Packages and other applied steps stay in place, and the update
-reports the failure instead of printing `Update complete`. After resolving
-the manager error, run `orcy-install service install` again.
+`orcy-install update`, a service installation or startup failure exits with
+status 1 unless a later recorded replay starts the service successfully.
+A legacy `~/.kanban` migration skips service setup when its manifest lists
+components without the API. Packages and other applied steps stay in place.
+If the update reports the service failure, resolve the manager error and run
+`orcy-install service install` again.
 
 On macOS, launchd runs the installed wrapper at
 `~/.orcy/bin/orcy-api-wrapper`. The wrapper uses the Node executable that ran

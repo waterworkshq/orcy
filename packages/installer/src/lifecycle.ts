@@ -44,6 +44,15 @@ function stopLegacyService(ctx: InstallContext): void {
   }
 }
 
+function tryInstallService(ctx: InstallContext, phase: "migration" | "update"): boolean {
+  try {
+    return installService(ctx);
+  } catch (error) {
+    console.warn(`    Service install failed (continuing ${phase}): ${error}`);
+    return false;
+  }
+}
+
 type LegacyMigrationOutcome = "not-needed" | "migrated" | "service-failed";
 
 export async function migrateLegacyInstallation(ctx: InstallContext): Promise<boolean> {
@@ -135,18 +144,14 @@ async function migrateLegacyInstallationWithOutcome(ctx: InstallContext): Promis
     } catch {}
   }
 
-  // 4. Remove old service files, install new service
-  console.log("    Re-installing service...");
+  // 4. Remove old service files; keep the legacy default only when no
+  // component choice was recorded.
+  const shouldInstallService = migratedManifest?.components?.includes("api") ?? true;
+  if (shouldInstallService) console.log("    Re-installing service...");
   try {
     uninstallService(ctx);
   } catch {}
-  let serviceFailed = false;
-  try {
-    serviceFailed = !installService(ctx);
-  } catch (e) {
-    serviceFailed = true;
-    console.warn(`    Service install failed (continuing migration): ${e}`);
-  }
+  const serviceFailed = shouldInstallService && !tryInstallService(ctx, "migration");
 
   // 5. Update MCP config key "kanban" → "orcy" in client configs
   console.log("    Updating MCP config...");
@@ -333,9 +338,10 @@ async function updateInstallation(ctx: InstallContext): Promise<boolean> {
       generateEnvFile(ctx, { port: intent.apiConfig.port, host: intent.apiConfig.host });
     }
 
-    // Replay service (idempotent — Phase 2 guarded bootstrap)
-    if (components.includes("api") && intent.apiConfig?.autostart && !installService(ctx)) {
-      serviceFailed = true;
+    // Recorded replay is the final service attempt. If it succeeds, an earlier
+    // failure during migration no longer means that the service is down.
+    if (components.includes("api") && intent.apiConfig?.autostart) {
+      serviceFailed = !tryInstallService(ctx, "update");
     }
 
     // Replay MCP config writes (agent already registered — do NOT call registerAgent)

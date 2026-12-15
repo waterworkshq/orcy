@@ -68,7 +68,7 @@ describe("orcy-install update service-replay outcome", () => {
 });
 
 describe("orcy-install update legacy migration service outcome", () => {
-  function seedLegacyInstall(withManifest = true): string {
+  function seedLegacyInstall(withManifest = true, components = ["api"]): string {
     const legacyHome = path.join(tempHome(), ".kanban");
     fs.rmSync(orcyHome(), { recursive: true, force: true });
     fs.mkdirSync(path.join(legacyHome, "bin"), { recursive: true });
@@ -77,7 +77,7 @@ describe("orcy-install update legacy migration service outcome", () => {
       fs.writeFileSync(path.join(legacyHome, "install-manifest.json"), JSON.stringify({
         version: 1,
         installedAt: "2024-01-01T00:00:00Z",
-        components: ["api"],
+        components,
         files: [{ path: patch, action: "fenced" }],
       }));
     }
@@ -125,6 +125,60 @@ describe("orcy-install update legacy migration service outcome", () => {
     await vi.waitFor(() => expect(lines.some((line) => /Update incomplete|No install manifest found/.test(line))).toBe(true));
     expect(process.exitCode).toBe(1);
     expect(lines.join("\n")).toContain("orcy-install service install");
+  });
+
+  it("does not attempt service setup for an explicitly CLI-only legacy install", async () => {
+    seedLegacyInstall(true, ["cli"]);
+    throwOnWrapperWrite();
+
+    await runUpdateCli();
+    await vi.waitFor(() => expect(lines.some((line) => /Update (complete|incomplete)/.test(line))).toBe(true));
+    expect(lines).toContain("    Update complete");
+    expect(process.exitCode).toBe(0);
+    expect(lines.join("\n")).not.toContain("Re-installing service");
+    expect(execLog().some((entry) => entry.cmd === "systemctl --user enable --now orcy-api")).toBe(false);
+  });
+
+  it("uses a successful recorded replay after an earlier migration setup failure", async () => {
+    seedLegacyInstall();
+    const legacyManifest = path.join(tempHome(), ".kanban", "install-manifest.json");
+    const manifest = JSON.parse(fs.readFileSync(legacyManifest, "utf-8"));
+    manifest.version = 2;
+    manifest.intent = {
+      components: ["api"],
+      apiConfig: { host: "127.0.0.1", port: 4000, autostart: true },
+      mcpClients: [],
+      patchFiles: [],
+      skillRoots: [],
+    };
+    fs.writeFileSync(legacyManifest, JSON.stringify(manifest));
+    let attempts = 0;
+    setExecHook((cmd) => {
+      if (cmd === "systemctl --user enable --now orcy-api" && ++attempts === 1) {
+        throw new Error("simulated first setup refusal");
+      }
+    });
+
+    await runUpdateCli();
+    await vi.waitFor(() => expect(lines.some((line) => /Update (complete|incomplete)/.test(line))).toBe(true));
+    expect(attempts).toBe(2);
+    expect(lines).toContain("    Update complete");
+    expect(process.exitCode).toBe(0);
+    expect(lines.join("\n")).not.toContain("Update incomplete:");
+  });
+
+  it("reports a recorded service setup exception after finishing the other replay steps", async () => {
+    const patch = createPatchFile("AGENTS.md");
+    await wizard({ components: ["api"], mcpClients: [], patchFiles: [patch], skillRoots: [], interactive: false });
+    lines.length = 0;
+    fs.writeFileSync(patch, "# user text\n");
+    throwOnWrapperWrite();
+
+    await runUpdateCli();
+    await vi.waitFor(() => expect(process.exitCode).toBe(1));
+    expect(lines.join("\n")).toContain("Update incomplete: service installation or startup failed");
+    expect(lines).not.toContain("    Update complete");
+    expect(fs.readFileSync(patch, "utf-8")).toContain("<!-- orcy:start -->");
   });
 
   it("keeps the successful legacy update and its older-manifest behavior", async () => {
