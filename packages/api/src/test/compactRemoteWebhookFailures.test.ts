@@ -35,6 +35,7 @@ import {
   signCompactRemoteWebhookPayload,
 } from "../services/compactRemoteWebhookPayload.js";
 import { encryptSecret } from "../services/secretCrypto.js";
+import { logger } from "../lib/logger.js";
 
 const fetchMock = vi.fn<typeof fetch>();
 const unsubscribers: Array<() => void> = [];
@@ -184,8 +185,10 @@ describe("Compact remote webhook failure visibility", () => {
   it("keeps the HTTP failure reason when its status write fails and continues to the next endpoint", async () => {
     const { habitat, pod, endpoint, input, received } = setupDispatch();
     const second = addEndpoint(habitat.id, pod.id);
-    // Reject only the HTTP-status write for the first endpoint. The existing
-    // null-status fallback can still settle its delivery once.
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
+    // Reject only the HTTP-status write for the first endpoint. Settlement
+    // is attempted once: the row stays pending, the report still goes out
+    // with a note, and the next endpoint is dispatched.
     getDb().run(sql`CREATE TRIGGER reject_remote_status BEFORE UPDATE ON remote_webhook_deliveries WHEN NEW.status_code = 401 BEGIN SELECT RAISE(ABORT, 'remote ledger unavailable'); END`);
     fetchMock.mockImplementation(async (url) => new Response(
       String(url) === endpoint.url ? "private receiver body" : "accepted",
@@ -194,16 +197,65 @@ describe("Compact remote webhook failure visibility", () => {
 
     expect(await dispatchCompactRemoteEvent(input)).toEqual({ dispatched: 1, failed: 1, skipped: 0 });
     expect(fetchMock).toHaveBeenCalledTimes(2);
+    const failedError = "HTTP 401 (delivery record could not be updated)";
     expect(received).toEqual([{
       type: "webhook.delivery_failed",
-      data: { habitatId: habitat.id, endpointId: endpoint.id, endpointUrl: endpoint.url, error: "HTTP 401" },
+      data: { habitatId: habitat.id, endpointId: endpoint.id, endpointUrl: endpoint.url, error: failedError },
     }]);
     expect(notifications(habitat.id)).toEqual([
-      expect.objectContaining({ payload: { endpointUrl: endpoint.url, error: "HTTP 401" } }),
+      expect.objectContaining({ payload: { endpointUrl: endpoint.url, error: failedError } }),
     ]);
-    expect(deliveryRepo.listRemoteWebhookDeliveriesForEndpoint(endpoint.id)).toEqual([
-      expect.objectContaining({ status: "failed", statusCode: null, responseBody: "Failed to update remoteWebhookDelivery", attempts: 1 }),
+    const [firstRow] = deliveryRepo.listRemoteWebhookDeliveriesForEndpoint(endpoint.id);
+    expect(firstRow).toMatchObject({ status: "pending", statusCode: null, responseBody: null, attempts: 0 });
+    expect(warn).toHaveBeenCalledTimes(1);
+    const warnContext = warn.mock.calls[0][0] as { err: Error };
+    expect(warnContext).toMatchObject({ habitatId: habitat.id, endpointId: endpoint.id, deliveryId: firstRow.id, status: "failed" });
+    expect((warnContext.err as Error).message).toContain("Failed to update remoteWebhookDelivery");
+    expect(deliveryRepo.listRemoteWebhookDeliveriesForEndpoint(second.id)).toEqual([
+      expect.objectContaining({ status: "success", statusCode: 202, responseBody: "accepted", attempts: 1 }),
     ]);
+  });
+
+  it("keeps the transport failure reason when its status write fails and continues to the next endpoint", async () => {
+    const { habitat, pod, endpoint, input, received } = setupDispatch();
+    const second = addEndpoint(habitat.id, pod.id);
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
+    getDb().run(sql.raw(`CREATE TRIGGER reject_transport_status BEFORE UPDATE ON remote_webhook_deliveries WHEN OLD.endpoint_id = '${endpoint.id}' BEGIN SELECT RAISE(ABORT, 'remote ledger unavailable'); END`));
+    fetchMock.mockImplementation(async (url) => {
+      if (String(url) === endpoint.url) throw new Error("connection reset");
+      return new Response("accepted", { status: 202 });
+    });
+
+    expect(await dispatchCompactRemoteEvent(input)).toEqual({ dispatched: 1, failed: 1, skipped: 0 });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(received).toEqual([{
+      type: "webhook.delivery_failed",
+      data: { habitatId: habitat.id, endpointId: endpoint.id, endpointUrl: endpoint.url, error: "connection reset (delivery record could not be updated)" },
+    }]);
+    const [firstRow] = deliveryRepo.listRemoteWebhookDeliveriesForEndpoint(endpoint.id);
+    expect(firstRow).toMatchObject({ status: "pending", statusCode: null, responseBody: null, attempts: 0 });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toMatchObject({ habitatId: habitat.id, endpointId: endpoint.id, deliveryId: firstRow.id, status: "failed" });
+    expect(deliveryRepo.listRemoteWebhookDeliveriesForEndpoint(second.id)).toEqual([
+      expect.objectContaining({ status: "success", statusCode: 202, responseBody: "accepted", attempts: 1 }),
+    ]);
+  });
+
+  it("counts a 2xx answer as dispatched when its success write fails, with no failure report", async () => {
+    const { habitat, pod, endpoint, input, received } = setupDispatch();
+    const second = addEndpoint(habitat.id, pod.id);
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
+    getDb().run(sql.raw(`CREATE TRIGGER reject_success_status BEFORE UPDATE ON remote_webhook_deliveries WHEN OLD.endpoint_id = '${endpoint.id}' BEGIN SELECT RAISE(ABORT, 'remote ledger unavailable'); END`));
+    fetchMock.mockImplementation(async () => new Response("accepted", { status: 202 }));
+
+    expect(await dispatchCompactRemoteEvent(input)).toEqual({ dispatched: 2, failed: 0, skipped: 0 });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(received).toEqual([]);
+    expect(notifications(habitat.id)).toEqual([]);
+    const [firstRow] = deliveryRepo.listRemoteWebhookDeliveriesForEndpoint(endpoint.id);
+    expect(firstRow).toMatchObject({ status: "pending", statusCode: null, responseBody: null, attempts: 0 });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toMatchObject({ habitatId: habitat.id, endpointId: endpoint.id, deliveryId: firstRow.id, status: "success" });
     expect(deliveryRepo.listRemoteWebhookDeliveriesForEndpoint(second.id)).toEqual([
       expect.objectContaining({ status: "success", statusCode: 202, responseBody: "accepted", attempts: 1 }),
     ]);

@@ -161,6 +161,9 @@ export async function dispatchCompactRemoteEvent(
     });
 
     let failureReason: string | undefined;
+    let responseOk = false;
+    let responseStatus: number | null = null;
+    let responseBody = "";
     try {
       const res = await fetchValidated(endpoint.url, {
         method: "POST",
@@ -172,41 +175,64 @@ export async function dispatchCompactRemoteEvent(
         },
         body: JSON.stringify(payload),
       });
-      const responseBody = await readBoundedResponseText(res).catch(() => "");
-
-      if (res.ok) {
-        deliveryRepo.updateRemoteWebhookDeliveryStatus(
-          delivery.id,
-          "success",
-          res.status,
-          responseBody.slice(0, 2000),
-          1,
-        );
-        result.dispatched += 1;
-      } else {
-        failureReason = `HTTP ${res.status}`;
-        deliveryRepo.updateRemoteWebhookDeliveryStatus(
-          delivery.id,
-          "failed",
-          res.status,
-          responseBody.slice(0, 2000),
-          1,
-        );
-        result.failed += 1;
-      }
+      responseBody = await readBoundedResponseText(res).catch(() => "");
+      responseOk = res.ok;
+      responseStatus = res.status;
     } catch (err) {
-      const errorMsg = (err as Error).message;
-      deliveryRepo.updateRemoteWebhookDeliveryStatus(delivery.id, "failed", null, errorMsg, 1);
+      failureReason = (err as Error).message;
+    }
+
+    // Settlement follows what happened on the wire and never throws: a
+    // failed write leaves the row as created and is logged by the helper,
+    // so the failure report below and later endpoints still run.
+    let settled = true;
+    if (failureReason !== undefined) {
+      settled = settleDelivery(input.habitatId, endpoint.id, delivery.id, "failed", null, failureReason);
       result.failed += 1;
-      failureReason ??= errorMsg;
+    } else if (responseOk) {
+      settleDelivery(input.habitatId, endpoint.id, delivery.id, "success", responseStatus, responseBody.slice(0, 2000));
+      result.dispatched += 1;
+    } else {
+      failureReason = `HTTP ${responseStatus}`;
+      settled = settleDelivery(input.habitatId, endpoint.id, delivery.id, "failed", responseStatus, responseBody.slice(0, 2000));
+      result.failed += 1;
     }
 
     if (failureReason !== undefined) {
-      reportDeliveryFailure(input.habitatId, endpoint, failureReason);
+      reportDeliveryFailure(
+        input.habitatId,
+        endpoint,
+        settled ? failureReason : `${failureReason} (delivery record could not be updated)`,
+      );
     }
   }
 
   return result;
+}
+
+/**
+ * Writes one delivery status once. On failure it logs the habitat, endpoint,
+ * delivery, intended status and error (never secret material) and returns
+ * false; nothing retries the write or substitutes another status.
+ */
+function settleDelivery(
+  habitatId: string,
+  endpointId: string,
+  deliveryId: string,
+  status: "success" | "failed",
+  statusCode: number | null,
+  responseBody: string | null,
+): boolean {
+  try {
+    deliveryRepo.updateRemoteWebhookDeliveryStatus(deliveryId, status, statusCode, responseBody, 1);
+    return true;
+  } catch (err) {
+    logger.warn(
+      { err, habitatId, endpointId, deliveryId, status },
+      "Remote webhook delivery settlement failed",
+    );
+    return false;
+  }
 }
 
 function reportDeliveryFailure(
