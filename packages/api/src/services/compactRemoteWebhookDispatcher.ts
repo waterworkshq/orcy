@@ -124,11 +124,11 @@ export async function dispatchCompactRemoteEvent(
           1,
         );
       } catch (err) {
-        // Mirror the HTTP/transport settlement fallback: a failed status
-        // write must not skip the failure report or abort later endpoints.
-        // The fallback write can fail for the same reason as the first
-        // (e.g. the store is unavailable); settlement is already lost then,
-        // so contain it too and let the report below still run.
+        // A failed status write must not skip the failure report or abort
+        // later endpoints. The fallback write can fail for the same reason
+        // as the first (e.g. the store is unavailable); settlement is
+        // already lost then, so contain it too and let the report below
+        // still run.
         try {
           deliveryRepo.updateRemoteWebhookDeliveryStatus(
             delivery.id,

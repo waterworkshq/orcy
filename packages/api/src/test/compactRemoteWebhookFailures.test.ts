@@ -578,8 +578,7 @@ describe("Compact remote webhook failure visibility", () => {
     const second = addEncryptedEndpoint(habitat.id, pod.id, "changed-encryption-key-0123456789ab");
     forgetEndpointPlaintextSecret(second.id);
     // Reject only the missing-secret settlement write (matched on its fixed
-    // reason); the null-status fallback write can still settle it once,
-    // mirroring the HTTP branch contract.
+    // reason); the null-status fallback write can still settle it once.
     getDb().run(sql`CREATE TRIGGER reject_secret_status BEFORE UPDATE ON remote_webhook_deliveries WHEN NEW.response_body = 'no secret registered' BEGIN SELECT RAISE(ABORT, 'remote ledger unavailable'); END`);
     fetchMock.mockResolvedValue(new Response("accepted", { status: 202 }));
 
