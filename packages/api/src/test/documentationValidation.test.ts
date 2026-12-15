@@ -3,6 +3,7 @@ import { readFileSync } from 'fs';
 import { resolve } from 'path';
 import { AUTH_POLICY_IDS } from '../authPolicy.js';
 import { taskEvents } from '../db/schema/task.js';
+import { missionEvents } from '../db/schema/habitat.js';
 import { createMissionSchema } from '../models/schemas.js';
 import {
   BOARD_REQUEST_COLLECTION_CAP,
@@ -352,6 +353,18 @@ describe('Documentation validation', () => {
         (match) => match[1],
       );
       expect(documented.toSorted()).toEqual([...taskEvents.action.enumValues].toSorted());
+    });
+
+    it('Mission events table lists exactly the persisted mission_events.action values', () => {
+      const start = doc.indexOf('Mission events (`mission_events` table)');
+      const end = doc.indexOf('## Task Comments', start);
+      expect(start, 'API.md must keep the sentence that introduces Mission event actions').toBeGreaterThan(-1);
+      expect(end, 'API.md must keep the Task Comments heading that bounds Mission event actions').toBeGreaterThan(start);
+      const documented = Array.from(
+        doc.substring(start, end).matchAll(/^\| `([^`]+)` \|/gm),
+        (match) => match[1],
+      );
+      expect(documented.toSorted()).toEqual([...missionEvents.action.enumValues].toSorted());
     });
 
     it('Event Types table lists each Task comment live event once with its served payload', () => {

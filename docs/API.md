@@ -3362,9 +3362,17 @@ Mission events (`mission_events` table) use a separate set of actions:
 | `updated` | Mission updated |
 | `moved` | Mission moved between columns |
 | `status_changed` | Mission status derived from tasks |
-| `completed` | Mission completed |
+| `completed` | Mission completed (legacy rows only; no current write path records it; task-driven completion is recorded as status_changed to done, manual status updates as updated) |
 | `deleted` | Mission deleted |
-| `dependency_resolved` | Mission dependency resolved |
+| `dependency_resolved` | Mission dependency resolved (declared only; no current write path records it) |
+| `code_evidence_linked` | Code evidence linked to the Mission |
+| `code_evidence_corrected` | Code evidence link corrected |
+| `code_evidence_gap_reported` | Code evidence gap reported |
+| `code_evidence_gap_resolved` | Code evidence gap resolved |
+| `code_evidence_marked_not_applicable` | Code evidence marked not applicable |
+| `code_evidence_cleared_not_applicable` | Not-applicable marking cleared |
+| `workflow_attached` | Workflow template attached to the Mission |
+| `workflow_detached` | Workflow detached from the Mission |
 
 ---
 
