@@ -226,8 +226,6 @@ describe("SSEBroadcaster notifySafe (via triggerNotifications)", () => {
         mentionedType: "human",
         mentionedId: "u-1",
         mentionedName: "Alice",
-        habitatId: "habitat-1",
-        commentContent: "Hey @Alice",
       },
     } as SSEEvent);
 
@@ -235,7 +233,7 @@ describe("SSEBroadcaster notifySafe (via triggerNotifications)", () => {
       expect(notificationService.processEvent).toHaveBeenCalledWith(
         "comment.mentioned",
         "habitat-1",
-        { missionId: "m-1", mentionedUserId: "u-1", mentionedByName: "Alice", commentContent: "Hey @Alice" },
+        { missionId: "m-1", mentionedUserId: "u-1", mentionedByName: "Alice" },
       );
     });
   });
