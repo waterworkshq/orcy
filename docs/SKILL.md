@@ -1906,9 +1906,9 @@ Output: { "success": true, "signal": { "id": "...", "clusterKey": "always use dr
 
 `skillCategory` accepts exactly the shared registry values. The API rejects any supplied value outside the registry with `400`; when the field is omitted and the contribution creates a new signal, its category defaults to `agent_insight`. A contribution that reinforces an existing signal leaves that signal's category unchanged.
 
-`clusterKey` is server-generated: the contributed insight is capped at a 120-character subject, normalized (lowercased, punctuation stripped), and the key shows at most the first 80 normalized characters followed by `#` and a hash of the entire normalized subject.
+`clusterKey` is server-generated from the full normalized insight (lowercased, punctuation stripped), and the key shows at most the first 80 normalized characters followed by `#` and a hash of the entire normalized insight (while the display `subject` is the insight sliced to 120 characters and suffixed with `...` when longer).
 
-`strength` in the response is server-assigned, not a value you can set: a newly created signal starts at `0.3`, and an insight that clusters into an existing signal reinforces that signal (its `frequency` increases) instead of creating a new one, so the returned `strength` is whatever the stored signal already carries.
+`strength` in the response is server-assigned, not a value you can set: a newly created signal starts at `0.3`, and a repeat of the same normalized insight (or a matching normalized `summary` on an older contribution stored under the legacy truncated key) reinforces that signal (its `frequency` increases) instead of creating a new one, so the returned `strength` is whatever the stored signal already carries.
 
 ---
 

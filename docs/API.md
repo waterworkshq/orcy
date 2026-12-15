@@ -7389,7 +7389,7 @@ Any other `skillCategory` value is rejected with `400`. When the field is omitte
 }
 ```
 
-The response carries only the signal's `id`, `clusterKey` and `strength`. `clusterKey` is server-generated: the contributed insight is capped at a 120-character subject, normalized (lowercased, punctuation stripped), and the key shows at most the first 80 normalized characters followed by `#` and a hash of the entire normalized subject. `strength` is server-assigned: a newly created signal starts at `0.3`, and an insight that clusters into an existing signal reinforces that signal (its `frequency` increases) instead of creating a new one — so the returned `strength` is whatever the stored signal already carries, not a guaranteed value.
+The response carries only the signal's `id`, `clusterKey` and `strength`. `clusterKey` is server-generated from the full normalized insight (lowercased, punctuation stripped), and the key shows at most the first 80 normalized characters followed by `#` and a hash of the entire normalized insight (while the display `subject` is sliced to 120 characters and suffixed with `...` when longer). `strength` is server-assigned: a newly created signal starts at `0.3`, and a contribution whose normalized text matches a stored signal (or a legacy truncated-key row with a matching normalized `summary`) reinforces that signal (its `frequency` increases) instead of creating a new one — so the returned `strength` is whatever the stored signal already carries, not a guaranteed value.
 
 ### GET /habitats/:habitatId/skill/signals
 
