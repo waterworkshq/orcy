@@ -280,11 +280,11 @@ function resolveJournalBeforeUpdate(): void {
   console.log("A previous install committed successfully but left a stale journal; cleared it.");
 }
 
-export async function updateInstall(ctx: InstallContext): Promise<void> {
-  await withInstallTransaction(ctx.homeDir, () => updateInstallation(ctx));
+export async function updateInstall(ctx: InstallContext): Promise<boolean> {
+  return withInstallTransaction(ctx.homeDir, () => updateInstallation(ctx));
 }
 
-async function updateInstallation(ctx: InstallContext): Promise<void> {
+async function updateInstallation(ctx: InstallContext): Promise<boolean> {
   // record() routes to any journal on disk. Resolve it before reconciliation
   // or runtime changes can touch either install ledger.
   resolveJournalBeforeUpdate();
@@ -299,13 +299,14 @@ async function updateInstallation(ctx: InstallContext): Promise<void> {
   const manifest = readManifest();
   if (!manifest) {
     console.log("No install manifest found. Run install first.");
-    return;
+    return true;
   }
   const components = manifest.components;
   console.log(`    Re-installing components: ${components.join(", ")}`);
   const { installPackages } = await import("./install-packages.js");
   await installPackages(ctx, components);
 
+  let serviceFailed = false;
   const intent = manifest.intent;
   if (intent) {
     // Replay env (generateEnvFile self-guards on existing secrets)
@@ -315,7 +316,7 @@ async function updateInstallation(ctx: InstallContext): Promise<void> {
 
     // Replay service (idempotent — Phase 2 guarded bootstrap)
     if (components.includes("api") && intent.apiConfig?.autostart) {
-      installService(ctx);
+      serviceFailed = !installService(ctx);
     }
 
     // Replay MCP config writes (agent already registered — do NOT call registerAgent)
@@ -368,7 +369,14 @@ async function updateInstallation(ctx: InstallContext): Promise<void> {
     }
   }
 
+  if (serviceFailed) {
+    console.error(
+      "    Update incomplete: service installation or startup failed. The packages and other steps already applied stay applied; nothing was rolled back. Resolve the service error shown above and run `orcy-install service install`.",
+    );
+    return false;
+  }
   console.log("    Update complete");
+  return true;
 }
 
 /**
