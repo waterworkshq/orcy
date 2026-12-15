@@ -101,7 +101,7 @@ describe("HabitatPulsePanel", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
-  it("closes the composer via Cancel and backdrop click without submitting", () => {
+  it("closes the composer via Cancel and backdrop click without submitting", async () => {
     renderPanel();
     const post = screen.getByRole("button", { name: "Post" });
     fireEvent.click(post);
@@ -114,6 +114,13 @@ describe("HabitatPulsePanel", () => {
     fireEvent.click(backdrop);
     expect(screen.queryByText("Post Habitat Signal")).not.toBeInTheDocument();
     expect(postHabitat).not.toHaveBeenCalled();
+    postHabitat.mockReturnValue(new Promise(() => {}));
+    fireEvent.click(post);
+    fireEvent.change(screen.getByPlaceholderText("Signal subject..."), { target: { value: "Pending" } });
+    fireEvent.click(screen.getByRole("button", { name: "Post Signal" }));
+    await screen.findByText("Posting...");
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.getByRole("dialog", { name: "Post Habitat Signal" })).toBeInTheDocument();
   });
 
   it("posts a signal and invalidates the habitat pulse list", async () => {
