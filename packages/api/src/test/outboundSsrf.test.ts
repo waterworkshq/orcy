@@ -534,6 +534,10 @@ describe('outbound surfaces fetch pinned via fetchValidated', () => {
     vi.spyOn(dns.promises, 'resolve6').mockRejectedValue(new Error('no AAAA'));
   });
 
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it('slack send fetches pinned, fail-closed on redirects', async () => {
     const fetchSpy = vi.fn(async (_url: string, _init?: RequestInit) => new Response('ok', { status: 200 }));
     vi.stubGlobal('fetch', fetchSpy);
@@ -559,7 +563,6 @@ describe('outbound surfaces fetch pinned via fetchValidated', () => {
       vi.unstubAllGlobals();
     }
   });
-});
   it("webhook-delivery executeHttpRequest fetches pinned via fetchValidated", async () => {
     const fetchSpy = vi.fn(async (_u: string, _i?: RequestInit) => new Response('ok', { status: 202 }));
     vi.stubGlobal('fetch', fetchSpy);
@@ -580,3 +583,4 @@ describe('outbound surfaces fetch pinned via fetchValidated', () => {
       vi.unstubAllGlobals();
     }
   });
+});
