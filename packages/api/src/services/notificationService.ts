@@ -174,13 +174,15 @@ export async function processEvent(
   if (!emailService.isConfigured()) return;
 
   const task = data.taskId ? taskRepo.getTaskById(data.taskId) : null;
-  if (!task) return;
+  if (!task && !(eventType === "comment.mentioned" && data.missionId)) return;
 
-  const mission = task.missionId ? missionRepo.getMissionById(task.missionId) : null;
+  const taskMissionId = task?.missionId ?? data.missionId;
+  const mission = taskMissionId ? missionRepo.getMissionById(taskMissionId) : null;
+  if (!task && !mission) return;
 
   const habitat = habitatRepo.getHabitatById(habitatId);
   const habitatName = habitat?.name ?? "Unknown Habitat";
-  const taskTitle = task.title;
+  const taskTitle = task ? task.title : mission?.title ?? "";
   const actorName = data.actorId ? userRepo.getActorName(data.actorId) : "System";
 
   const queue: Array<{
@@ -191,7 +193,7 @@ export async function processEvent(
 
   switch (eventType) {
     case "task.assigned": {
-      if (task.assignedAgentId) {
+      if (task?.assignedAgentId) {
         queue.push({
           userId: task.assignedAgentId,
           eventType: "task.assigned",
@@ -212,7 +214,7 @@ export async function processEvent(
       break;
     }
     case "task.approved": {
-      if (task.assignedAgentId) {
+      if (task?.assignedAgentId) {
         queue.push({
           userId: task.assignedAgentId,
           eventType: "task.approved",
@@ -222,7 +224,7 @@ export async function processEvent(
       break;
     }
     case "task.rejected": {
-      if (task.assignedAgentId) {
+      if (task?.assignedAgentId) {
         queue.push({
           userId: task.assignedAgentId,
           eventType: "task.rejected",
@@ -238,7 +240,7 @@ export async function processEvent(
       break;
     }
     case "task.overdue": {
-      if (task.assignedAgentId) {
+      if (task?.assignedAgentId) {
         queue.push({
           userId: task.assignedAgentId,
           eventType: "task.overdue",
@@ -276,6 +278,7 @@ export async function processEvent(
               habitatName,
               data.mentionedByName ?? actorName,
               data.commentContent ?? "",
+              task ? "Task" : "Mission",
             ),
         });
       }
@@ -296,7 +299,7 @@ export async function processEvent(
     }
     case "task.priority_changed": {
       // Notify the assigned agent
-      if (task.assignedAgentId) {
+      if (task?.assignedAgentId) {
         queue.push({
           userId: task.assignedAgentId,
           eventType: "task.priority_changed",
@@ -312,7 +315,7 @@ export async function processEvent(
       // Also notify admins
       const adminRows3 = userRepo.getAdmins();
       for (const row of adminRows3) {
-        if (row.id !== task.assignedAgentId) {
+        if (row.id !== task?.assignedAgentId) {
           // avoid duplicate
           queue.push({
             userId: row.id,
