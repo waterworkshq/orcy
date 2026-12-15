@@ -23,13 +23,13 @@ Linux x64, 2026-12-12, public base `00b57d75`, Corepack pnpm 10.34.8. Each versi
 | Node | Modules ABI | Installs | Native query in production / workspace | API build and migration including compiled startup | UI build and jsdom Dialog |
 | --- | ---: | --- | --- | --- | --- |
 | 24.0.0 (below floor) | 137 | 4/4 | pass / pass | pass, 34/34 | pass, 20/20 |
-| 24.22.1 | 137 | 4/4 | pass / pass | pass, 34/34 | pass, 20/20 |
+| 24.22.1 (below floor) | 137 | 4/4 | pass / pass | pass, 34/34 | pass, 20/20 |
 | 24.24.0 (floor) | 137 | 4/4 | pass / pass | pass, 34/34 | pass, 20/20 |
 | 26.0.0 (below floor) | 147 | 4/4 | pass / pass | pass, 34/34 | pass, 20/20 |
-| 26.13.1 | 147 | 4/4 | pass / pass | pass, 34/34 | pass, 20/20 |
+| 26.13.1 (below floor) | 147 | 4/4 | pass / pass | pass, 34/34 | pass, 20/20 |
 | 26.15.0 (floor) | 147 | 4/4 | pass / pass | pass, 34/34 | pass, 20/20 |
 
-No engine refusals. In each strict installation, all declared Node ranges matched (150 of 449 installed production manifests declared one, 425 of 871 workspace manifests). Pre-build bin links warned about missing workspace output and pnpm skipped esbuild's install script. Builds succeeded without changing the allowlist. The 16 stubbed bootstrap preflight cases passed per row, including both floors, adjacent unsupported majors, release candidates, malformed and missing Node. These checks stop short of installing user services or testing an unfrozen retry.
+No engine refusals at the measured base, before this raise. In each strict installation, all declared Node ranges matched (150 of 449 installed production manifests declared one, 425 of 871 workspace manifests). Pre-build bin links warned about missing workspace output and pnpm skipped esbuild's install script. Builds succeeded without changing the allowlist. The 16 stubbed bootstrap preflight cases passed per row, including both floors, adjacent unsupported majors, release candidates, malformed and missing Node. These checks stop short of installing user services or testing an unfrozen retry.
 
 ### Reproduction
 
