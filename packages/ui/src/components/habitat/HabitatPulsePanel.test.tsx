@@ -94,7 +94,7 @@ describe("HabitatPulsePanel", () => {
     expect(dialog).toHaveAttribute("aria-modal", "true");
     expect(within(dialog).getByText("Broadcast a signal to the entire habitat")).toBeInTheDocument();
     await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
-    within(dialog).getByRole("button", { name: "Post Signal" }).focus();
+    within(dialog).getByRole("button", { name: "Cancel" }).focus();
     fireEvent.keyDown(document, { key: "Tab" });
     expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Finding" }));
     fireEvent.keyDown(document, { key: "Escape" });
