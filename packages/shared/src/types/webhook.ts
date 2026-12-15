@@ -43,4 +43,5 @@ export interface PipelineEvent {
   commitSha: string | null;
   metadata?: Record<string, unknown> | null;
   createdAt: string;
+  updatedAt: string | null;
 }

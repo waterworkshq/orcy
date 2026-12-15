@@ -6300,6 +6300,8 @@ GitHub `workflow_run` and GitLab `pipeline` deliveries set the whole-run status.
 
 **Behaviour change:** a missing Task used to answer `200` with an empty array; it is now `404 Task not found`. An **existing** Task with no pipeline rows still answers `200` with `[]`.
 
+New events record `updatedAt` equal to `createdAt` on insert and update it on accepted changes; older rows holding the legacy placeholder text return `createdAt` when valid or `null` otherwise.
+
 **Response `200`:**
 
 ```json
@@ -6320,7 +6322,7 @@ GitHub `workflow_run` and GitLab `pipeline` deliveries set the whole-run status.
       "verificationState": null,
       "metadata": null,
       "createdAt": "2026-12-09T07:03:09.259Z",
-      "updatedAt": "(datetime('now'))"
+      "updatedAt": "2026-12-09T07:03:09.259Z"
     }
   ]
 }

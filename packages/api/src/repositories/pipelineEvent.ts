@@ -10,6 +10,18 @@ import {
   repositoryDeleteError,
 } from "../errors/repository.js";
 
+const LEGACY_UPDATED_AT_PLACEHOLDER = "(datetime('now'))";
+
+function mapPipelineEvent(row: typeof pipelineEvents.$inferSelect): PipelineEvent {
+  const updatedAt =
+    row.updatedAt === LEGACY_UPDATED_AT_PLACEHOLDER
+      ? row.createdAt !== null && Number.isFinite(Date.parse(row.createdAt))
+        ? row.createdAt
+        : null
+      : row.updatedAt;
+  return { ...row, updatedAt } as PipelineEvent;
+}
+
 export function createPipelineEvent(pe: {
   taskId: string;
   provider: "github" | "gitlab";
@@ -37,6 +49,7 @@ export function createPipelineEvent(pe: {
         commitSha: pe.commitSha ?? null,
         ...(pe.metadata !== undefined ? { metadata: pe.metadata } : {}),
         createdAt: now,
+        updatedAt: now,
       })
       .run();
   } catch (err) {
@@ -53,7 +66,7 @@ export function createPipelineEvent(pe: {
 export function getById(id: string): PipelineEvent | null {
   const db = getDb();
   const rows = db.select().from(pipelineEvents).where(eq(pipelineEvents.id, id)).all();
-  return rows.length > 0 ? (rows[0] as PipelineEvent) : null;
+  return rows.length > 0 ? mapPipelineEvent(rows[0]) : null;
 }
 
 export function getAll(options?: { limit?: number }): PipelineEvent[] {
@@ -64,7 +77,8 @@ export function getAll(options?: { limit?: number }): PipelineEvent[] {
     .from(pipelineEvents)
     .orderBy(sql`${pipelineEvents.createdAt} DESC`)
     .limit(limit)
-    .all() as PipelineEvent[];
+    .all()
+    .map(mapPipelineEvent);
 }
 
 export function getByTaskId(taskId: string): PipelineEvent[] {
@@ -74,7 +88,8 @@ export function getByTaskId(taskId: string): PipelineEvent[] {
     .from(pipelineEvents)
     .where(eq(pipelineEvents.taskId, taskId))
     .orderBy(sql`${pipelineEvents.createdAt} DESC`)
-    .all() as PipelineEvent[];
+    .all()
+    .map(mapPipelineEvent);
 }
 
 export function findByProviderAndRunId(
@@ -94,7 +109,7 @@ export function findByProviderAndRunId(
       ),
     )
     .all();
-  return rows.length > 0 ? (rows[0] as PipelineEvent) : null;
+  return rows.length > 0 ? mapPipelineEvent(rows[0]) : null;
 }
 
 /**
@@ -128,7 +143,7 @@ export function findByProviderAndRunIdForHabitat(
     .where(and(...conditions))
     .limit(1)
     .all();
-  return rows.length > 0 ? (rows[0].pipelineEvent as PipelineEvent) : null;
+  return rows.length > 0 ? mapPipelineEvent(rows[0].pipelineEvent) : null;
 }
 
 export function updatePipelineEvent(
@@ -147,6 +162,8 @@ export function updatePipelineEvent(
   if (updates.metadata !== undefined) setValues.metadata = updates.metadata;
 
   if (Object.keys(setValues).length === 0) return getById(id);
+
+  setValues.updatedAt = new Date().toISOString();
 
   try {
     db.update(pipelineEvents).set(setValues).where(eq(pipelineEvents.id, id)).run();

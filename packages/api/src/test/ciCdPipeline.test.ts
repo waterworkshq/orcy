@@ -167,6 +167,7 @@ describe('PipelineEvent type', () => {
       branch: 'main',
       commitSha: 'abc123',
       createdAt: '2026-04-10T00:00:00Z',
+      updatedAt: '2026-04-10T00:00:00Z',
     };
     expect(pe.provider).toBe('github');
     expect(pe.status).toBe('success');
