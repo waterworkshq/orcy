@@ -4,6 +4,7 @@ import { eq, and, sql, count, isNotNull, notInArray, inArray } from "drizzle-orm
 import { v4 as uuid } from "uuid";
 import type { TaskTimeRecord, HabitatMetrics } from "../models/index.js";
 import { getPersistedEffortMetricsForTask } from "./effortEntry.js";
+import { storedDeadlineEpochMs } from "../lib/storedDeadline.js";
 import {
   repositoryCreateError,
   repositoryNotFoundError,
@@ -150,7 +151,8 @@ export function getHabitatMetrics(habitatId: string): HabitatMetrics {
     if (!t.completedAt) return false;
     const mission = missionMap.get(t.missionId);
     if (!mission?.dueAt) return true;
-    return new Date(t.completedAt) <= new Date(mission.dueAt);
+    const dueAtMs = storedDeadlineEpochMs(mission.dueAt);
+    return dueAtMs !== null && new Date(t.completedAt).getTime() <= dueAtMs;
   });
 
   const agentRows = db
