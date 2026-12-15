@@ -329,4 +329,57 @@ describe("keyed Task-bearing template application", () => {
     expect(readPublicationState()).toEqual(before);
     expectCounts(1);
   });
+
+  it.each(["new", "legacy"] as const)(
+    "keeps the published Mission and active Workflow on %s keyed replay after all generated Tasks are deleted",
+    async (mode) => {
+      const first = mode === "new" ? await apply(bareId) : await seedLegacyResult(legacyId);
+      expect(first.statusCode).toBe(201);
+
+      for (const task of first.json().tasks) {
+        const deleted = await app.inject({
+          method: "DELETE",
+          url: `/api/v1/tasks/${task.id}`,
+          headers: { authorization: `Bearer ${token}` },
+        });
+        expect(deleted.statusCode).toBe(200);
+      }
+
+      const before = readPublicationState();
+      const replay = await apply(bareId);
+      expect(replay.statusCode).toBe(200);
+      expect(replay.json()).toEqual({
+        mission: first.json().mission,
+        tasks: [],
+        workflow: first.json().workflow,
+      });
+      expect(readPublicationState()).toEqual(before);
+      expect(before.missions).toHaveLength(2);
+      expect(before.tasks).toHaveLength(0);
+      expect(before.attempts).toHaveLength(2);
+      expect(before.usage).toBe(1);
+    },
+  );
+
+  it("keeps the surviving Task, published Mission, and active Workflow when one Task is deleted", async () => {
+    const first = await apply(bareId);
+    expect(first.statusCode).toBe(201);
+
+    const deleted = await app.inject({
+      method: "DELETE",
+      url: `/api/v1/tasks/${first.json().tasks[0].id}`,
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(deleted.statusCode).toBe(200);
+
+    const before = readPublicationState();
+    const replay = await apply(bareId);
+    expect(replay.statusCode).toBe(200);
+    expect(replay.json()).toEqual({
+      mission: first.json().mission,
+      tasks: [first.json().tasks[1]],
+      workflow: first.json().workflow,
+    });
+    expect(readPublicationState()).toEqual(before);
+  });
 });
