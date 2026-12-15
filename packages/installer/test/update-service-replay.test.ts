@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import "./helpers/setup.js";
-import { createPatchFile, execLog, setExecHook } from "./helpers/setup.js";
+import { createAgentConfigDir, createPatchFile, defaultSkillRoot, execLog, setExecHook, tempHome } from "./helpers/setup.js";
 import { wizard } from "../src/wizard.js";
 
 const saved = { argv: process.argv, exitCode: process.exitCode };
@@ -30,10 +30,15 @@ async function runUpdateCli(): Promise<void> {
 
 describe("orcy-install update service-replay outcome", () => {
   it("failed replay runs remaining steps, prints service remediation instead of Update complete, and exits 1", async () => {
+    createAgentConfigDir();
     const patch = createPatchFile("AGENTS.md");
-    await wizard({ components: ["api"], mcpClients: [], patchFiles: [patch], skillRoots: [], interactive: false });
+    await wizard({ components: ["api", "mcp"], mcpClients: ["claude-code"], patchFiles: [patch], skillRoots: [defaultSkillRoot()], interactive: false });
     lines.length = 0;
     fs.writeFileSync(patch, "# block removed by user\n");
+    const mcpPath = `${tempHome()}/.claude/settings.json`;
+    const skillDir = `${defaultSkillRoot()}/orcy-overview`;
+    fs.rmSync(mcpPath);
+    fs.rmSync(skillDir, { recursive: true });
     setExecHook((cmd) => {
       if (cmd.includes("daemon-reload")) throw Object.assign(new Error("exit 1"), { status: 1, stderr: "Access denied" });
     });
@@ -44,6 +49,8 @@ describe("orcy-install update service-replay outcome", () => {
     expect(output).toContain("orcy-install service install");
     expect(lines).not.toContain("    Update complete");
     expect(fs.readFileSync(patch, "utf-8")).toContain("<!-- orcy:start -->");
+    expect(JSON.parse(fs.readFileSync(mcpPath, "utf-8")).mcpServers?.orcy).toBeDefined();
+    expect(fs.existsSync(`${skillDir}/SKILL.md`)).toBe(true);
   });
 
   it("successful replay prints Update complete, enables and starts the service, and exits 0", async () => {
