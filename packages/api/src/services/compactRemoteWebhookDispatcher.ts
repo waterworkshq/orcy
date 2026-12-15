@@ -115,37 +115,13 @@ export async function dispatchCompactRemoteEvent(
         payload: JSON.stringify({ error: "no secret registered for endpoint" }),
         signature: "",
       });
-      try {
-        deliveryRepo.updateRemoteWebhookDeliveryStatus(
-          delivery.id,
-          "failed",
-          null,
-          failureReason,
-          1,
-        );
-      } catch (err) {
-        // A failed status write must not skip the failure report or abort
-        // later endpoints. The fallback write can fail for the same reason
-        // as the first (e.g. the store is unavailable); settlement is
-        // already lost then, so contain it too and let the report below
-        // still run.
-        try {
-          deliveryRepo.updateRemoteWebhookDeliveryStatus(
-            delivery.id,
-            "failed",
-            null,
-            (err as Error).message,
-            1,
-          );
-        } catch (fallbackErr) {
-          logger.warn(
-            { err: fallbackErr, habitatId: input.habitatId, endpointId: endpoint.id },
-            "Remote webhook failure settlement fallback failed",
-          );
-        }
-      }
+      const settled = settleDelivery(input.habitatId, endpoint.id, delivery.id, "failed", null, failureReason);
       result.failed += 1;
-      reportDeliveryFailure(input.habitatId, endpoint, failureReason);
+      reportDeliveryFailure(
+        input.habitatId,
+        endpoint,
+        settled ? failureReason : `${failureReason} (delivery record could not be updated)`,
+      );
       continue;
     }
 
