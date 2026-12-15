@@ -44,11 +44,17 @@ function stopLegacyService(ctx: InstallContext): void {
   }
 }
 
+type LegacyMigrationOutcome = "not-needed" | "migrated" | "service-failed";
+
 export async function migrateLegacyInstallation(ctx: InstallContext): Promise<boolean> {
+  return (await migrateLegacyInstallationWithOutcome(ctx)) !== "not-needed";
+}
+
+async function migrateLegacyInstallationWithOutcome(ctx: InstallContext): Promise<LegacyMigrationOutcome> {
   const legacyHome = path.join(os.homedir(), ".kanban");
 
-  if (!fs.existsSync(legacyHome)) return false;
-  if (fs.existsSync(ctx.orcyHome)) return false;
+  if (!fs.existsSync(legacyHome)) return "not-needed";
+  if (fs.existsSync(ctx.orcyHome)) return "not-needed";
 
   // Migration would move this journal into the active path before recording
   // new service and config artifacts. Recover it in its original home first.
@@ -134,9 +140,11 @@ export async function migrateLegacyInstallation(ctx: InstallContext): Promise<bo
   try {
     uninstallService(ctx);
   } catch {}
+  let serviceFailed = false;
   try {
-    installService(ctx);
+    serviceFailed = !installService(ctx);
   } catch (e) {
+    serviceFailed = true;
     console.warn(`    Service install failed (continuing migration): ${e}`);
   }
 
@@ -226,8 +234,12 @@ export async function migrateLegacyInstallation(ctx: InstallContext): Promise<bo
     }
   }
 
+  if (serviceFailed) {
+    console.warn("    Migration finished, but the service was not installed or started.\n");
+    return "service-failed";
+  }
   console.log("    Migration complete.\n");
-  return true;
+  return "migrated";
 }
 
 function inspectJournal(file: string, recovery: string): fs.Stats | undefined {
@@ -284,11 +296,18 @@ export async function updateInstall(ctx: InstallContext): Promise<boolean> {
   return withInstallTransaction(ctx.homeDir, () => updateInstallation(ctx));
 }
 
+function reportIncompleteServiceUpdate(): false {
+  console.error(
+    "    Update incomplete: service installation or startup failed. The packages and other steps already applied stay applied; nothing was rolled back. Resolve the service error shown above and run `orcy-install service install`.",
+  );
+  return false;
+}
+
 async function updateInstallation(ctx: InstallContext): Promise<boolean> {
   // record() routes to any journal on disk. Resolve it before reconciliation
   // or runtime changes can touch either install ledger.
   resolveJournalBeforeUpdate();
-  await migrateLegacyInstallation(ctx);
+  let serviceFailed = (await migrateLegacyInstallationWithOutcome(ctx)) === "service-failed";
 
   // G11: reconcile a v1 (or versionless) manifest to v2 before replaying. Update
   // runs non-interactively, so reconcile auto-applies (it only dedups/rewrites
@@ -298,6 +317,7 @@ async function updateInstallation(ctx: InstallContext): Promise<boolean> {
 
   const manifest = readManifest();
   if (!manifest) {
+    if (serviceFailed) return reportIncompleteServiceUpdate();
     console.log("No install manifest found. Run install first.");
     return true;
   }
@@ -306,7 +326,6 @@ async function updateInstallation(ctx: InstallContext): Promise<boolean> {
   const { installPackages } = await import("./install-packages.js");
   await installPackages(ctx, components);
 
-  let serviceFailed = false;
   const intent = manifest.intent;
   if (intent) {
     // Replay env (generateEnvFile self-guards on existing secrets)
@@ -315,8 +334,8 @@ async function updateInstallation(ctx: InstallContext): Promise<boolean> {
     }
 
     // Replay service (idempotent — Phase 2 guarded bootstrap)
-    if (components.includes("api") && intent.apiConfig?.autostart) {
-      serviceFailed = !installService(ctx);
+    if (components.includes("api") && intent.apiConfig?.autostart && !installService(ctx)) {
+      serviceFailed = true;
     }
 
     // Replay MCP config writes (agent already registered — do NOT call registerAgent)
@@ -369,12 +388,7 @@ async function updateInstallation(ctx: InstallContext): Promise<boolean> {
     }
   }
 
-  if (serviceFailed) {
-    console.error(
-      "    Update incomplete: service installation or startup failed. The packages and other steps already applied stay applied; nothing was rolled back. Resolve the service error shown above and run `orcy-install service install`.",
-    );
-    return false;
-  }
+  if (serviceFailed) return reportIncompleteServiceUpdate();
   console.log("    Update complete");
   return true;
 }
