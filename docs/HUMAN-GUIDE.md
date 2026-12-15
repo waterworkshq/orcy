@@ -697,7 +697,7 @@ The UI path runs an in-process daemon engine inside the API server. It does not 
 
 1. Install one or more supported CLIs (`claude`, `codex`, `opencode`, `cursor-agent`, `gemini`)
 2. Verify detection: `orcy daemon detect`
-3. The Habitat needs worktree settings saved (repo path, branch prefix) — the daemon needs them to create workspaces. **Habitat Settings → Worktree** shows them, but they can’t be changed from that screen, and no CLI or API write accepts them yet
+3. The Habitat needs worktree settings saved (repo path, branch prefix) — the daemon needs them to create workspaces. **Habitat Settings → Worktree** shows them, but they can’t be changed from that screen, and no CLI or API write accepts them yet. Standalone daemon worktree sessions require absolute POSIX paths starting with `/` for both the repository and worktree paths; native Windows drive paths are refused.
 4. Register: `orcy daemon register --api-url http://localhost:4000 --habitat-ids <id1,id2>`
    Point `--api-url` at the API you configured. A default installer production serve (`orcy serve start`) listens on port 4000, while a development API defaults to port 3000 — the value used when `--api-url` and `ORCY_API_URL` are both unset, giving `http://localhost:3000`. Substitute your configured host and port if you set `PORT` differently or the daemon runs on another machine, and use an `https://` URL with TLS terminated by a reverse proxy for any non-loopback API. If your API requires a registration token, set `ORCY_REGISTRATION_TOKEN` in the environment used for registration. The `--registration-token <token>` option is only a fallback: its value is visible in process arguments to other local users and is retained in shell history. The registered API URL is saved with the credentials, so `orcy daemon start` uses it unless you override it with `--api-url` there.
 5. Start: `orcy daemon start --detach`
@@ -747,7 +747,7 @@ Sessions are isolated per task. Each session gets:
 - MCP config injected with the managed agent's API key
 - The CLI's native task prompt (task title + description)
 
-Sessions exit on task completion (exit code 0), failure (non-zero), or timeout. The daemon reports the outcome to the API and moves on to the next task. When the Habitat's worktree settings enable Auto Cleanup (`autoCleanup: true`), a successful session removes its own clean, verified worktree directory (preserving the Task branch and any uncommitted or unverified workspaces; ignored files such as build output are removed with the worktree) and logs the cleanup result or failure.
+Sessions exit on task completion (exit code 0), failure (non-zero), or timeout. The daemon reports the outcome to the API and moves on to the next task. When the Habitat's worktree settings enable Auto Cleanup (`autoCleanup: true`), a successful session removes its own clean, verified worktree directory (preserving the Task branch and any uncommitted or unverified workspaces; ignored files such as build output are removed with the worktree) and logs the cleanup result or failure. Auto Cleanup requires absolute POSIX paths starting with `/` for both the repository and worktree paths; native Windows drive paths are refused and preserved instead of removed.
 
 ## Editing Wiki Pages
 

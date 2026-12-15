@@ -555,4 +555,15 @@ process.exit(0);
     expect(failedSession.status).toBe("failed");
     expect(existsSync(failedSession.workdir)).toBe(true);
   });
+
+  it("preserves Windows drive paths with platform diagnostic and keeps POSIX mismatch message", () => {
+    const base = { branch: "task/abcdef12-2222-4333-8444-555555555555", habitatId: "habitat-1", taskId: "abcdef12-2222-4333-8444-555555555555", dataDir };
+    for (const [worktreePath, repoPath] of [["C:\\Users\\name\\repo\\task-abcdef12", repoDir], [join(rootDir, "task-abcdef12"), "C:\\Users\\name\\repo"]]) {
+      const res = cleanupOwnedWorkdir({ ...base, worktreePath, repoPath });
+      expect(res).toMatchObject({ outcome: "preserved", reason: "unverified_ownership" });
+      expect(res.message).toMatch(/must be an absolute path starting with '\/'.*native Windows paths are not supported/);
+    }
+    expect(cleanupOwnedWorkdir({ ...base, worktreePath: join(rootDir, "task-99999999"), repoPath: repoDir }).message).toContain("path does not match task workspace");
+    expect(existsSync(repoDir)).toBe(true);
+  });
 });

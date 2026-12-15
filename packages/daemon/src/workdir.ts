@@ -33,13 +33,20 @@ export interface OwnedWorktree {
 }
 
 const SAFE_BRANCH_RE = /^[a-zA-Z0-9._/-]+$/;
+const WINDOWS_DRIVE_PATH_RE = /^[a-zA-Z]:[/\\]/;
+const WINDOWS_DRIVE_PATH_DETAIL =
+  "must be an absolute path starting with '/' (native Windows paths are not supported by standalone daemon worktree sessions)";
 
 function validateRepoPath(repoPath: string): string {
   if (!repoPath || typeof repoPath !== "string") {
     throw new WorkdirError("repoPath must be a non-empty string");
   }
   if (!repoPath.startsWith("/")) {
-    throw new WorkdirError("repoPath must be an absolute path");
+    throw new WorkdirError(
+      WINDOWS_DRIVE_PATH_RE.test(repoPath)
+        ? `repoPath ${WINDOWS_DRIVE_PATH_DETAIL}`
+        : "repoPath must be an absolute path",
+    );
   }
   const resolved = resolve(repoPath);
   if (resolved !== repoPath.replace(/\/+$/, "")) {
@@ -263,15 +270,16 @@ function removeOwnedWorkspaceLink(workspace: OwnedWorktree): void {
  * unverified workspaces.
  */
 export function cleanupOwnedWorkdir(workspace: OwnedWorktree): WorktreeCleanupStatus {
-  const unverified = (detail: string): WorktreeCleanupStatus => ({
+  const preserved = (detail: string): WorktreeCleanupStatus => ({
     outcome: "preserved",
     reason: "unverified_ownership",
-    message: `Worktree preserved (ownership could not be verified: ${detail}): ${workspace.worktreePath}`,
+    message: `Worktree preserved (${detail}): ${workspace.worktreePath}`,
   });
+  const unverified = (detail: string): WorktreeCleanupStatus =>
+    preserved(`ownership could not be verified: ${detail}`);
 
   if (
     !workspace.worktreePath ||
-    !workspace.worktreePath.startsWith("/") ||
     !workspace.taskId ||
     !workspace.habitatId ||
     !isSafePathSegment(workspace.habitatId) ||
@@ -281,14 +289,21 @@ export function cleanupOwnedWorkdir(workspace: OwnedWorktree): WorktreeCleanupSt
   ) {
     return unverified("invalid workspace descriptor");
   }
+  if (!workspace.worktreePath.startsWith("/")) {
+    return WINDOWS_DRIVE_PATH_RE.test(workspace.worktreePath)
+      ? preserved(`worktreePath ${WINDOWS_DRIVE_PATH_DETAIL}`)
+      : unverified("invalid workspace descriptor");
+  }
 
   let repoPath: string;
   let expectedPath: string;
   try {
     repoPath = validateRepoPath(workspace.repoPath);
     expectedPath = computeWorktreePath(repoPath, workspace.taskId);
-  } catch {
-    return unverified("invalid repository path");
+  } catch (err) {
+    return typeof workspace.repoPath === "string" && WINDOWS_DRIVE_PATH_RE.test(workspace.repoPath)
+      ? preserved(err instanceof Error ? err.message : `repoPath ${WINDOWS_DRIVE_PATH_DETAIL}`)
+      : unverified("invalid repository path");
   }
 
   const resolvedWorktree = resolve(workspace.worktreePath);
