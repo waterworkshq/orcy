@@ -105,6 +105,44 @@ describe("TerminalIntentLog", () => {
     expect(messages("error")).toEqual([expect.stringContaining("daemon-session-3")]);
   });
 
+  it("gives up an outcome dated after the daemon's clock, at the next start and before a retry", async () => {
+    const future = new Date(START + 3_600_000).toISOString();
+    const reason = (dated: string, now: number) => `its record is dated ${dated}, more than 5 minutes after the daemon's clock (${new Date(now).toISOString()})`;
+    writeFileSync(path(), JSON.stringify([{ ...recorded(), recordedAt: future }]));
+    expect(log().pending).toEqual([]);
+    expect(file()).toEqual([]);
+    expect(messages("error")).toEqual([expect.stringContaining(reason(future, START))]);
+
+    events = [];
+    const retained = log();
+    retained.retain("daemon-session-2", "task-2", "failed", "timed out");
+    clock.now = START - 3_600_000;
+    const delivered = vi.fn(async () => undefined);
+    expect(await retained.flush(delivered)).toEqual([]);
+    expect(delivered).not.toHaveBeenCalled();
+    expect(file()).toEqual([]);
+    expect(messages("error")).toEqual([expect.stringContaining(`daemon-session-2 (task task-2) was given up because ${reason(recorded().recordedAt, clock.now)}`)]);
+
+    // Control: a record dated exactly at the clock is kept and delivered.
+    events = [];
+    clock.now = START;
+    const onTime = log();
+    onTime.retain("daemon-session-3", "task-3", "completed", "done");
+    const accepted = vi.fn(async () => undefined);
+    expect(await onTime.flush(accepted)).toEqual([]);
+    expect(accepted).toHaveBeenCalledTimes(1);
+    expect(messages("error")).toEqual([]);
+
+    // Control: a record dated one minute ahead is within the skew tolerance and is delivered.
+    events = [];
+    writeFileSync(path(), JSON.stringify([{ ...recorded(), sessionId: "daemon-session-4", recordedAt: new Date(START + 60_000).toISOString() }]));
+    const skewed = log();
+    const deliverSkewed = vi.fn(async () => undefined);
+    expect(await skewed.flush(deliverSkewed)).toEqual([]);
+    expect(deliverSkewed).toHaveBeenCalledTimes(1);
+    expect(messages("error")).toEqual([]);
+  });
+
   it("keeps an outcome the API did not acknowledge and gives one up only on a final 4xx refusal", async () => {
     const cases: Array<[unknown, boolean]> = [
       [new TypeError("fetch failed"), true],
