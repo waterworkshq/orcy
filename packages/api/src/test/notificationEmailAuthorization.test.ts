@@ -437,6 +437,12 @@ describe("legacy email preference inheritance", () => {
     await vi.waitFor(() => expect(sendsTo(MEMBER_ADMIN_EMAIL)).toHaveLength(1));
     expect(sendsTo(MEMBER_ADMIN_EMAIL)[0]).toMatchObject({ subject: `You were mentioned in: ${TASK_TITLE}`, html: expect.stringContaining(">Task:</td>") });
   });
+
+  it("drops a Mission mention whose Mission cannot be resolved", async () => {
+    const { habitatId } = seedTeamHabitatWorld();
+    await processEvent("comment.mentioned", habitatId, { missionId: "missing-mission", mentionedUserId: "proof-member-admin" });
+    expect(sentEnvelopes).toEqual([]);
+  });
 });
 
 describe("task email recipient authorization (issue #139)", () => {

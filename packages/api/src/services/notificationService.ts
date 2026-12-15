@@ -176,9 +176,9 @@ export async function processEvent(
   const task = data.taskId ? taskRepo.getTaskById(data.taskId) : null;
   if (!task && !(eventType === "comment.mentioned" && data.missionId)) return;
 
-  const mission = (task?.missionId ?? data.missionId)
-    ? missionRepo.getMissionById((task?.missionId ?? data.missionId)!)
-    : null;
+  const taskMissionId = task?.missionId ?? data.missionId;
+  const mission = taskMissionId ? missionRepo.getMissionById(taskMissionId) : null;
+  if (!task && !mission) return;
 
   const habitat = habitatRepo.getHabitatById(habitatId);
   const habitatName = habitat?.name ?? "Unknown Habitat";
