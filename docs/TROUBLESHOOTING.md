@@ -762,9 +762,6 @@ docker compose down
 # Delete database
 rm orcy.db
 
-# Delete Docker volumes (PostgreSQL + Redis data)
-docker compose down -v
-
 # Reinstall dependencies
 rm -rf node_modules packages/*/node_modules
 pnpm install
