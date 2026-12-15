@@ -166,8 +166,8 @@ describe("workdir", () => {
       expect(() => createWorkdir(claim as any, tempDir)).toThrow(WorkdirError);
     });
 
-    it("refuses Windows drive paths with platform diagnostic while keeping generic error for relative paths", () => {
-      for (const winPath of ["C:\\Users\\name\\repo", "C:/Users/name/repo"]) {
+    it("refuses Windows drive and UNC paths with platform diagnostic while keeping generic error for relative paths", () => {
+      for (const winPath of ["C:\\Users\\name\\repo", "C:/Users/name/repo", "\\\\fileserver\\share\\repo"]) {
         expect(() => createWorkdir(makeClaim(winPath) as any, tempDir)).toThrow(
           /must be an absolute path starting with '\/'.*native Windows paths are not supported/,
         );

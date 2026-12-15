@@ -556,9 +556,9 @@ process.exit(0);
     expect(existsSync(failedSession.workdir)).toBe(true);
   });
 
-  it("preserves Windows drive paths with platform diagnostic and keeps POSIX mismatch message", () => {
+  it("preserves Windows drive and UNC paths with platform diagnostic and keeps POSIX mismatch message", () => {
     const base = { branch: "task/abcdef12-2222-4333-8444-555555555555", taskId: "abcdef12-2222-4333-8444-555555555555", dataDir };
-    for (const [worktreePath, repoPath, habitatId] of [["C:\\Users\\name\\repo\\task-abcdef12", repoDir, "habitat-1"], ["C:\\Users\\name\\repo\\task-abcdef12", repoDir, "../.."], [join(rootDir, "task-abcdef12"), "C:\\Users\\name\\repo", "habitat-1"]]) {
+    for (const [worktreePath, repoPath, habitatId] of [["C:\\Users\\name\\repo\\task-abcdef12", repoDir, "habitat-1"], ["C:\\Users\\name\\repo\\task-abcdef12", repoDir, "../.."], [join(rootDir, "task-abcdef12"), "C:\\Users\\name\\repo", "habitat-1"], ["\\\\fileserver\\share\\repo\\task-abcdef12", repoDir, "habitat-1"]]) {
       const res = cleanupOwnedWorkdir({ ...base, worktreePath, repoPath, habitatId });
       expect(res).toMatchObject({ outcome: "preserved", reason: "unverified_ownership" });
       expect(res.message).toMatch(/must be an absolute path starting with '\/'.*native Windows paths are not supported/);

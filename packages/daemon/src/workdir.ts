@@ -33,7 +33,7 @@ export interface OwnedWorktree {
 }
 
 const SAFE_BRANCH_RE = /^[a-zA-Z0-9._/-]+$/;
-const WINDOWS_DRIVE_PATH_RE = /^[a-zA-Z]:[/\\]/;
+const WINDOWS_DRIVE_PATH_RE = /^(?:[a-zA-Z]:[/\\]|\\\\)/;
 const WINDOWS_DRIVE_PATH_DETAIL =
   "must be an absolute path starting with '/' (native Windows paths are not supported by daemon worktree sessions)";
 
