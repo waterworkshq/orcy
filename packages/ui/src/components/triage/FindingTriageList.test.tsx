@@ -41,7 +41,7 @@ describe("FindingTriageList", () => {
   it("counts the source once plus distinct separate corroborators and lists each once", () => {
     mockFindings = [
       makeFinding({ id: "f1", clusterKey: "legacy-one", corroboratingPulseIds: ["p1", "p2", "p2"] }),
-      makeFinding({ id: "f2", clusterKey: "legacy-two", corroboratingPulseIds: ["p1", "p2", "p3", "p2"] }),
+      makeFinding({ id: "f2", clusterKey: "legacy-two", corroboratingPulseIds: ["p1", "p2", "p3", "p2", null as unknown as string] }),
       makeFinding({ id: "f3", clusterKey: "canonical", corroboratingPulseIds: ["p2", "p3"] }),
       makeFinding({ id: "f4", clusterKey: "solo", corroboratingPulseIds: [] }),
     ];

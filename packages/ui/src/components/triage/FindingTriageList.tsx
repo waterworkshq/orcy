@@ -106,7 +106,7 @@ export function FindingTriageList({
           {findings.map((f) => {
             const expanded = expandedId === f.id;
             const corroboratingPulseIds = [...new Set(f.corroboratingPulseIds)].filter(
-              (pid) => pid !== f.pulseId,
+              (pid) => typeof pid === "string" && pid !== f.pulseId,
             );
             return (
               <li key={f.id}>
