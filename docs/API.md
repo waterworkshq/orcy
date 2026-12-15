@@ -8442,8 +8442,8 @@ List accepted findings readable by the calling agent in the context of the suppl
 | `findingType` | No | Filter by finding type (narrows only) |
 | `domain` | No | Filter by domain (narrows only) |
 | `maxAgeSeconds` | No | Exclude findings older than this (positive whole seconds, max 315360000 — ten years) |
-| `limit` | No | Max results (default 10, hard limit 25) |
-| `maxChars` | No | Server-owned total character budget for subject+body combined (default 4000, hard max 8000) |
+| `limit` | No | Max results (default 10, hard limit 25, positive whole number written in plain decimal) |
+| `maxChars` | No | Server-owned total character budget for subject+body combined (default 4000, hard max 8000, positive whole number written in plain decimal) |
 
 **Response:** `{ findings: AgentFindingView[] }` — bounded summaries, no drill-down for aggregate-only findings.
 
