@@ -52,6 +52,7 @@ it("gets the Insights items and total from Fastify through the MCP client", asyn
     const page = await client.getInsights(habitat.id, { signalType: "finding", isActive: true, limit: 1 });
     expect(page.items).toHaveLength(1);
     expect([first.id, second.id]).toContain(page.items[0].id);
+    expect(page.items[0]).toMatchObject({ signalType: "finding", isActive: true });
     expect(page.total).toBe(2);
   } finally {
     await app.close();

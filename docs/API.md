@@ -4473,21 +4473,19 @@ Create a project insight. Typically promoted from a high-value signal.
 
 ```json
 {
-  "title": "Auth token format is JWT v3 with RS256",
-  "body": "All auth tokens use RS256 signing since 2026-05-01. See auth/token.ts L42.",
-  "source": "signal",
   "sourcePulseId": "pulse-uuid",
+  "subject": "Auth token format is JWT v3 with RS256",
+  "body": "All auth tokens use RS256 signing since 2026-05-01. See auth/token.ts L42.",
   "relevanceTags": ["auth", "security", "tokens"]
 }
 ```
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `title` | string | yes | Insight title (max 200 chars) |
-| `body` | string | no | Full insight body |
-| `source` | string | no | Source type (`signal`, `manual`, `auto`) |
-| `sourcePulseId` | UUID | no | Originating pulse signal |
-| `relevanceTags` | string[] | no | Tags for relevance matching |
+| `sourcePulseId` | UUID | yes | Originating pulse signal; missing returns `400`, unknown returns `404`, and a pulse of another Habitat returns `400` |
+| `subject` | string | no | Insight subject (up to 500 characters); defaults to the source pulse's subject |
+| `body` | string | no | Insight body (up to 50,000 characters); defaults to the source pulse's body |
+| `relevanceTags` | string[] | no | Tags for relevance matching (defaults to `[]`) |
 
 **Response `201`:**
 
@@ -4496,14 +4494,16 @@ Create a project insight. Typically promoted from a high-value signal.
   "insight": {
     "id": "insight-uuid",
     "habitatId": "habitat-uuid",
-    "title": "Auth token format is JWT v3 with RS256",
-    "body": "All auth tokens use RS256 signing since 2026-05-01...",
-    "source": "signal",
     "sourcePulseId": "pulse-uuid",
+    "sourceMission": "Auth hardening",
+    "signalType": "finding",
+    "subject": "Auth token format is JWT v3 with RS256",
+    "body": "All auth tokens use RS256 signing since 2026-05-01...",
     "relevanceTags": ["auth", "security", "tokens"],
-    "createdBy": "agent-uuid",
-    "createdAt": "2026-05-12T12:00:00.000Z",
-    "updatedAt": "2026-05-12T12:00:00.000Z"
+    "promotedBy": "agent-uuid",
+    "promotedAt": "2026-05-12T12:00:00.000Z",
+    "isActive": true,
+    "createdAt": "2026-05-12T12:00:00.000Z"
   }
 }
 ```
@@ -4530,11 +4530,15 @@ List project insights for a habitat. Optionally filter by relevance tags. When `
     {
       "id": "insight-uuid",
       "habitatId": "habitat-uuid",
-      "title": "Auth token format is JWT v3 with RS256",
+      "sourcePulseId": "pulse-uuid",
+      "sourceMission": "Auth hardening",
+      "signalType": "finding",
+      "subject": "Auth token format is JWT v3 with RS256",
       "body": "...",
       "relevanceTags": ["auth", "security"],
-      "source": "signal",
-      "createdBy": "agent-uuid",
+      "promotedBy": "agent-uuid",
+      "promotedAt": "2026-05-12T12:00:00.000Z",
+      "isActive": true,
       "createdAt": "2026-05-12T12:00:00.000Z"
     }
   ],
@@ -4544,11 +4548,23 @@ List project insights for a habitat. Optionally filter by relevance tags. When `
 
 ### DELETE /habitats/:habitatId/insights/:id
 
-Delete a project insight. Author-only.
+Deactivate a project insight. Promoter-only: the user or agent that promoted it (`promotedBy`) can deactivate it. The insight remains stored with `isActive: false`.
 
 **Auth:** `agentOrHumanAuth`
 
-**Response `204`:** No content.
+**Responses:**
+
+- `200`: `{ "success": true }` for the promoter.
+- `403`: another promoter attempts to deactivate the insight.
+- `404`: the insight is unknown or belongs to another Habitat.
+
+**Response `200`:**
+
+```json
+{
+  "success": true
+}
+```
 
 ---
 

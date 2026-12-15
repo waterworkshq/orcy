@@ -42,20 +42,20 @@ export interface InsightFilters {
   offset?: number;
 }
 
-function rowToInsight(row: Record<string, unknown>): ProjectInsight {
+function rowToInsight(row: typeof projectInsights.$inferSelect): ProjectInsight {
   return {
-    id: row.id as string,
-    habitatId: row.habitat_id as string,
-    sourcePulseId: (row.source_pulse_id as string | null) ?? null,
-    sourceMission: (row.source_mission as string | null) ?? null,
-    signalType: row.signal_type as SignalType,
-    subject: row.subject as string,
-    body: row.body as string,
-    relevanceTags: (row.relevance_tags as string[]) ?? [],
-    promotedBy: row.promoted_by as string,
-    promotedAt: row.promoted_at as string,
-    isActive: row.is_active as boolean,
-    createdAt: row.created_at as string,
+    id: row.id,
+    habitatId: row.habitatId,
+    sourcePulseId: row.sourcePulseId,
+    sourceMission: row.sourceMission,
+    signalType: row.signalType as SignalType,
+    subject: row.subject,
+    body: row.body,
+    relevanceTags: row.relevanceTags,
+    promotedBy: row.promotedBy,
+    promotedAt: row.promotedAt,
+    isActive: row.isActive,
+    createdAt: row.createdAt,
   };
 }
 
