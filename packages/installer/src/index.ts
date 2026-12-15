@@ -35,13 +35,19 @@ program
     await doctor();
   });
 
+/**
+ * Run the update action and map a failed service replay to exit status 1,
+ * after the uninstall command's pattern. Never `process.exit` mid-run.
+ */
+export async function runUpdateCommand(): Promise<void> {
+  const ctx = getContext();
+  if (!(await updateInstall(ctx))) process.exitCode = 1;
+}
+
 program
   .command("update")
   .description("Update to the latest version")
-  .action(async () => {
-    const ctx = getContext();
-    await updateInstall(ctx);
-  });
+  .action(runUpdateCommand);
 
 /**
  * Run the full uninstall action and map its outcome to the process exit code.

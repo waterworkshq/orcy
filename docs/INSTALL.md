@@ -170,7 +170,10 @@ not start a fresh install, and exits nonzero.
 
 If the service manager refuses setup, `orcy-install service install` exits
 with status 1. During wizard setup, a manager refusal leaves the packages
-installed and the wizard reports that service startup failed. After resolving
+installed and the wizard reports that service startup failed. During
+`orcy-install update`, a failed service replay also exits with status 1:
+packages and other applied steps stay in place, and the update reports the
+failure instead of printing `Update complete`. After resolving
 the manager error, run `orcy-install service install` again.
 
 On macOS, launchd runs the installed wrapper at
