@@ -12,7 +12,7 @@ import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll } from
 import net from "node:net";
 import { spawn } from "node:child_process";
 import { createServer, request } from "node:http";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -59,6 +59,40 @@ function freePort(): Promise<number> {
     });
     srv.on("error", reject);
   });
+}
+
+/** Whether one pid carries exactly this test's ORCY_DAEMON_DIR marker. Reads environ only, never cmdlines. */
+function pidHasMarker(pid: number, dataDir: string): boolean {
+  try { return readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").includes(`ORCY_DAEMON_DIR=${dataDir}`); } catch { return false; }
+}
+
+/** Pids carrying exactly this test's ORCY_DAEMON_DIR marker in /proc environ (Linux; CI platform). */
+function ownedDaemonPids(dataDir: string): number[] {
+  if (process.platform !== "linux") return [];
+  const found: number[] = [];
+  for (const name of readdirSync("/proc")) {
+    if (/^\d+$/.test(name) && pidHasMarker(Number(name), dataDir)) found.push(Number(name));
+  }
+  return found;
+}
+
+/** Signal only re-verified owned pids, then wait bounded for exit (SIGTERM, then SIGKILL). */
+async function stopOwnedDaemon(dataDir: string): Promise<void> {
+  const targets = ownedDaemonPids(dataDir);
+  const anyAlive = () => targets.some((pid) => pidHasMarker(pid, dataDir));
+  const signalOwned = (sig: NodeJS.Signals) => {
+    for (const pid of targets) {
+      if (pidHasMarker(pid, dataDir)) { try { process.kill(pid, sig); } catch { /* already gone */ } }
+    }
+  };
+  const waitGone = async (ms: number) => {
+    for (const end = Date.now() + ms; Date.now() < end && anyAlive();) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  };
+  signalOwned("SIGTERM");
+  await waitGone(10_000);
+  if (anyAlive()) { signalOwned("SIGKILL"); await waitGone(5_000); }
 }
 
 function seedAgent(name: string): { id: string; apiKey: string } {
@@ -330,11 +364,29 @@ describe("standalone CLI startup recovery", () => {
       child.once("error", reject);
       child.once("close", (code) => resolve({ code, output }));
     });
+    // Shared teardown stop: Linux by env marker; elsewhere the base pid-file stop (verbatim prior behaviour, checked by reading — CI is Linux-only). Poll is timeout-bounded and caught so teardown never masks the original failure.
+    const stopStartedDaemon = async () => {
+      if (process.platform === "linux") await stopOwnedDaemon(dataDir);
+      else if (existsSync(pidPath)) {
+        await run(["stop"]).catch(() => {});
+        await expect.poll(() => existsSync(pidPath), { timeout: 10_000 }).toBe(false).catch(() => {});
+      }
+    };
+    // Best-effort interruption cover (vitest allows handlers, not SIGKILL): stop the owned daemon, remove home only once stopped, then exit.
+    const stopOnSignal = () => { void stopStartedDaemon().catch(() => {}).then(() => {
+      try {
+        const stopped = process.platform === "linux" ? ownedDaemonPids(dataDir).length === 0 : !existsSync(pidPath);
+        if (stopped) rmSync(home, { recursive: true, force: true });
+      } catch { /* best effort */ }
+      process.exit(130);
+    }); };
     const sessionStatus = (id: string) => getDb().select().from(daemonSessions).where(eq(daemonSessions.id, id)).get()?.status;
     // The first claim poll runs immediately. Keep repeated polls out of the
     // heartbeat observation window to avoid exhausting the fixture's IP quota.
     const start = ["start", "--detach", "--poll-interval", "60"];
     try {
+      process.once("SIGINT", stopOnSignal);
+      process.once("SIGTERM", stopOnSignal);
       await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
       // Match daemon-wiring's lazy import. The production migration workflow
       // typechecks the API before building @orcy/daemon.
@@ -405,18 +457,44 @@ describe("standalone CLI startup recovery", () => {
       expect(admitted.status).toBe(200);
       expect(await admitted.json()).toMatchObject({ task: { id: available } });
     } finally {
+      process.off("SIGINT", stopOnSignal);
+      process.off("SIGTERM", stopOnSignal);
       try {
-        if (existsSync(pidPath)) {
-          await run(["stop"]);
-          await expect.poll(() => existsSync(pidPath)).toBe(false);
-        }
+        await stopStartedDaemon();
       } finally {
         proxy.closeAllConnections();
         await new Promise<void>((resolve) => proxy.close(() => resolve()));
-        rmSync(home, { recursive: true, force: true });
+        if (ownedDaemonPids(dataDir).length === 0) rmSync(home, { recursive: true, force: true });
       }
     }
   }, 45_000);
+
+  it.skipIf(process.platform !== "linux")("teardown helper signals only the exact-marker daemon, never another marker", async () => {
+    const otherDir = mkdtempSync(join(tmpdir(), "orcy-other-daemon-"));
+    const sleeper = spawn(process.execPath, ["-e", "setInterval(()=>{},1000)"], {
+      env: { ...process.env, ORCY_DAEMON_DIR: otherDir }, stdio: "ignore",
+    });
+    try {
+      await expect.poll(() => ownedDaemonPids(otherDir)).toContain(sleeper.pid);
+      await stopOwnedDaemon(join(otherDir, "not-the-sleeper"));
+      expect(ownedDaemonPids(otherDir)).toContain(sleeper.pid);
+      expect(() => process.kill(sleeper.pid!, 0)).not.toThrow();
+      const ownedDir = join(otherDir, "owned");
+      const owned = spawn(process.execPath, ["-e", "setInterval(()=>{},1000)"], {
+        env: { ...process.env, ORCY_DAEMON_DIR: ownedDir }, stdio: "ignore",
+      });
+      try {
+        await expect.poll(() => ownedDaemonPids(ownedDir)).toContain(owned.pid);
+        await stopOwnedDaemon(ownedDir);
+        expect(ownedDaemonPids(ownedDir)).toEqual([]);
+        await expect.poll(() => { try { process.kill(owned.pid!, 0); return true; } catch { return false; } }).toBe(false);
+        expect(ownedDaemonPids(otherDir)).toContain(sleeper.pid);
+      } finally { owned.kill("SIGKILL"); }
+    } finally {
+      sleeper.kill("SIGKILL");
+      rmSync(otherDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("acceptance 1 — standalone transport: daemon-auth terminal PATCH drives the fail bundle", () => {
