@@ -392,7 +392,10 @@ export async function templateRoutes(fastify: FastifyInstance): Promise<void> {
       const readCommittedAttempts = (scopeId: string, identity: "literal" | "resolved") => {
         const fingerprint = fingerprintFor(scopeId);
         return aggregate.tasks.flatMap((_, i) => {
-          const row = db.select({ id: taskCreationAttempts.id }).from(taskCreationAttempts)
+          const row = db.select({
+            id: taskCreationAttempts.id,
+            committedMissionId: taskCreationAttempts.committedMissionId,
+          }).from(taskCreationAttempts)
             .where(and(
               eq(taskCreationAttempts.source, auditSource),
               eq(taskCreationAttempts.sourceScopeKind, "mission"),
@@ -402,7 +405,7 @@ export async function templateRoutes(fastify: FastifyInstance): Promise<void> {
               identity === "literal" ? eq(taskCreationAttempts.habitatId, existingMission.habitatId) : undefined,
               isNotNull(taskCreationAttempts.committedMissionId),
             )).get();
-          return row ? [row.id] : [];
+          return row ? [row] : [];
         });
       };
 
@@ -410,13 +413,13 @@ export async function templateRoutes(fastify: FastifyInstance): Promise<void> {
       // their identity. For a currently admitted bare alias, the prefixed
       // spelling always resolved exactly, so its old receipt belongs to
       // this context. A bare spelling could have previously selected a shadow.
-      let replayAttemptIds: string[] = [];
+      let replayAttempts: Array<{ id: string; committedMissionId: string | null }> = [];
       if (clientAttemptKey && aggregate.tasks.length > 0) {
-        replayAttemptIds = readCommittedAttempts(rawMissionId, "literal");
-        if (replayAttemptIds.length === 0 && rawMissionId !== sourceScopeId) {
-          replayAttemptIds = readCommittedAttempts(sourceScopeId, "literal");
+        replayAttempts = readCommittedAttempts(rawMissionId, "literal");
+        if (replayAttempts.length === 0 && rawMissionId !== sourceScopeId) {
+          replayAttempts = readCommittedAttempts(sourceScopeId, "literal");
         }
-        if (replayAttemptIds.length === 0 && rawMissionId.startsWith("mission-")) {
+        if (replayAttempts.length === 0 && rawMissionId.startsWith("mission-")) {
           const bareId = rawMissionId.slice("mission-".length);
           if (
             bareId &&
@@ -426,8 +429,8 @@ export async function templateRoutes(fastify: FastifyInstance): Promise<void> {
             // The old bare receipt might have belonged to a deleted exact
             // Mission. A committed resolved reservation still wins, and an
             // unresolved request must stop before the first reservation write.
-            replayAttemptIds = readCommittedAttempts(sourceScopeId, "resolved");
-            if (replayAttemptIds.length === 0) {
+            replayAttempts = readCommittedAttempts(sourceScopeId, "resolved");
+            if (replayAttempts.length === 0) {
               throw conflictWithCode(
                 "TEMPLATE_APPLICATION_LEGACY_AMBIGUOUS",
                 "An older application used the bare Mission URL, and its original Mission cannot be verified. Use the original admitted URL spelling to retry.",
@@ -448,7 +451,7 @@ export async function templateRoutes(fastify: FastifyInstance): Promise<void> {
       //    the scheduled-occurrence path (which derives its attempt identity
       //    from the occurrence + schedule).
       const attemptIds: string[] = [];
-      if (replayAttemptIds.length === 0) {
+      if (replayAttempts.length === 0) {
         for (let i = 0; i < aggregate.tasks.length; i++) {
           // Keep resolved identities distinct from historical literal keys,
           // even when the literal spelling equals the persisted context ID.
@@ -487,7 +490,10 @@ export async function templateRoutes(fastify: FastifyInstance): Promise<void> {
             // protocol forbids re-publishing a non-pending attempt, so
             // collect the attemptId for envelope-based reconstruction
             // instead of re-publishing.
-            replayAttemptIds.push(attempt.id);
+            replayAttempts.push({
+              id: attempt.id,
+              committedMissionId: attempt.committedMissionId,
+            });
           }
         }
       }
@@ -500,9 +506,9 @@ export async function templateRoutes(fastify: FastifyInstance): Promise<void> {
       //     already existed). The kernel's replay/fingerprint mechanism
       //     ensures a same-key retry returns `replayed` (no duplicate
       //     Mission/Task).
-      if (replayAttemptIds.length > 0) {
-        const replayedTasks = replayAttemptIds
-          .map((id) => {
+      if (replayAttempts.length > 0) {
+        const replayedTasks = replayAttempts
+          .map(({ id }) => {
             const envelope = db
               .select()
               .from(taskCreationEnvelopes)
@@ -512,7 +518,17 @@ export async function templateRoutes(fastify: FastifyInstance): Promise<void> {
             return db.select().from(tasks).where(eq(tasks.id, envelope.taskId)).get();
           })
           .filter((t): t is typeof tasks.$inferSelect => t !== undefined);
-        const replayMissionId = replayedTasks[0]?.missionId ?? null;
+        const committedMissionIds = new Set(
+          replayAttempts
+            .map((attempt) => attempt.committedMissionId)
+            .filter((id): id is string => id !== null),
+        );
+        if (committedMissionIds.size > 1) {
+          throw new Error(
+            `templates route: replay attempts reference multiple committed Missions (${[...committedMissionIds].join(", ")})`,
+          );
+        }
+        const replayMissionId = replayedTasks[0]?.missionId ?? [...committedMissionIds][0] ?? null;
         const replayedMission = replayMissionId
           ? missionRepo.getMissionById(replayMissionId)
           : null;
