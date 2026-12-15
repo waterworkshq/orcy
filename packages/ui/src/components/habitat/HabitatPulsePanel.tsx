@@ -6,6 +6,7 @@ import { queryKeys } from "../../lib/queryKeys.js";
 import { PulseFilterBar } from "./PulseFilterBar.js";
 import { PulseSignalCard } from "./PulseSignalCard.js";
 import { SIGNAL_LABELS, SIGNAL_COLORS, SIGNAL_TYPES } from "../../lib/signalConfig.js";
+import { Dialog, DialogHeader, DialogTitle, DialogDescription } from "../ui/Dialog.js";
 import type { SignalType, PostPulseInput } from "../../types/index.js";
 
 interface HabitatPulsePanelProps {
@@ -197,22 +198,19 @@ function HabitatPulseComposeDialog({
     });
   }
 
-  if (!open) return null;
-
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40"
-      onClick={onClose}
+    <Dialog
+      open={open}
+      onClose={onClose}
+      contentClassName="max-w-md border border-[var(--outline-variant)] bg-[var(--surface)]/95 p-0 shadow-xl"
     >
-      <div
-        className="rounded-lg border border-[var(--outline-variant)] bg-[var(--surface)]/95 p-6 shadow-xl w-full max-w-md mx-4"
-        style={{ backdropFilter: "blur(12px)" }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <h3 className="text-sm font-semibold text-[var(--on-surface)] mb-1">Post Habitat Signal</h3>
-        <p className="text-[11px] text-[var(--on-surface-variant)] mb-4">
-          Broadcast a signal to the entire habitat
-        </p>
+      <div className="p-6" style={{ backdropFilter: "blur(12px)" }}>
+        <DialogHeader className="mb-4 space-y-1 text-left">
+          <DialogTitle className="text-sm font-semibold text-[var(--on-surface)]">Post Habitat Signal</DialogTitle>
+          <DialogDescription className="text-[11px] text-[var(--on-surface-variant)]">
+            Broadcast a signal to the entire habitat
+          </DialogDescription>
+        </DialogHeader>
 
         <form onSubmit={handleSubmit} className="space-y-3">
           <div className="flex flex-wrap gap-1.5">
@@ -288,6 +286,6 @@ function HabitatPulseComposeDialog({
           </div>
         </form>
       </div>
-    </div>
+    </Dialog>
   );
 }

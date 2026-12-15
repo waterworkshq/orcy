@@ -685,4 +685,21 @@ describe("HabitatPage shortcut context and overlay integration", () => {
     fireEvent.keyDown(document, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Existing Task" })).toBeNull());
   });
+
+  it("blocks bare board shortcuts while the Habitat Pulse composer is open", async () => {
+    renderMountedHabitatPage();
+    await screen.findByText("Shortcut Context Habitat");
+
+    fireEvent.click(screen.getByRole("button", { name: "Post" }));
+    const composer = await screen.findByRole("dialog", { name: "Post Habitat Signal" });
+    await waitFor(() => expect(composer.contains(document.activeElement)).toBe(true));
+    expect(dispatchKeyDown(document.activeElement!, "n").defaultPrevented).toBe(false);
+    expect(screen.queryByRole("dialog", { name: "Create Task" })).toBeNull();
+
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Post Habitat Signal" })).toBeNull());
+
+    expect(dispatchKeyDown(document.body, "n").defaultPrevented).toBe(true);
+    expect(await screen.findByRole("dialog", { name: "Create Task" })).toBeInTheDocument();
+  });
 });

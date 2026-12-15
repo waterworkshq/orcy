@@ -1,16 +1,18 @@
 import React from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HabitatPulsePanel } from "./HabitatPulsePanel.js";
 
 const listByHabitat = vi.fn();
+const postHabitat = vi.fn();
 
 vi.mock("../../api/index.js", () => ({
   api: {
     pulse: {
       listByHabitat: (...args: unknown[]) => listByHabitat(...args),
+      postHabitat: (...args: unknown[]) => postHabitat(...args),
     },
   },
 }));
@@ -31,6 +33,7 @@ function renderPanel() {
 describe("HabitatPulsePanel", () => {
   beforeEach(() => {
     listByHabitat.mockResolvedValue({ items: [], total: 0 });
+    postHabitat.mockResolvedValue({});
   });
 
   afterEach(() => {
@@ -82,5 +85,47 @@ describe("HabitatPulsePanel", () => {
     fireEvent.click(disclosure);
     expect(disclosure).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByRole("button", { name: "Post" })).toBeInTheDocument();
+  });
+
+  it("exposes the composer as a named modal dialog, traps focus, and closes on Escape", async () => {
+    renderPanel();
+    fireEvent.click(screen.getByRole("button", { name: "Post" }));
+    const dialog = screen.getByRole("dialog", { name: "Post Habitat Signal" });
+    expect(dialog).toHaveAttribute("aria-modal", "true");
+    expect(within(dialog).getByText("Broadcast a signal to the entire habitat")).toBeInTheDocument();
+    await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
+    within(dialog).getByRole("button", { name: "Post Signal" }).focus();
+    fireEvent.keyDown(document, { key: "Tab" });
+    expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Finding" }));
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("closes the composer via Cancel and backdrop click without submitting", () => {
+    const { container } = renderPanel();
+    const post = screen.getByRole("button", { name: "Post" });
+    fireEvent.click(post);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByText("Post Habitat Signal")).not.toBeInTheDocument();
+    fireEvent.click(post);
+    const backdrop =
+      container.querySelector<HTMLElement>('[aria-hidden="true"]') ??
+      container.querySelector<HTMLElement>(".fixed.inset-0")!;
+    fireEvent.click(backdrop);
+    expect(screen.queryByText("Post Habitat Signal")).not.toBeInTheDocument();
+    expect(postHabitat).not.toHaveBeenCalled();
+  });
+
+  it("posts a signal and invalidates the habitat pulse list", async () => {
+    renderPanel();
+    await waitFor(() => expect(listByHabitat).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole("button", { name: "Post" }));
+    fireEvent.change(screen.getByPlaceholderText("Signal subject..."), { target: { value: "Deploy done" } });
+    fireEvent.click(screen.getByRole("button", { name: "Post Signal" }));
+    await waitFor(() =>
+      expect(postHabitat).toHaveBeenCalledWith("habitat-1", { signalType: "finding", subject: "Deploy done", body: undefined }),
+    );
+    await waitFor(() => expect(screen.queryByText("Post Habitat Signal")).not.toBeInTheDocument());
+    await waitFor(() => expect(listByHabitat).toHaveBeenCalledTimes(2));
   });
 });
