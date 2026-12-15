@@ -563,7 +563,9 @@ process.exit(0);
       expect(res).toMatchObject({ outcome: "preserved", reason: "unverified_ownership" });
       expect(res.message).toMatch(/must be an absolute path starting with '\/'.*native Windows paths are not supported/);
     }
-    expect(cleanupOwnedWorkdir({ ...base, habitatId: "habitat-1", worktreePath: join(rootDir, "task-99999999"), repoPath: repoDir }).message).toContain("path does not match task workspace");
+    for (const [worktreePath, expected] of [[join(rootDir, "task-99999999"), "path does not match task workspace"], ["relative/task-abcdef12", "invalid workspace descriptor"]]) {
+      expect(cleanupOwnedWorkdir({ ...base, habitatId: "habitat-1", worktreePath, repoPath: repoDir })).toMatchObject({ outcome: "preserved", reason: "unverified_ownership", message: expect.stringContaining(expected) });
+    }
     expect(existsSync(repoDir)).toBe(true);
   });
 });
