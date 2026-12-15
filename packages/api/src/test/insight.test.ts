@@ -311,9 +311,11 @@ describe("GET /habitats/:habitatId/insights", () => {
     }
   });
 
-  it("splits comma-separated tags and rejects more than 20", async () => {
+  it("splits comma-separated tags and rejects more than 100", async () => {
     await expectPage("h-60/insights?tags=none,t60", tagIds.slice(0, 5), 60);
-    const res = await get(`h-60/insights?tags=${Array.from({ length: 21 }, (_, i) => `t${i}`).join(",")}`);
+    const tags = (n: number) => Array.from({ length: n }, (_, i) => `t${i}`).join(",");
+    expect((await get(`h-60/insights?tags=${tags(100)}`)).statusCode).toBe(200);
+    const res = await get(`h-60/insights?tags=${tags(101)}`);
     expect([res.statusCode, res.json().code]).toEqual([400, "VALIDATION_ERROR"]);
   });
 });
