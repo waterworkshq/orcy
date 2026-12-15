@@ -2,7 +2,7 @@ import React from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import App from "./App.js";
-import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
 import { MissionDetailPage } from "./pages/MissionDetailPage.js";
 import { useMissionDetails } from "./lib/useHabitatData.js";
@@ -769,4 +769,96 @@ it("offers no Task comment write on the Tasks tab and posts human comments throu
   const taskCommentWrites = vi.mocked(fetch).mock.calls.filter(([url, options]) =>
     commentListPath.test(new URL(String(url), "http://localhost").pathname) && (options?.method ?? "GET") !== "GET");
   expect(taskCommentWrites).toEqual([]);
+});
+
+function Watch({ queryKey, fn }: { queryKey: readonly string[]; fn: () => Promise<unknown> }) {
+  useQuery({ queryKey, queryFn: fn, staleTime: 60_000 });
+  return null;
+}
+const pageTree = (watches: React.ReactNode) => (
+  <MemoryRouter initialEntries={["/missions/m1"]}>{watches}<Routes><Route path="/missions/:id" element={<MissionDetailPage />} /></Routes></MemoryRouter>);
+function stubApi(taskReads: string[]) {
+  vi.stubGlobal("EventSource", Stream);
+  vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+    const path = new URL(input, "http://localhost").pathname;
+    const list = path.match(commentListPath)?.[1];
+    if (list) taskReads.push(list);
+    const body = path === "/api/auth/stream-token" ? { token: "stream" } : path === "/api/missions/m1/details" ? missionDetails([{ ...task }])
+      : list ? { comments: [], total: 0 } : path === "/api/agents" ? { agents: [] } : {};
+    return { ok: true, status: 200, headers: new Headers(), json: async () => body };
+  }));
+}
+const t1Reads = (reads: string[]) => reads.filter((read) => read === "t1").length;
+const freshClient = () => new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } } });
+
+it("reconciles Mission and Task comment lists on stream open, for this Mission only", async () => {
+  const taskReads: string[] = []; stubApi(taskReads);
+  const counts = new Map<string, number>();
+  const fn = (name: string) => async () => { counts.set(name, (counts.get(name) ?? 0) + 1); return { comments: [], total: 0 }; };
+  const qc = freshClient();
+  render(<QueryClientProvider client={qc}>{pageTree(<>
+    <Watch queryKey={queryKeys.missionComments.list("m1")} fn={fn("mc1")} />
+    <Watch queryKey={queryKeys.missionComments.list("m2")} fn={fn("mc2")} />
+    <Watch queryKey={queryKeys.tasks.comments("t1")} fn={fn("tc1")} />
+    <Watch queryKey={queryKeys.tasks.comments("t9")} fn={fn("tc9")} />
+  </>)}</QueryClientProvider>);
+  await screen.findAllByText("Before update");
+  await waitFor(() => expect(Stream.instances).toHaveLength(1));
+  await waitFor(() => expect([counts.get("mc1"), counts.get("tc1"), t1Reads(taskReads)]).toEqual([1, 1, 1]));
+  act(() => Stream.instances[0].emit("open"));
+  await waitFor(() => expect([counts.get("mc1"), counts.get("tc1"), t1Reads(taskReads)]).toEqual([2, 2, 2]));
+  expect([counts.get("mc2"), counts.get("tc9")]).toEqual([1, 1]);
+  expect(qc.getQueryState(queryKeys.missionComments.list("m2"))?.isInvalidated).toBe(false);
+  expect(qc.getQueryState(queryKeys.tasks.comments("t9"))?.isInvalidated).toBe(false);
+});
+it("refreshes only that Mission's comment list on delivered Mission comment events", async () => {
+  stubApi([]);
+  const counts = new Map<string, number>();
+  const fn = (name: string) => async () => { counts.set(name, (counts.get(name) ?? 0) + 1); return { comments: [], total: 0 }; };
+  render(<QueryClientProvider client={freshClient()}>{pageTree(<>
+    <Watch queryKey={queryKeys.missionComments.list("m1")} fn={fn("mc1")} />
+    <Watch queryKey={queryKeys.missionComments.list("m2")} fn={fn("mc2")} />
+  </>)}</QueryClientProvider>);
+  await screen.findAllByText("Before update");
+  await waitFor(() => expect(Stream.instances).toHaveLength(1));
+  await waitFor(() => expect(counts.get("mc1")).toBe(1));
+  act(() => Stream.instances[0].message({ type: "mission.commented", data: { missionId: "m1", comment: { id: "c9" } } }));
+  await waitFor(() => expect(counts.get("mc1")).toBe(2));
+  expect(counts.get("mc2")).toBe(1);
+  act(() => Stream.instances[0].message({ type: "mission.comment_deleted", data: { missionId: "m1", commentId: "c9" } }));
+  await waitFor(() => expect(counts.get("mc1")).toBe(3));
+  expect(counts.get("mc2")).toBe(1);
+});
+it("does not let a pre-open Mission comment read replace the reconciled list", async () => {
+  stubApi([]);
+  let calls = 0; let release!: () => void;
+  const fn = async () => ++calls === 1
+    ? await new Promise<unknown>((resolve) => { release = () => resolve({ tag: "stale" }); })
+    : { tag: "fresh" };
+  const qc = freshClient();
+  render(<QueryClientProvider client={qc}>{pageTree(<Watch queryKey={queryKeys.missionComments.list("m1")} fn={fn} />)}</QueryClientProvider>);
+  await screen.findAllByText("Before update");
+  await waitFor(() => expect(Stream.instances).toHaveLength(1));
+  await waitFor(() => expect(calls).toBe(1));
+  act(() => Stream.instances[0].emit("open"));
+  await waitFor(() => expect(calls).toBe(2));
+  await act(async () => release());
+  await settle();
+  expect(qc.getQueryData(queryKeys.missionComments.list("m1"))).toEqual({ tag: "fresh" });
+});
+it("issues no request when the stream opens with an inactive session", async () => {
+  stubApi([]);
+  let reads = 0;
+  const fn = async () => { reads++; return { comments: [], total: 0 }; };
+  function Controls() { const session = useAccountSession(); return <button onClick={session.logout}>Replace account</button>; }
+  render(<SessionStateProvider>{pageTree(<><Controls /><Watch queryKey={queryKeys.missionComments.list("m1")} fn={fn} /></>)}</SessionStateProvider>);
+  await screen.findAllByText("Before update");
+  await waitFor(() => expect(Stream.instances).toHaveLength(1));
+  await waitFor(() => expect(reads).toBe(1));
+  fireEvent.click(screen.getByText("Replace account"));
+  await settle();
+  const before = reads;
+  act(() => Stream.instances[0].emit("open"));
+  await settle();
+  expect(reads).toBe(before);
 });
