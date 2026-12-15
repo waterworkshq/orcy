@@ -1412,7 +1412,7 @@ List the Tasks stored under the resolved Mission ID. Legacy URL aliases still re
 
 Publish a Task within a Mission. Triggers Mission status recalculation. The server allocates the Task's `order` (`max(order) + 1` within the Mission); the retired `order` request field is not accepted.
 
-**Access:** `local_actor` (human JWT or local agent key). The server resolves the target Mission's Habitat and checks membership (`403 BOARD_ACCESS_DENIED` for a nonmember human on a team Habitat; personal Habitats admit any authenticated human). Returns `401 UNAUTHORIZED` for missing credentials, `404 NOT_FOUND` when the Mission or its parent Habitat is missing, and `403 FORBIDDEN` when the Mission is archived.
+**Access:** `local_actor` (human JWT or local agent key). The server resolves the target Mission's Habitat before authorizing (`404 NOT_FOUND` if the Mission or its Habitat is missing, `401 UNAUTHORIZED` for missing credentials). Humans must belong to the Habitat's Team, including global admins; personal Habitats admit any authenticated human; a nonmember human receives `403 BOARD_ACCESS_DENIED`. Local agent keys are not Habitat-scoped — `checkHabitatAccess` admits an authenticated local agent on any existing Habitat. Archived Missions reject publication with `403 FORBIDDEN`.
 
 **Request:**
 
@@ -1482,7 +1482,7 @@ Defensive fallback in the `created` branch (`taskPublicationHttp.ts`). A normal 
 
 Returned by the `created` + `recovering` branch (`taskPublicationHttp.ts`). The Task aggregate is already committed — `taskId` is safe to link to. `recoveringState` is `published_pending_observation` or `published_pending_assignment`. A recovering Task is never mapped to `500`.
 
-To read a recovering attempt, poll **`GET /task-creation-attempts/:attemptId`** with the `attemptId` from the `202` body using the same `local_actor` credentials (Habitat membership required; `404` if unknown or inaccessible). It returns `200` with `{ attemptId, state, habitatId, reservedAt, publishedAt, completedAt, committedTaskId, committedMissionId, envelopeEventId, reservationId, terminalOutcome, terminalResult, leaseOwner, leaseExpiresAt }`, where `state` is `pending`, `published_pending_observation`, `published_pending_assignment`, `created`, `created_unassigned`, `rejected_validation`, `vetoed`, or `batch_rejected` (`routes/taskCreationAttempts.ts` `taskCreationAttemptRoutes`, `repositories/taskCreationAttempts.ts` `getAttemptStatus`).
+To read a recovering attempt, poll **`GET /task-creation-attempts/:attemptId`** with the `attemptId` from the `202` body using the same `local_actor` credentials. Returns `404 NOT_FOUND` when the attempt ID (or its Habitat) is unknown, and `403 BOARD_ACCESS_DENIED` when a human caller is not a member of the attempt's Habitat Team (personal Habitats admit any authenticated human; local agents retain access on any existing Habitat). It returns `200` with `{ attemptId, state, habitatId, reservedAt, publishedAt, completedAt, committedTaskId, committedMissionId, envelopeEventId, reservationId, terminalOutcome, terminalResult, leaseOwner, leaseExpiresAt }`, where `state` is `pending`, `published_pending_observation`, `published_pending_assignment`, `created`, `created_unassigned`, `rejected_validation`, `vetoed`, or `batch_rejected` (`routes/taskCreationAttempts.ts` `taskCreationAttemptRoutes`, `repositories/taskCreationAttempts.ts` `getAttemptStatus`).
 
 **Response `200` — replayed (same key + unchanged payload after settling):**
 
