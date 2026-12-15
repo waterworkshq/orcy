@@ -78,19 +78,21 @@ function ownedDaemonPids(dataDir: string): number[] {
 
 /** Signal only re-verified owned pids, then wait bounded for exit (SIGTERM, then SIGKILL). */
 async function stopOwnedDaemon(dataDir: string): Promise<void> {
+  const targets = ownedDaemonPids(dataDir);
+  const anyAlive = () => targets.some((pid) => pidHasMarker(pid, dataDir));
   const signalOwned = (sig: NodeJS.Signals) => {
-    for (const pid of ownedDaemonPids(dataDir)) {
+    for (const pid of targets) {
       if (pidHasMarker(pid, dataDir)) { try { process.kill(pid, sig); } catch { /* already gone */ } }
     }
   };
   const waitGone = async (ms: number) => {
-    for (const end = Date.now() + ms; Date.now() < end && ownedDaemonPids(dataDir).length > 0;) {
+    for (const end = Date.now() + ms; Date.now() < end && anyAlive();) {
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
   };
   signalOwned("SIGTERM");
   await waitGone(10_000);
-  if (ownedDaemonPids(dataDir).length > 0) { signalOwned("SIGKILL"); await waitGone(5_000); }
+  if (anyAlive()) { signalOwned("SIGKILL"); await waitGone(5_000); }
 }
 
 function seedAgent(name: string): { id: string; apiKey: string } {
@@ -313,11 +315,6 @@ describe("standalone CLI startup recovery", () => {
 
     const home = mkdtempSync(join(tmpdir(), "orcy-cli-recovery-"));
     const dataDir = join(home, "data");
-    // Best-effort interruption cover (vitest allows handlers, not SIGKILL): stop the owned daemon before exiting.
-    const stopOnSignal = () => { void stopOwnedDaemon(dataDir).catch(() => {}).then(() => {
-      try { if (ownedDaemonPids(dataDir).length === 0) rmSync(home, { recursive: true, force: true }); } catch { /* best effort */ }
-      process.exit(130);
-    }); };
     const runDir = join(home, ".orcy/run");
     const pidPath = join(runDir, "daemon.pid");
     const logPath = join(home, ".orcy/logs/daemon.log");
@@ -367,6 +364,22 @@ describe("standalone CLI startup recovery", () => {
       child.once("error", reject);
       child.once("close", (code) => resolve({ code, output }));
     });
+    // Shared teardown stop: Linux by env marker; elsewhere the base pid-file stop (verbatim prior behaviour, checked by reading — CI is Linux-only). Poll is timeout-bounded and caught so teardown never masks the original failure.
+    const stopStartedDaemon = async () => {
+      if (process.platform === "linux") await stopOwnedDaemon(dataDir);
+      else if (existsSync(pidPath)) {
+        await run(["stop"]).catch(() => {});
+        await expect.poll(() => existsSync(pidPath), { timeout: 10_000 }).toBe(false).catch(() => {});
+      }
+    };
+    // Best-effort interruption cover (vitest allows handlers, not SIGKILL): stop the owned daemon, remove home only once stopped, then exit.
+    const stopOnSignal = () => { void stopStartedDaemon().catch(() => {}).then(() => {
+      try {
+        const stopped = process.platform === "linux" ? ownedDaemonPids(dataDir).length === 0 : !existsSync(pidPath);
+        if (stopped) rmSync(home, { recursive: true, force: true });
+      } catch { /* best effort */ }
+      process.exit(130);
+    }); };
     const sessionStatus = (id: string) => getDb().select().from(daemonSessions).where(eq(daemonSessions.id, id)).get()?.status;
     // The first claim poll runs immediately. Keep repeated polls out of the
     // heartbeat observation window to avoid exhausting the fixture's IP quota.
@@ -447,13 +460,7 @@ describe("standalone CLI startup recovery", () => {
       process.off("SIGINT", stopOnSignal);
       process.off("SIGTERM", stopOnSignal);
       try {
-        // Non-Linux fallback: marker scan unavailable, so keep the previous pid-file stop (verbatim prior behaviour; not executed on Linux CI).
-        if (process.platform === "linux") {
-          await stopOwnedDaemon(dataDir);
-        } else if (existsSync(pidPath)) {
-          await run(["stop"]);
-          await expect.poll(() => existsSync(pidPath)).toBe(false);
-        }
+        await stopStartedDaemon();
       } finally {
         proxy.closeAllConnections();
         await new Promise<void>((resolve) => proxy.close(() => resolve()));
@@ -480,6 +487,7 @@ describe("standalone CLI startup recovery", () => {
         await expect.poll(() => ownedDaemonPids(ownedDir)).toContain(owned.pid);
         await stopOwnedDaemon(ownedDir);
         expect(ownedDaemonPids(ownedDir)).toEqual([]);
+        await expect.poll(() => { try { process.kill(owned.pid!, 0); return true; } catch { return false; } }).toBe(false);
         expect(ownedDaemonPids(otherDir)).toContain(sleeper.pid);
       } finally { owned.kill("SIGKILL"); }
     } finally {
