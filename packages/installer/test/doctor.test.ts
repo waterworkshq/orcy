@@ -61,7 +61,7 @@ describe("doctor liveness probe", () => {
     for (const b of ["orcy", "orcy-api", "orcy-mcp"]) fs.writeFileSync(path.join(bin, b), "");
     const savedPath = process.env.PATH;
     process.env.PATH = `${bin}:${savedPath ?? ""}`;
-    setExecHook((cmd) => (cmd.includes("systemctl") ? "active" : undefined));
+    setExecHook((cmd) => (cmd.includes("systemctl") ? "active" : cmd.includes("launchctl") ? "state = running" : undefined));
     const calls: string[] = [];
     globalThis.fetch = vi.fn(async (input: unknown) => {
       const url = typeof input === "string" ? input : ""; calls.push(url);
