@@ -66,6 +66,8 @@ import type {
   CommentClient as CommentClientIface,
   AuditClient as AuditClientIface,
   InsightClient as InsightClientIface,
+  InsightListFilters,
+  InsightListResponse,
   QualityClient as QualityClientIface,
   DependencyClient as DependencyClientIface,
   HealthClient as HealthClientIface,
@@ -759,20 +761,15 @@ export class KanbanApiClient
 
   async getInsights(
     habitatId: string,
-    filters?: {
-      signalType?: string;
-      isActive?: boolean;
-      limit?: number;
-      offset?: number;
-    },
-  ): Promise<{ insights: ProjectInsight[]; total: number }> {
+    filters?: InsightListFilters,
+  ): Promise<InsightListResponse> {
     const params = new URLSearchParams();
     if (filters?.signalType) params.set("signalType", filters.signalType);
     if (filters?.isActive !== undefined) params.set("isActive", String(filters.isActive));
     if (filters?.limit) params.set("limit", String(filters.limit));
     if (filters?.offset) params.set("offset", String(filters.offset));
     const query = params.toString();
-    return this.request<{ insights: ProjectInsight[]; total: number }>(
+    return this.request<InsightListResponse>(
       "GET",
       `/api/habitats/${habitatId}/insights${query ? `?${query}` : ""}`,
     );
