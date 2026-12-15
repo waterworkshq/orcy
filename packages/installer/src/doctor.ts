@@ -38,6 +38,15 @@ export async function doctor(): Promise<void> {
     const ok = res.ok;
     console.log(`${ok ? "OK" : "FAIL"} API reachable at ${ctx.apiUrl}`);
     if (!ok) allGood = false;
+    else {
+      try {
+        const ready = await fetch(`${ctx.apiUrl}/ready`);
+        if (ready.status === 200) console.log(`OK API ready`);
+        else if (ready.status === 503) { console.log(`FAIL API in recovery-only mode (pending migration) — not usable yet`); allGood = false; }
+        else if (ready.status === 404) console.log(`WARN API readiness could not be verified at ${ctx.apiUrl} (no /ready route)`);
+        else { console.log(`FAIL API readiness check failed with status ${ready.status} at ${ctx.apiUrl}`); allGood = false; }
+      } catch { console.log(`FAIL API readiness could not be verified at ${ctx.apiUrl}`); allGood = false; }
+    }
   } catch {
     console.log(`FAIL API unreachable at ${ctx.apiUrl}`);
     allGood = false;

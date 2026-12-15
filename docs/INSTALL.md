@@ -113,7 +113,7 @@ Development mode may seed `admin` / `admin123`; production installs do not rely 
 | Command | Purpose |
 |---------|---------|
 | `orcy-install` | Interactive setup wizard |
-| `orcy-install doctor` | Verify PATH, binaries, API, configs |
+| `orcy-install doctor` | Verify PATH, binaries, API reachable and ready, configs |
 | `orcy-install update` | Re-download source, rebuild, re-install |
 | `orcy-install uninstall` | Remove components (preserves DB + .env) |
 | `orcy-install list` | Show what's installed and where |
@@ -514,7 +514,7 @@ It checks:
 
 - `~/.orcy/` exists
 - Binaries are on PATH
-- API is reachable
+- API is reachable and ready (a recovery-only API is reported as a failure)
 - `.env` and credentials are present
 - Install manifest is intact
 
