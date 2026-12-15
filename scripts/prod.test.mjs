@@ -59,16 +59,16 @@ async function killRunnerAndStubs(child, exited, pids, dir) {
 // A SIGKILLed pid can answer kill(pid, 0) briefly after its killer exits, so post-escalation liveness is a bounded wait, not one sample.
 async function pidGoneWithin(pid, timeoutMs = 2_000) {
   const deadline = Date.now() + timeoutMs;
-  let alive = true;
-  while (alive && Date.now() < deadline) {
+  for (;;) {
     try {
       process.kill(pid, 0);
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    } catch {
-      alive = false;
+    } catch (err) {
+      if (err.code !== "ESRCH") throw err;
+      return true;
     }
+    if (Date.now() >= deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, 50));
   }
-  return !alive;
 }
 
 async function runProd(logPath, buildExitCode, overrides = {}) {
