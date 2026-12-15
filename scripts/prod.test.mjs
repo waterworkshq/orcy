@@ -312,7 +312,7 @@ test("a service that ignores SIGTERM is force-killed after the grace window", as
 
 test("bounded liveness wait reports a surviving process as alive", async () => {
   const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1 << 30)"], { stdio: "ignore" });
-  const exited = new Promise((resolve) => child.once("exit", resolve));
+  const exited = new Promise((resolve) => child.once("close", resolve));
   try {
     assert.equal(await pidGoneWithin(child.pid, 300), false);
   } finally {
