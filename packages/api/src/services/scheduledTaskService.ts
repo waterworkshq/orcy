@@ -460,7 +460,7 @@ export function processDueAuditExports(): { executed: number; failed: number } {
       const filePath = join(process.cwd(), artifactPath);
       const exportDir = dirname(filePath);
 
-      const { content, warnings } = auditExportService.generateAuditExport(habitatId, query);
+      const { content, warnings } = auditExportService.generateAuditExport(habitatId, query, true);
 
       mkdirSync(exportDir, { recursive: true });
       writeFileAtomically(exportDir, filePath, content);

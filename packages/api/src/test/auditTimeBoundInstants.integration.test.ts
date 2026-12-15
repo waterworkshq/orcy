@@ -125,6 +125,8 @@ beforeAll(async () => {
     ["Audit time bounds", "tb", ROWS],
     ["Audit time bounds archive", "arch", {
       old: "2026-03-05T23:00:00.000Z",
+      "early-clock": "2026-03-06 09:00:00",
+      "early-east-offset": "2026-03-06T17:00:00+05:30",
       "west-offset": "2026-03-06T09:00:00-05:00",
       "late-clock": "2026-03-06 15:00:00",
       new: "2026-03-06T13:00:00.000Z",
@@ -255,23 +257,24 @@ describe("explicit audit time bounds select by instant", () => {
 });
 
 describe("audit archival", () => {
-  it("keeps selecting by text order against the canonical cutoff", async () => {
+  it("keeps selecting by instant against the canonical cutoff", async () => {
     const archivesDir = mkdtempSync(join(tmpdir(), "orcy-audit-time-bounds-"));
     vi.stubEnv("ARCHIVES_DIR", archivesDir);
     const { archiveOldEvents } = await import("../services/auditArchivalService.js");
     try {
       vi.useFakeTimers();
       vi.setSystemTime(new Date("2026-06-04T12:34:56.789Z"));
-      // Cutoff 2026-03-06T12:34:56.789Z. `west-offset` (14:00Z) and `late-clock` (15:00Z) are
-      // younger than the cutoff but sort before it as text; archival has always taken them.
+      // Cutoff 2026-03-06T12:34:56.789Z. `early-clock` (09:00Z) and `early-east-offset` (11:30Z)
+      // are older than the cutoff; `west-offset` (14:00Z), `late-clock` (15:00Z) and `new` (13:00Z)
+      // are younger, whatever their stored form.
       const result = archiveOldEvents(archiveHabitatId);
       vi.useRealTimers();
       const archived = JSON.parse(readFileSync(result.archivePath, "utf-8"));
       expect(archived.metadata.sourceRange.until).toBe("2026-03-06T12:34:56.789Z");
-      expect(archived.events.map((event: { id: string }) => event.id)).toEqual(["task_event:arch-old", "task_event:arch-late-clock", "task_event:arch-west-offset"]);
-      expect(archived.events.map((event: { occurredAt: string }) => event.occurredAt)).toEqual(["2026-03-05T23:00:00.000Z", "2026-03-06 15:00:00", "2026-03-06T09:00:00-05:00"]);
+      expect(archived.events.map((event: { id: string }) => event.id)).toEqual(["task_event:arch-old", "task_event:arch-early-clock", "task_event:arch-early-east-offset"]);
+      expect(archived.events.map((event: { occurredAt: string }) => event.occurredAt)).toEqual(["2026-03-05T23:00:00.000Z", "2026-03-06 09:00:00", "2026-03-06T17:00:00+05:30"]);
       expect(result.archivedCount).toBe(3);
-      expect(eventIds((await get(`${archiveBase}/events`)).json().events)).toEqual(["task_event:arch-new"]);
+      expect(eventIds((await get(`${archiveBase}/events`)).json().events)).toEqual(["task_event:arch-late-clock", "task_event:arch-west-offset", "task_event:arch-new"]);
     } finally {
       vi.useRealTimers();
       vi.unstubAllEnvs();
@@ -302,7 +305,7 @@ describe("audit summary day labels", () => {
 });
 
 describe("scheduled audit exports", () => {
-  it("keep the rolling window on text order while the export route reads instants", async () => {
+  it("read the rolling window by instant at its first day", async () => {
     const now = new Date("2026-06-04T12:00:00.000Z");
     getDb().insert(auditExportSchedules).values({
       id: "tb-schedule",
@@ -323,11 +326,10 @@ describe("scheduled audit exports", () => {
       vi.useRealTimers();
       expect(run).toEqual({ executed: 1, failed: 0 });
       const [file] = readdirSync(exportDir);
-      expect(eventIds(JSON.parse(readFileSync(join(exportDir, file), "utf-8"))))
-        .toEqual(["task_event:sched-canonical", "task_event:sched-offset"]);
-      // `legacy-late` is inside the window by instant but sorts before the bound as text.
-      expect(eventIds((await get(`${scheduleBase}/export?format=json&since=${since}`)).json()))
-        .toEqual(["task_event:sched-legacy-late", "task_event:sched-canonical", "task_event:sched-offset"]);
+      // `legacy-late` is inside the window by instant beside the canonical and offset rows.
+      const expected = ["task_event:sched-legacy-late", "task_event:sched-canonical", "task_event:sched-offset"];
+      expect(eventIds(JSON.parse(readFileSync(join(exportDir, file), "utf-8")))).toEqual(expected);
+      expect(eventIds((await get(`${scheduleBase}/export?format=json&since=${since}`)).json())).toEqual(expected);
     } finally {
       vi.useRealTimers();
       rmSync(exportDir, { recursive: true, force: true });

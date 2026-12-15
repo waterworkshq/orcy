@@ -5826,7 +5826,7 @@ The `X-Audit-Result-Truncated` response header is `true` when more than 1,000 ma
 
 CSV includes stable canonical columns by default. JSON exports an array of canonical `AuditEvent` objects. JSONL emits one canonical event per line.
 
-`since` and `until` are read as on the events route. Ad hoc downloads keep the `audit-<habitatPrefix>-<YYYY-MM-DD>.<format>` attachment filename. Scheduled exports are unchanged: their rolling window and stored filters are compared as text.
+`since` and `until` are read as on the events route. Ad hoc downloads keep the `audit-<habitatPrefix>-<YYYY-MM-DD>.<format>` attachment filename. Scheduled exports read their rolling window and any stored explicit ISO `until` bound by instant, like the events route; a stored `since` filter is ignored, and all other stored filters are unchanged.
 
 CSV quotes fields containing carriage returns and prefixes an apostrophe to fields whose first non-whitespace or control character is `=`, `+`, `-`, or `@`, to reduce spreadsheet formula interpretation. Use JSON or JSONL when exact raw field values are required.
 
