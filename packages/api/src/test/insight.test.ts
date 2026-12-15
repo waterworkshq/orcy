@@ -1,9 +1,13 @@
 import { randomUUID } from "node:crypto";
 import jwt from "jsonwebtoken";
+import { eq } from "drizzle-orm";
 import { habitats, projectInsights, users } from "../db/schema/index.js";
 import { getDb } from "../db/index.js";
 import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
 import { getJwtSecret } from "../middleware/jwt-verification.js";
+import { createColumn } from "../repositories/column.js";
+import { createMission } from "../repositories/mission.js";
+import { createPulse } from "../repositories/pulse.js";
 import { describe, it, expect, vi, beforeAll, beforeEach, afterAll, afterEach } from "vitest";
 
 let _insertRun = vi.fn();
@@ -77,17 +81,17 @@ import {
 function makeRow(overrides: Record<string, unknown> = {}) {
   return {
     id: "insight-1",
-    habitat_id: "habitat-1",
-    source_pulse_id: null,
-    source_mission: null,
-    signal_type: "blocker",
+    habitatId: "habitat-1",
+    sourcePulseId: null,
+    sourceMission: null,
+    signalType: "blocker",
     subject: "Test",
     body: "Body",
-    relevance_tags: JSON.stringify(["tag1"]),
-    promoted_by: "user-1",
-    promoted_at: "2025-01-01",
-    is_active: 1,
-    created_at: "2025-01-01",
+    relevanceTags: ["tag1"],
+    promotedBy: "user-1",
+    promotedAt: "2025-01-01",
+    isActive: true,
+    createdAt: "2025-01-01",
     ...overrides,
   };
 }
@@ -145,10 +149,10 @@ describe("insight repository", () => {
       _selectAllResult = [
         makeRow({
           id: "insight-uuid",
-          source_pulse_id: "pulse-1",
-          source_mission: "m1",
+          sourcePulseId: "pulse-1",
+          sourceMission: "m1",
           body: "Custom body",
-          relevance_tags: ["a", "b"],
+          relevanceTags: ["a", "b"],
         }),
       ];
       const result = createInsight({
@@ -317,5 +321,48 @@ describe("GET /habitats/:habitatId/insights", () => {
     expect((await get(`h-60/insights?tags=${tags(100)}`)).statusCode).toBe(200);
     const res = await get(`h-60/insights?tags=${tags(101)}`);
     expect([res.statusCode, res.json().code]).toEqual([400, "VALIDATION_ERROR"]);
+  });
+
+  it("serves the stored twelve fields on the create response, plain list and tag list", async () => {
+    const column = createColumn({ habitatId: "h-60", name: "Wire" });
+    const mission = createMission({ habitatId: "h-60", columnId: column.id, title: "Wire mission", createdBy: "u-paging" });
+    const pulse = createPulse({
+      habitatId: "h-60", missionId: mission.id, scope: "mission", fromType: "human",
+      fromId: "u-paging", signalType: "finding", subject: "Wire signal", body: "Wire body",
+    });
+    const createRes = await app.inject({
+      method: "POST", url: "/api/habitats/h-60/insights", headers,
+      payload: { sourcePulseId: pulse.id, subject: "Wire insight", body: "Insight body", relevanceTags: ["wire-931"] },
+    });
+    expect(createRes.statusCode, createRes.body).toBe(201);
+    const served = createRes.json().insight;
+    const stored = getDb().select().from(projectInsights)
+      .where(eq(projectInsights.id, served.id)).all()[0];
+    expect(served).toEqual(stored);
+    const plainRes = await get("h-60/insights");
+    expect(plainRes.json().items.find((r: { id: string }) => r.id === served.id)).toEqual(stored);
+    const tagRes = await get("h-60/insights?tags=wire-931");
+    expect(tagRes.json().items).toEqual([stored]);
+  });
+
+  it("deactivates for the promoter and rejects other promoters, habitats and unknown insights", async () => {
+    getDb().insert(users).values({ id: "u-other-promoter", username: "u-other-promoter", passwordHash: "h", role: "editor" }).run();
+    const otherHeaders = { authorization: `Bearer ${jwt.sign(
+      { sub: "u-other-promoter", username: "u-other-promoter", role: "editor" }, getJwtSecret(), { issuer: "orcy" },
+    )}` };
+    const insight = createInsight({
+      habitatId: "h-60", signalType: "finding", subject: "Deactivate me", promotedBy: "u-paging",
+    });
+    const del = (path: string, hdrs = headers) =>
+      app.inject({ method: "DELETE", url: `/api/habitats/${path}`, headers: hdrs });
+    const ok = await del(`h-60/insights/${insight.id}`);
+    expect(ok.statusCode, ok.body).toBe(200);
+    expect(ok.json()).toEqual({ success: true });
+    expect((await del(`h-60/insights/${insight.id}`, otherHeaders)).statusCode).toBe(403);
+    expect((await del(`h-205/insights/${insight.id}`)).statusCode).toBe(404);
+    expect((await del("h-60/insights/unknown-insight")).statusCode).toBe(404);
+    const list = await get("h-60/insights");
+    const row = list.json().items.find((r: { id: string }) => r.id === insight.id);
+    expect(row).toMatchObject({ id: insight.id, isActive: false });
   });
 });

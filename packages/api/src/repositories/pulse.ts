@@ -98,9 +98,8 @@ export interface FindingFilters {
 // previously lived here and in `habitatSkill.ts`). See `shared/src/duration.ts`.
 
 function rowToPulse(row: Record<string, unknown>): Pulse {
-  // drizzle's RETURNING (INSERT) and select() can return different key
-  // casings — RETURNING uses camelCase (the schema property names) while
-  // select() uses snake_case (the column names). Read both.
+  // drizzle's RETURNING (INSERT) and select() both key a row by the schema's
+  // property names; rows of SQL text keep column names. Read both.
   const get = (snake: string, camel: string): unknown => row[snake] ?? row[camel];
   return {
     id: get("id", "id") as string,

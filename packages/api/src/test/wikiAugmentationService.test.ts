@@ -234,6 +234,10 @@ describe("wikiAugmentationService.getAuthoringContextForEdit — delta mode", ()
 
     const ctx = augmentation.getAuthoringContextForEdit(page.id);
     expect(ctx.insights).toHaveLength(1);
+    expect(ctx.insights[0]).toMatchObject({
+      habitatId: habitat.id,
+      createdAt: expect.any(String),
+    });
   });
 
   it("surfaces effort entries via the tasks->missions join", () => {
