@@ -9,7 +9,7 @@ import { adminOnly } from "../middleware/rbac.js";
 import { requireMissionAccess } from "../middleware/team.js";
 import { checkHabitatAccess } from "../middleware/realtimeAuth.js";
 import { z } from "zod";
-import { badRequest, notFound, forbidden, unprocessableEntity, conflict, conflictWithCode } from "../errors.js";
+import { badRequest, notFound, forbidden, unprocessableEntity, conflict, conflictWithCode, internalError } from "../errors.js";
 import { getDb } from "../db/index.js";
 import { templateDefinitionSchema } from "../services/importManifest/templateDefinitionSchema.js";
 import { prepareTemplateAggregate } from "../services/templateAggregatePreparation.js";
@@ -523,15 +523,31 @@ export async function templateRoutes(fastify: FastifyInstance): Promise<void> {
             .map((attempt) => attempt.committedMissionId)
             .filter((id): id is string => id !== null),
         );
-        if (committedMissionIds.size > 1) {
-          throw new Error(
-            `templates route: replay attempts reference multiple committed Missions (${[...committedMissionIds].join(", ")})`,
+        const taskMissionIds = new Set(replayedTasks.map((t) => t.missionId));
+        if (
+          committedMissionIds.size > 1 ||
+          taskMissionIds.size > 1 ||
+          (committedMissionIds.size === 1 &&
+            taskMissionIds.size === 1 &&
+            [...committedMissionIds][0] !== [...taskMissionIds][0])
+        ) {
+          request.log.error(
+            {
+              committedMissionIds: [...committedMissionIds],
+              taskMissionIds: [...taskMissionIds],
+            },
+            "Template replay attempts reference inconsistent committed Missions",
           );
+          throw internalError("Template replay attempts reference inconsistent committed Missions");
         }
-        const replayMissionId = replayedTasks[0]?.missionId ?? [...committedMissionIds][0] ?? null;
-        const replayedMission = replayMissionId
-          ? missionRepo.getMissionById(replayMissionId)
+        const candidateMissionId = replayedTasks[0]?.missionId ?? [...committedMissionIds][0] ?? null;
+        const replayedMission = candidateMissionId
+          ? missionRepo.getMissionByIdWithClient(db, candidateMissionId)
           : null;
+        if (replayedMission && replayedMission.habitatId !== existingMission.habitatId) {
+          throw notFound("Mission not found");
+        }
+        const replayMissionId = replayedMission?.id ?? null;
         const replayedWorkflow = replayMissionId
           ? (db
               .select()
