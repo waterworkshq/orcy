@@ -2,6 +2,762 @@
 
 > Older releases: see [git tags](https://github.com/waterworkshq/orcy/tags) and [GitHub Releases](https://github.com/waterworkshq/orcy/releases).
 
+## 0.52.0 — 2026-12-16
+
+### Bug Fixes
+
+#### preserve committed publication receipt on create-in-mission lookup failure (#813) ([`e0dff37`](https://github.com/waterworkshq/orcy/commit/e0dff374ca184a99d8594c54767bc8eb2ac63818))
+
+- fix(mcp): preserve committed publication receipt on create-in-mission lookup failure
+
+- When missionCreateTask commits a task publication with a taskId and only the follow-up task read fails, return a non-error committed-publication receipt carrying outcome, attemptId, taskId, the generated attemptKey, applicable recovering and recoveringState values, and an explanatory message so callers can inspect the committed task instead of creating a duplicate. Healthy reloads and pre-commitment or missing-taskId failures remain unchanged, and both MCP usage guides now document the failed-reload receipt.
+
+- fix(mcp): tailor create-in-mission failed-reload guidance when recovering
+
+- When a committed task publication is still recovering and the follow-up task lookup fails, distinguish the receipt message so it notes that recovery is still settling, warns against retrying create-in-mission (which generates a fresh key and creates a duplicate), and points to checking taskId or list-in-mission once settled. Updates the dispatch-handler tests and both MCP skill guides to match.
+
+#### retain terminal outcomes on session start failures (#814) ([`d915334`](https://github.com/waterworkshq/orcy/commit/d9153340651eca100462ed33eed228258cccb839))
+
+- Route the worktree validation, workdir creation, and CLI spawn failure branches in SessionManager.startSession through the same retain-then-send path used by settleTerminal so failed outcomes stay recorded in terminal-intents.json when the API rejects the write, retry in process, replay at the next daemon start, and preserve WorkdirError on validation and workdir failures.
+
+#### validate limit and offset on message, notification, and run lists (#823) ([`d9cd700`](https://github.com/waterworkshq/orcy/commit/d9cd7001ee17402b90aadf1baee869f91c448a1d))
+
+- fix(api): validate limit and offset on message, notification, and run lists
+
+- Validate pagination query strings as strict decimal integers across the agent message lists, recipient notification inbox and history, and automation run lists so invalid, empty, fractional, or out-of-range parameters return HTTP 400 VALIDATION_ERROR without reaching the repository readers, while preserving defaults on omitted parameters, existing authorization, and response projections.
+
+- test(api): consolidate list paging validation into a single suite
+
+- Replace the three separate list-paging test files with one shared fixture suite covering invalid query rejection, auth-before-validation ordering, defaults, explicit pages, and boundary limits across all six routes.
+
+#### show unavailable state with retry on failed settings list reads (#822) ([`252539a`](https://github.com/waterworkshq/orcy/commit/252539a37c614dd3401cb24f3c7603e9ed420cec))
+
+- fix(ui): show unavailable state with retry on failed settings list reads
+
+- Surface list-read failures in the Review Rules, Chat Integrations, Automation, and Scheduled Tasks settings tabs with an alert and retry button instead of falling through to empty states and offering creation controls against unknown configuration.
+
+- test(ui): consolidate settings tab read-feedback tests into a single table
+
+- Replace the four per-tab read-feedback test files with one parameterized test suite over Review Rules, Chat Integrations, Automation, and Scheduled Tasks so the query-client mount harness and fetch stub live in a single place.
+
+#### commit automatic Mission column moves and history atomically (#821) ([`226721d`](https://github.com/waterworkshq/orcy/commit/226721ddbb38538c8b349e38ba21bfe186982441))
+
+- fix(api): commit automatic Mission column moves and history atomically
+
+- Wrap the automatic Mission column move and its moved history insert in withImmediateMissionWrite inside autoAdvanceMissionColumn, and publish the mission.moved SSE event only after the reservation commits. When history insertion fails, the Mission column and version roll back cleanly without publishing so a subsequent transition can advance the Mission.
+
+- test(api): share helpers across automatic Mission move rollback tests
+
+- Lift the moved-event expectation, SQLite history reader, history-failure trigger, and publish spy into file-level helpers shared by the direct and task-transition automatic-move tests, and drop assertions pinning behavior outside this change. Both tests keep their rollback, publication-ordering, retry, and stale-version checks.
+
+#### return null from parseDurationWindow beyond Date range (#827) ([`64dfadd`](https://github.com/waterworkshq/orcy/commit/64dfaddafa236bee6594571ffa23817bfa739fa8))
+
+- Reject a duration whose computed lower bound falls outside the Date range instead of letting toISOString throw, so callers that skip the filter on null keep working for very large inputs.
+
+#### validate webhook delivery list limit and status filter (#815) ([`8266d18`](https://github.com/waterworkshq/orcy/commit/8266d183bf5ae13a7f5df12fc26deb96a6d9e730))
+
+- fix(api): validate webhook delivery list limit and status filter
+
+- Coerce and bound the deliveries limit to an integer from 1 through 100 with the existing default of 25 only when omitted, accept exactly pending, success, or failed as a status filter applied in the delivery query before the page is cut, and correct the outgoing-webhook API reference to describe the bare-array response with its real fields, state the administrator-only guard on every entry, and document secret rotation from a real route response.
+
+- fix(api): reject non-decimal webhook delivery limits
+
+- Parse the deliveries limit as a strict decimal integer string before applying the 1-100 bounds, matching the extraction routes, so hexadecimal, exponent, and padded values answer 400 instead of being silently reinterpreted by numeric coercion.
+
+- test(api): cut webhook delivery route tests to criterion witnesses
+
+- Replace the per-value rejection tests with one table-driven case list covering invalid limits and statuses, drop the supplied-limit and rotate-secret 404 tests already pinned by surviving witnesses, remove the redundant habitat team update now known to be stored by createHabitat, and map each remaining test to its acceptance criterion in the file header.
+
+- test(api): trim webhook delivery list test header to one line per test
+
+- Replace the multi-row acceptance mapping with a twelve-line header naming each route test's criterion and title.
+
+- test(api): pin exact newest-first ids in webhook status filter test
+
+- Assert all twenty seeded delivery ids in descending order for each status so dropped rows or reversed ordering fail the route test.
+
+#### return disabled state after remote webhook URL change (#828) ([`974b85f`](https://github.com/waterworkshq/orcy/commit/974b85f598ac2e0396d0b03393d61dd6fcb24216))
+
+- fix(api): return disabled state after remote webhook URL change
+
+- Return the row written by the disable step when a remote webhook endpoint URL changes so the PATCH response matches the stored disabled state instead of the pre-disable row, while non-URL updates continue to return the updated row unchanged.
+
+- refactor(api): simplify disabled webhook row fallback
+
+- Fall back to the updated row with nullish coalescing when disabling a remote webhook endpoint after a URL change instead of adding an unreachable not-found branch.
+
+#### claim uninstall completion only when nothing failed (#829) ([`14ba9d7`](https://github.com/waterworkshq/orcy/commit/14ba9d75e5459dff90fa2b64557af73edb624005))
+
+- Move the closing completion line into the success branch beside the manifest deletion, so a partial uninstall ends on the retry line while a clean uninstall keeps its existing final line. Exit status, the returned outcome and the retry path are unchanged.
+
+#### refuse non-numeric task update options (#830) ([`e1328a5`](https://github.com/waterworkshq/orcy/commit/e1328a5e76a5f04f77287af8bd909462f190164a))
+
+- fix(cli): refuse non-numeric task update options
+
+- The task update command converted --estimated-minutes and --version with a bare Number, so a typo became NaN and the patch sent null, clearing the stored estimate or failing the version check. Both values are now validated before the patch body is built: --estimated-minutes must be a positive whole number and --version a whole number, refused with the same usage error shape the create command uses.
+
+- docs(cli): correct the task update option guard comment
+
+- The update schema accepts a null estimate but rejects a null version, so the guard comment now states each outcome accurately and still points at the create command's refusal.
+
+- fix(cli): refuse a blank task update version
+
+- Number("") and Number(" ") are 0, which is an integer, so a blank --version slipped past the whole-number guard and was sent as version 0. The guard now refuses a blank value before the patch body is built, matching the empty --estimated-minutes refusal.
+
+#### retire expired sessions automatically and harden transport error parsing (#816) ([`f31054c`](https://github.com/waterworkshq/orcy/commit/f31054cce0d05fa7184234eae5b3c860470bbb61))
+
+- fix(ui): retire expired sessions automatically and harden transport error parsing
+
+- Register a session-expiration recovery seam from SessionStateProvider into the shared UI transport helpers so the first active-session HTTP 401 response carrying code TOKEN_EXPIRED from request, requestBlob, or uploadFile retires the session through the full account-session logout boundary and returns to sign-in while ignoring stale responses from replaced sessions. Guard error parsing across request, requestBlob, and uploadFile so null, empty, whitespace-only, non-string, and malformed response bodies preserve the HTTP status and fall back to a readable status message without losing parsed response bodies or affecting successful responses. Document automatic sign-in return on session expiry or revocation in docs/HUMAN-GUIDE.md.
+
+- test(ui): replace dead download assertion with non-qualifying 401 check
+
+- Replace the swallowed blob download assertion in the expired-session recovery test suite with a real HTTP 401 non-qualifying blob failure check so the assertion verifies rejection status and active-session preservation.
+
+- fix(ui): preserve pending auth epoch during automatic session retirement
+
+- Allow replace() in SessionStateProvider to keep authEpoch unchanged when automatic expired-session recovery retires an earlier session, while manual logout and completed sign-in still advance the epoch so an in-flight sign-in is not silently discarded by a concurrent stale 401 TOKEN_EXPIRED response.
+
+- test(ui): shrink the expired-session and transport error suites to their criteria
+
+- The error-body coverage for the shared JSON, blob and upload helpers was written out three times, once per entry point, and the recovery suite repeated the transport seam's blob and upload cases end to end. Replace the three copies with one table-driven case list run through all three helpers, drop the redundant end-to-end repeat, and route every app fetch stub through one helper with a per-URL override. Each file now opens with a criterion-to-witness mapping so a reader can see which test pins which criterion.
+
+- test(ui): pin the real recovery count and the statusText fallback
+
+- The recovery-seam stub left the credential in storage, so it asserted three retirements where production retires once: the real logout boundary removes the token and installs a new session, after which the captured liveness predicate no longer holds. Make the stub clear the credential and assert a single retirement. The error-body table also only exercised the empty-statusText side of the fallback, leaving the statusText preference of the response and upload error builders unpinned, so add a row that carries a readable statusText and expect it.
+
+- test(ui): give each transport helper its own session in the recovery test
+
+- The recovery stub clears the credential as the production logout boundary does, so the blob and upload calls that followed the first request ran without a token and could no longer reach the recovery callback. A regression that dropped the recovery from either helper passed unnoticed. Re-seed the credential before each helper so every one retires its own live session, and assert the retirement count after each call.
+
+- test(ui): name the recovery test after the retirement count it asserts
+
+- The title still said the recovery was notified once while the assertions read one, two and three, once per helper from its own live session. Rename the test to match what it pins and update the criterion-mapping row that quotes the name.
+
+#### return active workflow on task-bearing template replay (#838) ([`301a476`](https://github.com/waterworkshq/orcy/commit/301a47648c8c35c72456241d30d0427bf3edb720))
+
+- Filter the Task-bearing template application replay's workflow lookup to the active row so a result Mission that retains detached Workflow history reports its active replacement, or null when only detached history remains. The replay stays read-only and returns the originally published Mission and Tasks.
+
+#### validate triage numeric drafts before saving (#836) ([`0769385`](https://github.com/waterworkshq/orcy/commit/0769385a33cd89f6e5344b480561ee07e07ddc9e))
+
+- fix(ui): validate triage numeric drafts before saving
+
+- Parse each triage draft as a safe whole number within its server bounds, block the save with per-field inline errors when any draft is cleared or out of range, and clear a field's error once its draft becomes valid or the settings resync.
+
+- refactor(ui): derive triage bounds from the numeric field specs
+
+- Build each field's constraint message, NumberField min and max props, and description range from TRIAGE_NUMERIC_SPECS so the validation gate, input hints, and inline errors cannot diverge when a bound changes.
+
+- test(ui): exercise every triage numeric field in blocked-save cases
+
+- Loop the cleared, above-maximum, below-minimum, and fractional cases across all four numeric fields, restoring each valid value afterwards, so a wrong bound or missing error wiring on any field fails the suite.
+
+#### guard Create Mission continuations per dialog presentation (#837) ([`892666f`](https://github.com/waterworkshq/orcy/commit/892666f8dc0b9c2f38249a8cd2dda2f988db83bd))
+
+- fix(ui): guard Create Mission continuations per dialog presentation
+
+- Scope each Create Mission submission continuation and pending button state to the presentation that started it, tracking open presentations across conditional mounts so a late success or failure after Cancel and reopen stays silent and leaves the reopened dialog and its draft open while still refreshing board caches and reporting outcomes when no newer presentation is showing.
+
+- fix(ui): harden Create Mission presentation guard and cover report-only path
+
+- Remove the unreachable prior-token cleanup branch from the layout effect since effect cleanup already unregisters the token, add a synchronous submit-guard ref alongside state to prevent duplicate requests before re-render, assert the reopened submit button stays enabled without a spinner, and cover late success after Cancel without reopening.
+
+#### rebuild incomplete CLI output during test preparation (#847) ([`8bb8f94`](https://github.com/waterworkshq/orcy/commit/8bb8f944cede188b329f8a4127b5904fcb0f910f))
+
+- Judge the CLI like shared, daemon, and API output by requiring every non-test TypeScript source under packages/cli/src to have its emitted JavaScript and declaration files in dist. A partial CLI build with index.js present but a missing command module now triggers a rebuild during workspace test preparation instead of failing later with ERR_MODULE_NOT_FOUND when a test spawns the CLI, while complete output is reused without rebuilding.
+
+#### cancel held sprint reads before delivered-event invalidation (#848) ([`e8e29c4`](https://github.com/waterworkshq/orcy/commit/e8e29c40f200891bb6dd8532adcc0c4cd3d6cef1))
+
+- Cancel in-flight Sprint list and active queries for the subscribed Habitat before invalidating them in the shared delivered Sprint event handler so a pre-event data-less request cannot satisfy the refresh, leaving Mission list, Habitat detail, and Sprint detail invalidations, reconnect policy, and server action guards unchanged.
+
+#### read Mission details events by resolved Mission id (#852) ([`b0f6642`](https://github.com/waterworkshq/orcy/commit/b0f6642fa5900985a15c1187270f673cbf725623))
+
+- Pass the resolved Mission id to the Mission event lookup on the details route so legacy aliases return the same event history as canonical ids.
+
+#### validate interactive API port range (#849) ([`e20775f`](https://github.com/waterworkshq/orcy/commit/e20775fcb6823e78758f14b1ecf4840f7025dbbe))
+
+- fix(installer): validate interactive API port range
+
+- Reject explicitly entered API ports outside 1-65535 with range feedback, keep the existing non-numeric message, and remove the silent 3000 fallback so rejected input is never substituted. Pin non-numeric rejection, port boundaries, and the host fallback mechanism in the endpoint prompt tests.
+
+- test(installer): drop redundant interior port row
+
+- Remove the 4321 boundary row from the endpoint prompt test because the existing explicit-port test already covers interior port preservation through the same interactive path.
+
+- test(installer): assert port prompt re-renders after validation error
+
+- Replace the render-count check with an ordering assertion so the refusal tests prove the API port prompt is displayed again after the validation message.
+
+#### drop unserved claim and submit from help (#855) ([`3da1a5a`](https://github.com/waterworkshq/orcy/commit/3da1a5a9dca4427a102d24c58a36683da997ecb5))
+
+- The Slack and Discord help payloads now list only the commands the served chat dispatcher can execute: list, approve, reject, info, and help. The command routes, unknown-command response, and review decision path are unchanged.
+
+#### stop advertising limit for list-in-mission (#853) ([`f9ae2b1`](https://github.com/waterworkshq/orcy/commit/f9ae2b109a915e86a97f5862688f2236cd2226d6))
+
+- fix(mcp): stop advertising limit for list-in-mission
+
+- Remove list-in-mission from the orcy_habitat_task limit parameter description so the served descriptor matches the unpaged Mission Task listing, update the task firewall snapshot and both MCP usage guides to state that list-in-mission returns all Tasks in the Mission without paging, and add a dispatch regression test confirming list-in-mission ignores limit while get-comments forwards paging arguments.
+
+- fix(mcp): align habitatId and status descriptions on task tool
+
+- Remove list-in-mission from the orcy_habitat_task habitatId description so it lists only the three batch actions, update the status description to reflect task status transitions on update rather than a list-in-mission filter, and update the firewall snapshot and descriptor assertions to match.
+
+#### let a subcommand read its own --version (#833) ([`b2bac10`](https://github.com/waterworkshq/orcy/commit/b2bac107d923c091a8ec016f18d4c1b00f63cd45))
+
+- Commander answered the root --version before a subcommand saw its own flag, so `orcy task update <id> --version 3` printed the CLI version and sent no request, and `orcy triage release-trigger --version <v>` never triggered. Positional options now bind each flag to the command it follows: a subcommand that defines --version or -V keeps it, the root `orcy --version` still prints the CLI version, and a --version after `--` stays operand text. The root version is written synchronously so a piped stdout cannot lose it. The entry test runs the built CLI and asserts both requests.
+
+#### answer shared 503s with the SERVICE_UNAVAILABLE code (#856) ([`95d0e5e`](https://github.com/waterworkshq/orcy/commit/95d0e5ee3c70aa71962a711962d2239ece46460a))
+
+- fix(api): answer shared 503s with the SERVICE_UNAVAILABLE code
+
+- The shared serviceUnavailable helper paired HTTP 503 with INTERNAL_ERROR, the code reserved for 500, so a client branching on the code could not tell a retryable unavailability from a server fault. Emit the existing SERVICE_UNAVAILABLE registry code instead, pin it through a served caller and the error handler with a genuine 500 as the control, and list the code in the API and troubleshooting error tables.
+
+- docs(api): qualify the 503 SERVICE_UNAVAILABLE table rows
+
+- The error-code tables now note that SERVICE_UNAVAILABLE is the shared helper's code and that some 503 responses carry specific codes, so the new rows do not read as an exhaustive 503 registry.
+
+- docs(api): state the 503 rows are the shared responses' code
+
+- Both error-code tables now say SERVICE_UNAVAILABLE is the code of shared 503 responses and that some routes answer 503 with a route-specific code, without listing those codes.
+
+#### keep loaded workflow graph when a background refresh fails (#846) ([`f73efd4`](https://github.com/waterworkshq/orcy/commit/f73efd4dc3e6dce31a7f77c1232b312aeaba089b))
+
+- fix(ui): keep loaded workflow graph when a background refresh fails
+
+- When React Query holds a previously loaded graph and a background refresh fails with a server or network error, keep the graph visible with an inline refresh-failure line and Retry instead of replacing it with the full error state, while a first-read failure with no cached data keeps that full error state and a later confirmed absence or administrator denial still replaces the graph with its matching state.
+
+- fix(ui): rely on the Retry button disabled state to serialize refetches
+
+- Drop the closure-based fetch guard from both Retry handlers and the double-click count assertion that could not prove it, since the button's loading-disabled state is the actual serialization mechanism as it was before this change and a repeat call issued before React re-renders is coalesced by React Query, leaving the disabled-state assertion as the witness that Retry stays guarded against concurrent refetches.
+
+- fix(ui): do not resurrect a withheld workflow graph after absence is established
+
+- Latch the mission for which a refetch established confirmed absence or administrator denial while cached graph data existed, keyed by mission id and kept entirely in component-local state with no cache writes, so a later failed refetch shows the full error state instead of bringing the withheld graph back, while a later successful read still renders the graph as normal.
+
+- fix(ui): clear the withheld workflow latch after a successful read
+
+- When the current read succeeds with data present, clear the mission withheld latch in the same effect that sets it on confirmed absence or denial, so a graph recovered by a successful read is again kept on a later transient refresh failure instead of being replaced by the full error state.
+
+- fix(ui): hold the withheld workflow latch per mission
+
+- Replace the single withheld mission id with a set of withheld mission ids held for the life of the mount, adding the current mission when a refetch with cached data establishes absence or denial and removing only the current mission when its read succeeds, so a successful read for one mission can no longer clear another mission's latch and resurrect its known-absent graph on a later failed refetch.
+
+#### key direct skill contributions by full normalized insight (#859) ([`2d81646`](https://github.com/waterworkshq/orcy/commit/2d8164685c50b2fd423ba75c03b62006e9532617))
+
+- fix(api): key direct skill contributions by full normalized insight
+
+- Update contributeSignal to compute clusterKey from the full normalized insight instead of the 120-character truncated display subject so distinct long contributions sharing an opening each retain their own signal row and summary. Preserve existing truncated-key rows by falling back to the legacy subject key once when the stored summary matches the submitted insight verbatim, and update the corresponding Skill usage documentation and regression tests.
+
+- fix(api): align legacy fallback normalization and contribution docs
+
+- Use normalized summary comparison on the legacy subject-key fallback in contributeSignal so case and punctuation variants of older contributions reinforce the existing row, add a test case for normalized legacy repeats, and update the clusterKey and display subject descriptions in the API and skill documentation.
+
+#### validate existing manifest before opening a wizard journal (#860) ([`213a76e`](https://github.com/waterworkshq/orcy/commit/213a76e0307dca13fbd0214b31f8909f65e643a1))
+
+- fix(installer): validate existing manifest before opening a wizard journal
+
+- When no recovery journal exists, the ordinary wizard now inspects an existing install manifest with the ledger validators and stops with repair guidance naming the manifest path before any prompt, journal creation, or artifact write, so a malformed manifest no longer surfaces as a TypeError behind a newly opened journal.
+
+- test(installer): cover unreadable manifest refusal with no journal
+
+- Add an invalid-JSON row to the no-journal malformed-manifest table so the inspection-error branch is exercised through the compiled wizard alongside the structural cases.
+
+#### describe the Mission narrative cap in habitat summary help (#861) ([`9813450`](https://github.com/waterworkshq/orcy/commit/9813450fa54f65977bbcad9fb9f233f30bc7bc53))
+
+- fix(cli): describe the Mission narrative cap in habitat summary help
+
+- The --max-tasks option caps Mission narratives rather than Tasks, with a default of 20 and an accepted range of 1 to 50; the installed CLI guide now states the same cap.
+
+- fix(cli): show the habitat summary default once in help
+
+- The --max-tasks description now names only the Mission narrative cap and range 1 to 50, so commander's own default suffix prints the default 20 once; the command test pins the default from the option's defaultValue instead of the description.
+
+- test(cli): cover both ends of the habitat summary task range
+
+- The habitat summary wire case now checks the served 1 to 50 range at both ends, refusing 51 with the <=50 validation and 0 with the >=1 validation.
+
+- fix(cli): describe --max-tasks as distinct narrated Missions
+
+- Habitat summary --max-tasks limits the distinct Missions kept for narration, and each selected Mission appears under every activity period where it was active; the CLI help, usage guide and command test now say so.
+
+#### return CHECKLIST_ATTACHMENT_FAILED on refused task start (#866) ([`ad4c68c`](https://github.com/waterworkshq/orcy/commit/ad4c68cf2b377704cf3b5359273063a35f5ab028))
+
+- Register CHECKLIST_ATTACHMENT_FAILED in ErrorCodes and map required-checklist snapshot creation RepositoryError failures caught in POST /tasks/:id/start to HTTP 500 with CHECKLIST_ATTACHMENT_FAILED while preserving the message, diagnostic details, atomic rollback, and retry behavior, and update the API and architecture documentation.
+
+#### order habitat activity events by instant (#867) ([`242c4e6`](https://github.com/waterworkshq/orcy/commit/242c4e6eb8417969bb52ad7199b7df7fb183ccd6))
+
+- Order the habitat Task event feed by the normalized event instant instead of raw stored timestamp text, with event id descending as the tie-breaker for equal instants, so mixed stored formats page in true chronological order while each row keeps its raw timestamp, filters, access checks, and total count unchanged.
+
+#### count Mission completion transitions in Habitat summaries (#868) ([`da69cd3`](https://github.com/waterworkshq/orcy/commit/da69cd3f17e7b44f9b244e7baf1afa04418c507e))
+
+- fix(api): count Mission completion transitions in Habitat summaries
+
+- Record a Mission event as a completion when its action is status_changed to done from a non-done status, alongside legacy completed events, so period aggregates and digests count each transition once.
+
+- test(api): cover completion transition with missing from status
+
+- Add a status_changed to done row with no fromStatus so the NULL branch of the completion predicate stays pinned alongside the explicit transition cases.
+
+#### make ordinary external closes idempotent (#873) ([`abff43a`](https://github.com/waterworkshq/orcy/commit/abff43ab11491e97865b3c4cf25e852ba8b45fc6))
+
+- fix(integrations): make ordinary external closes idempotent
+
+- An ordinary external close now writes Mission fields and emits events only for real changes: the transition to done fires once with its previous status, an identical replay against an already-done Mission is skipped with no write, a changed field on the done Mission counts as an update without a second status event, and the close stores the provider's current labels in the link snapshot so ownership-only changes count as updates and removed provider labels leave the Mission while Orcy-only labels and the provider marker stay.
+
+- fix(integrations): refresh stale warning state on ordinary close
+
+- The ordinary-close skip predicate now also treats a link whose sync status is not synced or that still carries a warning as changed, so a warning left by an earlier guarded close is cleared to synced once the close becomes ordinary instead of being left stale by an identical replay that now skips.
+
+#### parse agent findings limits as strict decimals (#874) ([`e28f406`](https://github.com/waterworkshq/orcy/commit/e28f40649e183fcd772a3c642064a8d83e20b290))
+
+- Parse the agent extraction findings query `limit` and `maxChars` from plain decimal strings instead of coercing numbers, matching `maxAgeSeconds` and the human route, and document the accepted grammar.
+
+#### validate insights paging and honor tags offset and total (#875) ([`730a065`](https://github.com/waterworkshq/orcy/commit/730a06533215de59d033cca6c3a8a409ad7317dd))
+
+- fix(api): validate insights paging and honor tags offset and total
+
+- Validate limit (1-200) and offset (>= 0) as strict decimal integers on GET /habitats/:habitatId/insights with 400 VALIDATION_ERROR on invalid values, apply offset and full filtered match count in getRelevantInsights while preserving branch defaults and ordering, and document the rules and items response key in docs/API.md.
+
+- fix(api): order tag-filtered insight pages explicitly by rowid
+
+- Add an explicit rowid ordering clause to getRelevantInsights so offset pagination uses a declared deterministic order without changing the branch's existing insertion-order rows or introducing a temporary sort, and document that ordering in docs/API.md.
+
+#### harden terminal intent writes with mode and fsync (#882) ([`21bc8ab`](https://github.com/waterworkshq/orcy/commit/21bc8abac14ffa5cdd33439ddded2995ece68a46))
+
+- fix(daemon): harden terminal intent writes with mode and fsync
+
+- Create the daemon data directory owner-only, force the temporary outcome file to 0o600 before renaming it, and flush both the file and its directory so a stale temporary cannot publish a world-readable record or a power loss can lose the rename.
+
+- fix(daemon): open intent temporary for reading and writing
+
+- Open the terminal intent temporary for read and write so its flush works on Windows while preserving the stale-temporary overwrite path, and correct the save docstring to state when the directory is flushed.
+
+- fix(daemon): keep intent record when directory flush fails
+
+- Skip the directory flush on Windows and report a warning instead of a failed save when flushing a published outcome file's directory fails, since the record is already written and only its directory entry is not guaranteed to survive a crash.
+
+#### read stored Mission deadlines as UTC instants in on-time metrics (#885) ([`6dca46b`](https://github.com/waterworkshq/orcy/commit/6dca46bd56e8b0bc8e63c28d22c9c1c35131eb40))
+
+- Read a Mission's stored due date in getHabitatMetrics through storedDeadlineEpochMs so offsetless deadlines compare as UTC instants and explicit offsets keep their instant on every host. A missing due date still counts a completed Task as on time, an unreadable due date still counts it as late, and completion exactly at the due instant stays on time.
+
+#### record and normalize pipeline event updatedAt timestamps (#886) ([`309fe8c`](https://github.com/waterworkshq/orcy/commit/309fe8c4fa49f0ccf044741b56c74759287b4651))
+
+- Set updatedAt to createdAt on pipeline event creation and to the update timestamp when fields change, add updatedAt to the shared PipelineEvent type, normalize legacy datetime placeholder rows on read in the repository, and document the field in the API reference.
+
+#### contain remote webhook settlement failures per endpoint (#884) ([`6c41f55`](https://github.com/waterworkshq/orcy/commit/6c41f554d306be8273ca320882283a9257ef8c9d))
+
+- fix(api): contain remote webhook settlement failures per endpoint
+
+- A failed delivery-status write in the HTTP or transport path no longer aborts the dispatch: settlement is attempted once through a contained helper that logs the habitat, endpoint, delivery, intended status and error, leaves the row as created, and lets the failure report (with a note when the record could not be updated) and later endpoints run. Counters follow the wire outcome, so a delivered endpoint whose record could not be written counts as dispatched with no failure report.
+
+- docs(api): drop stale fallback-symmetry comments in remote webhook dispatcher
+
+- The missing-secret branch keeps its own two-attempt settlement, but two comments still described it as mirroring the HTTP/transport fallback this change removed; reword both to describe only this branch's behaviour without claiming symmetry.
+
+- fix(api): settle missing-secret remote webhook deliveries through the shared helper
+
+- The unavailable-signing-secret branch now settles its delivery through the same single-write settlement helper as the HTTP and transport paths instead of retrying with the storage error recorded as the response body, so a failed write leaves the row as created, logs one warning with the habitat, endpoint, delivery and intended status, and still sends the failure report with the delivery-record note while later endpoints dispatch as usual.
+
+- fix(api): contain non-Error transport rejections in remote webhook dispatch
+
+- Transport failure is now tracked explicitly instead of being inferred from a failure message, and the reported reason is derived from Error or message-bearing rejection values with a string fallback, so a rejection without a message no longer masquerades as an HTTP status result or throws out of the dispatch before later endpoints run.
+
+#### email mentioned humans on mission comments (#887) ([`05bfaf0`](https://github.com/waterworkshq/orcy/commit/05bfaf0773a150a68217609444780fd6f44567e5))
+
+- fix(api): email mentioned humans on mission comments
+
+- Mission comment human mentions now resolve the Mission title and comment text into the legacy mention email while keeping the taskMentioned preference; task mention emails keep the Task label.
+
+- fix(api): keep mission mention payload at base shape
+
+- Mission mention events keep their existing payload and Task mention behavior stays untouched while the Mission mention email uses the Mission title and label.
+
+- fix(api): drop unresolvable mission mention emails
+
+- Mission mention processing resolves the Mission once and returns before queueing when the Mission cannot be found, preserving task mention behavior.
+
+#### count distinct separate corroborating pulses in finding rows (#893) ([`2cc68bc`](https://github.com/waterworkshq/orcy/commit/2cc68bc53896bb57823f88d0d93d94e5970b2300))
+
+- fix(ui): count distinct separate corroborating pulses in finding rows
+
+- Finding triage rows added one to the raw corroboratingPulseIds length and rendered every entry, so legacy findings that repeated their source Pulse or a corroborator double-counted evidence and named the source as its own corroborator. Compute each finding's distinct corroborating Pulses excluding its source once per row, and use that list for both the pulse count and the expanded corroborating pulses block.
+
+- fix(ui): skip non-string corroborating pulse entries in finding rows
+
+- Legacy corroboratingPulseIds JSON can contain non-string entries because the repository only checks that the parsed value is an array. Exclude non-string entries when deriving distinct corroborating Pulses so the row count matches the canonical cluster signalCount and malformed entries cannot render as React children.
+
+#### keep published mission on template replay after task deletion (#894) ([`3080753`](https://github.com/waterworkshq/orcy/commit/308075332b1b45b72b04c26c19f2dca2a9461c00))
+
+- fix(api): keep published mission on template replay after task deletion
+
+- Keyed template application replays previously derived the published Mission identifier only from surviving Tasks, returning a null Mission and Workflow after the last generated Task was deleted. Preserve the committed Mission identifier on collected replay attempts from both committed-attempt lookups and attempt reservations, reject inconsistent committed Mission identifiers if they ever differ across a replay, and fall back to that committed Mission identifier when no generated Task remains while keeping deleted Tasks absent and the replay read-only.
+
+- fix(api): guard replayed mission habitat and consistency on replay
+
+- Resolve replayed Missions by exact identifier using getMissionByIdWithClient and reject any cross-habitat match against the path Mission before loading an active Workflow, preventing deleted-Mission alias fallback across Habitats. Verify that surviving Task Mission identifiers agree with the replay attempts' committed Mission identifiers, logging discrepancies via request.log.error and raising internalError instead of an uncurated Error.
+
+#### refresh Mission page comment lists after a stream gap (#892) ([`ed87463`](https://github.com/waterworkshq/orcy/commit/ed87463611414d3c7cee8537ebcd872161acba60))
+
+- fix(ui): refresh Mission page comment lists after a stream gap
+
+- When the Mission page stream opens, cancel and invalidate the Mission comment list and both comment lists of each Task in the cached Mission details so comments changed during a stream-only interruption appear without a reload, and refresh a Mission's comment list on delivered mission comment events in the stream registry.
+
+- test(ui): witness both Task comment lists in the stream-open reconciliation
+
+- The stream-open test now also watches the comments list key of an in-Mission Task and of an outside Task, so dropping either Task comment key family from the reconciliation fails the test.
+
+#### write failure diagnostics to stderr synchronously before exit (#872) ([`1432c05`](https://github.com/waterworkshq/orcy/commit/1432c052b55254a00651d961560df0d47a9013bc))
+
+- fix(cli): write failure diagnostics to stderr synchronously before exit
+
+- A failed CLI command logged its diagnostic with console.error and called process.exit(1) immediately, so a backpressured stderr pipe lost the tail of large messages before the queued write left the process. withErrorHandling now writes the formatted message to file descriptor 2 with writeSync, keeping the exact formatting, trailing newline, and exit status 1. Unit spies that captured console.error now capture the fd 2 write, a delayed-reader child-process test pins a 1 MiB diagnostic and the small-message control, and the CLI usage skill documents the synchronous stderr boundary.
+
+- fix(cli): keep exit status 1 when stderr cannot be written
+
+- A synchronous write to a closed or broken stderr pipe throws EPIPE or EBADF, which previously escaped the catch block before process.exit(1) ran and surfaced as an unhandled rejection. Guarding the write keeps the explicit exit status 1 contract, and the CLI usage note now scopes the synchronous write guarantee to failures handled by withErrorHandling.
+
+- test(cli): capture Mission offset refusal at the synchronous stderr boundary
+
+- Mission list offset validation runs through withErrorHandling, which now writes diagnostics to file descriptor 2 synchronously instead of calling console.error. Pointing the offset refusal spy at the node:fs writeSync seam keeps its three input rows and exact diagnostic text assertions unchanged.
+
+#### compare audit archival and scheduled export bounds by instant (#895) ([`0243ced`](https://github.com/waterworkshq/orcy/commit/0243ced36b12fd648e1954585a26fd66ee7b9f12))
+
+- fix(api): compare audit archival and scheduled export bounds by instant
+
+- Archive cutoffs and scheduled audit export windows now read explicit ISO time bounds by instant, matching the served audit routes, so legacy space-separated and offset-form rows are selected or left live by their actual instant. Update the related documentation and comments.
+
+- docs(audit): narrow scheduled export time-bound wording
+
+- Document that scheduled audit exports read their rolling window and a stored explicit ISO until bound by instant, while a stored since filter is ignored.
+
+#### parse stored mission deadlines as instants in carry-over and predictions (#896) ([`4341521`](https://github.com/waterworkshq/orcy/commit/43415215c342499e9fbb2cba1513b1fb6cfed223))
+
+- fix(api): parse stored mission deadlines as instants in carry-over and predictions
+
+- Route Mission due date comparisons in Sprint carry-over overdue detection, prediction daysUntilDue calculation, and at-risk overdue prediction checks through storedDeadlineEpochMs so offsetless timestamps resolve as UTC, explicit offsets keep their instant, and missing or unreadable values yield null with no deadline-based risk or overdue reason regardless of host time zone.
+
+- test(api): limit stored deadline route test fake timers to Date
+
+- Configure vi.useFakeTimers with toFake Date in storedDeadlineRoutes so Fastify request injection and shutdown timers remain unaffected while still pinning the clock across timezones.
+
+#### fail update when the recorded service replay fails (#897) ([`f1b45d1`](https://github.com/waterworkshq/orcy/commit/f1b45d1902fa4da17f5f58590898a22f25c88e3c))
+
+- fix(installer): fail update when the recorded service replay fails
+
+- Record whether the update service replay succeeded, keep replaying the remaining MCP, markdown, and skill steps, and report an incomplete update with service-install remediation instead of Update complete when it fails, mapping that outcome to exit status 1 in the update command and documenting it in the installation guide.
+
+- test(installer): cover MCP and skill replay after failed service update
+
+- Seed a Claude Code MCP client and skill root in the failed service-replay update test, remove their generated config and skill directory before updating, and assert that update recreates both alongside the markdown patch before reporting the service failure and exiting nonzero.
+
+#### give up terminal outcomes dated after the clock (#899) ([`a251f20`](https://github.com/waterworkshq/orcy/commit/a251f20d1a54fb5ed5b566410c1df3459c0e29db))
+
+- fix(daemon): give up terminal outcomes dated after the clock
+
+- A retained outcome whose recordedAt lies after the daemon's clock is now given up at load and before a retry, with an error line naming the record date and the daemon's clock, so it no longer blocks startup until the wall clock passes it.
+
+- fix(daemon): allow five-minute clock skew for terminal outcomes
+
+- A retained terminal outcome dated up to five minutes ahead of the daemon's clock is kept and retried, so a small backward clock step does not discard an outcome that is still being delivered; records more than five minutes ahead are still given up at load and before a retry, with the error naming the tolerance.
+
+#### clarify unsupported Windows drive paths in worktree diagnostics (#904) ([`d70b73e`](https://github.com/waterworkshq/orcy/commit/d70b73efa06e86d41f9945a179e83dca71f35036))
+
+- fix(daemon): clarify unsupported Windows drive paths in worktree diagnostics
+
+- Refuse native Windows drive paths in standalone daemon worktree validation and auto-cleanup with an explicit diagnostic stating that repository and worktree paths must be absolute POSIX paths starting with a slash, and document the standalone daemon POSIX path requirement and native Windows drive-path refusal in the operator and installation guides.
+
+- fix(daemon): order worktree path check first and broaden session wording
+
+- Check for native Windows drive paths on worktreePath ahead of descriptor field validation in cleanupOwnedWorkdir so unrelated invalid fields do not mask the platform diagnostic, cover that case in the auto-cleanup test, and update the diagnostic and guide sentences to refer to daemon worktree sessions since both standalone and API in-process daemons share this validator.
+
+- fix(daemon): report native Windows UNC paths with platform diagnostic
+
+- Extend the Windows path check in worktree validation and auto-cleanup to match leading double-backslash UNC paths while leaving POSIX forward-slash paths unchanged, and cover UNC paths in the creation and cleanup tests.
+
+- test(daemon): pin relative worktreePath descriptor rejection in cleanup
+
+- Add a test case in the worktree auto-cleanup test suite verifying that a relative worktreePath with an otherwise valid descriptor preserves the worktree with unverified_ownership and the invalid workspace descriptor message.
+
+#### clear repository fields sent as null (#918) ([`a639192`](https://github.com/waterworkshq/orcy/commit/a639192a00badbcafdad9684817738c9e476fa38))
+
+- fix(code-evidence): clear repository fields sent as null
+
+- Accept null for the nullable repository identity fields in the update schema, shared input type, and repository create/update types so a null clears the stored value while an omitted field keeps it, send null from the Repository settings tab for cleared Provider Base URL, Repository Slug, Display Name, and Local Path fields, and document the rule in the API field table.
+
+- fix(code-evidence): only send null clears after the form has synced
+
+- Guard Repository settings save so cleared fields are sent as null only once the form has been populated from a loaded repository; before that (still loading or read failed) the nullable fields are omitted so an early save cannot clear stored values, with the success toast still following only a successful request.
+
+- fix(code-evidence): refuse repository save before identity loads
+
+- Throw from the Repository settings save when the form has not synced from a loaded repository so no empty update is persisted and no success toast is shown; the existing error path surfaces the refusal instead.
+
+- test(code-evidence): wrap unsynced save rejection in act
+
+- Wrap the unsynced-save rejection assertion in act so the saving state transitions flush deterministically before asserting the update was never called.
+
+#### refresh Habitat detail on Habitat stream reconnect (#921) ([`fa21c12`](https://github.com/waterworkshq/orcy/commit/fa21c12e94e1c1801c8f4badb9b400e4a4a77933))
+
+- Cancel and invalidate the Habitat detail query alongside Sprint list and active on stream reconnect so an open Sprint panel converges on Mission renames and removals made during the gap, with regression coverage for the gap and for a cold pre-gap read.
+
+#### put the Habitat Pulse composer on the shared Dialog overlay (#917) ([`ec22e13`](https://github.com/waterworkshq/orcy/commit/ec22e13fa9b0d7974c97ea6dbee3a78c113bb5a8))
+
+- fix(ui): put the Habitat Pulse composer on the shared Dialog overlay
+
+- Build the Habitat Pulse composer with the shared Dialog, DialogHeader, DialogTitle, and DialogDescription primitives so it renders as a named modal dialog, registers with the shared overlay stack for focus trapping and Escape dismissal, and blocks board single-key shortcuts while open.
+
+- test(ui): exercise focus wrap-around from the composer's last enabled control
+
+- Focus the Cancel button before pressing Tab so the focus-trap assertion reaches the wrap-around branch instead of passing on a disabled Post Signal button whose focus call was a no-op.
+
+- fix(ui): make compose dialog overrides win and scope the backdrop test
+
+- Use Tailwind important modifiers on the composer's width, padding, alignment, spacing, and text sizes and colors so they beat the shared Dialog primitives' base utilities under clsx, and anchor the backdrop-click test to the dialog's previous sibling instead of an unscoped query.
+
+- fix(ui): block closing the composer while a signal post is pending
+
+- Guard the shared Dialog onClose callback on mutation.isPending so Escape and backdrop dismissal cannot hide an in-flight post and swallow its error feedback, matching the disabled Cancel button, and assert Escape keeps the composer open while Posting is in progress.
+
+- fix(ui): always allow closing the composer while a post is pending
+
+- Remove the pending close guard so Escape, backdrop click, and Cancel dismiss the composer at any time, re-enable Cancel during an in-flight post while keeping Post Signal disabled, and assert all three dismissals work while Posting is shown.
+
+#### validate tags query value (#925) ([`48c360a`](https://github.com/waterworkshq/orcy/commit/48c360a031e4923a73b01ffc96e3fd325ae7f8fb))
+
+- fix(insights): validate tags query value
+
+- Add tags to the insights query schema so repeated query keys fail validation with 400 VALIDATION_ERROR on both API prefixes, read the validated value in the list handler, and document the accepted comma-separated form in the API reference.
+
+- fix(insights): refuse more than twenty tags in list query
+
+- Reject tag filters with more than twenty parsed tags through the existing validation error path and document the bound in the API reference.
+
+- fix(insights): allow up to one hundred tags in list query
+
+- Raise the Insights tag bound to one hundred so Mission label lookups keep working, keep the validation error path, and document the limit in the API reference.
+
+#### report legacy service setup failures during update (#922) ([`9450b52`](https://github.com/waterworkshq/orcy/commit/9450b52202c8dd28f393788b95c837465d3eebeb))
+
+- fix(installer): report legacy service setup failures during update
+
+- fix(installer): use the final requested service result
+
+#### align Insights list types with the API response (#923) ([`5eccba7`](https://github.com/waterworkshq/orcy/commit/5eccba74ab13bd0814ca06c3100213826533bc97))
+
+- fix(mcp): align Insights list types with the API response
+
+- test(mcp): pin supported Insights filter types
+
+#### map project insights by schema property names (#934) ([`f0742ad`](https://github.com/waterworkshq/orcy/commit/f0742adff0253a277d90ecb0addab17cb64139f7))
+
+- Read project insight rows by the schema's property names so every served insight carries all twelve declared fields, correct the pulse mapper comment, and document the insight create request, response rows and deactivation contract.
+
+### Chores
+
+#### raise supported floors to newest releases (#942) ([`91d9246`](https://github.com/waterworkshq/orcy/commit/91d9246b1c69e4d42f32fb4edf7fc2740c57d6f0))
+
+- chore(node): raise supported floors to newest releases
+
+- Raise the supported Node range to >=24.24.0 <25.0.0 || >=26.15.0 <27.0.0 across the root and workspace manifests, the bootstrap preflight, the migration gate floors and the install and testing documentation, with the preflight tests updated to the new floors and their refusal boundaries.
+
+- test(installer): report supported Node outside preflight
+
+- Report a supported Node version from the default installer test stub and the transaction bootstrap stub so the suite does not depend on the runner's or developer's Node version, and restore the historical preflight case count in the local evidence paragraph.
+
+- docs(node): clarify evidence below the new floors
+
+- Label the remaining tested versions below the raised Node floors and scope the no-engine-refusal measurement to the base where it was taken.
+
+- docs(node): say the engine range sets the lowest release of each line
+
+- Describe the root engine range as setting the lowest release of each supported line without pinning one exact release, matching the raised floors and the linked support matrix.
+
+- docs(node): scope the evidence recipe to the raised floors
+
+- Scope the local evidence wording and reproduction recipe to the measured base and state that pnpm refuses the below-floor strict installs under the current range.
+
+- test(installer): report a Node version far above the floor in stubs
+
+- Report v24.9999.999 from the default installer and transaction bootstrap stubs so a later floor raise does not break scenarios that omit nodeVersion.
+
+### Documentation
+
+#### record the v0.51.1 release ([`15c3a35`](https://github.com/waterworkshq/orcy/commit/15c3a357c20fc1a9e41f74cc90262c12aae6b5eb))
+
+#### document external contribution workflow ([`49cc838`](https://github.com/waterworkshq/orcy/commit/49cc838949287a37ce47800adcdead661c212067))
+
+#### correct message send and webhook listing CLI examples (#835) ([`6a427fa`](https://github.com/waterworkshq/orcy/commit/6a427fa625771c0993b3b4556be2cfbcc8f6b597))
+
+- docs: correct message send and webhook listing CLI examples
+
+- Update the installation guide's Message & Subscription Operations block to show the registered message send and admin list-webhooks commands with their options.
+
+- docs: clarify webhook listing requires an administrator
+
+- The admin list-webhooks command requires a signed-in administrator account, matching the installed CLI usage skill and the admin-only webhook route.
+
+#### name the human sign-in loopback HTTP allowlist (#880) ([`d953529`](https://github.com/waterworkshq/orcy/commit/d9535293644fe8ecea02519c181adb5807b74dbf))
+
+- Document that human CLI sign-in accepts plain HTTP only for localhost, 127.0.0.1, and [::1] and requires HTTPS for other loopback spellings, and pin the existing URL gate with table-driven tests.
+
+#### describe SQLite as shipped database and PostgreSQL branch as a seam (#907) ([`a307d70`](https://github.com/waterworkshq/orcy/commit/a307d70f8c357ce1bee8db61b04a3aa509ca8f2f))
+
+- docs: describe SQLite as shipped database and PostgreSQL helper branch as a seam
+
+- Update the architecture, configuration, database, and troubleshooting documents to state that SQLite via better-sqlite3 is the shipped runtime and the PostgreSQL branch in the dialect helpers is a seam with no driver or supported setup, replacing the PostgreSQL setup recipe while leaving SQLite installation, migration, and backup guidance unchanged.
+
+- docs: place database seam statements in decisions and trade-offs
+
+- Move the shipped-SQLite and no-driver PostgreSQL seam statements out of the ADR rationale lists into the decision text, keeping the seam limitation under trade-offs as requested by review.
+
+- docs: correct database path default and remove legacy PostgreSQL reset note
+
+- Point the DB_PATH and derived database file rows at the shipped getDefaultDbPath() location under ~/.orcy/orcy.db with the development ./orcy-dev.db override, and drop the stale PostgreSQL Docker volume reset step from the reset FAQ.
+
+#### list every Mission event action and guard the table (#911) ([`7354547`](https://github.com/waterworkshq/orcy/commit/735454703bdb4789e55e2b5b8e175ec4faecdc0c))
+
+- docs(api): list every Mission event action and guard the table
+
+- Document all fifteen declared Mission event actions in docs/API.md with descriptions grounded in their writers, mark completed and dependency_resolved as declared without a current writer, and add a documentation guard that compares the table against the mission_events action enum.
+
+- docs(api): qualify writer-less Mission completed action as legacy-only
+
+- Clarify that historical completed rows remain readable by mission period counts and board summaries even though no current write path records them.
+
+- docs(api): distinguish task-driven and manual Mission completion events
+
+- Note that manual Mission status updates record an updated event rather than status_changed so the writer-less completed description matches the PATCH path.
+
+#### document served Task publication request and outcome envelopes (#914) ([`107b862`](https://github.com/waterworkshq/orcy/commit/107b86231b91eb77389118daf7affc9749fb5f16))
+
+- docs(api): document served Task publication request and outcome envelopes
+
+- Replace the stale task-publications example and field table with the served taskPublicationSchema contract, including the required attemptKey, assignment intent, targeted deadline, and 1-500 title and 10000-character description bounds. Document the 201, 202 recovering, 200 replayed, and 422/403/409/503 refused envelopes with their mapper branches, the same-key retry and fingerprint rules, and reading a recovering attempt through GET /task-creation-attempts/:attemptId.
+
+- docs(api): clarify agent access and recovery lookup errors for Task publication
+
+- State that local agent keys bypass Habitat membership checks on any existing Habitat while nonmember humans receive 403 BOARD_ACCESS_DENIED, and distinguish 404 for an unknown attempt or Habitat from 403 for a nonmember human on the attempt lookup.
+
+- docs(api): document task publication error precedence
+
+- Describe the request lifecycle order for POST /missions/:missionId/task-publications: Fastify schema validation returns 400 VALIDATION_ERROR before any preHandler hook, the authentication guard returns 401 UNAUTHORIZED next, requireMissionAccess resolves the Mission and Habitat with 404 NOT_FOUND, and authorization and archived-mission checks return 403.
+
+- docs(api): clarify retired order field handling
+
+- State that the Task publication body schema is non-strict, so a supplied retired order field is silently stripped and ignored rather than rejected with a 400, and the server still allocates max(order) + 1.
+
+- docs(api): document rate limit and auth error codes for task publication
+
+- Add the scope perAgentRateLimit 429 RATE_LIMITED refusal ahead of route authentication, and distinguish the 401 error codes from agentOrHumanAuth: UNAUTHORIZED for missing or malformed Bearer credentials, INVALID_API_KEY for an unknown agent key, and TOKEN_EXPIRED for an expired token or revoked session.
+
+- docs(api): scope validation error wording to parsed bodies
+
+- Clarify that 400 VALIDATION_ERROR from Fastify schema validation applies when a successfully parsed request body fails the route schema, rather than claiming it for unparseable or empty request bodies.
+
+#### add v0.52.0 operator notes ([`1655318`](https://github.com/waterworkshq/orcy/commit/1655318d1c5f8661f75af201cb5a18db7521c5ba))
+
+### Features
+
+#### add --offset to mission list (#862) ([`73b0f9b`](https://github.com/waterworkshq/orcy/commit/73b0f9be4e29db96631f5f10c066c77c7d47f0cf))
+
+- feat(cli): add --offset to mission list
+
+- The mission list command sent limit and the status, priority, and archive filters but never an offset, leaving later pages of matching Missions unreachable from the CLI. It now registers --offset (default "0"), refuses values that are not a whole number of 0 or more before sending a request, and forwards offset to the served Mission list route, with an example and the 100-Mission page cap documented in the installed CLI guide.
+
+- test(api): fix union narrowing in mission list wire seed
+
+- Read the created Mission id directly after marking it archived instead of reading .mission off updateMission's union return type, which failed the API package typecheck.
+
+- fix(cli): forward canonical validated mission offset
+
+- Send String(offset) rather than the raw option text so non-decimal forms such as 1e2 or padded values are normalized to the validated integer before reaching the query string.
+
+- fix(cli): bound mission offset to safe integers
+
+- Refuse offsets above Number.MAX_SAFE_INTEGER in the command so the CLI's whole-number guard matches the served Mission query schema before a request is sent.
+
+- fix(cli): state maximum mission offset in refusal message
+
+- Report the enforced safe-integer upper bound in the mission list offset refusal so operators see the full accepted range when a value is rejected.
+
+#### report API readiness in doctor (#905) ([`41d528f`](https://github.com/waterworkshq/orcy/commit/41d528fe61d3df41dc52032755425f9d8eb4c927))
+
+- feat(installer): report API readiness in doctor
+
+- After a successful health probe, doctor now checks the readiness endpoint so a recovery-only API fails the summary instead of passing as healthy, while an older API without that route is reported as unverified.
+
+- fix(installer): cover macOS service probe in doctor readiness test
+
+- The readiness test hook now also answers the launchctl probe used on macOS so its summary assertions hold off Linux, and a failed readiness request now prints the underlying error reason.
+
+- fix(installer): bound doctor API probes and release response bodies
+
+- Both doctor probes now carry a thirty-second deadline so an unresponsive API cannot stall the command, and each response body is cancelled after its status is read so sockets are not held open.
+
+- fix(installer): document doctor readiness gate in canonical docs
+
+- Doctor keeps its pre-existing probe contract while still cancelling each consumed response body, and the architecture and capabilities descriptions now state that the API must be reachable and ready with a recovery-only API failing the check.
+
+### Performance
+
+#### skip unused reviewer workload projection in human allocation (#919) ([`3a59d87`](https://github.com/waterworkshq/orcy/commit/3a59d878cf508fc328c1917a8a9f93638e404465))
+
+- perf(api): skip unused reviewer workload projection in human allocation
+
+- getEligibleReviewers now accepts an option to skip the per-member pending-review projection (count 0), and the human allocator requests it only for least_loaded, so fixed, round-robin, and random allocation no longer compute workload inside the writer reservation while selection, exclusions, vacancy accounting, and insertion remain unchanged.
+
+- refactor(api): centralize strategies needing reviewer workload
+
+- Name the set of strategies whose selection reads pendingReviewCount next to selectReviewer and derive the allocator's workload flag from it, so a future count-reading strategy cannot silently receive a zero count.
+
+### Tests
+
+#### stub default DNS answers in outbound SSRF suite (#906) ([`20251fb`](https://github.com/waterworkshq/orcy/commit/20251fb46cfb1048797f60da3993dbd678a4e4c4))
+
+- test(api): stub default DNS answers in outbound SSRF suite
+
+- Give validateOutboundUrl tests a deterministic public IPv4 answer by default and restore resolver mocks after each case, so allow and posture checks no longer depend on live DNS while DNS-specific cases keep their own overrides.
+
+- test(api): scope pinned-fetch DNS stubs and restore mocks
+
+- Move the webhook-delivery pinned-fetch test inside its describe block so it uses that suite's resolver stub instead of a leaked spy, and restore resolver mocks after each test in the block.
+
+- test(api): isolate pinned-fetch tests from ambient posture env
+
+- Snapshot and clear ORCY_SSRF_ALLOWLIST, NODE_ENV, and HOST around the outbound surfaces fetch pinned suite so an ambient allowlist cannot skip DNS resolution and drop the pinned dispatcher.
+
+#### wait for force-killed service to disappear in shutdown test (#913) ([`7743d6c`](https://github.com/waterworkshq/orcy/commit/7743d6c74734788c78b5d97f62917e27f491a49a))
+
+- test(prod): wait for force-killed service to disappear in shutdown test
+
+- Replace the one-shot liveness sample after the grace window with a bounded wait in the sibling tests' style, add a control proving the wait reports a surviving process as alive, and keep the grace seam, exit-code and grace-elapsed assertions unchanged.
+
+- test(prod): settle control-test cleanup on spawn failure
+
+- Wait for the spawned child's close event instead of only its exit event in the bounded-liveness control test, since close always fires after a spawn error and exit may never fire, which would otherwise hang the test file's cleanup indefinitely.
+
+- test(prod): only ESRCH counts as gone in bounded liveness wait
+
+- Probe before checking the deadline and treat only ESRCH from the liveness signal as proof the process is gone, rethrowing any other error so an invalid or unparseable pid fails loudly instead of passing the escalation assertion vacuously.
+
+- test(prod): treat EPERM liveness probe as alive, not gone
+
+- Count ESRCH alone as proof the process is gone and treat EPERM, which means the process exists under another user, as alive while polling to the deadline, while rethrowing any other probe error such as an invalid pid so a broken probe fails loudly instead of passing vacuously.
+
+#### stop the recovery-wire daemon by its env marker, not the pid file (#920) ([`d7529fd`](https://github.com/waterworkshq/orcy/commit/d7529fd38ec5ffd1e109544234c1a004c8ce9eef))
+
+- test(api): stop the recovery-wire daemon by its env marker, not the pid file
+
+- The standalone recovery test now finds the detached daemon it started by the unique ORCY_DAEMON_DIR value in its environment, re-verifies that marker immediately before signalling, waits a bounded time for the process to be gone, and removes the scratch home only after that, covering normal completion, failures, and best-effort SIGINT/SIGTERM interruption; a control test pins that a process carrying a different marker is never signalled, and the existing wire assertions are unchanged.
+
+- test(api): confirm Mira teardown findings on the recovery wire test
+
+- Restore the prior pid-file stop as the non-Linux fallback where the /proc marker scan is unavailable, re-verify daemon ownership with a single-pid environ read immediately before signalling, register the interrupt handlers inside the try block with an unconditional exit path, and pin both halves of the teardown helper in the control test so a no-op helper cannot pass.
+
+- test(api): route interrupt teardown through the shared daemon stop
+
+- Capture the owned pid set once and poll only those pids during teardown, strengthen the control test to assert the matched sleeper process has actually ended, run the SIGINT/SIGTERM handler through the same stop routine as the finally block so a system without /proc never removes the home of a still-running daemon, and bound the non-Linux pid poll so teardown stays best-effort and cannot mask the original test failure.
+
 ## 0.51.1 — 2026-12-13
 
 ### Bug Fixes
@@ -829,489 +1585,3 @@
 - Reset the mock for each API prefix and require one call with the seeded delivery and event. A retryable plugin response could otherwise satisfy the timestamp check without reaching the sender.
 
 #### verify concurrent staged migration runs with structured results ([`531d139`](https://github.com/waterworkshq/orcy/commit/531d13932734787afe2c29cdbdfb21f4985410fd))
-
-## 0.50.2 — 2026-12-04
-
-### Bug Fixes
-
-#### show read-only task dependencies in the detail modal ([`59752e8`](https://github.com/waterworkshq/orcy/commit/59752e8c20031b22a6d450ba11290f72ef88b050))
-
-#### refresh visible task dependencies ([`de37a0f`](https://github.com/waterworkshq/orcy/commit/de37a0f2085ec8f6694c80fd2891a0605af7544e))
-
-#### render served Habitat bottleneck wrapper ([`bf92f92`](https://github.com/waterworkshq/orcy/commit/bf92f924e80546d4bf45362d692fba77c4ff9499))
-
-- The scoped Dashboard expected findings from GET /habitats/:id/bottlenecks while the route has always served bottlenecks. The mismatch crashed FlowAnalyticsPanel as soon as scoped data arrived.
-
-- Align the UI response and item types with the served wrapper, render the bottleneck array, and correct the API.md reference. Pin the authenticated real-Fastify/SQL.js populated and empty responses to a shared fixture that the mounted Dashboard test consumes, and assert MCP keeps the nonempty array observable.
-
-#### preserve unresolved Task publication drafts ([`2643387`](https://github.com/waterworkshq/orcy/commit/26433876fff68be5801e2e83d32b66d8215320c9))
-
-#### preserve pending Task drafts across deliberate dismissal ([`5718f08`](https://github.com/waterworkshq/orcy/commit/5718f08a77e0afb6d8baf60e14cd563d350885b4))
-
-#### preserve task rejection receipts when name lookup fails ([`9dde6f7`](https://github.com/waterworkshq/orcy/commit/9dde6f70844247b5b834bfb61c8ddacaed44a6e7))
-
-#### require operands for binary automation field comparisons ([`841d778`](https://github.com/waterworkshq/orcy/commit/841d778073dbb1405c489e6c4c9b0e6013aeaa08))
-
-- Require an explicit non-undefined comparison operand for binary field condition operators in the shared bounded schema while preserving null, zero, false, and unary existence checks, and validate the effective condition in human rule simulation so malformed persisted conditions report invalidity instead of evaluating.
-
-#### create the executable for launchd service setup ([`40421df`](https://github.com/waterworkshq/orcy/commit/40421df5d688fe12052b6ce4ebb91bf35a6800dc))
-
-#### stage the launchd wrapper privately ([`dc89a51`](https://github.com/waterworkshq/orcy/commit/dc89a51ef98f322aa643f17ffb2fdbfbd60294c5))
-
-- Create the executable through an exclusive descriptor in a private staging directory and document service setup and refusal behavior.
-
-#### sync the launchd wrapper directory before bootstrap ([`461bad9`](https://github.com/waterworkshq/orcy/commit/461bad94f243ee7e00c8676ee57371fb9cce3e5e))
-
-#### keep the wiki cadence pair intact when a replacement is rejected ([`bbd9a2c`](https://github.com/waterworkshq/orcy/commit/bbd9a2c3f5ccf0548a16d8b16265ed92a8128f31))
-
-- A cadence replacement deleted the habitat's active scheduled Task before it validated the proposed schedule, so a rejected replacement — missing intervalMinutes, an invalid cron expression, an unknown timezone — left wiki_settings enabled and pointing at a schedule row that no longer existed.
-
-- Validate the replacement before any write, reusing the generic scheduled-task policy unchanged (so an invalid cron expression or timezone now answers 400 instead of falling through as a 500). Then resolve the live settings/schedule pair under one immediate write lock and swap both inside that transaction: the prior id is re-read under the lock, so a concurrent replacement that committed in between is the pair this swap retires rather than a stale id. A storage failure rolls the swap back, and a vanished write target is refused instead of being reported as a success. Valid replacement and intentional disable behave as before.
-
-- Adds tx-aware createScheduledTaskWithClient / deleteScheduledTaskWithClient, getHabitatByIdWithClient and updateHabitatWithClient; the existing accessors become delegating wrappers with unchanged behavior.
-
-#### select audit events by instant for equivalent UTC offsets ([`f72669a`](https://github.com/waterworkshq/orcy/commit/f72669aacc53d3de16e8ce218727c8af3e1d6185))
-
-- Audit `since` and `until` were compared with each stored timestamp as text, so an explicit UTC offset selected a different event set than the UTC form of the same instant, and the completeness summary described that set as complete. Caller-supplied bounds written as explicit ISO instants now select stored timestamps by the instant they denote, with a stored timestamp that has no zone read as UTC, on the events, export and summary routes. Date-only, offsetless and malformed bounds keep text order, and archival and evidence bundles are unchanged.
-
-#### keep audit time-bound fractions linear and scheduled exports on text order ([`4074f18`](https://github.com/waterworkshq/orcy/commit/4074f1855f962157d99daa4346e41c00a21c80c1))
-
-- Stripping a fraction's trailing zeros with a regex retried from every digit of a long zero run, so a caller-supplied audit `since` or `until` with a long fractional part could hold the event loop for seconds. The digits are now scanned once from the end and compared as they are, and the bound's UTC text is built once per query. Reading bounds as instants is also now an explicit choice of the served events, export and summary routes: scheduled exports keep text order for their rolling window, as do archival and evidence bundles. Summary day labels and the archival cutoff are unchanged, and the docs say an empty bound is ignored.
-
-#### refresh Mission Task comment panels live and drop the first-Task composer ([`08dad60`](https://github.com/waterworkshq/orcy/commit/08dad604879b8bc54a02662044f341890c77bbde))
-
-- The Mission Code Review and Agent Reasoning Trace panels read Task comments under a key the live comment events never invalidated, so a comment added or deleted elsewhere stayed on screen until a reload. Both comment events now refresh every cached comment list of the affected Task and no other. A list still on its first read is cancelled first, because an invalidation would only join that read and a page fetched before the comment could land as current.
-
-- The Tasks tab composer is removed: it always posted to the Mission's first Task through an agent-only route, so a signed-in human could never send from it. The tab now points to Communication, where Mission comments can be posted.
-
-#### qualify the comment panel refresh note and tighten the event-actions guard ([`f7384bf`](https://github.com/waterworkshq/orcy/commit/f7384bf93d62e9132a78066a0567f32a72c97545))
-
-- The Human Guide said the Mission Task comment panels refresh when a comment is added or deleted while the Mission is open. An open page alone does not guarantee that, so the note now says the refresh follows the live event delivered to the browser. The API reference names the mention notification beside the create and delete ones, and the Tasks tab notice uses a defined top border. The event-actions guard matched only undotted action names, so a reintroduced dotted row such as habitat.created passed unseen; it now compares every action row with the persisted set.
-
-#### separate sprint card expansion from action buttons ([`627e489`](https://github.com/waterworkshq/orcy/commit/627e489f7680be2be8a53e333c095f104609ef4d))
-
-- Render SprintCard expansion as a sibling disclosure button beside its lifecycle action buttons instead of nesting Start, Complete, and Cancel controls inside the toggle button. Expose aria-expanded and aria-controls on the expansion button, give the Cancel icon button an explicit accessible label, and add mounted and browser keyboard-navigation regression tests.
-
-#### name sprint lifecycle actions after their sprint ([`445599b`](https://github.com/waterworkshq/orcy/commit/445599bf0230bb78024f5cb417c372aef1470bfd))
-
-- Give the Start and Complete buttons a sprint-specific accessible name through the same label rule the Cancel button already uses, so repeated actions across Sprint cards can be told apart by screen readers.
-
-#### preserve notification settings drafts and save outcomes ([`2d5b54f`](https://github.com/waterworkshq/orcy/commit/2d5b54f56892a6ece0396147529a32351275cbe4))
-
-#### surface pending notification scope edits ([`faf1622`](https://github.com/waterworkshq/orcy/commit/faf1622541beb2419cdc47a3d4b002c99ca44e93))
-
-#### reload notification settings after cache eviction ([`6912c4a`](https://github.com/waterworkshq/orcy/commit/6912c4accdea3dafd69e05be21b4a63492d13304))
-
-#### reconcile overlapping notification writes ([`bed5f99`](https://github.com/waterworkshq/orcy/commit/bed5f999ae979dca07d57bd2b2b16fc61072eebf))
-
-#### preserve notification refresh across saves ([`7867907`](https://github.com/waterworkshq/orcy/commit/7867907f9295214f7053d0359475536bf9c1df14))
-
-#### distinguish notification refresh errors ([`15cd6dc`](https://github.com/waterworkshq/orcy/commit/15cd6dce042f3ab420df1811b9dbe1b0913684a7))
-
-#### attach required Task checklists inside the start transaction ([`e89ffe1`](https://github.com/waterworkshq/orcy/commit/e89ffe10bf844db18a41e2008c3b8d9c11e5d900))
-
-- A required checklist snapshot is now written with all of its items or not at all, and a local Task start attaches every required snapshot in the start's own transaction. A failed attachment refuses the start and leaves the Task on its status and execution token, so a retry attaches exactly one complete snapshot per required template.
-
-- The quality report, validation and approval status answer blocked while a claimed or rejected Task assigned to a local agent has no snapshot for a required template, and the report reads the Task status before its snapshots, so a start that commits in between is never read as started with no checklist.
-
-#### report actual Learning Loop Ensure outcome ([`efbdd7e`](https://github.com/waterworkshq/orcy/commit/efbdd7e9ee325f215cfd5a925fff8ca9b00329b4))
-
-#### guard partial source entries and consolidate mounted Ensure transport fixture ([`1add507`](https://github.com/waterworkshq/orcy/commit/1add5072a6b20f0cff6bd36b7bd5d86106e4bcd1))
-
-#### align Ensure deduplication, invalid policy, and rejected-candidate feedback ([`ff2ff38`](https://github.com/waterworkshq/orcy/commit/ff2ff386767a291698351bfadcb2fb653a905b0f))
-
-#### prioritize skipped attempt status over stale pending/running workItem ([`1c056e9`](https://github.com/waterworkshq/orcy/commit/1c056e9067bf49df8c492df807548d5d7a203a0e))
-
-#### publish audit archives atomically (#547) ([`e9387c2`](https://github.com/waterworkshq/orcy/commit/e9387c2fb6ee642d71343b0f84030580f8aca8df))
-
-- fix: publish audit archives atomically
-
-- fix: preserve audit archive permissions on replacement
-
-- fix: refuse symlinks when opening audit archives
-
-- docs: document audit archive staging space
-
-#### interpret stored deadline and Sprint dates consistently (#548) ([`d6acd94`](https://github.com/waterworkshq/orcy/commit/d6acd943e05a8164d7634a78e736fe1994e6edd1))
-
-- refactor: share the stored Sprint date parser
-
-- fix: interpret stored deadline and Sprint dates consistently
-
-- fix: preserve UTC for legacy Sprint date variants
-
-- fix: align task suggestion SLA reasons with scoring
-
-- fix: keep numeric offsets on named Sprint time zones
-
-- test: preserve Sprint analytics for interior offsets
-
-- fix: validate Sprint legacy dates before normalization
-
-- test: exercise persisted deadlines in a non-UTC timezone
-
-#### complete expired Sprints by their stored end instant (#549) ([`acfb8ba`](https://github.com/waterworkshq/orcy/commit/acfb8ba5e98aa94f8349cbd5222a94b341218b33))
-
-- fix: complete expired Sprints by their stored end instant
-
-- fix: scan Sprint expiry without loading active Sprint details
-
-- test: verify Sprint expiry at explicit offset cutoffs
-
-- test: cover malformed and admitted comments at Sprint expiry
-
-#### honor cancellation of API autostart prompt (#551) ([`3894293`](https://github.com/waterworkshq/orcy/commit/389429304b2975f11a0d4709608ed856e6017fdf))
-
-- fix(installer): honor cancellation of API autostart prompt
-
-- test(installer): surface console.error immediately in autostart test
-
-#### preserve all Task comments in portable Habitat exports (#552) ([`2b3d9ec`](https://github.com/waterworkshq/orcy/commit/2b3d9ec612a0f4a77b4c9680f552dbe781f77ad4))
-
-#### reconcile Mission board and live progress after batch claims (#553) ([`656412e`](https://github.com/waterworkshq/orcy/commit/656412e1afedd7a2b35db08c3a239a841f1e9551))
-
-- fix(api): reconcile Mission board and live progress after batch claims
-
-- Run ordinary Mission column advancement, claimant-attributed status/move history, and once-per-Mission progress SSE refresh post-commit for successful batch task assignments while leaving failed and no-op claims isolated.
-
-- fix(api): preserve batch audit actor and clarify transition JSDoc
-
-- Keep the initiating batch caller as the audit provenance actor while recording triggering claimant identity in Mission transition metadata, and document that the status transition argument is optional.
-
-- docs(api): describe Mission effects of batch assignment
-
-#### add retries for remaining Wiki read failures (#555) ([`b83f2ac`](https://github.com/waterworkshq/orcy/commit/b83f2ac177a6e8df5e13d1f5ba3122dd3ec035bf))
-
-- fix(ui): add retries for remaining Wiki read failures
-
-- fix(ui): show current Wiki parent and paused page reads
-
-#### distinguish integration writes with warnings from skipped issues (#554) ([`ebe0f13`](https://github.com/waterworkshq/orcy/commit/ebe0f13d4e5d81681f472839bb483f47b12ebd60))
-
-- fix(api): count warned integration writes as updated and skip unchanged replays
-
-- fix(api): preserve ordinary integration replay behavior
-
-- docs: clarify integration warning receipts
-
-- test: clarify integration replay preservation
-
-#### retire habitat settings write (#559) ([`9cfcc40`](https://github.com/waterworkshq/orcy/commit/9cfcc40c942eb2a92ea0c7885e8e6d633ab5fa36))
-
-#### clarify audit bundle snapshot option (#560) ([`bedb98c`](https://github.com/waterworkshq/orcy/commit/bedb98c262233aed9c1f93af1ea6bf270ccf62dd))
-
-#### report per-Habitat failures from scheduled notification clearance (#561) ([`163bdfe`](https://github.com/waterworkshq/orcy/commit/163bdfe1928741351fa3d661249acd4a7afdf15c))
-
-- The scheduled clearance sweep keeps a Habitat's failures inside its own result, so they never reached the timer's error log: a run that failed and cleared nothing logged nothing, and a run where another Habitat cleared a delivery logged only its completion line. The timer now logs one error line per failed Habitat with its ID, the deliveries it did clear, and its error strings, followed by a completion line that carries the failed Habitat count. A failed Habitat's own transitions stay counted, a healthy run keeps its existing line, and a failure that aborts the whole sweep keeps its own error.
-
-#### safely address stored Task IDs in evidence (#564) ([`dc2f8be`](https://github.com/waterworkshq/orcy/commit/dc2f8bec07491e13b6e4751ffc600cee91270e02))
-
-- fix: safely address stored task IDs in evidence
-
-- fix: keep mission child evidence read only
-
-- fix: clarify mission evidence empty state
-
-- docs: clarify task evidence path encoding
-
-- test: cover encoded task paths and mission reselection
-
-#### apply retention to newly acknowledged notifications (#569) ([`67431eb`](https://github.com/waterworkshq/orcy/commit/67431ebe24e5b7af89b0de7ac1b0d3a33fe66473))
-
-- fix(api): retain acknowledged notifications for configured interval
-
-- test(api): exercise clearance anchors through acknowledgement
-
-- fix(api): fence scheduled clearance against renewed acknowledgement
-
-#### stop advertising paging for the wiki list action (#570) ([`9ff2bc8`](https://github.com/waterworkshq/orcy/commit/9ff2bc84df8e24bb812389bb88f3c1d636b74313))
-
-- fix(mcp): stop advertising paging for the wiki list action
-
-- The orcy_wiki descriptor described limit/offset as applying to both search and list_pages, but only search forwards paging to the client; the list route returns every matching page. Describe the parameters as search-only with their served bounds, and state in the Wiki skill guide that list_pages is not paged.
-
-- The installed usage skill now shows search with an explicit limit and offset while leaving the list example unpaged. New guards pin the descriptor and guide wording and prove through the served dispatcher that list_pages ignores paging while search forwards it.
-
-- fix(mcp): document integer wiki search paging bounds
-
-- Describe limit as an integer 1-100 default 20 and offset as an integer >= 0 default 0 in the orcy_wiki descriptor and the Wiki skill guide, matching the served searchQuerySchema integer checks.
-
-- Scope the guide guards to the individual action bullet, bounded at the next action bullet, so the list_pages cross-reference cannot satisfy the search-paging assertion. Add a negative control in which the search bullet loses paging while list still mentions limit/offset.
-
-- Identify parentId and status as list_pages filters, and state that a parent page ID filters the list while omission or null leaves it unfiltered (no root-only null mode). Runtime behavior is unchanged.
-
-#### normalize Mission dependency aliases in new Habitat imports (#558) ([`55a2776`](https://github.com/waterworkshq/orcy/commit/55a2776f6f3aa317846fcbe22607daf9d4ef5df7))
-
-- fix(api): normalize Mission dependency aliases in new Habitat imports
-
-- fix(api): preserve imported self-block behavior
-
-- docs(api): clarify Mission alias handling during replacement
-
-- fix(api): reject cycles introduced by imported Mission blocks
-
-- fix(api): identify the Mission edge in import cycle errors
-
-- fix(api): clarify imported Mission cycle diagnostics
-
-- docs(api): describe Mission source ID preview normalization
-
-#### report the effective standalone polling cap (#573) ([`43606ec`](https://github.com/waterworkshq/orcy/commit/43606ec0c935d6020e9f8e2fae4e1818494acb8d))
-
-- fix(daemon): report the effective standalone polling cap
-
-- Read the persisted server quota with the startup recovery request and show it alongside the local polling limit. Keep claim admission and recovery behavior intact, including startup against older servers.
-
-- fix(daemon): keep quota reporting outside session recovery
-
-- Return the quota alongside the session snapshot so reporting cannot interrupt orphan cleanup. Exercise recovery with and without quota metadata through the built CLI and explain unknown capacity in the install guide.
-
-- fix(daemon): report zero and legacy numeric quotas accurately
-
-- Keep stored numeric quotas visible and report their whole-session admission limit. Explain unparsable local settings while preserving flag acceptance and startup recovery.
-
-- fix(daemon): tolerate a malformed startup session list
-
-- Keep a valid registered quota when the session list is missing or is not an array. Start without recovery entries in that case, matching the existing best-effort behavior for failed reads.
-
-- fix(daemon): skip malformed recovery session entries
-
-- Validate each session record before recovery uses it. A malformed entry no longer blocks startup or prevents a valid orphaned session in the same response from being released.
-
-#### show Dashboard predictive analytics loading and retry (#574) ([`2db7108`](https://github.com/waterworkshq/orcy/commit/2db7108aff007f8f3c3038e709908c08711a5176))
-
-- fix(ui): make Dashboard predictive analytics retryable
-
-- Show loading and failed reads in the Habitat-scoped section while main stats stay available. Retry missing predictions or burndown without reloading successful requests.
-
-- fix(ui): surface failed predictive refreshes with cached data
-
-#### expose subtask completion in task discovery (#447) (#572) ([`fd26e04`](https://github.com/waterworkshq/orcy/commit/fd26e0471ca684511fa17e9e07c926ea8df04add))
-
-- fix(mcp): expose subtask completion in task discovery (#447)
-
-- The served orcy_habitat_task descriptor omitted the documented optional subtaskCompleted boolean, so clients relying on tools/list could not learn the completion input both skill copies teach. Add the field to the shared registry and describe subtaskId for update as well as delete.
-
-- Cover real MCP stdio tools/list, guide/descriptor agreement, and synthetic no-write dispatch: true and false both forward as `completed`, omission preserves the existing no-op update, and other task-update and standalone subtask operations are unchanged.
-
-- fix(mcp): document subtaskCompleted requires subtaskId (#447)
-
-- The dispatch only enters the subtask branch when subtaskId is present, so a lone subtaskCompleted is ignored. Say so in the descriptor and lock the wording in the discovery and firewall guards.
-
-- fix(mcp): harden subtask doc guard and clarify subtaskId (#447)
-
-- The discovery guard now extracts brace-balanced calls and top-level keys, so multiline examples and colons inside quoted or nested values no longer false-fail. SubtaskId is described as the completion-update/deletion identifier, matching the existing handler contract: task-level title routing and lone completion input are unchanged.
-
-#### persist Habitat prioritization rules (#575) ([`a2d77d3`](https://github.com/waterworkshq/orcy/commit/a2d77d3f21292ab6591722c3df4e0d2cd140504f))
-
-- fix(ui): persist Habitat prioritization rules
-
-- docs: show the built-in prioritization response
-
-- fix(ui): clear stale prioritization validation after save
-
-- fix(ui): load prioritization defaults before first save
-
-- fix(ui): block prioritization saves until rules are available
-
-- fix(ui): preserve prioritization drafts across equivalent reads
-
-#### forward approved Automation producer events (#576) ([`0e15685`](https://github.com/waterworkshq/orcy/commit/0e1568555f0f3314cb4f5978fc8d3fef6fb3353a))
-
-- Forward approved Automation producer events
-
-- Cover Automation approval route in API baselines
-
-- Check Pulse reply ancestry in one SQLite query
-
-- Regenerate API index for Automation event approval
-
-#### schedule notification digests on the local calendar (#571) ([`eb98358`](https://github.com/waterworkshq/orcy/commit/eb98358946a70b6605a32163bc58eda3c1d6498a))
-
-- fix(api): schedule notification digests on the local calendar
-
-- docs(api): clarify notification digest schedule guarantees
-
-- fix(api): bound calendar digest retries and scan work
-
-- fix(api): retry failed calendar digest discovery
-
-#### deduplicate Task template replay across Mission aliases (#585) ([`9e3fee4`](https://github.com/waterworkshq/orcy/commit/9e3fee4482ffca12d17c1bd264a2c5436596b2c8))
-
-- fix(api): scope keyed Task template replay to the resolved Mission
-
-- docs(api): clarify template retry keys and error responses
-
-- docs(api): scope legacy alias replay to explicit keys
-
-#### return an empty effort report for a Mission without Tasks (#565) ([`d68ba9b`](https://github.com/waterworkshq/orcy/commit/d68ba9b56645731db166e5268a4b77875ad3a538))
-
-- fix(api): return an empty effort report for a Mission without Tasks
-
-- An existing Mission with no Tasks answered the served effort-report route with HTTP 200 and a JSON `null` body, because the aggregation service treated an empty Task list as a missing Mission. The published contract describes a report object and reserves 404 for a missing Mission.
-
-- Mission existence is now the service's only null condition (mirroring getTaskEffortReport): an existing Mission always yields a report, and one without Tasks yields the documented empty aggregate — Mission target, null planned estimate, zero totals, and empty tasks/byActor/warnings arrays. The route delegates existence to the service and keeps the same 404.
-
-- Nonempty aggregates, planned-estimate semantics, Task report completeness, and the local_actor admission policy are unchanged.
-
-- Adds an assembled-HTTP wire matrix over both served prefixes (/api/v1 and the deprecated /api) covering empty (human and agent), nonempty, missing, and credential-refusal controls, and checks the body against the shared MissionEffortReport type and the documented field set.
-
-- fix(api): resolve the canonical Mission id in the effort report
-
-- A Mission stored under a legacy `mission-<uuid>` id is reachable through its bare UUID, but getTasksByMissionId only expands the `miss-` alias. Consuming the request id therefore missed that Mission's Tasks and served an empty report under an aliased target id. Use the resolved row's id for both the task query and the report target.
-
-- Pins the alias path with a service test; bare-UUID Missions are unchanged.
-
-- fix(api): keep legacy Mission Tasks from either id spelling in effort reports
-
-- Resolving the canonical `mission-<uuid>` row is required for the report target, but reading Tasks only under that id could drop rows stored under the bare UUID. Gather Tasks from both the requested and resolved spellings, de-duplicated by Task id, and keep the canonical target.
-
-- Adds a regression case with a `mission-`-prefixed Mission row and a bare-stored Task (seeded with FK off to model pre-enforcement history, then restored and asserted ON).
-
-- style(api): keep the Mission report helper above the report JSDoc
-
-- Move getMissionTasksForReport above getMissionEffortReport's doc block so each JSDoc documents its own declaration. No behaviour change.
-
-- fix(api): aggregate Mission effort by the resolved Mission id only
-
-- The prior union queried Tasks under both the requested and the resolved id. That made the report request-dependent for the two spellings the Mission resolver admits, and it could absorb Tasks owned by a distinct persisted Mission through getTasksByMissionId's `miss-` alias expansion.
-
-- Tasks are FK-bound to exactly one existing Mission id, so aggregate under the resolved row only. Every admitted spelling of one Mission now returns the same report, and distinct Missions stay separate.
-
-#### keep Agents drawer open on nested dialog Escape (#583) ([`d3aa775`](https://github.com/waterworkshq/orcy/commit/d3aa7758203e0c123bd91831f124ddcb57ec8e8e))
-
-- fix(ui): keep Agents drawer open when Escape closes a nested dialog (#380)
-
-- fix(ui): handle initial nested overlay order and panel Shift+Tab (#380)
-
-- fix(ui): clean up modal overlay listeners synchronously in layout effect (#380)
-
-- fix(ui): run focus restore in passive cleanup and skip covered background overlays (#380)
-
-#### show field-specific errors for enabled anomaly detection settings (#374) (#584) ([`6bc78e6`](https://github.com/waterworkshq/orcy/commit/6bc78e6f6dcdac69b01c9cd59c8ecd2b2d415597))
-
-- fix(ui): show field-specific errors for enabled anomaly detection settings (#374)
-
-- fix(ui): address review feedback on NumberField aria and bounds helper
-
-- fix(ui): clear stale transport error and revalidate edited anomaly fields
-
-- fix(ui): keep transport error readable during edits and apply fallback id to label
-
-### Documentation
-
-#### record the v0.50.1 release ([`4052134`](https://github.com/waterworkshq/orcy/commit/40521345ff14bcfe3469abd67bc60e89718660ee))
-
-#### document automation field operand and simulate contracts ([`614e2ed`](https://github.com/waterworkshq/orcy/commit/614e2ed76d58806fdede384a3fdb983f55f2a9ab))
-
-- Update the Automation API reference to document that binary field comparisons require a non-undefined value operand while retaining explicit null, zero, false, and unary existence checks, and that human simulation reports invalid stored conditions without evaluation while supporting valid overrideCondition values.
-
-#### distinguish cadence PUT disable from DELETE ([`623b535`](https://github.com/waterworkshq/orcy/commit/623b535ea5dc18b1e1b336ebabda467bb9846596))
-
-- PUT { enabled: false } retires the cadence schedule but persists a disabled wiki_settings blob; only DELETE clears the settings entirely. Spell that asymmetry out rather than claiming an intentional disable removes both.
-
-#### state the audit fraction comparison rule precisely ([`138391f`](https://github.com/waterworkshq/orcy/commit/138391f46337b960f13cf86b848c1d9db7358846))
-
-- The comment on the audit reader's instant comparison said a longer fraction is always the later instant. That holds only where the shorter one is a prefix of the longer; otherwise the first differing digit decides, as `19` is less than `2`. The comment now states both cases, which is why the fraction digits are compared as written rather than padded to the same length. No behavior change.
-
-#### align the Task comment event and capability references with the served contract ([`43898e4`](https://github.com/waterworkshq/orcy/commit/43898e4913a41b86afccd9a16480a5c9fa04bb28))
-
-- The Task event-actions table now lists exactly the persisted Task event actions, which include no comment action. The duplicated task.commented row with the wrong payload is gone and the live create and delete rows remain, and the shared-Habitat comment write no longer claims an audit event. The capability register states the local agent-only write, the scoped shared-Habitat write, the read surface and the operator panels for Task comments, and the human guide drops its warning about the removed Mission composer. A documentation guard pins both API tables.
-
-#### align the Mission PATCH text limits with the served schema ([`225eb25`](https://github.com/waterworkshq/orcy/commit/225eb25facc23985cf5b961ffa0c13d062b22aa1))
-
-- The request table for PATCH /missions/:id advertised a 1-200 character title and a 5,000 character maximum for description and acceptanceCriteria, while the served validator accepts a 1-500 title and 10,000 for each of the other two. The three rows now state the served limits; the validator and the Mission deadline behavior are unchanged.
-
-#### state the pending required checklist reading precisely ([`b808829`](https://github.com/waterworkshq/orcy/commit/b80882987ee58788170114f589373bb3ffc14719))
-
-- For a required checklist that a start has not attached yet, the quality report answers `blocked` and validation returns `passed: false`, and only on a claimed or rejected Task assigned to a local agent. The start endpoint, the Quality Gates introduction, the report and validation summaries and the architecture page now say so. The summaries name the Tasks the reading applies to and how other Tasks are judged, the introduction says a Task gets its required instances when it starts, and the report's response example carries the `blocked` value the route returns.
-
-#### name the Tasks the pending checklist reading applies to ([`992abe7`](https://github.com/waterworkshq/orcy/commit/992abe7912f3a7d1f13330abae63d642a4115ce0))
-
-- The start endpoint's paragraph said a required template with no instance on the Task is still missing, and the Quality Gates introduction said a task gets its required checklist instances when it starts. Both now say which Tasks they mean, a claimed or rejected Task assigned to a local agent, as the report and validation sections already do. A Task claimed by a remote participant attaches no checklists when it starts and is judged on the ones it has.
-
-#### add required args to installed Wiki examples (#566) ([`8d0872e`](https://github.com/waterworkshq/orcy/commit/8d0872e84f1055c55bad3d0eff73cfa7941ebdda))
-
-- docs(mcp): add required args to installed Wiki examples
-
-- The installed orcy-mcp-usage skill documented orcy_wiki calls that the served handlers reject: get_page/save_version/restore_version/ update_metadata/add_link/remove_link/mark_no_update_needed omitted habitatId, save_version omitted title, trigger_refresh passed pageId instead of habitatId, and get_authoring_context passed neither the page-specific pageId nor the from/to date window.
-
-- Add the required inputs and document both authoring-context modes. Add a doc-example guard that drives every documented call through the real dispatcher with a synthetic recording client, asserts the expected client method is reached, and checks both the installed and root action listings against the live registry.
-
-#### document Plugin enrollment creation via the API (#567) ([`7369e9f`](https://github.com/waterworkshq/orcy/commit/7369e9f2e52217d10a5b9c83b16987bd6ea60d0e))
-
-- docs(human-guide): document Plugin enrollment creation via the API
-
-- The Plugin Enrollment section told operators to enroll a contribution in Habitat Settings, but the mounted Plugins tab only lists state and offers enable/remove controls for existing rows. Creation is served separately by POST /habitats/:habitatId/plugins/enrollments.
-
-- Rewrite the section around the served operator path: the endpoint, fields and access, the loaded habitat-scoped contribution prerequisite, the fail-closed detector allowlist, manifest config validation, and the disabled initial row. Record the current limits rather than promising an enable flow: the settings lists do not render enrollments or runs, and the PATCH/DELETE routes refuse with a habitat lookup against the enrollment id. Also correct the quarantine recovery action, which is a dedicated clear call, not an enrollment re-enable.
-
-- docs(human-guide): sharpen Plugin enrollment review points
-
-- Name the enrollment mutation fault as an authorization-check defect rather than a bare 404, match the quarantine boundary to the served count >= threshold check, and point the creation example at the installed default port with the dev default noted.
-
-- docs(human-guide): state the agent credential's habitat admission
-
-- Agent API keys are admitted for any existing habitat by the shared habitat access check; only human credentials are gated on membership. Say so next to the enrollment route's credential paragraph instead of leaving agent keys looking habitat-scoped.
-
-#### document full task.overdue event payload (#582) ([`e59d948`](https://github.com/waterworkshq/orcy/commit/e59d948f395dfdb0469cddd5aa168acfb5fd0259))
-
-- docs(api): document full task.overdue event payload (#442)
-
-- The SSE event catalog listed only taskId for task.overdue, while the scheduled overdue scan publishes taskId, habitatId and detectedAt. Document all three fields and clarify that detectedAt is the ISO 8601 UTC detection instant from the once-per-minute scan, not the Mission deadline.
-
-- docs(api): note task.overdue detectedAt re-publication semantics (#442)
-
-- The overdue scan's notified-id set is process-local, so a restart (or a Task leaving and re-entering the overdue set) republishes task.overdue with a new detectedAt. Clarify that detectedAt is the detection time of the published occurrence, not the original detection or the deadline.
-
-#### add v0.50.2 operator notes ([`51a649f`](https://github.com/waterworkshq/orcy/commit/51a649f2ba206d7b32d126b0e1d95d7d7510360f))
-
-### Performance
-
-#### batch v2 Habitat export reads (#562) ([`70c8fcf`](https://github.com/waterworkshq/orcy/commit/70c8fcff39b72c827b6465e6c73fa17ac25488b0))
-
-- perf(api): batch v2 Habitat export reads
-
-- test(api): cover Habitat export batch boundaries
-
-- docs(api): clarify Habitat export selection and redaction
-
-### Tests
-
-#### harden bottleneck wire contract ([`5c34f98`](https://github.com/waterworkshq/orcy/commit/5c34f98ff0970de3df7481feaf9165415d36dcce))
-
-- Generate the test-only JWT secret instead of committing a literal, and fail the contract when generatedAt is missing or not a canonical ISO timestamp before it is normalized.
-
-#### prove bottleneck lookback scoping ([`21169ae`](https://github.com/waterworkshq/orcy/commit/21169aea77c1c2b2a5cfa6f946ce192b8bce00ec))
-
-- Seed dwell-time events inside the 30-day window and outside the 7-day window so the served-contract test fails if the requested lookback is ignored, then assert the short and long responses differ.
-
-#### verify persisted rejection reviewer identity ([`0528a3a`](https://github.com/waterworkshq/orcy/commit/0528a3a8dad9e914f725bf5e363aa910328c2098))
-
-#### sync sprint card control specs on the intercepted request ([`56dd5a5`](https://github.com/waterworkshq/orcy/commit/56dd5a58092cf67d9b30bf8acf0f4a86a1527163))
-
-- Wait for the intercepted Start request to reach the route handler before releasing it, because the release could run first and strand the request until a misleading timeout. Assert nested buttons structurally once a card's details are mounted, replacing a console-warning check that React only emits in development builds, and match the unit check against the raw warning text React logs.
-
-#### name the remote start pin for the case it runs ([`27db201`](https://github.com/waterworkshq/orcy/commit/27db201402c3b4bd20f9b1e0d84394c130a97e67))
-
-- The title said a remote participant start was covered with the snapshot-item fault armed or not. The body starts the Task only with the fault armed, which is the case that proves no snapshot write is reached. The title now says that. The body is unchanged.
-
-#### ensure stale-account test awaits POST and body parse, narrow extractionApi comment ([`b60784a`](https://github.com/waterworkshq/orcy/commit/b60784a80f2e16503885580b854fc41903472479))
-
-#### control Mission trailing-read departure timing (#563) ([`05c649f`](https://github.com/waterworkshq/orcy/commit/05c649f2a2ad723d4e204bd5a272cd11c55628a1))
-
-#### build missing workspace output before test entry points (#587) ([`81109f7`](https://github.com/waterworkshq/orcy/commit/81109f7efe2f286e6c9b82952d6c757f6e6cb543))
-
-- test: build missing workspace output before test entry points
-
-- A fresh checkout has no compiled output, and a `workspace:*` import resolves to built files, so `pnpm test`, the root script tests and the ui, api, daemon and mcp suites failed before their first test. Each vitest entry now builds the output its tests load when `dist/index.js` is absent — `@orcy/shared`; the API suite also `@orcy/daemon` and its own `dist/` — once per run before any worker spawns, and `test:scripts` runs the same step first. Output that exists is left untouched.
-
-- docs(testing): name the rebuild step for the daemon package too
-
-- The fresh-checkout note told readers to rebuild after editing `@orcy/shared` or `@orcy/daemon` but showed only the shared build command. Say that the same command applies to the daemon package.
-
-- Cover fresh CLI tests and incomplete Shared builds
-
-- Check API test entry files before reusing build output
-
-- Check compiled workspace output for production sources
