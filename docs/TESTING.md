@@ -13,7 +13,7 @@ Use stable **Node 24.x from 24.24.0 or 26.x from 26.15.0**. Choose the latest pa
 | Installed API | Compiled JavaScript and the production SQLite driver. A production-only install isolates runtime dependencies. It cannot build the source tree. |
 | Bootstrap and development | The root engine range and `install.sh` enforce the same floors in majors 24 and 26. The six non-UI workspace manifests state the same range and the UI has no engine field. Use the root contract. Both version files select 24. Corepack reads `pnpm@10.34.8`. The bootstrapper can use pinned npx and retries a failed frozen install without freezing. The checks below never use that fallback. |
 | CI | `lint-and-tests.yml` runs typecheck, lint, API shards, workspace and Chrome controls on floating 24, with a native query on 24 and 26. `production-migration.yml` keeps both floating majors and adds both exact floors, with strict production and workspace installs, a production query and a jsdom dialog test at the floors. All four run migration and compiled startup. |
-| Simulated DOM | Keep `@orcy/ui → jsdom@29.0.2`. Version 31.0.1 requires `^22.22.2 || ^24.15.0 || >=26.0.0`, which both floors satisfy; the bump is its own change. Compare globals, focus, computed styles, events and cleanup in the UI suite. |
+| Simulated DOM | `@orcy/ui → jsdom@31.3.0` is the test environment. It requires `^22.22.2 || ^24.15.0 || >=26.0.0`, which both floors satisfy. Compare globals, focus, computed styles, events and cleanup in the UI suite. |
 | Browsers | No new minimum approved. Keep current CSS compatibility. The [Tailwind 4 requirements](https://tailwindcss.com/docs/compatibility) of Chrome 111, Firefox 128 and Safari 16.4 are candidates for maintainer review before any cutover. |
 
 ### Local evidence
