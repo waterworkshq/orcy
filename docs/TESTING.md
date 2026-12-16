@@ -13,7 +13,7 @@ Use stable **Node 24.x from 24.24.0 or 26.x from 26.15.0**. Choose the latest pa
 | Installed API | Compiled JavaScript and the production SQLite driver. A production-only install isolates runtime dependencies. It cannot build the source tree. |
 | Bootstrap and development | The root engine range and `install.sh` enforce the same floors in majors 24 and 26. The six non-UI workspace manifests state the same range and the UI has no engine field. Use the root contract. Both version files select 24. Corepack reads `pnpm@10.34.8`. The bootstrapper can use pinned npx and retries a failed frozen install without freezing. The checks below never use that fallback. |
 | CI | `lint-and-tests.yml` runs typecheck, lint, API shards, workspace and Chrome controls on floating 24, with a native query on 24 and 26. `production-migration.yml` keeps both floating majors and adds both exact floors, with strict production and workspace installs, a production query and a jsdom dialog test at the floors. All four run migration and compiled startup. |
-| Simulated DOM | Keep `@orcy/ui → jsdom@29.0.2`. Version 31.0.1 requires `^22.22.2 || ^24.15.0 || >=26.0.0`, which both floors satisfy; the bump is its own change. Compare globals, focus, computed styles, events and cleanup in the UI suite. |
+| Simulated DOM | `@orcy/ui → jsdom@31.3.0` is the test environment. It requires `^22.22.2 || ^24.15.0 || >=26.0.0`, which both floors satisfy. Compare globals, focus, computed styles, events and cleanup in the UI suite. |
 | Browsers | No new minimum approved. Keep current CSS compatibility. The [Tailwind 4 requirements](https://tailwindcss.com/docs/compatibility) of Chrome 111, Firefox 128 and Safari 16.4 are candidates for maintainer review before any cutover. |
 
 ### Local evidence
@@ -72,7 +72,7 @@ corepack pnpm --filter @orcy/api rebuild better-sqlite3
 
 The default SQLite queries passed in the production and workspace installs with engine enforcement off. Those logs record the result but do not identify the loaded binary on each Node version. Check the path printed above before attributing a result to a packaged prebuild.
 
-A separate forced source build in each strict production copy returned 42 with SQLite 3.54.1 on all six versions. To reproduce it, use matching Node headers and the node-gyp bundled with the pinned pnpm. Select the compiled binding explicitly so a missing build fails the check.
+A separate forced source build in each strict production copy of that base returned 42 with SQLite 3.54.1 on all six versions. To reproduce it, use matching Node headers and the node-gyp bundled with the pinned pnpm. Select the compiled binding explicitly so a missing build fails the check.
 
 ```sh
 gyp="${COREPACK_HOME:-$HOME/.cache/node/corepack}/v1/pnpm/10.34.8/dist/node_modules/node-gyp/bin/node-gyp.js"
