@@ -233,6 +233,7 @@ Orcy pulls external tracker issues into habitat intake, where humans/orcys revie
 | Shipped: v0.50.2 | Reliable Automation event approval, calendar-based notification digests, keyed Mission template replay, complete Habitat export comments, and settings validation. See [release notes](docs/releases/v0.50.2.md). |
 | Shipped: v0.51.0 | Human CLI sign-in, safer Habitat transfers, standalone daemon recovery and separate audit files for each scheduled run. See [release notes and upgrade steps](docs/releases/v0.51.0.md#operator-action-required). |
 | Shipped: v0.51.1 | Team access checks, session revocation, verified CI repositories, and more faithful Habitat transfers. See [upgrade steps for CI and remote daemons](docs/releases/v0.51.1.md#operator-action-required-before-upgrading). |
+| Shipped: v0.52.0 | A newer Node floor, stricter request validation and steadier screens, with an API readiness check in `doctor` and `--offset` for `mission list`. See [release notes and the Node floor upgrade steps](docs/releases/v0.52.0.md#operator-action-required). |
 | Unscheduled | No next release is scheduled. Integration provider expansion remains demand-gated, and npm distribution has no scheduled release. See the [roadmap](docs/ROADMAP.md#upcoming). |
 
 Full plan: **[docs/ROADMAP.md](docs/ROADMAP.md#upcoming)**

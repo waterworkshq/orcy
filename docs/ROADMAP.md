@@ -1,6 +1,6 @@
 # Orcy — Product Roadmap
 
-> **Latest release:** v0.51.1 | **Updated:** 2026-12-13
+> **Latest release:** v0.52.0 | **Updated:** 2026-12-16
 
 Each minor release tells a story — a coherent set of changes with a clear "why."
 Release boundaries are risk management decisions: breaking changes, fragile features, and big refactors never ship together.
@@ -133,6 +133,7 @@ Release boundaries are risk management decisions: breaking changes, fragile feat
 | v0.50.2 | **Shipped.** Reliable Automation, notifications, and Mission operations. Previously dormant event families use explicit rule approval. Digests follow their calendar, keyed Task template retries share the resolved Mission identity, and portable Habitat exports preserve complete Task comments. See [release notes](releases/v0.50.2.md). |
 | v0.51.0 | **Shipped.** Safer Habitat transfers and more reliable recovery. Human CLI sessions support operator commands. Replacement exports preserve comment ownership across duplicate titles. Habitat access checks cover exports, Task template creation and Automation rule changes. The standalone daemon retries unacknowledged outcomes. SQLite migration 0094 records the latest scheduled audit export path and due time. See [release notes](releases/v0.51.0.md). |
 | v0.51.1 | **Shipped.** Team access checks now cover more Mission, Task, and Habitat operations. Password changes revoke earlier sessions. CI checks approved repository IDs, and each Habitat tracks its own PR and MR links. Replacement exports preserve column settings and template Workflows. See [release notes and upgrade steps](releases/v0.51.1.md). |
+| v0.52.0 | **Shipped.** A newer Node floor, stricter request validation and steadier screens. The Node.js floor moves to 24.24.0 and 26.15.0. List routes validate paging and filter values, stored timestamps are compared by instant, the installer and the CLI report failures they used to hide, and the web UI keeps its loaded state through refresh failures and stream gaps. `orcy mission list` gains `--offset`, and `orcy-install doctor` checks that the API is ready. See [release notes and upgrade steps](releases/v0.52.0.md). |
 
 ---
 
