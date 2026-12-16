@@ -72,7 +72,7 @@ corepack pnpm --filter @orcy/api rebuild better-sqlite3
 
 The default SQLite queries passed in the production and workspace installs with engine enforcement off. Those logs record the result but do not identify the loaded binary on each Node version. Check the path printed above before attributing a result to a packaged prebuild.
 
-A separate forced source build in each strict production copy returned 42 with SQLite 3.54.1 on all six versions. To reproduce it, use matching Node headers and the node-gyp bundled with the pinned pnpm. Select the compiled binding explicitly so a missing build fails the check.
+A separate forced source build in each strict production copy of that base returned 42 with SQLite 3.54.1 on all six versions. To reproduce it, use matching Node headers and the node-gyp bundled with the pinned pnpm. Select the compiled binding explicitly so a missing build fails the check.
 
 ```sh
 gyp="${COREPACK_HOME:-$HOME/.cache/node/corepack}/v1/pnpm/10.34.8/dist/node_modules/node-gyp/bin/node-gyp.js"
