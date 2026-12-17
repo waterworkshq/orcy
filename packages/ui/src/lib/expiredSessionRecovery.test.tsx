@@ -133,6 +133,22 @@ describe("Expired and revoked session recovery (#786)", () => {
     },
   );
 
+  it("retires the session and shows /login when a mounted page's stream-token request answers TOKEN_EXPIRED", async () => {
+    localStorage.setItem("orcy_token", "expired-jwt");
+    history.replaceState({}, "", "/habitats/h1/activity");
+    const EventSourceSpy = vi.fn(function () { return { addEventListener: vi.fn(), close: vi.fn() }; });
+    vi.stubGlobal("EventSource", EventSourceSpy);
+    const expired = () => jsonResponse({ error: "Token expired", code: "TOKEN_EXPIRED" }, 401);
+    stubAppFetch({ "/api/auth/stream-token": expired });
+
+    render(<App />);
+
+    expect(await screen.findByRole("heading", { name: "Sign In" })).toBeInTheDocument();
+    expect(window.location.pathname).toBe("/login");
+    expect(localStorage.getItem("orcy_token")).toBeNull();
+    expect(EventSourceSpy).not.toHaveBeenCalled();
+  });
+
   it("discards unsent input on the protected page and does not restore it after re-sign-in", async () => {
     localStorage.setItem("orcy_token", "alice-expired");
     let expired = false;

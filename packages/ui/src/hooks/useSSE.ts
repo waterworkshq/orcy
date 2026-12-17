@@ -3,6 +3,7 @@ import { useHabitatStore } from "../store/habitatStore.js";
 import { useQueryClient } from "@tanstack/react-query";
 import { projectSSEServerEvent } from "../sse/registry.js";
 import { useSessionLiveness } from "../lib/sessionState.js";
+import { isTokenExpiredError, request } from "../api/transport.js";
 import type { SSEEvent } from "../types/index.js";
 
 /**
@@ -90,18 +91,14 @@ export function useSSE(
     const token = localStorage.getItem("orcy_token");
     if (token) {
       try {
-        const res = await fetch("/api/auth/stream-token", {
-          headers: { Authorization: `Bearer ${token}` },
+        const data = await request<{ token: string }>("/auth/stream-token", {
           signal: tokenAbort.signal,
         });
         if (!isActive()) return;
-        if (res.ok) {
-          const data = await res.json();
-          if (!isActive()) return;
-          streamUrl = `${baseStreamUrl}?token=${encodeURIComponent(data.token)}`;
-        }
-      } catch {
+        streamUrl = `${baseStreamUrl}?token=${encodeURIComponent(data.token)}`;
+      } catch (err) {
         if (tokenAbort.signal.aborted || !isActive()) return;
+        if (isTokenExpiredError(err)) return;
       }
     }
 
