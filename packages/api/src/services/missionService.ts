@@ -326,7 +326,7 @@ export function updateMission(
     if (!current) return { success: false as const, notFound: true as const };
     if (current.isArchived) return { success: false as const, archived: true as const };
 
-    const gateGuard = guardMissionGateEdit(missionId, current, {
+    const gateGuard = guardMissionGateEdit(current.id, current, {
       releaseGateType: input.releaseGateType,
       releaseGateVersion: input.releaseGateVersion,
     });
@@ -341,14 +341,14 @@ export function updateMission(
     const { version, ...updateFields } = input;
     const written = missionRepo.updateMissionWithClient(
       getDb(),
-      missionId,
+      current.id,
       updateFields,
       version,
     );
     if (!written.success) return written;
 
     eventRepo.createMissionEvent({
-      missionId,
+      missionId: current.id,
       actorType: "human",
       actorId: editorId,
       action: "updated",
@@ -373,23 +373,25 @@ export function deleteMission(
   actorType: "human" | "agent" | "system" = "system",
 ): { success: true } | { success: false; reason: string } {
   let habitatId: string | null = null;
+  let canonicalId: string | null = null;
   try {
     const result = withImmediateMissionWrite(() => {
       const mission = missionRepo.getMissionById(missionId);
       if (!mission) return { success: false as const, reason: "not_found" };
+      canonicalId = mission.id;
 
-      const dependents = missionRepo.getMissionsByDependency(missionId);
+      const dependents = missionRepo.getMissionsByDependency(mission.id);
       if (dependents.length > 0) {
         return { success: false as const, reason: "has_dependents" };
       }
 
-      const deleteGuard = guardMissionDelete(missionId);
+      const deleteGuard = guardMissionDelete(mission.id);
       if (deleteGuard.blocked) {
         return { success: false as const, reason: "has_finding_links" };
       }
 
       emitMissionAuditEvent({
-        missionId,
+        missionId: mission.id,
         actorType,
         actorId,
         action: "deleted",
@@ -409,18 +411,18 @@ export function deleteMission(
       // it maps to unknown attribution rather than a fabricated identity.
       retireMissionCustodyWithClient(
         getDb(),
-        missionId,
+        mission.id,
         "mission deleted",
         actorType === "human" || actorType === "agent"
           ? { actorType, actorId }
           : { actorType: "human", actorId: "unknown" },
       );
-      missionRepo.deleteMissionWithClient(getDb(), missionId);
+      missionRepo.deleteMissionWithClient(getDb(), mission.id);
       habitatId = mission.habitatId;
       return { success: true as const };
     });
-    if (result.success && habitatId) {
-      sseBroadcaster.publish(habitatId, { type: "mission.deleted", data: { missionId } });
+    if (result.success && habitatId && canonicalId) {
+      sseBroadcaster.publish(habitatId, { type: "mission.deleted", data: { missionId: canonicalId } });
     }
     return result;
   } catch (err) {
@@ -449,7 +451,7 @@ export function moveMissionToColumn(
 
     // moveMission and createMissionEvent write through the same connection
     // reserved above. Read the origin inside that reservation as well.
-    const moved = missionRepo.moveMission(missionId, toColumnId, expectedVersion);
+    const moved = missionRepo.moveMission(mission.id, toColumnId, expectedVersion);
     if (!moved.success) {
       if ("versionMismatch" in moved) {
         return { staleVersion: true, currentVersion: moved.currentVersion } as const;
@@ -461,7 +463,7 @@ export function moveMissionToColumn(
     }
 
     eventRepo.createMissionEvent({
-      missionId,
+      missionId: mission.id,
       actorType,
       actorId,
       action: "moved",
@@ -476,7 +478,7 @@ export function moveMissionToColumn(
   const { mission, fromColumnId } = result;
   sseBroadcaster.publish(mission.habitatId, {
     type: "mission.moved",
-    data: { missionId, fromColumnId, toColumnId },
+    data: { missionId: mission.id, fromColumnId, toColumnId },
   });
   sseBroadcaster.publish(mission.habitatId, { type: "mission.updated", data: mission });
 
@@ -555,16 +557,16 @@ export function archiveMission(
 
   // Inverse guard: a corrective Mission with ANY non-terminal linked Finding
   // cannot be archived.
-  const archiveGuard = guardCorrectiveMissionArchive(missionId);
+  const archiveGuard = guardCorrectiveMissionArchive(mission.id);
   if (archiveGuard.blocked) {
     return { success: false, reason: archiveGuard.reason };
   }
 
-  const result = missionRepo.updateMission(missionId, { isArchived: true });
+  const result = missionRepo.updateMission(mission.id, { isArchived: true });
   if (!result.success) return { success: false, reason: "update_failed" };
 
   eventRepo.createMissionEvent({
-    missionId,
+    missionId: mission.id,
     actorType: "human",
     actorId,
     action: "updated",
@@ -584,11 +586,11 @@ export function unarchiveMission(
   if (!mission) return { success: false, reason: "not_found" };
   if (!mission.isArchived) return { success: false, reason: "not_archived" };
 
-  const result = missionRepo.updateMission(missionId, { isArchived: false });
+  const result = missionRepo.updateMission(mission.id, { isArchived: false });
   if (!result.success) return { success: false, reason: "update_failed" };
 
   eventRepo.createMissionEvent({
-    missionId,
+    missionId: mission.id,
     actorType: "human",
     actorId,
     action: "updated",

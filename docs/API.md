@@ -1247,6 +1247,12 @@ the mutation. Humans must belong to the Habitat's Team, including global
 admins. Personal Habitats admit any authenticated human, and local agents
 can act on Missions in any existing Habitat.
 
+Reads and the five mutations (update, move, archive, unarchive, delete)
+also accept a Mission's bare legacy alias — its stored id without the
+`mission-` prefix. A literal id always wins over that fallback, and
+history, events and payloads for an alias-addressed mutation carry the
+canonical Mission id.
+
 Nonmember humans receive `403 BOARD_ACCESS_DENIED`. A missing Mission or
 parent Habitat returns `404 NOT_FOUND`. These rules apply on both
 `/api/v1` and the deprecated `/api` prefix.
