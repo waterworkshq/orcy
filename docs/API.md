@@ -8392,8 +8392,9 @@ The two-layer kill switch (global `ORCY_RELEASE_AUTO_PROMOTE` env var AND habita
 | `habitatId` | Yes | Habitat UUID |
 | `version` | Yes | Released version, e.g. `v0.24.0` or `0.24.0` (normalised to strict `MAJOR.MINOR.PATCH`, leading `v` stripped; max 64 chars) |
 | `releaseType` | Conditional | `patch`, `minor`, or `major`. Required for the first release on a habitat; otherwise an optional caller override (defaults to server-side semver-diff classification) |
-| `detectedBy` | No | Provenance discriminator: `github_release_webhook`, `cicd_pipeline`, `cli`, `external`, `api` (default `api`) |
 | `releaseNotes` | No | Free-text release notes (max 10000 chars) |
+
+**Provenance:** the route records `detectedBy` as `api` for every HTTP caller, the CLI included, and ignores any `detectedBy` field in the request body because a caller cannot assert where a release came from. The GitHub `release` webhook records `github_release_webhook` and the CI/CD pipeline detector records `cicd_pipeline`.
 
 **Response:** `{ release: ReleaseView, promotedCount: number, createdMissionCount: number, skippedCount: number, erroredCount: number, incompleteProjections: string[] }`
 
@@ -8403,7 +8404,7 @@ The two-layer kill switch (global `ORCY_RELEASE_AUTO_PROMOTE` env var AND habita
 - `erroredCount` — activated findings whose mission creation failed (per-finding isolation; the batch still completes)
 - `incompleteProjections` — additive list of projection kinds (`activation`, `deadline_notification`, `activation_notification`, `retrospective_pulse`, `automation_handoff`) still pending/retrying after this call; an empty array means the Release fully reconciled
 
-**CLI:** `orcy triage release-trigger <habitat-id> --version <version> [--type <type>] [--notes <notes>]` (sets `detectedBy: "cli"`).
+**CLI:** `orcy triage release-trigger <habitat-id> --version <version> [--type <type>] [--notes <notes>]` (recorded as `api`, like every HTTP caller).
 
 ## Learning Loop Extraction
 

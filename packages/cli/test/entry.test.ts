@@ -113,7 +113,7 @@ describe("built CLI entry", () => {
     expect(requests.at(-1)).toEqual({
       method: "POST",
       url: "/api/triage/release-trigger",
-      body: { habitatId: "habitat-test", version: "v0.24.0", detectedBy: "cli" },
+      body: { habitatId: "habitat-test", version: "v0.24.0" },
     });
 
     requests.length = 0;

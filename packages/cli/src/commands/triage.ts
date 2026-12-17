@@ -22,7 +22,6 @@ export function registerTriageCommands(program: any) {
           const body: Record<string, unknown> = {
             habitatId,
             version: options.version,
-            detectedBy: "cli",
           };
           if (options.type) {
             if (!RELEASE_TYPES.includes(options.type as (typeof RELEASE_TYPES)[number])) {

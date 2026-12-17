@@ -60,7 +60,7 @@ describe("AC-DETECT-9: orcy triage release-trigger CLI command", () => {
     process.exit = origExit;
   });
 
-  it("POSTs to /api/triage/release-trigger with version + detectedBy=cli", async () => {
+  it("POSTs to /api/triage/release-trigger with version and no detectedBy", async () => {
     runCli(["node", "orcy", "triage", "release-trigger", "habitat-123", "--version", "v0.24.0"]);
     await new Promise((r) => setImmediate(r));
 
@@ -70,8 +70,8 @@ describe("AC-DETECT-9: orcy triage release-trigger CLI command", () => {
     expect(body).toMatchObject({
       habitatId: "habitat-123",
       version: "v0.24.0",
-      detectedBy: "cli",
     });
+    expect(body).not.toHaveProperty("detectedBy");
     expect(body).not.toHaveProperty("releaseType");
     expect(body).not.toHaveProperty("releaseNotes");
   });
@@ -97,7 +97,6 @@ describe("AC-DETECT-9: orcy triage release-trigger CLI command", () => {
     expect(body).toMatchObject({
       habitatId: "habitat-123",
       version: "v0.24.0",
-      detectedBy: "cli",
       releaseType: "minor",
       releaseNotes: "shipped the thing",
     });

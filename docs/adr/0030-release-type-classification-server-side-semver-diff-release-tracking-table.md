@@ -22,6 +22,7 @@ A new `releases` table records every detected release per habitat: `(habitatId, 
 ## Consequences
 
 - One new table + migration. `detectedBy` is an enum of detector sources (`github_release_webhook`, `cicd_pipeline`, `cli`, `external`, `api`) for provenance.
+  - **Corrected 2026-12-17 (implementation-truth correction):** no served path records `cli` or `external`. The REST route records `api` for every HTTP caller, the CLI included, because a caller cannot assert where a release came from; only the GitHub `release` webhook (`github_release_webhook`) and the CI/CD pipeline detector (`cicd_pipeline`) set their own provenance. The enumeration above is retained as the column's type.
 - Auto-promotion, retrospective, and the `release.shipped` automation trigger all key off the single classified row — one write, many downstream readers.
 - The first release of a habitat is a known operational step (declare the type once); subsequent releases self-classify.
 - Re-classification (a release was misdetected as patch but was really minor) requires manual correction of the row plus re-running auto-promotion — out of scope for v0.24.0, surfaced as an audit-supported recovery action.

@@ -1904,7 +1904,7 @@ The v0.24.0 "Cadence" release makes release shipping a first-class automation tr
 
 ### Provider-Agnostic Trigger Seam
 
-All detectors converge on a single REST endpoint, `POST /triage/release-trigger`, which feeds the detect+activate seam. No provider-specific logic lives in the seam — GitHub release/webhook detectors, CI/CD pipeline completion, the CLI, and external callers all post the same `{ habitatId, version, releaseType?, detectedBy?, releaseNotes? }` body. The seam records the release, classifies its type, and runs activation.
+All detectors converge on a single REST endpoint, `POST /triage/release-trigger`, which feeds the detect+activate seam. No provider-specific logic lives in the seam — GitHub release/webhook detectors, CI/CD pipeline completion, the CLI, and external callers all post the same `{ habitatId, version, releaseType?, releaseNotes? }` body; the route records provenance `api` for every HTTP caller (the CLI included) because a caller cannot assert where a release came from, while the GitHub `release` webhook records `github_release_webhook` and the CI/CD pipeline detector records `cicd_pipeline`. The seam records the release, classifies its type, and runs activation.
 
 ### Classification
 
@@ -1936,7 +1936,7 @@ The activation loop is gated by two AND'd switches, both defaulting to on: the g
 | `api/src/services/releaseReconciliationService.ts` | Epoch freeze, per-group locked activation reconciliation, deferral dispositions, notification/retrospective projections |
 | `api/src/services/findingTriageLifecycle.ts` | Shared activation kernel (manual clears the gate; Release retains it and attributes to the Release); production write authority via `activateGroupWithClient` |
 | `api/src/routes/triage.ts` | `POST /triage/release-trigger`; manual `POST /triage/findings/:id/activate` (legacy `/promote` and state-shaped `PATCH` retired) |
-| `cli/src/commands/triage.ts` | `orcy triage release-trigger` CLI (sets `detectedBy: "cli"`) |
+| `cli/src/commands/triage.ts` | `orcy triage release-trigger` CLI (recorded as `api`, like every HTTP caller) |
 
 ## Learning Loop (v0.38)
 

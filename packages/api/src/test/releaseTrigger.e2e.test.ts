@@ -209,7 +209,12 @@ describe("REL-11: end-to-end release detection via real Fastify routes", () => {
     expect(res.statusCode).toBe(401);
   });
 
-  it('detectedBy is always "api" on REST trigger regardless of client body', async () => {
+  it.each([
+    ["cli", "v0.1.1"],
+    ["external", "v0.1.2"],
+    ["github_release_webhook", "v0.1.3"],
+    ["cicd_pipeline", "v0.1.4"],
+  ] as const)('detectedBy "%s" in body is ignored and stored as "api"', async (claimed, version) => {
     // Seed a prior release.
     await releaseTriggerService.detectAndActivate(habitatId, "v0.1.0", {
       releaseType: "minor",
@@ -223,14 +228,14 @@ describe("REL-11: end-to-end release detection via real Fastify routes", () => {
       url: "/api/triage/release-trigger",
       payload: {
         habitatId,
-        version: "v0.1.1",
-        detectedBy: "github_release_webhook", // should be ignored
+        version,
+        detectedBy: claimed, // should be ignored
       },
       headers: { authorization: `Bearer ${makeJwt()}` },
     });
 
     expect(res.statusCode).toBe(200);
-    const row = releaseRepo.findByHabitatAndVersion(habitatId, "0.1.1");
+    const row = releaseRepo.findByHabitatAndVersion(habitatId, version.slice(1));
     expect(row).not.toBeNull();
     expect(row!.detectedBy).toBe("api"); // forced by server
   });
