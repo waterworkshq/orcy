@@ -10,6 +10,7 @@ import {
   type PipelineEventRow,
   type PullRequestRow,
 } from "../../repositories/auditProjection/codeEvidence.js";
+import { pipelineEventUpdatedAt } from "../../repositories/pipelineEvent.js";
 import type { AuditProjectionCollector } from "./types.js";
 import {
   auditMetadata,
@@ -331,7 +332,7 @@ function projectPipelineEventRow(
   return {
     id: `pipeline_event:${row.id}`,
     habitatId: task.habitatId,
-    occurredAt: row.updatedAt ?? row.createdAt ?? "",
+    occurredAt: pipelineEventUpdatedAt(row.updatedAt, row.createdAt) ?? "",
     entity: { type: "pipeline_event", id: row.id, title: `${row.provider} ${row.runId}` },
     action: row.status,
     actor: normalized.actor,

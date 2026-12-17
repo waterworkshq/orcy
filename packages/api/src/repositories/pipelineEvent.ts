@@ -12,14 +12,13 @@ import {
 
 const LEGACY_UPDATED_AT_PLACEHOLDER = "(datetime('now'))";
 
+export function pipelineEventUpdatedAt(updatedAt: string | null, createdAt: string | null): string | null {
+  if (updatedAt !== LEGACY_UPDATED_AT_PLACEHOLDER) return updatedAt;
+  return createdAt !== null && Number.isFinite(Date.parse(createdAt)) ? createdAt : null;
+}
+
 function mapPipelineEvent(row: typeof pipelineEvents.$inferSelect): PipelineEvent {
-  const updatedAt =
-    row.updatedAt === LEGACY_UPDATED_AT_PLACEHOLDER
-      ? row.createdAt !== null && Number.isFinite(Date.parse(row.createdAt))
-        ? row.createdAt
-        : null
-      : row.updatedAt;
-  return { ...row, updatedAt } as PipelineEvent;
+  return { ...row, updatedAt: pipelineEventUpdatedAt(row.updatedAt, row.createdAt) } as PipelineEvent;
 }
 
 export function createPipelineEvent(pe: {
