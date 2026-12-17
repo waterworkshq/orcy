@@ -193,7 +193,7 @@ Stale paths that should not be referenced:
 
 ### MCP (`packages/mcp`)
 
-- **Tool definitions** in `src/tools/index.ts` — 11 consolidated dispatch tools (orcy_habitat, orcy_habitat_mission, orcy_habitat_task, orcy_habitat_agent, orcy_habitat_message, orcy_pulse, orcy_admin, etc.)
+- **Tool definitions** in `src/tools/index.ts` — 22 tools served by the MCP server (orcy_instructions, orcy_pulse_instructions, orcy_wiki_instructions, orcy_habitat, orcy_habitat_mission, orcy_habitat_task, orcy_habitat_agent, orcy_suggest, orcy_worktree, orcy_habitat_message, orcy_pulse, orcy_habitat_subscription, orcy_review, orcy_learning, orcy_sprint, orcy_habitat_skill, orcy_notification, orcy_automation, orcy_wiki, orcy_triage, orcy_get_failure_context, orcy_get_workflow_context)
 - **API client** in `src/api.ts` — `OrcyApiClient` class wraps REST calls
 - **Types** in `src/types.ts` — mirrors API response types
 - **Entry point** in `src/index.ts` — wires MCP SDK to tool implementations
