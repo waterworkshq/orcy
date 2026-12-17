@@ -621,7 +621,7 @@ orcy-install doctor
 ```
 
 It checks:
-- API server is reachable (ORCY_API_URL) and ready (a recovery-only API is reported as a failure)
+- API server is reachable (ORCY_API_URL) and ready (a recovery-only API is reported as a failure); its API probes give up after 10 seconds
 - Habitat UUID is valid
 - Agent is registered (ORCY_AGENT_ID)
 - API key is valid
