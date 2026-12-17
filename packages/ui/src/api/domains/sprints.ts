@@ -8,9 +8,10 @@ import type {
 } from "../../types/index.js";
 
 export const sprintsApi = {
-  list: (habitatId: string) => request<{ sprints: Sprint[] }>(`/habitats/${habitatId}/sprints`),
-  getActive: (habitatId: string) =>
-    request<{ sprint: Sprint | null }>(`/habitats/${habitatId}/sprints/active`),
+  list: (habitatId: string, signal?: AbortSignal) =>
+    request<{ sprints: Sprint[] }>(`/habitats/${habitatId}/sprints`, { signal }),
+  getActive: (habitatId: string, signal?: AbortSignal) =>
+    request<{ sprint: Sprint | null }>(`/habitats/${habitatId}/sprints/active`, { signal }),
   create: (habitatId: string, body: SprintCreateInput) =>
     request<{ sprint: Sprint }>(`/habitats/${habitatId}/sprints`, {
       method: "POST",

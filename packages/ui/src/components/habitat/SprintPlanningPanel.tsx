@@ -48,14 +48,14 @@ export function SprintPlanningPanel({ habitatId, onClose }: SprintPlanningPanelP
 
   const { data: sprintsData, isLoading } = useQuery({
     queryKey: queryKeys.sprints.list(habitatId),
-    queryFn: () => api.sprints.list(habitatId),
+    queryFn: ({ signal }) => api.sprints.list(habitatId, signal),
     enabled: !!habitatId,
     staleTime: 10_000,
   });
 
   const { data: activeData } = useQuery({
     queryKey: queryKeys.sprints.active(habitatId),
-    queryFn: () => api.sprints.getActive(habitatId),
+    queryFn: ({ signal }) => api.sprints.getActive(habitatId, signal),
     enabled: !!habitatId,
     staleTime: 30_000,
   });

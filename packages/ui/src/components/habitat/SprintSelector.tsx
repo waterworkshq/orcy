@@ -13,7 +13,7 @@ interface SprintSelectorProps {
 export function SprintSelector({ habitatId, onOpenPlanning }: SprintSelectorProps) {
   const { data } = useQuery({
     queryKey: queryKeys.sprints.active(habitatId),
-    queryFn: () => api.sprints.getActive(habitatId),
+    queryFn: ({ signal }) => api.sprints.getActive(habitatId, signal),
     enabled: !!habitatId,
     staleTime: 30_000,
   });
@@ -73,7 +73,7 @@ export function SprintSelector({ habitatId, onOpenPlanning }: SprintSelectorProp
 export function useActiveSprint(habitatId: string): Sprint | null | undefined {
   const { data } = useQuery({
     queryKey: queryKeys.sprints.active(habitatId),
-    queryFn: () => api.sprints.getActive(habitatId),
+    queryFn: ({ signal }) => api.sprints.getActive(habitatId, signal),
     enabled: !!habitatId,
     staleTime: 30_000,
   });
