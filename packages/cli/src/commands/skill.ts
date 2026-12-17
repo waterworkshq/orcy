@@ -5,8 +5,8 @@ import { reportUncertainWrite, writeFailureAndExit } from "../error-handler.js";
 
 /** Registers the `orcy skill` subcommands (get, refresh, contribute, signals) on the given {@link Command}. */
 export function registerSkillCommands(program: any) {
-  // Note: CLI uses "habitatId" for user-facing clarity.
-  // MCP/API layers use "boardId" for the same field — they map to the same UUID.
+  // Note: the CLI names this field "habitatId", as the API serves it.
+  // MCP tool inputs accept "boardId" as an alias for "habitatId".
   const skill = program.command("skill").description("Habitat dynamic skill operations");
 
   skill

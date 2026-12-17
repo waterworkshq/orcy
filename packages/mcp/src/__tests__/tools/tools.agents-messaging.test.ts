@@ -76,7 +76,7 @@ describe('message dispatch send', () => {
     const client = createMockClient();
     const mockMessage = {
       id: 'msg-1',
-      boardId: 'board-1',
+      habitatId: 'board-1',
       fromAgentId: 'agent-1',
       toAgentId: 'agent-2',
       taskId: null,
@@ -118,7 +118,7 @@ describe('message dispatch send', () => {
     client.listAgents.mockResolvedValue({ agents });
     const mockMessage = {
       id: 'msg-1',
-      boardId: 'board-1',
+      habitatId: 'board-1',
       fromAgentId: 'agent-1',
       toAgentId: 'agent-2',
       taskId: null,
@@ -181,7 +181,7 @@ describe('message dispatch send', () => {
     const client = createMockClient();
     const mockMessage = {
       id: 'msg-2',
-      boardId: 'board-1',
+      habitatId: 'board-1',
       fromAgentId: 'agent-1',
       toAgentId: 'agent-2',
       taskId: 'task-1',
@@ -218,7 +218,7 @@ describe('message dispatch get-messages', () => {
     const mockMessages = [
       {
         id: 'msg-1',
-        boardId: 'board-1',
+        habitatId: 'board-1',
         fromAgentId: 'agent-2',
         toAgentId: 'agent-1',
         taskId: null,
@@ -261,7 +261,7 @@ describe('message dispatch get-messages', () => {
     const mockMessages = [
       {
         id: 'msg-1',
-        boardId: 'board-1',
+        habitatId: 'board-1',
         fromAgentId: 'agent-999',
         toAgentId: 'agent-1',
         taskId: null,
