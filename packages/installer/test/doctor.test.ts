@@ -14,7 +14,7 @@ import fs from "node:fs";
 import path from "node:path";
 import "./helpers/setup.js";
 import { orcyHome, setExecHook } from "./helpers/setup.js";
-import { doctor } from "../src/doctor.js";
+import { doctor, DOCTOR_PROBE_TIMEOUT_MS } from "../src/doctor.js";
 
 describe("doctor liveness probe", () => {
   let logSpy: ReturnType<typeof vi.spyOn>;
@@ -115,6 +115,7 @@ describe("doctor liveness probe", () => {
   }
 
   it("times out a never-answering health probe and makes no readiness request", async () => {
+    expect(DOCTOR_PROBE_TIMEOUT_MS).toBe(10_000);
     const { output, calls } = await runProbe("hang-health", 50);
     expect(output).toContain("FAIL API health check timed out after 0.05 seconds");
     expect(calls).toHaveLength(1); expect(calls[0]).toContain("/health");
