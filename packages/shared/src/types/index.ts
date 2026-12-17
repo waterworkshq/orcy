@@ -36,6 +36,7 @@ export type {
 } from "./audit.js";
 
 export type { MissionStatus, MissionEventAction } from "./mission.js";
+export { MISSION_EVENT_ACTIONS } from "./mission.js";
 export type {
   Mission,
   MissionWithProgress,
@@ -65,6 +66,7 @@ export type {
 } from "./task.js";
 
 export type { ActorType, EventAction, PresenceType } from "./events.js";
+export { EVENT_ACTIONS } from "./events.js";
 export type { PresenceEntry, SSEEvent, PresenceEvent } from "./events.js";
 
 export type { AutoAssignStrategy } from "./settings.js";

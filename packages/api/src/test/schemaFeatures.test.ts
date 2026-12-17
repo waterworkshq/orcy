@@ -9,7 +9,6 @@ import {
 } from "../db/schema/index.js";
 import type {
   MissionStatus,
-  MissionEventAction,
   Mission,
   MissionWatcher,
   MissionEvent,
@@ -168,17 +167,10 @@ describe("Model Types: Mission Interface", () => {
 });
 
 describe("Model Types: MissionEvent Interface", () => {
-  it("MissionEventAction has correct values", () => {
-    const validActions: MissionEventAction[] = [
-      "created",
-      "updated",
-      "moved",
-      "status_changed",
-      "completed",
-      "deleted",
-      "dependency_resolved",
-    ];
-    expect(validActions).toHaveLength(7);
+  it("missionEvents action enum pins persisted members without duplicates", () => {
+    expect(missionEvents.action.enumValues.length).toBeGreaterThan(0);
+    expect(missionEvents.action.enumValues).toContain("status_changed");
+    expect(new Set(missionEvents.action.enumValues).size).toBe(missionEvents.action.enumValues.length);
   });
 
   it("MissionEvent interface compiles with correct shape", () => {

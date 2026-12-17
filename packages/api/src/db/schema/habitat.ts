@@ -29,6 +29,7 @@ import type {
   LifecycleSettings,
   WorkflowTemplateDefinition,
 } from "../../models/index.js";
+import { MISSION_EVENT_ACTIONS } from "@orcy/shared";
 import { teams } from "./user.js";
 import { users } from "./user.js";
 
@@ -176,23 +177,7 @@ export const missionEvents = sqliteTable(
     }).notNull(),
     actorId: text("actor_id").notNull(),
     action: text("action", {
-      enum: [
-        "created",
-        "updated",
-        "moved",
-        "status_changed",
-        "completed",
-        "deleted",
-        "dependency_resolved",
-        "code_evidence_linked",
-        "code_evidence_corrected",
-        "code_evidence_gap_reported",
-        "code_evidence_gap_resolved",
-        "code_evidence_marked_not_applicable",
-        "code_evidence_cleared_not_applicable",
-        "workflow_attached",
-        "workflow_detached",
-      ],
+      enum: MISSION_EVENT_ACTIONS,
     }).notNull(),
     fromColumnId: text("from_column_id"),
     toColumnId: text("to_column_id"),

@@ -25,23 +25,27 @@ export interface TaskTemplateEntry {
 /** Lifecycle states a {@link Mission} can occupy across its board. */
 export type MissionStatus = "not_started" | "in_progress" | "review" | "done" | "failed";
 
+/** Every discrete action recordable in a {@link MissionEvent} audit entry; single source for the {@link MissionEventAction} union and the Drizzle column enum. */
+export const MISSION_EVENT_ACTIONS = [
+  "created",
+  "updated",
+  "moved",
+  "status_changed",
+  "completed",
+  "deleted",
+  "dependency_resolved",
+  "code_evidence_linked",
+  "code_evidence_corrected",
+  "code_evidence_gap_reported",
+  "code_evidence_gap_resolved",
+  "code_evidence_marked_not_applicable",
+  "code_evidence_cleared_not_applicable",
+  "workflow_attached",
+  "workflow_detached",
+] as const;
+
 /** Discrete actions recordable in a {@link MissionEvent} audit entry. */
-export type MissionEventAction =
-  | "created"
-  | "updated"
-  | "moved"
-  | "status_changed"
-  | "completed"
-  | "deleted"
-  | "dependency_resolved"
-  | "code_evidence_linked"
-  | "code_evidence_corrected"
-  | "code_evidence_gap_reported"
-  | "code_evidence_gap_resolved"
-  | "code_evidence_marked_not_applicable"
-  | "code_evidence_cleared_not_applicable"
-  | "workflow_attached"
-  | "workflow_detached";
+export type MissionEventAction = (typeof MISSION_EVENT_ACTIONS)[number];
 
 /** A single unit of tracked work within a habitat, including dependencies, SLA, and effort accounting. */
 export interface Mission {
