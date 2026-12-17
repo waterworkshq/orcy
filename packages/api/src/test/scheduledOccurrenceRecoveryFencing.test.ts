@@ -243,14 +243,13 @@ describe("createRecoveryWorkerId — real cross-process fencing (T9B-01)", () =>
       expect(workerMessage.pid).toBeDefined();
       expect(workerMessage.pid).not.toBe(process.pid);
 
-      // The worker's id CONTAINS its pid (the load-bearing T9B-01 claim:
-      // the id is process-distinct via the pid prefix). The parent's OWN id
-      // would contain the parent's pid (different).
-      expect(workerMessage.id).toContain(String(workerMessage.pid));
+      // Pid is the second field from the right; whole-id search false-positives on suffix digits.
+      const pidField = (id: string) => id.split("-").at(-2);
+      expect(pidField(workerMessage.id!)).toBe(String(workerMessage.pid));
       const parentId = createRecoveryWorkerId();
-      expect(parentId).toContain(String(process.pid));
+      expect(pidField(parentId)).toBe(String(process.pid));
       expect(parentId).not.toBe(workerMessage.id); // uuid suffix guarantees uniqueness too.
-      expect(parentId).not.toContain(String(workerMessage.pid)); // distinct pid prefixes.
+      expect(pidField(parentId)).not.toBe(pidField(workerMessage.id!)); // distinct pid fields.
 
       // TERMINAL PROOF (not message-based): the worker must have exited
       // cleanly on its own — bounded wait, true exit code asserted. This is

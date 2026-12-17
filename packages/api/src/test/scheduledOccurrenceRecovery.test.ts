@@ -1880,11 +1880,21 @@ describe("createRecoveryWorkerId + startOccurrenceLeaseRecoveryWorker — T9B-01
     // calls even on the same host+pid.
     expect(ids.size).toBe(100);
 
-    // Each id has the documented shape: hostname-pid-uuidSuffix.
+    // Shape: hostname-pid-uuidSuffix; pid is the second field from the right.
     const sample = createRecoveryWorkerId();
     const parts = sample.split("-");
     expect(parts.length).toBeGreaterThanOrEqual(3);
-    expect(sample).toContain(String(process.pid));
+    expect(parts.at(-2)).toBe(String(process.pid));
+    expect(parts.at(-1)).toMatch(/^[0-9a-f]{8}$/);
+  });
+
+  it("pid field from the right distinguishes workers despite suffix digits", () => {
+    const pidField = (id: string) => id.split("-").at(-2);
+    expect(pidField("runnervm5g69j-6254-00f56277")).not.toBe("6277"); // recorded CI false positive
+    expect(pidField("my-host-42-1234-abcd1234")).toBe("1234"); // hyphenated hostname, read from the right
+    expect(() =>
+      expect(pidField("host-a-1234-11111111")).not.toBe(pidField("host-b-1234-22222222")),
+    ).toThrow();
   });
 
   it("startOccurrenceLeaseRecoveryWorker reuses the explicit lease owner across ticks", () => {
