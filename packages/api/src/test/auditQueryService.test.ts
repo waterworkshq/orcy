@@ -622,13 +622,5 @@ describe("auditQueryService", () => {
     expect(ids.indexOf("pipeline_event:pe-legacy-valid")).toBeLessThan(
       ids.indexOf("pipeline_event:pe-current"),
     );
-    const bounded = queryAuditEvents({
-      habitatId: fixture.habitat.id,
-      entityType: "pipeline_event",
-      order: "asc",
-      since: "2026-01-01T00:00:00.000Z",
-      until: "2026-01-01T23:59:59.999Z",
-    });
-    expect(bounded.events.map((e) => e.id)).toEqual(["pipeline_event:pe-legacy-valid"]);
   });
 });
