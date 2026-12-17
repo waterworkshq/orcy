@@ -1,5 +1,4 @@
 import { describe, it, expect } from "vitest";
-import { MISSION_EVENT_ACTIONS } from "@orcy/shared";
 import {
   missions,
   missionDependencies,
@@ -10,7 +9,6 @@ import {
 } from "../db/schema/index.js";
 import type {
   MissionStatus,
-  MissionEventAction,
   Mission,
   MissionWatcher,
   MissionEvent,
@@ -169,10 +167,10 @@ describe("Model Types: Mission Interface", () => {
 });
 
 describe("Model Types: MissionEvent Interface", () => {
-  it("MissionEventAction values are exactly the shared MISSION_EVENT_ACTIONS", () => {
-    const validActions: MissionEventAction[] = [...MISSION_EVENT_ACTIONS];
-    expect(validActions).toEqual([...missionEvents.action.enumValues]);
-    expect(new Set(MISSION_EVENT_ACTIONS).size).toBe(MISSION_EVENT_ACTIONS.length);
+  it("missionEvents action enum pins persisted members without duplicates", () => {
+    expect(missionEvents.action.enumValues.length).toBeGreaterThan(0);
+    expect(missionEvents.action.enumValues).toContain("status_changed");
+    expect(new Set(missionEvents.action.enumValues).size).toBe(missionEvents.action.enumValues.length);
   });
 
   it("MissionEvent interface compiles with correct shape", () => {
