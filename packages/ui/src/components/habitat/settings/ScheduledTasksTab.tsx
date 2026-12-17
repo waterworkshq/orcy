@@ -187,9 +187,13 @@ function ScheduledTasksView({ habitatId, credential }: ScheduledTasksTabProps & 
         />
       ) : (
         <>
-          {scheduledTasksError && !scheduledTasksData && (
+          {scheduledTasksError && (
             <div role="alert" className="rounded border border-border p-3 text-sm space-y-2">
-              <p>Scheduled tasks unavailable.</p>
+              <p>
+                {scheduledTasksData
+                  ? 'Could not refresh scheduled tasks. Showing last loaded tasks; they may be out of date.'
+                  : 'Scheduled tasks unavailable.'}
+              </p>
               <Button onClick={() => void retryScheduledTasks()}>Retry scheduled tasks</Button>
             </div>
           )}

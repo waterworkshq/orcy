@@ -207,9 +207,13 @@ export function ReviewRulesTab({ habitatId }: ReviewRulesTabProps) {
         )}
       </div>
 
-      {rulesError && !rules && (
+      {rulesError && (
         <div role="alert" className="rounded border border-border p-3 text-sm space-y-2">
-          <p>Review rules unavailable.</p>
+          <p>
+            {rules
+              ? "Could not refresh review rules. Showing last loaded rules; they may be out of date."
+              : "Review rules unavailable."}
+          </p>
           <Button onClick={() => void retryRules()}>Retry review rules</Button>
         </div>
       )}

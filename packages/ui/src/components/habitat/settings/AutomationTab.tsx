@@ -205,14 +205,20 @@ export const AutomationTab = forwardRef<AutomationTabHandle, AutomationTabProps>
           </p>
         </div>
 
-        {isLoading ? (
-          <p className="text-xs text-muted-foreground py-4 text-center">Loading...</p>
-        ) : rulesError && !rules ? (
+        {rulesError && (
           <div role="alert" className="rounded border border-border p-3 text-sm space-y-2">
-            <p>Automation rules unavailable.</p>
+            <p>
+              {rules
+                ? "Could not refresh automation rules. Showing last loaded rules; they may be out of date."
+                : "Automation rules unavailable."}
+            </p>
             <Button onClick={() => void retryRules()}>Retry automation rules</Button>
           </div>
-        ) : (
+        )}
+
+        {isLoading ? (
+          <p className="text-xs text-muted-foreground py-4 text-center">Loading...</p>
+        ) : rulesError && !rules ? null : (
           <>
             <div className="border border-border rounded-lg p-3 space-y-3">
               <h3 className="text-sm font-headline font-bold uppercase tracking-wide">

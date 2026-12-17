@@ -1,7 +1,7 @@
 import "@testing-library/jest-dom/vitest";
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ReviewRulesTab } from "./ReviewRulesTab.js";
 import { ChatIntegrationsTab } from "./ChatIntegrationsTab.js";
@@ -19,6 +19,7 @@ interface TabCase {
   controlName: RegExp;
   loadingText: string;
   unavailablePattern: RegExp;
+  staleText: string;
   retryName: RegExp;
 }
 
@@ -53,6 +54,7 @@ const TABS: TabCase[] = [
     controlName: /add rule/i,
     loadingText: "Loading review rules...",
     unavailablePattern: /review rules unavailable/i,
+    staleText: "Could not refresh review rules. Showing last loaded rules; they may be out of date.",
     retryName: /retry review rules/i,
   },
   {
@@ -79,6 +81,8 @@ const TABS: TabCase[] = [
     controlName: /add integration/i,
     loadingText: "Loading...",
     unavailablePattern: /chat integrations unavailable/i,
+    staleText:
+      "Could not refresh chat integrations. Showing last loaded integrations; they may be out of date.",
     retryName: /retry chat integrations/i,
   },
   {
@@ -107,6 +111,8 @@ const TABS: TabCase[] = [
     controlName: /^create$/i,
     loadingText: "Loading...",
     unavailablePattern: /automation rules unavailable/i,
+    staleText:
+      "Could not refresh automation rules. Showing last loaded rules; they may be out of date.",
     retryName: /retry automation rules/i,
   },
   {
@@ -150,7 +156,8 @@ const TABS: TabCase[] = [
     controlName: /add scheduled task/i,
     loadingText: "Loading scheduled tasks...",
     unavailablePattern: /scheduled tasks unavailable/i,
-    retryName: /retry scheduled tasks/i,
+    staleText: "Could not refresh scheduled tasks. Showing last loaded tasks; they may be out of date.",
+    retryName: /^retry scheduled tasks$/i,
   },
 ];
 
@@ -159,6 +166,7 @@ let releasePending: (() => void) | null = null;
 function mountTab(renderTab: () => React.ReactElement) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(<QueryClientProvider client={client}>{renderTab()}</QueryClientProvider>);
+  return client;
 }
 
 function stubListFetch(endpoint: string, responder: () => Response | Promise<Response>) {
@@ -199,6 +207,32 @@ describe.each(TABS)("$name read feedback", (tab) => {
     expect(await screen.findByText(tab.rowText)).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: tab.controlName })).toBeInTheDocument();
+  });
+
+  it("keeps rows and actions with a stale-refresh notice when a later refetch fails, then clears it on retry", async () => {
+    let fail = false;
+    stubListFetch(tab.endpoint, () =>
+      fail
+        ? new Response(JSON.stringify({ error: "unavailable" }), { status: 503 })
+        : Response.json(tab.rowsPayload),
+    );
+    const client = mountTab(tab.renderTab);
+
+    expect(await screen.findByText(tab.rowText)).toBeInTheDocument();
+
+    fail = true;
+    await act(async () => {
+      await client.invalidateQueries();
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent(tab.staleText);
+    expect(screen.queryByText(tab.unavailablePattern)).not.toBeInTheDocument();
+    expect(screen.getByText(tab.rowText)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: tab.controlName })).toBeInTheDocument();
+
+    fail = false;
+    fireEvent.click(screen.getByRole("button", { name: tab.retryName }));
+    await vi.waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+    expect(screen.getByText(tab.rowText)).toBeInTheDocument();
   });
 
   it("recovers to the genuine empty state after retry succeeds with empty data", async () => {
