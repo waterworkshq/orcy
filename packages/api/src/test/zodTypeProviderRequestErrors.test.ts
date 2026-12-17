@@ -53,9 +53,6 @@ describe("test-local route with the real compilers and the application's error h
     app.get("/plain", {
       schema: { response: { 200: z.object({ a: z.string(), extra: z.string().optional() }) } },
     }, async () => ({ a: "x", extra: "y", dropped: 1 }));
-    app.get("/transform", {
-      schema: { response: { 200: z.object({ a: z.string().transform((s) => `${s}!`) }) } },
-    }, async () => ({ a: "x" }));
     await app.ready();
   });
 
@@ -74,8 +71,27 @@ describe("test-local route with the real compilers and the application's error h
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ a: "x", extra: "y" });
   });
+});
 
-  it("refuses a response schema carrying .transform() with 500 on this major", async () => {
+// Isolated on its own instance so a setup-time serializer rejection on a
+// future major fails only this case, not the shared beforeAll above.
+describe("response schema carrying .transform()", () => {
+  let app: FastifyInstance;
+
+  beforeAll(async () => {
+    app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
+    app.setValidatorCompiler(validatorCompiler);
+    app.setSerializerCompiler(serializerCompiler);
+    await registerErrorHandler(app);
+    app.get("/transform", {
+      schema: { response: { 200: z.object({ a: z.string().transform((s) => `${s}!`) }) } },
+    }, async () => ({ a: "x" }));
+    await app.ready();
+  });
+
+  afterAll(async () => { await app.close(); });
+
+  it("is refused with 500 on this major", async () => {
     const res = await app.inject({ method: "GET", url: "/transform" });
     expect(res.statusCode).toBe(500);
   });
