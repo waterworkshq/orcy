@@ -1,6 +1,6 @@
 import { api } from "../client.js";
 import { SIGNAL_TYPES } from "@orcy/shared";
-import { reportUncertainWrite } from "../error-handler.js";
+import { reportUncertainWrite, writeFailureAndExit } from "../error-handler.js";
 
 /** Alias of {@link SIGNAL_TYPES} typed as a readonly string array for CLI validation use. */
 const VALID_SIGNAL_TYPES: readonly string[] = SIGNAL_TYPES;
@@ -22,8 +22,7 @@ export function registerPulseCommands(program: any) {
     .option("--habitat <habitatId>", "Post to habitat board instead of mission")
     .action(async (missionId: string | undefined, options: any) => {
       if (!VALID_SIGNAL_TYPES.includes(options.type)) {
-        console.error(`Invalid signal type. Must be one of: ${VALID_SIGNAL_TYPES.join(", ")}`);
-        process.exit(1);
+        writeFailureAndExit(`Invalid signal type. Must be one of: ${VALID_SIGNAL_TYPES.join(", ")}`);
       }
 
       const body: Record<string, any> = {
@@ -43,13 +42,11 @@ export function registerPulseCommands(program: any) {
           const result = await api.post<any>(`/api/missions/${missionId}/pulse`, body);
           console.log(JSON.stringify(result, null, 2));
         } else {
-          console.error("Provide a missionId or use --habitat <habitatId>");
-          process.exit(1);
+          writeFailureAndExit("Provide a missionId or use --habitat <habitatId>");
         }
       } catch (err: any) {
         if (reportUncertainWrite(err)) return;
-        console.error(`Failed to post signal: ${err.message}`);
-        process.exit(1);
+        writeFailureAndExit(`Failed to post signal: ${err.message}`);
       }
     });
 
@@ -62,8 +59,7 @@ export function registerPulseCommands(program: any) {
     .option("--limit <n>", "Max signals", "20")
     .action(async (missionId: string | undefined, options: any) => {
       if (options.type && !VALID_SIGNAL_TYPES.includes(options.type)) {
-        console.error(`Invalid signal type. Must be one of: ${VALID_SIGNAL_TYPES.join(", ")}`);
-        process.exit(1);
+        writeFailureAndExit(`Invalid signal type. Must be one of: ${VALID_SIGNAL_TYPES.join(", ")}`);
       }
       const params = new URLSearchParams();
       if (options.type) params.set("signalType", options.type);
@@ -84,12 +80,10 @@ export function registerPulseCommands(program: any) {
           );
           console.log(JSON.stringify(result, null, 2));
         } else {
-          console.error("Provide a missionId or use --habitat <habitatId>");
-          process.exit(1);
+          writeFailureAndExit("Provide a missionId or use --habitat <habitatId>");
         }
       } catch (err: any) {
-        console.error(`Failed to list signals: ${err.message}`);
-        process.exit(1);
+        writeFailureAndExit(`Failed to list signals: ${err.message}`);
       }
     });
 
@@ -100,8 +94,7 @@ export function registerPulseCommands(program: any) {
     .option("--limit <n>", "Max signals", "20")
     .action(async (options: any) => {
       if (options.type && !VALID_SIGNAL_TYPES.includes(options.type)) {
-        console.error(`Invalid signal type. Must be one of: ${VALID_SIGNAL_TYPES.join(", ")}`);
-        process.exit(1);
+        writeFailureAndExit(`Invalid signal type. Must be one of: ${VALID_SIGNAL_TYPES.join(", ")}`);
       }
       const params = new URLSearchParams();
       if (options.type) params.set("signalType", options.type);
@@ -112,8 +105,7 @@ export function registerPulseCommands(program: any) {
         const result = await api.get<any>(`/api/pulse/inbox${query ? `?${query}` : ""}`);
         console.log(JSON.stringify(result, null, 2));
       } catch (err: any) {
-        console.error(`Failed to fetch inbox: ${err.message}`);
-        process.exit(1);
+        writeFailureAndExit(`Failed to fetch inbox: ${err.message}`);
       }
     });
 
@@ -137,8 +129,7 @@ export function registerPulseCommands(program: any) {
         );
         console.log(JSON.stringify(result, null, 2));
       } catch (err: any) {
-        console.error(`Failed to list insights: ${err.message}`);
-        process.exit(1);
+        writeFailureAndExit(`Failed to list insights: ${err.message}`);
       }
     });
 
@@ -161,8 +152,7 @@ export function registerPulseCommands(program: any) {
         console.log(JSON.stringify(result, null, 2));
       } catch (err: any) {
         if (reportUncertainWrite(err)) return;
-        console.error(`Failed to promote insight: ${err.message}`);
-        process.exit(1);
+        writeFailureAndExit(`Failed to promote insight: ${err.message}`);
       }
     });
 
@@ -179,8 +169,7 @@ export function registerPulseCommands(program: any) {
         console.log(JSON.stringify(result, null, 2));
       } catch (err: any) {
         if (reportUncertainWrite(err)) return;
-        console.error(`Failed to deactivate insight: ${err.message}`);
-        process.exit(1);
+        writeFailureAndExit(`Failed to deactivate insight: ${err.message}`);
       }
     });
 }
