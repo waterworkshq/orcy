@@ -434,7 +434,7 @@ Output:
 
 Modify task METADATA fields — title, description, priority, requiredDomain, requiredCapabilities, estimatedMinutes — with optimistic locking via `version`. For lifecycle changes prefer the dedicated actions (`claim`, `start`, `submit`, `complete`, `release`, `retry`, `fail`); as a supported alias, `update` with `status` dispatches to those same lifecycle endpoints: `in_progress`/`submitted`/`failed` forward your `executionToken`, `done` routes to the gated complete, and `approved` delegates to the reviewer-authorized `POST /tasks/:id/approve` (token-free; a pending row alone never approves, and assignee self-review is refused). The raw task PATCH endpoint accepts no `status` — the alias routes to separate endpoints and does not widen PATCH.
 
-Keep `status` and metadata edits in separate `update` calls — the status branch returns before any metadata is applied.
+Keep `status` and metadata edits in separate `update` calls: combining `status` with Task metadata, `version` or a Subtask field is a tool error before any request, and an unsupported `status` (anything other than `in_progress`, `submitted`, `approved`, `done` or `failed`) is a tool error.
 
 ```
 orcy_habitat_task({ action: "update", taskId: "uuid", title: "Updated title", priority: "high", version: 3 })
