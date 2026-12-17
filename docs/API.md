@@ -168,7 +168,7 @@ Handler-side validation (`safeParse` / `flatten()`) returns `details` with `fiel
 }
 ```
 
-Routes that declare Fastify `schema` validation (`fastify-type-provider-zod` 5.x) return `details` as an array of Fastify validation error items. Each item has `keyword` (the Zod 4 issue code, such as `invalid_format`, `invalid_type`, `too_small`, `unrecognized_keys`, or `invalid_union`), `instancePath`, `schemaPath`, `message`, and `params` (remaining Zod 4 issue fields spread directly into `params`, without a nested `params.issue` wrapper; format errors include `origin`, `format`, and `pattern`):
+Routes that declare Fastify `schema` validation (`fastify-type-provider-zod` 7.x) return `details` as an array of Fastify validation error items. Each item has `keyword` (the Zod 4 issue code, such as `invalid_format`, `invalid_type`, `too_small`, `unrecognized_keys`, or `invalid_union`), `instancePath`, `schemaPath`, `message`, and `params` (remaining Zod 4 issue fields spread directly into `params`, without a nested `params.issue` wrapper; format errors include `origin`, `format`, and `pattern`):
 
 ```json
 {

@@ -1,41 +1,36 @@
 import { describe, it, expectTypeOf } from 'vitest';
-import type { FastifyTypeProvider } from 'fastify';
+import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 
 /**
- * Compile-time smoke test: verify that a custom Zod type provider
+ * Compile-time smoke test: verify that the package's Zod type provider
  * correctly infers request.body / request.query / request.params types.
  *
- * This mirrors the setup in src/index.ts and the pilot routes in
- * src/routes/tasks/crud.ts and src/routes/missions.ts.
+ * The compilers this type describes are installed in src/httpApp.ts
+ * (lines 562 and 563: setValidatorCompiler / setSerializerCompiler).
  */
-
-interface ZodSchemaTypeProvider extends FastifyTypeProvider {
-  validator: this['schema'] extends z.ZodType ? z.infer<this['schema']> : unknown;
-  serializer: this['schema'] extends z.ZodType ? z.infer<this['schema']> : unknown;
-}
 
 describe('ZodTypeProvider compile-time types', () => {
   it('infers body from Zod schema', () => {
     const bodySchema = z.object({ title: z.string(), priority: z.enum(['low', 'medium', 'high']) });
-    type InferredBody = (ZodSchemaTypeProvider & { schema: typeof bodySchema })['validator'];
+    type InferredBody = (ZodTypeProvider & { schema: typeof bodySchema })['validator'];
     expectTypeOf<InferredBody>().toEqualTypeOf<{ title: string; priority: 'low' | 'medium' | 'high' }>();
   });
 
   it('infers query from Zod schema', () => {
     const querySchema = z.object({ limit: z.number().optional(), offset: z.number().optional() });
-    type InferredQuery = (ZodSchemaTypeProvider & { schema: typeof querySchema })['validator'];
+    type InferredQuery = (ZodTypeProvider & { schema: typeof querySchema })['validator'];
     expectTypeOf<InferredQuery>().toEqualTypeOf<{ limit?: number; offset?: number }>();
   });
 
   it('infers params from Zod schema', () => {
     const paramsSchema = z.object({ id: z.string() });
-    type InferredParams = (ZodSchemaTypeProvider & { schema: typeof paramsSchema })['validator'];
+    type InferredParams = (ZodTypeProvider & { schema: typeof paramsSchema })['validator'];
     expectTypeOf<InferredParams>().toEqualTypeOf<{ id: string }>();
   });
 
   it('falls back to unknown for non-Zod schemas', () => {
-    type Inferred = (ZodSchemaTypeProvider & { schema: string })['validator'];
+    type Inferred = (ZodTypeProvider & { schema: string })['validator'];
     expectTypeOf<Inferred>().toEqualTypeOf<unknown>();
   });
 });
