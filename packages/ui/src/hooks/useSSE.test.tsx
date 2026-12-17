@@ -3,6 +3,7 @@ import { renderHook, waitFor, act } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React from "react";
 import { projectSSEServerEvent } from "../sse/registry.js";
+import { registerSessionExpirationRecovery } from "../api/transport.js";
 import { useSSE } from "./useSSE.js";
 
 vi.mock("../sse/registry.js", { spy: true });
@@ -79,6 +80,8 @@ describe("useSSE", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
+    registerSessionExpirationRecovery(null);
     vi.unstubAllGlobals();
   });
 
@@ -204,6 +207,59 @@ describe("useSSE", () => {
     const streamUrls = instances.map((i) => i.url);
     expect(streamUrls.every((u) => !u.includes("/habitats/A/"))).toBe(true);
     expect(streamUrls.some((u) => u.includes("/habitats/B/"))).toBe(true);
+  });
+
+  function stubRecovery(isActive: () => boolean = () => true) {
+    const retireSession = vi.fn();
+    registerSessionExpirationRecovery({ captureSession: () => isActive, retireSession });
+    return retireSession;
+  }
+
+  const expired401 = () =>
+    Promise.resolve({ ok: false, status: 401, json: async () => ({ code: "TOKEN_EXPIRED" }) });
+
+  it("retires the active session on stream-token TOKEN_EXPIRED without installing a stream or reconnecting", async () => {
+    vi.useFakeTimers();
+    const retireSession = stubRecovery();
+    vi.stubGlobal("localStorage", { getItem: vi.fn(() => "expired") });
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(expired401));
+    renderHook(() => useSSE("b1"), { wrapper });
+    await act(() => vi.advanceTimersByTimeAsync(60000));
+    expect({
+      retired: retireSession.mock.calls.length,
+      streams: instances.map((i) => i.url),
+      tokenRequests: vi.mocked(fetch).mock.calls.length,
+    }).toEqual({ retired: 1, streams: [], tokenRequests: 1 });
+  });
+
+  it("does not retire a newer session when a replaced session's token request answers TOKEN_EXPIRED", async () => {
+    let active = true;
+    const retireSession = stubRecovery(() => active);
+    vi.stubGlobal("localStorage", { getItem: vi.fn(() => "old") });
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(() => {
+      active = false;
+      return expired401();
+    }));
+    renderHook(() => useSSE("b1"), { wrapper });
+    await act(async () => { await Promise.resolve(); });
+    expect(retireSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["another 401 code", () => Promise.resolve({ ok: false, status: 401, json: async () => ({ code: "UNAUTHORIZED" }) })],
+    ["a network failure", () => Promise.reject(new TypeError("offline"))],
+  ])("keeps today's unauthenticated stream and reconnect for %s", async (_label, respond) => {
+    vi.useFakeTimers();
+    const retireSession = stubRecovery();
+    vi.stubGlobal("localStorage", { getItem: vi.fn(() => "token") });
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(respond));
+    renderHook(() => useSSE("b1"), { wrapper });
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(instances.map((i) => i.url)).toEqual(["/sse/habitats/b1/stream"]);
+    act(() => instances[0].fireError());
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    expect(instances).toHaveLength(2);
+    expect(retireSession).not.toHaveBeenCalled();
   });
 
   it("keeps the route for a queued retired-stream deletion and navigates for a current deletion", async () => {
