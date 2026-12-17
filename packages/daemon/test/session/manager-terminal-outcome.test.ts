@@ -246,6 +246,7 @@ describe("SessionManager terminal outcomes", () => {
     updateSessionMock.mockRejectedValueOnce(cause).mockRejectedValueOnce(new Error("api down"));
     manager = build({ terminalIntents: {} });
 
+    vi.mocked(terminateProcess).mockClear();
     await expect(start()).rejects.toBe(cause);
 
     expect(terminateProcess).toHaveBeenCalledWith(child);
