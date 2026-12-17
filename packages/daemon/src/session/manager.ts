@@ -182,6 +182,7 @@ export class SessionManager implements ISessionManager {
       });
     }
 
+    let launched = false;
     try {
       const spawned = spawnCli(
         agentType,
@@ -206,6 +207,7 @@ export class SessionManager implements ISessionManager {
       this.children.set(sessionId, spawned.child);
 
       if (daemonSessionId) {
+        launched = true;
         await this.sessionUpdater.updateSession(daemonSessionId, {
           status: "running",
           pid: spawned.pid,
@@ -220,10 +222,11 @@ export class SessionManager implements ISessionManager {
         this.children.delete(sessionId);
       }
       if (daemonSessionId) {
+        const message = err instanceof Error ? err.message : String(err);
         await this.settleStartFailure(
           daemonSessionId,
           claim,
-          err instanceof Error ? err.message : String(err),
+          launched ? `Session start failed after launch: ${message}` : message,
         );
       }
       this.sessions.delete(sessionId);
