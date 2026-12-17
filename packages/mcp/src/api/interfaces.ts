@@ -21,6 +21,7 @@ import type {
   WikiPageVersion,
   WikiPageLink,
   WikiCoverageMarker,
+  SignalType,
 } from "@orcy/shared";
 import type {
   ClaimTaskResponse,
@@ -727,7 +728,7 @@ export interface AuditClient {
 }
 
 export interface InsightListFilters {
-  signalType?: string;
+  signalType?: SignalType;
   isActive?: boolean;
   limit?: number;
   offset?: number;

@@ -11,7 +11,7 @@ describe('admin dispatch list-webhooks', () => {
     const mockWebhooks = [
       {
         id: 'wh-1',
-        boardId: 'board-1',
+        habitatId: 'board-1',
         name: 'Slack Notifier',
         url: 'https://hooks.slack.com/test',
         events: ['task.created', 'task.completed'],
@@ -46,7 +46,7 @@ describe('admin dispatch create-webhook', () => {
     const client = createMockClient();
     const mockWebhook = {
       id: 'wh-1',
-      boardId: 'board-1',
+      habitatId: 'board-1',
       name: 'Discord Notifier',
       url: 'https://discord.com/api/webhooks/test',
       events: ['task.submitted'],
@@ -80,7 +80,7 @@ describe('admin dispatch create-webhook', () => {
     const client = createMockClient();
     const mockWebhook = {
       id: 'wh-2',
-      boardId: 'board-1',
+      habitatId: 'board-1',
       name: 'Standard Hook',
       url: 'https://example.com/hook',
       events: ['task.created'],

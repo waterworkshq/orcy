@@ -159,7 +159,7 @@ export type PulseScope = "mission" | "habitat";
 export interface Pulse {
   id: string;
   missionId: string | null;
-  boardId: string;
+  habitatId: string;
   scope: PulseScope;
   fromType: "human" | "agent" | "system";
   fromId: string;
@@ -193,7 +193,7 @@ export interface PulseDigest {
 
 export interface ProjectInsight {
   id: string;
-  boardId: string;
+  habitatId: string;
   sourcePulseId: string | null;
   sourceMission: string | null;
   signalType: SignalType;
@@ -219,7 +219,7 @@ export interface ListPulsesResponse {
 
 export interface AgentMessage {
   id: string;
-  boardId: string;
+  habitatId: string;
   fromAgentId: string;
   toAgentId: string;
   taskId: string | null;
@@ -243,7 +243,7 @@ export interface ListMessagesResponse {
 
 export interface Webhook {
   id: string;
-  boardId: string;
+  habitatId: string;
   name: string;
   url: string;
   events: string[];

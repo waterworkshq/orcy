@@ -9,7 +9,8 @@
   },
   "files": [
     "src/__tests__/habitatMaskingContract.test.ts",
-    "src/__tests__/insightsClientTypes.test.ts"
+    "src/__tests__/insightsClientTypes.test.ts",
+    "src/__tests__/responseHabitatIdTypes.test.ts"
   ],
   "include": ["src/**/*"],
   "exclude": ["node_modules", "dist", "src/**/*.test.ts"]
