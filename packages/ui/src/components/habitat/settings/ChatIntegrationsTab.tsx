@@ -124,9 +124,13 @@ export function ChatIntegrationsTab({ habitatId }: ChatIntegrationsTabProps) {
         />
       ) : (
         <>
-          {chatError && !chatIntegrations && (
+          {chatError && (
             <div role="alert" className="rounded border border-border p-3 text-sm space-y-2">
-              <p>Chat integrations unavailable.</p>
+              <p>
+                {chatIntegrations
+                  ? 'Could not refresh chat integrations. Showing last loaded integrations; they may be out of date.'
+                  : 'Chat integrations unavailable.'}
+              </p>
               <Button onClick={() => void retryChatIntegrations()}>Retry chat integrations</Button>
             </div>
           )}
