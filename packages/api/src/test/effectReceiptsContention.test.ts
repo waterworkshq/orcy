@@ -129,6 +129,7 @@ describe("T2 contention (S-6 vehicle: forked better-sqlite3 workers)", () => {
 
   afterEach(async () => {
     for (const cancel of pendingCancels) cancel();
+    pendingCancels.length = 0;
     for (const child of forkedChildren) {
       if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
     }
@@ -379,6 +380,10 @@ describe("T2 contention (S-6 vehicle: forked better-sqlite3 workers)", () => {
     await w.ready;
     w.go();
     await expect(w.result).rejects.toThrow(/after GO/);
+    // Never sent GO: still alive at test end, so afterEach's SIGKILL/reap path
+    // is exercised for a live child and the afterAll liveness check is non-vacuous.
+    expect(stuck.child.exitCode).toBeNull();
+    expect(stuck.child.signalCode).toBeNull();
   }, 15_000);
 
   it("worker exiting before READY rejects the readiness wait with the phase in the message", async () => {
