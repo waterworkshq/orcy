@@ -86,7 +86,12 @@ function forkWorker(args: string[]): {
     stdio: ["pipe", "pipe", "pipe", "ipc"],
   });
   forkedChildren.push(child);
+  child.stdout?.resume();
   child.stderr?.on("data", (c: Buffer) => console.warn("[worker stderr]:", c.toString()));
+  let rejectChildFailure!: (reason?: unknown) => void;
+  const childFailure = new Promise<never>((_, reject) => { rejectChildFailure = reject; });
+  childFailure.catch(() => {});
+  child.on("error", rejectChildFailure);
   const ready = phaseWait(
     child,
     (msg) => (msg?.type === "READY" ? true : null),
@@ -102,7 +107,21 @@ function forkWorker(args: string[]): {
       : `worker exited before RESULT, GO never sent (code=${code}, signal=${signal})`,
     "worker wait cancelled before RESULT",
   );
-  return { child, ready, result, go: () => { goSent = true; child.send({ type: "GO" }); } };
+  const guardedReady = Promise.race([ready, childFailure]);
+  const guardedResult = Promise.race([result, childFailure]);
+  guardedReady.catch(() => {});
+  guardedResult.catch(() => {});
+  return {
+    child, ready: guardedReady, result: guardedResult,
+    go: () => {
+      goSent = true;
+      if (!child.connected) {
+        rejectChildFailure(new Error("failed to send GO: IPC channel closed"));
+        return;
+      }
+      child.send({ type: "GO" }, (error) => { if (error) rejectChildFailure(error); });
+    },
+  };
 }
 
 async function reapBounded(child: ChildProcess, timeoutMs = 5_000): Promise<void> {
