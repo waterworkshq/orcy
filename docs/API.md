@@ -1627,7 +1627,7 @@ For older Task-bearing applications made with `attemptKey`, retry using the orig
 }
 ```
 
-`workflow` is the new Mission's Workflow on a new publication (`201`) — `null` when the template defines no Workflow. On a supported replay (`200`) it is the Workflow stored for the committed result Mission, or `null` if none is stored.
+`workflow` is the new Mission's Workflow on a new publication (`201`) — `null` when the template defines no Workflow. On a supported keyed Mission-only replay (`200`) it is the Workflow originally committed for that result Mission, which may since have been detached, or `null` if none was committed. On a Task-bearing replay (`200`) it is the result Mission's current active Workflow, or `null`.
 
 The route also returns these errors:
 
