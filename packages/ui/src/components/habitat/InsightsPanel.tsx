@@ -12,7 +12,7 @@ interface InsightsPanelProps {
 export function InsightsPanel({ habitatId }: InsightsPanelProps) {
   const [collapsed, setCollapsed] = useState(false);
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, error, refetch } = useQuery({
     queryKey: queryKeys.insights.byHabitat(habitatId),
     queryFn: () => api.insights.list(habitatId),
     staleTime: 30 * 1000,
@@ -46,6 +46,17 @@ export function InsightsPanel({ habitatId }: InsightsPanelProps) {
           {isLoading ? (
             <div className="flex items-center justify-center py-8">
               <Loader2 className="h-5 w-5 animate-spin text-[var(--on-surface-variant)]" />
+            </div>
+          ) : error && !data ? (
+            <div role="alert" className="rounded border border-[var(--outline-variant)] p-3 text-xs space-y-2">
+              <p>Insights unavailable.</p>
+              <button
+                type="button"
+                onClick={() => void refetch()}
+                className="text-[10px] text-[var(--primary)] hover:underline"
+              >
+                Retry insights
+              </button>
             </div>
           ) : insights.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-8 text-[var(--on-surface-variant)] gap-2">

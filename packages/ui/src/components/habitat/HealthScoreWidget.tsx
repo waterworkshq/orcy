@@ -35,7 +35,7 @@ const dimensionLabels: Record<string, string> = {
 
 export function HealthScoreWidget({ habitatId }: HealthScoreWidgetProps) {
   const [expanded, setExpanded] = useState(false);
-  const { data: health, isLoading: loading } = useHabitatHealth(habitatId);
+  const { data: health, isLoading: loading, error, refetch } = useHabitatHealth(habitatId);
 
   if (loading) {
     return (
@@ -43,6 +43,20 @@ export function HealthScoreWidget({ habitatId }: HealthScoreWidgetProps) {
         <div className="h-6 w-6 rounded-full bg-[var(--surface-container-high)]" />
         <div className="h-4 w-16 bg-[var(--surface-container-high)] rounded" />
       </div>
+    );
+  }
+
+  if (error && !health) {
+    return (
+      <button
+        type="button"
+        onClick={() => void refetch()}
+        className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-[var(--outline-variant)] bg-[var(--surface-container)] hover:bg-[var(--surface-container-high)] transition-colors"
+        title="Board Health Score unavailable"
+      >
+        <AlertTriangle className="h-3 w-3 text-[var(--error)]" />
+        <span className="text-xs font-semibold text-[var(--on-surface)]">Health unavailable</span>
+      </button>
     );
   }
 

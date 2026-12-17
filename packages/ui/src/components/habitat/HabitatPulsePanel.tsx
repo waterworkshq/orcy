@@ -25,7 +25,7 @@ export function HabitatPulsePanel({ habitatId }: HabitatPulsePanelProps) {
     { activeTypes, hideAuto, showExperience },
   ];
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, error, refetch } = useQuery({
     queryKey,
     queryFn: () => {
       const params: Record<string, string | number> = {};
@@ -117,6 +117,17 @@ export function HabitatPulsePanel({ habitatId }: HabitatPulsePanelProps) {
             {isLoading ? (
               <div className="flex items-center justify-center py-8">
                 <Loader2 className="h-5 w-5 animate-spin text-[var(--on-surface-variant)]" />
+              </div>
+            ) : error && !data ? (
+              <div role="alert" className="rounded border border-[var(--outline-variant)] p-3 text-xs space-y-2">
+                <p>Habitat signals unavailable.</p>
+                <button
+                  type="button"
+                  onClick={() => void refetch()}
+                  className="text-[10px] text-[var(--primary)] hover:underline"
+                >
+                  Retry habitat signals
+                </button>
               </div>
             ) : filtered.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-8 text-[var(--on-surface-variant)] gap-2">
