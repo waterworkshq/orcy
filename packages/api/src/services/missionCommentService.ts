@@ -83,6 +83,7 @@ export function addComment(
         mentionedId: mention.mentionedId,
         mentionedName: mention.mentionedName ?? mention.mentionText.slice(1),
         habitatId: mission.habitatId,
+        commentContent: comment.content,
       },
     });
   }

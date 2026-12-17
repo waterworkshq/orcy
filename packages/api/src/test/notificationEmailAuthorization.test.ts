@@ -423,6 +423,7 @@ describe("legacy email preference inheritance", () => {
     await vi.waitFor(() => expect(sendsTo(MEMBER_ADMIN_EMAIL)).toHaveLength(1));
     const [missionMail] = sendsTo(MEMBER_ADMIN_EMAIL);
     expect(missionMail).toMatchObject({ subject: expect.stringContaining("Proof Mission"), html: expect.stringContaining(">Mission:</td>") });
+    expect(missionMail?.html).toContain(">Please review this @proof-member-admin</p>");
     sentEnvelopes.length = 0;
     prefRepo.upsertPreferences("proof-member-admin", null, { taskMentioned: false });
     const optOut = await comment("Opted out @proof-member-admin");

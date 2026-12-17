@@ -1108,7 +1108,7 @@ describe("POST — REAL human-mention recipient path (production effect proof)",
     try {
       const res = await wire("/api/v1", "POST", `/tasks/${owner}/comments`, {
         agentKey: positiveKey,
-        body: { content: "ping @tcw-mention-human" },
+        body: { content: "ping @tcw-mention-human <b>now</b>" },
       });
       expect(res.status).toBe(201);
       expect(res.body.comment.authorType).toBe("agent");
@@ -1126,8 +1126,7 @@ describe("POST — REAL human-mention recipient path (production effect proof)",
     }
 
     // The REAL subscriber observed both events with exact tuples, including
-    // the recipient identity; the mention payload keeps its current naming
-    // (mentionedByName semantics downstream; no commentContent key).
+    // the recipient identity and the created comment's exact text.
     const commented = received.find((e) => e.type === "task.commented");
     const mentioned = received.find((e) => e.type === "task.mentioned");
     expect(commented?.data.taskId).toBe(owner);
@@ -1139,8 +1138,8 @@ describe("POST — REAL human-mention recipient path (production effect proof)",
       mentionedId: "tcw-mention-human",
       mentionedName: "tcw-mention-human",
       habitatId: teamAHabitatId,
+      commentContent: "ping @tcw-mention-human <b>now</b>",
     });
-    expect(mentioned?.data).not.toHaveProperty("commentContent");
 
     // Publisher tuple carries the same recipient identity.
     const pubs = pubsSince(sseBefore).filter(([, e]) => e?.data?.taskId === owner);
@@ -1148,9 +1147,8 @@ describe("POST — REAL human-mention recipient path (production effect proof)",
 
     // REAL recipient resolution: processEvent resolves the exact human
     // recipient from the seeded preference + user rows and reaches the
-    // sendEmail boundary with her address (spied — no network). Current
-    // payload naming is preserved (mentionedByName = mentionedName; no
-    // commentContent in the notification data).
+    // sendEmail boundary with her address (spied — no network). The rendered
+    // email carries the HTML-escaped comment excerpt in its block.
     await vi.waitFor(
       () => {
         expect(sendEmailSpy.mock.calls.length).toBe(emailsBefore + 1);
@@ -1160,7 +1158,9 @@ describe("POST — REAL human-mention recipient path (production effect proof)",
     const payload = sendEmailSpy.mock.calls[emailsBefore]![0]!;
     expect(payload.to).toBe("tcw-mention-human@example.test");
     expect(payload.subject).toBeTruthy();
-    expect(payload.html).toContain("tcw-mention-human");
+    expect(payload.html).toContain(
+      ">ping @tcw-mention-human &lt;b&gt;now&lt;/b&gt;</p>",
+    );
 
     // Hook fan carries the truthful exact author.
     expect(hookCount()).toBe(hookBefore + 1);

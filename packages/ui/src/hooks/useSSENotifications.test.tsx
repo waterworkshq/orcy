@@ -8,7 +8,7 @@ const { info, success } = vi.hoisted(() => ({ info: vi.fn(), success: vi.fn() })
 vi.mock("../lib/toast.js", () => ({ notify: { info, success, warning: vi.fn(), error: vi.fn() } }));
 
 function mention(commentId: string, mentionedId = "user-a", habitatId = "habitat-a"): SSEEvent {
-  return { type: "task.mentioned", data: { taskId: "task-1", commentId, mentionedType: "human", mentionedId, mentionedName: mentionedId, habitatId } };
+  return { type: "task.mentioned", data: { taskId: "task-1", commentId, mentionedType: "human", mentionedId, mentionedName: mentionedId, habitatId, commentContent: "mention body" } };
 }
 
 function emit(event: SSEEvent) {

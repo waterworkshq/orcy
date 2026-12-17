@@ -7701,13 +7701,13 @@ Everything else is suppressed, including **Task and Mission deletion** (`task.de
 | `task.escalated` | `{ taskId, reason }` | Task escalated |
 | `task.commented` | `{ taskId, comment }` | Comment added to task |
 | `task.comment_deleted` | `{ taskId, commentId }` | Comment deleted from task |
-| `task.mentioned` | `{ taskId, commentId, mentionedName }` | User @mentioned in task comment |
+| `task.mentioned` | `{ taskId, commentId, mentionedType, mentionedId, mentionedName, habitatId, commentContent }` | User @mentioned in task comment |
 | `task.priority_changed` | `{ taskId, ruleName, score }` | Priority changed by rule engine |
 | `scheduled_task.executed` | `{ scheduleId, missionId, missionTitle }` | Scheduled task created a mission |
 | `scheduled_task.failed` | `{ scheduleId, error }` | Scheduled execution failed |
 | `scheduled_task.created` | `{ scheduleId, name }` | New schedule configured |
 | `mission.commented` | `{ missionId, comment }` | Comment added to mission |
-| `mission.mentioned` | `{ missionId, commentId, mentionedName }` | User @mentioned in mission comment |
+| `mission.mentioned` | `{ missionId, commentId, mentionedType, mentionedId, mentionedName, habitatId, commentContent }` | User @mentioned in mission comment |
 | `mission.comment_deleted` | `{ missionId, commentId }` | Comment deleted from mission |
 | `subtask.created` | `{ taskId, subtask }` | Subtask created |
 | `subtask.updated` | `{ taskId, subtask }` | Subtask updated |

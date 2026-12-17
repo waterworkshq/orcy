@@ -117,6 +117,7 @@ describe("SSEBroadcaster notifySafe (via triggerNotifications)", () => {
         mentionedId: "u-1",
         mentionedName: "Alice",
         habitatId: "habitat-1",
+        commentContent: "please review this",
       },
     } as SSEEvent);
 
@@ -124,7 +125,12 @@ describe("SSEBroadcaster notifySafe (via triggerNotifications)", () => {
       expect(notificationService.processEvent).toHaveBeenCalledWith(
         "comment.mentioned",
         "habitat-1",
-        { taskId: "t-1", mentionedUserId: "u-1", mentionedByName: "Alice" },
+        {
+          taskId: "t-1",
+          mentionedUserId: "u-1",
+          mentionedByName: "Alice",
+          commentContent: "please review this",
+        },
       );
     });
   });
@@ -139,6 +145,7 @@ describe("SSEBroadcaster notifySafe (via triggerNotifications)", () => {
         mentionedId: "a-1",
         mentionedName: "Bot",
         habitatId: "habitat-1",
+        commentContent: "agent ping",
       },
     } as SSEEvent);
 
@@ -226,6 +233,7 @@ describe("SSEBroadcaster notifySafe (via triggerNotifications)", () => {
         mentionedType: "human",
         mentionedId: "u-1",
         mentionedName: "Alice",
+        commentContent: "review the mission please",
       },
     } as SSEEvent);
 
@@ -233,7 +241,12 @@ describe("SSEBroadcaster notifySafe (via triggerNotifications)", () => {
       expect(notificationService.processEvent).toHaveBeenCalledWith(
         "comment.mentioned",
         "habitat-1",
-        { missionId: "m-1", mentionedUserId: "u-1", mentionedByName: "Alice" },
+        {
+          missionId: "m-1",
+          mentionedUserId: "u-1",
+          mentionedByName: "Alice",
+          commentContent: "review the mission please",
+        },
       );
     });
   });
@@ -247,6 +260,7 @@ describe("SSEBroadcaster notifySafe (via triggerNotifications)", () => {
         mentionedType: "agent",
         mentionedId: "a-1",
         mentionedName: "Bot",
+        commentContent: "agent mission ping",
       },
     } as SSEEvent);
 
