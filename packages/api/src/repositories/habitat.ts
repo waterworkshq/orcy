@@ -124,6 +124,23 @@ export function listHabitats(name?: string, teamIds?: string[]): Habitat[] {
     .all();
 }
 
+export type HabitatPrioritizationRow = Pick<
+  Habitat,
+  "id" | "createdAt" | "prioritizationSettings"
+>;
+
+/** Reads only the fields the prioritization sweep needs instead of loading every Habitat. */
+export function listHabitatPrioritizationRows(): HabitatPrioritizationRow[] {
+  return getDb()
+    .select({
+      id: habitats.id,
+      createdAt: habitats.createdAt,
+      prioritizationSettings: habitats.prioritizationSettings,
+    })
+    .from(habitats)
+    .all();
+}
+
 export function updateHabitat(id: string, input: UpdateHabitatInput): Habitat | null {
   return updateHabitatWithClient(getDb(), id, input);
 }

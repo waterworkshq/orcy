@@ -1644,7 +1644,7 @@ The route also returns these errors:
 
 ## Prioritization
 
-Configurable rules engine that automatically recalculates task priorities based on habitat-level rules. Rules evaluate every 5 minutes (background) or on manual trigger.
+Configurable rules engine that automatically recalculates task priorities based on Habitat-level rules. Enabled Habitats evaluate in the background at their own `evaluateIntervalMinutes` (default: 5), or on manual trigger.
 
 ### GET /habitats/:id/rules
 
@@ -1753,7 +1753,7 @@ Update prioritization settings while preserving other Habitat settings. Habitat 
 }
 ```
 
-**Response `200`:** The persisted settings under the `rules` key, using the same envelope as GET. Invalid settings return `400`.
+**Response `200`:** The persisted settings under the `rules` key, using the same envelope as GET. Invalid settings return `400`. The scheduler picks up interval changes on its next minute sweep, without changing other Habitats' timing.
 
 ### POST /habitats/:id/rules/evaluate
 

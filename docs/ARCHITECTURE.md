@@ -1085,10 +1085,12 @@ Recommendations use the first enabled matching rule in rule priority order, as e
 
 ### Background Interval
 
-Prioritization rules evaluate every 5 minutes via `scheduler.ts`:
+Every minute, `scheduler.ts` checks each enabled Habitat's `evaluateIntervalMinutes` (default: 5):
 
-- Interval: 300,000ms (5 minutes)
-- Only evaluates boards with `prioritizationSettings.enabled: true`
+- Cadence is measured from the last scheduled attempt, or from scheduler start (Habitat creation if later) for the first run.
+- A late sweep evaluates a due Habitat once. Restart starts a fresh cadence instead of replaying missed runs.
+- Interval edits affect the next sweep for that Habitat. Manual evaluation does not reset its background cadence.
+- Only evaluates enabled Habitats
 - Skips tasks in terminal states (`done`, `failed`)
 - Broadcasts `task.priority_changed` SSE event when priority changes
 

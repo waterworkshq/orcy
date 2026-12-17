@@ -4,7 +4,7 @@ import { startRetryProcessor as startTaskRetryProcessor } from "./retryService.j
 import { startPresenceCleanup } from "../sse/presence.js";
 import { scanAllHabitats } from "./anomalyService.js";
 import { archiveAllHabitats } from "./auditArchivalService.js";
-import { applyAllHabitats } from "./prioritizationService.js";
+import { createScheduledPrioritizationSweep } from "./prioritizationService.js";
 import { startScheduledTaskProcessor as startScheduledTaskPoller } from "./scheduledTaskService.js";
 import { autoCompleteSprints } from "./sprintService.js";
 import { nudgeAllDaemons } from "./daemonNudgeService.js";
@@ -183,17 +183,18 @@ export function startAllSchedulers(log: FastifyBaseLogger): { stop: () => void }
     ),
   );
 
+  const runPrioritization = createScheduledPrioritizationSweep();
   intervals.push(
     setInterval(() => {
       try {
-        const results = applyAllHabitats();
+        const results = runPrioritization();
         if (results.length > 0) {
           log.info({ count: results.length }, "Prioritization evaluation completed");
         }
       } catch (err) {
         log.error({ err }, "Error applying prioritization rules");
       }
-    }, 5 * 60_000),
+    }, 60_000),
   );
 
   intervals.push(startScheduledTaskPoller(60_000));

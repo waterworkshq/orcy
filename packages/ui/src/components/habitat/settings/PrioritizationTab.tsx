@@ -799,12 +799,16 @@ export const PrioritizationTab = forwardRef<PrioritizationTabHandle, Prioritizat
                 </label>
                 <input
                   id="prio-eval-interval"
+                  aria-describedby="prio-eval-interval-help"
                   type="number"
                   min={1}
                   value={evaluateInterval}
                   onChange={(e) => setEvaluateInterval(e.target.value)}
                   className="mt-1 block w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm"
                 />
+                <p id="prio-eval-interval-help" className="mt-1 text-xs text-muted-foreground">
+                  Background evaluations for this Habitat. The default is 5 minutes.
+                </p>
               </div>
               <label className="flex items-center gap-2 cursor-pointer pt-5">
                 <input

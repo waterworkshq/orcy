@@ -6,7 +6,8 @@ import * as taskRepo from "../repositories/task.js";
 import { sseBroadcaster } from "../sse/broadcaster.js";
 import { scoreTask } from "./taskScoring.js";
 import { logger } from "../lib/logger.js";
-import { evaluateRules, getScoreBonus } from "./prioritizationRules.js";
+import { storedDeadlineEpochMs } from "../lib/storedDeadline.js";
+import { evaluateRules, getDefaultPrioritizationSettings, getScoreBonus } from "./prioritizationRules.js";
 import type { PrioritizationRuleAction, TaskPriority } from "../models/index.js";
 
 export {
@@ -134,13 +135,18 @@ export function applyPrioritization(habitatId: string): PrioritizationResult {
   };
 }
 
-/** Invokes {@link applyPrioritization} for every habitat and returns a {@link PrioritizationResult} for each that had at least one evaluated task, logging and swallowing per-habitat errors so a single failure does not abort the sweep. */
-export function applyAllHabitats(): PrioritizationResult[] {
-  const habitats = habitatRepo.listHabitats();
+/** Evaluates each selected habitat, returning results with evaluated tasks and logging failures without aborting the sweep. */
+export function applyAllHabitats(
+  shouldApply?: (habitat: habitatRepo.HabitatPrioritizationRow) => boolean,
+): PrioritizationResult[] {
+  const habitats = shouldApply
+    ? habitatRepo.listHabitatPrioritizationRows()
+    : habitatRepo.listHabitats();
   const results: PrioritizationResult[] = [];
 
   for (const habitat of habitats) {
     try {
+      if (shouldApply && !shouldApply(habitat)) continue;
       const result = applyPrioritization(habitat.id);
       if (result.evaluatedTasks > 0) {
         results.push(result);
@@ -151,4 +157,40 @@ export function applyAllHabitats(): PrioritizationResult[] {
   }
 
   return results;
+}
+
+const DUE_TOLERANCE_MS = 5_000;
+
+/** Returns a sweep whose per-Habitat timing belongs to one scheduler instance. */
+export function createScheduledPrioritizationSweep(): () => PrioritizationResult[] {
+  const startedAt = Date.now();
+  const defaultMinutes = getDefaultPrioritizationSettings().evaluateIntervalMinutes;
+  const lastAttempt = new Map<string, number>();
+
+  return () => {
+    const now = Date.now();
+    const activeIds = new Set<string>();
+    const results = applyAllHabitats((habitat) => {
+      const settings = habitat.prioritizationSettings;
+      if (settings?.enabled === false) return false;
+      activeIds.add(habitat.id);
+
+      const minutes = settings?.evaluateIntervalMinutes ?? defaultMinutes;
+      const interval = Number.isSafeInteger(minutes) && minutes >= 1 ? minutes : defaultMinutes;
+      const createdAt = storedDeadlineEpochMs(habitat.createdAt);
+      const firstAt = createdAt !== null ? Math.max(startedAt, createdAt) : startedAt;
+      const previous = lastAttempt.get(habitat.id) ?? firstAt;
+      // Tolerate a tick landing a few milliseconds early so a 1-minute interval
+      // cannot slip to the next minute; a future timestamp is due now.
+      if (previous <= now && now - previous < interval * 60_000 - DUE_TOLERANCE_MS) return false;
+
+      // Anchor to this attempt, not the missed deadline: a late sweep runs only once.
+      lastAttempt.set(habitat.id, now);
+      return true;
+    });
+    for (const id of lastAttempt.keys()) {
+      if (!activeIds.has(id)) lastAttempt.delete(id);
+    }
+    return results;
+  };
 }
