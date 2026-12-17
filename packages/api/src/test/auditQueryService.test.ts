@@ -581,4 +581,54 @@ describe("auditQueryService", () => {
     expect(humanEvent).toBeDefined();
     expect(humanEvent!.actor.name).toBe("Test Human");
   });
+
+  it("normalizes legacy pipeline placeholder updated_at in projected occurredAt", () => {
+    const fixture = createFixture();
+    const db = getDb();
+    const base = {
+      taskId: fixture.task.id,
+      provider: "github" as const,
+      repo: "orcy/app",
+      status: "success" as const,
+      branch: "main",
+    };
+    // Rows without updatedAt keep the column default "(datetime('now'))",
+    // as in ciCdArtifactAndOrdering.test.ts legacy seeding.
+    db.insert(pipelineEvents)
+      .values([
+        { id: "pe-legacy-valid", ...base, runId: "legacy-valid", createdAt: "2026-01-01T00:00:00.000Z" },
+        { id: "pe-legacy-bad", ...base, runId: "legacy-bad", createdAt: "not-a-timestamp" },
+        {
+          id: "pe-current",
+          ...base,
+          runId: "current",
+          createdAt: "2026-01-02T00:00:00.000Z",
+          updatedAt: "2026-01-03T00:00:00.000Z",
+        },
+      ])
+      .run();
+
+    const result = queryAuditEvents({
+      habitatId: fixture.habitat.id,
+      entityType: "pipeline_event",
+      order: "asc",
+    });
+    const byId = Object.fromEntries(result.events.map((e) => [e.id, e]));
+    expect(byId["pipeline_event:pe-legacy-valid"].occurredAt).toBe("2026-01-01T00:00:00.000Z");
+    expect(byId["pipeline_event:pe-current"].occurredAt).toBe("2026-01-03T00:00:00.000Z");
+    expect(byId["pipeline_event:pe-legacy-bad"].occurredAt).toBe("");
+
+    const ids = result.events.map((e) => e.id);
+    expect(ids.indexOf("pipeline_event:pe-legacy-valid")).toBeLessThan(
+      ids.indexOf("pipeline_event:pe-current"),
+    );
+    const bounded = queryAuditEvents({
+      habitatId: fixture.habitat.id,
+      entityType: "pipeline_event",
+      order: "asc",
+      since: "2026-01-01T00:00:00.000Z",
+      until: "2026-01-01T23:59:59.999Z",
+    });
+    expect(bounded.events.map((e) => e.id)).toEqual(["pipeline_event:pe-legacy-valid"]);
+  });
 });
