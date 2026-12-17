@@ -105,7 +105,7 @@ describe("doctor liveness probe", () => {
       const url = typeof input === "string" ? input : ""; calls.push(url);
       const hang = (mode === "hang-health" && url.endsWith("/health")) || (mode === "hang-ready" && url.endsWith("/ready"));
       if (hang) return new Promise<Response>((_resolve, reject) => { init?.signal?.addEventListener("abort", () => reject(init.signal!.reason), { once: true }); });
-      if (mode === "slow-health" && url.endsWith("/health")) return new Promise<Response>((resolve) => setTimeout(() => resolve(new Response("{}", { status: 200 })), 20));
+      if (mode === "slow-health" && url.endsWith("/health")) return new Promise<Response>((resolve, reject) => { const timer = setTimeout(() => resolve(new Response("{}", { status: 200 })), 20); init?.signal?.addEventListener("abort", () => { clearTimeout(timer); reject(init.signal!.reason); }, { once: true }); });
       return Promise.resolve(new Response("{}", { status: 200 }));
     }) as typeof globalThis.fetch;
     try { await doctor({ probeTimeoutMs }); } finally { process.env.PATH = savedPath; setExecHook(null); }
@@ -132,5 +132,10 @@ describe("doctor liveness probe", () => {
     const { output } = await runProbe("slow-health", 1000);
     expect(output).toContain("OK API reachable");
     expect(output).toContain("All checks passed");
+  });
+
+  it("uses the exported default deadline for both probes when called without options", async () => {
+    const timeoutSpy = vi.spyOn(AbortSignal, "timeout");
+    try { await runReady(200); expect(timeoutSpy).toHaveBeenCalledTimes(2); expect(timeoutSpy).toHaveBeenCalledWith(DOCTOR_PROBE_TIMEOUT_MS); } finally { timeoutSpy.mockRestore(); }
   });
 });
