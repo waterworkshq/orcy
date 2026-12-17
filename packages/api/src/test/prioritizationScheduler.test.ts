@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastifyBaseLogger } from "fastify";
-import { closeDb, initTestDb } from "../db/index.js";
+import { closeDb, getDb, initTestDb } from "../db/index.js";
+import { habitats } from "../db/schema/index.js";
+import { eq } from "drizzle-orm";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as columnRepo from "../repositories/column.js";
 import * as missionRepo from "../repositories/mission.js";
@@ -67,11 +69,15 @@ function mountPrioritizationJob() {
     );
     expect(job).toBeDefined();
     const run = job![0] as () => void;
+    const tickAtMs = (ms: number) => {
+      vi.setSystemTime(NOW + ms);
+      run();
+    };
     return {
       delay: job![1],
+      tickAtMs,
       tickAt(minutes: number) {
-        vi.setSystemTime(NOW + minutes * MINUTE);
-        run();
+        tickAtMs(minutes * MINUTE);
       },
     };
   } finally {
@@ -134,5 +140,46 @@ describe("scheduled prioritization", () => {
     expect([edited.priority(), unchanged.priority()]).toEqual(["high", "medium"]);
     restarted.tickAt(44);
     expect([edited.priority(), unchanged.priority()]).toEqual(["critical", "medium"]);
+  });
+
+  it("keeps a one-minute cadence when the next tick lands milliseconds early", () => {
+    const fast = seed("One minute", settings(1));
+    const job = mountPrioritizationJob();
+
+    job.tickAtMs(MINUTE);
+    expect(fast.priority()).toBe("medium");
+    job.tickAtMs(2 * MINUTE - 1);
+    expect(fast.priority()).toBe("high");
+  });
+
+  it("evaluates a Habitat whose creation timestamp is in the future", () => {
+    const future = seed("Future timestamp", settings(1));
+    getDb()
+      .update(habitats)
+      .set({ createdAt: "2026-12-15 09:05:00" })
+      .where(eq(habitats.id, future.habitat.id))
+      .run();
+    const job = mountPrioritizationJob();
+
+    job.tickAt(1);
+    expect(future.priority()).toBe("medium");
+  });
+
+  it("reads SQLite space-separated creation timestamps as UTC", () => {
+    vi.stubEnv("TZ", "America/Los_Angeles");
+    try {
+      const legacy = seed("Legacy timestamp", settings(1));
+      getDb()
+        .update(habitats)
+        .set({ createdAt: "2026-12-15 08:59:30" })
+        .where(eq(habitats.id, legacy.habitat.id))
+        .run();
+      const job = mountPrioritizationJob();
+
+      job.tickAt(1);
+      expect(legacy.priority()).toBe("medium");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });

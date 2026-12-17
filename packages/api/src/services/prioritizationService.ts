@@ -6,8 +6,9 @@ import * as taskRepo from "../repositories/task.js";
 import { sseBroadcaster } from "../sse/broadcaster.js";
 import { scoreTask } from "./taskScoring.js";
 import { logger } from "../lib/logger.js";
+import { storedDeadlineEpochMs } from "../lib/storedDeadline.js";
 import { evaluateRules, getDefaultPrioritizationSettings, getScoreBonus } from "./prioritizationRules.js";
-import type { Habitat, PrioritizationRuleAction, TaskPriority } from "../models/index.js";
+import type { PrioritizationRuleAction, TaskPriority } from "../models/index.js";
 
 export {
   buildEvaluationContext,
@@ -136,14 +137,16 @@ export function applyPrioritization(habitatId: string): PrioritizationResult {
 
 /** Evaluates each selected habitat, returning results with evaluated tasks and logging failures without aborting the sweep. */
 export function applyAllHabitats(
-  shouldApply: (habitat: Habitat) => boolean = () => true,
+  shouldApply?: (habitat: habitatRepo.HabitatPrioritizationRow) => boolean,
 ): PrioritizationResult[] {
-  const habitats = habitatRepo.listHabitats();
+  const habitats = shouldApply
+    ? habitatRepo.listHabitatPrioritizationRows()
+    : habitatRepo.listHabitats();
   const results: PrioritizationResult[] = [];
 
   for (const habitat of habitats) {
     try {
-      if (!shouldApply(habitat)) continue;
+      if (shouldApply && !shouldApply(habitat)) continue;
       const result = applyPrioritization(habitat.id);
       if (result.evaluatedTasks > 0) {
         results.push(result);
@@ -155,6 +158,8 @@ export function applyAllHabitats(
 
   return results;
 }
+
+const DUE_TOLERANCE_MS = 5_000;
 
 /** Returns a sweep whose per-Habitat timing belongs to one scheduler instance. */
 export function createScheduledPrioritizationSweep(): () => PrioritizationResult[] {
@@ -172,10 +177,12 @@ export function createScheduledPrioritizationSweep(): () => PrioritizationResult
 
       const minutes = settings?.evaluateIntervalMinutes ?? defaultMinutes;
       const interval = Number.isSafeInteger(minutes) && minutes >= 1 ? minutes : defaultMinutes;
-      const createdAt = Date.parse(habitat.createdAt);
-      const firstAt = Number.isFinite(createdAt) ? Math.max(startedAt, createdAt) : startedAt;
+      const createdAt = storedDeadlineEpochMs(habitat.createdAt);
+      const firstAt = createdAt !== null ? Math.max(startedAt, createdAt) : startedAt;
       const previous = lastAttempt.get(habitat.id) ?? firstAt;
-      if (now - previous < interval * 60_000) return false;
+      // Tolerate a tick landing a few milliseconds early so a 1-minute interval
+      // cannot slip to the next minute; a future timestamp is due now.
+      if (previous <= now && now - previous < interval * 60_000 - DUE_TOLERANCE_MS) return false;
 
       // Anchor to this attempt, not the missed deadline: a late sweep runs only once.
       lastAttempt.set(habitat.id, now);
