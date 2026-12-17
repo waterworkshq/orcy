@@ -46,12 +46,18 @@ describe("Mission mutations by bare legacy alias", () => {
   ])("alias %s matches its canonical control", async (kind, over) => {
     const control = seed(over), aliasM = seed(over);
     const c = await call(kind, control.id, control);
+    const seen: string[] = [];
+    const pub = vi.spyOn(sseBroadcaster, "publish").mockImplementation((_h, e) => { seen.push(e.type === "mission.moved" ? (e.data as { missionId: string }).missionId : e.type === "mission.updated" ? (e.data as { id: string }).id : ""); });
     const a = await call(kind, aliasM.alias, aliasM);
+    pub.mockRestore();
     expect(a.statusCode, a.body).toBe(c.statusCode);
     expect(a.statusCode).toBe(200);
     expect(a.json().mission.id).toBe(aliasM.id);
     expect(c.json().mission.id).toBe(control.id);
     expect(eventsFor(aliasM.alias)).toHaveLength(0);
+    expect(eventsFor(aliasM.id)).toHaveLength(1);
+    expect(seen).toContain(aliasM.id);
+    expect(seen).not.toContain(aliasM.alias);
   });
   it("alias delete matches canonical control and records only under the canonical id", async () => {
     const control = seed(), aliasM = seed();
