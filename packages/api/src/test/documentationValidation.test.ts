@@ -56,6 +56,11 @@ function actionDrift(entity: string, shared: readonly string[], enumValues: read
   return errors;
 }
 
+/** First-cell values of every markdown table row: the whole cell is captured and backticks stripped, so a row carrying several code spans surfaces (merged) instead of being dropped. */
+function parseDocumentedRows(markdown: string): string[] {
+  return Array.from(markdown.matchAll(/^\|[ \t]*`([^|\n]+)`[ \t]*\|/gm), (match) => match[1].replaceAll('`', ''));
+}
+
 describe('Documentation validation', () => {
   describe('SECURITY.md', () => {
     const doc = readDoc('SECURITY.md');
@@ -363,9 +368,7 @@ describe('Documentation validation', () => {
       expect(start, `API.md must keep ${from}`).toBeGreaterThan(-1);
       const end = doc.indexOf(to, start);
       expect(end, `API.md must keep ${to} bounding ${from}`).toBeGreaterThan(start);
-      // Capture the whole first cell: a row carrying extra backticked values
-      // must surface as a mismatching name, never be silently dropped.
-      return Array.from(doc.substring(start, end).matchAll(/^\|[ \t]*`([^|\n]+)`[ \t]*\|/gm), (match) => match[1].replaceAll('`', ''));
+      return parseDocumentedRows(doc.substring(start, end));
     };
 
     it('Task event actions agree across the shared array, enum list and documented table', () => {
@@ -377,6 +380,7 @@ describe('Documentation validation', () => {
     });
 
     it('drift controls name the entity and differing side for both entities', () => {
+      expect(parseDocumentedRows('| `habitat.created` `bogus_extra` | desc |')).toEqual(['habitat.created bogus_extra']);
       const extra = 'zz_synthetic_extra';
       for (const [entity, shared, enumValues] of [
         ['Mission', MISSION_EVENT_ACTIONS, missionEvents.action.enumValues],
