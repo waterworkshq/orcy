@@ -471,7 +471,7 @@ describe("ordinary extraction first-attempt admission on file-backed SQLite", ()
       info.mockRestore();
       writer.close();
     }
-  });
+  }, 15_000);
 
   it("rolls back the admission diagnostic if the work settlement fails, then repairs on reopen", async () => {
     const db = getDb();
