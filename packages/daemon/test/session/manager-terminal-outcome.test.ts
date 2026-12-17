@@ -6,6 +6,7 @@ import { join } from "node:path";
 import type { ChildProcess } from "node:child_process";
 import { WorkdirError } from "@orcy/shared";
 import type { ClaimResult, TerminalIntent, TerminalIntentEvent, TerminalIntentOptions } from "../../src/types.js";
+import { terminateProcess } from "../../src/session/spawner.js";
 
 // Only the worker-spawn and worktree boundaries are stubbed. SessionManager,
 // its retained-outcome record and every terminal path run for real (#411).
@@ -235,6 +236,40 @@ describe("SessionManager terminal outcomes", () => {
     expect(record()).toEqual([]);
     expect(await nextStart.replayTerminalIntents()).toEqual([]);
     expect(updateSessionMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("labels a failed running-status write after launch, redacts it, and replays it once", async () => {
+    const child = makeMockChild();
+    const cause = new Error("fetch failed token=11111111-2222-4333-8444-555555555555");
+    const progress = "Session start failed after launch: fetch failed token=[REDACTED]";
+    spawnMock.mockImplementationOnce(() => ({ pid: 4242, child }));
+    updateSessionMock.mockRejectedValueOnce(cause).mockRejectedValueOnce(new Error("api down"));
+    manager = build({ terminalIntents: {} });
+
+    await expect(start()).rejects.toBe(cause);
+
+    expect(terminateProcess).toHaveBeenCalledWith(child);
+    expect(manager.activeCount).toBe(0);
+    expect(manager.getSession(SESSION)).toBeUndefined();
+    expect(record()).toMatchObject([{ sessionId: SESSION, status: "failed", lastProgress: progress }]);
+    expect(updateSessionMock.mock.calls[1]).toEqual([SESSION, { status: "failed", lastProgress: progress }]);
+
+    // In-process retry delivers the same labeled, redacted text once.
+    updateSessionMock.mockResolvedValueOnce(undefined);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(updateSessionMock).toHaveBeenLastCalledWith(
+      SESSION,
+      { status: "failed", lastProgress: progress },
+      expect.any(AbortSignal),
+    );
+    expect(record()).toEqual([]);
+
+    // A replay after delivery sends nothing again.
+    await manager.shutdownAll();
+    updateSessionMock.mockClear();
+    const nextStart = build({ terminalIntents: {} });
+    expect(await nextStart.replayTerminalIntents()).toEqual([]);
+    expect(updateSessionMock).not.toHaveBeenCalled();
   });
 
   it("retries a rejected start-failure outcome in process and preserves WorkdirError", async () => {
