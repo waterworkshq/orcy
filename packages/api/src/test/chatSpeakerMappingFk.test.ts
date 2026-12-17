@@ -44,6 +44,7 @@ beforeAll(() => {
 
   db = new Database(join(TEMP_DIR, "chat-fk.db"));
   db.pragma("foreign_keys = ON");
+  db.pragma("journal_mode = WAL");
   db.exec(`
     CREATE TABLE IF NOT EXISTS __drizzle_migrations (
       id INTEGER PRIMARY KEY AUTOINCREMENT, hash TEXT NOT NULL, created_at NUMERIC
@@ -63,6 +64,13 @@ beforeAll(() => {
     applyMigrationSql(db, content);
     insert.run(createHash("sha256").update(content).digest("hex"), entry.when);
   }
+  const expected = journal.entries
+    .filter((e) => e.tag !== ENFORCEMENT_MIGRATION_TAG && existsSync(join(DRIZZLE_DIR, `${e.tag}.sql`)))
+    .map((e) => ({
+      created_at: e.when,
+      hash: createHash("sha256").update(readFileSync(join(DRIZZLE_DIR, `${e.tag}.sql`), "utf-8")).digest("hex"),
+    }));
+  expect(db.prepare("SELECT created_at, hash FROM __drizzle_migrations ORDER BY id").all()).toEqual(expected);
 
   // Minimal fixture rows for the mapping FK graph.
   const now = new Date().toISOString();

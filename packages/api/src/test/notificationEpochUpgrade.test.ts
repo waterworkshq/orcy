@@ -60,13 +60,18 @@ function applyMigrationSql(db: Database.Database, sqlText: string): void {
 function applyPreEpochJournal(db: Database.Database): void {
   const journal = readJournal();
   expect(journal.entries.length).toBeGreaterThan(0);
+  let lastTag: string | undefined;
   for (const entry of journal.entries) {
     if (entry.tag.startsWith(EPOCH_TAG_PREFIX)) break;
     if (entry.tag.startsWith(ENFORCEMENT_TAG)) continue;
     const sqlPath = join(DRIZZLE_DIR, `${entry.tag}.sql`);
     if (!existsSync(sqlPath)) continue; // pre-consolidation tags live in 0000
     applyMigrationSql(db, readFileSync(sqlPath, "utf-8"));
+    lastTag = entry.tag;
   }
+  const epochIdx = journal.entries.findIndex((e) => e.tag.startsWith(EPOCH_TAG_PREFIX));
+  expect(epochIdx, "journal must contain a 0077_* epoch migration entry").toBeGreaterThan(0);
+  expect(lastTag).toBe(journal.entries[epochIdx - 1]!.tag);
 }
 
 function findJournalTag(prefix: string): string {
@@ -138,6 +143,7 @@ function buildUpgradedDb(): {
 } {
   mkdirSync(TEMP_ROOT, { recursive: true });
   const db = new Database(join(TEMP_ROOT, "epoch.db"));
+  db.pragma("journal_mode = WAL");
   try {
     applyPreEpochJournal(db);
     const seeded = seedLegacyNotifications(db);
