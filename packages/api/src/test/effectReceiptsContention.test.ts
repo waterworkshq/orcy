@@ -18,7 +18,7 @@
  *      ownership poller never observes the failed event row without its
  *      detector_dispatch receipt (SQLite serializability: both or neither).
  */
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, afterAll } from "vitest";
 import { fork, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -45,9 +45,39 @@ const WORKER = join(import.meta.dirname, "fixtures", "effect-receipt-race-worker
 
 type Msg = Record<string, unknown> & { type?: string };
 
+const forkedChildren: ChildProcess[] = [], pendingCancels: Array<() => void> = [];
+
+function phaseWait<T>(child: ChildProcess, matches: (msg: Msg) => T | null,
+  exitMessage: (code: number | null, signal: string | null) => string, cancelMessage: string): Promise<T> {
+  const promise = new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const onMessage = (msg: Msg): void => {
+      const value = matches(msg);
+      if (value !== null) settle(() => resolve(value));
+    };
+    const onExit = (code: number | null, signal: string | null): void => settle(() => reject(new Error(exitMessage(code, signal))));
+    const settle = (finish: () => void): void => {
+      if (settled) return;
+      settled = true;
+      child.off("message", onMessage);
+      child.off("close", onExit);
+      finish();
+    };
+    pendingCancels.push(() => settle(() => reject(new Error(cancelMessage))));
+    if (child.exitCode !== null || child.signalCode !== null) {
+      onExit(child.exitCode, child.signalCode);
+      return;
+    }
+    child.on("message", onMessage);
+    child.on("close", onExit);
+  });
+  promise.catch(() => {});
+  return promise;
+}
+
 function forkWorker(args: string[]): {
   child: ChildProcess;
-  ready: Promise<void>;
+  ready: Promise<true>;
   result: Promise<Msg>;
   go: () => void;
 } {
@@ -55,27 +85,48 @@ function forkWorker(args: string[]): {
     execArgv: ["--import", "tsx"],
     stdio: ["pipe", "pipe", "pipe", "ipc"],
   });
+  forkedChildren.push(child);
+  child.stdout?.resume();
   child.stderr?.on("data", (c: Buffer) => console.warn("[worker stderr]:", c.toString()));
-  const ready = new Promise<void>((resolve, reject) => {
-    const onMessage = (msg: Msg): void => {
-      if (msg?.type === "READY") {
-        child.off("message", onMessage);
-        resolve();
+  let rejectChildFailure!: (reason?: unknown) => void;
+  const childFailure = new Promise<never>((_, reject) => { rejectChildFailure = reject; });
+  childFailure.catch(() => {});
+  child.on("error", rejectChildFailure);
+  const ready = phaseWait(
+    child,
+    (msg) => (msg?.type === "READY" ? true : null),
+    (code) => `worker exited before READY (code=${code})`,
+    "worker wait cancelled (READY phase)",
+  );
+  let goSent = false;
+  const result = phaseWait(
+    child,
+    (msg) => (msg?.type === "RESULT" || msg?.type === "ERROR" ? msg : null),
+    (code, signal) => goSent
+      ? `worker exited after GO before RESULT (code=${code}, signal=${signal})`
+      : `worker exited before RESULT, GO never sent (code=${code}, signal=${signal})`,
+    "worker wait cancelled before RESULT",
+  );
+  const guardedReady = Promise.race([ready, childFailure]);
+  const guardedResult = Promise.race([result, childFailure]);
+  guardedReady.catch(() => {});
+  guardedResult.catch(() => {});
+  return {
+    child, ready: guardedReady, result: guardedResult,
+    go: () => {
+      goSent = true;
+      if (!child.connected) {
+        rejectChildFailure(new Error("failed to send GO: IPC channel closed"));
+        return;
       }
-    };
-    child.on("message", onMessage);
-    child.on("exit", (code) => reject(new Error(`worker exited before READY (code=${code})`)));
-  });
-  const result = new Promise<Msg>((resolve) => {
-    const onMessage = (msg: Msg): void => {
-      if (msg?.type === "RESULT" || msg?.type === "ERROR") {
-        child.off("message", onMessage);
-        resolve(msg);
-      }
-    };
-    child.on("message", onMessage);
-  });
-  return { child, ready, result, go: () => child.send({ type: "GO" }) };
+      child.send({ type: "GO" }, (error) => { if (error) rejectChildFailure(error); });
+    },
+  };
+}
+
+async function reapBounded(child: ChildProcess, timeoutMs = 5_000): Promise<void> {
+  if (child.exitCode === null && child.signalCode === null)
+    await once(child, "exit", { signal: AbortSignal.timeout(timeoutMs) }).catch(() => {});
 }
 
 let dbPath: string;
@@ -96,8 +147,19 @@ describe("T2 contention (S-6 vehicle: forked better-sqlite3 workers)", () => {
   });
 
   afterEach(async () => {
+    for (const cancel of pendingCancels) cancel();
+    pendingCancels.length = 0;
+    for (const child of forkedChildren) {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    }
+    await Promise.allSettled(forkedChildren.map((child) => reapBounded(child)));
     closeDb();
     await rm(dirname(dbPath), { recursive: true, force: true });
+  });
+
+  afterAll(() => {
+    const alive = forkedChildren.filter((c) => c.exitCode === null && c.signalCode === null).map((c) => c.pid);
+    expect(alive, "workers still alive after file cleanup").toEqual([]);
   });
 
   it("reservation CAS: two concurrent workers, exactly one acquires", async () => {
@@ -145,7 +207,7 @@ describe("T2 contention (S-6 vehicle: forked better-sqlite3 workers)", () => {
     await initDb(dbPath);
     const row = getDb().select().from(effectReceipts).all()[0]!;
     expect(row.attempts).toBe(1); // exactly one attempt burned
-  });
+  }, 15_000);
 
   it("IMMEDIATE fence: concurrent guarded satisfactions → one satisfied, one already_satisfied, one stamp", async () => {
     const mission = missionRepo.createMission({ habitatId, columnId, title: "m", createdBy: "u" });
@@ -186,7 +248,7 @@ describe("T2 contention (S-6 vehicle: forked better-sqlite3 workers)", () => {
     };
     expect(gate.satisfied).toBe(true);
     expect(gate.satisfiedByEventId).toBe("ev-satisfy"); // durable, written once
-  });
+  }, 15_000);
 
   it("composer dual fence: a stale-attempt composer zero-rows (no marker, target untouched)", async () => {
     const mission = missionRepo.createMission({ habitatId, columnId, title: "m", createdBy: "u" });
@@ -263,7 +325,7 @@ describe("T2 contention (S-6 vehicle: forked better-sqlite3 workers)", () => {
     const run = getDb().select().from(pluginRuns).all()[0]!;
     expect(run.signalsCommittedAt).toBeNull(); // no marker
     expect(run.status).toBe("running"); // untouched by the stale attempt
-  });
+  }, 15_000);
 
   it("scanner-delegation race: no observable instant where the failed event exists unowned", async () => {
     const mission = missionRepo.createMission({ habitatId, columnId, title: "m", createdBy: "u" });
@@ -327,6 +389,26 @@ describe("T2 contention (S-6 vehicle: forked better-sqlite3 workers)", () => {
         await exit;
       }
     }
+  }, 15_000);
+
+  it("worker exiting after GO rejects the result wait with the phase in the message", async () => {
+    closeDb();
+    const stuck = forkWorker([dbPath, "reserve", "rr-1"]);
+    await stuck.ready;
+    const w = forkWorker([dbPath, "exit-after-go"]);
+    await w.ready;
+    w.go();
+    await expect(w.result).rejects.toThrow(/after GO/);
+    // Never sent GO: still alive at test end, so afterEach's SIGKILL/reap path
+    // is exercised for a live child and the afterAll liveness check is non-vacuous.
+    expect(stuck.child.exitCode).toBeNull();
+    expect(stuck.child.signalCode).toBeNull();
+  }, 15_000);
+
+  it("worker exiting before READY rejects the readiness wait with the phase in the message", async () => {
+    closeDb();
+    const w = forkWorker([dbPath, "exit-before-ready"]);
+    await expect(w.ready).rejects.toThrow("worker exited before READY");
   }, 15_000);
 });
 
