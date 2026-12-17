@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
+import { SIGNAL_TYPES } from "@orcy/shared";
 import * as insightRepo from "../repositories/insight.js";
 import * as pulseRepo from "../repositories/pulse.js";
 import * as missionRepo from "../repositories/mission.js";
@@ -9,6 +10,8 @@ import { requireHabitatAccess } from "../middleware/team.js";
 import { applyDeclaredAuthPolicies } from "../authPolicy.js";
 
 const insightsQuerySchema = z.object({
+  signalType: z.enum(SIGNAL_TYPES).optional(),
+  isActive: z.enum(["true", "false"]).transform((v) => v === "true").optional(),
   tags: z.string().optional(),
   limit: z
     .string()
@@ -130,8 +133,8 @@ export async function insightsRoutes(fastify: FastifyInstance): Promise<void> {
       }
 
       const result = insightRepo.getInsightsByHabitat(habitatId, {
-        signalType: query.signalType as pulseRepo.SignalType | undefined,
-        isActive: query.isActive !== undefined ? query.isActive === "true" : undefined,
+        signalType: paging.data.signalType,
+        isActive: paging.data.isActive,
         limit: paging.data.limit ?? 50,
         offset: paging.data.offset,
       });

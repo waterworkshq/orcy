@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { SIGNAL_TYPES } from "@orcy/shared";
 import jwt from "jsonwebtoken";
 import { eq } from "drizzle-orm";
 import { habitats, projectInsights, users } from "../db/schema/index.js";
@@ -263,6 +264,15 @@ describe("GET /habitats/:habitatId/insights", () => {
       });
     const rows60 = seed("h-60", 60, "t60");
     getDb().insert(projectInsights).values([...rows60, ...seed("h-205", 205, "t205")]).run();
+    getDb().insert(habitats).values({ id: "h-928", name: "H928" }).run();
+    const filterRow = (id: string, signalType: string, isActive: boolean, minute: number) => ({
+      id, habitatId: "h-928", signalType, subject: id, body: "", relevanceTags: [], promotedBy: "u-paging",
+      promotedAt: new Date(Date.UTC(2025, 5, 1, 0, minute)).toISOString(), isActive,
+    });
+    getDb().insert(projectInsights).values([
+      filterRow("a-finding", "finding", true, 1), filterRow("a-question", "question", true, 2),
+      filterRow("i-finding", "finding", false, 3), filterRow("i-question", "question", false, 4),
+    ]).run();
     tagIds = rows60.map((r) => r.id);
     plainIds = tagIds.toReversed();
     app = await createHttpApplication({ logger: false });
@@ -312,6 +322,42 @@ describe("GET /habitats/:habitatId/insights", () => {
       const label = `${prefix} ${q}`;
       expect(res.statusCode, `${label} ${res.body}`).toBe(400);
       expect(res.json().code, label).toBe("VALIDATION_ERROR");
+    }
+  });
+
+  it.each([
+    "signalType=finding&signalType=question", "signalType=finding&signalType=finding", "signalType=", "signalType=nope",
+    "isActive=true&isActive=false", "isActive=true&isActive=true", "isActive=yes", "isActive=1", "isActive=TRUE", "isActive=",
+  ])("rejects malformed %s with 400 VALIDATION_ERROR on both prefixes", async (q) => {
+    for (const prefix of ["/api", "/api/v1"]) {
+      const res = await app.inject({ method: "GET", url: `${prefix}/habitats/h-928/insights?${q}`, headers });
+      const label = `${prefix} ${q}`;
+      expect(res.statusCode, `${label} ${res.body}`).toBe(400);
+      expect(res.json().code, label).toBe("VALIDATION_ERROR");
+    }
+  });
+
+  it("validates canonical types, valid filters and an absent filter", async () => {
+    for (const signalType of SIGNAL_TYPES) {
+      const res = await get(`h-928/insights?signalType=${signalType}`);
+      expect(res.statusCode, signalType).toBe(200);
+    }
+    await expectPage("h-928/insights", ["i-question", "i-finding", "a-question", "a-finding"], 4);
+    await expectPage("h-928/insights?signalType=finding", ["i-finding", "a-finding"], 2);
+    await expectPage("h-928/insights?signalType=question", ["i-question", "a-question"], 2);
+    await expectPage("h-928/insights?isActive=true", ["a-question", "a-finding"], 2);
+    await expectPage("h-928/insights?isActive=false", ["i-question", "i-finding"], 2);
+  });
+
+  it("validates supplied filters on the tags branch without applying them", async () => {
+    const withTags = await get("h-60/insights?tags=t60");
+    for (const q of ["signalType=finding", "isActive=true"]) {
+      const ok = await get(`h-60/insights?tags=t60&${q}`);
+      expect([ok.statusCode, ok.json()], q).toEqual([200, withTags.json()]);
+    }
+    for (const q of ["tags=t60&signalType=nope", "tags=t60&isActive=yes"]) {
+      const bad = await get(`h-60/insights?${q}`);
+      expect([bad.statusCode, bad.json().code], q).toEqual([400, "VALIDATION_ERROR"]);
     }
   });
 
