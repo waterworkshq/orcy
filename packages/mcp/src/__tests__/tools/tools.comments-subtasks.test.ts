@@ -459,7 +459,7 @@ describe("task dispatch update — status transitions", () => {
 
   it.each(
     TASK_UPDATE_STATUSES.flatMap((status) =>
-      [{ title: "New title" }, { version: 2 }, { subtaskId: "sub-1", subtaskCompleted: true }].map(
+      [{ title: "New title" }, { version: 2 }, { requiredCapabilities: [] }, { subtaskId: "sub-1", subtaskCompleted: true }].map(
         (fields) => ({ status, fields }),
       ),
     ),
@@ -489,10 +489,11 @@ describe("task dispatch update — status transitions", () => {
   });
 
   it.each([
-    { fields: { title: "Renamed" }, callsSubtask: false },
-    { fields: { subtaskId: "sub-1", subtaskCompleted: true }, callsSubtask: true },
-    { fields: { subtaskId: "sub-1", subtaskTitle: "Step", title: "Renamed" }, callsSubtask: true },
-  ])("keeps status-free update %j working", async ({ fields, callsSubtask }) => {
+    { fields: { title: "Renamed" }, callsTask: true, callsSubtask: false },
+    { fields: { subtaskId: "sub-1", subtaskCompleted: true }, callsTask: false, callsSubtask: true },
+    { fields: { subtaskId: "sub-1", requiredCapabilities: [] }, callsTask: false, callsSubtask: true },
+    { fields: { subtaskId: "sub-1", subtaskTitle: "Step", title: "Renamed" }, callsTask: true, callsSubtask: true },
+  ])("keeps status-free update %j working", async ({ fields, callsTask, callsSubtask }) => {
     const client = createMockClient();
     client.updateTask.mockResolvedValue({ task: { id: "task-1", assignedAgentId: null } });
     client.updateSubtask.mockResolvedValue({ subtask: { id: "sub-1" } });
@@ -500,7 +501,7 @@ describe("task dispatch update — status transitions", () => {
     const raw = await TASK_DISPATCH_HANDLER(client, { action: "update", taskId: "task-1", ...fields });
 
     expect(raw.isError).toBeUndefined();
-    expect(client.updateTask).toHaveBeenCalledTimes(callsSubtask && fields.subtaskCompleted ? 0 : 1);
+    expect(client.updateTask).toHaveBeenCalledTimes(callsTask ? 1 : 0);
     expect(client.updateSubtask).toHaveBeenCalledTimes(callsSubtask ? 1 : 0);
   });
 });

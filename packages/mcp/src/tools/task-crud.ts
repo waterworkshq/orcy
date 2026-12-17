@@ -199,7 +199,7 @@ export async function habitatUpdateTask(
       args.subtaskOrder !== undefined ||
       args.subtaskAssigneeId !== undefined ||
       (args.deleteSubtask !== undefined && args.deleteSubtask !== false);
-    if (hasTaskLevelFields || hasSubtaskFields) {
+    if (hasTaskLevelFields || args.requiredCapabilities !== undefined || hasSubtaskFields) {
       throw new Error(
         "Cannot combine status with Task metadata, version, or Subtask fields; send the status transition and the other changes as separate update calls.",
       );
