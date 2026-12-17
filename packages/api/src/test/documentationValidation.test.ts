@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
+import { EVENT_ACTIONS, MISSION_EVENT_ACTIONS } from '@orcy/shared';
 import { AUTH_POLICY_IDS } from '../authPolicy.js';
 import { taskEvents } from '../db/schema/task.js';
 import { missionEvents } from '../db/schema/habitat.js';
@@ -38,6 +39,21 @@ interface BaselineRoute {
 function readBaselineRoutes(mode: 'apiOnly' | 'uiInstalled' | 'fixturePlugin'): BaselineRoute[] {
   const fixturePath = resolve(import.meta.dirname, 'fixtures/routeBaseline', `${mode}.json`);
   return JSON.parse(readFileSync(fixturePath, 'utf-8')).routes;
+}
+
+/** Compare one entity's three action lists; each mismatch names the entity and the side that differs from the shared array. Order-insensitive; duplicates fail. */
+function actionDrift(entity: string, shared: readonly string[], enumValues: readonly string[], documented: readonly string[]): string[] {
+  const errors: string[] = [];
+  const sides = { shared: [...shared], 'enum list': [...enumValues], 'documented rows': [...documented] };
+  for (const [side, values] of Object.entries(sides)) {
+    if (new Set(values).size !== values.length) errors.push(`${entity}: duplicate entries in ${side}`);
+  }
+  for (const side of ['enum list', 'documented rows'] as const) {
+    if (JSON.stringify(sides[side].toSorted()) !== JSON.stringify(sides.shared.toSorted())) {
+      errors.push(`${entity}: ${side} differs from the shared event actions`);
+    }
+  }
+  return errors;
 }
 
 describe('Documentation validation', () => {
@@ -341,30 +357,45 @@ describe('Documentation validation', () => {
   describe('Task events and Task comment live events in API.md', () => {
     const doc = readDoc('API.md');
 
-    it('Event Actions table lists exactly the persisted task_events.action values', () => {
-      const start = doc.indexOf('### Event Actions');
-      const end = doc.indexOf('Mission events (`mission_events` table)');
-      expect(start, 'API.md must keep its ### Event Actions heading').toBeGreaterThan(-1);
-      expect(end, 'API.md must keep the sentence that bounds the Task event actions').toBeGreaterThan(start);
-      // Every action row counts, dotted names included, so a foreign row such
-      // as `habitat.created` or the non-persisted `commented` cannot slip past.
-      const documented = Array.from(
-        doc.substring(start, end).matchAll(/^\| `([^`]+)` \|/gm),
-        (match) => match[1],
-      );
-      expect(documented.toSorted()).toEqual([...taskEvents.action.enumValues].toSorted());
+    // Every row counts, dotted names included, so foreign rows cannot slip past.
+    const documentedRows = (from: string, to: string): string[] => {
+      const start = doc.indexOf(from);
+      expect(start, `API.md must keep ${from}`).toBeGreaterThan(-1);
+      const end = doc.indexOf(to, start);
+      expect(end, `API.md must keep ${to} bounding ${from}`).toBeGreaterThan(start);
+      return Array.from(doc.substring(start, end).matchAll(/^\| `([^`]+)` \|/gm), (match) => match[1]);
+    };
+
+    it('Task event actions agree across the shared array, enum list and documented table', () => {
+      expect(actionDrift('Task', EVENT_ACTIONS, taskEvents.action.enumValues, documentedRows('### Event Actions', 'Mission events (`mission_events` table)'))).toEqual([]);
     });
 
-    it('Mission events table lists exactly the persisted mission_events.action values', () => {
-      const start = doc.indexOf('Mission events (`mission_events` table)');
-      const end = doc.indexOf('## Task Comments', start);
-      expect(start, 'API.md must keep the sentence that introduces Mission event actions').toBeGreaterThan(-1);
-      expect(end, 'API.md must keep the Task Comments heading that bounds Mission event actions').toBeGreaterThan(start);
-      const documented = Array.from(
-        doc.substring(start, end).matchAll(/^\| `([^`]+)` \|/gm),
-        (match) => match[1],
-      );
-      expect(documented.toSorted()).toEqual([...missionEvents.action.enumValues].toSorted());
+    it('Mission event actions agree across the shared array, enum list and documented table', () => {
+      expect(actionDrift('Mission', MISSION_EVENT_ACTIONS, missionEvents.action.enumValues, documentedRows('Mission events (`mission_events` table)', '## Task Comments'))).toEqual([]);
+    });
+
+    it('drift controls name the entity and differing side for both entities', () => {
+      const extra = 'zz_synthetic_extra';
+      for (const [entity, shared, enumValues] of [
+        ['Mission', MISSION_EVENT_ACTIONS, missionEvents.action.enumValues],
+        ['Task', EVENT_ACTIONS, taskEvents.action.enumValues],
+      ] as const) {
+        const cases: Array<[string, readonly string[], readonly string[], readonly string[], boolean]> = [
+          ['unchanged lists pass', shared, enumValues, [...shared], true],
+          ['reordered documented rows pass', shared, enumValues, [...shared].toReversed(), true],
+          ['shared-array-only addition fails', [...shared, extra], enumValues, [...shared], false],
+          ['enum-list-only addition fails', shared, [...enumValues, extra], [...shared], false],
+          ['documented-only addition fails', shared, enumValues, [...shared, extra], false],
+          ['enum+documented addition with stale shared array fails', shared, [...enumValues, extra], [...shared, extra], false],
+          ['duplicate documented row fails', shared, enumValues, [...shared, shared[0]], false],
+          ['foreign documented row fails', shared, enumValues, [...shared, 'habitat.created'], false],
+        ];
+        for (const [label, s, e, d, ok] of cases) {
+          const errors = actionDrift(entity, s, e, d);
+          if (ok) expect(errors, `${entity}: ${label}`).toEqual([]);
+          else { expect(errors.length, `${entity}: ${label}`).toBeGreaterThan(0); expect(errors[0]).toContain(entity); }
+        }
+      }
     });
 
     it('Event Types table lists each Task comment live event once with its served payload', () => {

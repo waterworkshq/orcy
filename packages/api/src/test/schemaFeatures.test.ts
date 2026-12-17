@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { MISSION_EVENT_ACTIONS } from "@orcy/shared";
 import {
   missions,
   missionDependencies,
@@ -168,17 +169,10 @@ describe("Model Types: Mission Interface", () => {
 });
 
 describe("Model Types: MissionEvent Interface", () => {
-  it("MissionEventAction has correct values", () => {
-    const validActions: MissionEventAction[] = [
-      "created",
-      "updated",
-      "moved",
-      "status_changed",
-      "completed",
-      "deleted",
-      "dependency_resolved",
-    ];
-    expect(validActions).toHaveLength(7);
+  it("MissionEventAction values are exactly the shared MISSION_EVENT_ACTIONS", () => {
+    const validActions: MissionEventAction[] = [...MISSION_EVENT_ACTIONS];
+    expect(validActions).toEqual([...missionEvents.action.enumValues]);
+    expect(new Set(MISSION_EVENT_ACTIONS).size).toBe(MISSION_EVENT_ACTIONS.length);
   });
 
   it("MissionEvent interface compiles with correct shape", () => {

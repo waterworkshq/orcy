@@ -10,6 +10,7 @@ import {
   type AnySQLiteColumn,
 } from "drizzle-orm/sqlite-core";
 import { sql } from "drizzle-orm";
+import { EVENT_ACTIONS } from "@orcy/shared";
 import type { Artifact, RetryPolicy } from "../../models/index.js";
 import { missions } from "./habitat.js";
 import { agents } from "./agent.js";
@@ -132,36 +133,7 @@ export const taskEvents = sqliteTable(
     }).notNull(),
     actorId: text("actor_id").notNull(),
     action: text("action", {
-      enum: [
-        "created",
-        "claimed",
-        "started",
-        "submitted",
-        "approved",
-        "rejected",
-        "completed",
-        "failed",
-        "moved",
-        "released",
-        "dependency_resolved",
-        "updated",
-        "delegated",
-        "effort_logged",
-        "effort_corrected",
-        "cloned",
-        "retry_scheduled",
-        "retry_executed",
-        "escalated",
-        "code_evidence_linked",
-        "code_evidence_corrected",
-        "code_evidence_gap_reported",
-        "code_evidence_gap_resolved",
-        "code_evidence_marked_not_applicable",
-        "code_evidence_cleared_not_applicable",
-        "workflow_gate_satisfied",
-        "workflow_gate_unblocked",
-        "workflow_evaluation_error",
-      ],
+      enum: EVENT_ACTIONS,
     }).notNull(),
     fromColumnId: text("from_column_id"),
     toColumnId: text("to_column_id"),

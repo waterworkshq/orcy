@@ -16,36 +16,40 @@ export type ActorType =
   | "remote_orcy"
   | "remote_pod";
 
+/** Every verb describing the state transitions recorded in the event log, executed by an {@link ActorType}; single source for the {@link EventAction} union and the Drizzle column enum. */
+export const EVENT_ACTIONS = [
+  "created",
+  "claimed",
+  "started",
+  "submitted",
+  "approved",
+  "rejected",
+  "completed",
+  "failed",
+  "moved",
+  "released",
+  "dependency_resolved",
+  "updated",
+  "delegated",
+  "effort_logged",
+  "effort_corrected",
+  "cloned",
+  "retry_scheduled",
+  "retry_executed",
+  "escalated",
+  "code_evidence_linked",
+  "code_evidence_corrected",
+  "code_evidence_gap_reported",
+  "code_evidence_gap_resolved",
+  "code_evidence_marked_not_applicable",
+  "code_evidence_cleared_not_applicable",
+  "workflow_gate_satisfied",
+  "workflow_gate_unblocked",
+  "workflow_evaluation_error",
+] as const;
+
 /** Closed set of verbs describing the state transitions recorded in the event log, executed by an {@link ActorType}. */
-export type EventAction =
-  | "created"
-  | "claimed"
-  | "started"
-  | "submitted"
-  | "approved"
-  | "rejected"
-  | "completed"
-  | "failed"
-  | "moved"
-  | "released"
-  | "dependency_resolved"
-  | "updated"
-  | "delegated"
-  | "effort_logged"
-  | "effort_corrected"
-  | "cloned"
-  | "retry_scheduled"
-  | "retry_executed"
-  | "escalated"
-  | "code_evidence_linked"
-  | "code_evidence_corrected"
-  | "code_evidence_gap_reported"
-  | "code_evidence_gap_resolved"
-  | "code_evidence_marked_not_applicable"
-  | "code_evidence_cleared_not_applicable"
-  | "workflow_gate_satisfied"
-  | "workflow_gate_unblocked"
-  | "workflow_evaluation_error";
+export type EventAction = (typeof EVENT_ACTIONS)[number];
 
 /**
  * Presence sessions are always authenticated local humans; identity is derived
