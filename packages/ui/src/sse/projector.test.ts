@@ -632,6 +632,7 @@ describe("M8 — Task comment events refresh the event Task's comment lists only
         mentionedId: "u1",
         mentionedName: "Ada",
         habitatId: "h1",
+        commentContent: "Ada mentioned you",
       },
     };
 

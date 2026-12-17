@@ -100,6 +100,7 @@ export type SSEEvent =
         mentionedId: string;
         mentionedName: string;
         habitatId: string;
+        commentContent: string;
       };
     }
   | { type: "task.commented"; data: { taskId: string; comment: TaskComment } }
@@ -182,6 +183,7 @@ export type SSEEvent =
         mentionedId: string;
         mentionedName: string;
         habitatId: string;
+        commentContent: string;
       };
     }
   | {
