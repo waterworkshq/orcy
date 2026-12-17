@@ -519,7 +519,7 @@ It checks:
 
 - `~/.orcy/` exists
 - Binaries are on PATH
-- API is reachable and ready (a recovery-only API is reported as a failure)
+- API is reachable and ready (a recovery-only API is reported as a failure); each API probe (`GET /health`, `GET /ready`) gives up after 10 seconds
 - `.env` and credentials are present
 - Install manifest is intact
 

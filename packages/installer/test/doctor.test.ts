@@ -14,7 +14,7 @@ import fs from "node:fs";
 import path from "node:path";
 import "./helpers/setup.js";
 import { orcyHome, setExecHook } from "./helpers/setup.js";
-import { doctor } from "../src/doctor.js";
+import { doctor, DOCTOR_PROBE_TIMEOUT_MS } from "../src/doctor.js";
 
 describe("doctor liveness probe", () => {
   let logSpy: ReturnType<typeof vi.spyOn>;
@@ -90,5 +90,52 @@ describe("doctor liveness probe", () => {
     const { output, calls } = await runReady(null);
     expect(output).toContain("FAIL API unreachable");
     expect(calls).toHaveLength(1); expect(calls[0]).toContain("/health");
+  });
+
+  // Signal-aware stub: a hang mode never resolves unless the probe signal aborts it.
+  async function runProbe(mode: "hang-health" | "hang-ready" | "slow-health", probeTimeoutMs: number) {
+    const bin = path.join(orcyHome(), "bin");
+    fs.mkdirSync(bin, { recursive: true });
+    for (const b of ["orcy", "orcy-api", "orcy-mcp"]) fs.writeFileSync(path.join(bin, b), "");
+    const savedPath = process.env.PATH;
+    process.env.PATH = `${bin}:${savedPath ?? ""}`;
+    setExecHook((cmd) => (cmd.includes("systemctl") ? "active" : cmd.includes("launchctl") ? "state = running" : undefined));
+    const calls: string[] = [];
+    globalThis.fetch = vi.fn((input: unknown, init?: { signal?: AbortSignal }) => {
+      const url = typeof input === "string" ? input : ""; calls.push(url);
+      const hang = (mode === "hang-health" && url.endsWith("/health")) || (mode === "hang-ready" && url.endsWith("/ready"));
+      if (hang) return new Promise<Response>((_resolve, reject) => { init?.signal?.addEventListener("abort", () => reject(init.signal!.reason), { once: true }); });
+      if (mode === "slow-health" && url.endsWith("/health")) return new Promise<Response>((resolve, reject) => { const timer = setTimeout(() => resolve(new Response("{}", { status: 200 })), 20); init?.signal?.addEventListener("abort", () => { clearTimeout(timer); reject(init.signal!.reason); }, { once: true }); });
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    }) as typeof globalThis.fetch;
+    try { await doctor({ probeTimeoutMs }); } finally { process.env.PATH = savedPath; setExecHook(null); }
+    const output = logSpy.mock.calls.map((a: unknown[]) => a.map(String).join(" ")).join("\n");
+    logSpy.mockClear();
+    return { output, calls };
+  }
+
+  it("times out a never-answering health probe and makes no readiness request", async () => {
+    expect(DOCTOR_PROBE_TIMEOUT_MS).toBe(10_000);
+    const { output, calls } = await runProbe("hang-health", 50);
+    expect(output).toContain("FAIL API health check timed out after 0.05 seconds");
+    expect(calls).toHaveLength(1); expect(calls[0]).toContain("/health");
+    expect(output).toContain("Some checks failed");
+  });
+
+  it("times out a never-answering readiness probe", async () => {
+    const { output } = await runProbe("hang-ready", 50);
+    expect(output).toContain("FAIL API readiness check timed out after 0.05 seconds");
+    expect(output).toContain("Some checks failed");
+  });
+
+  it("accepts a slow healthy answer inside the bound", async () => {
+    const { output } = await runProbe("slow-health", 1000);
+    expect(output).toContain("OK API reachable");
+    expect(output).toContain("All checks passed");
+  });
+
+  it("uses the exported default deadline for both probes when called without options", async () => {
+    const timeoutSpy = vi.spyOn(AbortSignal, "timeout");
+    try { await runReady(200); expect(timeoutSpy).toHaveBeenCalledTimes(2); expect(timeoutSpy).toHaveBeenCalledWith(DOCTOR_PROBE_TIMEOUT_MS); } finally { timeoutSpy.mockRestore(); }
   });
 });
