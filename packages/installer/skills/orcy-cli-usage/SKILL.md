@@ -630,7 +630,7 @@ It checks:
 
 ### Common Errors
 
-Commands that fail inside the CLI's error wrapper write their formatted diagnostic to stderr synchronously and exit with status 1, so a piped stderr receives the full message.
+Commands that fail inside the CLI's error wrapper, and the `pulse` and `skill` commands' own failure reports, write their formatted diagnostic to stderr synchronously and exit with status 1, so a piped stderr receives the full message.
 
 ```
 # Server not running

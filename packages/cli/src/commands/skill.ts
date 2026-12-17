@@ -1,7 +1,7 @@
 import { api } from "../client.js";
 import { SKILL_CATEGORIES } from "@orcy/shared";
 import { Option } from "commander";
-import { reportUncertainWrite } from "../error-handler.js";
+import { reportUncertainWrite, writeFailureAndExit } from "../error-handler.js";
 
 /** Registers the `orcy skill` subcommands (get, refresh, contribute, signals) on the given {@link Command}. */
 export function registerSkillCommands(program: any) {
@@ -18,8 +18,7 @@ export function registerSkillCommands(program: any) {
         const result = await api.get<any>(`/api/habitats/${habitatId}/skill`);
         console.log(JSON.stringify(result, null, 2));
       } catch (err: any) {
-        console.error(`Failed to get skill: ${err.message}`);
-        process.exit(1);
+        writeFailureAndExit(`Failed to get skill: ${err.message}`);
       }
     });
 
@@ -33,8 +32,7 @@ export function registerSkillCommands(program: any) {
         console.log(JSON.stringify(result, null, 2));
       } catch (err: any) {
         if (reportUncertainWrite(err)) return;
-        console.error(`Failed to refresh skill: ${err.message}`);
-        process.exit(1);
+        writeFailureAndExit(`Failed to refresh skill: ${err.message}`);
       }
     });
 
@@ -53,8 +51,7 @@ export function registerSkillCommands(program: any) {
         console.log(JSON.stringify(result, null, 2));
       } catch (err: any) {
         if (reportUncertainWrite(err)) return;
-        console.error(`Failed to contribute insight: ${err.message}`);
-        process.exit(1);
+        writeFailureAndExit(`Failed to contribute insight: ${err.message}`);
       }
     });
 
@@ -74,8 +71,7 @@ export function registerSkillCommands(program: any) {
         );
         console.log(JSON.stringify(result, null, 2));
       } catch (err: any) {
-        console.error(`Failed to list signals: ${err.message}`);
-        process.exit(1);
+        writeFailureAndExit(`Failed to list signals: ${err.message}`);
       }
     });
 }
