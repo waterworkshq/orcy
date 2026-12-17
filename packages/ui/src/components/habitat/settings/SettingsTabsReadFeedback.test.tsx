@@ -157,7 +157,7 @@ const TABS: TabCase[] = [
     loadingText: "Loading scheduled tasks...",
     unavailablePattern: /scheduled tasks unavailable/i,
     staleText: "Could not refresh scheduled tasks. Showing last loaded tasks; they may be out of date.",
-    retryName: /retry scheduled tasks/i,
+    retryName: /^retry scheduled tasks$/i,
   },
 ];
 
@@ -230,11 +230,7 @@ describe.each(TABS)("$name read feedback", (tab) => {
     expect(screen.getByRole("button", { name: tab.controlName })).toBeInTheDocument();
 
     fail = false;
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: tab.name === "Scheduled Tasks" ? "Retry scheduled tasks" : tab.retryName,
-      }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: tab.retryName }));
     await vi.waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
     expect(screen.getByText(tab.rowText)).toBeInTheDocument();
   });
