@@ -59,6 +59,24 @@ describe("injectIntoFile — idempotency (G8)", () => {
     expect(countOccurrences(out, END)).toBe(1);
   });
 
+  it("update path: old block carrying orcy_admin ends corrected, surrounding lines unchanged", () => {
+    const ctx = makeCtx();
+    fs.mkdirSync(ctx.binDir, { recursive: true });
+    fs.writeFileSync(path.join(ctx.binDir, "orcy-mcp"), "");
+    const f = tmpFile("old-block");
+    fs.writeFileSync(f, `# User\n\n${START}\n\n- **orcy_admin** — webhooks, templates, batch operations\n\n${END}\n\ntail\n`, "utf-8");
+    injectIntoFile(f, ctx);
+    const out = fs.readFileSync(f, "utf-8");
+    expect(out).not.toContain("orcy_admin");
+    for (const t of ["orcy_habitat", "orcy_habitat_mission", "orcy_habitat_task", "orcy_habitat_agent", "orcy_suggest", "orcy_pulse"]) expect(out).toContain(`**${t}**`);
+    expect(out).toContain("batch operations are actions of orcy_habitat_task");
+    expect(out).toContain("\n\nWebhook subscriptions and mission templates are managed through the CLI or the REST API, not MCP. Scheduled tasks are managed through the REST API or Web UI, not MCP.");
+    expect(out).toContain("### MCP Tools (available via skill tool)");
+    expect(out).toContain("### Skill Files (if deployed)");
+    expect(out).toContain("# User");
+    expect(out).toContain("tail");
+  });
+
   it("inject x3 leaves exactly one fence", () => {
     const f = tmpFile("triple");
     for (let i = 0; i < 3; i++) injectIntoFile(f, makeCtx());

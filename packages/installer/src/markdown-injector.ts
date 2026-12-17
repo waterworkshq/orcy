@@ -48,11 +48,11 @@ function generateBlock(ctx: InstallContext): string {
     lines.push(
       "- **orcy_habitat_mission** — mission operations (list, create, delete, archive, get-context)",
     );
-    lines.push("- **orcy_habitat_task** — task lifecycle (claim, submit, complete, release, etc.)");
+    lines.push("- **orcy_habitat_task** — task lifecycle (claim, submit, complete, release, etc.); batch operations are actions of orcy_habitat_task");
     lines.push("- **orcy_habitat_agent** — agent management (register, list, heartbeat, stats)");
     lines.push("- **orcy_suggest** — get AI-ranked task suggestions");
-    lines.push("- **orcy_admin** — webhooks, templates, batch operations");
     lines.push("- **orcy_pulse** — mission signal board (post findings, blockers, offers)");
+    lines.push("", "Webhook subscriptions and mission templates are managed through the CLI or the REST API, not MCP. Scheduled tasks are managed through the REST API or Web UI, not MCP.");
   }
 
   if (cliExists || mcpExists) {
