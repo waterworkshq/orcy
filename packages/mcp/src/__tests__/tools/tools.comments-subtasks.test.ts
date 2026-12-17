@@ -453,6 +453,7 @@ describe("task dispatch update — status transitions", () => {
     const raw = await TASK_DISPATCH_HANDLER(client, { action: "update", taskId: "task-1", status });
 
     expect(raw.isError).toBe(true);
+    expect(raw.content[0].text).toContain(JSON.stringify(status));
     for (const value of TASK_UPDATE_STATUSES) expect(raw.content[0].text).toContain(value);
     expectNoClientCalls(client);
   });
@@ -490,6 +491,7 @@ describe("task dispatch update — status transitions", () => {
 
   it.each([
     { fields: { title: "Renamed" }, callsTask: true, callsSubtask: false },
+    { fields: { title: "Renamed", status: null }, callsTask: true, callsSubtask: false },
     { fields: { subtaskId: "sub-1", subtaskCompleted: true }, callsTask: false, callsSubtask: true },
     { fields: { subtaskId: "sub-1", requiredCapabilities: [] }, callsTask: false, callsSubtask: true },
     { fields: { subtaskId: "sub-1", subtaskTitle: "Step", title: "Renamed" }, callsTask: true, callsSubtask: true },

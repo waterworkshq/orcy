@@ -186,10 +186,10 @@ export async function habitatUpdateTask(
     args.estimatedMinutes !== undefined ||
     args.version !== undefined;
 
-  if (args.status !== undefined) {
+  if (args.status !== undefined && args.status !== null) {
     if (typeof args.status !== "string" || !Object.hasOwn(STATUS_HANDLERS, args.status)) {
       throw new Error(
-        `Invalid status "${String(args.status)}". Valid status transitions: ${TASK_UPDATE_STATUSES.join(", ")}.`,
+        `Invalid status ${JSON.stringify(args.status)}. Valid status transitions: ${Object.keys(STATUS_HANDLERS).join(", ")}.`,
       );
     }
     const hasSubtaskFields =
