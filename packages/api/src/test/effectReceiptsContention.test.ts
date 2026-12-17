@@ -60,7 +60,7 @@ function phaseWait<T>(child: ChildProcess, matches: (msg: Msg) => T | null,
       if (settled) return;
       settled = true;
       child.off("message", onMessage);
-      child.off("exit", onExit);
+      child.off("close", onExit);
       finish();
     };
     pendingCancels.push(() => settle(() => reject(new Error(cancelMessage))));
@@ -69,7 +69,7 @@ function phaseWait<T>(child: ChildProcess, matches: (msg: Msg) => T | null,
       return;
     }
     child.on("message", onMessage);
-    child.on("exit", onExit);
+    child.on("close", onExit);
   });
   promise.catch(() => {});
   return promise;
