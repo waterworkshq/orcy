@@ -16,18 +16,23 @@ import * as habitatRepo from "../repositories/habitat.js";
 // response serialization. This states the serializer behaviour as a test; it
 // is not a guard scanning served routes.
 
-function expectValidationError(res: { statusCode: number; json: () => unknown }) {
+function expectValidationError(res: { statusCode: number; json: () => unknown }, keyword: string) {
   expect(res.statusCode).toBe(400);
   const body = res.json() as { error: string; code: string; details: Record<string, unknown>[] };
   expect(body.error).toBe("Validation failed");
   expect(body.code).toBe("VALIDATION_ERROR");
+  expect(Array.isArray(body.details)).toBe(true);
+  expect(body.details.length).toBeGreaterThan(0);
   expect(body.details[0]).toEqual(expect.objectContaining({
-    keyword: expect.any(String),
+    keyword,
     instancePath: expect.any(String),
     schemaPath: expect.any(String),
     message: expect.any(String),
     params: expect.any(Object),
   }));
+  const { params } = body.details[0] as { params: Record<string, unknown> };
+  expect(Array.isArray(params)).toBe(false);
+  expect(params).not.toHaveProperty("issue");
 }
 
 describe("test-local route with the real compilers and the application's error handler", () => {
@@ -57,11 +62,11 @@ describe("test-local route with the real compilers and the application's error h
   afterAll(async () => { await app.close(); });
 
   it.each([
-    ["invalid params", { method: "POST", url: "/local/ab?n=1", payload: { title: "ok" } }],
-    ["invalid querystring", { method: "POST", url: "/local/abc?n=xyz", payload: { title: "ok" } }],
-    ["invalid body", { method: "POST", url: "/local/abc?n=1", payload: { title: "" } }],
-  ] as const)("answers %s with the validation error shape", async (_name, req) => {
-    expectValidationError(await app.inject(req));
+    ["invalid params", "too_small", { method: "POST", url: "/local/ab?n=1", payload: { title: "ok" } }],
+    ["invalid querystring", "invalid_type", { method: "POST", url: "/local/abc?n=xyz", payload: { title: "ok" } }],
+    ["invalid body", "too_small", { method: "POST", url: "/local/abc?n=1", payload: { title: "" } }],
+  ] as const)("answers %s with the validation error shape", async (_name, keyword, req) => {
+    expectValidationError(await app.inject(req), keyword);
   });
 
   it("serializes a response schema without a transform", async () => {
@@ -102,13 +107,13 @@ describe("registered application served routes", () => {
   afterEach(() => closeDb());
 
   it("answers an invalid roadmap querystring with the validation error shape", async () => {
-    expectValidationError(await app.inject({ method: "GET", url: `/api/habitats/${habitatId}/roadmap?summary=yes`, headers }));
+    expectValidationError(await app.inject({ method: "GET", url: `/api/habitats/${habitatId}/roadmap?summary=yes`, headers }), "invalid_value");
   });
 
   it("answers an invalid columns-reorder body with the validation error shape", async () => {
     expectValidationError(await app.inject({
       method: "POST", url: `/api/habitats/${habitatId}/columns/reorder`, headers,
       payload: { expectedOrder: [], desiredOrder: [] },
-    }));
+    }), "too_small");
   });
 });

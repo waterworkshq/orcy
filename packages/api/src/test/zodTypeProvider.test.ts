@@ -7,7 +7,7 @@ import { z } from 'zod';
  * correctly infers request.body / request.query / request.params types.
  *
  * The compilers this type describes are installed in src/httpApp.ts
- * (lines 562 and 563: setValidatorCompiler / setSerializerCompiler).
+ * (the setValidatorCompiler / setSerializerCompiler calls).
  */
 
 describe('ZodTypeProvider compile-time types', () => {
