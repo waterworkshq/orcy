@@ -168,7 +168,7 @@ describe("scheduled prioritization", () => {
   it("reads SQLite space-separated creation timestamps as UTC", () => {
     vi.stubEnv("TZ", "America/Los_Angeles");
     try {
-      const legacy = seed("Legacy timestamp", settings(1));
+      const legacy = seed("Legacy timestamp", settings(14));
       getDb()
         .update(habitats)
         .set({ createdAt: "2026-12-15 08:59:30" })
@@ -177,6 +177,8 @@ describe("scheduled prioritization", () => {
       const job = mountPrioritizationJob();
 
       job.tickAt(1);
+      expect(legacy.priority()).toBe("low");
+      job.tickAt(14);
       expect(legacy.priority()).toBe("medium");
     } finally {
       vi.unstubAllEnvs();
