@@ -93,13 +93,16 @@ function forkWorker(args: string[]): {
     (code) => `worker exited before READY (code=${code})`,
     "worker wait cancelled (READY phase)",
   );
+  let goSent = false;
   const result = phaseWait(
     child,
     (msg) => (msg?.type === "RESULT" || msg?.type === "ERROR" ? msg : null),
-    (code, signal) => `worker exited after GO before RESULT (code=${code}, signal=${signal})`,
-    "worker wait cancelled after GO before RESULT",
+    (code, signal) => goSent
+      ? `worker exited after GO before RESULT (code=${code}, signal=${signal})`
+      : `worker exited before RESULT, GO never sent (code=${code}, signal=${signal})`,
+    "worker wait cancelled before RESULT",
   );
-  return { child, ready, result, go: () => child.send({ type: "GO" }) };
+  return { child, ready, result, go: () => { goSent = true; child.send({ type: "GO" }); } };
 }
 
 async function reapBounded(child: ChildProcess, timeoutMs = 5_000): Promise<void> {
