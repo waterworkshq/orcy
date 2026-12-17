@@ -243,7 +243,7 @@ export interface ListMessagesResponse {
 
 export interface Webhook {
   id: string;
-  habitatId: string;
+  habitatId: string | null;
   name: string;
   url: string;
   events: string[];
