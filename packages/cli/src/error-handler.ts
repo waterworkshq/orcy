@@ -67,15 +67,19 @@ export function writeFailureAndExit(message: string): never {
   const text = `${message}\n`;
   const buf = Buffer.from(text);
   // A pipe stderr is non-blocking once async I/O has run, so one write can
-  // land partially with EAGAIN; retry until the whole line is out.
+  // land partially with EAGAIN; retry until the whole line is out, but give
+  // up after 2s without progress if the reader is wedged.
   const wait = new Int32Array(new SharedArrayBuffer(4));
   let offset = 0;
+  let stallDeadline = Date.now() + 2_000;
   try {
     while (offset < buf.length) {
+      if (Date.now() > stallDeadline) break;
       try {
         const written = offset === 0 ? writeSync(2, text) : writeSync(2, buf.subarray(offset));
         // A mocked writeSync may return nothing; treat that as fully written.
         offset += written ?? buf.length;
+        if ((written ?? 1) > 0) stallDeadline = Date.now() + 2_000;
         if (written === 0) Atomics.wait(wait, 0, 0, 10);
       } catch (err) {
         if ((err as { code?: string }).code !== "EAGAIN") throw err;

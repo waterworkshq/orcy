@@ -59,9 +59,14 @@ async function runCliFailure(args: string[]) {
   child.stderr.pause();
   await delay(300);
   child.stderr.resume();
-  const timeout = new Promise<never>((_, reject) => setTimeout(() => { child.kill("SIGKILL"); reject(new Error("CLI child did not exit within 5s")); }, 5_000));
-  const [code] = (await Promise.race([closed, timeout])) as [number | null];
-  return { code, stdout: Buffer.concat(out).toString("utf8"), stderr: Buffer.concat(err).toString("utf8") };
+  let timer: ReturnType<typeof setTimeout>;
+  const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => { child.kill("SIGKILL"); reject(new Error("CLI child did not exit within 5s")); }, 5_000); });
+  try {
+    const [code] = (await Promise.race([closed, timeout])) as [number | null];
+    return { code, stdout: Buffer.concat(out).toString("utf8"), stderr: Buffer.concat(err).toString("utf8") };
+  } finally {
+    clearTimeout(timer!);
+  }
 }
 
 test("flushes a ~1 MiB failure to a delayed stderr pipe and exits 1", async () => {
