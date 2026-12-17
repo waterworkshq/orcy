@@ -363,7 +363,9 @@ describe('Documentation validation', () => {
       expect(start, `API.md must keep ${from}`).toBeGreaterThan(-1);
       const end = doc.indexOf(to, start);
       expect(end, `API.md must keep ${to} bounding ${from}`).toBeGreaterThan(start);
-      return Array.from(doc.substring(start, end).matchAll(/^\| `([^`]+)` \|/gm), (match) => match[1]);
+      // Capture the whole first cell: a row carrying extra backticked values
+      // must surface as a mismatching name, never be silently dropped.
+      return Array.from(doc.substring(start, end).matchAll(/^\|[ \t]*`([^|\n]+)`[ \t]*\|/gm), (match) => match[1].replaceAll('`', ''));
     };
 
     it('Task event actions agree across the shared array, enum list and documented table', () => {
@@ -388,7 +390,7 @@ describe('Documentation validation', () => {
           ['documented-only addition fails', shared, enumValues, [...shared, extra], false],
           ['enum+documented addition with stale shared array fails', shared, [...enumValues, extra], [...shared, extra], false],
           ['duplicate documented row fails', shared, enumValues, [...shared, shared[0]], false],
-          ['foreign documented row fails', shared, enumValues, [...shared, 'habitat.created'], false],
+          ['foreign action inside a multi-backtick cell fails', shared, enumValues, [...shared, 'habitat.created bogus_extra'], false],
         ];
         for (const [label, s, e, d, ok] of cases) {
           const errors = actionDrift(entity, s, e, d);
