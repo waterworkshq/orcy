@@ -845,7 +845,7 @@ Update task fields (title, description, priority, requiredDomain, requiredCapabi
 | `done` | `POST /tasks/:id/complete` — full gated completion | ✅ checked |
 | `failed` | `POST /tasks/:id/fail` — mark as failed | n/a |
 
-Status changes use the alias with the epoch token in the same call; metadata edits are a separate `update` without `status` (the status branch returns before any metadata is applied):
+Status changes use the alias with the epoch token in the same call; metadata edits are a separate `update` without `status`. Combining `status` with Task metadata, `version` or a Subtask field is a tool error before any request, as is an unsupported `status` (only `in_progress`, `submitted`, `approved`, `done` and `failed` are accepted):
 
 ```
 orcy_habitat_task({ action: "update", taskId: "uuid-of-task", status: "in_progress", executionToken: "<epoch-token from your claim>" })

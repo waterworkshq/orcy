@@ -177,7 +177,33 @@ export async function habitatUpdateTask(
     },
   };
 
-  if (args.status && STATUS_HANDLERS[args.status]) {
+  const hasTaskLevelFields =
+    args.title !== undefined ||
+    args.description !== undefined ||
+    args.priority !== undefined ||
+    args.requiredDomain !== undefined ||
+    (args.requiredCapabilities !== undefined && args.requiredCapabilities.length > 0) ||
+    args.estimatedMinutes !== undefined ||
+    args.version !== undefined;
+
+  if (args.status !== undefined && args.status !== null) {
+    if (typeof args.status !== "string" || !Object.hasOwn(STATUS_HANDLERS, args.status)) {
+      throw new Error(
+        `Invalid status ${JSON.stringify(args.status)}. Valid status transitions: ${Object.keys(STATUS_HANDLERS).join(", ")}.`,
+      );
+    }
+    const hasSubtaskFields =
+      args.subtaskId !== undefined ||
+      args.subtaskTitle !== undefined ||
+      args.subtaskCompleted !== undefined ||
+      args.subtaskOrder !== undefined ||
+      args.subtaskAssigneeId !== undefined ||
+      (args.deleteSubtask !== undefined && args.deleteSubtask !== false);
+    if (hasTaskLevelFields || args.requiredCapabilities !== undefined || hasSubtaskFields) {
+      throw new Error(
+        "Cannot combine status with Task metadata, version, or Subtask fields; send the status transition and the other changes as separate update calls.",
+      );
+    }
     return STATUS_HANDLERS[args.status]();
   }
 
@@ -193,15 +219,6 @@ export async function habitatUpdateTask(
       });
     }
   }
-
-  const hasTaskLevelFields =
-    args.title !== undefined ||
-    args.description !== undefined ||
-    args.priority !== undefined ||
-    args.requiredDomain !== undefined ||
-    (args.requiredCapabilities !== undefined && args.requiredCapabilities.length > 0) ||
-    args.estimatedMinutes !== undefined ||
-    args.version !== undefined;
 
   if (!hasTaskLevelFields && args.subtaskId) {
     return { success: true };

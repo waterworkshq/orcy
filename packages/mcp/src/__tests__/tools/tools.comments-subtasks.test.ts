@@ -1,5 +1,6 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { TASK_DISPATCH_HANDLER } from "../../tools/index.js";
+import { TASK_UPDATE_STATUSES } from "../../tools/constants.js";
 import { createMockClient } from "../__fixtures__/mock-client.js";
 import { ApiClientError } from "@orcy/shared";
 
@@ -434,6 +435,76 @@ describe("task dispatch update — status transitions", () => {
     await TASK_DISPATCH_HANDLER(client, { action: "update", taskId: "task-1", status: "done" });
 
     expect(client.completeTask).toHaveBeenCalledWith("task-1", undefined, []);
+  });
+
+  const expectNoClientCalls = (client: ReturnType<typeof createMockClient>) => {
+    for (const name of Object.getOwnPropertyNames(client)) {
+      const fn = client[name as keyof typeof client];
+      if (vi.isMockFunction(fn)) expect(fn).not.toHaveBeenCalled();
+    }
+  };
+
+  it.each(
+    ["bogus", "pending", "claimed", "rejected", "", "constructor", "toString", "hasOwnProperty", ["in_progress"]].map(
+      (status) => ({ status }),
+    ),
+  )("rejects unsupported status %j before any client call", async ({ status }) => {
+    const client = createMockClient();
+    const raw = await TASK_DISPATCH_HANDLER(client, { action: "update", taskId: "task-1", status });
+
+    expect(raw.isError).toBe(true);
+    expect(raw.content[0].text).toContain(JSON.stringify(status));
+    for (const value of TASK_UPDATE_STATUSES) expect(raw.content[0].text).toContain(value);
+    expectNoClientCalls(client);
+  });
+
+  it.each(
+    TASK_UPDATE_STATUSES.flatMap((status) =>
+      [{ title: "New title" }, { version: 2 }, { requiredCapabilities: [] }, { subtaskId: "sub-1", subtaskCompleted: true }].map(
+        (fields) => ({ status, fields }),
+      ),
+    ),
+  )("rejects status $status with $fields before any client call", async ({ status, fields }) => {
+    const client = createMockClient();
+    const raw = await TASK_DISPATCH_HANDLER(client, {
+      action: "update",
+      taskId: "task-1",
+      status,
+      ...fields,
+    });
+
+    expect(raw.isError).toBe(true);
+    expect(raw.content[0].text).toContain("separate update calls");
+    expectNoClientCalls(client);
+  });
+
+  it("allows deleteSubtask: false alongside a supported status", async () => {
+    const client = createMockClient();
+    client.completeTask.mockResolvedValue({ success: true });
+    const raw = await TASK_DISPATCH_HANDLER(client, {
+      action: "update", taskId: "task-1", status: "done", deleteSubtask: false,
+    });
+
+    expect(raw.isError).toBeUndefined();
+    expect(client.completeTask).toHaveBeenCalledWith("task-1", undefined, []);
+  });
+
+  it.each([
+    { fields: { title: "Renamed" }, callsTask: true, callsSubtask: false },
+    { fields: { title: "Renamed", status: null }, callsTask: true, callsSubtask: false },
+    { fields: { subtaskId: "sub-1", subtaskCompleted: true }, callsTask: false, callsSubtask: true },
+    { fields: { subtaskId: "sub-1", requiredCapabilities: [] }, callsTask: false, callsSubtask: true },
+    { fields: { subtaskId: "sub-1", subtaskTitle: "Step", title: "Renamed" }, callsTask: true, callsSubtask: true },
+  ])("keeps status-free update %j working", async ({ fields, callsTask, callsSubtask }) => {
+    const client = createMockClient();
+    client.updateTask.mockResolvedValue({ task: { id: "task-1", assignedAgentId: null } });
+    client.updateSubtask.mockResolvedValue({ subtask: { id: "sub-1" } });
+
+    const raw = await TASK_DISPATCH_HANDLER(client, { action: "update", taskId: "task-1", ...fields });
+
+    expect(raw.isError).toBeUndefined();
+    expect(client.updateTask).toHaveBeenCalledTimes(callsTask ? 1 : 0);
+    expect(client.updateSubtask).toHaveBeenCalledTimes(callsSubtask ? 1 : 0);
   });
 });
 
