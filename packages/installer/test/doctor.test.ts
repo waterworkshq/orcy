@@ -129,7 +129,7 @@ describe("doctor liveness probe", () => {
   });
 
   it("accepts a slow healthy answer inside the bound", async () => {
-    const { output } = await runProbe("slow-health", 200);
+    const { output } = await runProbe("slow-health", 1000);
     expect(output).toContain("OK API reachable");
     expect(output).toContain("All checks passed");
   });
