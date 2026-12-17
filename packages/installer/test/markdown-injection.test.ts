@@ -70,7 +70,7 @@ describe("injectIntoFile — idempotency (G8)", () => {
     expect(out).not.toContain("orcy_admin");
     for (const t of ["orcy_habitat", "orcy_habitat_mission", "orcy_habitat_task", "orcy_habitat_agent", "orcy_suggest", "orcy_pulse"]) expect(out).toContain(`**${t}**`);
     expect(out).toContain("batch operations are actions of orcy_habitat_task");
-    expect(out).toContain("Webhook subscriptions, mission templates and scheduled tasks are managed through the CLI or the REST API");
+    expect(out).toContain("\n\nWebhook subscriptions and mission templates are managed through the CLI or the REST API, not MCP. Scheduled tasks are managed through the REST API or Web UI, not MCP.");
     expect(out).toContain("### MCP Tools (available via skill tool)");
     expect(out).toContain("### Skill Files (if deployed)");
     expect(out).toContain("# User");
