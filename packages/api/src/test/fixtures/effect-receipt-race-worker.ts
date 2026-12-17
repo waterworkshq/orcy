@@ -37,6 +37,7 @@ async function main(): Promise<void> {
     };
     process.on("message", onMessage);
   });
+  if (mode === "exit-before-ready") process.exit(3);
   send?.({ type: "READY" });
   await go;
 
@@ -122,6 +123,9 @@ async function main(): Promise<void> {
         done({ observations, unownedWithEvent });
         break;
       }
+      case "exit-after-go":
+        process.exit(4);
+        break;
       default:
         done({ error: `unknown-mode:${mode}` });
     }
