@@ -7,7 +7,9 @@ import { missions, workflows, missionOnlyTemplateReceipts, tasks } from "../db/s
 import * as habitatRepo from "../repositories/habitat.js";
 import * as columnRepo from "../repositories/column.js";
 import * as missionRepo from "../repositories/mission.js";
+import * as taskCrudRepo from "../repositories/taskCrud.js";
 import * as templateRepo from "../repositories/template.js";
+import { getWorkflowForMission } from "../services/workflowService.js";
 import { getJwtSecret } from "../middleware/jwt-verification.js";
 
 let app: HttpRuntimeHandle;
@@ -168,6 +170,42 @@ describe("keyed Mission-only template application", () => {
     db.run(`DROP TRIGGER receipt_fault`);
     expect((await apply()).statusCode).toBe(201);
     expect((await apply()).statusCode).toBe(200);
+    expect(templateRepo.getTemplateById(templateId)?.usageCount).toBe(1);
+  });
+
+  it("replays the original committed Workflow after it is detached and replaced", async () => {
+    const apply = () => app.inject({ method: "POST", url: `/api/v1/missions/${missionId}/apply-template/${templateId}`, headers: { authorization: `Bearer ${token}` }, payload: { attemptKey: "original-workflow" } });
+    const first = await apply();
+    expect(first.statusCode).toBe(201);
+    const original = first.json().workflow;
+    expect(original).not.toBeNull();
+    const resultMissionId = first.json().mission.id;
+
+    const detached = await app.inject({ method: "DELETE", url: `/api/v1/workflows/${original.id}`, headers: { authorization: `Bearer ${token}` } });
+    expect(detached.statusCode).toBe(200);
+
+    const upstream = taskCrudRepo.createTask({ missionId: resultMissionId, title: "Upstream", createdBy: "test" }).id;
+    const downstream = taskCrudRepo.createTask({ missionId: resultMissionId, title: "Downstream", createdBy: "test" }).id;
+    const attached = await app.inject({
+      method: "POST",
+      url: `/api/v1/missions/${resultMissionId}/workflow`,
+      headers: { authorization: `Bearer ${token}` },
+      payload: { definition: { gates: [{ upstreamTaskKey: upstream, downstreamTaskKey: downstream, gateType: "on_complete" }] } },
+    });
+    expect(attached.statusCode).toBe(201);
+    const replacement = attached.json().workflow;
+    expect(replacement.id).not.toBe(original.id);
+
+    const replay = await apply();
+    expect(replay.statusCode).toBe(200);
+    expect(replay.json().mission).toEqual(first.json().mission);
+    expect(replay.json().tasks).toEqual([]);
+    expect(replay.json().workflow.id).toBe(original.id);
+    expect(replay.json().workflow.status).toBe("detached");
+    expect(getWorkflowForMission(resultMissionId)).toEqual(replacement);
+    const db = getDb();
+    expect(db.select().from(missions).all()).toHaveLength(2);
+    expect(db.select().from(workflows).all()).toHaveLength(2);
     expect(templateRepo.getTemplateById(templateId)?.usageCount).toBe(1);
   });
 
