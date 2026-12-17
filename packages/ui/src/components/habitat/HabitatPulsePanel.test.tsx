@@ -21,8 +21,9 @@ vi.mock("./PulseSignalCard.js", () => ({
   PulseSignalCard: () => <div data-testid="pulse-signal-card" />,
 }));
 
+let client: QueryClient;
 function renderPanel() {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
       <HabitatPulsePanel habitatId="habitat-1" />
@@ -133,5 +134,35 @@ describe("HabitatPulsePanel", () => {
     );
     await waitFor(() => expect(screen.queryByText("Post Habitat Signal")).not.toBeInTheDocument());
     await waitFor(() => expect(listByHabitat).toHaveBeenCalledTimes(2));
+  });
+
+  it("shows an unavailable alert instead of the empty state when the first read fails, and retries", async () => {
+    listByHabitat.mockRejectedValueOnce(new Error("network down"));
+    renderPanel();
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Habitat signals unavailable.");
+    expect(screen.queryByText("No habitat signals yet")).not.toBeInTheDocument();
+    listByHabitat.mockResolvedValueOnce({ items: [{ id: "pulse-1" }], total: 1 });
+    fireEvent.click(screen.getByRole("button", { name: "Retry habitat signals" }));
+    expect(await screen.findByTestId("pulse-signal-card")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("keeps the empty state on a successful empty read", async () => {
+    renderPanel();
+    expect(await screen.findByText("No habitat signals yet")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("keeps loaded rows on screen when a later refresh fails", async () => {
+    listByHabitat.mockResolvedValueOnce({ items: [{ id: "pulse-1" }], total: 1 });
+    renderPanel();
+    expect(await screen.findByTestId("pulse-signal-card")).toBeInTheDocument();
+    listByHabitat.mockRejectedValueOnce(new Error("refresh failed"));
+    await client.invalidateQueries();
+    await waitFor(() => expect(client.getQueryCache().findAll()[0]?.state.status).toBe("error"));
+    expect(listByHabitat).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId("pulse-signal-card")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });

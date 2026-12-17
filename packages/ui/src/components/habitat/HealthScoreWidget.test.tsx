@@ -158,4 +158,14 @@ describe('HealthScoreWidget', () => {
       expect(screen.getByTestId('icon-trending-down')).toBeTruthy();
     });
   });
+
+  it('shows an unavailable control on read failure and retries on click', async () => {
+    mockHealthGet.mockRejectedValueOnce(new Error('network down'));
+    renderWithQC(<HealthScoreWidget habitatId="board-1" />);
+    const retry = await screen.findByRole('button', { name: /Health unavailable/ });
+    expect(retry).toHaveAttribute('title', 'Board Health Score unavailable');
+    fireEvent.click(retry);
+    expect(await screen.findByText('85')).toBeTruthy();
+    expect(mockHealthGet).toHaveBeenCalledTimes(2);
+  });
 });
