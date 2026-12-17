@@ -47,7 +47,7 @@ async function runFailure(mode: "large" | "small") {
   }
 }
 
-async function runCliFailure(args: string[]) {
+async function runCliFailure(args: string[], wedged = false) {
   const child = spawn(process.execPath, [cliEntry, ...args], {
     stdio: ["ignore", "pipe", "pipe"],
     env: { ...process.env, ORCY_API_URL: apiUrl, ORCY_API_KEY: "synthetic" },
@@ -58,7 +58,7 @@ async function runCliFailure(args: string[]) {
   child.stderr.on("data", (chunk: Buffer) => err.push(chunk));
   child.stderr.pause();
   await delay(300);
-  child.stderr.resume();
+  if (!wedged) child.stderr.resume();
   let timer: ReturnType<typeof setTimeout>;
   const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => { child.kill("SIGKILL"); reject(new Error("CLI child did not exit within 5s")); }, 5_000); });
   try {
@@ -66,6 +66,7 @@ async function runCliFailure(args: string[]) {
     return { code, stdout: Buffer.concat(out).toString("utf8"), stderr: Buffer.concat(err).toString("utf8") };
   } finally {
     clearTimeout(timer!);
+    if (wedged) child.stderr.resume();
   }
 }
 
@@ -96,4 +97,19 @@ test("skill get flushes a ~1 MiB failure to a delayed stderr pipe and exits 1", 
   expect(result.stdout).toBe("");
   expect(Buffer.byteLength(result.stderr)).toBe(Buffer.byteLength(expected));
   expect(result.stderr).toBe(expected);
+}, 10_000);
+
+test("habitat list flushes a ~1 MiB wrapper failure to a delayed stderr pipe and exits 1", async () => {
+  const result = await runCliFailure(["habitat", "list"]);
+  const expected = `Client error: ${bigBody}\n`;
+  expect(result.code).toBe(1);
+  expect(result.stdout).toBe("");
+  expect(Buffer.byteLength(result.stderr)).toBe(Buffer.byteLength(expected));
+  expect(result.stderr).toBe(expected);
+}, 10_000);
+
+test("pulse list exits 1 when the stderr reader never reads", async () => {
+  const result = await runCliFailure(["pulse", "list", "mission-test"], true);
+  expect(result.code).toBe(1);
+  expect(result.stdout).toBe("");
 }, 10_000);
