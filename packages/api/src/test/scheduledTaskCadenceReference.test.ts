@@ -49,6 +49,7 @@ describe("scheduled-task delete vs wiki cadence reference", () => {
     expect(r.json()).toMatchObject({ code: "SCHEDULE_IN_USE_BY_CADENCE" });
     expect(r.json().error).toContain("wiki cadence");
     expect(r.json().error).toContain("turn the wiki cadence off first");
+    expect(r.json().error).toContain("also deletes this schedule");
     expect(r.json().error).toContain("DELETE /habitats/");
     expect(schedules.getScheduledTaskById(cadence.scheduledTaskId)).not.toBeNull();
     expect(await getCadence()).toMatchObject({ enabled: true, scheduledTaskId: cadence.scheduledTaskId });

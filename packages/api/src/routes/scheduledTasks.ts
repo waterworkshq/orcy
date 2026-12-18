@@ -213,7 +213,7 @@ export async function scheduledTaskRoutes(fastify: FastifyInstance): Promise<voi
         if (habitat?.wikiSettings?.scheduledTaskId === params.id) {
           throw conflictWithCode(
             ErrorCodes.SCHEDULE_IN_USE_BY_CADENCE,
-            `This schedule is the schedule of this Habitat's wiki cadence; turn the wiki cadence off first (DELETE /habitats/${current.habitatId}/wiki/cadence), then delete the schedule`,
+            `This schedule is the schedule of this Habitat's wiki cadence; turn the wiki cadence off first (DELETE /habitats/${current.habitatId}/wiki/cadence) — turning it off also deletes this schedule`,
           );
         }
         return scheduledTaskRepo.deleteScheduledTaskWithClient(tx, params.id);

@@ -6103,7 +6103,7 @@ One-time consumption occurs at durable occurrence reservation, including `reserv
 
 ### DELETE /scheduled-tasks/:id
 
-Delete a scheduled task. When the schedule is the one this Habitat's wiki cadence runs on (`wikiSettings.scheduledTaskId` equals `:id`), the delete is refused with `409 SCHEDULE_IN_USE_BY_CADENCE` and nothing is deleted or changed: turn the cadence off first with `DELETE /habitats/:habitatId/wiki/cadence`, then delete the schedule. The reference check and the delete run in one immediate transaction, serialized with cadence reconfiguration. A schedule no cadence names deletes as before.
+Delete a scheduled task. When the schedule is the one this Habitat's wiki cadence runs on (`wikiSettings.scheduledTaskId` equals `:id`), the delete is refused with `409 SCHEDULE_IN_USE_BY_CADENCE` and nothing is deleted or changed: turn the cadence off first with `DELETE /habitats/:habitatId/wiki/cadence` (turning it off also deletes this schedule). The reference check and the delete run in one immediate transaction, serialized with cadence reconfiguration. A schedule no cadence names deletes as before.
 
 **Auth:** JWT required (human)
 
