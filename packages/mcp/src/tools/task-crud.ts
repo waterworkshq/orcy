@@ -189,10 +189,7 @@ export async function habitatUpdateTask(
     );
   }
 
-  const STATUS_HANDLERS: Record<
-    string,
-    () => Promise<{ success: true; task?: any } | { success: true }>
-  > = {
+  const STATUS_HANDLERS = {
     in_progress: async () => {
       const result = await client.startTask(args.taskId, args.executionToken ?? null);
       const enrichedTask = await enrichTaskWithOptionalAgentName(client, result.task);
@@ -224,7 +221,10 @@ export async function habitatUpdateTask(
       const enrichedTask = await enrichTaskWithAgentName(client, result.task);
       return { success: true, task: enrichedTask };
     },
-  };
+  } satisfies Record<
+    (typeof TASK_UPDATE_STATUSES)[number],
+    () => Promise<{ success: true; task?: any } | { success: true }>
+  >;
 
   const hasTaskLevelFields =
     args.title !== undefined ||
@@ -236,11 +236,6 @@ export async function habitatUpdateTask(
     args.version !== undefined;
 
   if (args.status !== undefined && args.status !== null) {
-    if (typeof args.status !== "string" || !Object.hasOwn(STATUS_HANDLERS, args.status)) {
-      throw new Error(
-        `Invalid status ${JSON.stringify(args.status)}. Valid status transitions: ${Object.keys(STATUS_HANDLERS).join(", ")}.`,
-      );
-    }
     const hasSubtaskFields =
       args.subtaskId !== undefined ||
       args.subtaskTitle !== undefined ||
@@ -253,7 +248,8 @@ export async function habitatUpdateTask(
         "Cannot combine status with Task metadata, version, or Subtask fields; send the status transition and the other changes as separate update calls.",
       );
     }
-    return STATUS_HANDLERS[args.status]();
+    // Sound: the early guard admits only TASK_UPDATE_STATUSES members.
+    return STATUS_HANDLERS[args.status as (typeof TASK_UPDATE_STATUSES)[number]]();
   }
 
   if (args.subtaskId) {

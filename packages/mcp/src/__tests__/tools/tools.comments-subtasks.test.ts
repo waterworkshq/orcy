@@ -527,22 +527,20 @@ describe("task dispatch update — status transitions", () => {
     { label: "status-free result", args: { result: "done text" }, field: "result", validStatus: "submitted", action: "submit" },
     { label: "status-free reviewNote", args: { reviewNote: "note" }, field: "reviewNote", validStatus: "done", action: "complete" },
     { label: "status-free failureReason", args: { failureReason: "why" }, field: "failureReason", validStatus: "failed", action: "fail" },
-    { label: "done + result", args: { status: "done", result: "done text" }, field: "", validStatus: "", action: "" },
-    { label: "submitted + reviewNote", args: { status: "submitted", reviewNote: "note" }, field: "", validStatus: "", action: "" },
-    { label: "in_progress + failureReason", args: { status: "in_progress", failureReason: "why" }, field: "", validStatus: "", action: "" },
-    { label: "failed + result", args: { status: "failed", result: "done text" }, field: "", validStatus: "", action: "" },
-    { label: "Subtask + result", args: { subtaskId: "sub-1", subtaskCompleted: true, result: "done text" }, field: "", validStatus: "", action: "" },
-    { label: "Subtask + reviewNote", args: { subtaskId: "sub-1", subtaskCompleted: true, reviewNote: "note" }, field: "", validStatus: "", action: "" },
-    { label: "Subtask + failureReason", args: { subtaskId: "sub-1", subtaskCompleted: true, failureReason: "why" }, field: "", validStatus: "", action: "" },
+    { label: "done + result", args: { status: "done", result: "done text" }, field: "result", validStatus: "submitted", action: "submit" },
+    { label: "submitted + reviewNote", args: { status: "submitted", reviewNote: "note" }, field: "reviewNote", validStatus: "done", action: "complete" },
+    { label: "in_progress + failureReason", args: { status: "in_progress", failureReason: "why" }, field: "failureReason", validStatus: "failed", action: "fail" },
+    { label: "failed + result", args: { status: "failed", result: "done text" }, field: "result", validStatus: "submitted", action: "submit" },
+    { label: "Subtask + result", args: { subtaskId: "sub-1", subtaskCompleted: true, result: "done text" }, field: "result", validStatus: "submitted", action: "submit" },
+    { label: "Subtask + reviewNote", args: { subtaskId: "sub-1", subtaskCompleted: true, reviewNote: "note" }, field: "reviewNote", validStatus: "done", action: "complete" },
+    { label: "Subtask + failureReason", args: { subtaskId: "sub-1", subtaskCompleted: true, failureReason: "why" }, field: "failureReason", validStatus: "failed", action: "fail" },
   ])("rejects $label before any client call", async ({ args, field, validStatus, action }) => {
     const client = createMockClient();
     const raw = await TASK_DISPATCH_HANDLER(client, { action: "update", taskId: "task-1", ...args });
     expect(raw.isError).toBe(true);
-    if (validStatus) {
-      expect(raw.content[0].text).toContain(field);
-      expect(raw.content[0].text).toContain(`"${validStatus}"`);
-      expect(raw.content[0].text).toContain(`action=${action}`);
-    }
+    expect(raw.content[0].text).toContain(field);
+    expect(raw.content[0].text).toContain(`"${validStatus}"`);
+    expect(raw.content[0].text).toContain(`action=${action}`);
     expectNoClientCalls(client);
   });
 
