@@ -4,7 +4,7 @@ import { eq, and, sql, count, isNotNull, notInArray, inArray } from "drizzle-orm
 import { v4 as uuid } from "uuid";
 import type { TaskTimeRecord, HabitatMetrics } from "../models/index.js";
 import { getPersistedEffortMetricsForTask } from "./effortEntry.js";
-import { storedDeadlineEpochMs } from "../lib/storedDeadline.js";
+import { storedDeadlineEpochMs, storedDeadlineJulianday } from "../lib/storedDeadline.js";
 import {
   repositoryCreateError,
   repositoryNotFoundError,
@@ -142,7 +142,7 @@ export function getHabitatMetrics(habitatId: string): HabitatMetrics {
       and(
         eq(missions.habitatId, habitatId),
         notInArray(tasks.status, ["done", "approved", "failed"]),
-        sql`${missions.dueAt} IS NOT NULL AND julianday(${missions.dueAt}) < julianday('now')`,
+        sql`${missions.dueAt} IS NOT NULL AND ${storedDeadlineJulianday(missions.dueAt)} < julianday('now')`,
       ),
     )
     .get();

@@ -30,21 +30,10 @@ import {
 import { getDb, isDatabaseInitialized } from "../db/index.js";
 import { tasks, missions } from "../db/schema/index.js";
 import { and, or, sql, notInArray, eq } from "drizzle-orm";
-import type { Column } from "drizzle-orm";
+import { storedDeadlineJulianday } from "../lib/storedDeadline.js";
 import { sseBroadcaster } from "../sse/broadcaster.js";
 
 const overdueNotifiedIds = new Set<string>();
-
-/** `julianday` of a stored deadline, NULL when it is not a timestamp. SQLite's date parser reads only `±HH:MM` offsets, so a compact `±HHMM` suffix, which the import routes persist verbatim, gets its colon back before parsing. */
-function deadlineJulianday(column: Column) {
-  return sql`julianday(
-    CASE
-      WHEN substr(${column}, -5, 1) IN ('+', '-') AND substr(${column}, -4) NOT GLOB '*[^0-9]*'
-      THEN substr(${column}, 1, length(${column}) - 2) || ':' || substr(${column}, -2)
-      ELSE ${column}
-    END
-  )`;
-}
 
 /** Publishes `task.overdue` SSE events for tasks newly detected as overdue, tracking already-notified IDs in the supplied set to avoid duplicate notifications. */
 export function checkOverdueTasks(
@@ -65,8 +54,8 @@ export function checkOverdueTasks(
         and(
           notInArray(tasks.status, [...OVERDUE_TERMINAL_STATUSES]),
           or(
-            sql`${deadlineJulianday(missions.dueAt)} < julianday('now')`,
-            sql`${deadlineJulianday(missions.slaDeadlineAt)} < julianday('now')`,
+            sql`${storedDeadlineJulianday(missions.dueAt)} < julianday('now')`,
+            sql`${storedDeadlineJulianday(missions.slaDeadlineAt)} < julianday('now')`,
           ),
         ),
       )

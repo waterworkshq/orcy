@@ -1,3 +1,6 @@
+import { sql } from "drizzle-orm";
+import type { Column } from "drizzle-orm";
+
 /**
  * Shape of a deadline text SQLite's date functions parse: `YYYY-MM-DD`, an
  * optional `T`- or space-separated `HH:MM[:SS[.fraction]]`, and an optional
@@ -45,4 +48,15 @@ export function storedDeadlineEpochMs(value: string): number | null {
     Number(fraction.padEnd(3, "0")),
   );
   return ms - 146_097 * 86_400_000 - offsetMs;
+}
+
+/** `julianday` of a stored deadline, NULL when it is not a timestamp. SQLite's date parser reads only `±HH:MM` offsets, so a compact `±HHMM` suffix, which the import routes persist verbatim, gets its colon back before parsing. */
+export function storedDeadlineJulianday(column: Column) {
+  return sql`julianday(
+    CASE
+      WHEN substr(${column}, -5, 1) IN ('+', '-') AND substr(${column}, -4) NOT GLOB '*[^0-9]*'
+      THEN substr(${column}, 1, length(${column}) - 2) || ':' || substr(${column}, -2)
+      ELSE ${column}
+    END
+  )`;
 }
