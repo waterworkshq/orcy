@@ -47,10 +47,11 @@ const removalEvents = (missionId: string, linkId: string) =>
     JSON.stringify((e.metadata as any)?.changedFields) === JSON.stringify(["labels"]) &&
     !(e.metadata as any)?.externalStatus);
 
-function setupGuarded(overrides: Partial<ExternalIssue> = {}, handPlaced = false) {
+function setupGuarded(overrides: Partial<ExternalIssue> = {}, handPlaced = false, doneBeforeClose = false) {
   const conn = connectionRepo.getById(githubConnectionId)!;
   const created = syncExternalIssue(conn, makeGitHubIssue(overrides));
   const task = taskRepo.createTask({ missionId: created.missionId, title: "Active task", createdBy: "tester" });
+  if (doneBeforeClose) missionRepo.updateMission(created.missionId, { status: "done" });
   if (handPlaced) {
     const m = missionRepo.getMissionById(created.missionId)!;
     missionRepo.updateMission(created.missionId, { labels: [...m.labels, "external-closed"] });
@@ -675,5 +676,21 @@ describe("integration sync warning receipts", () => {
     expect(syncExternalIssue(c.conn, reopenC).action).toBe("updated");
     expect(missionRepo.getMissionById(c.created.missionId)!.labels).toContain("external-closed");
     expect(removalEvents(c.created.missionId, c.first.linkId)).toHaveLength(0);
+
+    // Integration-added marker, but the provider now sends the same label: it
+    // stays and no removal event is written.
+    const d = setupGuarded({ externalId: "gh-104", externalKey: "acme/repo#104" });
+    const reopenD = makeGitHubIssue({ externalId: "gh-104", externalKey: "acme/repo#104", labels: ["bug", "external-closed"], status: "open", updatedAt: "2026-01-04T00:00:00Z" });
+    expect(syncExternalIssue(d.conn, reopenD).action).toBe("updated");
+    expect(missionRepo.getMissionById(d.created.missionId)!.labels).toContain("external-closed");
+    expect(removalEvents(d.created.missionId, d.first.linkId)).toHaveLength(0);
+  });
+
+  it("keeps external-closed and the warning for a done Mission with an active Task", () => {
+    const s = setupGuarded({}, false, true);
+    expect(s.first.action).toBe("warning");
+    expect(missionRepo.getMissionById(s.created.missionId)!.labels).toContain("external-closed");
+    expect(removalEvents(s.created.missionId, s.first.linkId)).toHaveLength(0);
+    expect(linkRepo.getById(s.first.linkId)).toMatchObject({ syncStatus: "warning" });
   });
 });

@@ -389,7 +389,7 @@ function applyLinkedSnapshot(
     });
   }
 
-  if (removedClosedLabel) {
+  if (removedClosedLabel && !newLabels.includes("external-closed")) {
     auditExternalClosedRemoval(store, connection, issue, syncRunId, missionId, linkId);
   }
 
