@@ -140,6 +140,22 @@ export async function habitatUpdateTask(
     executionToken?: string | null;
   },
 ) {
+  const suppliedArtifacts = (args as { artifacts?: unknown }).artifacts;
+  if (suppliedArtifacts !== undefined && suppliedArtifacts !== null) {
+    throw new Error(
+      "Cannot supply artifacts with action=update; send artifacts with action=submit or action=complete to link them.",
+    );
+  }
+  if (
+    args.subtaskId &&
+    Array.isArray(args.requiredCapabilities) &&
+    args.requiredCapabilities.length === 0
+  ) {
+    throw new Error(
+      "Cannot combine an empty requiredCapabilities clear with a Subtask operation; send the Task clear and the Subtask changes as separate update calls.",
+    );
+  }
+
   const STATUS_HANDLERS: Record<
     string,
     () => Promise<{ success: true; task?: any } | { success: true }>
