@@ -289,19 +289,20 @@ export function getCadenceSchedule(habitatId: string): ScheduledTask | null {
 
 /** Lower bound for the cadence gap when no watermark exists. Queries the earliest instant among
  * the `created_at` / `updated_at` values across the four primitive tables in the habitat,
- * however each value is spelled. Returns `null` when no primitives exist (the caller can then
- * treat the gap as empty). */
+ * however each value is spelled, and returns it as UTC ISO text (SQLite reads every format it
+ * parses as UTC, so the bound never depends on this process's zone when consumers parse it).
+ * Returns `null` when no primitives exist (the caller can then treat the gap as empty). */
 function earliestPrimitiveTimestamp(habitatId: string): string | null {
   const db = getDb();
   const result = db.get<{ ts: string | null }>(sql`
     SELECT ts FROM (
-      SELECT (SELECT created_at FROM wiki_pages WHERE habitat_id = ${habitatId} AND julianday(created_at) IS NOT NULL ORDER BY julianday(created_at) ASC LIMIT 1) AS ts
+      SELECT (SELECT strftime('%Y-%m-%dT%H:%M:%fZ', created_at) FROM wiki_pages WHERE habitat_id = ${habitatId} AND julianday(created_at) IS NOT NULL ORDER BY julianday(created_at) ASC LIMIT 1) AS ts
       UNION ALL
-      SELECT (SELECT created_at FROM pulses WHERE habitat_id = ${habitatId} AND julianday(created_at) IS NOT NULL ORDER BY julianday(created_at) ASC LIMIT 1)
+      SELECT (SELECT strftime('%Y-%m-%dT%H:%M:%fZ', created_at) FROM pulses WHERE habitat_id = ${habitatId} AND julianday(created_at) IS NOT NULL ORDER BY julianday(created_at) ASC LIMIT 1)
       UNION ALL
-      SELECT (SELECT updated_at FROM habitat_skill_signals WHERE habitat_id = ${habitatId} AND julianday(updated_at) IS NOT NULL ORDER BY julianday(updated_at) ASC LIMIT 1)
+      SELECT (SELECT strftime('%Y-%m-%dT%H:%M:%fZ', updated_at) FROM habitat_skill_signals WHERE habitat_id = ${habitatId} AND julianday(updated_at) IS NOT NULL ORDER BY julianday(updated_at) ASC LIMIT 1)
       UNION ALL
-      SELECT (SELECT created_at FROM project_insights WHERE habitat_id = ${habitatId} AND julianday(created_at) IS NOT NULL ORDER BY julianday(created_at) ASC LIMIT 1)
+      SELECT (SELECT strftime('%Y-%m-%dT%H:%M:%fZ', created_at) FROM project_insights WHERE habitat_id = ${habitatId} AND julianday(created_at) IS NOT NULL ORDER BY julianday(created_at) ASC LIMIT 1)
     ) WHERE julianday(ts) IS NOT NULL ORDER BY julianday(ts) ASC LIMIT 1
   `);
   return result?.ts ?? null;

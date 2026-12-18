@@ -137,6 +137,17 @@ describe("wikiSchedulerService.getCoverageGap", () => {
     expect(scheduler.getCoverageGap(habitat.id).from).toBe("2026-01-01T01:00:00.000Z");
   });
 
+  it("returns a space-format earliest pulse as UTC ISO text, past a non-time row in its table", () => {
+    const { habitat } = setupHabitat();
+    getDb().delete(projectInsights).run();
+    insertPulse(habitat.id, "p-bad", "not-a-time");
+    insertPulse(habitat.id, "p-space", "2026-01-01 00:45:00");
+    insertInsight(habitat.id, "2026-01-01T01:00:00.000Z");
+    const { from } = scheduler.getCoverageGap(habitat.id);
+    expect(from).toBe("2026-01-01T00:45:00.000Z");
+    expect(Date.parse(from)).toBe(Date.UTC(2026, 0, 1, 0, 45));
+  });
+
   it("keeps the Z-only gap lower bound (control)", () => {
     const { habitat } = setupHabitat();
     getDb().delete(projectInsights).run();
