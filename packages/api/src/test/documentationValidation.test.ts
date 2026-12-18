@@ -435,17 +435,21 @@ describe('Documentation validation', () => {
       expect(oneOf, 'DATABASE.md mission_events `action` row must list actions as "one of ..."').toBeDefined();
       const expected: readonly string[] = MISSION_EVENT_ACTIONS;
       const missing = expected.filter((a) => !documented.includes(a));
-      const extra = documented.filter((a) => !expected.includes(a));
-      const renamed = missing.length === 1 && extra.length === 1 && documented.length === expected.length
-        ? [`'${missing[0]}' -> '${extra[0]}'`] : [];
-      const displaced = missing.length || extra.length ? [] : expected
-        .map((action, index) => ({ action, expected: index + 1, actual: documented.indexOf(action) + 1 }))
-        .filter(({ expected: e, actual }) => actual !== e)
-        .map(({ action, expected: e, actual }) => `'${action}' (expected ${e}, found ${actual})`);
+      const uniqueDocumented = [...new Set(documented)];
+      const duplicates = uniqueDocumented.filter((a) => documented.filter((v) => v === a).length > 1);
+      const extra = uniqueDocumented.filter((a) => !expected.includes(a));
+      const renamed = missing.length === 1 && extra.length === 1 && duplicates.length === 0 && documented.length === expected.length
+        ? [`'${extra[0]}' -> '${missing[0]}'`] : [];
+      const commonExpected = expected.filter((a) => uniqueDocumented.includes(a));
+      const commonDocumented = uniqueDocumented.filter((a) => expected.includes(a));
+      const displaced = commonExpected
+        .filter((action, index) => commonDocumented[index] !== action)
+        .map((action) => `'${action}' (expected ${expected.indexOf(action) + 1}, found ${documented.indexOf(action) + 1})`);
+      const duplicateNames = duplicates.map((a) => `'${a}' (duplicate)`);
       const problems = [
         renamed.length ? `renamed ${renamed.join(', ')}` : '',
         missing.length && !renamed.length ? `missing ${missing.map((a) => `'${a}'`).join(', ')}` : '',
-        extra.length && !renamed.length ? `extra ${extra.map((a) => `'${a}'`).join(', ')}` : '',
+        (extra.length || duplicateNames.length) && !renamed.length ? `extra ${[...extra.map((a) => `'${a}'`), ...duplicateNames].join(', ')}` : '',
         displaced.length ? `displaced ${displaced.join(', ')}` : '',
         documented.length !== expected.length ? `count ${documented.length}, expected ${expected.length}` : '',
       ].filter(Boolean);
