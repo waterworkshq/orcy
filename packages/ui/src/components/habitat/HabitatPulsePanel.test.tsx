@@ -153,6 +153,7 @@ describe("HabitatPulsePanel", () => {
     fireEvent.change(screen.getByPlaceholderText("Signal subject..."), { target: { value: "Old subject" } });
     fireEvent.click(screen.getByRole("button", { name: "Post Signal" }));
     await screen.findByText("Posting...");
+    expect(screen.queryByText("Posting an earlier signal...")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     fireEvent.click(post);
     fireEvent.change(screen.getByPlaceholderText("Signal subject..."), { target: { value: "New draft" } });
@@ -196,6 +197,7 @@ describe("HabitatPulsePanel", () => {
     fireEvent.change(screen.getByPlaceholderText("Signal subject..."), { target: { value: "Keep me" } });
     fireEvent.click(screen.getByRole("button", { name: "Post Signal" }));
     expect(await screen.findByText("could not post")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Post Signal" })).toBeEnabled();
     expect(screen.getByPlaceholderText("Signal subject...")).toHaveValue("Keep me");
     expect(screen.getByRole("dialog", { name: "Post Habitat Signal" })).toBeInTheDocument();
   });
