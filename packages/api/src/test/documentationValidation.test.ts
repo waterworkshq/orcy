@@ -421,6 +421,36 @@ describe('Documentation validation', () => {
     });
   });
 
+  describe('DATABASE.md mission_events action list', () => {
+    const doc = readDoc('DATABASE.md');
+    const heading = /^#### `mission_events`[ \t]*\r?$/m.exec(doc);
+    expect(heading, 'DATABASE.md must keep its #### `mission_events` heading').not.toBeNull();
+    const table = doc.slice(heading!.index + heading![0].length).split(/^#{1,4} /m, 1)[0];
+    const row = /^\|[ \t]*`action`[ \t]*\|.*$/m.exec(table)?.[0];
+    expect(row, 'DATABASE.md mission_events table must document an `action` row').toBeDefined();
+    const documented = (/one of ([^)]*)/.exec(row!)?.[1].match(/'([^']+)'/g) ?? []).map((s) => s.slice(1, -1));
+
+    it('Mission event action list matches MISSION_EVENT_ACTIONS in order', () => {
+      const expected: readonly string[] = MISSION_EVENT_ACTIONS;
+      const missing = expected.filter((a) => !documented.includes(a));
+      const extra = documented.filter((a) => !expected.includes(a));
+      const renamed = missing.length === 1 && extra.length === 1 && documented.length === expected.length
+        ? [`'${missing[0]}' -> '${extra[0]}'`] : [];
+      const displaced = missing.length || extra.length ? [] : expected
+        .map((action, index) => ({ action, expected: index + 1, actual: documented.indexOf(action) + 1 }))
+        .filter(({ expected: e, actual }) => actual !== e)
+        .map(({ action, expected: e, actual }) => `'${action}' (expected ${e}, found ${actual})`);
+      const problems = [
+        renamed.length ? `renamed ${renamed.join(', ')}` : '',
+        missing.length && !renamed.length ? `missing ${missing.map((a) => `'${a}'`).join(', ')}` : '',
+        extra.length && !renamed.length ? `extra ${extra.map((a) => `'${a}'`).join(', ')}` : '',
+        displaced.length ? `displaced ${displaced.join(', ')}` : '',
+        documented.length !== expected.length ? `count ${documented.length}, expected ${expected.length}` : '',
+      ].filter(Boolean);
+      expect(problems, `DATABASE.md mission_events \`action\` row must match MISSION_EVENT_ACTIONS in order: ${problems.join('; ')}`).toEqual([]);
+    });
+  });
+
   describe('SKILL.md', () => {
     const doc = readDoc('SKILL.md');
 
