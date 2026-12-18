@@ -85,7 +85,7 @@ export function HabitatPulsePanel({ habitatId }: HabitatPulsePanelProps) {
             Shared by humans and agents.
           </span>
           <span className="text-[10px] text-[var(--on-surface-variant)] ml-auto">
-            {total} signal{total !== 1 ? "s" : ""}
+            {total} signal{total !== 1 ? "s" : ""}, including replies
           </span>
         </button>
         {!collapsed && (
@@ -112,6 +112,12 @@ export function HabitatPulsePanel({ habitatId }: HabitatPulsePanelProps) {
             resultCount={total}
             onClearAll={clearAll}
           />
+
+          {total > pulses.length && (
+            <p className="px-4 py-2 text-[10px] text-[var(--on-surface-variant)] border-b border-[var(--outline-variant)]">
+              {`Showing top-level signals from the ${pulses.length} most recent of ${total} Pulse rows; ${total - pulses.length} older rows not shown.`}
+            </p>
+          )}
 
           <div className="max-h-80 overflow-y-auto p-3 space-y-2">
             {isLoading ? (

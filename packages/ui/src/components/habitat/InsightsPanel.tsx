@@ -19,6 +19,7 @@ export function InsightsPanel({ habitatId }: InsightsPanelProps) {
   });
 
   const insights = data?.items ?? [];
+  const total = data?.total ?? 0;
 
   return (
     <div className="glass-panel rounded-lg border border-[var(--outline-variant)] overflow-hidden">
@@ -37,9 +38,15 @@ export function InsightsPanel({ habitatId }: InsightsPanelProps) {
           Insights
         </span>
         <span className="text-[10px] text-[var(--on-surface-variant)] ml-auto">
-          {insights.length} insight{insights.length !== 1 ? 's' : ''}
+          {total} insight{total !== 1 ? 's' : ''}
         </span>
       </button>
+
+      {!collapsed && total > insights.length && (
+        <p className="px-4 py-2 text-[10px] text-[var(--on-surface-variant)] border-b border-[var(--outline-variant)]">
+          {`Showing the ${insights.length} most recent of ${total} insights.`}
+        </p>
+      )}
 
       {!collapsed && (
         <div className="max-h-80 overflow-y-auto p-3 space-y-2">

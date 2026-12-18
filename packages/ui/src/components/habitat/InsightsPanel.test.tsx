@@ -39,6 +39,7 @@ describe("InsightsPanel", () => {
     renderPanel();
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Insights unavailable.");
+    expect(screen.queryByText(/Showing the /)).not.toBeInTheDocument();
     expect(screen.queryByText("No insights yet. Promote signals from the Pulse tab.")).not.toBeInTheDocument();
     listInsights.mockResolvedValueOnce({ items: [{ id: "insight-1" }], total: 1 });
     fireEvent.click(screen.getByRole("button", { name: "Retry insights" }));
@@ -50,6 +51,27 @@ describe("InsightsPanel", () => {
     listInsights.mockResolvedValueOnce({ items: [], total: 0 });
     renderPanel();
     expect(await screen.findByText("No insights yet. Promote signals from the Pulse tab.")).toBeInTheDocument();
+    expect(screen.queryByText(/Showing the /)).not.toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("shows the server total and discloses rows omitted by the recent preview", async () => {
+    const items = Array.from({ length: 50 }, (_, i) => ({ id: `insight-${i}` }));
+    listInsights.mockResolvedValueOnce({ items, total: 120 });
+    renderPanel();
+
+    expect(await screen.findAllByTestId("insight-card")).toHaveLength(50);
+    expect(screen.getByText("120 insights")).toBeInTheDocument();
+    expect(screen.getByText("Showing the 50 most recent of 120 insights.")).toBeInTheDocument();
+  });
+
+  it("omits the Insights preview note when every insight is shown", async () => {
+    const items = Array.from({ length: 50 }, (_, i) => ({ id: `insight-${i}` }));
+    listInsights.mockResolvedValueOnce({ items, total: 50 });
+    renderPanel();
+
+    expect(await screen.findAllByTestId("insight-card")).toHaveLength(50);
+    expect(screen.getByText("50 insights")).toBeInTheDocument();
+    expect(screen.queryByText(/Showing the /)).not.toBeInTheDocument();
   });
 });
