@@ -4,6 +4,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { v4 as uuid } from "uuid";
 import type { WikiCoverageMarker, WikiCoverageMarkerType } from "@orcy/shared";
 import { repositoryCreateError } from "../errors/repository.js";
+import { storedDeadlineJulianday } from "../lib/storedDeadline.js";
 
 export type { WikiCoverageMarker, WikiCoverageMarkerType };
 
@@ -73,7 +74,7 @@ export function create(input: CreateWikiCoverageMarkerInput): WikiCoverageMarker
 export function getWatermark(habitatId: string): string | null {
   const db = getDb();
   const row = db.get<{ max: string | null }>(
-    sql`SELECT coverage_to AS max FROM wiki_coverage_markers WHERE habitat_id = ${habitatId} AND julianday(coverage_to) IS NOT NULL ORDER BY julianday(coverage_to) DESC LIMIT 1`,
+    sql`SELECT coverage_to AS max FROM wiki_coverage_markers WHERE habitat_id = ${habitatId} AND ${storedDeadlineJulianday(wikiCoverageMarkers.coverageTo)} IS NOT NULL ORDER BY ${storedDeadlineJulianday(wikiCoverageMarkers.coverageTo)} DESC LIMIT 1`,
   );
   return row?.max ?? null;
 }

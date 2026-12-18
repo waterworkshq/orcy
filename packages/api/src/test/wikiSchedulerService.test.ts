@@ -148,6 +148,15 @@ describe("wikiSchedulerService.getCoverageGap", () => {
     expect(Date.parse(from)).toBe(Date.UTC(2026, 0, 1, 0, 45));
   });
 
+  it("counts a compact-offset pulse by its instant and returns it as UTC ISO", () => {
+    const { habitat } = setupHabitat();
+    getDb().delete(projectInsights).run();
+    // 05:45 at +0530 is 00:15 UTC, earlier than the 01:00Z insight.
+    insertPulse(habitat.id, "p-compact", "2026-01-01T05:45:00+0530");
+    insertInsight(habitat.id, "2026-01-01T01:00:00.000Z");
+    expect(scheduler.getCoverageGap(habitat.id).from).toBe("2026-01-01T00:15:00.000Z");
+  });
+
   it("keeps the Z-only gap lower bound (control)", () => {
     const { habitat } = setupHabitat();
     getDb().delete(projectInsights).run();
