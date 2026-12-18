@@ -37,6 +37,7 @@ import * as organizationRepo from "../repositories/organization.js";
 import * as teamRepo from "../repositories/team.js";
 import * as teamMemberRepo from "../repositories/teamMember.js";
 import * as qualityRepo from "../repositories/qualityGate.js";
+import { createChecklistSnapshot } from "./helpers/checklistAttachFault.js";
 import { missions } from "../db/schema/index.js";
 import { getJwtSecret } from "../middleware/jwt-verification.js";
 import * as pluginManager from "../plugins/pluginManager.js";
@@ -168,7 +169,7 @@ async function ensureSeededTeamTask(): Promise<string> {
     isRequired: true,
     items: [{ title: QUALITY_ITEM_TITLE, required: true }],
   });
-  qualityRepo.createTaskChecklist(teamTaskId, template.id);
+  createChecklistSnapshot(teamTaskId, template.id);
 
   const estimate = await wire("/api/v1", "PUT", `/tasks/${teamTaskId}/estimate`, {
     agentKey,

@@ -1,6 +1,7 @@
 /**
- * Deterministic snapshot write faults for the required-checklist attachment
- * proofs (issue #346): real statement triggers, no repository or DB mock.
+ * Test-only snapshot fixtures and deterministic snapshot write faults for the
+ * required-checklist attachment proofs (issue #346): real statement triggers,
+ * no repository or DB mock.
  *
  * ITEM fault — aborts an item INSERT only once that snapshot's parent row
  * AND an earlier item of the same snapshot already exist, i.e. on the SECOND
@@ -17,7 +18,12 @@
  * its required checklist and reads as gate-passed.
  */
 import { sql } from "drizzle-orm";
+import { v4 as uuid } from "uuid";
 import { getDb } from "../../db/index.js";
+import {
+  createTaskChecklistWithClient,
+  ensureTaskChecklistsWithClient,
+} from "../../repositories/qualityGate.js";
 
 export const ATTACH_FAULT = "tqc_attach_fault";
 export const ATTACH_FAULT_MESSAGE = "snapshot item storage unavailable";
@@ -50,4 +56,20 @@ export function armParentFault(): void {
 
 export function disarmParentFault(): void {
   getDb().run(sql.raw(`DROP TRIGGER IF EXISTS ${PARENT_FAULT}`));
+}
+
+/** Test-only setup: attach one snapshot through the client primitive in its own immediate transaction. */
+export function createChecklistSnapshot(taskId: string, templateId: string) {
+  const id = uuid();
+  return getDb().transaction(
+    (tx) => createTaskChecklistWithClient(tx, taskId, templateId, id),
+    { behavior: "immediate" },
+  );
+}
+
+/** Test-only setup: attach every missing required snapshot through the client primitive in its own immediate transaction. */
+export function ensureRequiredChecklists(taskId: string): void {
+  getDb().transaction((tx) => ensureTaskChecklistsWithClient(tx, taskId), {
+    behavior: "immediate",
+  });
 }

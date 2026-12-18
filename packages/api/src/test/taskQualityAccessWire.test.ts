@@ -41,6 +41,7 @@ import * as columnRepo from "../repositories/column.js";
 import * as missionRepo from "../repositories/mission.js";
 import * as taskRepo from "../repositories/taskCrud.js";
 import * as qualityRepo from "../repositories/qualityGate.js";
+import { createChecklistSnapshot } from "./helpers/checklistAttachFault.js";
 import * as dependencyRepo from "../repositories/dependency.js";
 import * as agentRepo from "../repositories/agent.js";
 import * as organizationRepo from "../repositories/organization.js";
@@ -193,7 +194,7 @@ function makeQuality(habitatId: string, title: string, opts?: { isRequired?: boo
     ],
   });
   const taskId = makeTask(habitatId, title);
-  const checklist = qualityRepo.createTaskChecklist(taskId, template.id);
+  const checklist = createChecklistSnapshot(taskId, template.id);
   const items = qualityRepo.getChecklistItems(checklist.id);
   return {
     template,
@@ -794,7 +795,7 @@ describe("PUT broken containment triples are generic 404s with byte-equal foreig
     const inB = makeQuality(teamBHabitatId, "tqw-triple-b");
     // GENUINE second instance checklist under inA's EXISTING Task (same
     // template) — asserted: equal persisted Task, distinct checklist ids.
-    const inA2ChecklistId = qualityRepo.createTaskChecklist(inA.taskId, inA.template.id).id;
+    const inA2ChecklistId = createChecklistSnapshot(inA.taskId, inA.template.id).id;
     const inA2FirstItem = qualityRepo.getChecklistItems(inA2ChecklistId)[0]!;
     expect(qualityRepo.getTaskChecklistById(inA2ChecklistId)!.taskId).toBe(
       qualityRepo.getTaskChecklistById(inA.checklistId)!.taskId,

@@ -36,7 +36,6 @@ vi.mock("../services/reviewAssignmentService.js", () => ({
 }));
 
 vi.mock("../services/qualityGateService.js", () => ({
-  ensureTaskChecklists: vi.fn(),
   ensureTaskChecklistsWithClient: vi.fn(),
   validateQualityGates: vi.fn(() => ({ passed: true, failures: [] })),
 }));
