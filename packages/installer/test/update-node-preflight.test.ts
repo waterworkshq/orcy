@@ -3,8 +3,9 @@
 // setup helper's replacement of node-support's version source.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
+import path from "node:path";
 import "./helpers/setup.js";
-import { execLog, manifestPath, setNodeVersion } from "./helpers/setup.js";
+import { execLog, manifestPath, setNodeVersion, tempHome } from "./helpers/setup.js";
 import { wizard } from "../src/wizard.js";
 import { JOURNAL_VERSION, journalPath } from "../src/journal.js";
 
@@ -20,6 +21,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  fs.rmSync(path.join(tempHome(), ".orcy-install.lock"), { force: true });
   process.argv = saved.argv;
   process.exitCode = saved.exitCode;
   vi.restoreAllMocks();
@@ -58,6 +60,8 @@ describe("orcy-install update — Node preflight", () => {
         }),
       );
       const journalBefore = fs.readFileSync(journalPath());
+      // One row also holds the transaction lock: the refusal must still win.
+      if (version === "v27.0.0") fs.writeFileSync(path.join(tempHome(), ".orcy-install.lock"), "held\n");
       const commandsBefore = execLog().length;
       lines.length = 0;
       setNodeVersion(version);
