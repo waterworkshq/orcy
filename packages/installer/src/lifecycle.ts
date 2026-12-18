@@ -21,6 +21,7 @@ import { generateMcpServerBlock, readCredentials } from "./credentials.js";
 import { stopService, installService, uninstallManagedService, uninstallService } from "./service-installer.js";
 import { generateEnvFile } from "./env-bootstrap.js";
 import { installSkills, determineSkillsToInstall } from "./skill-installer.js";
+import { nodeVersionRefusal, runningNodeVersion } from "./node-support.js";
 
 const OLD_SENTINEL_START = "# >>> agent-kanban PATH >>>";
 const OLD_SENTINEL_END = "# <<< agent-kanban PATH <<<";
@@ -309,6 +310,13 @@ function reportIncompleteServiceUpdate(): false {
 }
 
 async function updateInstallation(ctx: InstallContext): Promise<boolean> {
+  // Refuse an unsupported Node before anything changes, with install.sh's
+  // own wording; returning false is the update command's exit-1 path.
+  const refusal = nodeVersionRefusal(runningNodeVersion());
+  if (refusal) {
+    console.error(refusal);
+    return false;
+  }
   // record() routes to any journal on disk. Resolve it before reconciliation
   // or runtime changes can touch either install ledger.
   resolveJournalBeforeUpdate();

@@ -1,0 +1,69 @@
+// Raw argv → main() → update command in-process (no spawn), as in
+// update-service-replay.test.ts. The Node version update sees comes from the
+// setup helper's replacement of node-support's version source.
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import fs from "node:fs";
+import "./helpers/setup.js";
+import { execLog, manifestPath, setNodeVersion } from "./helpers/setup.js";
+import { wizard } from "../src/wizard.js";
+import { journalPath } from "../src/journal.js";
+
+const saved = { argv: process.argv, exitCode: process.exitCode };
+let lines: string[];
+
+beforeEach(() => {
+  vi.resetModules();
+  process.exitCode = 0;
+  lines = [];
+  const capture = (...args: unknown[]) => void lines.push(args.map(String).join(" "));
+  for (const m of ["log", "warn", "error"] as const) vi.spyOn(console, m).mockImplementation(capture);
+});
+
+afterEach(() => {
+  process.argv = saved.argv;
+  process.exitCode = saved.exitCode;
+  vi.restoreAllMocks();
+});
+
+async function runUpdateCli(): Promise<void> {
+  process.argv = [process.execPath, "/disposable/orcy-install", "update"];
+  await import("../src/index.js");
+}
+
+const unsupported = (v: string) =>
+  `Unsupported Node.js version: ${v}. Orcy supports Node.js 24 (LTS) from 24.24.0 and 26 (Current) from 26.15.0.`;
+
+describe("orcy-install update — Node preflight", () => {
+  it.each(["v27.0.0", "v24.23.9", "v26.14.9"])(
+    "refuses %s before any download, package or service step, exit 1",
+    async (version) => {
+      await wizard({ components: ["cli"], interactive: false, patchFiles: [], skillRoots: [] });
+      const manifestBefore = fs.readFileSync(manifestPath());
+      const journalBefore = fs.existsSync(journalPath()) ? fs.readFileSync(journalPath()) : null;
+      const commandsBefore = execLog().length;
+      lines.length = 0;
+      setNodeVersion(version);
+
+      await runUpdateCli();
+      await vi.waitFor(() => expect(process.exitCode).toBe(1));
+
+      expect(lines.join("\n")).toContain(unsupported(version));
+      expect(execLog()).toHaveLength(commandsBefore);
+      expect(fs.readFileSync(manifestPath())).toEqual(manifestBefore);
+      expect(fs.existsSync(journalPath()) ? fs.readFileSync(journalPath()) : null).toEqual(journalBefore);
+    },
+  );
+
+  it.each(["v24.24.0", "v24.25.0", "v26.15.0", "v26.16.0"])(
+    "proceeds as today on supported %s",
+    async (version) => {
+      await wizard({ components: ["cli"], interactive: false, patchFiles: [], skillRoots: [] });
+      lines.length = 0;
+      setNodeVersion(version);
+
+      await runUpdateCli();
+      await vi.waitFor(() => expect(lines).toContain("    Update complete"));
+      expect(process.exitCode).toBe(0);
+    },
+  );
+});

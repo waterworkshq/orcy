@@ -50,6 +50,9 @@ const M = vi.hoisted(() => {
     // placeholder: if the assignment ever fails, seeding an empty pin makes
     // every pin-aware suite fail loudly instead of silently reverting.
     repoPin: "" as string,
+    // Overrides the running-Node version source; undefined keeps the
+    // far-above-any-floor default below, so update tests pass on any machine.
+    nodeVersion: undefined as string | undefined,
   };
 });
 
@@ -83,6 +86,12 @@ vi.mock("@orcy/shared", () => {
     }),
     getAuthMode: () => "local_agent" as const,
   };
+});
+
+// --- Mock the Node-version source: far above any floor unless a test sets one --
+vi.mock("../../src/node-support.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/node-support.js")>();
+  return { ...actual, runningNodeVersion: () => M.nodeVersion ?? "v24.9999.999" };
 });
 
 // --- Mock node:child_process: fake curl/tar/pnpm/systemctl; real node:fs --------
@@ -238,6 +247,7 @@ globalThis.fetch = vi.fn(async (input: unknown, _init?: unknown) => {
 
 // Reset install/agent side-effects between tests within a file.
 beforeEach(() => {
+  M.nodeVersion = undefined;
   M.execLog.length = 0;
   fs.rmSync(M.orcyHome, { recursive: true, force: true });
   fs.mkdirSync(M.orcyHome, { recursive: true });
@@ -332,6 +342,11 @@ export function execLog(): ReadonlyArray<{
   opts?: unknown;
 }> {
   return M.execLog;
+}
+
+/** Pin the Node version `update` sees; unset by beforeEach back to the default. */
+export function setNodeVersion(version: string | undefined): void {
+  M.nodeVersion = version;
 }
 
 /** The repo root's packageManager pin (e.g. "pnpm@9.0.0") — derived, not hardcoded. */

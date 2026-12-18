@@ -5,6 +5,10 @@ import path from "node:path";
 import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 
+// Report a version far above any floor, so the update preflight passes on
+// whatever Node a runner or developer has (as install.sh's stub does).
+Object.defineProperty(process, "version", { value: "v24.9999.999" });
+
 const { HOME, FIXTURE_RELEASE, FIXTURE_PAUSE, FIXTURE_BARRIER, FIXTURE_VANISH_AFTER_CHECK } = process.env;
 const journalPath = path.join(HOME, ".orcy", "install-journal.json");
 
