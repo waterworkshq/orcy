@@ -454,6 +454,7 @@ describe("plugin enrollment re-enrollment upserts the validated config", () => {
     const row = enrollmentRepo.create({ habitatId: HOME, pluginId: POST_PLUGIN, contributionId: POST_CONTRIBUTION, contributionKind: "lifecycleInterceptor", enrolledBy: "enr-wire-lookup" });
     expect(enrollmentRepo.getByContribution(HOME, POST_PLUGIN, POST_CONTRIBUTION)?.id).toBe(row.id);
     expect(enrollmentRepo.getByContribution(OTHER, POST_PLUGIN, POST_CONTRIBUTION)).toBeNull();
+    expect(enrollmentRepo.getByContribution(HOME, "enr-wire-other-plugin", POST_CONTRIBUTION)).toBeNull();
     expect(enrollmentRepo.getByContribution(HOME, POST_PLUGIN, "enr-wire-absent-contribution")).toBeNull();
   });
 });
