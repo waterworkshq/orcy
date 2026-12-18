@@ -120,6 +120,11 @@ Development mode may seed `admin` / `admin123`; production installs do not rely 
 | `orcy-install service install` | Install systemd/launchd auto-start unit |
 | `orcy-install service uninstall` | Remove the auto-start service and its wrapper |
 
+`orcy-install update` requires Node.js 24 (LTS) from 24.24.0 or 26 (Current)
+from 26.15.0, the same requirement as a fresh install. It checks the running
+Node version first and, on an unsupported version, refuses with exit status
+1 before downloading or changing anything.
+
 Updates merge Orcy's runtime dependencies into `~/.orcy/package.json`.
 When a manifest recorded endpoint intent, `orcy-install update` replays it
 into `~/.orcy/.env` (backing the previous file up first): the managed

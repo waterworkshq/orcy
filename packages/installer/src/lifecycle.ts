@@ -21,6 +21,7 @@ import { generateMcpServerBlock, readCredentials } from "./credentials.js";
 import { stopService, installService, uninstallManagedService, uninstallService } from "./service-installer.js";
 import { generateEnvFile } from "./env-bootstrap.js";
 import { installSkills, determineSkillsToInstall } from "./skill-installer.js";
+import { nodeVersionRefusal, runningNodeVersion } from "./node-support.js";
 
 const OLD_SENTINEL_START = "# >>> agent-kanban PATH >>>";
 const OLD_SENTINEL_END = "# <<< agent-kanban PATH <<<";
@@ -298,6 +299,13 @@ function resolveJournalBeforeUpdate(): void {
 }
 
 export async function updateInstall(ctx: InstallContext): Promise<boolean> {
+  // Refuse an unsupported Node before anything changes, lock included, with
+  // install.sh's own wording; returning false is the exit-1 path.
+  const refusal = nodeVersionRefusal(runningNodeVersion());
+  if (refusal) {
+    console.error(refusal);
+    return false;
+  }
   return withInstallTransaction(ctx.homeDir, () => updateInstallation(ctx));
 }
 

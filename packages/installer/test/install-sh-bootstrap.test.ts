@@ -64,6 +64,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Script } from "node:vm";
+import { nodeVersionRefusal } from "../src/node-support.js";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..", "..", "..");
 const INSTALL_SH = path.join(REPO_ROOT, "install.sh");
@@ -1629,6 +1630,45 @@ describe("install.sh — supported Node.js preflight", () => {
       expect(fs.existsSync(s.markerPath)).toBe(false);
     },
   );
+});
+
+describe("install.sh / node-support.ts — Node preflight parity", () => {
+  // The preflight tables above, boundary rows included (24.24.0, 24.23.9,
+  // 26.15.0, 26.14.9), plus the missing-Node row: both entry points must
+  // answer the same way with the same sentence.
+  it.each(["v24.24.0", "v24.25.0", "v26.15.0", "v26.16.0"])(
+    "both proceed for %s",
+    (nodeVersion) => {
+      expect(nodeVersionRefusal(nodeVersion)).toBeNull();
+      const s = buildScenario({ nodeVersion });
+      const r = runInstallSh(s);
+      expect(r.status).toBe(0);
+      expect(`${r.stdout}\n${r.stderr}`).toContain(`Node ${nodeVersion} found`);
+    },
+  );
+
+  it.each([
+    "v20.19.0", "v22.14.0", "v23.11.1", "v24.0.0-rc.1",
+    "v24.23.9", "v24.24.0-rc.1",
+    "v25.0.0", "v25.9.0", "v26.0.0-rc.1", "v27.0.0",
+    "v26.14.9", "v24.", "v26.not-a-version", "invalid",
+  ])("both refuse %s with the same sentence", (nodeVersion) => {
+    const refusal = nodeVersionRefusal(nodeVersion);
+    expect(refusal).not.toBeNull();
+    const s = buildScenario({ nodeVersion });
+    const r = runInstallSh(s);
+    expect(r.status).not.toBe(0);
+    expect(`${r.stdout}\n${r.stderr}`).toContain(refusal!);
+    expect(logLines(s)).toEqual([]);
+  });
+
+  it("both refuse a missing Node with the same sentence", () => {
+    const refusal = nodeVersionRefusal("");
+    const s = buildScenario({ nodeVersion: null });
+    const r = runInstallSh(s);
+    expect(r.status).not.toBe(0);
+    expect(`${r.stdout}\n${r.stderr}`).toContain(refusal);
+  });
 });
 
 describe("install.sh — structural global/bare pnpm ban", () => {
