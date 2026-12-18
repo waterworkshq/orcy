@@ -26,14 +26,9 @@ it("pulse, insights and health reads pass the exact supplied AbortSignal to fetc
   await pulseApi.listByHabitat("h1");
   await insightsApi.list("h1");
   await healthApi.get("h1");
-  expect(fetchMock.mock.calls.map((c) => c[1]?.signal)).toEqual([
-    signal,
-    signal,
-    signal,
-    undefined,
-    undefined,
-    undefined,
-  ]);
+  const signals = fetchMock.mock.calls.map((c) => c[1]?.signal);
+  expect(signals.slice(0, 3).every((s) => s === signal)).toBe(true);
+  expect(signals.slice(3)).toEqual([undefined, undefined, undefined]);
 });
 
 async function expectCancellationAborts(path: string, queryKey: readonly unknown[]) {
