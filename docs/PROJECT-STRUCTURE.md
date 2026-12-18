@@ -47,7 +47,7 @@ orcy/
 │   │   └── src/
 │   │       ├── index.ts           # Entry point, handler registry
 │   │       ├── tools/             # Registry-defined dispatch tools and standalone guides
-│   │       └── api.ts             # OrcyApiClient for orcy operations
+│   │       └── api.ts             # KanbanApiClient for orcy operations
 │   └── installer/                 # Interactive installation wizard
 │       └── src/writers/           # 7 client config writers
 ├── plugins/                       # Standalone plugins

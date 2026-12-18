@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { readFileSync } from 'fs';
+import { readdirSync, readFileSync } from 'fs';
 import { resolve } from 'path';
 import { EVENT_ACTIONS, MISSION_EVENT_ACTIONS } from '@orcy/shared';
 import { AUTH_POLICY_IDS } from '../authPolicy.js';
@@ -12,6 +12,8 @@ import {
   DEFAULT_REQUEST_COLLECTION_CAP,
   MAX_REQUEST_DEPTH,
 } from '../middleware/requestCollectionCap.js';
+import type { createTask } from '../services/taskService.js';
+import * as taskServiceModule from '../services/taskService.js';
 
 const DOCS_DIR = resolve(import.meta.dirname, '../../../..', 'docs');
 const ROOT_DIR = resolve(import.meta.dirname, '../../../..');
@@ -741,6 +743,73 @@ describe('Documentation validation', () => {
       expect(section).toMatch(/after a route's declared schema is validated/);
       expect(section).toContain('before authentication');
       expect(section).toContain('/api/shared');
+    });
+  });
+
+  describe('contributor service example and MCP client name', () => {
+    type RequiredKeys<T> = { [K in keyof T]-?: undefined extends T[K] ? never : K }[keyof T];
+    const createTaskInput = {
+      missionId: true,
+      title: true,
+      description: true,
+      labels: true,
+      priority: true,
+      requiredDomain: true,
+      requiredCapabilities: true,
+      createdBy: true,
+      order: true,
+      estimatedMinutes: true,
+    } satisfies Record<keyof Parameters<typeof createTask>[0], true>;
+    const createTaskRequired = { missionId: true, title: true, createdBy: true } satisfies Record<RequiredKeys<Parameters<typeof createTask>[0]>, true>;
+    const testingDoc = readDoc('TESTING.md');
+    const sectionStart = testingDoc.indexOf('### Testing Service Functions');
+    const sectionEnd = testingDoc.indexOf('\n### ', sectionStart + 1);
+    const section = sectionStart === -1 ? '' : testingDoc.slice(sectionStart, sectionEnd === -1 ? undefined : sectionEnd);
+    const code = /```typescript\r?\n([\s\S]*?)```/.exec(section)?.[1] ?? '';
+    const createTaskFieldKeys = (): string[][] =>
+      [...code.matchAll(/createTask\(\{([^}]*)\}\)/g)].map((match) => match[1].split(',').map((part) => part.split(':')[0].trim()).filter((key) => /^[A-Za-z_$][\w$]*$/.test(key)));
+
+    it('imports only names exported by the service module', () => {
+      expect(sectionStart, 'TESTING.md must keep its ### Testing Service Functions heading').toBeGreaterThan(-1);
+      expect(code, 'TESTING.md service section must contain a TypeScript code block').not.toBe('');
+      const imported = [...code.matchAll(/import\s*\{([^}]*)\}\s*from\s*['"]\.\.\/services\/taskService\.js['"]/g)]
+        .flatMap((match) => match[1].split(',').map((name) => name.trim()).filter(Boolean));
+      expect(imported.length, 'example must import from ../services/taskService.js').toBeGreaterThan(0);
+      const errors = imported.filter((name) => !Object.hasOwn(taskServiceModule, name));
+      expect(errors, `example imports names taskService.js does not export: ${errors.join(', ')}`).toEqual([]);
+    });
+
+    it('passes only current createTask fields', () => {
+      const calls = createTaskFieldKeys();
+      expect(calls.length, 'example must call createTask({...})').toBeGreaterThan(0);
+      const errors = calls.flatMap((keys) => keys.filter((key) => !Object.hasOwn(createTaskInput, key)).map((key) => `unknown createTask field '${key}'`));
+      expect(errors).toEqual([]);
+    });
+
+    it('passes every required createTask field', () => {
+      const calls = createTaskFieldKeys();
+      expect(calls.length, 'example must call createTask({...})').toBeGreaterThan(0);
+      const errors = calls.flatMap((keys) => Object.keys(createTaskRequired).filter((required) => !keys.includes(required)).map((required) => `missing createTask field '${required}'`));
+      expect(errors).toEqual([]);
+    });
+
+    it('passes a Task id and an agent id to every claimTask call', () => {
+      const calls = [...code.matchAll(/claimTask\(([^)]*)\)/g)].map((match) => match[1].split(',').map((arg) => arg.trim()));
+      expect(calls.length, 'example must call claimTask(...)').toBeGreaterThan(0);
+      for (const [taskArg, agentArg] of calls) {
+        expect(taskArg, 'claimTask first argument must be a Task id').toMatch(/(?:task.*(?:\.id|Id)\b|['"`]task[-_])/i);
+        expect(agentArg, 'claimTask second argument must be an agent id').toMatch(/(?:agent.*(?:\.id|Id)\b|['"`]agent[-_])/i);
+      }
+    });
+
+    it('names the real MCP API client class in CONTRIBUTING.md and top-level docs', () => {
+      const clientClass = /export\s+class\s+(\w*ApiClient)\b/.exec(readRootFile('packages/mcp/src/api.ts'))?.[1];
+      expect(clientClass, 'packages/mcp/src/api.ts must export the API client class').toBeTruthy();
+      const contributing = readRootFile('CONTRIBUTING.md');
+      expect(contributing).toContain(clientClass!);
+      expect(contributing).not.toContain('OrcyApiClient');
+      const stale = readdirSync(DOCS_DIR).filter((name) => name.endsWith('.md') && readDoc(name).includes('OrcyApiClient'));
+      expect(stale, `top-level docs must not name OrcyApiClient: ${stale.join(', ')}`).toEqual([]);
     });
   });
 });

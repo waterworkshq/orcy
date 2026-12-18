@@ -85,7 +85,7 @@ Mission Create/Edit share the Mission-specific `lib/missionAuthoring.ts` rules f
 | `src/tools/suggest-dispatch.ts` | Suggest dispatch: suggest-next-task |
 | `src/tools/code-evidence.ts` | Code evidence handlers: link-code, list-code-evidence, correct-code-evidence-link, mark-not-applicable, clear-not-applicable, report-gap, resolve-gap, backfill (10 handler functions) |
 | `src/tools/instructions.ts` | Hierarchical agent workflow instructions |
-| `src/api.ts` | REST API client (OrcyApiClient) |
+| `src/api.ts` | REST API client (KanbanApiClient) |
 
 ---
 

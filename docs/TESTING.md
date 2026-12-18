@@ -274,7 +274,11 @@ Services can be tested directly since they operate on the SQLite database. `init
 
 ```typescript
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { initTestDb, closeDb, getDb } from '../db/index.js';
+import { initTestDb, closeDb } from '../db/index.js';
+import * as habitatRepo from '../repositories/habitat.js';
+import * as columnRepo from '../repositories/column.js';
+import * as missionRepo from '../repositories/mission.js';
+import * as agentRepo from '../repositories/agent.js';
 import { createTask, claimTask } from '../services/taskService.js';
 
 describe('Task claiming', () => {
@@ -283,26 +287,51 @@ describe('Task claiming', () => {
   });
   afterEach(() => closeDb());
 
-  it('should claim a pending task', () => {
-    const task = createTask({
-      boardId: 'board-1',
-      columnId: 'col-1',
+  function seedTask() {
+    const habitat = habitatRepo.createHabitat({ name: 'Test habitat' });
+    columnRepo.createColumn({ habitatId: habitat.id, name: 'Todo', order: 0 });
+    const mission = missionRepo.createMission({
+      habitatId: habitat.id,
+      title: 'Test mission',
+      createdBy: 'test-user',
+    });
+    return createTask({
+      missionId: mission.id,
       title: 'Test task',
       createdBy: 'test-user',
     });
+  }
 
-    const result = claimTask(task.id, 'agent-1');
+  function seedAgent(name: string) {
+    return agentRepo.createAgent({
+      name,
+      type: 'claude-code',
+      domain: 'fullstack',
+    }).agent;
+  }
+
+  it('should claim a pending task', () => {
+    const agent = seedAgent('agent-1');
+    const task = seedTask();
+
+    const result = claimTask(task.id, agent.id);
     expect(result.success).toBe(true);
-    expect(result.task.status).toBe('claimed');
-    expect(result.task.assignedAgentId).toBe('agent-1');
+    if (result.success) {
+      expect(result.task.status).toBe('claimed');
+      expect(result.task.assignedAgentId).toBe(agent.id);
+    }
   });
 
   it('should reject double-claiming', () => {
-    const task = createTask({ /* ... */ });
-    claimTask(task.id, 'agent-1');
-    const result = claimTask(task.id, 'agent-2');
+    const firstAgent = seedAgent('agent-1');
+    const secondAgent = seedAgent('agent-2');
+    const task = seedTask();
+    claimTask(task.id, firstAgent.id);
+    const result = claimTask(task.id, secondAgent.id);
     expect(result.success).toBe(false);
-    expect(result.reason).toBe('already_claimed');
+    if (!result.success) {
+      expect(result.reason).toBe('already_claimed');
+    }
   });
 });
 ```
@@ -329,12 +358,12 @@ vi.mock('../sse/broadcaster.js', () => ({
 
 ### Structure
 
-MCP tests mock the `OrcyApiClient` and test tool handler functions:
+MCP tests mock the `KanbanApiClient` and test tool handler functions:
 
 ```typescript
 import { describe, it, expect, vi } from 'vitest';
 import { boardClaimTask } from '../src/tools.js';
-import type { OrcyApiClient } from '../src/api.js';
+import type { KanbanApiClient } from '../src/api.js';
 
 function createMockClient() {
   return {
@@ -342,7 +371,7 @@ function createMockClient() {
     claimTask: vi.fn(),
     startTask: vi.fn(),
     // ... other methods
-  } as unknown as OrcyApiClient;
+  } as unknown as KanbanApiClient;
 }
 
 describe('board_claim_task', () => {
