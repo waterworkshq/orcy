@@ -530,14 +530,21 @@ describe("wikiService.updatePageMetadata", () => {
   });
 
   it("postNoUpdateNeeded reads a zone-less space-format bound as UTC, not process-local time", () => {
-    const { habitat } = setupHabitat();
-    const marker = wikiService.postNoUpdateNeeded(
-      habitat.id,
-      { from: "2026-01-01 01:30:00", to: "2026-01-01T02:00:00.000Z" },
-      "human-1",
-    );
-    expect(marker.coverageFrom).toBe("2026-01-01T01:30:00.000Z");
-    expect(marker.coverageTo).toBe("2026-01-01T02:00:00.000Z");
+    const originalTz = process.env.TZ;
+    process.env.TZ = "Asia/Kolkata";
+    try {
+      const { habitat } = setupHabitat();
+      const marker = wikiService.postNoUpdateNeeded(
+        habitat.id,
+        { from: "2026-01-01 01:30:00", to: "2026-01-01T02:00:00.000Z" },
+        "human-1",
+      );
+      expect(marker.coverageFrom).toBe("2026-01-01T01:30:00.000Z");
+      expect(marker.coverageTo).toBe("2026-01-01T02:00:00.000Z");
+    } finally {
+      if (originalTz === undefined) delete process.env.TZ;
+      else process.env.TZ = originalTz;
+    }
   });
 
   it("updates tags and lastUpdatedBy without touching title or content", () => {

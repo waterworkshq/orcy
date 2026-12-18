@@ -85,7 +85,7 @@ On delete + no-update: before deleting the page, insert a `marker_type='no_updat
 ## Consequences
 
 - One new table `wiki_coverage_markers` ships in `0035_wiki.sql` alongside the three wiki tables and the FTS5 virtual table.
-- `wikiSchedulerService` (Q1c) owns the watermark query and the targeting rule for what window each cadence run evaluates (everything after `MAX(coverage_to)` for the habitat, up to `now`, chunked).
+- `wikiSchedulerService` (Q1c) owns the watermark query and the targeting rule for what window each cadence run evaluates (everything after the per-habitat watermark, up to `now`, chunked).
 - Page publish transition inserts a page-type coverage marker with a window derived from cited primitives or authoring-context chunk bounds. Implementation detail for ARCHITECTURE.md.
 - Delete route accepts an optional body field (e.g. `stayGone: boolean` or `reason: string` indicating no-update intent) that controls whether a no-update marker is posted before the page row is deleted.
 - A new MCP action `mark_no_update_needed` joins the `orcy_wiki` tool's action list (Q3a), letting agents post markers during authoring or deletion. The 11 actions become 12.
