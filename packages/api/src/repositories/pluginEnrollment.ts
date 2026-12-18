@@ -49,6 +49,7 @@ export function create(input: CreateEnrollmentInput): PluginEnrollmentRow {
           pluginEnrollments.contributionId,
         ],
         set: {
+          contributionKind: input.contributionKind,
           ...(input.config !== undefined ? { config: input.config } : {}),
           updatedAt: now,
         },

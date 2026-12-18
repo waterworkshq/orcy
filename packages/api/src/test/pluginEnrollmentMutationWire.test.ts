@@ -69,7 +69,7 @@ beforeAll(async () => {
   pluginDir = await mkdtemp(join(tmpdir(), "orcy-enr-wire-plugin-"));
   await writeFile(
     join(pluginDir, `${POST_PLUGIN}.mjs`),
-    `export default { manifest: { id: "${POST_PLUGIN}", version: "1.0.0", description: "Enrollment wire interceptor", contributions: [{ kind: "lifecycleInterceptor", scope: "habitat", interceptorId: "${POST_CONTRIBUTION}", phase: "pre", event: "taskCreated", priority: 10, requires: [], configSchema: { safeParse: (v) => (v.threshold === undefined || (Number.isInteger(v.threshold) && v.threshold > 0)) ? { success: true, data: v } : { success: false, error: { flatten: () => ({ formErrors: [], fieldErrors: { threshold: ["bad"] } }) } } } }] }, interceptors: { "${POST_CONTRIBUTION}": () => ({ allow: true }) } };`,
+    `export default { manifest: { id: "${POST_PLUGIN}", version: "1.0.0", description: "Enrollment wire interceptor", contributions: [{ kind: "lifecycleInterceptor", scope: "habitat", interceptorId: "${POST_CONTRIBUTION}", phase: "pre", event: "taskCreated", priority: 10, requires: [], configSchema: { safeParse: (v) => (Number.isInteger(v.threshold) && v.threshold > 0) ? { success: true, data: v } : { success: false, error: { flatten: () => ({ formErrors: [], fieldErrors: { threshold: ["bad"] } }) } } } }] }, interceptors: { "${POST_CONTRIBUTION}": () => ({ allow: true }) } };`,
   );
   pluginManager.setPluginDirectory(pluginDir);
   await pluginManager.loadPlugins();
@@ -408,7 +408,7 @@ describe("plugin enrollment re-enrollment upserts the validated config", () => {
       enrolledBy: MEMBER,
       enrolledAt: created.enrolledAt,
     });
-    expect(Date.parse(repeated.json().updatedAt)).toBeGreaterThanOrEqual(Date.parse(created.updatedAt));
+    expect(Date.parse(repeated.json().updatedAt)).toBeGreaterThan(Date.parse(created.updatedAt));
     expect(repeated.json()).toEqual(stored);
     expect(enrollmentRepo.listByHabitat(HOME).filter((r) => r.pluginId === POST_PLUGIN)).toHaveLength(1);
   });
@@ -438,8 +438,8 @@ describe("plugin enrollment re-enrollment upserts the validated config", () => {
   it("returns the existing row when a repository insert meets the unique enrollment index", () => {
     const input = { habitatId: HOME, pluginId: POST_PLUGIN, contributionId: POST_CONTRIBUTION, contributionKind: "lifecycleInterceptor" as const, config: { threshold: 5 }, enrolledBy: "enr-wire-first" };
     const first = enrollmentRepo.create({ ...input, enabled: 1 });
-    const repeated = enrollmentRepo.create({ ...input, enabled: 0, config: { threshold: 9 }, enrolledBy: "enr-wire-repeat" });
-    expect(repeated).toMatchObject({ id: first.id, enabled: 1, config: { threshold: 9 }, enrolledBy: "enr-wire-first", enrolledAt: first.enrolledAt });
+    const repeated = enrollmentRepo.create({ ...input, enabled: 0, contributionKind: "signalDetector" as const, config: { threshold: 9 }, enrolledBy: "enr-wire-repeat" });
+    expect(repeated).toMatchObject({ id: first.id, enabled: 1, contributionKind: "signalDetector", config: { threshold: 9 }, enrolledBy: "enr-wire-first", enrolledAt: first.enrolledAt });
     expect(enrollmentRepo.listByHabitat(HOME).filter((r) => r.pluginId === POST_PLUGIN)).toHaveLength(1);
   });
 });

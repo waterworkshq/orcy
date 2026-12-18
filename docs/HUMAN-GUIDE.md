@@ -790,7 +790,7 @@ The example uses the installer's default port (`4000`); a dev server defaults to
 - `contributionId` — the contribution's own id exactly as the manifest declares it: `detectorId` for a detector, `interceptorId` for an interceptor (`regex-frustration` above). Read it from the plugin's manifest; neither the Settings tab nor the plugin catalog lists contribution ids.
 - `config` — optional object, validated as described above.
 
-The response is the stored row: `{ id, habitatId, pluginId, contributionId, contributionKind, enabled: 0, config, enrolledBy, enrolledAt, updatedAt, disabledAt, lastScannedAt }`. `id` is the enrollment id used by later calls. Only one enrollment exists per habitat, plugin, and contribution, so repeating the POST for the same trio fails instead of creating a second row.
+The response is the stored row: `{ id, habitatId, pluginId, contributionId, contributionKind, enabled: 0, config, enrolledBy, enrolledAt, updatedAt, disabledAt, lastScannedAt }`. `id` is the enrollment id used by later calls. Only one enrollment exists per habitat, plugin, and contribution, so repeating the POST for the same trio keeps the one enrollment and stores the new `config` (a repeat without `config` leaves the stored one).
 
 Refusals: `401 UNAUTHORIZED` without a local credential; `404 NOT_FOUND` when the habitat does not exist; `403 BOARD_ACCESS_DENIED` when a human cannot access a team habitat; `403` when the allowlist blocks a detector; and `400 VALIDATION_ERROR` for a malformed body, an unloaded plugin, an unknown or system-scoped contribution, or invalid config.
 

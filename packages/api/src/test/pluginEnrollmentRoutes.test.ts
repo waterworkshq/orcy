@@ -4,7 +4,7 @@ vi.mock("../repositories/pluginEnrollment.js", () => ({
   create: vi.fn(),
   getById: vi.fn(),
   update: vi.fn(),
-  listByHabitat: vi.fn(),
+  listByHabitat: vi.fn().mockReturnValue([]),
   deleteEnrollment: vi.fn(),
 }));
 
