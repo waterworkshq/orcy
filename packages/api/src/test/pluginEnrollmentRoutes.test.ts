@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 vi.mock("../repositories/pluginEnrollment.js", () => ({
   create: vi.fn(),
   getById: vi.fn(),
+  getByContribution: vi.fn(),
   update: vi.fn(),
   listByHabitat: vi.fn().mockReturnValue([]),
   deleteEnrollment: vi.fn(),
@@ -188,7 +189,20 @@ describe("pluginEnrollmentService", () => {
     it("rejects a repeat without config when the stored config fails validation", () => {
       process.env.ORCY_DETECTOR_ALLOWLIST = "*";
       (pluginManager.getPluginManifest as any).mockReturnValue(detectorWithSchema);
-      (enrollmentRepo.listByHabitat as any).mockReturnValueOnce([makeEnrollmentRow({ pluginId: "schema-detector", contributionId: "schema-detector-1", config: { threshold: -5 } })]);
+      (enrollmentRepo.getByContribution as any).mockReturnValueOnce(makeEnrollmentRow({ pluginId: "schema-detector", contributionId: "schema-detector-1", config: { threshold: -5 } }));
+      try {
+        service.createEnrollment("hab-1", { pluginId: "schema-detector", contributionId: "schema-detector-1" }, "user-1");
+        fail("expected throw");
+      } catch (err) {
+        expect(err).toMatchObject({ statusCode: 400, message: "Config validation failed" });
+      }
+      expect(enrollmentRepo.create).not.toHaveBeenCalled();
+    });
+
+    it("does not reuse stored config from a different contribution kind", () => {
+      process.env.ORCY_DETECTOR_ALLOWLIST = "*";
+      (pluginManager.getPluginManifest as any).mockReturnValue(detectorWithSchema);
+      (enrollmentRepo.getByContribution as any).mockReturnValueOnce(makeEnrollmentRow({ pluginId: "schema-detector", contributionId: "schema-detector-1", contributionKind: "lifecycleInterceptor", config: { threshold: 5 } }));
       try {
         service.createEnrollment("hab-1", { pluginId: "schema-detector", contributionId: "schema-detector-1" }, "user-1");
         fail("expected throw");

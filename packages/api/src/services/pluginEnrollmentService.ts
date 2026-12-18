@@ -128,16 +128,12 @@ export function createEnrollment(
   if (contribution.kind === "signalDetector" && !detectorAllowed(parsed.data.pluginId)) {
     throw forbidden(`Plugin '${parsed.data.pluginId}' not allowed by ORCY_DETECTOR_ALLOWLIST`);
   }
-  const storedConfig =
+  const storedRow =
     parsed.data.config === undefined
-      ? enrollmentRepo
-          .listByHabitat(habitatId)
-          .find(
-            (row) =>
-              row.pluginId === parsed.data.pluginId &&
-              row.contributionId === parsed.data.contributionId,
-          )?.config
-      : undefined;
+      ? enrollmentRepo.getByContribution(habitatId, parsed.data.pluginId, parsed.data.contributionId)
+      : null;
+  const storedConfig =
+    storedRow?.contributionKind === contribution.kind ? storedRow.config : undefined;
   validateConfig(contribution, parsed.data.config ?? storedConfig);
 
   const row = enrollmentRepo.create({

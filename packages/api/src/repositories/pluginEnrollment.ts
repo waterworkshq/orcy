@@ -64,6 +64,27 @@ export function create(input: CreateEnrollmentInput): PluginEnrollmentRow {
   return created;
 }
 
+/** Fetches the enrollment for a Habitat, plugin and contribution tuple, or null. */
+export function getByContribution(
+  habitatId: string,
+  pluginId: string,
+  contributionId: string,
+): PluginEnrollmentRow | null {
+  const db = getDb();
+  const row = db
+    .select()
+    .from(pluginEnrollments)
+    .where(
+      and(
+        eq(pluginEnrollments.habitatId, habitatId),
+        eq(pluginEnrollments.pluginId, pluginId),
+        eq(pluginEnrollments.contributionId, contributionId),
+      ),
+    )
+    .get();
+  return row ?? null;
+}
+
 /** Fetches a single enrollment by id; returns `null` if not found. */
 export function getById(id: string): PluginEnrollmentRow | null {
   const db = getDb();
