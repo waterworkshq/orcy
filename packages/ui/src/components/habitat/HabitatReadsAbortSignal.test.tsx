@@ -42,7 +42,11 @@ async function expectCancellationAborts(path: string, queryKey: readonly unknown
     "fetch",
     vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       flights.push({ url: String(input), signal: init?.signal });
-      return new Promise<Response>(() => {});
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () =>
+          reject(new DOMException("Aborted", "AbortError")),
+        );
+      });
     }),
   );
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
