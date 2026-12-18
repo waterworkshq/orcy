@@ -133,6 +133,34 @@ export function getMissionEventsByMissionId(
   return { events: result, total: totalResult?.count ?? 0 };
 }
 
+/** Whether the integration guarded close added `external-closed` for this link (its attributed label event). */
+export function hasExternalClosedLabelAddEvent(missionId: string, linkId: string): boolean {
+  return hasExternalClosedLabelAddEventWithClient(getDb(), missionId, linkId);
+}
+
+export function hasExternalClosedLabelAddEventWithClient(
+  client: EventDbClient,
+  missionId: string,
+  linkId: string,
+): boolean {
+  const rows = client
+    .select({ metadata: missionEvents.metadata })
+    .from(missionEvents)
+    .where(and(
+      eq(missionEvents.missionId, missionId),
+      eq(missionEvents.actorType, "system"),
+      eq(missionEvents.actorId, "system:integration-sync"),
+      eq(missionEvents.action, "updated"),
+      sql`json_extract(${missionEvents.metadata}, '$.externalIssueLinkId') = ${linkId}`,
+      sql`json_extract(${missionEvents.metadata}, '$.externalStatus') = 'closed'`,
+    ))
+    .all();
+  return rows.some((row) => {
+    const metadata = typeof row.metadata === "string" ? JSON.parse(row.metadata) : row.metadata;
+    return Array.isArray(metadata?.changedFields) && metadata.changedFields.includes("labels");
+  });
+}
+
 export interface MissionEventsFilters {
   since?: string;
   until?: string;

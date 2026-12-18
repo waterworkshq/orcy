@@ -39,6 +39,26 @@ function makeGitHubIssue(overrides: Partial<ExternalIssue> = {}): ExternalIssue 
   };
 }
 
+const eventsFor = (missionId: string) =>
+  getDb().select().from(missionEvents).where(eq(missionEvents.missionId, missionId)).all();
+const removalEvents = (missionId: string, linkId: string) =>
+  eventsFor(missionId).filter((e) => e.action === "updated" &&
+    (e.metadata as any)?.externalIssueLinkId === linkId &&
+    JSON.stringify((e.metadata as any)?.changedFields) === JSON.stringify(["labels"]) &&
+    !(e.metadata as any)?.externalStatus);
+
+function setupGuarded(overrides: Partial<ExternalIssue> = {}, handPlaced = false) {
+  const conn = connectionRepo.getById(githubConnectionId)!;
+  const created = syncExternalIssue(conn, makeGitHubIssue(overrides));
+  const task = taskRepo.createTask({ missionId: created.missionId, title: "Active task", createdBy: "tester" });
+  if (handPlaced) {
+    const m = missionRepo.getMissionById(created.missionId)!;
+    missionRepo.updateMission(created.missionId, { labels: [...m.labels, "external-closed"] });
+  }
+  const closedIssue = makeGitHubIssue({ ...overrides, status: "closed", updatedAt: "2026-01-03T00:00:00Z" });
+  return { conn, created, task, closedIssue, first: syncExternalIssue(conn, closedIssue) };
+}
+
 function makeGitHubAdapter(issues: ExternalIssue[]): IssueProviderAdapter {
   return {
     provider: "github",
@@ -580,5 +600,80 @@ describe("integration sync warning receipts", () => {
     const replay = syncExternalIssue(conn, closedIssue);
     expect(replay.action).toBe("skipped");
     expect(linkRepo.getById(first.linkId)).toEqual(linkAfterFirst);
+  });
+
+  it("removes the integration-added external-closed on ordinary close and skips replay", () => {
+    const s = setupGuarded();
+    expect(s.first.action).toBe("warning");
+    expect(missionRepo.getMissionById(s.created.missionId)!.labels).toContain("external-closed");
+    getDb().update(tasks).set({ status: "done" }).where(eq(tasks.id, s.task.id)).run();
+    const before = eventsFor(s.created.missionId).length;
+    expect(syncExternalIssue(s.conn, s.closedIssue).action).toBe("closed");
+    const mission = missionRepo.getMissionById(s.created.missionId)!;
+    expect(mission.status).toBe("done");
+    expect(mission.labels).not.toContain("external-closed");
+    expect(linkRepo.getById(s.first.linkId)).toMatchObject({ syncStatus: "synced", syncWarning: null });
+    expect(removalEvents(s.created.missionId, s.first.linkId)).toHaveLength(1);
+    expect(eventsFor(s.created.missionId).length).toBe(before + 2);
+    expect(syncExternalIssue(s.conn, s.closedIssue).action).toBe("skipped");
+    expect(eventsFor(s.created.missionId).length).toBe(before + 2);
+  });
+
+  it("removes the label when the Mission is already done and the link already synced", () => {
+    const s = setupGuarded();
+    getDb().update(tasks).set({ status: "done" }).where(eq(tasks.id, s.task.id)).run();
+    missionRepo.updateMission(s.created.missionId, { status: "done" });
+    linkRepo.update(s.first.linkId, { syncStatus: "synced", syncWarning: null });
+    expect(syncExternalIssue(s.conn, s.closedIssue).action).toBe("updated");
+    expect(missionRepo.getMissionById(s.created.missionId)!.labels).not.toContain("external-closed");
+    expect(removalEvents(s.created.missionId, s.first.linkId)).toHaveLength(1);
+    const before = eventsFor(s.created.missionId).length;
+    expect(syncExternalIssue(s.conn, s.closedIssue).action).toBe("skipped");
+    expect(eventsFor(s.created.missionId).length).toBe(before);
+  });
+
+  it("removes the label on reopen, preserving status and other labels", () => {
+    const s = setupGuarded();
+    const statusBefore = missionRepo.getMissionById(s.created.missionId)!.status;
+    const reopened = makeGitHubIssue({ status: "open", updatedAt: "2026-01-04T00:00:00Z" });
+    expect(syncExternalIssue(s.conn, reopened).action).toBe("updated");
+    const mission = missionRepo.getMissionById(s.created.missionId)!;
+    expect(mission.status).toBe(statusBefore);
+    expect(mission.labels).not.toContain("external-closed");
+    expect(mission.labels).toEqual(expect.arrayContaining(["bug", "external:github"]));
+    expect(linkRepo.getById(s.first.linkId)).toMatchObject({ syncStatus: "synced", syncWarning: null });
+    expect(removalEvents(s.created.missionId, s.first.linkId)).toHaveLength(1);
+    // Open-path replay is unchanged: updated with the generic event, no second removal.
+    expect(syncExternalIssue(s.conn, reopened).action).toBe("updated");
+    expect(removalEvents(s.created.missionId, s.first.linkId)).toHaveLength(1);
+    expect(missionRepo.getMissionById(s.created.missionId)!.labels).not.toContain("external-closed");
+    // Older guarded closed snapshot is stale: skipped, Mission and link untouched.
+    const missionBefore = missionRepo.getMissionById(s.created.missionId);
+    const linkBefore = linkRepo.getById(s.first.linkId);
+    const before = eventsFor(s.created.missionId).length;
+    expect(syncExternalIssue(s.conn, s.closedIssue).action).toBe("skipped");
+    expect(eventsFor(s.created.missionId).length).toBe(before);
+    expect(missionRepo.getMissionById(s.created.missionId)).toEqual(missionBefore);
+    expect(linkRepo.getById(s.first.linkId)).toEqual(linkBefore);
+  });
+
+  it("preserves hand-placed and provider external-closed labels", () => {
+    const a = setupGuarded({}, true);
+    getDb().update(tasks).set({ status: "done" }).where(eq(tasks.id, a.task.id)).run();
+    expect(syncExternalIssue(a.conn, a.closedIssue).action).toBe("closed");
+    expect(missionRepo.getMissionById(a.created.missionId)!.labels).toContain("external-closed");
+    expect(removalEvents(a.created.missionId, a.first.linkId)).toHaveLength(0);
+
+    const b = setupGuarded({ externalId: "gh-102", externalKey: "acme/repo#102" }, true);
+    const reopenB = makeGitHubIssue({ externalId: "gh-102", externalKey: "acme/repo#102", status: "open", updatedAt: "2026-01-04T00:00:00Z" });
+    expect(syncExternalIssue(b.conn, reopenB).action).toBe("updated");
+    expect(missionRepo.getMissionById(b.created.missionId)!.labels).toContain("external-closed");
+    expect(removalEvents(b.created.missionId, b.first.linkId)).toHaveLength(0);
+
+    const c = setupGuarded({ externalId: "gh-103", externalKey: "acme/repo#103", labels: ["bug", "external-closed"] });
+    const reopenC = makeGitHubIssue({ externalId: "gh-103", externalKey: "acme/repo#103", labels: ["bug", "external-closed"], status: "open", updatedAt: "2026-01-04T00:00:00Z" });
+    expect(syncExternalIssue(c.conn, reopenC).action).toBe("updated");
+    expect(missionRepo.getMissionById(c.created.missionId)!.labels).toContain("external-closed");
+    expect(removalEvents(c.created.missionId, c.first.linkId)).toHaveLength(0);
   });
 });
