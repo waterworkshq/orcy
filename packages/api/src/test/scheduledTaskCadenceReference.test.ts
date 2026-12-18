@@ -72,8 +72,10 @@ describe("scheduled-task delete vs wiki cadence reference", () => {
   });
 
   it("deletes a later schedule after the cadence is turned off through its own route (204)", async () => {
-    await enableCadence();
+    const cadence = await enableCadence();
     expect((await app.inject({ method: "DELETE", url: cadenceUrl(), headers })).statusCode).toBe(200);
+    expect(schedules.getScheduledTaskById(cadence.scheduledTaskId)).toBeNull();
+    expect(getHabitatById(habitatId)!.wikiSettings?.scheduledTaskId ?? null).toBeNull();
     const later = makeSchedule(habitatId, "Later schedule");
     expect((await del(later.id)).statusCode).toBe(204);
     expect(schedules.getScheduledTaskById(later.id)).toBeNull();
