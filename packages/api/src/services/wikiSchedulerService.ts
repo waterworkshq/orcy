@@ -295,13 +295,13 @@ function earliestPrimitiveTimestamp(habitatId: string): string | null {
   const db = getDb();
   const result = db.get<{ ts: string | null }>(sql`
     SELECT ts FROM (
-      SELECT created_at AS ts FROM wiki_pages WHERE habitat_id = ${habitatId}
+      SELECT (SELECT created_at FROM wiki_pages WHERE habitat_id = ${habitatId} AND julianday(created_at) IS NOT NULL ORDER BY julianday(created_at) ASC LIMIT 1) AS ts
       UNION ALL
-      SELECT created_at AS ts FROM pulses WHERE habitat_id = ${habitatId}
+      SELECT (SELECT created_at FROM pulses WHERE habitat_id = ${habitatId} AND julianday(created_at) IS NOT NULL ORDER BY julianday(created_at) ASC LIMIT 1)
       UNION ALL
-      SELECT updated_at AS ts FROM habitat_skill_signals WHERE habitat_id = ${habitatId}
+      SELECT (SELECT updated_at FROM habitat_skill_signals WHERE habitat_id = ${habitatId} AND julianday(updated_at) IS NOT NULL ORDER BY julianday(updated_at) ASC LIMIT 1)
       UNION ALL
-      SELECT created_at AS ts FROM project_insights WHERE habitat_id = ${habitatId}
+      SELECT (SELECT created_at FROM project_insights WHERE habitat_id = ${habitatId} AND julianday(created_at) IS NOT NULL ORDER BY julianday(created_at) ASC LIMIT 1)
     ) WHERE julianday(ts) IS NOT NULL ORDER BY julianday(ts) ASC LIMIT 1
   `);
   return result?.ts ?? null;

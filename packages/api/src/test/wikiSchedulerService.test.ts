@@ -108,81 +108,40 @@ describe("wikiSchedulerService.getCoverageGap", () => {
     expect(gap.from).toBe(gap.to);
   });
 
-  it("chooses the gap lower bound by instant across formats, ignoring a non-time value", () => {
-    const { habitat } = setupHabitat();
-    const db = getDb();
-    db.delete(projectInsights).run();
-    const pulse = (id: string, createdAt: string) =>
-      db
-        .insert(pulses)
-        .values({
-          id,
-          habitatId: habitat.id,
-          scope: "habitat",
-          fromType: "human",
-          fromId: "h-1",
-          signalType: "context",
-          subject: "x",
-          body: "x",
-          metadata: {},
-          createdAt,
-          pinned: 0,
-          isAuto: false,
-        })
-        .run();
-    // Space-format pulse at 01:30 UTC sorts before the ISO insight as text,
-    // but the insight at 01:00 UTC is the earlier instant.
-    pulse("p-space", "2026-01-01 01:30:00");
-    pulse("p-bad", "not-a-time");
-    db.insert(projectInsights)
+  const insertPulse = (habitatId: string, id: string, createdAt: string) =>
+    getDb()
+      .insert(pulses)
       .values({
-        id: "i-early",
-        habitatId: habitat.id,
-        signalType: "context",
-        subject: "x",
-        body: "x",
-        relevanceTags: [],
-        promotedBy: "human-1",
-        promotedAt: "2026-01-01T01:00:00.000Z",
-        createdAt: "2026-01-01T01:00:00.000Z",
+        id, habitatId, scope: "habitat", fromType: "human", fromId: "h-1",
+        signalType: "context", subject: "x", body: "x", metadata: {}, createdAt,
+        pinned: 0, isAuto: false,
       })
       .run();
+  const insertInsight = (habitatId: string, createdAt: string) =>
+    getDb()
+      .insert(projectInsights)
+      .values({
+        id: "i-early", habitatId, signalType: "context", subject: "x", body: "x",
+        relevanceTags: [], promotedBy: "human-1", promotedAt: createdAt, createdAt,
+      })
+      .run();
+
+  it("chooses the gap lower bound by instant across formats, ignoring a non-time value", () => {
+    const { habitat } = setupHabitat();
+    getDb().delete(projectInsights).run();
+    // Space-format pulse at 01:30 UTC sorts before the ISO insight as text,
+    // but the insight at 01:00 UTC is the earlier instant.
+    insertPulse(habitat.id, "p-space", "2026-01-01 01:30:00");
+    insertPulse(habitat.id, "p-bad", "not-a-time");
+    insertInsight(habitat.id, "2026-01-01T01:00:00.000Z");
     expect(scheduler.getCoverageGap(habitat.id).from).toBe("2026-01-01T01:00:00.000Z");
   });
 
   it("keeps the Z-only gap lower bound (control)", () => {
     const { habitat } = setupHabitat();
-    const db = getDb();
-    db.delete(projectInsights).run();
-    db.insert(pulses)
-      .values({
-        id: "p-late",
-        habitatId: habitat.id,
-        scope: "habitat",
-        fromType: "human",
-        fromId: "h-1",
-        signalType: "context",
-        subject: "x",
-        body: "x",
-        metadata: {},
-        createdAt: "2026-01-01T02:00:00.000Z",
-        pinned: 0,
-        isAuto: false,
-      })
-      .run();
-    db.insert(projectInsights)
-      .values({
-        id: "i-early",
-        habitatId: habitat.id,
-        signalType: "context",
-        subject: "x",
-        body: "x",
-        relevanceTags: [],
-        promotedBy: "human-1",
-        promotedAt: "2026-01-01T01:00:00.000Z",
-        createdAt: "2026-01-01T01:00:00.000Z",
-      })
-      .run();
+    getDb().delete(projectInsights).run();
+    insertPulse(habitat.id, "p-late", "2026-01-01T02:00:00.000Z");
+    insertInsight(habitat.id, "2026-01-01T01:00:00.000Z");
     expect(scheduler.getCoverageGap(habitat.id).from).toBe("2026-01-01T01:00:00.000Z");
   });
 });
