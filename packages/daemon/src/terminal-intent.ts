@@ -24,7 +24,7 @@ export const TERMINAL_INTENT_PASS_TIMEOUT_MS = 60_000;
 /** Gap between retries unless the daemon sets one. */
 export const DEFAULT_TERMINAL_RETRY_INTERVAL_MS = 30_000;
 /** The API refuses a longer `lastProgress`; a retry must never be refused for its length. */
-const API_LAST_PROGRESS_LIMIT = 10_000;
+export const API_LAST_PROGRESS_LIMIT = 10_000;
 const RETENTION_HOURS = TERMINAL_INTENT_RETENTION_MS / 60 / 60 / 1_000;
 
 const TERMINAL_STATUSES: ReadonlySet<string> = new Set(
