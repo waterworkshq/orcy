@@ -607,16 +607,21 @@ describe("integration sync warning receipts", () => {
     const s = setupGuarded();
     expect(s.first.action).toBe("warning");
     expect(missionRepo.getMissionById(s.created.missionId)!.labels).toContain("external-closed");
+    // A title-changing sync while still guarded writes a generic labels event
+    // newer than the add; it must not outrank the add for ownership.
+    const renamed = { ...s.closedIssue, title: "Guarded issue (renamed)", updatedAt: "2026-01-04T00:00:00Z" };
+    expect(syncExternalIssue(s.conn, renamed).action).toBe("warning");
     getDb().update(tasks).set({ status: "done" }).where(eq(tasks.id, s.task.id)).run();
+    const resolving = { ...renamed, updatedAt: "2026-01-05T00:00:00Z" };
     const before = eventsFor(s.created.missionId).length;
-    expect(syncExternalIssue(s.conn, s.closedIssue).action).toBe("closed");
+    expect(syncExternalIssue(s.conn, resolving).action).toBe("closed");
     const mission = missionRepo.getMissionById(s.created.missionId)!;
     expect(mission.status).toBe("done");
     expect(mission.labels).not.toContain("external-closed");
     expect(linkRepo.getById(s.first.linkId)).toMatchObject({ syncStatus: "synced", syncWarning: null });
     expect(removalEvents(s.created.missionId, s.first.linkId)).toHaveLength(1);
     expect(eventsFor(s.created.missionId).length).toBe(before + 2);
-    expect(syncExternalIssue(s.conn, s.closedIssue).action).toBe("skipped");
+    expect(syncExternalIssue(s.conn, resolving).action).toBe("skipped");
     expect(eventsFor(s.created.missionId).length).toBe(before + 2);
   });
 
