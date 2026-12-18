@@ -422,6 +422,13 @@ describe("plugin enrollment re-enrollment upserts the validated config", () => {
     expect(enrollmentRepo.getById(first.json().id)).toEqual(before);
   });
 
+  it.each(PREFIXES)("%s refuses a first enrollment that omits required config", async (prefix) => {
+    const member = await login(MEMBER);
+    const rejected = await post(prefix, member, body);
+    expect(rejected.statusCode).toBe(400);
+    expect(enrollmentRepo.listByHabitat(HOME).filter((r) => r.pluginId === POST_PLUGIN)).toHaveLength(0);
+  });
+
   it.each(PREFIXES)("%s keeps stored config and enabled state on a repeat and reloads the loader cache", async (prefix) => {
     const member = await login(MEMBER);
     const created = (await post(prefix, member, { ...body, config: { threshold: 5 } })).json();

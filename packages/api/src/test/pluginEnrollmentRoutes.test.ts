@@ -185,6 +185,19 @@ describe("pluginEnrollmentService", () => {
       expect(row.id).toBe("enr-1");
     });
 
+    it("rejects a repeat without config when the stored config fails validation", () => {
+      process.env.ORCY_DETECTOR_ALLOWLIST = "*";
+      (pluginManager.getPluginManifest as any).mockReturnValue(detectorWithSchema);
+      (enrollmentRepo.listByHabitat as any).mockReturnValueOnce([makeEnrollmentRow({ pluginId: "schema-detector", contributionId: "schema-detector-1", config: { threshold: -5 } })]);
+      try {
+        service.createEnrollment("hab-1", { pluginId: "schema-detector", contributionId: "schema-detector-1" }, "user-1");
+        fail("expected throw");
+      } catch (err) {
+        expect(err).toMatchObject({ statusCode: 400, message: "Config validation failed" });
+      }
+      expect(enrollmentRepo.create).not.toHaveBeenCalled();
+    });
+
     it("returns the existing row when the repository answers a repeat", () => {
       (pluginManager.getPluginManifest as any).mockReturnValue(interceptorManifest);
       const repeated = makeEnrollmentRow({ id: "enr-existing", config: { threshold: 9 } });

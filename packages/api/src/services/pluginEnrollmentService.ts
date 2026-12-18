@@ -87,7 +87,7 @@ function detectorAllowed(pluginId: string): boolean {
 /** Validates `config` against a contribution's Zod configSchema, if declared. */
 function validateConfig(
   contribution: Contribution,
-  config: Record<string, unknown> | undefined,
+  config: Record<string, unknown> | null | undefined,
 ): void {
   if (!("configSchema" in contribution) || !contribution.configSchema) return;
   const result = contribution.configSchema.safeParse(config ?? {});
@@ -136,7 +136,7 @@ export function createEnrollment(
             (row) =>
               row.pluginId === parsed.data.pluginId &&
               row.contributionId === parsed.data.contributionId,
-          )?.config ?? undefined
+          )?.config
       : undefined;
   validateConfig(contribution, parsed.data.config ?? storedConfig);
 
