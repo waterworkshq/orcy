@@ -185,6 +185,16 @@ describe("pluginEnrollmentService", () => {
       expect(row.id).toBe("enr-1");
     });
 
+    it("returns the existing row when the repository answers a repeat", () => {
+      (pluginManager.getPluginManifest as any).mockReturnValue(interceptorManifest);
+      const repeated = makeEnrollmentRow({ id: "enr-existing", config: { threshold: 9 } });
+      (enrollmentRepo.create as any).mockReturnValue(repeated);
+      const row = service.createEnrollment("hab-1", { pluginId: "ref-interceptor", contributionId: "ref-interceptor-1", config: { threshold: 9 } }, "user-1");
+      expect(row).toBe(repeated);
+      expect(pluginManager.invalidateEnrollmentCache).toHaveBeenCalledWith("hab-1");
+      expect(sseBroadcaster.publish).not.toHaveBeenCalled();
+    });
+
     it("creates an interceptor enrollment without allowlist gate", () => {
       (pluginManager.getPluginManifest as any).mockReturnValue(interceptorManifest);
       (enrollmentRepo.create as any).mockReturnValue(

@@ -97,8 +97,11 @@ function validateConfig(
 }
 
 /**
- * Creates a new enrollment row for a habitat-scoped contribution. New rows
- * start `enabled = 0` — the habitat admin toggles via PATCH. Detector
+ * Creates a new enrollment row for a habitat-scoped contribution, or repeats the
+ * enrollment for an existing Habitat, plugin and contribution: the repository
+ * upsert stores the request's config (omitted leaves the stored config) and a new
+ * `updatedAt` while keeping the existing row's id, `enabled` state and history.
+ * New rows start `enabled = 0` — the habitat admin toggles via PATCH. Detector
  * contributions are gated by `ORCY_DETECTOR_ALLOWLIST` (fail-closed).
  */
 export function createEnrollment(

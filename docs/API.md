@@ -8882,14 +8882,18 @@ access to a team habitat.
 ### POST /habitats/:habitatId/plugins/enrollments
 
 Creates a disabled (`enabled: 0`) enrollment for a habitat-scoped contribution.
-Response `200`: the unwrapped enrollment row.
+Response `200`: the unwrapped enrollment row. Repeating the same plugin and
+contribution in the same Habitat upserts the existing enrollment instead: it
+stores the request's `config` (omitted leaves the stored config) and a new
+`updatedAt`, preserves the row's `id`, `enabled`, `disabledAt`, `enrolledBy`
+and `enrolledAt`, and returns that row.
 
 Refusals: `401 UNAUTHORIZED`, `404 NOT_FOUND` (missing habitat), `403
 BOARD_ACCESS_DENIED` (human without team habitat access), `403 FORBIDDEN` when
-`ORCY_DETECTOR_ALLOWLIST` blocks a detector plugin, `400 VALIDATION_ERROR` for a
-malformed body, unloaded plugin/unknown contribution, system-scoped
+`ORCY_DETECTOR_ALLOWLIST` blocks a detector plugin, and `400 VALIDATION_ERROR`
+for a malformed body, unloaded plugin/unknown contribution, system-scoped
 contribution (`signalDetector` and `lifecycleInterceptor` only), or invalid
-config, and `500 REPOSITORY_ERROR` when a duplicate enrollment reaches the repository.
+config.
 
 ### PATCH /habitats/:habitatId/plugins/enrollments/:id
 

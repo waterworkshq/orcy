@@ -12,16 +12,23 @@ import {
 
 export type CreateEnrollmentInput = Omit<PluginEnrollmentInsert, "id" | "enrolledAt" | "updatedAt">;
 
-/** Inserts a plugin enrollment row and returns the created record. */
+/**
+ * Inserts a plugin enrollment row, or updates the existing row for the same
+ * Habitat, plugin and contribution (the unique tuple) with the validated config
+ * when provided and a new `updatedAt`. The unique index makes the insert-or-update
+ * one atomic statement, so concurrent repeats never create a second row; the
+ * repeat preserves the existing row's `id`, `enabled`, `disabledAt`, `enrolledBy`
+ * and `enrolledAt`.
+ */
 export function create(input: CreateEnrollmentInput): PluginEnrollmentRow {
   const db = getDb();
   const id = uuid();
   const now = new Date().toISOString();
-  const enrolledAt = now;
-  const updatedAt = now;
 
+  let created: PluginEnrollmentRow | undefined;
   try {
-    db.insert(pluginEnrollments)
+    created = db
+      .insert(pluginEnrollments)
       .values({
         id,
         habitatId: input.habitatId,
@@ -31,16 +38,27 @@ export function create(input: CreateEnrollmentInput): PluginEnrollmentRow {
         enabled: input.enabled ?? 0,
         config: input.config,
         enrolledBy: input.enrolledBy,
-        enrolledAt,
-        updatedAt,
+        enrolledAt: now,
+        updatedAt: now,
         disabledAt: input.disabledAt,
       })
-      .run();
+      .onConflictDoUpdate({
+        target: [
+          pluginEnrollments.habitatId,
+          pluginEnrollments.pluginId,
+          pluginEnrollments.contributionId,
+        ],
+        set: {
+          ...(input.config !== undefined ? { config: input.config } : {}),
+          updatedAt: now,
+        },
+      })
+      .returning()
+      .get();
   } catch (err) {
     throw repositoryCreateError("pluginEnrollment", err as Error, id);
   }
 
-  const created = getById(id);
   if (!created) throw repositoryNotFoundError("pluginEnrollment", id);
   return created;
 }

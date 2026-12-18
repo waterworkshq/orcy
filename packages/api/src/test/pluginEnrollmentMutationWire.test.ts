@@ -1,6 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { InjectOptions } from "fastify";
 import bcrypt from "bcryptjs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { closeDb, getDb, initTestDb } from "../db/index.js";
 import {
   habitats,
@@ -15,6 +18,7 @@ import { createAgent } from "../repositories/agent.js";
 import * as enrollmentRepo from "../repositories/pluginEnrollment.js";
 import * as runRepo from "../repositories/pluginRun.js";
 import { addMember } from "../repositories/teamMember.js";
+import * as pluginManager from "../plugins/pluginManager.js";
 
 /**
  * Plugin enrollment mutations through the production HTTP assembly (#266).
@@ -51,12 +55,26 @@ const MEMBER = "enr-wire-member";
 /** Editor with no Team membership. */
 const STRANGER = "enr-wire-stranger";
 const PASSWORD = "enr-wire-password";
+const POST_PLUGIN = "enr-wire-post-plugin";
+const POST_CONTRIBUTION = "enr-wire-post-interceptor";
 
 type Method = "GET" | "POST" | "PATCH" | "DELETE";
 
 const PASSWORD_HASH = await bcrypt.hash(PASSWORD, 4);
 
 let app: Awaited<ReturnType<typeof createHttpApplication>>;
+let pluginDir = "";
+
+beforeAll(async () => {
+  pluginDir = await mkdtemp(join(tmpdir(), "orcy-enr-wire-plugin-"));
+  await writeFile(
+    join(pluginDir, `${POST_PLUGIN}.mjs`),
+    `export default { manifest: { id: "${POST_PLUGIN}", version: "1.0.0", description: "Enrollment wire interceptor", contributions: [{ kind: "lifecycleInterceptor", scope: "habitat", interceptorId: "${POST_CONTRIBUTION}", phase: "pre", event: "taskCreated", priority: 10, requires: [], configSchema: { safeParse: (v) => (v.threshold === undefined || (Number.isInteger(v.threshold) && v.threshold > 0)) ? { success: true, data: v } : { success: false, error: { flatten: () => ({ formErrors: [], fieldErrors: { threshold: ["bad"] } }) } } } }] }, interceptors: { "${POST_CONTRIBUTION}": () => ({ allow: true }) } };`,
+  );
+  pluginManager.setPluginDirectory(pluginDir);
+  await pluginManager.loadPlugins();
+});
+afterAll(() => rm(pluginDir, { recursive: true, force: true }));
 
 /** Both seeded enrollments, for before/after comparison across a refused call. */
 function snapshot(): Array<PluginEnrollmentRow | null> {
@@ -365,5 +383,63 @@ describe("plugin enrollment removal is administrator-only", () => {
     expect(response.statusCode).toBe(404);
     expect(response.json()).toMatchObject({ error: "Enrollment not found", code: "NOT_FOUND" });
     expect(snapshot()).toEqual(before);
+  });
+});
+
+describe("plugin enrollment re-enrollment upserts the validated config", () => {
+  const enrollPath = `/habitats/${HOME}/plugins/enrollments`;
+  const body = { pluginId: POST_PLUGIN, contributionId: POST_CONTRIBUTION };
+  const post = (prefix: string, headers: Record<string, string>, payload: object) =>
+    call(prefix, "POST", enrollPath, headers, payload);
+
+  it.each(PREFIXES)("%s keeps the first row's identity and state and stores the repeat's config", async (prefix) => {
+    const member = await login(MEMBER);
+    const created = (await post(prefix, member, { ...body, config: { threshold: 5 } })).json();
+    expect(created).toMatchObject({ enabled: 0, config: { threshold: 5 }, enrolledBy: MEMBER });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const repeated = await post(prefix, member, { ...body, config: { threshold: 9 } });
+    const stored = enrollmentRepo.getById(created.id);
+    expect(repeated.statusCode, `${repeated.body}; stored ${JSON.stringify(stored?.config)}`).toBe(200);
+    expect(repeated.json()).toMatchObject({
+      id: created.id,
+      config: { threshold: 9 },
+      enabled: 0,
+      disabledAt: created.disabledAt,
+      enrolledBy: MEMBER,
+      enrolledAt: created.enrolledAt,
+    });
+    expect(Date.parse(repeated.json().updatedAt)).toBeGreaterThanOrEqual(Date.parse(created.updatedAt));
+    expect(repeated.json()).toEqual(stored);
+    expect(enrollmentRepo.listByHabitat(HOME).filter((r) => r.pluginId === POST_PLUGIN)).toHaveLength(1);
+  });
+
+  it.each(PREFIXES)("%s refuses an invalid repeat config with 400 and leaves the row unchanged", async (prefix) => {
+    const member = await login(MEMBER);
+    const first = await post(prefix, member, { ...body, config: { threshold: 5 } });
+    const before = enrollmentRepo.getById(first.json().id);
+    const bad = await post(prefix, member, { ...body, config: { threshold: -1 } });
+    expect(bad.statusCode).toBe(400);
+    expect(enrollmentRepo.getById(first.json().id)).toEqual(before);
+  });
+
+  it.each(PREFIXES)("%s keeps stored config and enabled state on a repeat and reloads the loader cache", async (prefix) => {
+    const member = await login(MEMBER);
+    const created = (await post(prefix, member, { ...body, config: { threshold: 5 } })).json();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    enrollmentRepo.update(created.id, { enabled: 1 });
+    const snapshot = () => pluginManager.snapshotEnrolledPreInterceptors("taskCreated", HOME);
+    expect(snapshot()).toHaveLength(0);
+    const repeated = await post(prefix, member, body);
+    expect(repeated.statusCode).toBe(200);
+    expect(repeated.json()).toMatchObject({ id: created.id, enabled: 1, config: { threshold: 5 } });
+    expect(snapshot()).toMatchObject([{ pluginId: POST_PLUGIN }]);
+  });
+
+  it("returns the existing row when a repository insert meets the unique enrollment index", () => {
+    const input = { habitatId: HOME, pluginId: POST_PLUGIN, contributionId: POST_CONTRIBUTION, contributionKind: "lifecycleInterceptor" as const, config: { threshold: 5 }, enrolledBy: "enr-wire-first" };
+    const first = enrollmentRepo.create({ ...input, enabled: 1 });
+    const repeated = enrollmentRepo.create({ ...input, enabled: 0, config: { threshold: 9 }, enrolledBy: "enr-wire-repeat" });
+    expect(repeated).toMatchObject({ id: first.id, enabled: 1, config: { threshold: 9 }, enrolledBy: "enr-wire-first", enrolledAt: first.enrolledAt });
+    expect(enrollmentRepo.listByHabitat(HOME).filter((r) => r.pluginId === POST_PLUGIN)).toHaveLength(1);
   });
 });
