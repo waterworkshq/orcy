@@ -2,10 +2,15 @@ import { request } from "../transport.js";
 import type { ProjectInsight } from "../../types/index.js";
 
 export const insightsApi = {
-  list: (habitatId: string, params?: Record<string, string | number>) => {
+  list: (
+    habitatId: string,
+    params?: Record<string, string | number>,
+    signal?: AbortSignal,
+  ) => {
     const qs = params ? "?" + new URLSearchParams(params as Record<string, string>).toString() : "";
     return request<{ items: ProjectInsight[]; total: number }>(
       `/habitats/${habitatId}/insights${qs}`,
+      { signal },
     );
   },
   promote: (

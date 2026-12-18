@@ -417,7 +417,7 @@ export function useSavedFilters(habitatId: string | undefined) {
 export function useHabitatHealth(habitatId: string | undefined) {
   return useQuery({
     queryKey: queryKeys.health.current(habitatId ?? ""),
-    queryFn: () => api.health.get(habitatId!),
+    queryFn: ({ signal }: { signal?: AbortSignal }) => api.health.get(habitatId!, signal),
     enabled: !!habitatId,
     staleTime: 5 * 60 * 1000,
   });

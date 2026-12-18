@@ -27,7 +27,7 @@ export function HabitatPulsePanel({ habitatId }: HabitatPulsePanelProps) {
 
   const { data, isLoading, error, refetch } = useQuery({
     queryKey,
-    queryFn: () => {
+    queryFn: ({ signal }: { signal?: AbortSignal }) => {
       const params: Record<string, string | number> = {};
       const filteredTypes = activeTypes.filter((type) => showExperience || type !== "experience");
       if (filteredTypes.length > 0) {
@@ -38,7 +38,7 @@ export function HabitatPulsePanel({ habitatId }: HabitatPulsePanelProps) {
       if (hideAuto) {
         params.isAuto = "false";
       }
-      return api.pulse.listByHabitat(habitatId, params);
+      return api.pulse.listByHabitat(habitatId, params, signal);
     },
     staleTime: 30 * 1000,
   });

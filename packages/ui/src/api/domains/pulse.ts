@@ -6,9 +6,15 @@ export const pulseApi = {
     const qs = params ? "?" + new URLSearchParams(params as Record<string, string>).toString() : "";
     return request<{ items: Pulse[]; total: number }>(`/missions/${missionId}/pulse${qs}`);
   },
-  listByHabitat: (habitatId: string, params?: Record<string, string | number>) => {
+  listByHabitat: (
+    habitatId: string,
+    params?: Record<string, string | number>,
+    signal?: AbortSignal,
+  ) => {
     const qs = params ? "?" + new URLSearchParams(params as Record<string, string>).toString() : "";
-    return request<{ items: Pulse[]; total: number }>(`/habitats/${habitatId}/pulse${qs}`);
+    return request<{ items: Pulse[]; total: number }>(`/habitats/${habitatId}/pulse${qs}`, {
+      signal,
+    });
   },
   post: (missionId: string, body: PostPulseInput) =>
     request<{ pulse: Pulse }>(`/missions/${missionId}/pulse`, {
