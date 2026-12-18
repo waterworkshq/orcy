@@ -40,7 +40,6 @@
   },
   "devDependencies": {
     "@release-it/conventional-changelog": "^11.0.0",
-    "@vitest/coverage-v8": "^5.1.2",
     "git-cliff": "^2.14.2",
     "oxlint": "^1.97.0",
     "release-it": "^20.0.1",
