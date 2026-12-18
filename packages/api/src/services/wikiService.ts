@@ -105,6 +105,15 @@ function isValidTargetType(t: string): t is WikiLinkTargetType {
   return (WIKI_LINK_TARGET_TYPES as readonly string[]).includes(t);
 }
 
+/** Epoch ms for a coverage bound. A zone-less value (SQLite's space spelling or offset-less ISO)
+ * is read as UTC — the same reading SQLite's `julianday` gives it — instead of `Date.parse`'s
+ * process-local reading, so the instant never depends on the zone this process runs in. */
+function coverageBoundMs(value: string): number {
+  const trimmed = value.trim();
+  const zoneLess = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(trimmed);
+  return Date.parse(zoneLess ? `${trimmed.replace(" ", "T")}Z` : trimmed);
+}
+
 /**
  * Parses and validates a coverage window `[from, to]` (ADR-0009). Throws `badRequest` when either
  * bound is not a parseable ISO datetime, when `from > to`, or when `to` is in the future (a marker
@@ -112,8 +121,8 @@ function isValidTargetType(t: string): t is WikiLinkTargetType {
  * Returns the validated `[from, to]` pair as UTC ISO strings naming the same instants.
  */
 function validateCoverageWindow(from: string, to: string): { from: string; to: string } {
-  const fromMs = Date.parse(from);
-  const toMs = Date.parse(to);
+  const fromMs = coverageBoundMs(from);
+  const toMs = coverageBoundMs(to);
   if (!Number.isFinite(fromMs)) throw badRequest(`coverageFrom is not a valid datetime: ${from}`);
   if (!Number.isFinite(toMs)) throw badRequest(`coverageTo is not a valid datetime: ${to}`);
   if (fromMs > toMs) {
