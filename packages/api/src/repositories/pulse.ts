@@ -13,7 +13,9 @@ import { SIGNAL_TYPES, type SignalType, parseDurationWindow } from "@orcy/shared
 
 export { type SignalType };
 
-export type PulseScope = "mission" | "habitat";
+export const PULSE_SCOPES = ["mission", "habitat"] as const;
+
+export type PulseScope = (typeof PULSE_SCOPES)[number];
 
 export interface Pulse {
   id: string;
