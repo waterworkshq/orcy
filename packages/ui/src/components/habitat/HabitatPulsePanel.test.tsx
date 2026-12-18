@@ -18,7 +18,7 @@ vi.mock("../../api/index.js", () => ({
 }));
 
 vi.mock("./PulseSignalCard.js", () => ({
-  PulseSignalCard: () => <div data-testid="pulse-signal-card" />,
+  PulseSignalCard: ({ pulse }: { pulse: { id: string } }) => <div data-testid="pulse-signal-card">{pulse.id}</div>,
 }));
 
 let client: QueryClient;
@@ -141,6 +141,7 @@ describe("HabitatPulsePanel", () => {
     renderPanel();
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Habitat signals unavailable.");
+    expect(screen.queryByText(/Showing top-level signals/)).not.toBeInTheDocument();
     expect(screen.queryByText("No habitat signals yet")).not.toBeInTheDocument();
     listByHabitat.mockResolvedValueOnce({ items: [{ id: "pulse-1" }], total: 1 });
     fireEvent.click(screen.getByRole("button", { name: "Retry habitat signals" }));
@@ -151,6 +152,7 @@ describe("HabitatPulsePanel", () => {
   it("keeps the empty state on a successful empty read", async () => {
     renderPanel();
     expect(await screen.findByText("No habitat signals yet")).toBeInTheDocument();
+    expect(screen.queryByText(/Showing top-level signals/)).not.toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
@@ -164,5 +166,42 @@ describe("HabitatPulsePanel", () => {
     expect(listByHabitat).toHaveBeenCalledTimes(2);
     expect(screen.getByTestId("pulse-signal-card")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("shows the reply-inclusive total and discloses rows omitted by the recent preview", async () => {
+    const items = Array.from({ length: 50 }, (_, i) => ({ id: `pulse-${i}`, replyToId: i === 0 ? "pulse-root" : undefined }));
+    listByHabitat.mockResolvedValueOnce({ items, total: 120 });
+    renderPanel();
+    expect(await screen.findByText("pulse-1")).toBeInTheDocument();
+    expect(screen.getByText("120 signals, including replies")).toBeInTheDocument();
+    expect(
+      screen.getByText("Showing top-level signals from the 50 most recent of 120 Pulse rows; 70 older rows not shown."),
+    ).toBeInTheDocument();
+    expect(screen.getAllByTestId("pulse-signal-card")).toHaveLength(49);
+    expect(screen.queryByText("pulse-0")).not.toBeInTheDocument();
+  });
+
+  it("omits the Pulse preview note when every row is shown", async () => {
+    const items = Array.from({ length: 50 }, (_, i) => ({ id: `pulse-${i}` }));
+    listByHabitat.mockResolvedValueOnce({ items, total: 50 });
+    renderPanel();
+    expect(await screen.findByText("50 signals, including replies")).toBeInTheDocument();
+    expect(screen.queryByText(/Showing top-level signals/)).not.toBeInTheDocument();
+  });
+
+  it("pluralizes the omitted-row note for a single older Pulse row", async () => {
+    const items = Array.from({ length: 50 }, (_, i) => ({ id: `pulse-${i}` }));
+    listByHabitat.mockResolvedValueOnce({ items, total: 51 });
+    renderPanel();
+    expect(await screen.findByText("Showing top-level signals from the 50 most recent of 51 Pulse rows; 1 older row not shown.")).toBeInTheDocument();
+  });
+
+  it("reports no top-level signal when the recent page contains only replies", async () => {
+    const items = Array.from({ length: 50 }, (_, i) => ({ id: `pulse-${i}`, replyToId: "pulse-root" }));
+    listByHabitat.mockResolvedValueOnce({ items, total: 120 });
+    renderPanel();
+    expect(await screen.findByText("No top-level signal among the 50 most recent of 120 Pulse rows; 70 older rows not shown.")).toBeInTheDocument();
+    expect(screen.getByText("No habitat signals yet")).toBeInTheDocument();
+    expect(screen.queryByTestId("pulse-signal-card")).not.toBeInTheDocument();
   });
 });
