@@ -475,6 +475,10 @@ function handleExternalClose(
           latestMission.version,
         );
         if (!updated.success) {
+          store.updateLink(linkId, {
+            syncStatus: "warning",
+            syncWarning: "Failed to remove external-closed label from Orcy mission; the next sync retries",
+          });
           return { action: "warning", missionId, linkId };
         }
         auditExternalClosedRemoval(store, connection, issue, syncRunId, missionId, linkId);

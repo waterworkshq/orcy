@@ -731,7 +731,7 @@ describe("integration sync warning receipts", () => {
     expect(syncExternalIssue(conn, closedIssue).action).toBe("warning");
     expect(missionRepo.getMissionById(mission.id)!.labels).toContain("external-closed");
     expect(removalEvents(mission.id, link.id)).toHaveLength(0);
-    expect(linkRepo.getById(link.id)).toMatchObject({ syncStatus: "warning", syncWarning: "External issue closed while Orcy mission has active tasks" });
+    expect(linkRepo.getById(link.id)).toMatchObject({ syncStatus: "warning", syncWarning: "Failed to remove external-closed label from Orcy mission; the next sync retries" });
     expect(syncExternalIssue(conn, closedIssue).action).toBe("updated");
     expect(missionRepo.getMissionById(mission.id)!.labels).not.toContain("external-closed");
     expect(removalEvents(mission.id, link.id)).toHaveLength(1);
