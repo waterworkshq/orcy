@@ -25,6 +25,13 @@ export interface TaskTemplateEntry {
 /** Lifecycle states a {@link Mission} can occupy across its board. */
 export type MissionStatus = "not_started" | "in_progress" | "review" | "done" | "failed";
 
+/** Mission statuses that accept a new Task; `done` and `failed` are terminal. */
+export const ACTIVE_MISSION_STATUSES: ReadonlySet<MissionStatus> = new Set([
+  "not_started",
+  "in_progress",
+  "review",
+]);
+
 /** Every discrete action recordable in a {@link MissionEvent} audit entry; single source for the {@link MissionEventAction} union and the Drizzle column enum. */
 export const MISSION_EVENT_ACTIONS = [
   "created",

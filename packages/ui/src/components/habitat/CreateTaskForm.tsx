@@ -32,6 +32,7 @@ import type {
   TaskPublicationOutcomeView,
 } from "../../types/index.js";
 import type { MissionStatus, TaskPriority } from "../../types/index.js";
+import { ACTIVE_MISSION_STATUSES } from "@orcy/shared";
 
 /** Props for the CreateTaskForm dialog. */
 interface CreateTaskFormProps {
@@ -59,21 +60,6 @@ const POLL_INTERVAL_MS = 1500;
  *  than the server assignment deadline; expiry leaves the attempt recoverable
  *  and offers an explicit refresh instead of treating it as failed. */
 const POLL_TIMEOUT_MS = 60_000;
-
-/**
- * Whether each Mission status accepts a new Task. Mirrors the server's
- * publication preflight (`ACTIVE_MISSION_STATUSES` in
- * `packages/api/src/services/taskPublicationPreparation.ts`), which stays the
- * authority when the board's copy is stale. Keyed by every status so a new
- * `MissionStatus` fails typecheck here until it is classified.
- */
-const ACCEPTS_NEW_TASK: Record<MissionStatus, boolean> = {
-  not_started: true,
-  in_progress: true,
-  review: true,
-  done: false,
-  failed: false,
-};
 
 /** Generate a client-side UUID. Uses `crypto.randomUUID()` when available
  *  (modern browsers + Node 19+); falls back to a Math.random-based v4 UUID
@@ -105,7 +91,7 @@ export function CreateTaskForm({ open, onClose, onCloseForNow, habitatId, missio
   // Known-ineligible Missions are neither offered nor accepted by the local
   // check. An in-flight attempt keeps its Mission regardless (see the locked
   // option below), and the board inventory itself is untouched.
-  const selectableMissions = missions.filter((m) => ACCEPTS_NEW_TASK[m.status]);
+  const selectableMissions = missions.filter((m) => ACTIVE_MISSION_STATUSES.has(m.status));
 
   const [selectedTemplateId, setSelectedTemplateId] = useState("");
   const [title, setTitle] = useState("");

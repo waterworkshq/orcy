@@ -23,6 +23,7 @@ import { ExternalIssueBadge } from "./ExternalIssueBadge.js";
 import { X, Plus, Sparkles, Trash2, ChevronRight, Loader2, Archive, RefreshCw } from "lucide-react";
 import { MissionCodeEvidence } from "./MissionCodeEvidence.js";
 import type { MissionStatus, TaskStatus } from "../../types/index.js";
+import { ACTIVE_MISSION_STATUSES } from "@orcy/shared";
 
 type BadgeVariant = NonNullable<BadgeProps["variant"]>;
 
@@ -57,6 +58,7 @@ export function FeatureDetailPanel() {
   const tasks = detailsData?.tasks ?? [];
   const events = detailsData?.events ?? [];
   const progress = detailsData?.progress;
+  const canAddTask = ACTIVE_MISSION_STATUSES.has(feature.status) && !feature.isArchived;
   const completed = progress?.completed ?? 0;
   const total = progress?.total ?? 0;
   const percentage = progress?.percentage ?? 0;
@@ -214,7 +216,13 @@ export function FeatureDetailPanel() {
                   )}
                   AI Decompose
                 </Button>
-                <Button variant="outline" size="sm" onClick={() => setShowCreateTask(true)}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setShowCreateTask(true)}
+                  disabled={!canAddTask}
+                  title={canAddTask ? undefined : feature.isArchived ? "Mission is archived" : "Mission is closed"}
+                >
                   <Plus className="h-3.5 w-3.5" />
                   Add Task
                 </Button>
@@ -325,7 +333,7 @@ export function FeatureDetailPanel() {
         </div>
       )}
 
-      {showCreateTask && (
+      {showCreateTask && canAddTask && (
         <CreateTaskForm
           open={showCreateTask}
           onClose={() => setShowCreateTask(false)}

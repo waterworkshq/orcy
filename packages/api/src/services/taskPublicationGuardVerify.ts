@@ -38,6 +38,7 @@
  * § "Stale-decision-revision"; ADR-0039 (managed runtime owns classification).
  */
 import { eq, inArray } from "drizzle-orm";
+import { ACTIVE_MISSION_STATUSES } from "@orcy/shared";
 import type { MissionStatus, TaskStatus } from "@orcy/shared";
 import { missions, habitats, tasks } from "../db/schema/index.js";
 import type { TaskPublicationDbClient } from "../repositories/taskPublication.js";
@@ -46,7 +47,6 @@ import {
   type GovernanceDecisionRow,
 } from "../repositories/taskPublicationGovernance.js";
 import {
-  ACTIVE_MISSION_STATUSES,
   PHASE1_INTERCEPTOR_FINGERPRINT_PLACEHOLDER,
   type CanonicalTaskPublicationProposal,
   type PublicationGuard,

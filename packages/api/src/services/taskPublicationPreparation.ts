@@ -44,6 +44,7 @@
  * § "Validation phases", § "Optimistic publication guard".
  */
 import { v4 as uuid } from "uuid";
+import { ACTIVE_MISSION_STATUSES } from "@orcy/shared";
 import type {
   AuditActorRef,
   AuditSource,
@@ -86,18 +87,6 @@ export const PHASE1_INTERCEPTOR_FINGERPRINT_PLACEHOLDER =
 
 /** The initial Lifecycle Event action for the publication. */
 export type InitialEventAction = "created" | "cloned";
-
-/**
- * Mission lifecycle states that ACCEPT new Task publication.
- *
- * `done` and `failed` are terminal — a terminal Mission rejects new Task
- * publication. See Technical Plan § "Active Mission and scope rules".
- */
-export const ACTIVE_MISSION_STATUSES: ReadonlySet<MissionStatus> = new Set([
-  "not_started",
-  "in_progress",
-  "review",
-]);
 
 /**
  * Closed set of Task fields that constitute execution history. A creator may
