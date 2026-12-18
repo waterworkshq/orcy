@@ -4228,8 +4228,10 @@ GET /api/missions/mission-uuid/pulse?signalType=finding&limit=20&offset=0
 
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
-| `signalType` | string | — | Filter by signal type |
-| `isAuto` | boolean | — | Filter auto vs intentional signals |
+| `signalType` | string | — | Filter by signal type (one of `finding`, `blocker`, `offer`, `warning`, `question`, `answer`, `directive`, `context`, `handoff`, `experience`, `detected`) |
+| `signalTypes` | string | — | Comma-separated list of signal types (each one of the `signalType` values) |
+| `taskId` | string | — | Filter by related task |
+| `isAuto` | string | — | Filter auto vs intentional signals (`true` or `false`) |
 | `since` | ISO date | — | Signals after this timestamp |
 | `limit` | number | 50 | Max results |
 | `offset` | number | 0 | Pagination offset |
@@ -4413,10 +4415,10 @@ List habitat-level signals for a habitat.
 
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
-| `signalType` | string | — | Filter by signal type |
-| `scope` | string | `"habitat"` | Filter by scope (`habitat` or `mission`) |
-| `isAuto` | boolean | — | Filter auto vs intentional |
-| `since` | ISO date | — | Signals after this timestamp |
+| `signalType` | string | — | Filter by signal type (one of `finding`, `blocker`, `offer`, `warning`, `question`, `answer`, `directive`, `context`, `handoff`, `experience`, `detected`) |
+| `signalTypes` | string | — | Comma-separated list of signal types (each one of the `signalType` values) |
+| `scope` | string | — | Filter by scope (`habitat` or `mission`) |
+| `taskId` | string | — | Filter by related task |
 | `limit` | number | 50 | Max results |
 | `offset` | number | 0 | Pagination offset |
 

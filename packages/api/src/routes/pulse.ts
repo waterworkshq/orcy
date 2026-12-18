@@ -1,4 +1,6 @@
 import type { FastifyInstance } from "fastify";
+import { z } from "zod";
+import { SIGNAL_TYPES } from "@orcy/shared";
 import * as pulseRepo from "../repositories/pulse.js";
 import * as pulseService from "../services/pulseService.js";
 import * as reactionRepo from "../repositories/pulseReaction.js";
@@ -23,6 +25,33 @@ import { applyDeclaredAuthPolicies } from "../authPolicy.js";
 import { checkHabitatAccess, requireHabitatAccess, requireMissionAccess } from "../middleware/team.js";
 
 const MAX_PAGINATION_LIMIT = 200;
+
+const signalTypesValue = z.string().transform((value, ctx) => {
+  const members = value.split(",").map((member) => member.trim());
+  if (members.some((member) => !(SIGNAL_TYPES as readonly string[]).includes(member))) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: `signalTypes must be a comma-separated list of: ${SIGNAL_TYPES.join(", ")}`,
+    });
+    return z.NEVER;
+  }
+  return members as Array<(typeof SIGNAL_TYPES)[number]>;
+});
+
+const missionPulseQuerySchema = z.object({
+  signalType: z.enum(SIGNAL_TYPES).optional(),
+  signalTypes: signalTypesValue.optional(),
+  taskId: z.string().optional(),
+  isAuto: z.enum(["true", "false"]).transform((v) => v === "true").optional(),
+  since: z.string().optional(),
+});
+
+const habitatPulseQuerySchema = z.object({
+  signalType: z.enum(SIGNAL_TYPES).optional(),
+  signalTypes: signalTypesValue.optional(),
+  scope: z.enum(pulseRepo.PULSE_SCOPES).optional(),
+  taskId: z.string().optional(),
+});
 
 function validateIso8601(value: string | undefined): string | undefined {
   if (!value) return undefined;
@@ -72,33 +101,26 @@ export async function pulseRoutes(fastify: FastifyInstance): Promise<void> {
     { preHandler: [requireMissionAccess], config: { authPolicy: "local_actor" } },
     async (request, _reply) => {
       const { missionId } = request.params as { missionId: string };
-      const query = request.query as {
-        signalType?: string;
-        signalTypes?: string;
-        taskId?: string;
-        isAuto?: string;
-        since?: string;
-        limit?: string;
-        offset?: string;
-      };
+      const query = (request.query ?? {}) as { limit?: string; offset?: string };
 
       const mission = missionRepo.getMissionById(missionId);
       if (!mission) {
         throw notFound("Mission not found");
       }
 
+      const parsed = missionPulseQuerySchema.safeParse(request.query ?? {});
+      if (!parsed.success) {
+        throw badRequest("Validation failed", parsed.error.flatten());
+      }
+
       const { limit, offset } = parsePagination(query);
 
-      const signalTypes = query.signalTypes
-        ? (query.signalTypes.split(",").filter(Boolean) as pulseRepo.SignalType[])
-        : undefined;
-
       const result = pulseRepo.getPulsesByMission(missionId, {
-        signalTypes,
-        signalType: query.signalType as pulseRepo.SignalType | undefined,
-        taskId: query.taskId,
-        isAuto: query.isAuto !== undefined ? query.isAuto === "true" : undefined,
-        since: validateIso8601(query.since),
+        signalTypes: parsed.data.signalTypes,
+        signalType: parsed.data.signalType,
+        taskId: parsed.data.taskId,
+        isAuto: parsed.data.isAuto,
+        since: validateIso8601(parsed.data.since),
         limit,
         offset,
       });
@@ -240,24 +262,18 @@ export async function pulseRoutes(fastify: FastifyInstance): Promise<void> {
     { preHandler: [requireHabitatAccess], config: { authPolicy: "local_actor" } },
     async (request, _reply) => {
       const { habitatId } = request.params as { habitatId: string };
-      const query = request.query as {
-        signalType?: string;
-        signalTypes?: string;
-        scope?: string;
-        taskId?: string;
-        limit?: string;
-        offset?: string;
-      };
-      const signalTypes = query.signalTypes
-        ? (query.signalTypes.split(",").filter(Boolean) as pulseRepo.SignalType[])
-        : undefined;
+      const query = (request.query ?? {}) as { limit?: string; offset?: string };
+      const parsed = habitatPulseQuerySchema.safeParse(request.query ?? {});
+      if (!parsed.success) {
+        throw badRequest("Validation failed", parsed.error.flatten());
+      }
       const { limit, offset } = parsePagination(query);
 
       const result = pulseRepo.getPulsesByHabitat(habitatId, {
-        signalTypes,
-        signalType: query.signalType as pulseRepo.SignalType | undefined,
-        scope: query.scope as pulseRepo.PulseScope | undefined,
-        taskId: query.taskId,
+        signalTypes: parsed.data.signalTypes,
+        signalType: parsed.data.signalType,
+        scope: parsed.data.scope,
+        taskId: parsed.data.taskId,
         limit,
         offset,
       });
