@@ -169,13 +169,9 @@ describe("HabitatPulsePanel", () => {
   });
 
   it("shows the reply-inclusive total and discloses rows omitted by the recent preview", async () => {
-    const items = Array.from({ length: 50 }, (_, i) => ({
-      id: `pulse-${i}`,
-      replyToId: i === 0 ? "pulse-root" : undefined,
-    }));
+    const items = Array.from({ length: 50 }, (_, i) => ({ id: `pulse-${i}`, replyToId: i === 0 ? "pulse-root" : undefined }));
     listByHabitat.mockResolvedValueOnce({ items, total: 120 });
     renderPanel();
-
     expect(await screen.findByText("pulse-1")).toBeInTheDocument();
     expect(screen.getByText("120 signals, including replies")).toBeInTheDocument();
     expect(
@@ -189,8 +185,14 @@ describe("HabitatPulsePanel", () => {
     const items = Array.from({ length: 50 }, (_, i) => ({ id: `pulse-${i}` }));
     listByHabitat.mockResolvedValueOnce({ items, total: 50 });
     renderPanel();
-
     expect(await screen.findByText("50 signals, including replies")).toBeInTheDocument();
     expect(screen.queryByText(/Showing top-level signals/)).not.toBeInTheDocument();
+  });
+
+  it("pluralizes the omitted-row note for a single older Pulse row", async () => {
+    const items = Array.from({ length: 50 }, (_, i) => ({ id: `pulse-${i}` }));
+    listByHabitat.mockResolvedValueOnce({ items, total: 51 });
+    renderPanel();
+    expect(await screen.findByText("Showing top-level signals from the 50 most recent of 51 Pulse rows; 1 older row not shown.")).toBeInTheDocument();
   });
 });

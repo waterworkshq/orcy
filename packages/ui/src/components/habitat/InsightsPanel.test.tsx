@@ -59,7 +59,6 @@ describe("InsightsPanel", () => {
     const items = Array.from({ length: 50 }, (_, i) => ({ id: `insight-${i}` }));
     listInsights.mockResolvedValueOnce({ items, total: 120 });
     renderPanel();
-
     expect(await screen.findAllByTestId("insight-card")).toHaveLength(50);
     expect(screen.getByText("120 insights")).toBeInTheDocument();
     expect(screen.getByText("Showing the 50 most recent of 120 insights.")).toBeInTheDocument();
@@ -69,7 +68,6 @@ describe("InsightsPanel", () => {
     const items = Array.from({ length: 50 }, (_, i) => ({ id: `insight-${i}` }));
     listInsights.mockResolvedValueOnce({ items, total: 50 });
     renderPanel();
-
     expect(await screen.findAllByTestId("insight-card")).toHaveLength(50);
     expect(screen.getByText("50 insights")).toBeInTheDocument();
     expect(screen.queryByText(/Showing the /)).not.toBeInTheDocument();
