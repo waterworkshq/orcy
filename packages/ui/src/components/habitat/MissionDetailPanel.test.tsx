@@ -41,6 +41,7 @@ describe("MissionDetailPanel Add Task", () => {
     renderPanel(status);
     const button = addTaskButton();
     expect(button === null || button.disabled).toBe(true);
+    expect(screen.getByTitle("Mission is closed")).toBeTruthy();
     if (button) fireEvent.click(button);
     expect(screen.queryByTestId("create-task-form")).toBeNull();
   });
@@ -52,13 +53,13 @@ describe("MissionDetailPanel Add Task", () => {
     view.rerenderPanel();
     expect(screen.getByTestId("create-task-form")).toBeTruthy();
     expect(addTaskButton()?.disabled).toBe(true);
-    expect(addTaskButton()?.closest("span")?.title).toBe("Mission is closed");
   });
 
   it("offers no enabled Add Task for an archived Mission", () => {
     renderPanel("in_progress", true);
     const button = addTaskButton();
     expect(button === null || button.disabled).toBe(true);
+    expect(screen.getByTitle("Mission is archived")).toBeTruthy();
     if (button) fireEvent.click(button);
     expect(screen.queryByTestId("create-task-form")).toBeNull();
   });

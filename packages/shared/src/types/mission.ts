@@ -30,13 +30,13 @@ export type MissionStatus = "not_started" | "in_progress" | "review" | "done" | 
  * terminal. Keyed by every status so a new {@link MissionStatus} fails
  * typecheck here until it is classified.
  */
-const ACCEPTS_NEW_TASK: Record<MissionStatus, boolean> = {
+const ACCEPTS_NEW_TASK = {
   not_started: true,
   in_progress: true,
   review: true,
   done: false,
   failed: false,
-};
+} satisfies Record<MissionStatus, boolean>;
 
 /** Mission statuses that accept a new Task, derived from {@link ACCEPTS_NEW_TASK}. */
 export const ACTIVE_MISSION_STATUSES: ReadonlySet<MissionStatus> = new Set(
