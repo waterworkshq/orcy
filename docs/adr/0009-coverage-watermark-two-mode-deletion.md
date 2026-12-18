@@ -53,7 +53,7 @@ CREATE INDEX idx_wiki_coverage_page    ON wiki_coverage_markers(page_id);
 CREATE INDEX idx_wiki_coverage_type    ON wiki_coverage_markers(habitat_id, marker_type);
 ```
 
-The per-habitat watermark query: `SELECT coverage_to FROM wiki_coverage_markers WHERE habitat_id = ? AND storedDeadlineJulianday(coverage_to) IS NOT NULL ORDER BY storedDeadlineJulianday(coverage_to) DESC LIMIT 1` (the shared helper reads compact `±HHMM` offsets too).
+The per-habitat watermark query (the `CASE` gives a compact `±HHMM` offset its colon back before `julianday`, exactly what the TypeScript-side `storedDeadlineJulianday` helper emits): `SELECT coverage_to FROM (SELECT coverage_to, julianday(CASE WHEN substr(coverage_to, -5, 1) IN ('+', '-') AND substr(coverage_to, -4) NOT GLOB '*[^0-9]*' THEN substr(coverage_to, 1, length(coverage_to) - 2) || ':' || substr(coverage_to, -2) ELSE coverage_to END) AS jd FROM wiki_coverage_markers WHERE habitat_id = ?) WHERE jd IS NOT NULL ORDER BY jd DESC LIMIT 1`.
 
 On page create (first version saved with `status='published'`, or on publish transition): a `marker_type='page'` row is inserted with the page's coverage window. The coverage window is derived from the primitives the page cites (min/max `updated_at` of linked primitives) or, failing that, from the authoring-context chunk bounds that produced it.
 
