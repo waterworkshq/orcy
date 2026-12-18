@@ -185,10 +185,12 @@ function HabitatPulseComposeDialog({
   const [error, setError] = useState<string | null>(null);
   const sessionRef = React.useRef(0);
   const submittedSessionRef = React.useRef<number | null>(null);
+  const [, countSession] = React.useReducer((n: number) => n + 1, 0);
 
   React.useEffect(() => {
     if (open) {
       sessionRef.current += 1;
+      countSession();
       setSignalType("finding");
       setSubject("");
       setBody("");
