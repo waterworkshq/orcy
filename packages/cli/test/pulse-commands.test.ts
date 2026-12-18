@@ -28,6 +28,9 @@ it.each([
   ["pulse", "insights", "list", "h-1", "--type", "nope"],
   ["pulse", "list", "m-1", "--type", "nope"],
   ["pulse", "inbox", "--type", "nope"],
+  ["pulse", "insights", "list", "h-1", "--type", ""],
+  ["pulse", "list", "m-1", "--type", ""],
+  ["pulse", "inbox", "--type", ""],
 ])("%s %s %s refuses an invalid --type before any request", async (...args: string[]) => {
   await expect(run(args)).rejects.toThrow("__exit_1");
   expect(writeSyncMock).toHaveBeenCalledTimes(1);

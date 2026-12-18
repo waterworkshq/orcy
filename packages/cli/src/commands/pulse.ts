@@ -7,7 +7,7 @@ const VALID_SIGNAL_TYPES: readonly string[] = SIGNAL_TYPES;
 
 /** Refuses a filter `--type` outside {@link VALID_SIGNAL_TYPES} with the shared one-line message. */
 function assertValidSignalType(type: string | undefined): void {
-  if (type && !VALID_SIGNAL_TYPES.includes(type)) {
+  if (type !== undefined && !VALID_SIGNAL_TYPES.includes(type)) {
     writeFailureAndExit(`Invalid signal type. Must be one of: ${VALID_SIGNAL_TYPES.join(", ")}`);
   }
 }
