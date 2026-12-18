@@ -78,6 +78,16 @@ function scrub(progress: string, executionToken?: string): string {
 const ID_SHAPE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 
 /**
+ * Worker progress as stored and sent, wherever it is read: the session's
+ * execution token removed, credentials redacted, and cut to the API's limit.
+ * Captured once in `handleOutput` and again on the terminal path, so every
+ * reader of the stored value gets the safe text.
+ */
+export function sanitizeProgress(progress: string, executionToken?: string): string {
+  return redact(scrub(progress, executionToken)).slice(0, API_LAST_PROGRESS_LIMIT);
+}
+
+/**
  * The progress of an outcome as the daemon keeps and sends it: the claim's
  * execution token removed, credentials redacted, and no longer than the API
  * accepts. Every other id stays as the worker printed it. No text (`undefined`
@@ -88,9 +98,7 @@ function retainedProgress(
   lastProgress: string | null | undefined,
   executionToken?: string,
 ): string | undefined {
-  return typeof lastProgress === "string"
-    ? redact(scrub(lastProgress, executionToken)).slice(0, API_LAST_PROGRESS_LIMIT)
-    : undefined;
+  return typeof lastProgress === "string" ? sanitizeProgress(lastProgress, executionToken) : undefined;
 }
 
 /**
