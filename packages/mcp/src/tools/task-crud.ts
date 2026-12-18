@@ -10,7 +10,7 @@ export const BOARD_UPDATE_TASK_TOOL: Tool = {
   name: "board_update_task",
   description:
     "Update a task's METADATA fields only (title, description, priority, requiredDomain, " +
-    "requiredCapabilities, estimatedMinutes, result, version). " +
+    "requiredCapabilities, estimatedMinutes, version). " +
     "Artifacts are not accepted here — send them with action=submit or action=complete. " +
     "Lifecycle status transitions are NOT available here — use dedicated lifecycle tools instead: " +
     "board_claim_task (claim), board_submit_task (submit for review), board_complete_task (mark done), " +
@@ -146,6 +146,19 @@ export async function habitatUpdateTask(
     throw new Error(
       "Cannot supply artifacts with action=update; send artifacts with action=submit or action=complete to link them.",
     );
+  }
+  const STATUS_BOUND_FIELDS = [
+    { field: "result", status: "submitted", action: "submit" },
+    { field: "reviewNote", status: "done", action: "complete" },
+    { field: "failureReason", status: "failed", action: "fail" },
+  ] as const;
+  for (const { field, status, action } of STATUS_BOUND_FIELDS) {
+    const value: unknown = args[field];
+    if (value !== undefined && value !== null && args.status !== status) {
+      throw new Error(
+        `Cannot supply ${field} unless status is "${status}"; send it with status: "${status}" or action=${action}.`,
+      );
+    }
   }
   if (
     args.subtaskId &&
