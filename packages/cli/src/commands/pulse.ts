@@ -118,6 +118,9 @@ export function registerPulseCommands(program: any) {
     .option("--type <type>", "Filter by signal type")
     .option("--limit <n>", "Max insights", "20")
     .action(async (habitatId: string, options: any) => {
+      if (options.type && !VALID_SIGNAL_TYPES.includes(options.type)) {
+        writeFailureAndExit(`Invalid signal type. Must be one of: ${VALID_SIGNAL_TYPES.join(", ")}`);
+      }
       const params = new URLSearchParams();
       if (options.type) params.set("signalType", options.type);
       if (options.limit) params.set("limit", options.limit);

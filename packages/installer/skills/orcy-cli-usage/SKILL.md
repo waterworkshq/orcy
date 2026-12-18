@@ -460,6 +460,19 @@ orcy message get-messages --task-id <taskUuid>
 
 ---
 
+## Pulse Commands
+
+```bash
+orcy pulse list <missionId>
+orcy pulse inbox
+orcy pulse insights list <habitatId>
+orcy pulse insights list <habitatId> --type finding
+```
+
+For `pulse list`, `pulse inbox`, and `pulse insights list`, an unknown `--type` is refused before any request with `Invalid signal type. Must be one of: ...` on stderr and exit status 1.
+
+---
+
 ## Suggestions
 
 ### Suggest Next Task
