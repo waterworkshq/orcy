@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { readFileSync } from 'fs';
+import { readdirSync, readFileSync } from 'fs';
 import { resolve } from 'path';
 import { EVENT_ACTIONS, MISSION_EVENT_ACTIONS } from '@orcy/shared';
 import { AUTH_POLICY_IDS } from '../authPolicy.js';
@@ -767,10 +767,12 @@ describe('Documentation validation', () => {
       }
     });
 
-    it('names the real MCP API client class in CONTRIBUTING.md', () => {
+    it('names the real MCP API client class in CONTRIBUTING.md and top-level docs', () => {
       const contributing = readRootFile('CONTRIBUTING.md');
       expect(contributing).toContain('KanbanApiClient');
       expect(contributing).not.toContain('OrcyApiClient');
+      const stale = readdirSync(DOCS_DIR).filter((name) => name.endsWith('.md') && readDoc(name).includes('OrcyApiClient'));
+      expect(stale, `top-level docs must not name OrcyApiClient: ${stale.join(', ')}`).toEqual([]);
     });
   });
 });

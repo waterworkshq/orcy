@@ -358,12 +358,12 @@ vi.mock('../sse/broadcaster.js', () => ({
 
 ### Structure
 
-MCP tests mock the `OrcyApiClient` and test tool handler functions:
+MCP tests mock the `KanbanApiClient` and test tool handler functions:
 
 ```typescript
 import { describe, it, expect, vi } from 'vitest';
 import { boardClaimTask } from '../src/tools.js';
-import type { OrcyApiClient } from '../src/api.js';
+import type { KanbanApiClient } from '../src/api.js';
 
 function createMockClient() {
   return {
@@ -371,7 +371,7 @@ function createMockClient() {
     claimTask: vi.fn(),
     startTask: vi.fn(),
     // ... other methods
-  } as unknown as OrcyApiClient;
+  } as unknown as KanbanApiClient;
 }
 
 describe('board_claim_task', () => {
