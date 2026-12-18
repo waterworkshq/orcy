@@ -20,7 +20,8 @@ function renderPanel(status: MissionStatus, isArchived = false) {
   state.mission = { id: "m1", habitatId: "h1", title: "Mission One", description: "", acceptanceCriteria: "", priority: "medium", status, labels: [], dependsOn: [], isArchived };
   useHabitatStore.setState({ selectedMissionId: "m1" });
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(<QueryClientProvider client={qc}><FeatureDetailPanel /></QueryClientProvider>);
+  const view = render(<QueryClientProvider client={qc}><FeatureDetailPanel /></QueryClientProvider>);
+  return { ...view, rerenderPanel: () => view.rerender(<QueryClientProvider client={qc}><FeatureDetailPanel /></QueryClientProvider>) };
 }
 const addTaskButton = () => screen.queryByRole("button", { name: /Add Task/ }) as HTMLButtonElement | null;
 
@@ -42,6 +43,16 @@ describe("MissionDetailPanel Add Task", () => {
     expect(button === null || button.disabled).toBe(true);
     if (button) fireEvent.click(button);
     expect(screen.queryByTestId("create-task-form")).toBeNull();
+  });
+
+  it("keeps an open form mounted when the Mission goes done", () => {
+    const view = renderPanel("in_progress");
+    fireEvent.click(addTaskButton()!);
+    state.mission = { ...state.mission, status: "done" };
+    view.rerenderPanel();
+    expect(screen.getByTestId("create-task-form")).toBeTruthy();
+    expect(addTaskButton()?.disabled).toBe(true);
+    expect(addTaskButton()?.closest("span")?.title).toBe("Mission is closed");
   });
 
   it("offers no enabled Add Task for an archived Mission", () => {

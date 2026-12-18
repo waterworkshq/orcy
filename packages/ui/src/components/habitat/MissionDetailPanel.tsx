@@ -216,16 +216,17 @@ export function FeatureDetailPanel() {
                   )}
                   AI Decompose
                 </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setShowCreateTask(true)}
-                  disabled={!canAddTask}
-                  title={canAddTask ? undefined : feature.isArchived ? "Mission is archived" : "Mission is closed"}
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  Add Task
-                </Button>
+                <span title={canAddTask ? undefined : feature.isArchived ? "Mission is archived" : "Mission is closed"}>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setShowCreateTask(true)}
+                    disabled={!canAddTask}
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Add Task
+                  </Button>
+                </span>
               </div>
             </div>
 
@@ -333,7 +334,7 @@ export function FeatureDetailPanel() {
         </div>
       )}
 
-      {showCreateTask && canAddTask && (
+      {showCreateTask && (
         <CreateTaskForm
           open={showCreateTask}
           onClose={() => setShowCreateTask(false)}
