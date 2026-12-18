@@ -115,7 +115,7 @@ describe("Mission mutations by bare legacy alias", () => {
     expect(snap(aliasM.id)).toEqual(before);
     expect(eventsFor(aliasM.alias)).toHaveLength(0); expect(eventsFor(aliasM.id)).toHaveLength(0);
     expect(scopesFor(aliasM.id)).toEqual(scopes);
-    expect(scopes.some((s) => s.retiredAt)).toBe(false);
+    expect(scopesFor(aliasM.id).some((s) => s.retiredAt)).toBe(false);
   });
   it("alias archive of a corrective Mission with a non-terminal Finding is refused like canonical", async () => {
     const control = seed({ status: "done" }), aliasM = seed({ status: "done" });
