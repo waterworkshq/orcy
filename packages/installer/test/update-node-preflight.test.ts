@@ -6,7 +6,7 @@ import fs from "node:fs";
 import "./helpers/setup.js";
 import { execLog, manifestPath, setNodeVersion } from "./helpers/setup.js";
 import { wizard } from "../src/wizard.js";
-import { journalPath } from "../src/journal.js";
+import { JOURNAL_VERSION, journalPath } from "../src/journal.js";
 
 const saved = { argv: process.argv, exitCode: process.exitCode };
 let lines: string[];
@@ -39,7 +39,25 @@ describe("orcy-install update — Node preflight", () => {
     async (version) => {
       await wizard({ components: ["cli"], interactive: false, patchFiles: [], skillRoots: [] });
       const manifestBefore = fs.readFileSync(manifestPath());
-      const journalBefore = fs.existsSync(journalPath()) ? fs.readFileSync(journalPath()) : null;
+      // Seed the committed-stale journal resolveJournalBeforeUpdate would
+      // unlink, so "refuses before journal resolution" can actually fail.
+      const manifest = JSON.parse(manifestBefore.toString()) as {
+        committedJournalId: string;
+        installedAt: string;
+        components: string[];
+        files: Array<Record<string, unknown>>;
+      };
+      fs.writeFileSync(
+        journalPath(),
+        JSON.stringify({
+          version: JOURNAL_VERSION,
+          id: manifest.committedJournalId,
+          startedAt: manifest.installedAt,
+          components: manifest.components,
+          steps: manifest.files.map((f, i) => ({ ...f, step: i, ts: manifest.installedAt, status: "done" })),
+        }),
+      );
+      const journalBefore = fs.readFileSync(journalPath());
       const commandsBefore = execLog().length;
       lines.length = 0;
       setNodeVersion(version);
@@ -50,7 +68,7 @@ describe("orcy-install update — Node preflight", () => {
       expect(lines.join("\n")).toContain(unsupported(version));
       expect(execLog()).toHaveLength(commandsBefore);
       expect(fs.readFileSync(manifestPath())).toEqual(manifestBefore);
-      expect(fs.existsSync(journalPath()) ? fs.readFileSync(journalPath()) : null).toEqual(journalBefore);
+      expect(fs.readFileSync(journalPath())).toEqual(journalBefore);
     },
   );
 
