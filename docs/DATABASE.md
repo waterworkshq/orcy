@@ -2183,7 +2183,7 @@ Cadence watermark tracking (ADR-0009). Advanced by page-type markers (content au
 
 **Indexes:** `idx_wiki_coverage_habitat(habitat_id)`, `idx_wiki_coverage_page(page_id)`, `idx_wiki_coverage_type(habitat_id, marker_type)`.
 
-Per-habitat watermark query: `SELECT MAX(coverage_to) FROM wiki_coverage_markers WHERE habitat_id = ?`.
+Per-habitat watermark query: `SELECT coverage_to FROM wiki_coverage_markers WHERE habitat_id = ? AND julianday(coverage_to) IS NOT NULL ORDER BY julianday(coverage_to) DESC LIMIT 1` — the `coverage_to` of the latest instant, however each value is spelled; a value that is not a time does not count.
 
 #### `wiki_pages_fts` (FTS5 virtual table)
 

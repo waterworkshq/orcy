@@ -69,11 +69,11 @@ export function create(input: CreateWikiCoverageMarkerInput): WikiCoverageMarker
   return rowToMarker(fetched);
 }
 
-/** Returns the per-habitat cadence watermark (`MAX(coverage_to)`) or `null` when no markers exist; no side effects. */
+/** Returns the per-habitat cadence watermark — the `coverage_to` of the latest instant, however it is spelled — or `null` when no markers exist; no side effects. */
 export function getWatermark(habitatId: string): string | null {
   const db = getDb();
   const row = db.get<{ max: string | null }>(
-    sql`SELECT MAX(coverage_to) AS max FROM wiki_coverage_markers WHERE habitat_id = ${habitatId}`,
+    sql`SELECT coverage_to AS max FROM wiki_coverage_markers WHERE habitat_id = ${habitatId} AND julianday(coverage_to) IS NOT NULL ORDER BY julianday(coverage_to) DESC LIMIT 1`,
   );
   return row?.max ?? null;
 }

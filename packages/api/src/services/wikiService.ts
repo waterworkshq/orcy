@@ -109,7 +109,7 @@ function isValidTargetType(t: string): t is WikiLinkTargetType {
  * Parses and validates a coverage window `[from, to]` (ADR-0009). Throws `badRequest` when either
  * bound is not a parseable ISO datetime, when `from > to`, or when `to` is in the future (a marker
  * must not advance the watermark past the present — the cadence gap is `[watermark, now]`).
- * Returns the validated `[from, to]` pair.
+ * Returns the validated `[from, to]` pair as UTC ISO strings naming the same instants.
  */
 function validateCoverageWindow(from: string, to: string): { from: string; to: string } {
   const fromMs = Date.parse(from);
@@ -122,7 +122,7 @@ function validateCoverageWindow(from: string, to: string): { from: string; to: s
   if (toMs > Date.now()) {
     throw badRequest("coverageTo must not be in the future.", { to });
   }
-  return { from, to };
+  return { from: new Date(fromMs).toISOString(), to: new Date(toMs).toISOString() };
 }
 
 /**

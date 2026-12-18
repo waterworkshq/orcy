@@ -21,7 +21,7 @@ Two problems emerge from that model once deletion and low-signal windows are con
 1. **Page coverage** — a wiki page exists covering a time window `[from, to]`. The page is the authored content; its coverage window advances the watermark.
 2. **No-update-needed marker** — an orcy has evaluated a time window and adjudicated that no wiki page is warranted (low signal, already covered elsewhere, duplicate of an existing page, erroneous). The marker is the authored decision *not* to write; it advances the watermark without producing a page.
 
-The watermark per habitat = `MAX(coverage_to)` across all coverage records (pages + markers).
+The watermark per habitat = the `coverage_to` of the latest instant across all coverage records (pages + markers), however each value is spelled; a value that is not a time does not count.
 
 **Deletion is two-mode, chosen by the deleting orcy:**
 
@@ -53,7 +53,7 @@ CREATE INDEX idx_wiki_coverage_page    ON wiki_coverage_markers(page_id);
 CREATE INDEX idx_wiki_coverage_type    ON wiki_coverage_markers(habitat_id, marker_type);
 ```
 
-The per-habitat watermark query: `SELECT MAX(coverage_to) FROM wiki_coverage_markers WHERE habitat_id = ?`.
+The per-habitat watermark query: `SELECT coverage_to FROM wiki_coverage_markers WHERE habitat_id = ? AND julianday(coverage_to) IS NOT NULL ORDER BY julianday(coverage_to) DESC LIMIT 1`.
 
 On page create (first version saved with `status='published'`, or on publish transition): a `marker_type='page'` row is inserted with the page's coverage window. The coverage window is derived from the primitives the page cites (min/max `updated_at` of linked primitives) or, failing that, from the authoring-context chunk bounds that produced it.
 
