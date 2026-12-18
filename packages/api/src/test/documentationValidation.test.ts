@@ -421,6 +421,42 @@ describe('Documentation validation', () => {
     });
   });
 
+  describe('DATABASE.md mission_events action list', () => {
+    const doc = readDoc('DATABASE.md');
+    const heading = /^#### `mission_events`[ \t]*\r?$/m.exec(doc);
+    const table = heading ? doc.slice(heading.index + heading[0].length).split(/^#{1,4} /m, 1)[0] : '';
+    const row = /^\|[ \t]*`action`[ \t]*\|.*$/m.exec(table)?.[0];
+    const oneOf = row ? /one of ([^)]*)/.exec(row)?.[1] : undefined;
+    const documented = (oneOf?.match(/'([^']+)'/g) ?? []).map((s) => s.slice(1, -1));
+
+    it('Mission event action list matches MISSION_EVENT_ACTIONS in order', () => {
+      expect(heading, 'DATABASE.md must keep its #### `mission_events` heading').not.toBeNull();
+      expect(row, 'DATABASE.md mission_events table must document an `action` row').toBeDefined();
+      expect(oneOf, 'DATABASE.md mission_events `action` row must list actions as "one of ..."').toBeDefined();
+      const expected: readonly string[] = MISSION_EVENT_ACTIONS;
+      const missing = expected.filter((a) => !documented.includes(a));
+      const uniqueDocumented = [...new Set(documented)];
+      const duplicates = uniqueDocumented.filter((a) => documented.filter((v) => v === a).length > 1);
+      const extra = uniqueDocumented.filter((a) => !expected.includes(a));
+      const renamed = missing.length === 1 && extra.length === 1 && duplicates.length === 0 && documented.length === expected.length
+        ? [`'${extra[0]}' -> '${missing[0]}'`] : [];
+      const commonExpected = expected.filter((a) => uniqueDocumented.includes(a));
+      const commonDocumented = uniqueDocumented.filter((a) => expected.includes(a));
+      const displaced = commonExpected
+        .filter((action, index) => commonDocumented[index] !== action)
+        .map((action) => `'${action}' (expected ${expected.indexOf(action) + 1}, found ${documented.indexOf(action) + 1})`);
+      const duplicateNames = duplicates.map((a) => `'${a}' (duplicate)`);
+      const problems = [
+        renamed.length ? `renamed ${renamed.join(', ')}` : '',
+        missing.length && !renamed.length ? `missing ${missing.map((a) => `'${a}'`).join(', ')}` : '',
+        (extra.length || duplicateNames.length) && !renamed.length ? `extra ${[...extra.map((a) => `'${a}'`), ...duplicateNames].join(', ')}` : '',
+        displaced.length ? `displaced ${displaced.join(', ')}` : '',
+        documented.length !== expected.length ? `count ${documented.length}, expected ${expected.length}` : '',
+      ].filter(Boolean);
+      expect(problems, `DATABASE.md mission_events \`action\` row must match MISSION_EVENT_ACTIONS in order: ${problems.join('; ')}`).toEqual([]);
+    });
+  });
+
   describe('SKILL.md', () => {
     const doc = readDoc('SKILL.md');
 
