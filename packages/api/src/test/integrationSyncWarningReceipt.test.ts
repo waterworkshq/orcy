@@ -684,6 +684,17 @@ describe("integration sync warning receipts", () => {
     expect(syncExternalIssue(d.conn, reopenD).action).toBe("updated");
     expect(missionRepo.getMissionById(d.created.missionId)!.labels).toContain("external-closed");
     expect(removalEvents(d.created.missionId, d.first.linkId)).toHaveLength(0);
+
+    // After an integration removal, a hand-placed label is manual again: the
+    // stale add event must not let a later sync delete it.
+    const e = setupGuarded({ externalId: "gh-105", externalKey: "acme/repo#105" });
+    getDb().update(tasks).set({ status: "done" }).where(eq(tasks.id, e.task.id)).run();
+    expect(syncExternalIssue(e.conn, e.closedIssue).action).toBe("closed");
+    const m = missionRepo.getMissionById(e.created.missionId)!;
+    missionRepo.updateMission(e.created.missionId, { labels: [...m.labels, "external-closed"] });
+    expect(syncExternalIssue(e.conn, e.closedIssue).action).toBe("skipped");
+    expect(missionRepo.getMissionById(e.created.missionId)!.labels).toContain("external-closed");
+    expect(removalEvents(e.created.missionId, e.first.linkId)).toHaveLength(1);
   });
 
   it("keeps external-closed and the warning for a done Mission with an active Task", () => {

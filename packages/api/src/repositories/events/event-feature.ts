@@ -152,13 +152,19 @@ export function hasExternalClosedLabelAddEventWithClient(
       eq(missionEvents.actorId, "system:integration-sync"),
       eq(missionEvents.action, "updated"),
       sql`json_extract(${missionEvents.metadata}, '$.externalIssueLinkId') = ${linkId}`,
-      sql`json_extract(${missionEvents.metadata}, '$.externalStatus') = 'closed'`,
     ))
+    .orderBy(desc(missionEvents.timestamp), desc(sql`rowid`))
     .all();
-  return rows.some((row) => {
+  // The newest dedicated labels event decides ownership: an add carries
+  // externalStatus "closed"; a later removal makes a hand-placed label manual again.
+  for (const row of rows) {
     const metadata = typeof row.metadata === "string" ? JSON.parse(row.metadata) : row.metadata;
-    return Array.isArray(metadata?.changedFields) && metadata.changedFields.includes("labels");
-  });
+    const changedFields = metadata?.changedFields;
+    if (Array.isArray(changedFields) && changedFields.length === 1 && changedFields[0] === "labels") {
+      return metadata.externalStatus === "closed";
+    }
+  }
+  return false;
 }
 
 export interface MissionEventsFilters {

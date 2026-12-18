@@ -306,8 +306,8 @@ function updateLinkedMission(
     () => applyLinkedSnapshot(connection, issue, missionId, linkId, {
       getLink: (id) => linkRepo.getById(id, db),
       getMission: (id) => missionRepo.getMissionByIdWithClient(db, id),
-      updateMission: (id, input) => {
-        const result = missionRepo.updateMissionWithClient(db, id, input);
+      updateMission: (id, input, expectedVersion) => {
+        const result = missionRepo.updateMissionWithClient(db, id, input, expectedVersion);
         if (!result.success) throw notFound("Linked mission update failed");
         return result;
       },
@@ -467,10 +467,17 @@ function handleExternalClose(
     }
 
     if (removeClosedLabel) {
-      store.updateMission(missionId, {
-        labels: currentLabels.filter((l) => l !== "external-closed"),
-      });
-      auditExternalClosedRemoval(store, connection, issue, syncRunId, missionId, linkId);
+      const latestMission = store.getMission(missionId);
+      if (latestMission?.labels.includes("external-closed")) {
+        const updated = store.updateMission(
+          missionId,
+          { labels: latestMission.labels.filter((l) => l !== "external-closed") },
+          latestMission.version,
+        );
+        if (updated.success) {
+          auditExternalClosedRemoval(store, connection, issue, syncRunId, missionId, linkId);
+        }
+      }
     }
 
     store.updateLink(linkId, {
