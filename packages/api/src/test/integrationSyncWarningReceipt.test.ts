@@ -17,6 +17,21 @@ import type { LinearIssueNode } from "../services/integrations/linearAdapter.js"
 import type { IssueProviderAdapter } from "../services/integrations/types.js";
 import type { ExternalIssue } from "@orcy/shared";
 
+const missionMockState = vi.hoisted(() => ({ failVersionedOnce: false }));
+vi.mock("../repositories/mission.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../repositories/mission.js")>();
+  return {
+    ...actual,
+    updateMission: ((...args: any[]) => {
+      if (missionMockState.failVersionedOnce && args[2] !== undefined) {
+        missionMockState.failVersionedOnce = false;
+        return { success: false, versionMismatch: true, currentVersion: (args[2] as number) + 1 };
+      }
+      return (actual.updateMission as any)(...args);
+    }) as typeof actual.updateMission,
+  };
+});
+
 let habitatId: string;
 let columnId: string;
 let githubConnectionId: string;
@@ -114,6 +129,7 @@ function stubLinearFetch(nodes: LinearIssueNode[]) {
 }
 
 beforeEach(async () => {
+  missionMockState.failVersionedOnce = false;
   await initTestDb();
   const db = getDb();
   db.delete(tasks).run();
@@ -700,6 +716,26 @@ describe("integration sync warning receipts", () => {
     expect(syncExternalIssue(e.conn, e.closedIssue).action).toBe("skipped");
     expect(missionRepo.getMissionById(e.created.missionId)!.labels).toContain("external-closed");
     expect(removalEvents(e.created.missionId, e.first.linkId)).toHaveLength(1);
+  });
+
+  it("keeps the warning and retries when the label removal loses the version race", () => {
+    const conn = connectionRepo.getById(linearConnectionId)!;
+    const mission = missionRepo.createMission({ habitatId, columnId, title: "Linear 301", description: "Linear body", labels: ["external:linear"], createdBy: "tester" });
+    const link = linkRepo.create({ connectionId: linearConnectionId, habitatId, missionId: mission.id, provider: "linear", externalId: "301", externalKey: "ORC-301", externalUrl: "https://linear.app/test/301", externalStatus: "open", externalUpdatedAt: "2026-01-02T00:00:00Z" });
+    const task = taskRepo.createTask({ missionId: mission.id, title: "Active task", createdBy: "tester" });
+    const closedIssue: ExternalIssue = { provider: "linear", externalId: "301", externalKey: "ORC-301", title: "Linear 301", body: "Linear body", status: "closed", labels: [], url: "https://linear.app/test/301", updatedAt: "2026-01-03T00:00:00Z", rawProviderPayload: { state: { name: "Done", type: "completed" } } };
+    expect(syncExternalIssue(conn, closedIssue).action).toBe("warning");
+    expect(missionRepo.getMissionById(mission.id)!.labels).toContain("external-closed");
+    getDb().update(tasks).set({ status: "done" }).where(eq(tasks.id, task.id)).run();
+    missionMockState.failVersionedOnce = true;
+    expect(syncExternalIssue(conn, closedIssue).action).toBe("warning");
+    expect(missionRepo.getMissionById(mission.id)!.labels).toContain("external-closed");
+    expect(removalEvents(mission.id, link.id)).toHaveLength(0);
+    expect(linkRepo.getById(link.id)).toMatchObject({ syncStatus: "warning", syncWarning: "External issue closed while Orcy mission has active tasks" });
+    expect(syncExternalIssue(conn, closedIssue).action).toBe("updated");
+    expect(missionRepo.getMissionById(mission.id)!.labels).not.toContain("external-closed");
+    expect(removalEvents(mission.id, link.id)).toHaveLength(1);
+    expect(linkRepo.getById(link.id)).toMatchObject({ syncStatus: "synced", syncWarning: null });
   });
 
   it("keeps external-closed and the warning for a done Mission with an active Task", () => {
