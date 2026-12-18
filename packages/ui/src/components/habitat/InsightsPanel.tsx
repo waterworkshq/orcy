@@ -14,7 +14,7 @@ export function InsightsPanel({ habitatId }: InsightsPanelProps) {
 
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: queryKeys.insights.byHabitat(habitatId),
-    queryFn: () => api.insights.list(habitatId),
+    queryFn: ({ signal }: { signal?: AbortSignal }) => api.insights.list(habitatId, undefined, signal),
     staleTime: 30 * 1000,
   });
 
