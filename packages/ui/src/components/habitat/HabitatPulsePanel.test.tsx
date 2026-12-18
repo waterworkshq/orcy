@@ -166,6 +166,9 @@ describe("HabitatPulsePanel", () => {
     expect(screen.getByPlaceholderText("Signal subject...")).toHaveValue("New draft");
     expect(screen.queryByText("Posting an earlier signal...")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Post Signal" })).toBeEnabled();
+    postHabitat.mockResolvedValue({});
+    fireEvent.click(screen.getByRole("button", { name: "Post Signal" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Post Habitat Signal" })).not.toBeInTheDocument());
   });
 
   it("shows no error in the reopened composer when an earlier post fails", async () => {
