@@ -13,7 +13,7 @@ import {
   MAX_REQUEST_DEPTH,
 } from '../middleware/requestCollectionCap.js';
 import type { createTask } from '../services/taskService.js';
-import type * as taskServiceModule from '../services/taskService.js';
+import * as taskServiceModule from '../services/taskService.js';
 
 const DOCS_DIR = resolve(import.meta.dirname, '../../../..', 'docs');
 const ROOT_DIR = resolve(import.meta.dirname, '../../../..');
@@ -712,7 +712,6 @@ describe('Documentation validation', () => {
 
   describe('contributor service example and MCP client name', () => {
     type RequiredKeys<T> = { [K in keyof T]-?: undefined extends T[K] ? never : K }[keyof T];
-    const serviceExports = { createTask: true, claimTask: true } satisfies Partial<Record<keyof typeof taskServiceModule, true>>;
     const createTaskInput = {
       missionId: true,
       title: true,
@@ -740,7 +739,7 @@ describe('Documentation validation', () => {
       const imported = [...code.matchAll(/import\s*\{([^}]*)\}\s*from\s*['"]\.\.\/services\/taskService\.js['"]/g)]
         .flatMap((match) => match[1].split(',').map((name) => name.trim()).filter(Boolean));
       expect(imported.length, 'example must import from ../services/taskService.js').toBeGreaterThan(0);
-      const errors = imported.filter((name) => !Object.hasOwn(serviceExports, name));
+      const errors = imported.filter((name) => !Object.hasOwn(taskServiceModule, name));
       expect(errors, `example imports names taskService.js does not export: ${errors.join(', ')}`).toEqual([]);
     });
 
@@ -768,8 +767,10 @@ describe('Documentation validation', () => {
     });
 
     it('names the real MCP API client class in CONTRIBUTING.md and top-level docs', () => {
+      const clientClass = /export\s+class\s+(\w*ApiClient)\b/.exec(readRootFile('packages/mcp/src/api.ts'))?.[1];
+      expect(clientClass, 'packages/mcp/src/api.ts must export the API client class').toBeTruthy();
       const contributing = readRootFile('CONTRIBUTING.md');
-      expect(contributing).toContain('KanbanApiClient');
+      expect(contributing).toContain(clientClass!);
       expect(contributing).not.toContain('OrcyApiClient');
       const stale = readdirSync(DOCS_DIR).filter((name) => name.endsWith('.md') && readDoc(name).includes('OrcyApiClient'));
       expect(stale, `top-level docs must not name OrcyApiClient: ${stale.join(', ')}`).toEqual([]);
