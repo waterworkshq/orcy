@@ -449,4 +449,11 @@ describe("plugin enrollment re-enrollment upserts the validated config", () => {
     expect(repeated).toMatchObject({ id: first.id, enabled: 1, contributionKind: "signalDetector", config: { threshold: 9 }, enrolledBy: "enr-wire-first", enrolledAt: first.enrolledAt });
     expect(enrollmentRepo.listByHabitat(HOME).filter((r) => r.pluginId === POST_PLUGIN)).toHaveLength(1);
   });
+
+  it("matches getByContribution only on the row's Habitat, plugin and contribution", () => {
+    const row = enrollmentRepo.create({ habitatId: HOME, pluginId: POST_PLUGIN, contributionId: POST_CONTRIBUTION, contributionKind: "lifecycleInterceptor", enrolledBy: "enr-wire-lookup" });
+    expect(enrollmentRepo.getByContribution(HOME, POST_PLUGIN, POST_CONTRIBUTION)?.id).toBe(row.id);
+    expect(enrollmentRepo.getByContribution(OTHER, POST_PLUGIN, POST_CONTRIBUTION)).toBeNull();
+    expect(enrollmentRepo.getByContribution(HOME, POST_PLUGIN, "enr-wire-absent-contribution")).toBeNull();
+  });
 });
