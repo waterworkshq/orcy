@@ -161,6 +161,7 @@ describe("HabitatPulsePanel", () => {
     expect(screen.queryByText("Posting...")).not.toBeInTheDocument();
     expect(screen.getByText("Posting an earlier signal...")).toBeInTheDocument();
     fireEvent.change(screen.getByPlaceholderText("Signal subject..."), { target: { value: "New draft" } });
+    expect(screen.getByRole("button", { name: "Post Signal" })).toBeDisabled();
     old.resolve({});
     await waitFor(() => expect(listByHabitat).toHaveBeenCalledTimes(2));
     expect(screen.getByRole("dialog", { name: "Post Habitat Signal" })).toBeInTheDocument();
