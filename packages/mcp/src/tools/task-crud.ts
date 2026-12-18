@@ -10,7 +10,8 @@ export const BOARD_UPDATE_TASK_TOOL: Tool = {
   name: "board_update_task",
   description:
     "Update a task's METADATA fields only (title, description, priority, requiredDomain, " +
-    "requiredCapabilities, estimatedMinutes, result, artifacts, retryPolicy, version). " +
+    "requiredCapabilities, estimatedMinutes, result, version). " +
+    "Artifacts are not accepted here — send them with action=submit or action=complete. " +
     "Lifecycle status transitions are NOT available here — use dedicated lifecycle tools instead: " +
     "board_claim_task (claim), board_submit_task (submit for review), board_complete_task (mark done), " +
     "board_retry_task (retry), or board_fail_task (fail). " +
@@ -140,6 +141,22 @@ export async function habitatUpdateTask(
     executionToken?: string | null;
   },
 ) {
+  const suppliedArtifacts = (args as { artifacts?: unknown }).artifacts;
+  if (suppliedArtifacts !== undefined && suppliedArtifacts !== null) {
+    throw new Error(
+      "Cannot supply artifacts with action=update; send artifacts with action=submit or action=complete to link them.",
+    );
+  }
+  if (
+    args.subtaskId &&
+    Array.isArray(args.requiredCapabilities) &&
+    args.requiredCapabilities.length === 0
+  ) {
+    throw new Error(
+      "Cannot combine an empty requiredCapabilities clear with a Subtask operation; send the Task clear and the Subtask changes as separate update calls.",
+    );
+  }
+
   const STATUS_HANDLERS: Record<
     string,
     () => Promise<{ success: true; task?: any } | { success: true }>
