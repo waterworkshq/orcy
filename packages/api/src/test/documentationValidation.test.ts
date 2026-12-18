@@ -713,7 +713,18 @@ describe('Documentation validation', () => {
   describe('contributor service example and MCP client name', () => {
     type RequiredKeys<T> = { [K in keyof T]-?: undefined extends T[K] ? never : K }[keyof T];
     const serviceExports = { createTask: true, claimTask: true } satisfies Partial<Record<keyof typeof taskServiceModule, true>>;
-    const createTaskInput = { missionId: true, title: true, createdBy: true } satisfies Partial<Record<keyof Parameters<typeof createTask>[0], true>>;
+    const createTaskInput = {
+      missionId: true,
+      title: true,
+      description: true,
+      labels: true,
+      priority: true,
+      requiredDomain: true,
+      requiredCapabilities: true,
+      createdBy: true,
+      order: true,
+      estimatedMinutes: true,
+    } satisfies Record<keyof Parameters<typeof createTask>[0], true>;
     const createTaskRequired = { missionId: true, title: true, createdBy: true } satisfies Record<RequiredKeys<Parameters<typeof createTask>[0]>, true>;
     const testingDoc = readDoc('TESTING.md');
     const sectionStart = testingDoc.indexOf('### Testing Service Functions');
