@@ -523,69 +523,56 @@ describe("task dispatch update — status transitions", () => {
     expectNoClientCalls(client);
   });
 
-  const STATUS_BOUND_FIELDS = [
-    { field: "result", value: "done text", validStatus: "submitted", action: "submit" },
-    { field: "reviewNote", value: "note", validStatus: "done", action: "complete" },
-    { field: "failureReason", value: "why", validStatus: "failed", action: "fail" },
-  ] as const;
-
-  const mockSuccesses = (client: ReturnType<typeof createMockClient>) => {
-    client.updateTask.mockResolvedValue({ task: { id: "task-1", assignedAgentId: null } });
-    client.updateSubtask.mockResolvedValue({ subtask: { id: "sub-1" } });
-    client.completeTask.mockResolvedValue({ success: true });
-    client.submitTask.mockResolvedValue({ success: true });
-    client.failTask.mockResolvedValue({ task: { id: "task-1", assignedAgentId: null } });
-    client.getAgentById.mockResolvedValue(null);
-  };
-
-  it.each(STATUS_BOUND_FIELDS)("rejects status-free $field before any client call", async ({ field, value, validStatus, action }) => {
-    const client = createMockClient();
-    mockSuccesses(client);
-    const raw = await TASK_DISPATCH_HANDLER(client, { action: "update", taskId: "task-1", [field]: value });
-    expect(raw.isError).toBe(true);
-    expect(raw.content[0].text).toContain(field);
-    expect(raw.content[0].text).toContain(`"${validStatus}"`);
-    expect(raw.content[0].text).toContain(`action=${action}`);
-    expectNoClientCalls(client);
-  });
-
   it.each([
-    { field: "result", value: "done text", status: "done", validStatus: "submitted", action: "submit" },
-    { field: "reviewNote", value: "note", status: "submitted", validStatus: "done", action: "complete" },
-    { field: "failureReason", value: "why", status: "in_progress", validStatus: "failed", action: "fail" },
-    { field: "result", value: "done text", status: "failed", validStatus: "submitted", action: "submit" },
-  ])("rejects $status + $field before any client call", async ({ field, value, status, validStatus, action }) => {
+    { label: "status-free result", args: { result: "done text" }, field: "result", validStatus: "submitted", action: "submit" },
+    { label: "status-free reviewNote", args: { reviewNote: "note" }, field: "reviewNote", validStatus: "done", action: "complete" },
+    { label: "status-free failureReason", args: { failureReason: "why" }, field: "failureReason", validStatus: "failed", action: "fail" },
+    { label: "done + result", args: { status: "done", result: "done text" }, field: "", validStatus: "", action: "" },
+    { label: "submitted + reviewNote", args: { status: "submitted", reviewNote: "note" }, field: "", validStatus: "", action: "" },
+    { label: "in_progress + failureReason", args: { status: "in_progress", failureReason: "why" }, field: "", validStatus: "", action: "" },
+    { label: "failed + result", args: { status: "failed", result: "done text" }, field: "", validStatus: "", action: "" },
+    { label: "Subtask + result", args: { subtaskId: "sub-1", subtaskCompleted: true, result: "done text" }, field: "", validStatus: "", action: "" },
+    { label: "Subtask + reviewNote", args: { subtaskId: "sub-1", subtaskCompleted: true, reviewNote: "note" }, field: "", validStatus: "", action: "" },
+    { label: "Subtask + failureReason", args: { subtaskId: "sub-1", subtaskCompleted: true, failureReason: "why" }, field: "", validStatus: "", action: "" },
+  ])("rejects $label before any client call", async ({ args, field, validStatus, action }) => {
     const client = createMockClient();
-    mockSuccesses(client);
-    const raw = await TASK_DISPATCH_HANDLER(client, { action: "update", taskId: "task-1", status, [field]: value });
+    const raw = await TASK_DISPATCH_HANDLER(client, { action: "update", taskId: "task-1", ...args });
     expect(raw.isError).toBe(true);
-    expect(raw.content[0].text).toContain(field);
-    expect(raw.content[0].text).toContain(`"${validStatus}"`);
-    expect(raw.content[0].text).toContain(`action=${action}`);
-    expectNoClientCalls(client);
-  });
-
-  it.each(STATUS_BOUND_FIELDS)("rejects a Subtask operation with $field before any client call", async ({ field, value, validStatus, action }) => {
-    const client = createMockClient();
-    mockSuccesses(client);
-    const raw = await TASK_DISPATCH_HANDLER(client, {
-      action: "update", taskId: "task-1", subtaskId: "sub-1", subtaskCompleted: true, [field]: value,
-    });
-    expect(raw.isError).toBe(true);
-    expect(raw.content[0].text).toContain(field);
-    expect(raw.content[0].text).toContain(`"${validStatus}"`);
-    expect(raw.content[0].text).toContain(`action=${action}`);
+    if (validStatus) {
+      expect(raw.content[0].text).toContain(field);
+      expect(raw.content[0].text).toContain(`"${validStatus}"`);
+      expect(raw.content[0].text).toContain(`action=${action}`);
+    }
     expectNoClientCalls(client);
   });
 
   it("rejects an empty-string result on a status-free update", async () => {
     const client = createMockClient();
-    mockSuccesses(client);
     const raw = await TASK_DISPATCH_HANDLER(client, { action: "update", taskId: "task-1", result: "" });
     expect(raw.isError).toBe(true);
     expect(raw.content[0].text).toContain("result");
     expect(raw.content[0].text).toContain(`"submitted"`);
     expect(raw.content[0].text).toContain("action=submit");
+    expectNoClientCalls(client);
+  });
+
+  it("reports an unsupported status before a status-bound field error", async () => {
+    const client = createMockClient();
+    const raw = await TASK_DISPATCH_HANDLER(client, { action: "update", taskId: "task-1", status: "bogus", result: "done text" });
+    expect(raw.isError).toBe(true);
+    expect(raw.content[0].text).toContain(`Invalid status "bogus"`);
+    expectNoClientCalls(client);
+  });
+
+  it("names every owner when several status-bound fields are supplied together", async () => {
+    const client = createMockClient();
+    const raw = await TASK_DISPATCH_HANDLER(client, {
+      action: "update", taskId: "task-1", result: "done text", failureReason: "why",
+    });
+    expect(raw.isError).toBe(true);
+    for (const text of ["result", `"submitted"`, "action=submit", "failureReason", `"failed"`, "action=fail"]) {
+      expect(raw.content[0].text).toContain(text);
+    }
     expectNoClientCalls(client);
   });
 

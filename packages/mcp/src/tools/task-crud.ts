@@ -147,18 +147,37 @@ export async function habitatUpdateTask(
       "Cannot supply artifacts with action=update; send artifacts with action=submit or action=complete to link them.",
     );
   }
+  if (
+    args.status !== undefined &&
+    args.status !== null &&
+    !TASK_UPDATE_STATUSES.includes(args.status)
+  ) {
+    throw new Error(
+      `Invalid status ${JSON.stringify(args.status)}. Valid status transitions: ${TASK_UPDATE_STATUSES.join(", ")}.`,
+    );
+  }
   const STATUS_BOUND_FIELDS = [
     { field: "result", status: "submitted", action: "submit" },
     { field: "reviewNote", status: "done", action: "complete" },
     { field: "failureReason", status: "failed", action: "fail" },
   ] as const;
-  for (const { field, status, action } of STATUS_BOUND_FIELDS) {
+  const unconsumedFields = STATUS_BOUND_FIELDS.filter(({ field, status }) => {
     const value: unknown = args[field];
-    if (value !== undefined && value !== null && args.status !== status) {
-      throw new Error(
-        `Cannot supply ${field} unless status is "${status}"; send it with status: "${status}" or action=${action}.`,
-      );
-    }
+    return value !== undefined && value !== null && args.status !== status;
+  });
+  if (unconsumedFields.length === 1) {
+    const { field, status, action } = unconsumedFields[0];
+    throw new Error(
+      `Cannot supply ${field} unless status is "${status}"; send it with status: "${status}" or action=${action}.`,
+    );
+  }
+  if (unconsumedFields.length > 1) {
+    const owners = unconsumedFields
+      .map(({ field, status, action }) => `${field} only with status "${status}" (action=${action})`)
+      .join(" and ");
+    throw new Error(
+      `Cannot supply ${unconsumedFields.map(({ field }) => field).join(", ")} together; ${owners}. Send only the field your chosen transition consumes.`,
+    );
   }
   if (
     args.subtaskId &&
