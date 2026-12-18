@@ -5,6 +5,13 @@ import { reportUncertainWrite, writeFailureAndExit } from "../error-handler.js";
 /** Alias of {@link SIGNAL_TYPES} typed as a readonly string array for CLI validation use. */
 const VALID_SIGNAL_TYPES: readonly string[] = SIGNAL_TYPES;
 
+/** Refuses a filter `--type` outside {@link VALID_SIGNAL_TYPES} with the shared one-line message. */
+function assertValidSignalType(type: string | undefined): void {
+  if (type && !VALID_SIGNAL_TYPES.includes(type)) {
+    writeFailureAndExit(`Invalid signal type. Must be one of: ${VALID_SIGNAL_TYPES.join(", ")}`);
+  }
+}
+
 /** Registers the `orcy pulse` subcommands (post, list, inbox, insights) on the given {@link Command}. */
 export function registerPulseCommands(program: any) {
   const pulse = program.command("pulse").description("Mission Pulse signal operations");
@@ -58,9 +65,7 @@ export function registerPulseCommands(program: any) {
     .option("--habitat <habitatId>", "List habitat board signals")
     .option("--limit <n>", "Max signals", "20")
     .action(async (missionId: string | undefined, options: any) => {
-      if (options.type && !VALID_SIGNAL_TYPES.includes(options.type)) {
-        writeFailureAndExit(`Invalid signal type. Must be one of: ${VALID_SIGNAL_TYPES.join(", ")}`);
-      }
+      assertValidSignalType(options.type);
       const params = new URLSearchParams();
       if (options.type) params.set("signalType", options.type);
       if (options.limit) params.set("limit", options.limit);
@@ -93,9 +98,7 @@ export function registerPulseCommands(program: any) {
     .option("--type <type>", "Filter by signal type")
     .option("--limit <n>", "Max signals", "20")
     .action(async (options: any) => {
-      if (options.type && !VALID_SIGNAL_TYPES.includes(options.type)) {
-        writeFailureAndExit(`Invalid signal type. Must be one of: ${VALID_SIGNAL_TYPES.join(", ")}`);
-      }
+      assertValidSignalType(options.type);
       const params = new URLSearchParams();
       if (options.type) params.set("signalType", options.type);
       if (options.limit) params.set("limit", options.limit);
@@ -118,9 +121,7 @@ export function registerPulseCommands(program: any) {
     .option("--type <type>", "Filter by signal type")
     .option("--limit <n>", "Max insights", "20")
     .action(async (habitatId: string, options: any) => {
-      if (options.type && !VALID_SIGNAL_TYPES.includes(options.type)) {
-        writeFailureAndExit(`Invalid signal type. Must be one of: ${VALID_SIGNAL_TYPES.join(", ")}`);
-      }
+      assertValidSignalType(options.type);
       const params = new URLSearchParams();
       if (options.type) params.set("signalType", options.type);
       if (options.limit) params.set("limit", options.limit);
