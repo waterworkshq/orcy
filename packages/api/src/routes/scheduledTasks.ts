@@ -5,8 +5,9 @@ import { editScheduledTask } from '../services/scheduledTaskEditing.js';
 import { requireHabitatAccess } from '../middleware/team.js';
 import * as scheduledTaskRepo from '../repositories/scheduledTask.js';
 import * as scheduledTaskService from '../services/scheduledTaskService.js';
-import { notFound, forbidden, unauthorized, badRequest, isAppError } from '../errors.js';
-import { getHabitatById } from '../repositories/habitat.js';
+import { notFound, forbidden, unauthorized, badRequest, isAppError, conflictWithCode, ErrorCodes } from '../errors.js';
+import { getDb } from '../db/index.js';
+import { getHabitatById, getHabitatByIdWithClient } from '../repositories/habitat.js';
 import { isTeamMemberByHabitatId } from '../repositories/teamMember.js';
 import { applyDeclaredAuthPolicies } from "../authPolicy.js";
 
@@ -200,7 +201,23 @@ export async function scheduledTaskRoutes(fastify: FastifyInstance): Promise<voi
       }
       verifyTaskHabitatAccess(request, existing.habitatId);
 
-      const deleted = scheduledTaskRepo.deleteScheduledTask(params.id);
+      // The cadence check and the delete run under one immediate write lock,
+      // the same serialization the cadence routes use: a reconfiguration either
+      // commits before this read (and the delete is refused) or after it (and
+      // finds no prior schedule to remove), so the cadence can never be left
+      // naming a deleted schedule.
+      const deleted = getDb().transaction((tx) => {
+        const current = scheduledTaskRepo.getScheduledTaskById(params.id, tx);
+        if (!current) return false;
+        const habitat = getHabitatByIdWithClient(tx, current.habitatId);
+        if (habitat?.wikiSettings?.scheduledTaskId === params.id) {
+          throw conflictWithCode(
+            ErrorCodes.SCHEDULE_IN_USE_BY_CADENCE,
+            `This schedule is the schedule of this Habitat's wiki cadence; turn the wiki cadence off first (DELETE /habitats/${current.habitatId}/wiki/cadence), then delete the schedule`,
+          );
+        }
+        return scheduledTaskRepo.deleteScheduledTaskWithClient(tx, params.id);
+      }, { behavior: "immediate" });
       if (!deleted) {
         throw notFound('Scheduled task not found', 'SCHEDULED_TASK_NOT_FOUND');
       }

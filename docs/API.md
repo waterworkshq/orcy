@@ -144,6 +144,7 @@ All errors follow this JSON structure:
 | 403 | `FORBIDDEN` | Authenticated but not authorized |
 | 404 | `NOT_FOUND` | Resource not found |
 | 409 | `CONFLICT` | State conflict (already claimed, version mismatch) |
+| 409 | `SCHEDULE_IN_USE_BY_CADENCE` | The schedule is the one a Habitat's wiki cadence runs on; turn the cadence off first (`DELETE /habitats/:habitatId/wiki/cadence`) |
 | 429 | `RATE_LIMITED` | Rate limit exceeded |
 | 500 | `INTERNAL_ERROR` | Unexpected server error |
 | 500 | `CHECKLIST_ATTACHMENT_FAILED` | Required checklist snapshot could not be attached during local Task start; retry the start |
@@ -6102,7 +6103,7 @@ One-time consumption occurs at durable occurrence reservation, including `reserv
 
 ### DELETE /scheduled-tasks/:id
 
-Delete a scheduled task.
+Delete a scheduled task. When the schedule is the one this Habitat's wiki cadence runs on (`wikiSettings.scheduledTaskId` equals `:id`), the delete is refused with `409 SCHEDULE_IN_USE_BY_CADENCE` and nothing is deleted or changed: turn the cadence off first with `DELETE /habitats/:habitatId/wiki/cadence`, then delete the schedule. The reference check and the delete run in one immediate transaction, serialized with cadence reconfiguration. A schedule no cadence names deletes as before.
 
 **Auth:** JWT required (human)
 
