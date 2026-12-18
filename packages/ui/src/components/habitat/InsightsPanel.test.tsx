@@ -62,6 +62,8 @@ describe("InsightsPanel", () => {
     expect(await screen.findAllByTestId("insight-card")).toHaveLength(50);
     expect(screen.getByText("120 insights")).toBeInTheDocument();
     expect(screen.getByText("Showing the 50 most recent of 120 insights.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Insights/ }));
+    expect(screen.queryByText("Showing the 50 most recent of 120 insights.")).not.toBeInTheDocument();
   });
 
   it("omits the Insights preview note when every insight is shown", async () => {

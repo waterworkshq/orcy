@@ -115,7 +115,7 @@ export function HabitatPulsePanel({ habitatId }: HabitatPulsePanelProps) {
 
           {total > pulses.length && (
             <p className="px-4 py-2 text-[10px] text-[var(--on-surface-variant)] border-b border-[var(--outline-variant)]">
-              {`Showing top-level signals from the ${pulses.length} most recent of ${total} Pulse rows; ${total - pulses.length} older row${total - pulses.length !== 1 ? "s" : ""} not shown.`}
+              {`${filtered.length === 0 ? "No top-level signal among" : "Showing top-level signals from"} the ${pulses.length} most recent of ${total} Pulse rows; ${total - pulses.length} older row${total - pulses.length !== 1 ? "s" : ""} not shown.`}
             </p>
           )}
 

@@ -195,4 +195,13 @@ describe("HabitatPulsePanel", () => {
     renderPanel();
     expect(await screen.findByText("Showing top-level signals from the 50 most recent of 51 Pulse rows; 1 older row not shown.")).toBeInTheDocument();
   });
+
+  it("reports no top-level signal when the recent page contains only replies", async () => {
+    const items = Array.from({ length: 50 }, (_, i) => ({ id: `pulse-${i}`, replyToId: "pulse-root" }));
+    listByHabitat.mockResolvedValueOnce({ items, total: 120 });
+    renderPanel();
+    expect(await screen.findByText("No top-level signal among the 50 most recent of 120 Pulse rows; 70 older rows not shown.")).toBeInTheDocument();
+    expect(screen.getByText("No habitat signals yet")).toBeInTheDocument();
+    expect(screen.queryByTestId("pulse-signal-card")).not.toBeInTheDocument();
+  });
 });
