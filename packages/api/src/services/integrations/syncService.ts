@@ -474,9 +474,10 @@ function handleExternalClose(
           { labels: latestMission.labels.filter((l) => l !== "external-closed") },
           latestMission.version,
         );
-        if (updated.success) {
-          auditExternalClosedRemoval(store, connection, issue, syncRunId, missionId, linkId);
+        if (!updated.success) {
+          return { action: "warning", missionId, linkId };
         }
+        auditExternalClosedRemoval(store, connection, issue, syncRunId, missionId, linkId);
       }
     }
 
