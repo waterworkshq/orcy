@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { z } from "zod";
 import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
 
 // Walk a declared schema's metadata (Zod 4 `_zod.def`/`def` graph) looking for
@@ -47,6 +48,8 @@ describe("application Zod serializer registration guards", () => {
   // .transform() (fastify-type-provider-zod 7.x serialization refuses one
   // only at response time). Metadata only; a transform-free schema passes.
   it("serves no route whose response schema carries a transform", () => {
+    expect(buildError, "the guard scans a successfully assembled application (see the serializer registration test)").toBeUndefined();
+    expect(hasTransform({ 200: z.object({ a: z.string().transform((s) => s) }) }), "positive control: the walker must still see a transform in Zod 4 schema metadata").toBe(true);
     const inventory = app!.routeInventory();
     expect(inventory.find((e) => e.url === "/__serializer-probe__")?.responseSchemas).toEqual({ 200: expect.anything() });
     const offenders = inventory
