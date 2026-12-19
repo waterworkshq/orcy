@@ -20,7 +20,6 @@ export {
   validateWorktreeConfig,
   cleanupOwnedWorkdir,
   removeWorkdir,
-  gcWorkdirs,
   WorkdirError,
 } from "./workdir.js";
 export type { OwnedWorktree } from "./workdir.js";
@@ -41,7 +40,6 @@ export type {
   StoredCredentials,
   WorkdirResult,
   McpConfig,
-  WorkdirGcOptions,
   CliType,
   AdapterConfig,
   SpawnOptions,

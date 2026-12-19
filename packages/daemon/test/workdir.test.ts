@@ -1,17 +1,28 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { mkdirSync, writeFileSync, rmSync, mkdtempSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
-const { execFileSyncMock } = vi.hoisted(() => ({
+const { execFileSyncMock, execFileMock } = vi.hoisted(() => ({
   execFileSyncMock: vi.fn(),
+  execFileMock: vi.fn(),
 }));
 
 vi.mock("node:child_process", () => ({
   execFileSync: execFileSyncMock,
+  execFile: execFileMock,
 }));
 
-const { validateWorktreeConfig, createWorkdir, gcWorkdirs, WorkdirError } =
+const { validateWorktreeConfig, createWorkdir, cleanupOwnedWorkdir, WorkdirError } =
   await import("../src/workdir.js");
 
 interface ClaimResultLike {
@@ -177,35 +188,88 @@ describe("workdir", () => {
       );
       expect(execFileSyncMock).not.toHaveBeenCalled();
     });
-  });
 
-  describe("gcWorkdirs", () => {
-    it("removes files older than retention period", () => {
-      const wsDir = join(tempDir, "workspaces", "hab-1");
-      mkdirSync(wsDir, { recursive: true });
-      const oldFile = join(wsDir, "abc12345");
-      writeFileSync(oldFile, "/some/path", "utf-8");
+    it("leaves a planted symlink and its sentinel target untouched", () => {
+      const claim = makeClaim(repoDir);
+      execFileSyncMock.mockReturnValue("");
+      const habitatDir = join(tempDir, "workspaces", claim.task.habitatId);
+      mkdirSync(habitatDir, { recursive: true });
+      const sentinel = join(tempDir, "sentinel.txt");
+      writeFileSync(sentinel, "keep-me", "utf-8");
+      const linkPath = join(habitatDir, claim.task.id.slice(0, 8));
+      symlinkSync(sentinel, linkPath);
 
-      const result = gcWorkdirs(tempDir, {
-        retentionMs: 1000,
-        now: Date.now() + 100000,
-      });
+      createWorkdir(claim as any, tempDir);
 
-      expect(result).toContain(oldFile);
+      expect(lstatSync(linkPath).isSymbolicLink()).toBe(true);
+      expect(readFileSync(sentinel, "utf-8")).toBe("keep-me");
     });
 
-    it("keeps files newer than retention period", () => {
-      const wsDir = join(tempDir, "workspaces", "hab-1");
-      mkdirSync(wsDir, { recursive: true });
-      const newFile = join(wsDir, "abc12345");
-      writeFileSync(newFile, "/some/path", "utf-8");
+    it("does not truncate an existing file at the former link path", () => {
+      const claim = makeClaim(repoDir);
+      execFileSyncMock.mockReturnValue("");
+      const habitatDir = join(tempDir, "workspaces", claim.task.habitatId);
+      mkdirSync(habitatDir, { recursive: true });
+      const linkPath = join(habitatDir, claim.task.id.slice(0, 8));
+      writeFileSync(linkPath, "existing-content", "utf-8");
 
-      const result = gcWorkdirs(tempDir, {
-        retentionMs: 24 * 60 * 60 * 1000,
-        now: Date.now(),
+      createWorkdir(claim as any, tempDir);
+
+      expect(readFileSync(linkPath, "utf-8")).toBe("existing-content");
+    });
+
+    it("does not create a workspaces directory under dataDir", () => {
+      const claim = makeClaim(repoDir);
+      execFileSyncMock.mockReturnValue("");
+      const dataDir = join(tempDir, "data");
+      mkdirSync(dataDir, { recursive: true });
+
+      createWorkdir(claim as any, dataDir);
+
+      expect(existsSync(join(dataDir, "workspaces"))).toBe(false);
+    });
+  });
+
+  describe("cleanupOwnedWorkdir legacy link removal", () => {
+    it("removes a legacy workspace link that matches the cleaned worktree", async () => {
+      const claim = makeClaim(repoDir);
+      const taskId = claim.task.id;
+      const branch = `task/${taskId}`;
+      const worktreePath = join(tempDir, `task-${taskId.slice(0, 8)}`);
+      mkdirSync(worktreePath, { recursive: true });
+      mkdirSync(join(repoDir, ".git", "worktrees", "wt"), { recursive: true });
+      const habitatDir = join(tempDir, "workspaces", claim.task.habitatId);
+      mkdirSync(habitatDir, { recursive: true });
+      const linkPath = join(habitatDir, taskId.slice(0, 8));
+      writeFileSync(linkPath, worktreePath, "utf-8");
+
+      execFileMock.mockImplementation(
+        (_cmd: string, args: string[], _opts: unknown, cb: (err: Error | null, stdout: string) => void) => {
+          if (args[0] === "worktree" && args[1] === "list") {
+            cb(null, `worktree ${repoDir}\nbranch refs/heads/main\n\nworktree ${worktreePath}\nbranch refs/heads/${branch}\n`);
+          } else if (args[0] === "rev-parse" && args[1] === "--show-toplevel") {
+            cb(null, `${worktreePath}\n`);
+          } else if (args[0] === "rev-parse" && args[1] === "--git-common-dir") {
+            cb(null, `${join(repoDir, ".git")}\n`);
+          } else if (args[0] === "rev-parse" && args[1] === "--git-dir") {
+            cb(null, `${join(repoDir, ".git", "worktrees", "wt")}\n`);
+          } else {
+            cb(null, "");
+          }
+        },
+      );
+
+      const result = await cleanupOwnedWorkdir({
+        worktreePath,
+        repoPath: repoDir,
+        branch,
+        habitatId: claim.task.habitatId,
+        taskId,
+        dataDir: tempDir,
       });
 
-      expect(result).toEqual([]);
+      expect(result).toMatchObject({ outcome: "removed", reason: "cleaned" });
+      expect(existsSync(linkPath)).toBe(false);
     });
   });
 });

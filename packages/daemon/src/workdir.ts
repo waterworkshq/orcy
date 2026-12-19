@@ -2,18 +2,13 @@ import { execFile, execFileSync } from "node:child_process";
 import { access, lstat, open, realpath, rm } from "node:fs/promises";
 import {
   existsSync,
-  mkdirSync,
-  readdirSync,
   rmSync,
-  statSync,
-  writeFileSync,
 } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { homedir } from "node:os";
 import type {
   ClaimResult,
   WorkdirResult,
-  WorkdirGcOptions,
   WorktreeCleanupStatus,
 } from "./types.js";
 import { WorkdirError } from "@orcy/shared";
@@ -124,8 +119,8 @@ function getWorkspacesBase(dataDir?: string): string {
   return join(base, "workspaces");
 }
 
-/** Materialises a git worktree for a claimed task — validates settings, creates the worktree + branch, and drops a workspace link. */
-export function createWorkdir(claim: ClaimResult, dataDir?: string): WorkdirResult {
+/** Materialises a git worktree for a claimed task — validates settings and creates the worktree + branch. */
+export function createWorkdir(claim: ClaimResult, _dataDir?: string): WorkdirResult {
   const settings = claim.worktreeSettings;
   if (!settings) {
     throw new WorkdirError(
@@ -167,16 +162,6 @@ export function createWorkdir(claim: ClaimResult, dataDir?: string): WorkdirResu
       );
     }
   }
-
-  const habitatDir = join(getWorkspacesBase(dataDir), claim.task.habitatId);
-  if (!existsSync(habitatDir)) {
-    mkdirSync(habitatDir, { recursive: true });
-  }
-
-  const linkPath = join(habitatDir, claim.task.id.slice(0, 8));
-  try {
-    writeFileSync(linkPath, worktreePath, "utf-8");
-  } catch {}
 
   return {
     path: worktreePath,
@@ -476,38 +461,4 @@ export function removeWorkdir(workdirPath: string, repoPath: string): boolean {
   } catch {
     return false;
   }
-}
-
-/** Sweeps stale workspace link files under `<dataDir>/workspaces` whose mtime is older than `options.retentionMs`. */
-export function gcWorkdirs(
-  dataDir: string,
-  options: WorkdirGcOptions = { retentionMs: 24 * 60 * 60 * 1000 },
-): string[] {
-  const base = getWorkspacesBase(dataDir);
-  if (!existsSync(base)) return [];
-
-  const now = options.now ?? Date.now();
-  const removed: string[] = [];
-
-  function walk(dir: string): void {
-    if (!existsSync(dir)) return;
-    const entries = readdirSync(dir, { withFileTypes: true });
-    for (const entry of entries) {
-      const fullPath = join(dir, entry.name);
-      if (entry.isDirectory()) {
-        walk(fullPath);
-      } else {
-        try {
-          const stat = statSync(fullPath);
-          if (now - stat.mtimeMs > options.retentionMs) {
-            removed.push(fullPath);
-            rmSync(fullPath, { force: true });
-          }
-        } catch {}
-      }
-    }
-  }
-
-  walk(base);
-  return removed;
 }

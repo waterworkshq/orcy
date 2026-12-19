@@ -692,9 +692,17 @@ const timer = setInterval(() => {
     }
   });
 
+  function seedLegacyLink(taskId: string, content: string): string {
+    const linkDir = join(dataDir, "workspaces", "habitat-1");
+    mkdirSync(linkDir, { recursive: true });
+    const linkPath = join(linkDir, taskId.slice(0, 8));
+    writeFileSync(linkPath, content);
+    return linkPath;
+  }
+
   async function cleanupWithLinkSwap(swapAt: "open" | "second-lstat", taskId: string) {
     const wt = createWorkdir(makeClaim(taskId, repoDir, true), dataDir);
-    const linkPath = join(dataDir, "workspaces", "habitat-1", taskId.slice(0, 8));
+    const linkPath = seedLegacyLink(taskId, wt.worktreePath);
     const before = lstatSync(linkPath);
     linkSwap.linkPath = linkPath; linkSwap.content = wt.worktreePath; linkSwap.swapAt = swapAt; linkSwap.linkLstats = 0;
     const result = await cleanupOwnedWorkdir({ worktreePath: wt.worktreePath, repoPath: repoDir, branch: wt.branch, habitatId: "habitat-1", taskId, dataDir });
@@ -720,8 +728,7 @@ const timer = setInterval(() => {
 
   it("keeps a link whose content names another path while reporting removed", async () => {
     const wt = createWorkdir(makeClaim("ffffffff-2222-4333-8444-555555555555", repoDir, true), dataDir);
-    const linkPath = join(dataDir, "workspaces", "habitat-1", "ffffffff");
-    writeFileSync(linkPath, "/somewhere/else\n");
+    const linkPath = seedLegacyLink("ffffffff-2222-4333-8444-555555555555", "/somewhere/else\n");
     const result = await cleanupOwnedWorkdir({ worktreePath: wt.worktreePath, repoPath: repoDir, branch: wt.branch, habitatId: "habitat-1", taskId: "ffffffff-2222-4333-8444-555555555555", dataDir });
     expect(result).toMatchObject({ outcome: "removed", reason: "cleaned" });
     expect(readFileSync(linkPath, "utf8")).toBe("/somewhere/else\n");

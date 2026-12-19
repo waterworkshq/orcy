@@ -84,12 +84,6 @@ export interface McpConfig {
   >;
 }
 
-/** Tuning knobs for {@link gcWorkdirs}: how old a workspace link must be (in ms) to be swept, and the clock to measure against. */
-export interface WorkdirGcOptions {
-  retentionMs: number;
-  now?: number;
-}
-
 /** Per-CLI adapter contract — how to build args/env for a given {@link CliType}, parse its output, and probe resume support. */
 export interface AdapterConfig {
   type: CliType;
