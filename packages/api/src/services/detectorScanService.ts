@@ -16,16 +16,13 @@
  */
 import { getDb } from "../db/index.js";
 import { pulses, taskEvents, tasks, missions } from "../db/schema/index.js";
-import { eq, and, sql, type SQL } from "drizzle-orm";
-import type { SQLiteColumn } from "drizzle-orm/sqlite-core";
+import { eq, and } from "drizzle-orm";
 import * as enrollmentRepo from "../repositories/pluginEnrollment.js";
 import * as effectReceiptRepo from "../repositories/effectReceipts.js";
 import {
-  buildCoarseTimestampPredicates,
-  normalizeTimestampBound,
+  buildSargableTimestampPredicates,
   normalizedTimestampSql,
 } from "../repositories/events/stats-helpers.js";
-import { storedDeadlineEpochMs } from "../lib/storedDeadline.js";
 import * as pluginManager from "../plugins/pluginManager.js";
 import { logger } from "../lib/logger.js";
 import type { EventSourceRef } from "../plugins/types.js";
@@ -44,34 +41,6 @@ function getScanIntervalMs(): number {
 }
 
 /**
- * Builds sargable coarse raw-column + exact inclusive instant predicates for
- * a catch-up scan watermark.
- *
- * Normalizes a parseable bound with the same SQLite `strftime('%f')` expression
- * as `normalizedTimestampSql` so sub-millisecond fractions (4th/5th+ decimals)
- * follow one rounding convention on both sides rather than mixing SQLite
- * rounding with `normalizeTimestampBound`'s truncation. Unparseable watermarks
- * keep `normalizeTimestampBound`'s unchanged-string fallback.
- */
-function buildInclusiveInstantPredicates(timestampColumn: SQLiteColumn, since: string): SQL[] {
-  const normalizedColumn = normalizedTimestampSql(timestampColumn);
-  const predicates = buildCoarseTimestampPredicates(timestampColumn, { since });
-  const sinceMs = storedDeadlineEpochMs(since);
-  if (sinceMs === null) {
-    predicates.push(sql`${normalizedColumn} >= ${normalizeTimestampBound(since)}`);
-    return predicates;
-  }
-  const fallbackBound = new Date(sinceMs).toISOString();
-  const normalizedBound = sql`COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', CASE
-    WHEN substr(${since}, -5, 1) IN ('+', '-') AND substr(${since}, -4) NOT GLOB '*[^0-9]*'
-    THEN substr(${since}, 1, length(${since}) - 2) || ':' || substr(${since}, -2)
-    ELSE ${since}
-  END), ${fallbackBound})`;
-  predicates.push(sql`${normalizedColumn} >= ${normalizedBound}`);
-  return predicates;
-}
-
-/**
  * Queries pulses created since `since` in a habitat, excluding detected signals
  * (they are detector OUTPUT, not input — recursion guard per ADR-0013).
  */
@@ -83,7 +52,11 @@ function queryMissedPulses(habitatId: string, since: string): EventSourceRef[] {
     .where(
       and(
         eq(pulses.habitatId, habitatId),
-        ...buildInclusiveInstantPredicates(pulses.createdAt, since),
+        ...buildSargableTimestampPredicates(
+          pulses.createdAt,
+          normalizedTimestampSql(pulses.createdAt),
+          { since },
+        ),
       ),
     )
     .all();
@@ -124,7 +97,11 @@ function queryMissedTaskEvents(
     .where(
       and(
         eq(missions.habitatId, habitatId),
-        ...buildInclusiveInstantPredicates(taskEvents.timestamp, since),
+        ...buildSargableTimestampPredicates(
+          taskEvents.timestamp,
+          normalizedTimestampSql(taskEvents.timestamp),
+          { since },
+        ),
       ),
     )
     .all();
