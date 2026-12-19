@@ -502,6 +502,7 @@ export function createSubtaskWithClient(
   input: PreparedSubtaskInput,
 ): typeof taskSubtasks.$inferSelect {
   const id = uuid();
+  const now = new Date().toISOString();
 
   let rows;
   try {
@@ -514,6 +515,8 @@ export function createSubtaskWithClient(
         order: input.order ?? 0,
         completed: input.completed ?? false,
         assigneeId: input.assigneeId ?? null,
+        createdAt: now,
+        updatedAt: now,
       })
       .returning()
       .all();
