@@ -459,6 +459,7 @@ export function createTaskEventWithClient(
   input: PreparedTaskEventInput,
 ): typeof taskEvents.$inferSelect {
   const id = uuid();
+  const now = new Date().toISOString();
 
   let rows;
   try {
@@ -475,6 +476,7 @@ export function createTaskEventWithClient(
         fromStatus: input.fromStatus ?? null,
         toStatus: input.toStatus ?? null,
         metadata: input.metadata ?? {},
+        timestamp: now,
       })
       .returning()
       .all();
