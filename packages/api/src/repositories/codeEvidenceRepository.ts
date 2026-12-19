@@ -1,6 +1,11 @@
 import { getDb } from "../db/index.js";
 import { habitatCodeRepositories, codeEvidenceLinks, tasks, missions } from "../db/schema/index.js";
-import { eq, and, gt, gte, lte, desc } from "drizzle-orm";
+import { eq, and, desc, sql } from "drizzle-orm";
+import {
+  buildCoarseTimestampPredicates,
+  normalizedTimestampSql,
+  normalizeTimestampBound,
+} from "./events/stats-helpers.js";
 import { v4 as uuid } from "uuid";
 import type { CodeEvidenceVerificationState } from "@orcy/shared";
 import {
@@ -193,12 +198,26 @@ export function deleteById(id: string): boolean {
   return true;
 }
 
+function compareByInstantDesc(
+  a: { instant: string | null; id: string },
+  b: { instant: string | null; id: string },
+): number {
+  if (a.instant !== b.instant) {
+    if (a.instant === null) return 1;
+    if (b.instant === null) return -1;
+    return a.instant < b.instant ? 1 : -1;
+  }
+  return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
+}
+
 /**
- * Returns active `code_evidence_links` rows in a habitat with `linked_at > since`, scoped via
+ * Returns active `code_evidence_links` rows in a habitat with `linked_at > since` compared as
+ * normalized UTC instants (excluding non-timestamp values), scoped via
  * `code_evidence_links.target_id → tasks.id` (for `target_type='task'`) or
  * `code_evidence_links.target_id → missions.id` (for `target_type='mission'`) and
  * `missions.habitat_id = habitatId`. Backs the `wikiAugmentationService` delta + chunk modes.
- * `limit` defaults to 100; ordered newest-first by `linked_at`. No side effects.
+ * `limit` defaults to 100; ordered newest-first by normalized instant, then `id` descending.
+ * No side effects.
  *
  * The result rows are the raw code-evidence link records (title/description/url/etc.), not the
  * habitat code-repository metadata. The shape is intentionally permissive — augmentation panels
@@ -210,9 +229,12 @@ export function listByHabitatSince(
   limit = 100,
 ): Array<Record<string, unknown>> {
   const db = getDb();
+  const linkedAtInstant = normalizedTimestampSql(codeEvidenceLinks.linkedAt);
+  const sinceBound = normalizeTimestampBound(since);
+  const coarsePredicates = buildCoarseTimestampPredicates(codeEvidenceLinks.linkedAt, { since });
 
   const taskRows = db
-    .select({ row: codeEvidenceLinks })
+    .select({ row: codeEvidenceLinks, instant: linkedAtInstant.as("linked_at_instant") })
     .from(codeEvidenceLinks)
     .innerJoin(tasks, eq(tasks.id, codeEvidenceLinks.targetId))
     .innerJoin(missions, eq(missions.id, tasks.missionId))
@@ -220,47 +242,47 @@ export function listByHabitatSince(
       and(
         eq(codeEvidenceLinks.targetType, "task"),
         eq(missions.habitatId, habitatId),
-        gt(codeEvidenceLinks.linkedAt, since),
+        ...coarsePredicates,
+        sql`${linkedAtInstant} > ${sinceBound}`,
       ),
     )
-    .orderBy(desc(codeEvidenceLinks.linkedAt))
+    .orderBy(desc(linkedAtInstant), desc(codeEvidenceLinks.id))
     .limit(limit)
     .all();
 
   const missionRows = db
-    .select({ row: codeEvidenceLinks })
+    .select({ row: codeEvidenceLinks, instant: linkedAtInstant.as("linked_at_instant") })
     .from(codeEvidenceLinks)
     .innerJoin(missions, eq(missions.id, codeEvidenceLinks.targetId))
     .where(
       and(
         eq(codeEvidenceLinks.targetType, "mission"),
         eq(missions.habitatId, habitatId),
-        gt(codeEvidenceLinks.linkedAt, since),
+        ...coarsePredicates,
+        sql`${linkedAtInstant} > ${sinceBound}`,
       ),
     )
-    .orderBy(desc(codeEvidenceLinks.linkedAt))
+    .orderBy(desc(linkedAtInstant), desc(codeEvidenceLinks.id))
     .limit(limit)
     .all();
 
-  const combined: Array<Record<string, unknown>> = [
-    ...taskRows.map((r) => r.row as unknown as Record<string, unknown>),
-    ...missionRows.map((r) => r.row as unknown as Record<string, unknown>),
-  ];
-  combined.sort((a, b) => {
-    const aTs = String(a.linkedAt ?? "");
-    const bTs = String(b.linkedAt ?? "");
-    return aTs < bTs ? 1 : aTs > bTs ? -1 : 0;
-  });
-  return combined.slice(0, limit);
+  const combined = [...taskRows, ...missionRows].map((r) => ({
+    row: r.row as unknown as Record<string, unknown>,
+    instant: r.instant,
+    id: r.row.id,
+  }));
+  combined.sort(compareByInstantDesc);
+  return combined.slice(0, limit).map((item) => item.row);
 }
 
 /**
- * Returns code-evidence links in a habitat with `linked_at` in the inclusive window `[from, to]`,
- * scoped via `code_evidence_links → tasks/missions → missions.habitat_id`. Backs the
+ * Returns code-evidence links in a habitat with `linked_at` in the inclusive window `[from, to]`
+ * compared as normalized UTC instants (excluding non-timestamp values), scoped via
+ * `code_evidence_links → tasks/missions → missions.habitat_id`. Backs the
  * `wikiAugmentationService` chunk mode (SQL-bounded window instead of newest-`limit*4`-since-1970
  * filtered in memory). Result rows are the raw link records (title/description/url/etc.). `limit`
- * is a soft cap on the combined result (per-source caps are `limit` each; combined then trimmed).
- * No side effects.
+ * is a soft cap on the combined result (per-source caps are `limit` each; combined then sorted by
+ * normalized instant descending and `id` descending before trimming). No side effects.
  */
 export function listByHabitatBetween(
   habitatId: string,
@@ -269,9 +291,16 @@ export function listByHabitatBetween(
   limit = 100,
 ): Array<Record<string, unknown>> {
   const db = getDb();
+  const linkedAtInstant = normalizedTimestampSql(codeEvidenceLinks.linkedAt);
+  const fromBound = normalizeTimestampBound(from);
+  const toBound = normalizeTimestampBound(to);
+  const coarsePredicates = buildCoarseTimestampPredicates(codeEvidenceLinks.linkedAt, {
+    since: from,
+    until: to,
+  });
 
   const taskRows = db
-    .select({ row: codeEvidenceLinks })
+    .select({ row: codeEvidenceLinks, instant: linkedAtInstant.as("linked_at_instant") })
     .from(codeEvidenceLinks)
     .innerJoin(tasks, eq(tasks.id, codeEvidenceLinks.targetId))
     .innerJoin(missions, eq(missions.id, tasks.missionId))
@@ -279,38 +308,37 @@ export function listByHabitatBetween(
       and(
         eq(codeEvidenceLinks.targetType, "task"),
         eq(missions.habitatId, habitatId),
-        gte(codeEvidenceLinks.linkedAt, from),
-        lte(codeEvidenceLinks.linkedAt, to),
+        ...coarsePredicates,
+        sql`${linkedAtInstant} >= ${fromBound}`,
+        sql`${linkedAtInstant} <= ${toBound}`,
       ),
     )
-    .orderBy(desc(codeEvidenceLinks.linkedAt))
+    .orderBy(desc(linkedAtInstant), desc(codeEvidenceLinks.id))
     .limit(limit)
     .all();
 
   const missionRows = db
-    .select({ row: codeEvidenceLinks })
+    .select({ row: codeEvidenceLinks, instant: linkedAtInstant.as("linked_at_instant") })
     .from(codeEvidenceLinks)
     .innerJoin(missions, eq(missions.id, codeEvidenceLinks.targetId))
     .where(
       and(
         eq(codeEvidenceLinks.targetType, "mission"),
         eq(missions.habitatId, habitatId),
-        gte(codeEvidenceLinks.linkedAt, from),
-        lte(codeEvidenceLinks.linkedAt, to),
+        ...coarsePredicates,
+        sql`${linkedAtInstant} >= ${fromBound}`,
+        sql`${linkedAtInstant} <= ${toBound}`,
       ),
     )
-    .orderBy(desc(codeEvidenceLinks.linkedAt))
+    .orderBy(desc(linkedAtInstant), desc(codeEvidenceLinks.id))
     .limit(limit)
     .all();
 
-  const combined: Array<Record<string, unknown>> = [
-    ...taskRows.map((r) => r.row as unknown as Record<string, unknown>),
-    ...missionRows.map((r) => r.row as unknown as Record<string, unknown>),
-  ];
-  combined.sort((a, b) => {
-    const aTs = String(a.linkedAt ?? "");
-    const bTs = String(b.linkedAt ?? "");
-    return aTs < bTs ? 1 : aTs > bTs ? -1 : 0;
-  });
-  return combined.slice(0, limit);
+  const combined = [...taskRows, ...missionRows].map((r) => ({
+    row: r.row as unknown as Record<string, unknown>,
+    instant: r.instant,
+    id: r.row.id,
+  }));
+  combined.sort(compareByInstantDesc);
+  return combined.slice(0, limit).map((item) => item.row);
 }
