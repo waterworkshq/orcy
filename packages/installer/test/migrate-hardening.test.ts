@@ -14,10 +14,10 @@ import { describe, it, expect, afterEach, vi } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import "./helpers/setup.js";
-import { tempHome, orcyHome, readManifest, setExecHook } from "./helpers/setup.js";
+import { tempHome, orcyHome, readManifest, setExecHook, execLog } from "./helpers/setup.js";
 import { getContext } from "../src/context.js";
 import { migrateLegacyInstallation } from "../src/lifecycle.js";
-import type { Manifest } from "../src/manifest.js";
+import { MalformedManifestError, type Manifest } from "../src/manifest.js";
 
 const kanbanHome = () => path.join(tempHome(), ".kanban");
 
@@ -65,6 +65,35 @@ describe("migrateLegacyInstallation — post-rename hardening (B6)", () => {
       expect(entry.path, `path still references .kanban: ${entry.path}`).not.toContain(".kanban");
     }
   });
+
+  it.each([
+    ["not JSON", "{ not json"],
+    [
+      "files as an object",
+      JSON.stringify({ version: 1, installedAt: "2024-01-01T00:00:00Z", components: ["cli"], files: {} }),
+    ],
+  ])(
+    "refuses a legacy manifest that is %s before stopping the service or renaming anything",
+    async (_label, content) => {
+      fs.rmSync(orcyHome(), { recursive: true, force: true });
+      fs.mkdirSync(kanbanHome(), { recursive: true });
+      const legacyFile = path.join(kanbanHome(), "install-manifest.json");
+      fs.writeFileSync(legacyFile, content);
+
+      let thrown: unknown;
+      try {
+        await migrateLegacyInstallation(getContext());
+      } catch (e) {
+        thrown = e;
+      }
+      expect(thrown).toBeInstanceOf(MalformedManifestError);
+      expect((thrown as Error).message).toContain(legacyFile);
+      expect(fs.existsSync(kanbanHome())).toBe(true);
+      expect(fs.existsSync(orcyHome())).toBe(false);
+      expect(execLog().some((e) => e.cmd.includes("systemctl") || e.cmd.includes("launchctl"))).toBe(false);
+      expect(fs.readFileSync(legacyFile, "utf-8")).toBe(content);
+    },
+  );
 
   it("survives a throwing markdown-rewrite step without aborting migration", async () => {
     fs.rmSync(orcyHome(), { recursive: true, force: true });

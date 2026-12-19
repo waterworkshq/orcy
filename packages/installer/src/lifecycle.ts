@@ -6,7 +6,8 @@ import type { InstallContext } from "./context.js";
 import { withInstallTransaction } from "./install-transaction.js";
 import { ALL_WRITERS, removeMcpConfig, writeMcpConfig } from "./writers/index.js";
 import { injectIntoFile, removeFromFile } from "./markdown-injector.js";
-import { readManifest, writeManifest, hashFile, hashDir, MANIFEST_ACTIONS, type ManifestEntry } from "./manifest.js";
+import { readManifest, writeManifest, hashFile, hashDir, MalformedManifestError, MANIFEST_ACTIONS, type ManifestEntry } from "./manifest.js";
+import { describeManifestIssue, inspectLedgerFile } from "./ledger-validation.js";
 import {
   JOURNAL_STEP_STATUSES,
   JOURNAL_VERSION,
@@ -75,6 +76,22 @@ async function migrateLegacyInstallationWithOutcome(ctx: InstallContext): Promis
     "Once reconciled, archive the journal outside the legacy installation and retry update.";
   if (inspectJournal(legacyJournal, recovery)) {
     throw new Error(`Update blocked: unresolved legacy installation journal. ${recovery}`);
+  }
+
+  // Refuse a malformed legacy manifest before the first change: step 1 stops
+  // the service and step 2 renames the directory irreversibly, and both later
+  // manifest reads sit after those steps. An absent legacy manifest is fine
+  // and migration proceeds as before.
+  const legacyManifestPath = path.join(legacyHome, "install-manifest.json");
+  const legacyInspect = inspectLedgerFile(legacyManifestPath);
+  if (legacyInspect.status === "error") {
+    throw new MalformedManifestError(legacyManifestPath, legacyInspect.reason);
+  }
+  if (legacyInspect.status === "ok") {
+    const legacyIssue = describeManifestIssue(legacyInspect.data);
+    if (legacyIssue !== null) {
+      throw new MalformedManifestError(legacyManifestPath, legacyIssue);
+    }
   }
 
   console.log("\n==> Detected legacy ~/.kanban/ installation. Migrating...\n");
