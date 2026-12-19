@@ -70,6 +70,7 @@ describe("wiki cadence Habitat update publication", () => {
     observePublication(); getDb().run(sql.raw(DELETE_FAULT));
     const r = await deleteCadence();
     expect(r.statusCode, r.body).toBe(500);
+    expect(r.json().code, r.body).toBe("REPOSITORY_ERROR");
     expect(publishedHere()).toEqual([]); expect(storedCadence()).toEqual(before);
   });
   it("rolled-back cadence replacement publishes no habitat.updated and leaves the cadence unchanged", async () => {
@@ -78,6 +79,7 @@ describe("wiki cadence Habitat update publication", () => {
     observePublication(); getDb().run(sql.raw(INSERT_FAULT));
     const r = await putCadence({ enabled: true, scheduleType: "interval", intervalMinutes: 45, timezone: "UTC" });
     expect(r.statusCode, r.body).toBe(500);
+    expect(r.json().code, r.body).toBe("REPOSITORY_ERROR");
     expect(publishedHere()).toEqual([]); expect(storedCadence()).toEqual(before);
   });
   it("a throwing habitat.updated publish on a committed cadence disable errors the call but the cleared cadence stays stored", async () => {
