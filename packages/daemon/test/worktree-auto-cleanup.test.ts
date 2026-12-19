@@ -1,6 +1,8 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
+  chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -13,6 +15,39 @@ import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { SessionManager, createWorkdir, cleanupOwnedWorkdir } from "../src/index.js";
 import type { ClaimResult } from "../src/types.js";
+
+// Partial fs/promises mock (calls through) that can swap the workspace link for a
+// new same-content file just before `open` or before the second link `lstat`.
+const linkSwap = vi.hoisted(() => ({ linkPath: "", content: "", swapAt: "" as "" | "open" | "second-lstat", linkLstats: 0 }));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  async function swapInLinkFile(): Promise<void> {
+    const tmpPath = `${linkSwap.linkPath}.swap-tmp`;
+    await actual.writeFile(tmpPath, linkSwap.content);
+    await actual.unlink(linkSwap.linkPath);
+    await actual.rename(tmpPath, linkSwap.linkPath);
+  }
+  return {
+    ...actual,
+    open: async (path: string, flags?: string) => {
+      if (linkSwap.swapAt === "open" && path === linkSwap.linkPath) { linkSwap.swapAt = ""; await swapInLinkFile(); }
+      const handle = await actual.open(path, flags);
+      if (linkSwap.swapAt === "second-lstat" && path === linkSwap.linkPath) {
+        // Phase trigger: swap after the handle has read the original link, so the
+        // re-verification lstat is the check that sees the new file.
+        linkSwap.swapAt = "";
+        const originalReadFile = handle.readFile.bind(handle);
+        (handle as unknown as { readFile: (...args: never[]) => Promise<unknown> }).readFile = async (...args: never[]) => {
+          const out = await (originalReadFile as (...a: never[]) => Promise<unknown>)(...args);
+          await swapInLinkFile();
+          return out;
+        };
+      }
+      return handle;
+    },
+    lstat: async (path: string) => actual.lstat(path),
+  };
+});
 
 function git(args: string[], cwd: string): string {
   return execFileSync("git", args, {
@@ -59,10 +94,16 @@ function makeClaim(
   };
 }
 
-async function waitForIdle(manager: SessionManager, timeoutMs = 5000): Promise<void> {
+async function waitForIdle(manager: SessionManager, timeoutMs = 4000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
-  while (manager.activeCount > 0 && Date.now() < deadline) {
+  // activeCount falls at process exit, before the async cleanup settles; the session
+  // leaves the live map only after its completion is recorded, so wait for both.
+  const liveSessions = () => (manager as unknown as { sessions: Map<string, unknown> }).sessions;
+  while ((manager.activeCount > 0 || liveSessions().size > 0) && Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  if (manager.activeCount > 0 || liveSessions().size > 0) {
+    throw new Error(`waitForIdle timed out after ${timeoutMs}ms with ${manager.activeCount} active and ${liveSessions().size} live session(s)`);
   }
   await new Promise((resolve) => setTimeout(resolve, 25));
 }
@@ -77,6 +118,7 @@ describe("daemon worktree auto-cleanup (real Git)", () => {
   let dirtyCli: string;
 
   beforeEach(() => {
+    linkSwap.linkPath = ""; linkSwap.content = ""; linkSwap.swapAt = ""; linkSwap.linkLstats = 0;
     rootDir = mkdtempSync(join(tmpdir(), "orcy-wt-autoclean-"));
     repoDir = join(rootDir, "repo");
     dataDir = join(rootDir, "data");
@@ -125,6 +167,30 @@ process.exit(0);
       rmSync(rootDir, { recursive: true, force: true });
     } catch {}
   });
+
+  // Git wrapper first on PATH: "delay-status"/"delay-remove" sleep 300 ms before that one
+  // command, "fail" exits 1 for `worktree remove`; all calls reach real git.
+  function installGitWrapper(mode: "delay-status" | "delay-remove" | "fail"): () => void {
+    const realGit = process.env.PATH!.split(":").map((d) => join(d, "git")).find(existsSync)!;
+    const wrapDir = join(rootDir, `wrap-${mode}`);
+    mkdirSync(wrapDir, { recursive: true });
+    const body =
+      mode === "fail"
+        ? 'if [ "$1" = "worktree" ] && [ "$2" = "remove" ]; then echo "forced remove failure" >&2; exit 1; fi\n'
+        : mode === "delay-status"
+          ? 'if [ "$1" = "status" ]; then sleep 0.3; fi\n'
+          : 'if [ "$1" = "worktree" ] && [ "$2" = "remove" ]; then sleep 0.3; fi\n';
+    writeFileSync(join(wrapDir, "git"), `#!/bin/sh\n${body}exec ${realGit} "$@"\n`);
+    chmodSync(join(wrapDir, "git"), 0o755);
+    const origPath = process.env.PATH;
+    process.env.PATH = `${wrapDir}:${origPath}`;
+    return () => { process.env.PATH = origPath; };
+  }
+  function ownedWorkspace(taskId: string) {
+    const wt = createWorkdir(makeClaim(taskId, repoDir, true), dataDir);
+    const input = { worktreePath: wt.worktreePath, repoPath: repoDir, branch: wt.branch, habitatId: "habitat-1", taskId, dataDir };
+    return { ...wt, input };
+  }
 
   it("removes clean owned worktree on completion when autoCleanup is true, preserves task branch SHA, and lets a second session for the same task succeed", async () => {
     const taskId = "11111111-2222-4333-8444-555555555555";
@@ -375,7 +441,7 @@ process.exit(0);
     initRepo(foreignRepo);
     const foreignClaim = makeClaim("55555555-2222-4333-8444-555555555555", foreignRepo, true);
     const foreignWorkdir = createWorkdir(foreignClaim, dataDir);
-    const foreignAttempt = cleanupOwnedWorkdir({
+    const foreignAttempt = await cleanupOwnedWorkdir({
       worktreePath: foreignWorkdir.worktreePath,
       repoPath: repoDir,
       branch: foreignWorkdir.branch,
@@ -392,7 +458,7 @@ process.exit(0);
     writeFileSync(join(victimDir, "keep.txt"), "keep", "utf8");
     const symlinkPath = join(rootDir, "task-66666666");
     symlinkSync(victimDir, symlinkPath);
-    const symlinkAttempt = cleanupOwnedWorkdir({
+    const symlinkAttempt = await cleanupOwnedWorkdir({
       worktreePath: symlinkPath,
       repoPath: repoDir,
       branch: "task/66666666-2222-4333-8444-555555555555",
@@ -411,7 +477,7 @@ process.exit(0);
     const traversalWorkdir = createWorkdir(traversalClaim, dataDir);
     const escapedTarget = join(rootDir, traversalClaim.task.id.slice(0, 8));
     writeFileSync(escapedTarget, traversalWorkdir.worktreePath, "utf8");
-    const traversalAttempt = cleanupOwnedWorkdir({
+    const traversalAttempt = await cleanupOwnedWorkdir({
       worktreePath: traversalWorkdir.worktreePath,
       repoPath: repoDir,
       branch: traversalWorkdir.branch,
@@ -497,10 +563,22 @@ process.exit(0);
     mkdirSync(unrelatedDir, { recursive: true });
     writeFileSync(join(unrelatedDir, "notes.txt"), "do not touch\n", "utf8");
 
+    // B runs until the stop file appears (15 s hard cap), so its lifetime does not
+    // rest on a fixed duration the assertions race against.
+    const bStopFile = join(rootDir, "b-stop");
     const slowCli = join(rootDir, "cli-slow.mjs");
     writeFileSync(
       slowCli,
-      "#!/usr/bin/env node\nsetTimeout(() => process.exit(0), 300);\n",
+      `#!/usr/bin/env node
+import { existsSync } from "node:fs";
+const startedAt = Date.now();
+const timer = setInterval(() => {
+  if (existsSync(${JSON.stringify(bStopFile)}) || Date.now() - startedAt > 15000) {
+    clearInterval(timer);
+    process.exit(0);
+  }
+}, 10);
+`,
       { mode: 0o755 },
     );
 
@@ -528,16 +606,21 @@ process.exit(0);
       "sess-a",
     );
 
-    // Wait for A to finish while B is still running.
+    // Wait for A to finish while B is still running. A's status leaves `running` before
+    // its asynchronous removal ends, so also wait until the cleanup result is stored.
     const deadline = Date.now() + 2000;
-    while (sessionA.status === "running" && Date.now() < deadline) {
+    while ((sessionA.status === "running" || sessionA.worktreeCleanup === undefined) && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 15));
     }
     await new Promise((resolve) => setTimeout(resolve, 25));
 
-    expect(existsSync(sessionA.workdir)).toBe(false);
-    expect(existsSync(sessionB.workdir)).toBe(true);
-    expect(existsSync(join(unrelatedDir, "notes.txt"))).toBe(true);
+    try {
+      expect(existsSync(sessionA.workdir)).toBe(false);
+      expect(existsSync(sessionB.workdir)).toBe(true);
+      expect(existsSync(join(unrelatedDir, "notes.txt"))).toBe(true);
+    } finally {
+      writeFileSync(bStopFile, "stop\n");
+    }
 
     await waitForIdle(manager);
     expect(existsSync(sessionB.workdir)).toBe(false);
@@ -556,16 +639,91 @@ process.exit(0);
     expect(existsSync(failedSession.workdir)).toBe(true);
   });
 
-  it("preserves Windows drive and UNC paths with platform diagnostic and keeps POSIX mismatch message", () => {
+  it("preserves Windows drive and UNC paths with platform diagnostic and keeps POSIX mismatch message", async () => {
     const base = { branch: "task/abcdef12-2222-4333-8444-555555555555", taskId: "abcdef12-2222-4333-8444-555555555555", dataDir };
     for (const [worktreePath, repoPath, habitatId] of [["C:\\Users\\name\\repo\\task-abcdef12", repoDir, "habitat-1"], ["C:\\Users\\name\\repo\\task-abcdef12", repoDir, "../.."], [join(rootDir, "task-abcdef12"), "C:\\Users\\name\\repo", "habitat-1"], ["\\\\fileserver\\share\\repo\\task-abcdef12", repoDir, "habitat-1"]]) {
-      const res = cleanupOwnedWorkdir({ ...base, worktreePath, repoPath, habitatId });
+      const res = await cleanupOwnedWorkdir({ ...base, worktreePath, repoPath, habitatId });
       expect(res).toMatchObject({ outcome: "preserved", reason: "unverified_ownership" });
       expect(res.message).toMatch(/must be an absolute path starting with '\/'.*native Windows paths are not supported/);
     }
     for (const [worktreePath, expected] of [[join(rootDir, "task-99999999"), "path does not match task workspace"], ["relative/task-abcdef12", "invalid workspace descriptor"]]) {
-      expect(cleanupOwnedWorkdir({ ...base, habitatId: "habitat-1", worktreePath, repoPath: repoDir })).toMatchObject({ outcome: "preserved", reason: "unverified_ownership", message: expect.stringContaining(expected) });
+      expect(await cleanupOwnedWorkdir({ ...base, habitatId: "habitat-1", worktreePath, repoPath: repoDir })).toMatchObject({ outcome: "preserved", reason: "unverified_ownership", message: expect.stringContaining(expected) });
     }
     expect(existsSync(repoDir)).toBe(true);
+  });
+
+  async function expectTimerFiresDuring(mode: "delay-status" | "delay-remove", taskId: string) {
+    const { input, worktreePath } = ownedWorkspace(taskId);
+    const restore = installGitWrapper(mode);
+    try {
+      let timerFiredAt = -1;
+      const startedAt = performance.now();
+      const timer = setTimeout(() => { timerFiredAt = performance.now() - startedAt; }, 50);
+      const result = await cleanupOwnedWorkdir(input);
+      const firedBeforeAnswer = timerFiredAt >= 0;
+      clearTimeout(timer);
+      expect(firedBeforeAnswer).toBe(true);
+      expect(timerFiredAt).toBeLessThan(200);
+      expect(result).toMatchObject({ outcome: "removed", reason: "cleaned" });
+      expect(existsSync(worktreePath)).toBe(false);
+    } finally {
+      restore();
+    }
+  }
+
+  it("lets a 50 ms timer fire while `git status` sleeps 300 ms", async () => {
+    await expectTimerFiresDuring("delay-status", "abababab-2222-4333-8444-555555555555");
+  });
+
+  it("lets a 50 ms timer fire while `worktree remove` sleeps 300 ms", async () => {
+    await expectTimerFiresDuring("delay-remove", "cdcdcdcd-2222-4333-8444-555555555555");
+  });
+
+  it("answers failed with today's reason and message when `worktree remove` exits 1, worktree still there", async () => {
+    const { input, worktreePath } = ownedWorkspace("cccccccc-2222-4333-8444-555555555555");
+    const restore = installGitWrapper("fail");
+    try {
+      const result = await cleanupOwnedWorkdir(input);
+      expect(result).toMatchObject({ outcome: "failed", reason: "remove_failed", message: expect.stringContaining("Worktree cleanup failed") });
+      expect(result.message).toContain("forced remove failure");
+      expect(existsSync(worktreePath)).toBe(true);
+    } finally {
+      restore();
+    }
+  });
+
+  async function cleanupWithLinkSwap(swapAt: "open" | "second-lstat", taskId: string) {
+    const wt = createWorkdir(makeClaim(taskId, repoDir, true), dataDir);
+    const linkPath = join(dataDir, "workspaces", "habitat-1", taskId.slice(0, 8));
+    const before = lstatSync(linkPath);
+    linkSwap.linkPath = linkPath; linkSwap.content = wt.worktreePath; linkSwap.swapAt = swapAt; linkSwap.linkLstats = 0;
+    const result = await cleanupOwnedWorkdir({ worktreePath: wt.worktreePath, repoPath: repoDir, branch: wt.branch, habitatId: "habitat-1", taskId, dataDir });
+    const after = existsSync(linkPath) ? lstatSync(linkPath) : null;
+    return { result, linkPath, before, after, worktreePath: wt.worktreePath };
+  }
+
+  it("keeps the link when it is swapped for a new same-content file before the handle is opened", async () => {
+    const { result, linkPath, before, after, worktreePath } = await cleanupWithLinkSwap("open", "dddddddd-2222-4333-8444-555555555555");
+    expect(result).toMatchObject({ outcome: "removed", reason: "cleaned" });
+    expect(after).not.toBeNull();
+    expect([after!.ino, after!.dev]).not.toEqual([before.ino, before.dev]);
+    expect(readFileSync(linkPath, "utf8")).toBe(worktreePath);
+  });
+
+  it("keeps the link when it is swapped for a new same-content file before the second identity check", async () => {
+    const { result, linkPath, before, after, worktreePath } = await cleanupWithLinkSwap("second-lstat", "eeeeeeee-2222-4333-8444-555555555555");
+    expect(result).toMatchObject({ outcome: "removed", reason: "cleaned" });
+    expect(after).not.toBeNull();
+    expect([after!.ino, after!.dev]).not.toEqual([before.ino, before.dev]);
+    expect(readFileSync(linkPath, "utf8")).toBe(worktreePath);
+  });
+
+  it("keeps a link whose content names another path while reporting removed", async () => {
+    const wt = createWorkdir(makeClaim("ffffffff-2222-4333-8444-555555555555", repoDir, true), dataDir);
+    const linkPath = join(dataDir, "workspaces", "habitat-1", "ffffffff");
+    writeFileSync(linkPath, "/somewhere/else\n");
+    const result = await cleanupOwnedWorkdir({ worktreePath: wt.worktreePath, repoPath: repoDir, branch: wt.branch, habitatId: "habitat-1", taskId: "ffffffff-2222-4333-8444-555555555555", dataDir });
+    expect(result).toMatchObject({ outcome: "removed", reason: "cleaned" });
+    expect(readFileSync(linkPath, "utf8")).toBe("/somewhere/else\n");
   });
 });
