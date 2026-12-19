@@ -320,6 +320,21 @@ describe("CreateTaskForm", () => {
     });
   });
 
+  describe("Mission picker eligibility", () => {
+    it.each(["not_started", "in_progress", "review"] as const)("offers a %s Mission", (status) => {
+      render(<CreateTaskForm {...defaultProps} missionId={undefined} missions={[{ id: "m1", title: "Eligible Mission", status }]} />, { wrapper: createTestWrapper() });
+      const selector = screen.getByLabelText("Mission *") as HTMLSelectElement;
+      expect([...selector.options].map((o) => o.textContent)).toEqual(["Choose a Mission", "Eligible Mission"]);
+    });
+
+    it("offers no Mission and explains why when every Mission is terminal", () => {
+      render(<CreateTaskForm {...defaultProps} missionId={undefined} missions={[{ id: "m1", title: "Done Mission", status: "done" }, { id: "m2", title: "Failed Mission", status: "failed" }]} />, { wrapper: createTestWrapper() });
+      const selector = screen.getByLabelText("Mission *") as HTMLSelectElement;
+      expect([...selector.options].map((o) => o.textContent)).toEqual(["No eligible Missions"]);
+      expect(screen.getByText(/No Mission can accept a Task/)).toBeTruthy();
+    });
+  });
+
   describe("publication recovery outcomes", () => {
     it("keeps created_unassigned open with the failure reason and assignment retry", async () => {
       mockPublishTask.mockResolvedValue({

@@ -36,7 +36,7 @@ export type {
 } from "./audit.js";
 
 export type { MissionStatus, MissionEventAction } from "./mission.js";
-export { MISSION_EVENT_ACTIONS } from "./mission.js";
+export { ACTIVE_MISSION_STATUSES, MISSION_EVENT_ACTIONS } from "./mission.js";
 export type {
   Mission,
   MissionWithProgress,
