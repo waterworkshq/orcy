@@ -21,7 +21,7 @@ Two problems emerge from that model once deletion and low-signal windows are con
 1. **Page coverage** — a wiki page exists covering a time window `[from, to]`. The page is the authored content; its coverage window advances the watermark.
 2. **No-update-needed marker** — an orcy has evaluated a time window and adjudicated that no wiki page is warranted (low signal, already covered elsewhere, duplicate of an existing page, erroneous). The marker is the authored decision *not* to write; it advances the watermark without producing a page.
 
-The watermark per habitat = `MAX(coverage_to)` across all coverage records (pages + markers).
+The watermark per habitat = the `coverage_to` of the latest instant across all coverage records (pages + markers), however each value is spelled; a value that is not a time does not count.
 
 **Deletion is two-mode, chosen by the deleting orcy:**
 
@@ -53,7 +53,7 @@ CREATE INDEX idx_wiki_coverage_page    ON wiki_coverage_markers(page_id);
 CREATE INDEX idx_wiki_coverage_type    ON wiki_coverage_markers(habitat_id, marker_type);
 ```
 
-The per-habitat watermark query: `SELECT MAX(coverage_to) FROM wiki_coverage_markers WHERE habitat_id = ?`.
+The per-habitat watermark query (the `CASE` gives a compact `±HHMM` offset its colon back before `julianday`, exactly what the TypeScript-side `storedDeadlineJulianday` helper emits): `SELECT coverage_to FROM (SELECT coverage_to, julianday(CASE WHEN substr(coverage_to, -5, 1) IN ('+', '-') AND substr(coverage_to, -4) NOT GLOB '*[^0-9]*' THEN substr(coverage_to, 1, length(coverage_to) - 2) || ':' || substr(coverage_to, -2) ELSE coverage_to END) AS jd FROM wiki_coverage_markers WHERE habitat_id = ?) WHERE jd IS NOT NULL ORDER BY jd DESC LIMIT 1`.
 
 On page create (first version saved with `status='published'`, or on publish transition): a `marker_type='page'` row is inserted with the page's coverage window. The coverage window is derived from the primitives the page cites (min/max `updated_at` of linked primitives) or, failing that, from the authoring-context chunk bounds that produced it.
 
@@ -85,7 +85,7 @@ On delete + no-update: before deleting the page, insert a `marker_type='no_updat
 ## Consequences
 
 - One new table `wiki_coverage_markers` ships in `0035_wiki.sql` alongside the three wiki tables and the FTS5 virtual table.
-- `wikiSchedulerService` (Q1c) owns the watermark query and the targeting rule for what window each cadence run evaluates (everything after `MAX(coverage_to)` for the habitat, up to `now`, chunked).
+- `wikiSchedulerService` (Q1c) owns the watermark query and the targeting rule for what window each cadence run evaluates (everything after the per-habitat watermark, up to `now`, chunked).
 - Page publish transition inserts a page-type coverage marker with a window derived from cited primitives or authoring-context chunk bounds. Implementation detail for ARCHITECTURE.md.
 - Delete route accepts an optional body field (e.g. `stayGone: boolean` or `reason: string` indicating no-update intent) that controls whether a no-update marker is posted before the page row is deleted.
 - A new MCP action `mark_no_update_needed` joins the `orcy_wiki` tool's action list (Q3a), letting agents post markers during authoring or deletion. The 11 actions become 12.

@@ -516,6 +516,37 @@ describe("wikiService.updatePageMetadata", () => {
     expect(marker.reason).toBe("low signal");
   });
 
+  it("postNoUpdateNeeded stores an offset window as UTC ISO naming the same instants", () => {
+    const { habitat } = setupHabitat();
+    const marker = wikiService.postNoUpdateNeeded(
+      habitat.id,
+      { from: "2026-01-01T05:30:00+05:30", to: "2026-01-01T07:30:00+05:30" },
+      "human-1",
+    );
+    expect(marker.coverageFrom).toBe("2026-01-01T00:00:00.000Z");
+    expect(marker.coverageTo).toBe("2026-01-01T02:00:00.000Z");
+    expect(Date.parse(marker.coverageFrom)).toBe(Date.parse("2026-01-01T05:30:00+05:30"));
+    expect(Date.parse(marker.coverageTo)).toBe(Date.parse("2026-01-01T07:30:00+05:30"));
+  });
+
+  it("postNoUpdateNeeded reads a zone-less space-format bound as UTC, not process-local time", () => {
+    const originalTz = process.env.TZ;
+    process.env.TZ = "Asia/Kolkata";
+    try {
+      const { habitat } = setupHabitat();
+      const marker = wikiService.postNoUpdateNeeded(
+        habitat.id,
+        { from: "2026-01-01 01:30:00", to: "2026-01-01T02:00:00.000Z" },
+        "human-1",
+      );
+      expect(marker.coverageFrom).toBe("2026-01-01T01:30:00.000Z");
+      expect(marker.coverageTo).toBe("2026-01-01T02:00:00.000Z");
+    } finally {
+      if (originalTz === undefined) delete process.env.TZ;
+      else process.env.TZ = originalTz;
+    }
+  });
+
   it("updates tags and lastUpdatedBy without touching title or content", () => {
     const { habitat } = setupHabitat();
     const page = wikiService.createPage(habitat.id, { title: "P", content: "body" }, "human-1");

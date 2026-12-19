@@ -625,6 +625,39 @@ describe("wikiCoverage repo", () => {
       });
       expect(wikiCoverageRepo.getWatermark(habitat.id)).toBe("2025-01-15T00:00:00.000Z");
     });
+
+    it("chooses by instant across formats and ignores a non-time value", () => {
+      const { habitat } = setupHabitat();
+      const marker = (coverageTo: string) =>
+        wikiCoverageRepo.create({
+          habitatId: habitat.id,
+          coverageFrom: "2025-12-31T00:00:00.000Z",
+          coverageTo,
+          markerType: "no_update_needed",
+          createdBy: "human-1",
+        });
+      // 2026-01-01T05:30:00+05:30 is midnight UTC; the Z row is two hours later.
+      marker("2026-01-01T05:30:00+05:30");
+      marker("2026-01-01T02:00:00Z");
+      marker("not-a-time");
+      expect(wikiCoverageRepo.getWatermark(habitat.id)).toBe("2026-01-01T02:00:00Z");
+    });
+
+    it("counts a compact-offset coverage_to by its instant", () => {
+      const { habitat } = setupHabitat();
+      const marker = (coverageTo: string) =>
+        wikiCoverageRepo.create({
+          habitatId: habitat.id,
+          coverageFrom: "2025-12-31T00:00:00.000Z",
+          coverageTo,
+          markerType: "no_update_needed",
+          createdBy: "human-1",
+        });
+      // 07:30 at +0530 is 02:00 UTC, later than the 01:00Z marker.
+      marker("2026-01-01T01:00:00Z");
+      marker("2026-01-01T07:30:00+0530");
+      expect(wikiCoverageRepo.getWatermark(habitat.id)).toBe("2026-01-01T07:30:00+0530");
+    });
   });
 
   describe("replacePageMarkersWithNoUpdate", () => {

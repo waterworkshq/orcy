@@ -21,6 +21,7 @@ import {
   wikiPageLinks,
   wikiCoverageMarkers,
   pulses,
+  projectInsights,
 } from "../db/schema/index.js";
 import {
   reserveScheduledOccurrence,
@@ -105,6 +106,63 @@ describe("wikiSchedulerService.getCoverageGap", () => {
     const { habitat } = setupHabitat();
     const gap = scheduler.getCoverageGap(habitat.id);
     expect(gap.from).toBe(gap.to);
+  });
+
+  const insertPulse = (habitatId: string, id: string, createdAt: string) =>
+    getDb()
+      .insert(pulses)
+      .values({
+        id, habitatId, scope: "habitat", fromType: "human", fromId: "h-1",
+        signalType: "context", subject: "x", body: "x", metadata: {}, createdAt,
+        pinned: 0, isAuto: false,
+      })
+      .run();
+  const insertInsight = (habitatId: string, createdAt: string) =>
+    getDb()
+      .insert(projectInsights)
+      .values({
+        id: "i-early", habitatId, signalType: "context", subject: "x", body: "x",
+        relevanceTags: [], promotedBy: "human-1", promotedAt: createdAt, createdAt,
+      })
+      .run();
+
+  it("chooses the gap lower bound by instant across formats, ignoring a non-time value", () => {
+    const { habitat } = setupHabitat();
+    getDb().delete(projectInsights).run();
+    // Space-format pulse at 01:30 UTC sorts before the ISO insight as text,
+    // but the insight at 01:00 UTC is the earlier instant.
+    insertPulse(habitat.id, "p-space", "2026-01-01 01:30:00");
+    insertPulse(habitat.id, "p-bad", "not-a-time");
+    insertInsight(habitat.id, "2026-01-01T01:00:00.000Z");
+    expect(scheduler.getCoverageGap(habitat.id).from).toBe("2026-01-01T01:00:00.000Z");
+  });
+
+  it("returns a space-format earliest pulse as UTC ISO text, past a non-time row in its table", () => {
+    const { habitat } = setupHabitat();
+    getDb().delete(projectInsights).run();
+    insertPulse(habitat.id, "p-bad", "not-a-time");
+    insertPulse(habitat.id, "p-space", "2026-01-01 00:45:00");
+    insertInsight(habitat.id, "2026-01-01T01:00:00.000Z");
+    const { from } = scheduler.getCoverageGap(habitat.id);
+    expect(from).toBe("2026-01-01T00:45:00.000Z");
+    expect(Date.parse(from)).toBe(Date.UTC(2026, 0, 1, 0, 45));
+  });
+
+  it("counts a compact-offset pulse by its instant and returns it as UTC ISO", () => {
+    const { habitat } = setupHabitat();
+    getDb().delete(projectInsights).run();
+    // 05:45 at +0530 is 00:15 UTC, earlier than the 01:00Z insight.
+    insertPulse(habitat.id, "p-compact", "2026-01-01T05:45:00+0530");
+    insertInsight(habitat.id, "2026-01-01T01:00:00.000Z");
+    expect(scheduler.getCoverageGap(habitat.id).from).toBe("2026-01-01T00:15:00.000Z");
+  });
+
+  it("keeps the Z-only gap lower bound (control)", () => {
+    const { habitat } = setupHabitat();
+    getDb().delete(projectInsights).run();
+    insertPulse(habitat.id, "p-late", "2026-01-01T02:00:00.000Z");
+    insertInsight(habitat.id, "2026-01-01T01:00:00.000Z");
+    expect(scheduler.getCoverageGap(habitat.id).from).toBe("2026-01-01T01:00:00.000Z");
   });
 });
 
