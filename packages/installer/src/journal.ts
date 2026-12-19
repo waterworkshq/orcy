@@ -3,7 +3,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { ORCY_PATHS } from "@orcy/shared";
 import {
-  readManifest,
+  readManifestForJournalRecovery,
   writeManifest,
   mergeEntryFields,
   type Manifest,
@@ -274,11 +274,12 @@ export function addJournalComponent(name: string): void {
  */
 export function commitJournal(): Manifest | null {
   const j = readJournal();
-  if (!j) return readManifest();
+  if (!j) return readManifestForJournalRecovery();
   // Merge with the existing committed manifest: a re-install may skip some
   // steps (e.g. agent already registered → no credentials record). Those prior
   // entries must survive — the manifest is the full ledger, not just this run.
-  const committed = readManifest();
+  // Recovery-only read: commitJournal keeps its pre-strict reading behaviour.
+  const committed = readManifestForJournalRecovery();
   const priorFiles = committed?.files ?? [];
   const priorComponents = committed?.components ?? [];
   const journalFiles = j.steps.filter((s) => s.status === "done").map(toManifestEntry);

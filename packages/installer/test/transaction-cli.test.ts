@@ -95,6 +95,34 @@ function busy(result: Awaited<ReturnType<typeof start>["result"]>) {
 
 const snapshot = (files: string[]) => files.map((file) => fs.readFileSync(file));
 
+const brokenManifests: Array<[string, string]> = [
+  ["not-json", "{"],
+  ["files-object", JSON.stringify({ version: 1, installedAt: "2026-01-01", components: [], files: {} })],
+  ["array-root", "[]"],
+];
+const manifestCommands: Array<[string, string[]]> = [
+  ["update", ["update"]],
+  ["list", ["list"]],
+  ["verify", ["verify"]],
+  ["uninstall", ["uninstall", "--yes"]],
+];
+for (const [shape, content] of brokenManifests) {
+  for (const [name, args] of manifestCommands) {
+    it(`refuses ${name} on a ${shape} manifest: exit 1, path and advice, no stack, bytes unchanged`, async () => {
+      const s = scenario(`malformed-${name}-${shape}`);
+      fs.mkdirSync(s.orcy, { recursive: true });
+      const file = path.join(s.orcy, "install-manifest.json");
+      fs.writeFileSync(file, content);
+      const r = await start(s.home, args).result;
+      expect(r.code, r.output).toBe(1);
+      expect(r.output).toContain(file);
+      expect(r.output).toMatch(/repair or remove/i);
+      expect(r.output).not.toMatch(/\n\s+at\s/);
+      expect(fs.readFileSync(file, "utf8")).toBe(content);
+    }, 20_000);
+  }
+}
+
 it("keeps a competing wizard out while update finalizes a committed journal", async () => {
   const s = scenario("committed-leftover");
   const interrupted = await start(s.home, install, "1.0.0", "fail-unlink").result;

@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import { ORCY_PATHS } from "@orcy/shared";
 import { journalExists, recordStep, addJournalComponent } from "./journal.js";
 import { atomicWriteJson } from "./atomic-write.js";
+import { describeManifestIssue, inspectLedgerFile } from "./ledger-validation.js";
 
 const MANIFEST_PATH = path.join(ORCY_PATHS.home, "install-manifest.json");
 
@@ -45,7 +46,49 @@ export interface Manifest {
   intent?: InstallIntent;
 }
 
+/**
+ * The install manifest exists but cannot be used: unreadable, not JSON, or
+ * not shaped like a manifest. Carries the path and the first problem found so
+ * command layers can refuse with guidance instead of a stack trace. Nothing
+ * is written before this is thrown; the file is left byte for byte unchanged.
+ */
+export class MalformedManifestError extends Error {
+  readonly manifestPath: string;
+  readonly reason: string;
+  constructor(manifestPath: string, reason: string) {
+    super(
+      `Malformed or unreadable install manifest at ${manifestPath}: ${reason}. ` +
+        "Inspect and back up the manifest, repair or remove it manually, then re-run. Nothing was changed.",
+    );
+    this.name = "MalformedManifestError";
+    this.manifestPath = manifestPath;
+    this.reason = reason;
+  }
+}
+
+/**
+ * The one strict manifest reader. Absent still reads as `null`; a present but
+ * unreadable, non-JSON or structurally invalid file throws
+ * {@link MalformedManifestError} instead of masquerading as absent or
+ * crashing a caller that iterates `files`/`components`.
+ */
 export function readManifest(): Manifest | null {
+  const inspected = inspectLedgerFile(MANIFEST_PATH);
+  if (inspected.status === "missing") return null;
+  if (inspected.status === "error") {
+    throw new MalformedManifestError(MANIFEST_PATH, inspected.reason);
+  }
+  const issue = describeManifestIssue(inspected.data);
+  if (issue !== null) throw new MalformedManifestError(MANIFEST_PATH, issue);
+  return inspected.data as Manifest;
+}
+
+/**
+ * Journal-recovery-only permissive reader: exactly the pre-strict behaviour
+ * (any parsed JSON, `null` on any failure). Used solely by `commitJournal`,
+ * whose recovery semantics must not change; ordinary readers must not use it.
+ */
+export function readManifestForJournalRecovery(): Manifest | null {
   try {
     return JSON.parse(fs.readFileSync(MANIFEST_PATH, "utf-8"));
   } catch {

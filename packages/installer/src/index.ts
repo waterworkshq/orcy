@@ -7,6 +7,20 @@ import { updateInstall, uninstallAll, listInstall, serviceStatus } from "./lifec
 import { installService, stopService, uninstallManagedService } from "./service-installer.js";
 import { verify } from "./verify.js";
 import { shellQuote } from "./shell-quote.js";
+import { MalformedManifestError } from "./manifest.js";
+
+/**
+ * Map a typed malformed-manifest refusal to one short message and exit 1 —
+ * the path and the advice, no stack trace. Returns true when handled.
+ */
+function reportMalformedManifest(err: unknown): boolean {
+  if (typeof MalformedManifestError === "function" && err instanceof MalformedManifestError) {
+    console.error(err.message);
+    process.exitCode = 1;
+    return true;
+  }
+  return false;
+}
 
 function parseYesArgs(args: string[]): Record<string, string> {
   const opts: Record<string, string> = {};
@@ -40,8 +54,12 @@ program
  * after the uninstall command's pattern. Never `process.exit` mid-run.
  */
 export async function runUpdateCommand(): Promise<void> {
-  const ctx = getContext();
-  if (!(await updateInstall(ctx))) process.exitCode = 1;
+  try {
+    const ctx = getContext();
+    if (!(await updateInstall(ctx))) process.exitCode = 1;
+  } catch (err) {
+    if (!reportMalformedManifest(err)) throw err;
+  }
 }
 
 program
@@ -55,18 +73,22 @@ program
  * exit 1. Successful uninstall, including the unreachable-API case, exits 0.
  */
 export async function runUninstallCommand(opts: { yes?: boolean; purge?: boolean }): Promise<void> {
-  const ctx = getContext();
-  if (!opts.yes) {
-    const { confirm } = await import("@clack/prompts");
-    const confirmed = await confirm({ message: "Remove all orcy components?" });
-    if (confirmed !== true) {
-      console.log("Aborted");
-      return;
+  try {
+    const ctx = getContext();
+    if (!opts.yes) {
+      const { confirm } = await import("@clack/prompts");
+      const confirmed = await confirm({ message: "Remove all orcy components?" });
+      if (confirmed !== true) {
+        console.log("Aborted");
+        return;
+      }
     }
-  }
-  const outcome = await uninstallAll(ctx, { purge: opts.purge ?? false, yes: opts.yes ?? false });
-  if (outcome.agentDeletion === "blocked" || outcome.hadFailure) {
-    process.exitCode = 1;
+    const outcome = await uninstallAll(ctx, { purge: opts.purge ?? false, yes: opts.yes ?? false });
+    if (outcome.agentDeletion === "blocked" || outcome.hadFailure) {
+      process.exitCode = 1;
+    }
+  } catch (err) {
+    if (!reportMalformedManifest(err)) throw err;
   }
 }
 
@@ -83,15 +105,23 @@ program
   .command("list")
   .description("Show installed components and files")
   .action(() => {
-    listInstall(getContext());
+    try {
+      listInstall(getContext());
+    } catch (err) {
+      if (!reportMalformedManifest(err)) throw err;
+    }
   });
 
 program
   .command("verify")
   .description("Audit installation consistency")
   .action(() => {
-    const r = verify(getContext());
-    process.exitCode = r.ok ? 0 : 1;
+    try {
+      const r = verify(getContext());
+      process.exitCode = r.ok ? 0 : 1;
+    } catch (err) {
+      if (!reportMalformedManifest(err)) throw err;
+    }
   });
 
 const service = program.command("service").description("Manage the API systemd/launchd service");
