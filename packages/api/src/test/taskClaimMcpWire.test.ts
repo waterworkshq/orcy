@@ -197,9 +197,13 @@ async function startLookupFaultProxy(): Promise<LookupFaultProxy> {
       },
     );
     upstream.on("error", (err) => {
+      if (res.headersSent) {
+        if (!res.writableEnded) res.destroy();
+        return;
+      }
       record("api", undefined, (err as NodeJS.ErrnoException).code ?? "transport-error");
-      if (!res.headersSent) res.writeHead(502, { "content-type": "application/json" });
-      if (!res.writableEnded) res.end(JSON.stringify({ error: "Proxy upstream unavailable" }));
+      res.writeHead(502, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "Proxy upstream unavailable" }));
     });
     req.pipe(upstream);
   });
