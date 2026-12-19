@@ -60,6 +60,7 @@ describe("wiki cadence transaction write lock (issue #997)", () => {
     expect(next?.scheduledTaskId).not.toBe(initialScheduleId);
     expect(scheduledTaskRepo.getScheduledTaskById(initialScheduleId)).toBeNull();
     expect(scheduledTaskRepo.getScheduledTaskById(next!.scheduledTaskId!)).not.toBeNull();
+    expect(habitatRepo.getHabitatById(habitatId)?.wikiSettings?.scheduledTaskId).toBe(next!.scheduledTaskId!);
   });
 
   it("disableCadence opens its turn-off transaction with behavior: immediate", () => {
@@ -69,7 +70,7 @@ describe("wiki cadence transaction write lock (issue #997)", () => {
 
     expect(txOptions, "disableCadence must open one transaction").toHaveLength(1);
     expect(txOptions[0]?.behavior, 'disableCadence must open its transaction with { behavior: "immediate" }').toBe("immediate");
-    expect(habitatRepo.getHabitatById(habitatId)?.wikiSettings ?? null).toBeNull();
+    expect(habitatRepo.getHabitatById(habitatId)?.wikiSettings).toBeNull();
     expect(scheduledTaskRepo.getScheduledTaskById(initialScheduleId)).toBeNull();
   });
 });
