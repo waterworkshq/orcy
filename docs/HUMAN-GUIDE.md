@@ -743,7 +743,7 @@ The daemon handles execution. You still:
 ### Session Lifecycle
 
 Sessions are isolated per task. Each session gets:
-- A fresh git worktree on a new branch, named `task-<id>` beside the repository
+- A fresh git worktree on a new branch beside the repository, in `task-<first 8 chars of the task id>`
 - MCP config injected with the managed agent's API key
 - The CLI's native task prompt (task title + description)
 
