@@ -439,7 +439,10 @@ describe("Presence containment — session ownership binding", () => {
       payload: { sessionId: "sess-alice", habitatId, viewingTaskId: "task-42" },
     });
     expect(heartbeatRes.statusCode).toBe(200);
+    expect(heartbeatRes.json()).toMatchObject({ success: true, registered: true });
     expect(getHabitatPresence(habitatId)[0].viewingTaskId).toBe("task-42");
+    await joinAs("human-1", "alice", "sess-alice", habitatId);
+    expect(getHabitatPresence(habitatId)).toHaveLength(1);
 
     const leaveRes = await app!.inject({
       method: "POST",
@@ -463,6 +466,8 @@ describe("Presence containment — session ownership binding", () => {
       payload: { sessionId: "sess-ghost", habitatId },
     });
     expect(heartbeatRes.statusCode).toBe(200);
+    expect(heartbeatRes.json()).toMatchObject({ success: true, registered: false });
+    expect(getHabitatPresence(habitatId)).toHaveLength(0);
 
     const leaveRes = await app!.inject({
       method: "POST",
@@ -493,6 +498,14 @@ describe("Presence containment — session ownership binding", () => {
     } finally {
       vi.useRealTimers();
     }
+    const res = await app!.inject({
+      method: "POST",
+      url: "/sse/presence/heartbeat",
+      headers: { authorization: `Bearer ${makeToken("human-1", "alice")}` },
+      payload: { sessionId: "sess-abrupt", habitatId },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ success: true, registered: false });
   });
 });
 

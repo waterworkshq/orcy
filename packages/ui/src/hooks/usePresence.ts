@@ -14,25 +14,34 @@ function generateSessionId(): string {
 export function usePresence(habitatId: string | null | undefined) {
   const sessionIdRef = useRef<string>(generateSessionId());
   const heartbeatRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const currentHabitatRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!habitatId) return;
 
     const sessionId = sessionIdRef.current;
+    let active = true;
+    currentHabitatRef.current = habitatId;
 
-    api.presence.join({
-      sessionId,
-      habitatId,
-    }).catch(() => {});
+    const join = () => {
+      // A join still in flight at unmount/change must be undone once it lands,
+      // unless this Habitat is shown again, whose newer join owns the session.
+      void api.presence.join({ sessionId, habitatId }).catch(() => {}).then(() => {
+        if (currentHabitatRef.current !== habitatId) api.presence.leave({ sessionId, habitatId }).catch(() => {});
+      });
+    };
+
+    join();
 
     heartbeatRef.current = setInterval(() => {
-      api.presence.heartbeat({
-        sessionId,
-        habitatId,
+      api.presence.heartbeat({ sessionId, habitatId }).then((res) => {
+        if (active && res.registered === false) join();
       }).catch(() => {});
     }, 30_000);
 
     return () => {
+      active = false;
+      currentHabitatRef.current = null;
       if (heartbeatRef.current) clearInterval(heartbeatRef.current);
       api.presence.leave({ sessionId, habitatId }).catch(() => {});
     };
