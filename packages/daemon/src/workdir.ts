@@ -48,7 +48,9 @@ class GitTimeoutError extends Error {
   ) {
     super(
       budgetMs !== undefined
-        ? `git ${command} exceeded cleanup budget of ${budgetMs}ms (timed out after ${boundMs}ms)`
+        ? boundMs > 0
+          ? `git ${command} exceeded cleanup budget of ${budgetMs}ms (timed out after ${boundMs}ms)`
+          : `git ${command} exceeded cleanup budget of ${budgetMs}ms (no budget remaining)`
         : `git ${command} timed out after ${boundMs}ms`,
     );
     this.name = "GitTimeoutError";
