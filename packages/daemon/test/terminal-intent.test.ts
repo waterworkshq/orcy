@@ -162,24 +162,30 @@ describe("TerminalIntentLog", () => {
   });
 
   it("keeps live outcomes and gives up the rest at one start in one save", () => {
-    const old = new Date(START - TERMINAL_INTENT_RETENTION_MS - 1).toISOString();
-    const future = new Date(START + 3_600_000).toISOString();
+    const old = new Date(START - TERMINAL_INTENT_RETENTION_MS - 1).toISOString(), future = new Date(START + 3_600_000).toISOString();
     const expired = `${TERMINAL_INTENT_RETENTION_MS / 3_600_000} hours passed without an acknowledgement`;
     const dated = `its record is dated ${future}, more than 5 minutes after the daemon's clock (${recorded().recordedAt})`;
     writeFileSync(path(), JSON.stringify([stored("kept", recorded().recordedAt), stored("expired", old), stored("future", future), stored("kept-2", recorded().recordedAt)]));
     resetSaves();
     const intents = log();
-    expect(fsyncs.file).toBe(1);
-    expect(bothIds(intents)).toEqual([["kept", "kept-2"], ["kept", "kept-2"]]);
+    expect([fsyncs.file, ...bothIds(intents)]).toEqual([1, ["kept", "kept-2"], ["kept", "kept-2"]]);
     expect(messages("error")).toEqual([givenUpLine("expired", expired), givenUpLine("future", dated)]);
   });
 
   it("writes nothing at a start that gives up no outcome", () => {
-    writeFileSync(path(), JSON.stringify([stored("kept", recorded().recordedAt), stored("kept-2", recorded().recordedAt)]));
-    resetSaves();
+    writeFileSync(path(), JSON.stringify([stored("kept", recorded().recordedAt), stored("kept-2", recorded().recordedAt)])); resetSaves();
     const intents = log();
     expect([fsyncs.file, fsyncs.dir]).toEqual([0, 0]);
     expect(bothIds(intents)).toEqual([["kept", "kept-2"], ["kept", "kept-2"]]);
+  });
+
+  it("saves once when a start normalizes a record and gives up another", () => {
+    writeFileSync(path(), JSON.stringify([{ ...stored("kept", recorded().recordedAt), lastProgress: null }, stored("expired", new Date(START - TERMINAL_INTENT_RETENTION_MS - 1).toISOString())]));
+    const expired = `${TERMINAL_INTENT_RETENTION_MS / 3_600_000} hours passed without an acknowledgement`;
+    resetSaves();
+    const intents = log();
+    expect([fsyncs.file, fsyncs.dir]).toEqual([1, process.platform === "win32" ? 0 : 1]);
+    expect([intents.pending, file(), messages("error")]).toEqual([[{ sessionId: "kept", taskId: "task-kept", status: "completed", recordedAt: recorded().recordedAt }], intents.pending, [givenUpLine("expired", expired)]]);
   });
 
   it("keeps an outcome the API did not acknowledge and gives one up only on a final 4xx refusal", async () => {

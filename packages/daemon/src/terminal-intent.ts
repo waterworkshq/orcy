@@ -347,7 +347,6 @@ export class TerminalIntentLog {
     }
     // Whatever wrote the file, what is replayed from it is redacted and capped, and loses every id in the token's shape.
     this.intents = loaded.map((intent) => normalized(intent, replayedProgress(intent)));
-    if (JSON.stringify(this.intents) !== JSON.stringify(loaded)) this.save(this.intents);
     const givenUp: TerminalIntent[] = [];
     for (const intent of this.intents) {
       const reason = this.giveUpReason(intent);
@@ -355,10 +354,8 @@ export class TerminalIntentLog {
       givenUp.push(intent);
       this.reportGivenUp(intent, reason);
     }
-    if (givenUp.length > 0) {
-      this.intents = this.intents.filter((intent) => !givenUp.includes(intent));
-      this.saveRemoval();
-    }
+    if (givenUp.length > 0) this.intents = this.intents.filter((intent) => !givenUp.includes(intent));
+    if (JSON.stringify(this.intents) !== JSON.stringify(loaded)) this.saveRemoval();
   }
 
   /** Writes the whole record through a temporary file, forcing its mode and flushing it before publishing it, then flushes its directory. */
