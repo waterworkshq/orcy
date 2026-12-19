@@ -164,9 +164,12 @@ async function startLookupFaultProxy(upstreamUrl: string = baseUrl): Promise<Loo
   const server = http.createServer((req, res) => {
     const method = req.method ?? "";
     const route = (req.url ?? "").split("?")[0];
-    const record = (answeredBy: "proxy" | "api", status?: number, error?: string): void => {
-      proxy.records.push({ seq: ++proxy.recordSeq, method, route, answeredBy, ...(status !== undefined ? { status } : {}), ...(error ? { error } : {}) });
+    let apiRecord: ProxyRecord | undefined;
+    const record = (answeredBy: "proxy" | "api", status?: number, error?: string): ProxyRecord => {
+      const made: ProxyRecord = { seq: ++proxy.recordSeq, method, route, answeredBy, ...(status !== undefined ? { status } : {}), ...(error ? { error } : {}) };
+      proxy.records.push(made);
       if (proxy.records.length > 32) proxy.records.splice(0, proxy.records.length - 32);
+      return made;
     };
     if (req.method === "POST" && /^\/api\/tasks\/[^/]+\/start$/.test(req.url ?? "")) proxy.starts++;
     if (req.method === "POST" && /^\/api\/tasks\/[^/]+\/approve$/.test(req.url ?? "")) proxy.approvals++;
@@ -189,18 +192,20 @@ async function startLookupFaultProxy(upstreamUrl: string = baseUrl): Promise<Loo
       return;
     }
     const onUpstreamError = (err: Error): void => {
+      const code = (err as NodeJS.ErrnoException).code ?? "transport-error";
       if (res.headersSent) {
+        if (apiRecord) apiRecord.error = code;
         if (!res.writableEnded) res.destroy();
         return;
       }
-      record("api", undefined, (err as NodeJS.ErrnoException).code ?? "transport-error");
+      record("api", undefined, code);
       res.writeHead(502, { "content-type": "application/json" });
       res.end(JSON.stringify({ error: "Proxy upstream unavailable" }));
     };
     const upstream = http.request(
       { hostname, port: Number(port), method: req.method, path: req.url, headers: req.headers },
       (up) => {
-        record("api", up.statusCode ?? 502);
+        apiRecord = record("api", up.statusCode ?? 502);
         up.on("error", onUpstreamError);
         res.writeHead(up.statusCode ?? 502, up.headers);
         up.pipe(res);
@@ -1065,8 +1070,7 @@ describe("local MCP Task approval receipts — served MCP wire", () => {
       await expect(cut.text()).rejects.toThrow();
       expect(badProxy.records).toHaveLength(2);
       expect(badProxy.records[0]).toMatchObject({ answeredBy: "api", error: expect.any(String) });
-      expect(badProxy.records[1]).toMatchObject({ answeredBy: "api", status: 200 });
-      expect(badProxy.records[1]?.error).toBeUndefined();
+      expect(badProxy.records[1]).toMatchObject({ answeredBy: "api", status: 200, error: expect.any(String) });
     } finally {
       await badProxy.close();
       upstream.closeAllConnections();
