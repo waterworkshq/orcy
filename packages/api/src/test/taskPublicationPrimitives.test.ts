@@ -20,7 +20,7 @@
  * Rigorous failure-injection + full invariants are Phase 3 (claude harness).
  * See the T1 ticket § "Phase 2 grounding".
  */
-import { describe, expect, it, beforeEach, afterEach } from "vitest";
+import { describe, expect, it, beforeEach, afterEach, vi } from "vitest";
 import { closeDb, getDb, initTestDb } from "../db/index.js";
 import {
   taskCreationAttempts,
@@ -46,6 +46,9 @@ import {
   completeAttemptWithClient,
   type TaskPublicationDbClient,
 } from "../repositories/taskPublication.js";
+import { prepareTaskPublication } from "../services/taskPublicationPreparation.js";
+import { governTaskPublication } from "../services/taskPublicationGovernance.js";
+import { publishTaskWithClient } from "../services/taskPublicationCoordinator.js";
 
 let habitatId: string;
 let columnId: string;
@@ -181,6 +184,13 @@ describe("createTaskWithClient", () => {
 // ---------------------------------------------------------------------------
 
 describe("createTaskEventWithClient", () => {
+  const INSTANT = "2026-12-19T12:34:56.789Z";
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(INSTANT));
+  });
+  afterEach(() => vi.useRealTimers());
+
   it("inserts the initial created event on the passed client", () => {
     const db = getDb();
     const missionId = seedMission();
@@ -204,9 +214,36 @@ describe("createTaskEventWithClient", () => {
       expect(readBack).toHaveLength(1);
     });
 
-    expect(
-      getDb().select().from(taskEvents).where(eq(taskEvents.id, eventId[0])).all(),
-    ).toHaveLength(1);
+    const stored = getDb().select().from(taskEvents).where(eq(taskEvents.id, eventId[0])).all();
+    expect(stored).toHaveLength(1);
+    expect(stored[0].timestamp).toBe(INSTANT);
+    expect(stored[0].timestamp).not.toBe("(datetime('now'))");
+  });
+
+  it("publishes a cloned event with the pinned instant on the stored row and envelope", () => {
+    const db = getDb();
+    const missionId = seedMission();
+    const prepared = prepareTaskPublication({
+      habitatId, targetMissionId: missionId, title: "cloned-task",
+      actor: { type: "human", id: "user-1" }, auditSource: "rest_api",
+      causalContext: { root: { type: "request", id: "req-1" } },
+      initialEventAction: "cloned", cloneSourceTaskId: "clone-source",
+    });
+    if (prepared.outcome !== "prepared") throw new Error("prepare failed");
+    const attemptId = seedAttempt(db, "clone-instant");
+    governTaskPublication({ attemptId, tasks: [{ proposal: prepared.proposal, guard: prepared.guard }], db });
+    let outcome: ReturnType<typeof publishTaskWithClient> | undefined;
+    db.transaction((tx) => {
+      outcome = publishTaskWithClient(tx, { attemptId, proposal: prepared.proposal, guard: prepared.guard, dispatchPlan: [] });
+    });
+    if (outcome?.outcome !== "published") throw new Error("publish failed");
+    const eventId = outcome.publication.event.id;
+    const stored = db.select().from(taskEvents).where(eq(taskEvents.id, eventId)).all()[0];
+    expect(stored.action).toBe("cloned");
+    expect(stored.timestamp).toBe(INSTANT);
+    expect(stored.timestamp).not.toBe("(datetime('now'))");
+    const envelope = db.select().from(taskCreationEnvelopes).where(eq(taskCreationEnvelopes.eventId, eventId)).all()[0];
+    expect(envelope.occurredAt).toBe(INSTANT);
   });
 });
 
