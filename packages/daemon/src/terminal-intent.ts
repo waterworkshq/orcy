@@ -145,6 +145,8 @@ export class TerminalIntentLog {
   private readonly options: TerminalIntentOptions;
   private readonly now: () => number;
   private intents: TerminalIntent[] = [];
+  private flushDepth = 0;
+  private flushRemoved = false;
 
   constructor(dataDir: string, options: TerminalIntentOptions = {}, now: () => number = () => Date.now()) {
     this.options = options;
@@ -204,7 +206,7 @@ export class TerminalIntentLog {
     const intent = this.intents.find((candidate) => candidate.sessionId === sessionId);
     if (!intent) return false;
     this.intents = this.intents.filter((candidate) => candidate !== intent);
-    this.save(this.intents);
+    this.saveRemoval();
     // First accepted wins: a status the API already ended the session with is kept, the recorded one is not applied.
     if (typeof receipt !== "object" || receipt.status === intent.status) return false;
     this.report(
@@ -235,32 +237,41 @@ export class TerminalIntentLog {
   async flush(deliver: TerminalIntentDeliverer): Promise<string[]> {
     const pass = AbortSignal.timeout(TERMINAL_INTENT_PASS_TIMEOUT_MS);
     const unacknowledged: string[] = [];
-    // Each removal below installs a new list, so this pass walks the list as it was when it began.
-    for (const intent of this.intents) {
-      // Its own first attempt may have settled it while an earlier request was in flight.
-      if (!this.intents.includes(intent)) continue;
-      const reason = this.giveUpReason(intent);
-      if (reason) {
-        this.giveUp(intent, reason);
-        continue;
-      }
-      let receipt: SessionUpdateReceipt | void;
-      try {
-        receipt = await deliver(intent, AbortSignal.any([pass, AbortSignal.timeout(TERMINAL_INTENT_REQUEST_TIMEOUT_MS)]));
-      } catch (error) {
-        // The API will never take this outcome: keeping it would only lock the daemon out of starting.
-        if (isFinalRefusal(error)) {
-          this.giveUp(intent, `the API refused it with ${(error as { status: number }).status}`);
-        } else {
-          unacknowledged.push(intent.sessionId);
+    this.flushDepth++;
+    try {
+      // Each removal below installs a new list, so this pass walks the list as it was when it began.
+      for (const intent of this.intents) {
+        // Its own first attempt may have settled it while an earlier request was in flight.
+        if (!this.intents.includes(intent)) continue;
+        const reason = this.giveUpReason(intent);
+        if (reason) {
+          this.giveUp(intent, reason);
+          continue;
         }
-        continue;
+        let receipt: SessionUpdateReceipt | void;
+        try {
+          receipt = await deliver(intent, AbortSignal.any([pass, AbortSignal.timeout(TERMINAL_INTENT_REQUEST_TIMEOUT_MS)]));
+        } catch (error) {
+          // The API will never take this outcome: keeping it would only lock the daemon out of starting.
+          if (isFinalRefusal(error)) {
+            this.giveUp(intent, `the API refused it with ${(error as { status: number }).status}`);
+          } else {
+            unacknowledged.push(intent.sessionId);
+          }
+          continue;
+        }
+        if (!this.delivered(intent.sessionId, receipt)) {
+          this.report(
+            "info",
+            `Session outcome acknowledged: ${intent.status} for session ${intent.sessionId} (task ${intent.taskId}).`,
+          );
+        }
       }
-      if (!this.delivered(intent.sessionId, receipt)) {
-        this.report(
-          "info",
-          `Session outcome acknowledged: ${intent.status} for session ${intent.sessionId} (task ${intent.taskId}).`,
-        );
+    } finally {
+      this.flushDepth--;
+      if (this.flushDepth === 0 && this.flushRemoved) {
+        this.flushRemoved = false;
+        this.save(this.intents);
       }
     }
     return unacknowledged;
@@ -277,12 +288,21 @@ export class TerminalIntentLog {
   /** Forgets an outcome and says so. If the write fails it resurfaces at the next start and is given up again. */
   private giveUp(intent: TerminalIntent, why: string): void {
     this.intents = this.intents.filter((candidate) => candidate !== intent);
-    this.save(this.intents);
+    this.saveRemoval();
     this.report(
       "error",
       `Session outcome unresolved: ${intent.status} for session ${intent.sessionId} (task ${intent.taskId}) ` +
         `was given up because ${why}. The session stays as the API has it until the API's own recovery settles it.`,
     );
+  }
+
+  /** Saves a removal at once, unless a flush pass is running: the pass saves the list as it stands once, at its end. */
+  private saveRemoval(): void {
+    if (this.flushDepth > 0) {
+      this.flushRemoved = true;
+      return;
+    }
+    this.save(this.intents);
   }
 
   private load(): void {
