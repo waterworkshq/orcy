@@ -8,6 +8,7 @@ import { closeDb, getDb, initTestDb } from "../db/index.js";
 import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
 import { getJwtSecret } from "../middleware/jwt-verification.js";
 import * as habitatRepo from "../repositories/habitat.js";
+import * as scheduledTaskRepo from "../repositories/scheduledTask.js";
 import { sseBroadcaster } from "../sse/broadcaster.js";
 let app: HttpRuntimeHandle, habitatId: string, headers: { authorization: string };
 let seen: { habitatId: string; txDepth: number; cadence: unknown }[], txDepth: number;
@@ -81,6 +82,7 @@ describe("wiki cadence Habitat update publication", () => {
     expect(r.statusCode, r.body).toBe(500);
     expect(r.json().code, r.body).toBe("REPOSITORY_ERROR");
     expect(publishedHere()).toEqual([]); expect(storedCadence()).toEqual(before);
+    expect(scheduledTaskRepo.getScheduledTaskById(before!.scheduledTaskId!)).not.toBeNull();
   });
   it("a throwing habitat.updated publish on a committed cadence disable errors the call but the cleared cadence stays stored", async () => {
     await enableCadence(); observePublication(true);
