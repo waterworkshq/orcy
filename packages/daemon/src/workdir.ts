@@ -279,19 +279,20 @@ async function removeOwnedWorkspaceLinkAsync(workspace: OwnedWorktree): Promise<
       safeRealpathAsync(linkPath),
     ]);
     if (!realBase || !realLink || !realLink.startsWith(realBase + sep)) return;
-    // Read through one open handle and confirm it is the file lstat saw, so a
-    // swap between the check and the read cannot steer the comparison or rm.
+    // Read through one open handle and confirm it is the file lstat saw, then
+    // re-confirm the path still names that file immediately before unlinking
+    // it while the handle is still open, so a swap cannot steer the removal.
     const handle = await open(linkPath, "r");
-    let target = "";
     try {
       const openedStat = await handle.stat();
       if (openedStat.ino !== linkStat.ino || openedStat.dev !== linkStat.dev) return;
-      target = (await handle.readFile("utf-8")).trim();
+      const target = (await handle.readFile("utf-8")).trim();
+      if (target !== workspace.worktreePath) return;
+      const currentStat = await lstat(linkPath);
+      if (currentStat.isSymbolicLink() || currentStat.ino !== openedStat.ino || currentStat.dev !== openedStat.dev) return;
+      await rm(linkPath, { force: true });
     } finally {
       await handle.close();
-    }
-    if (target === workspace.worktreePath) {
-      await rm(linkPath, { force: true });
     }
   } catch {}
 }
