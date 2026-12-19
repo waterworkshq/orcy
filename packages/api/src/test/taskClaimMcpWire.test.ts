@@ -127,34 +127,33 @@ async function connectMcp(url: string, agent: { id: string; apiKey: string }): P
   };
 }
 
+/** One sanitized record per request the proxy sees: no header or body value is ever copied in. */
+interface ProxyRecord {
+  seq: number; method: string; route: string; answeredBy: "proxy" | "api"; status?: number; error?: string;
+}
+
+function formatProxyRecords(records: ProxyRecord[]): string {
+  return records.map((r) => `#${r.seq} ${r.method} ${r.route} ${r.answeredBy} ${[r.status ?? "", r.error ?? ""].filter(Boolean).join(" ")}`.trimEnd()).join("\n") || "(no proxy records)";
+}
+
 /** Forwards every request to the served API; while `armed`, agent lookups
- * (`GET /api/agents/:id` — the optional display-name read) answer `lookupStatus`. */
-async function startLookupFaultProxy(): Promise<{
-  url: string;
-  armed: boolean;
-  lookupStatus: number;
-  lookups: number;
-  starts: number;
-  updates: number;
-  approvals: number;
-  rejections: number;
-  close: () => Promise<void>;
-}> {
-  const { hostname, port } = new URL(baseUrl);
-  const proxy: {
-    url: string;
-    armed: boolean;
-    lookupStatus: number;
-    lookups: number;
-    starts: number;
-    updates: number;
-    approvals: number;
-    rejections: number;
-    close: () => Promise<void>;
-  } = {
+ * (`GET /api/agents/:id` — the optional display-name read) answer `lookupStatus`.
+ * Queued `approveFaults` statuses answer the next approval POSTs from the proxy itself. */
+interface LookupFaultProxy {
+  url: string; armed: boolean; lookupStatus: number; approveFaults: number[];
+  records: ProxyRecord[]; recordSeq: number; lookups: number; starts: number;
+  updates: number; approvals: number; rejections: number; close: () => Promise<void>;
+}
+
+async function startLookupFaultProxy(upstreamUrl: string = baseUrl): Promise<LookupFaultProxy> {
+  const { hostname, port } = new URL(upstreamUrl);
+  const proxy: LookupFaultProxy = {
     url: "",
     armed: false,
     lookupStatus: 503,
+    approveFaults: [],
+    records: [],
+    recordSeq: 0,
     lookups: 0,
     starts: 0,
     updates: 0,
@@ -163,24 +162,56 @@ async function startLookupFaultProxy(): Promise<{
     close: async () => {},
   };
   const server = http.createServer((req, res) => {
+    const method = req.method ?? "";
+    const route = (req.url ?? "").split("?")[0];
+    let apiRecord: ProxyRecord | undefined;
+    const record = (answeredBy: "proxy" | "api", status?: number, error?: string): ProxyRecord => {
+      const made: ProxyRecord = { seq: ++proxy.recordSeq, method, route, answeredBy, ...(status !== undefined ? { status } : {}), ...(error ? { error } : {}) };
+      proxy.records.push(made);
+      if (proxy.records.length > 32) proxy.records.splice(0, proxy.records.length - 32);
+      return made;
+    };
     if (req.method === "POST" && /^\/api\/tasks\/[^/]+\/start$/.test(req.url ?? "")) proxy.starts++;
     if (req.method === "POST" && /^\/api\/tasks\/[^/]+\/approve$/.test(req.url ?? "")) proxy.approvals++;
     if (req.method === "POST" && /^\/api\/tasks\/[^/]+\/reject$/.test(req.url ?? "")) proxy.rejections++;
     if (req.method === "PATCH" && /^\/api\/tasks\/[^/?]+$/.test(req.url ?? "")) proxy.updates++;
     if (req.method === "GET" && /^\/api\/agents\/[^/]+$/.test(req.url ?? "")) proxy.lookups++;
+    if (proxy.approveFaults.length > 0 && req.method === "POST" && /^\/api\/tasks\/[^/]+\/approve$/.test(req.url ?? "")) {
+      const status = proxy.approveFaults.shift()!;
+      req.resume();
+      record("proxy", status);
+      res.writeHead(status, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "Transient approval fault" }));
+      return;
+    }
     if (proxy.armed && req.method === "GET" && /^\/api\/agents\/[^/]+$/.test(req.url ?? "")) {
       req.resume();
+      record("proxy", proxy.lookupStatus);
       res.writeHead(proxy.lookupStatus, { "content-type": "application/json" });
       res.end(JSON.stringify({ error: "Agent lookup unavailable" }));
       return;
     }
+    const onUpstreamError = (err: Error): void => {
+      const code = (err as NodeJS.ErrnoException).code ?? "transport-error";
+      if (res.headersSent) {
+        if (apiRecord) apiRecord.error = code;
+        if (!res.writableEnded) res.destroy();
+        return;
+      }
+      record("api", undefined, code);
+      res.writeHead(502, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "Proxy upstream unavailable" }));
+    };
     const upstream = http.request(
       { hostname, port: Number(port), method: req.method, path: req.url, headers: req.headers },
       (up) => {
+        apiRecord = record("api", up.statusCode ?? 502);
+        up.on("error", onUpstreamError);
         res.writeHead(up.statusCode ?? 502, up.headers);
         up.pipe(res);
       },
     );
+    upstream.on("error", onUpstreamError);
     req.pipe(upstream);
   });
   await new Promise<void>((resolve, reject) => {
@@ -796,19 +827,22 @@ async function verifyIsolatedApprovalRefusal(title: string, reviewerName: string
     const decisionsBefore = reviewDecisionCount(taskId);
     const approvalsBefore = proxy.approvals;
     const lookupsBefore = proxy.lookups;
+    const recordsBefore = proxy.recordSeq;
     proxy.lookupStatus = 503;
     proxy.armed = true;
     const refused = await isolatedMcp.callTool({ action: "approve", taskId });
+    const evidence = formatProxyRecords(proxy.records.filter((r) => r.seq > recordsBefore));
     expect(refused.isError).toBe(true);
     expect(refused.content[0].text).toContain("403");
+    expect(evidence).toContain(`POST /api/tasks/${taskId}/approve api 403`);
 
     // The POST was attempted once and refused; no lookup ran and no decision
     // was written. The acknowledged partial receipt remains the state.
-    expect(proxy.approvals - approvalsBefore).toBe(1);
-    expect(proxy.lookups - lookupsBefore).toBe(0);
-    expect(reviewDecisionCount(taskId)).toBe(decisionsBefore);
-    expect(taskRow(taskId).status).toBe("submitted");
-    expect(requirementRow(taskId).approvedGeneration).toBeNull();
+    expect(proxy.approvals - approvalsBefore, evidence).toBe(1);
+    expect(proxy.lookups - lookupsBefore, evidence).toBe(0);
+    expect(reviewDecisionCount(taskId), evidence).toBe(decisionsBefore);
+    expect(taskRow(taskId).status, evidence).toBe("submitted");
+    expect(requirementRow(taskId).approvedGeneration, evidence).toBeNull();
   } finally {
     proxy.armed = false;
     proxy.lookupStatus = 503;
@@ -961,6 +995,88 @@ describe("local MCP Task approval receipts — served MCP wire", () => {
 
   it("a genuine decision refusal stays an error, performs no lookup and adds no decision", async () => {
     await verifyIsolatedApprovalRefusal("approval-refused", "approval-refusal-mcp-reviewer");
+  }, 60_000);
+
+  it("a transient 503 approval answer is sent once and not sent again", async () => {
+    const taskId = seedTask("approval-transient-control");
+    proxy.approveFaults.push(503, 503);
+    try {
+      const { recordSeq: seqBefore, approvals: approvalsBefore } = proxy;
+      const result = await rivalMcp.callTool({ action: "approve", taskId });
+      const since = proxy.records.filter((r) => r.seq > seqBefore);
+      const evidence = formatProxyRecords(since);
+      const measured = since.filter((r) => r.method === "POST" && r.route === `/api/tasks/${taskId}/approve`);
+      expect(result.isError, evidence).toBe(true);
+      expect(result.content[0].text, evidence).toContain("503");
+      expect(measured, evidence).toHaveLength(1);
+      expect(proxy.approvals - approvalsBefore, evidence).toBe(1);
+      expect(proxy.approveFaults, evidence).toEqual([503]);
+      expect(formatProxyRecords(measured), evidence).toContain(`POST /api/tasks/${taskId}/approve proxy 503`);
+    } finally {
+      proxy.approveFaults.length = 0;
+    }
+  }, 60_000);
+
+  it("proxy records hold no header or body values and stay bounded at 32", async () => {
+    const taskId = seedTask("approval-record-secrets");
+    const seqBefore = proxy.recordSeq;
+    const secrets = ["secret-agent-key-607", "Bearer secret-auth-607", "secret-body-607"];
+    const res = await fetch(`${proxy.url}/api/tasks/${taskId}/approve`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-agent-api-key": secrets[0], authorization: secrets[1] },
+      body: JSON.stringify({ note: secrets[2] }),
+    });
+    expect(res.status).toBeGreaterThanOrEqual(400);
+    const first = proxy.records.filter((r) => r.seq > seqBefore);
+    const text = JSON.stringify(first);
+    for (const secret of secrets) expect(text).not.toContain(secret);
+    expect(first[0]).not.toHaveProperty("headers");
+    expect(first[0]).not.toHaveProperty("body");
+    for (let i = 0; i < 40; i++) await fetch(`${proxy.url}/api/tasks/${randomUUID()}`);
+    expect(proxy.records).toHaveLength(32);
+    expect(proxy.records.at(-1)!.seq).toBeGreaterThan(seqBefore + 40);
+  }, 60_000);
+
+  it("records for the measured Task distinguish its approval POST from other counted traffic", async () => {
+    const taskId = seedTask("approval-measured-task"); const otherTaskId = seedTask("approval-other-task");
+    const { recordSeq: seqBefore, approvals: approvalsBefore } = proxy;
+    await fetch(`${proxy.url}/api/tasks/${otherTaskId}/approve`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-agent-api-key": rival.apiKey },
+      body: "{}",
+    });
+    await fetch(`${proxy.url}/api/agents/${rival.id}`, { headers: { "x-agent-api-key": rival.apiKey } });
+    const result = await rivalMcp.callTool({ action: "approve", taskId });
+    const since = proxy.records.filter((r) => r.seq > seqBefore);
+    const evidence = formatProxyRecords(since);
+    const measured = since.filter((r) => r.method === "POST" && r.route === `/api/tasks/${taskId}/approve`);
+    expect(result.isError, evidence).toBe(true);
+    expect(proxy.approvals - approvalsBefore, evidence).toBe(2);
+    expect(measured, evidence).toHaveLength(1);
+  }, 60_000);
+
+  it("records one transport error when the upstream refuses, and one status when it cuts the body", async () => {
+    const upstream = http.createServer((req, res) => {
+      if (req.url === "/cut") { res.writeHead(200, { "content-type": "text/plain" }); res.write("partial", () => res.socket?.destroy()); }
+      else req.socket.destroy();
+    });
+    await new Promise<void>((resolve, reject) => { upstream.on("error", reject); upstream.listen(0, "127.0.0.1", () => resolve()); });
+    const badProxy = await startLookupFaultProxy(`http://127.0.0.1:${(upstream.address() as net.AddressInfo).port}`);
+    try {
+      const refused = await fetch(`${badProxy.url}/api/tasks/${randomUUID()}/approve`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+      expect(refused.status).toBe(502);
+      expect(await refused.json()).toMatchObject({ error: "Proxy upstream unavailable" });
+      const cut = await fetch(`${badProxy.url}/cut`);
+      await expect(cut.text()).rejects.toThrow();
+      expect(badProxy.records).toHaveLength(2);
+      expect(badProxy.records[0]).toMatchObject({ answeredBy: "api", error: expect.any(String) });
+      expect(badProxy.records[1]).toMatchObject({ answeredBy: "api", status: 200, error: expect.any(String) });
+      expect(formatProxyRecords(badProxy.records)).toContain(`200 ${String(badProxy.records[1]?.error)}`);
+    } finally {
+      await badProxy.close();
+      upstream.closeAllConnections();
+      await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    }
   }, 60_000);
 });
 
