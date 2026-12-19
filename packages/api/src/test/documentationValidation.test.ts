@@ -434,7 +434,7 @@ describe('Documentation validation', () => {
     });
     const fieldsOf = (data: string): string[] | null => {
       const inner = /^\{([\s\S]*)\}$/.exec(data.trim());
-      return inner ? inner[1].split(',').map((s) => s.trim().replace(/\?$/, '')).filter(Boolean) : null;
+      return inner ? inner[1].split(',').map((s) => s.trim()).filter(Boolean) : null;
     };
     const documentedFields = new Map(rows.map((row) => [row.type, fieldsOf(row.data)]));
     const EXPECTED = [
@@ -454,33 +454,63 @@ describe('Documentation validation', () => {
     };
     // Declared in the shared union but published by no production code on the local wire today.
     const NO_PUBLISHER = ['task.moved', 'column.wip_limit_reached', 'scheduled_task.created'];
-    // Publishers whose wire shape differs from the shared declaration (or is absent from it).
-    const EXPLICIT: Record<string, string[]> = {
+    // Events whose wire shape differs from the shared declaration (or is absent
+    // from it): the publisher is the source. Each entry pins the exact `data`
+    // literal at its publishing call site(s) beside the documented fields, so a
+    // publisher change fails closed and forces a re-read of the row.
+    const EXPLICIT_FIELDS: Record<string, string[]> = {
       connected: ['habitatId'],
       'anomaly.detected': ['type', 'severity', 'message', 'data', 'habitatId', 'detectedAt'],
-      'scheduled_task.executed': ['scheduleId', 'missionId'],
+      'scheduled_task.executed': ['scheduleId', 'missionId?'],
       'code_evidence.updated': ['targetType', 'targetId', 'evidenceLinkId', 'changeKind'],
     };
+    const PUBLISHER_LITERALS: Array<[string, string, string]> = [
+      ['connected', 'packages/api/src/routes/sse.ts', 'data: { habitatId }'],
+      ['anomaly.detected', 'packages/api/src/services/anomalyService.ts', 'data: { ...anomaly, habitatId, detectedAt: now }'],
+      ['scheduled_task.executed', 'packages/api/src/services/scheduledTaskService.ts', 'data: { scheduleId: schedule.id, ...(projection.missionId ? { missionId: projection.missionId } : {}) }'],
+      ['code_evidence.updated', 'packages/api/src/routes/codeEvidence/shared.ts', 'data: { targetType, targetId, evidenceLinkId, changeKind }'],
+      ['code_evidence.updated', 'packages/api/src/routes/codeEvidence/taskRoutes.ts', 'data: {\n          targetType: "task",\n          targetId: task.id,\n          evidenceLinkId: "",\n          changeKind: "not_applicable",\n        }'],
+      ['code_evidence.updated', 'packages/api/src/routes/codeEvidence/taskRoutes.ts', 'data: {\n          targetType: "task",\n          targetId: task.id,\n          evidenceLinkId: "",\n          changeKind: "verified",\n        }'],
+      ['code_evidence.updated', 'packages/api/src/routes/codeEvidence/missionRoutes.ts', 'data: {\n          targetType: "mission",\n          targetId: mission.id,\n          evidenceLinkId: "",\n          changeKind: "not_applicable",\n        }'],
+      ['code_evidence.updated', 'packages/api/src/routes/codeEvidence/missionRoutes.ts', 'data: {\n          targetType: "mission",\n          targetId: mission.id,\n          evidenceLinkId: "",\n          changeKind: "verified",\n        }'],
+    ];
     const EMITTER_ACTIONS = [
       'claimed', 'submitted', 'approved', 'completed', 'rejected', 'released', 'failed', 'delegated', 'deleted',
       'retry_scheduled', 'retry_executed', 'escalated',
     ] as const;
+    // Balanced-block capture and top-level splitting: nested members never
+    // surface as top-level fields of the enclosing type or payload.
+    const captureBlock = (src: string, open: number): string | null => {
+      let depth = 0;
+      for (let i = open; i < src.length; i += 1) {
+        if (src[i] === '{') depth += 1;
+        if (src[i] === '}' && (depth -= 1) === 0) return src.slice(open + 1, i);
+      }
+      return null;
+    };
+    const splitTopLevel = (text: string, separator: string): string[] => {
+      const parts: string[] = [];
+      let depth = 0;
+      let start = 0;
+      for (let i = 0; i < text.length; i += 1) {
+        if ('{(['.includes(text[i])) depth += 1;
+        else if ('})]'.includes(text[i])) depth -= 1;
+        else if (text[i] === separator && depth === 0) { parts.push(text.slice(start, i)); start = i + 1; }
+      }
+      parts.push(text.slice(start));
+      return parts;
+    };
+    const topFieldNames = (block: string): string[] => splitTopLevel(block, ';')
+      .map((part) => /^\s*(?:readonly\s+)?([A-Za-z_$][\w$]*)\s*\??\s*:/.exec(part)?.[1] ?? '')
+      .filter(Boolean);
     function sharedFields(event: string): string[] | null {
       const src = readRootFile('packages/shared/src/types/events.ts');
       const at = src.indexOf(`"${event}"`);
       const dataAt = at < 0 ? -1 : src.indexOf('data:', at);
-      const open = dataAt < 0 ? -1 : src.indexOf('{', dataAt);
+      const open = dataAt >= 0 && /^\s*\{/.test(src.slice(dataAt + 5)) ? src.indexOf('{', dataAt) : -1;
       if (open < 0) return null;
-      let depth = 0;
-      for (let i = open; i < src.length; i += 1) {
-        if (src[i] === '{') depth += 1;
-        if (src[i] === '}' && (depth -= 1) === 0) {
-          return src.slice(open + 1, i).split(';')
-            .map((part) => part.split(':')[0].trim().replace(/\?$/, ''))
-            .filter((name) => /^[A-Za-z_$][\w$]*$/.test(name));
-        }
-      }
-      return null;
+      const block = captureBlock(src, open);
+      return block === null ? null : topFieldNames(block);
     }
     const sameFields = (a: readonly string[] | null, b: readonly string[] | null): boolean =>
       a !== null && b !== null && a.length === b.length && a.every((v, i) => v === b[i]);
@@ -497,14 +527,18 @@ describe('Documentation validation', () => {
         const emitterEvent = EMITTER_ACTIONS.some((action) => `task.${action}` === row.type);
         if (row.type in NAMED) {
           if (row.data !== NAMED[row.type]) errors.push(`${row.type}: named-type row must say ${NAMED[row.type]}, found ${row.data}`);
-        } else if (row.type in EXPLICIT) {
-          if (!sameFields(documentedFields.get(row.type) ?? null, EXPLICIT[row.type])) errors.push(`${row.type}: fields ${JSON.stringify(documentedFields.get(row.type) ?? null)} != publisher ${JSON.stringify(EXPLICIT[row.type])}`);
+        } else if (row.type in EXPLICIT_FIELDS) {
+          if (!sameFields(documentedFields.get(row.type) ?? null, EXPLICIT_FIELDS[row.type])) errors.push(`${row.type}: fields ${JSON.stringify(documentedFields.get(row.type) ?? null)} != publisher fields ${JSON.stringify(EXPLICIT_FIELDS[row.type])}`);
         } else if (!emitterEvent) {
           const expected = sharedFields(row.type);
           if (!sameFields(documentedFields.get(row.type) ?? null, expected)) errors.push(`${row.type}: fields ${JSON.stringify(documentedFields.get(row.type) ?? null)} != shared declaration ${JSON.stringify(expected)}`);
         }
         if (NO_PUBLISHER.includes(row.type) && !/no current publisher/i.test(row.text)) errors.push(`${row.type}: no-publisher mark missing`);
       }
+      for (const [event, file, literal] of PUBLISHER_LITERALS) {
+        if (!readRootFile(file).includes(literal)) errors.push(`${event}: publisher literal in ${file} no longer matches the documented row`);
+      }
+      expect(topFieldNames('a: string; nested: { x: string; y: number }; b: string'), 'nested members are not top-level fields').toEqual(['a', 'nested', 'b']);
       expect(errors).toEqual([]);
     });
 
