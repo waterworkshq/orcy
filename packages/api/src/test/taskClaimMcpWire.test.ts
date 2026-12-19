@@ -145,8 +145,8 @@ interface LookupFaultProxy {
   updates: number; approvals: number; rejections: number; close: () => Promise<void>;
 }
 
-async function startLookupFaultProxy(): Promise<LookupFaultProxy> {
-  const { hostname, port } = new URL(baseUrl);
+async function startLookupFaultProxy(upstreamUrl: string = baseUrl): Promise<LookupFaultProxy> {
+  const { hostname, port } = new URL(upstreamUrl);
   const proxy: LookupFaultProxy = {
     url: "",
     armed: false,
@@ -188,15 +188,7 @@ async function startLookupFaultProxy(): Promise<LookupFaultProxy> {
       res.end(JSON.stringify({ error: "Agent lookup unavailable" }));
       return;
     }
-    const upstream = http.request(
-      { hostname, port: Number(port), method: req.method, path: req.url, headers: req.headers },
-      (up) => {
-        record("api", up.statusCode ?? 502);
-        res.writeHead(up.statusCode ?? 502, up.headers);
-        up.pipe(res);
-      },
-    );
-    upstream.on("error", (err) => {
+    const onUpstreamError = (err: Error): void => {
       if (res.headersSent) {
         if (!res.writableEnded) res.destroy();
         return;
@@ -204,7 +196,17 @@ async function startLookupFaultProxy(): Promise<LookupFaultProxy> {
       record("api", undefined, (err as NodeJS.ErrnoException).code ?? "transport-error");
       res.writeHead(502, { "content-type": "application/json" });
       res.end(JSON.stringify({ error: "Proxy upstream unavailable" }));
-    });
+    };
+    const upstream = http.request(
+      { hostname, port: Number(port), method: req.method, path: req.url, headers: req.headers },
+      (up) => {
+        record("api", up.statusCode ?? 502);
+        up.on("error", onUpstreamError);
+        res.writeHead(up.statusCode ?? 502, up.headers);
+        up.pipe(res);
+      },
+    );
+    upstream.on("error", onUpstreamError);
     req.pipe(upstream);
   });
   await new Promise<void>((resolve, reject) => {
@@ -1046,6 +1048,30 @@ describe("local MCP Task approval receipts — served MCP wire", () => {
     expect(result.isError, evidence).toBe(true);
     expect(proxy.approvals - approvalsBefore, evidence).toBe(2);
     expect(measured, evidence).toHaveLength(1);
+  }, 60_000);
+
+  it("records one transport error when the upstream refuses, and one status when it cuts the body", async () => {
+    const upstream = http.createServer((req, res) => {
+      if (req.url === "/cut") { res.writeHead(200, { "content-type": "text/plain" }); res.write("partial", () => res.socket?.destroy()); }
+      else req.socket.destroy();
+    });
+    await new Promise<void>((resolve, reject) => { upstream.on("error", reject); upstream.listen(0, "127.0.0.1", () => resolve()); });
+    const badProxy = await startLookupFaultProxy(`http://127.0.0.1:${(upstream.address() as net.AddressInfo).port}`);
+    try {
+      const refused = await fetch(`${badProxy.url}/api/tasks/${randomUUID()}/approve`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+      expect(refused.status).toBe(502);
+      expect(await refused.json()).toMatchObject({ error: "Proxy upstream unavailable" });
+      const cut = await fetch(`${badProxy.url}/cut`);
+      await expect(cut.text()).rejects.toThrow();
+      expect(badProxy.records).toHaveLength(2);
+      expect(badProxy.records[0]).toMatchObject({ answeredBy: "api", error: expect.any(String) });
+      expect(badProxy.records[1]).toMatchObject({ answeredBy: "api", status: 200 });
+      expect(badProxy.records[1]?.error).toBeUndefined();
+    } finally {
+      await badProxy.close();
+      upstream.closeAllConnections();
+      await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    }
   }, 60_000);
 });
 
