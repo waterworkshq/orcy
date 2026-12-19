@@ -44,6 +44,9 @@ const resetSaves = () => { fsyncs.file = 0; fsyncs.dir = 0; };
 const pendingIds = (intents: TerminalIntentLog) => intents.pending.map((intent) => intent.sessionId);
 const fileIds = () => file().map((intent) => intent.sessionId);
 const bothIds = (intents: TerminalIntentLog) => [pendingIds(intents), fileIds()];
+const stored = (sessionId: string, recordedAt: string): TerminalIntent => ({ sessionId, taskId: `task-${sessionId}`, status: "completed", recordedAt, lastProgress: "done" });
+const givenUpLine = (sessionId: string, why: string) =>
+  `Session outcome unresolved: completed for session ${sessionId} (task task-${sessionId}) was given up because ${why}. The session stays as the API has it until the API's own recovery settles it.`;
 
 describe("TerminalIntentLog", () => {
   beforeEach(() => {
@@ -146,6 +149,37 @@ describe("TerminalIntentLog", () => {
     expect(await skewed.flush(deliverSkewed)).toEqual([]);
     expect(deliverSkewed).toHaveBeenCalledTimes(1);
     expect(messages("error")).toEqual([]);
+  });
+
+  it("saves once at a start that gives up five expired outcomes", () => {
+    const old = new Date(START - TERMINAL_INTENT_RETENTION_MS - 1).toISOString();
+    writeFileSync(path(), JSON.stringify([0, 1, 2, 3, 4].map((index) => stored(`expired-${index}`, old))));
+    resetSaves();
+    const intents = log();
+    expect([fsyncs.file, fsyncs.dir]).toEqual([1, process.platform === "win32" ? 0 : 1]);
+    expect(bothIds(intents)).toEqual([[], []]);
+    expect(messages("error")).toHaveLength(5);
+  });
+
+  it("keeps live outcomes and gives up the rest at one start in one save", () => {
+    const old = new Date(START - TERMINAL_INTENT_RETENTION_MS - 1).toISOString();
+    const future = new Date(START + 3_600_000).toISOString();
+    const expired = `${TERMINAL_INTENT_RETENTION_MS / 3_600_000} hours passed without an acknowledgement`;
+    const dated = `its record is dated ${future}, more than 5 minutes after the daemon's clock (${recorded().recordedAt})`;
+    writeFileSync(path(), JSON.stringify([stored("kept", recorded().recordedAt), stored("expired", old), stored("future", future), stored("kept-2", recorded().recordedAt)]));
+    resetSaves();
+    const intents = log();
+    expect(fsyncs.file).toBe(1);
+    expect(bothIds(intents)).toEqual([["kept", "kept-2"], ["kept", "kept-2"]]);
+    expect(messages("error")).toEqual([givenUpLine("expired", expired), givenUpLine("future", dated)]);
+  });
+
+  it("writes nothing at a start that gives up no outcome", () => {
+    writeFileSync(path(), JSON.stringify([stored("kept", recorded().recordedAt), stored("kept-2", recorded().recordedAt)]));
+    resetSaves();
+    const intents = log();
+    expect([fsyncs.file, fsyncs.dir]).toEqual([0, 0]);
+    expect(bothIds(intents)).toEqual([["kept", "kept-2"], ["kept", "kept-2"]]);
   });
 
   it("keeps an outcome the API did not acknowledge and gives one up only on a final 4xx refusal", async () => {

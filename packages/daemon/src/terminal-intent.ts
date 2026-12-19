@@ -296,6 +296,11 @@ export class TerminalIntentLog {
   private giveUp(intent: TerminalIntent, why: string): void {
     this.intents = this.intents.filter((candidate) => candidate !== intent);
     this.saveRemoval();
+    this.reportGivenUp(intent, why);
+  }
+
+  /** Reports an outcome given up now, in the same words wherever it is given up. */
+  private reportGivenUp(intent: TerminalIntent, why: string): void {
     this.report(
       "error",
       `Session outcome unresolved: ${intent.status} for session ${intent.sessionId} (task ${intent.taskId}) ` +
@@ -343,9 +348,16 @@ export class TerminalIntentLog {
     // Whatever wrote the file, what is replayed from it is redacted and capped, and loses every id in the token's shape.
     this.intents = loaded.map((intent) => normalized(intent, replayedProgress(intent)));
     if (JSON.stringify(this.intents) !== JSON.stringify(loaded)) this.save(this.intents);
+    const givenUp: TerminalIntent[] = [];
     for (const intent of this.intents) {
       const reason = this.giveUpReason(intent);
-      if (reason) this.giveUp(intent, reason);
+      if (!reason) continue;
+      givenUp.push(intent);
+      this.reportGivenUp(intent, reason);
+    }
+    if (givenUp.length > 0) {
+      this.intents = this.intents.filter((intent) => !givenUp.includes(intent));
+      this.saveRemoval();
     }
   }
 
