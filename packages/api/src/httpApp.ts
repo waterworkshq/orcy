@@ -46,6 +46,7 @@ import type {
 } from "fastify";
 import { type ZodTypeProvider } from "fastify-type-provider-zod";
 import { validatorCompiler, serializerCompiler } from "fastify-type-provider-zod";
+import { z } from "zod";
 import cors from "@fastify/cors";
 import helmet from "@fastify/helmet";
 import fastifyStatic from "@fastify/static";
@@ -245,6 +246,8 @@ export interface AssemblyRouteInventoryEntry {
   source: AssemblyRouteSource;
   /** True for Fastify-synthesized HEAD twins (GET twin exists) and the framework CORS catch-all. */
   generatedTwin: boolean;
+  /** Declared response schemas by status code, as registered; null when none. Schema metadata for guards. */
+  responseSchemas: unknown;
 }
 
 interface CapturedRoute {
@@ -292,6 +295,7 @@ function deriveInventory(captured: readonly CapturedRoute[]): AssemblyRouteInven
         rawBodyEligible: typeof policy === "object" && policy.policy === "verified_ingress",
         source,
         generatedTwin: false,
+        responseSchemas: (routeOptions.schema as { response?: unknown } | undefined)?.response ?? null,
       });
     }
   }
@@ -351,6 +355,8 @@ export interface CreateHttpApplicationOptions {
    * provenance without ever appearing in the production inventory.
    */
   auditProbeRoute?: boolean;
+  /** Test-only serializer probe route, registered at finalize before the inventory snapshot so the transform guard scans it. Off by default. */
+  serializerProbeRoute?: boolean;
 }
 
 /**
@@ -854,8 +860,15 @@ export async function createHttpApplication(
     },
     async finalize(): Promise<void> {
       requireState("finalize", "plugins_installed");
-      // Inventory snapshot BEFORE any test-only observation route registers,
-      // so the derived inventory is exactly the production surface.
+      if (options.serializerProbeRoute) {
+        fastify.get("/__serializer-probe__", {
+          schema: { response: { 200: z.object({ a: z.string(), extra: z.string().optional() }) } },
+          config: { authPolicy: "anonymous" },
+        }, async () => ({ a: "x", extra: "y", dropped: 1 }));
+      }
+      // Inventory snapshot BEFORE the audit-probe route registers, so the
+      // derived inventory is exactly the production surface (plus the
+      // opt-in serializer probe above, when enabled).
       inventory = deriveInventory(captured);
       if (options.auditProbeRoute) {
         fastify.get(
