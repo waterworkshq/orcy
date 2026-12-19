@@ -9,19 +9,6 @@ import { verify } from "./verify.js";
 import { shellQuote } from "./shell-quote.js";
 import { MalformedManifestError } from "./manifest.js";
 
-/**
- * Map a typed malformed-manifest refusal to one short message and exit 1 —
- * the path and the advice, no stack trace. Returns true when handled.
- */
-function reportMalformedManifest(err: unknown): boolean {
-  if (typeof MalformedManifestError === "function" && err instanceof MalformedManifestError) {
-    console.error(err.message);
-    process.exitCode = 1;
-    return true;
-  }
-  return false;
-}
-
 function parseYesArgs(args: string[]): Record<string, string> {
   const opts: Record<string, string> = {};
   for (const arg of args) {
@@ -54,12 +41,8 @@ program
  * after the uninstall command's pattern. Never `process.exit` mid-run.
  */
 export async function runUpdateCommand(): Promise<void> {
-  try {
-    const ctx = getContext();
-    if (!(await updateInstall(ctx))) process.exitCode = 1;
-  } catch (err) {
-    if (!reportMalformedManifest(err)) throw err;
-  }
+  const ctx = getContext();
+  if (!(await updateInstall(ctx))) process.exitCode = 1;
 }
 
 program
@@ -73,22 +56,18 @@ program
  * exit 1. Successful uninstall, including the unreachable-API case, exits 0.
  */
 export async function runUninstallCommand(opts: { yes?: boolean; purge?: boolean }): Promise<void> {
-  try {
-    const ctx = getContext();
-    if (!opts.yes) {
-      const { confirm } = await import("@clack/prompts");
-      const confirmed = await confirm({ message: "Remove all orcy components?" });
-      if (confirmed !== true) {
-        console.log("Aborted");
-        return;
-      }
+  const ctx = getContext();
+  if (!opts.yes) {
+    const { confirm } = await import("@clack/prompts");
+    const confirmed = await confirm({ message: "Remove all orcy components?" });
+    if (confirmed !== true) {
+      console.log("Aborted");
+      return;
     }
-    const outcome = await uninstallAll(ctx, { purge: opts.purge ?? false, yes: opts.yes ?? false });
-    if (outcome.agentDeletion === "blocked" || outcome.hadFailure) {
-      process.exitCode = 1;
-    }
-  } catch (err) {
-    if (!reportMalformedManifest(err)) throw err;
+  }
+  const outcome = await uninstallAll(ctx, { purge: opts.purge ?? false, yes: opts.yes ?? false });
+  if (outcome.agentDeletion === "blocked" || outcome.hadFailure) {
+    process.exitCode = 1;
   }
 }
 
@@ -105,23 +84,15 @@ program
   .command("list")
   .description("Show installed components and files")
   .action(() => {
-    try {
-      listInstall(getContext());
-    } catch (err) {
-      if (!reportMalformedManifest(err)) throw err;
-    }
+    listInstall(getContext());
   });
 
 program
   .command("verify")
   .description("Audit installation consistency")
   .action(() => {
-    try {
-      const r = verify(getContext());
-      process.exitCode = r.ok ? 0 : 1;
-    } catch (err) {
-      if (!reportMalformedManifest(err)) throw err;
-    }
+    const r = verify(getContext());
+    process.exitCode = r.ok ? 0 : 1;
   });
 
 const service = program.command("service").description("Manage the API systemd/launchd service");
@@ -290,7 +261,7 @@ async function main() {
       return;
     }
     case "command": {
-      program.parse(process.argv);
+      await program.parseAsync(process.argv);
       return;
     }
     case "error": {
@@ -302,7 +273,16 @@ async function main() {
 
 // T4.1: a thrown error (e.g. the stale-journal hard-fail) must propagate a
 // non-zero exit code so CI detects the failure — `console.error` alone exits 0.
+// A malformed-manifest refusal is mapped here, the one place every command
+// path ends: one short line naming the manifest and the repair advice, exit 1,
+// no stack trace — so no entry point (wizard, service, future commands) can
+// forget the mapping.
 main().catch((e) => {
+  if (e instanceof MalformedManifestError) {
+    console.error(e.message);
+    process.exitCode = 1;
+    return;
+  }
   console.error(e);
   process.exitCode = 1;
 });

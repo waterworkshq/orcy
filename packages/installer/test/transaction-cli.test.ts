@@ -123,6 +123,20 @@ for (const [shape, content] of brokenManifests) {
   }
 }
 
+it("refuses service install on a damaged manifest: exit 1, path and advice, no stack", async () => {
+  const s = scenario("malformed-service-install");
+  fs.mkdirSync(path.join(s.orcy, "bin"), { recursive: true });
+  const file = path.join(s.orcy, "install-manifest.json");
+  fs.writeFileSync(file, "{");
+  const r = await start(s.home, ["service", "install"]).result;
+  expect(r.code, r.output).toBe(1);
+  expect(r.output).toContain(file);
+  expect(r.output).toMatch(/repair or remove/i);
+  expect(r.output).not.toMatch(/\n\s+at\s/);
+  expect(fs.readFileSync(file, "utf8")).toBe("{");
+  expect(r.output).toMatch(/manifest itself was not changed/i);
+}, 20_000);
+
 it("keeps a competing wizard out while update finalizes a committed journal", async () => {
   const s = scenario("committed-leftover");
   const interrupted = await start(s.home, install, "1.0.0", "fail-unlink").result;

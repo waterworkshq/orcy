@@ -49,8 +49,10 @@ export interface Manifest {
 /**
  * The install manifest exists but cannot be used: unreadable, not JSON, or
  * not shaped like a manifest. Carries the path and the first problem found so
- * command layers can refuse with guidance instead of a stack trace. Nothing
- * is written before this is thrown; the file is left byte for byte unchanged.
+ * the top-level error mapping can refuse with guidance instead of a stack
+ * trace. The manifest file itself is left byte for byte unchanged; a caller
+ * may already have written other things before reading it (e.g. the service
+ * wrapper script), so the message claims only that.
  */
 export class MalformedManifestError extends Error {
   readonly manifestPath: string;
@@ -58,7 +60,7 @@ export class MalformedManifestError extends Error {
   constructor(manifestPath: string, reason: string) {
     super(
       `Malformed or unreadable install manifest at ${manifestPath}: ${reason}. ` +
-        "Inspect and back up the manifest, repair or remove it manually, then re-run. Nothing was changed.",
+        "Inspect and back up the manifest, repair or remove it manually, then re-run. The manifest itself was not changed.",
     );
     this.name = "MalformedManifestError";
     this.manifestPath = manifestPath;
