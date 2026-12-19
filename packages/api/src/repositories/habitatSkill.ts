@@ -11,6 +11,11 @@ import {
   repositoryDeleteError,
 } from "../errors/repository.js";
 import { isSqliteError } from "../errors/sqlite.js";
+import {
+  buildCoarseTimestampPredicates,
+  normalizedTimestampSql,
+  normalizeTimestampBound,
+} from "./events/stats-helpers.js";
 
 export type { SkillCategory };
 
@@ -580,7 +585,7 @@ export function deleteSignal(id: string): boolean {
  * stability but is currently a no-op (the JSON `source_task_ids` → `tasks.requiredDomain` join
  * is deferred to a later release — see MEMORY.md).
  *
- * Ordered by `strength DESC, lastSeenAt DESC` — strongest + most recent first.
+ * Ordered by `strength DESC`, normalized `lastSeenAt DESC`, `id DESC` — strongest + most recent first.
  */
 export function listExperienceAggregates(
   habitatId: string,
@@ -602,8 +607,12 @@ export function listExperienceAggregates(
   }
 
   const sinceIso = parseDurationWindow(filters.timeWindow);
+  const lastSeenAtInstant = normalizedTimestampSql(habitatSkillSignals.lastSeenAt);
   if (sinceIso) {
-    conditions.push(gt(habitatSkillSignals.lastSeenAt, sinceIso));
+    conditions.push(
+      ...buildCoarseTimestampPredicates(habitatSkillSignals.lastSeenAt, { since: sinceIso }),
+    );
+    conditions.push(sql`${lastSeenAtInstant} > ${normalizeTimestampBound(sinceIso)}`);
   }
 
   const where = and(...conditions);
@@ -615,7 +624,11 @@ export function listExperienceAggregates(
     .select()
     .from(habitatSkillSignals)
     .where(where)
-    .orderBy(desc(habitatSkillSignals.strength), desc(habitatSkillSignals.lastSeenAt))
+    .orderBy(
+      desc(habitatSkillSignals.strength),
+      desc(lastSeenAtInstant),
+      desc(habitatSkillSignals.id),
+    )
     .limit(limit)
     .offset(offset)
     .all();
