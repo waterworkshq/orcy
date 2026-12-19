@@ -594,9 +594,10 @@ process.exit(0);
       "sess-a",
     );
 
-    // Wait for A to finish while B is still running.
+    // Wait for A to finish while B is still running. A's status leaves `running` before
+    // its asynchronous removal ends, so also wait until the cleanup result is stored.
     const deadline = Date.now() + 2000;
-    while (sessionA.status === "running" && Date.now() < deadline) {
+    while ((sessionA.status === "running" || sessionA.worktreeCleanup === undefined) && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 15));
     }
     await new Promise((resolve) => setTimeout(resolve, 25));
