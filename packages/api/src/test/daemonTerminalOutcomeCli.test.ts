@@ -221,7 +221,7 @@ describe("standalone CLI terminal outcome", () => {
         body: JSON.stringify({ status: "running", workdir: "/fixture/workdir" }),
       });
       expect(running.status).toBe(200);
-      // Its other on-disk trace: the workspace link a started session leaves under the data directory.
+      // Its other on-disk trace: the workspace link the previous version's started session left under the data directory.
       const links = join(f.dataDir, "workspaces", f.habitat.habitatId);
       mkdirSync(links, { recursive: true });
       writeFileSync(join(links, "abcdef12"), "/fixture/workdir");
