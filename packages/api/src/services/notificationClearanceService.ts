@@ -179,11 +179,11 @@ function processClearance(
     return { transitioned: false, error: err instanceof Error ? err.message : String(err) };
   }
 
-  if (kind === "acknowledged" && !delivery.clearAfter) return { transitioned: false };
+  if (kind !== "admin" && !delivery.clearAfter) return { transitioned: false };
   if (!deliveryRepo.transitionDeliveryToCleared(
     delivery.id,
     habitatId,
-    kind === "acknowledged" && delivery.clearAfter ? { clearAfter: delivery.clearAfter } : undefined,
+    kind !== "admin" && delivery.clearAfter ? { clearAfter: delivery.clearAfter, status: kind } : undefined,
   )) {
     return { transitioned: false };
   }
