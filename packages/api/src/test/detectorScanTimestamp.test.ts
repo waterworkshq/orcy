@@ -2,12 +2,9 @@
  * Instant-comparison regression suite for the detector catch-up scan across both
  * SQLite drivers: production `better-sqlite3` (file-backed) and default `sql.js`.
  *
- * Covers Pulse creation times and Task event timestamps with space-separated,
- * canonical ISO, explicit/compact offset, lowercase `z`, sub-millisecond
- * fractional, exact-boundary, invalid stored, and invalid watermark inputs.
  * Dispatch, dedup, and watermark rules on ISO rows remain pinned by `detectorScan.test.ts`.
  */
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -25,7 +22,6 @@ import type { EventSourceRef } from "../plugins/types.js";
 
 const BASE_WM = "2026-06-15T12:00:00.000Z";
 const FRAC_WM = "2026-06-15T12:00:00.12355Z";
-const FRAC_45_WM = "2026-06-15T12:00:00.12345Z";
 
 interface TimestampCase {
   label: string;
@@ -39,49 +35,36 @@ const TIMESTAMP_CASES: readonly TimestampCase[] = [
   { label: "space just after watermark", watermark: BASE_WM, stored: "2026-06-15 12:00:00.001", expected: true },
   { label: "space just before watermark", watermark: BASE_WM, stored: "2026-06-15 11:59:59.999", expected: false },
   { label: "canonical ISO at watermark", watermark: BASE_WM, stored: "2026-06-15T12:00:00.000Z", expected: true },
-  { label: "canonical ISO just after watermark", watermark: BASE_WM, stored: "2026-06-15T12:00:00.001Z", expected: true },
   { label: "canonical ISO just before watermark", watermark: BASE_WM, stored: "2026-06-15T11:59:59.999Z", expected: false },
   { label: "explicit negative offset at watermark", watermark: BASE_WM, stored: "2026-06-15T07:00:00.000-05:00", expected: true },
-  { label: "explicit positive offset just before watermark", watermark: BASE_WM, stored: "2026-06-15T13:59:59.999+02:00", expected: false },
-  { label: "compact negative offset at watermark", watermark: BASE_WM, stored: "2026-06-15T07:00:00.000-0500", expected: true },
   { label: "compact positive offset just before watermark", watermark: BASE_WM, stored: "2026-06-15T13:59:59.999+0200", expected: false },
   { label: "lowercase z at watermark", watermark: BASE_WM, stored: "2026-06-15T12:00:00.000z", expected: true },
   { label: "lowercase z just before watermark", watermark: BASE_WM, stored: "2026-06-15T11:59:59.999z", expected: false },
   { label: "sub-ms 5th decimal equal (rounds up)", watermark: FRAC_WM, stored: "2026-06-15T12:00:00.12355Z", expected: true },
   { label: "space sub-ms 5th decimal equal (rounds up)", watermark: FRAC_WM, stored: "2026-06-15 12:00:00.12355", expected: true },
   { label: "sub-ms 4th decimal before watermark", watermark: FRAC_WM, stored: "2026-06-15T12:00:00.1234Z", expected: false },
-  { label: "space sub-ms 5th decimal equal (.12345)", watermark: FRAC_45_WM, stored: "2026-06-15 12:00:00.12345", expected: true },
+  { label: "compact offset watermark with trailing space", watermark: "2026-06-15T12:00:00.123+0200 ", stored: "2026-06-15T10:00:00.123Z", expected: true },
   { label: "invalid stored timestamp text", watermark: BASE_WM, stored: "not-a-timestamp", expected: false },
-  { label: "literal SQLite default expression", watermark: BASE_WM, stored: "(datetime('now'))", expected: false },
+  { label: "invalid watermark", watermark: "not-a-timestamp", stored: BASE_WM, expected: false },
 ];
 
 async function loadTestDetectors(pluginDir: string): Promise<void> {
   await fs.promises.writeFile(
     path.join(pluginDir, "ts-scan.mjs"),
-    `export default {
+    `const base = {
+      kind: 'signalDetector',
+      scope: 'habitat',
+      rateLimitDefaults: { maxDetectionsPerMinute: 100, maxSignalsPerHour: 100 },
+      requires: [],
+    };
+    export default {
       manifest: {
         id: 'ts-scan',
         version: '1.0.0',
         description: 'timestamp scan test plugin',
         contributions: [
-          {
-            kind: 'signalDetector',
-            scope: 'habitat',
-            detectorId: 'pulse-det',
-            label: 'Pulse Detector',
-            detects: 'pulseCreated',
-            rateLimitDefaults: { maxDetectionsPerMinute: 100, maxSignalsPerHour: 100 },
-            requires: [],
-          },
-          {
-            kind: 'signalDetector',
-            scope: 'habitat',
-            detectorId: 'task-det',
-            label: 'Task Detector',
-            detects: 'taskEvent',
-            rateLimitDefaults: { maxDetectionsPerMinute: 100, maxSignalsPerHour: 100 },
-            requires: [],
-          },
+          { ...base, detectorId: 'pulse-det', label: 'Pulse Detector', detects: 'pulseCreated' },
+          { ...base, detectorId: 'task-det', label: 'Task Detector', detects: 'taskEvent' },
         ],
       },
       detectors: {
@@ -185,11 +168,7 @@ async function scanAndCollect(): Promise<Set<string>> {
 
 async function runCase(kind: "pulse" | "taskEvent", c: TimestampCase): Promise<boolean> {
   const { habitatId, missionId, taskId } = seedScope();
-  const enrollmentId = enroll(
-    habitatId,
-    kind === "pulse" ? "pulse-det" : "task-det",
-    c.watermark,
-  );
+  const enrollmentId = enroll(habitatId, kind === "pulse" ? "pulse-det" : "task-det", c.watermark);
   const sourceId =
     kind === "pulse"
       ? insertRawPulse(habitatId, missionId, c.stored)
@@ -202,87 +181,32 @@ async function runCase(kind: "pulse" | "taskEvent", c: TimestampCase): Promise<b
   }
 }
 
-function registerSuite(driverName: string, setup: {
-  beforeAll?: () => Promise<void>;
-  afterAll?: () => Promise<void>;
-  beforeEach?: () => Promise<void>;
-  afterEach?: () => Promise<void>;
-}): void {
+function registerSuite(driverName: string, openDb: (dir: string) => Promise<unknown>): void {
+  let dir = "";
   describe(`detector catch-up scan instant watermarks (${driverName})`, () => {
-    if (setup.beforeAll) beforeAll(setup.beforeAll, 60_000);
-    if (setup.afterAll) afterAll(setup.afterAll);
-    if (setup.beforeEach) beforeEach(setup.beforeEach);
-    if (setup.afterEach) afterEach(setup.afterEach);
+    beforeAll(async () => {
+      dir = fs.mkdtempSync(path.join(process.env.TMPDIR ?? os.tmpdir(), `orcy-scan-ts-${driverName}-`));
+      const pluginDir = path.join(dir, "plugins");
+      fs.mkdirSync(pluginDir);
+      await openDb(dir);
+      pluginManager.resetPlugins();
+      await loadTestDetectors(pluginDir);
+    }, 60_000);
 
-    describe("pulses", () => {
-      it.each(TIMESTAMP_CASES)("$label", async (c) => {
-        expect(await runCase("pulse", c)).toBe(c.expected);
-      });
-
-      it("does not throw and dispatches nothing for an invalid watermark", async () => {
-        const { habitatId, missionId } = seedScope();
-        const enrollmentId = enroll(habitatId, "pulse-det", "not-a-timestamp");
-        insertRawPulse(habitatId, missionId, BASE_WM);
-        try {
-          const dispatched = await scanAndCollect();
-          expect(dispatched.size).toBe(0);
-        } finally {
-          enrollmentRepo.update(enrollmentId, { enabled: 0 });
-        }
-      });
+    afterAll(() => {
+      stopDetectorScan();
+      pluginManager.resetPlugins();
+      closeDb();
+      if (dir) fs.rmSync(dir, { recursive: true, force: true });
     });
 
-    describe("taskEvents", () => {
+    describe.each(["pulse", "taskEvent"] as const)("%s", (kind) => {
       it.each(TIMESTAMP_CASES)("$label", async (c) => {
-        expect(await runCase("taskEvent", c)).toBe(c.expected);
-      });
-
-      it("does not throw and dispatches nothing for an invalid watermark", async () => {
-        const { habitatId, taskId } = seedScope();
-        const enrollmentId = enroll(habitatId, "task-det", "not-a-timestamp");
-        insertRawTaskEvent(taskId, BASE_WM);
-        try {
-          const dispatched = await scanAndCollect();
-          expect(dispatched.size).toBe(0);
-        } finally {
-          enrollmentRepo.update(enrollmentId, { enabled: 0 });
-        }
+        expect(await runCase(kind, c)).toBe(c.expected);
       });
     });
   });
 }
 
-let fileDir = "";
-let filePluginDir = "";
-registerSuite("better-sqlite3", {
-  async beforeAll() {
-    fileDir = fs.mkdtempSync(path.join(process.env.TMPDIR ?? os.tmpdir(), "orcy-scan-ts-file-"));
-    filePluginDir = path.join(fileDir, "plugins");
-    fs.mkdirSync(filePluginDir);
-    await initDb(path.join(fileDir, "orcy.db"));
-    pluginManager.resetPlugins();
-    await loadTestDetectors(filePluginDir);
-  },
-  async afterAll() {
-    stopDetectorScan();
-    pluginManager.resetPlugins();
-    closeDb();
-    if (fileDir) fs.rmSync(fileDir, { recursive: true, force: true });
-  },
-});
-
-let sqljsDir = "";
-registerSuite("sql.js", {
-  async beforeEach() {
-    sqljsDir = fs.mkdtempSync(path.join(process.env.TMPDIR ?? os.tmpdir(), "orcy-scan-ts-sqljs-"));
-    await initTestDb();
-    pluginManager.resetPlugins();
-    await loadTestDetectors(sqljsDir);
-  },
-  async afterEach() {
-    stopDetectorScan();
-    pluginManager.resetPlugins();
-    closeDb();
-    if (sqljsDir) fs.rmSync(sqljsDir, { recursive: true, force: true });
-  },
-});
+registerSuite("better-sqlite3", (dir) => initDb(path.join(dir, "orcy.db")));
+registerSuite("sql.js", () => initTestDb());

@@ -56,15 +56,17 @@ function getScanIntervalMs(): number {
 function buildInclusiveInstantPredicates(timestampColumn: SQLiteColumn, since: string): SQL[] {
   const normalizedColumn = normalizedTimestampSql(timestampColumn);
   const predicates = buildCoarseTimestampPredicates(timestampColumn, { since });
-  if (storedDeadlineEpochMs(since) === null) {
+  const sinceMs = storedDeadlineEpochMs(since);
+  if (sinceMs === null) {
     predicates.push(sql`${normalizedColumn} >= ${normalizeTimestampBound(since)}`);
     return predicates;
   }
+  const fallbackBound = new Date(sinceMs).toISOString();
   const normalizedBound = sql`COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', CASE
     WHEN substr(${since}, -5, 1) IN ('+', '-') AND substr(${since}, -4) NOT GLOB '*[^0-9]*'
     THEN substr(${since}, 1, length(${since}) - 2) || ':' || substr(${since}, -2)
     ELSE ${since}
-  END), ${since})`;
+  END), ${fallbackBound})`;
   predicates.push(sql`${normalizedColumn} >= ${normalizedBound}`);
   return predicates;
 }
