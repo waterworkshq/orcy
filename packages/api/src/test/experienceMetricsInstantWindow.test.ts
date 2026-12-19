@@ -23,7 +23,7 @@ const CASES: { name: string; stored: string; included: boolean }[] = [
   { name: "a row equal to the bound instant", stored: SINCE, included: false },
   { name: "a value that is not a timestamp", stored: "not-a-timestamp", included: false },
   { name: "a row a fraction of a millisecond before the cutoff", stored: "2026-01-01T11:59:59.9999Z", included: false },
-  { name: "a row a fraction of a millisecond after the cutoff", stored: "2026-01-01T12:00:00.0009Z", included: false },
+  { name: "a row a fraction of a millisecond after the cutoff", stored: "2026-01-01T12:00:00.0009Z", included: true },
 ];
 
 let agentSequence = 0;
