@@ -649,7 +649,7 @@ export function aggregateDeliveryCompletionIfAllTerminal(
 
   const result = db.run(sql`
     UPDATE notification_deliveries
-    SET status = 'failed', updated_at = ${now}
+    SET status = 'failed', clear_after = ${now}, updated_at = ${now}
     WHERE id = ${deliveryId} AND status = 'pending'
   `);
   return changesOrProbe(result, deliveryId, "failed", now);

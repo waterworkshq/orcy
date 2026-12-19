@@ -458,7 +458,7 @@ export function clearDelivery(deliveryId: string): NotificationDelivery | null {
 export function transitionDeliveryToCleared(
   deliveryId: string,
   habitatId: string,
-  expectedAcknowledgement?: { clearAfter: string },
+  expectedClearance?: { clearAfter: string; status?: "acknowledged" | "failed" },
 ): boolean {
   const db = getDb();
   const now = new Date().toISOString();
@@ -473,9 +473,9 @@ export function transitionDeliveryToCleared(
       .where(and(
         liveDeliveryPredicate(deliveryId),
         eq(notificationDeliveries.habitatId, habitatId),
-        expectedAcknowledgement && and(
-          eq(notificationDeliveries.status, "acknowledged"),
-          eq(notificationDeliveries.clearAfter, expectedAcknowledgement.clearAfter),
+        expectedClearance && and(
+          eq(notificationDeliveries.status, expectedClearance.status ?? "acknowledged"),
+          eq(notificationDeliveries.clearAfter, expectedClearance.clearAfter),
         ),
       ))
       .returning({ id: notificationDeliveries.id })
