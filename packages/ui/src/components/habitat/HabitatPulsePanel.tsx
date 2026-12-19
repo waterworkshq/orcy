@@ -183,9 +183,14 @@ function HabitatPulseComposeDialog({
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const sessionRef = React.useRef(0);
+  const submittedSessionRef = React.useRef<number | null>(null);
+  const [, countSession] = React.useReducer((n: number) => n + 1, 0);
 
   React.useEffect(() => {
     if (open) {
+      sessionRef.current += 1;
+      countSession();
       setSignalType("finding");
       setSubject("");
       setBody("");
@@ -196,24 +201,31 @@ function HabitatPulseComposeDialog({
   const mutation = useMutation({
     mutationFn: (input: PostPulseInput) => api.pulse.postHabitat(habitatId, input),
     onSuccess: () => {
-      setError(null);
       queryClient.invalidateQueries({ queryKey: queryKeys.pulse.byHabitat(habitatId) });
-      onClose();
+      if (submittedSessionRef.current === sessionRef.current) {
+        setError(null);
+        onClose();
+      }
     },
     onError: (err: Error) => {
-      setError(err.message || "Failed to post signal");
+      if (submittedSessionRef.current === sessionRef.current) {
+        setError(err.message || "Failed to post signal");
+      }
     },
   });
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!subject.trim()) return;
+    submittedSessionRef.current = sessionRef.current;
     mutation.mutate({
       signalType,
       subject: subject.trim(),
       body: body.trim() || undefined,
     });
   }
+
+  const isOwnPending = mutation.isPending && submittedSessionRef.current === sessionRef.current;
 
   return (
     <Dialog
@@ -278,6 +290,11 @@ function HabitatPulseComposeDialog({
           {error && <p className="text-[11px] text-[var(--error)]">{error}</p>}
 
           <div className="flex justify-end gap-2 pt-1">
+            {mutation.isPending && !isOwnPending && (
+              <span className="mr-auto self-center text-[11px] text-[var(--on-surface-variant)]">
+                Posting an earlier signal...
+              </span>
+            )}
             <button
               type="button"
               onClick={onClose}
@@ -290,7 +307,7 @@ function HabitatPulseComposeDialog({
               disabled={!subject.trim() || mutation.isPending}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--on-primary)] text-xs font-semibold hover:opacity-90 transition-opacity disabled:opacity-50"
             >
-              {mutation.isPending ? (
+              {isOwnPending ? (
                 <>
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   Posting...

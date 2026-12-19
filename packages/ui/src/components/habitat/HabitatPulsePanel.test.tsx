@@ -21,6 +21,13 @@ vi.mock("./PulseSignalCard.js", () => ({
   PulseSignalCard: ({ pulse }: { pulse: { id: string } }) => <div data-testid="pulse-signal-card">{pulse.id}</div>,
 }));
 
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
 let client: QueryClient;
 function renderPanel() {
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -134,6 +141,70 @@ describe("HabitatPulsePanel", () => {
     );
     await waitFor(() => expect(screen.queryByText("Post Habitat Signal")).not.toBeInTheDocument());
     await waitFor(() => expect(listByHabitat).toHaveBeenCalledTimes(2));
+  });
+
+  it("keeps the reopened composer and its draft when an earlier post succeeds, and refreshes the list", async () => {
+    renderPanel();
+    await waitFor(() => expect(listByHabitat).toHaveBeenCalledTimes(1));
+    const old = deferred<Record<string, unknown>>();
+    postHabitat.mockReturnValue(old.promise);
+    const post = screen.getByRole("button", { name: "Post" });
+    fireEvent.click(post);
+    fireEvent.change(screen.getByPlaceholderText("Signal subject..."), { target: { value: "Old subject" } });
+    fireEvent.click(screen.getByRole("button", { name: "Post Signal" }));
+    await screen.findByText("Posting...");
+    expect(screen.queryByText("Posting an earlier signal...")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByPlaceholderText("Signal subject..."), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(post);
+    expect(screen.getByRole("button", { name: "Post Signal" })).toBeDisabled();
+    expect(screen.queryByText("Posting...")).not.toBeInTheDocument();
+    expect(screen.getByText("Posting an earlier signal...")).toBeInTheDocument();
+    fireEvent.change(screen.getByPlaceholderText("Signal subject..."), { target: { value: "New draft" } });
+    expect(screen.getByRole("button", { name: "Post Signal" })).toBeDisabled();
+    old.resolve({});
+    await waitFor(() => expect(listByHabitat).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole("dialog", { name: "Post Habitat Signal" })).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("Signal subject...")).toHaveValue("New draft");
+    expect(screen.queryByText("Posting an earlier signal...")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Post Signal" })).toBeEnabled();
+    postHabitat.mockResolvedValue({});
+    fireEvent.click(screen.getByRole("button", { name: "Post Signal" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Post Habitat Signal" })).not.toBeInTheDocument());
+  });
+
+  it("shows no error in the reopened composer when an earlier post fails", async () => {
+    renderPanel();
+    await waitFor(() => expect(listByHabitat).toHaveBeenCalledTimes(1));
+    const old = deferred<Record<string, unknown>>();
+    postHabitat.mockReturnValue(old.promise);
+    const post = screen.getByRole("button", { name: "Post" });
+    fireEvent.click(post);
+    fireEvent.change(screen.getByPlaceholderText("Signal subject..."), { target: { value: "Old subject" } });
+    fireEvent.click(screen.getByRole("button", { name: "Post Signal" }));
+    await screen.findByText("Posting...");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(post);
+    fireEvent.change(screen.getByPlaceholderText("Signal subject..."), { target: { value: "New draft" } });
+    old.reject(new Error("boom from earlier post"));
+    await waitFor(() => expect(screen.queryByText("Posting an earlier signal...")).not.toBeInTheDocument());
+    expect(screen.getByRole("dialog", { name: "Post Habitat Signal" })).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("Signal subject...")).toHaveValue("New draft");
+    expect(screen.queryByText(/boom from earlier post/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Post Signal" })).toBeEnabled();
+  });
+
+  it("keeps the composer open with its draft and message when its own post fails", async () => {
+    renderPanel();
+    await waitFor(() => expect(listByHabitat).toHaveBeenCalledTimes(1));
+    postHabitat.mockRejectedValue(new Error("could not post"));
+    fireEvent.click(screen.getByRole("button", { name: "Post" }));
+    fireEvent.change(screen.getByPlaceholderText("Signal subject..."), { target: { value: "Keep me" } });
+    fireEvent.click(screen.getByRole("button", { name: "Post Signal" }));
+    expect(await screen.findByText("could not post")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Post Signal" })).toBeEnabled();
+    expect(screen.getByPlaceholderText("Signal subject...")).toHaveValue("Keep me");
+    expect(screen.getByRole("dialog", { name: "Post Habitat Signal" })).toBeInTheDocument();
   });
 
   it("shows an unavailable alert instead of the empty state when the first read fails, and retries", async () => {
