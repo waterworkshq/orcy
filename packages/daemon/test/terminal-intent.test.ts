@@ -256,6 +256,10 @@ describe("TerminalIntentLog", () => {
     expect(result).toEqual(["pending-session"]);
     expect(fsyncs.file).toBe(1);
     expect(bothIds(intents)).toEqual([["pending-session"], ["pending-session"]]);
+    // The successful write cleared the marker: a following pass that removes nothing writes nothing.
+    resetSaves();
+    expect(await intents.flush(async () => Promise.reject(new TypeError("fetch failed")))).toEqual(["pending-session"]);
+    expect(fsyncs.file).toBe(0);
   });
 
   it("saves nothing on an empty pass or when nothing is acknowledged", async () => {
