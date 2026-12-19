@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -30,15 +31,21 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     ...actual,
     open: async (path: string, flags?: string) => {
       if (linkSwap.swapAt === "open" && path === linkSwap.linkPath) { linkSwap.swapAt = ""; await swapInLinkFile(); }
-      return actual.open(path, flags);
-    },
-    lstat: async (path: string) => {
-      if (path === linkSwap.linkPath) {
-        linkSwap.linkLstats += 1;
-        if (linkSwap.swapAt === "second-lstat" && linkSwap.linkLstats === 2) { linkSwap.swapAt = ""; await swapInLinkFile(); }
+      const handle = await actual.open(path, flags);
+      if (linkSwap.swapAt === "second-lstat" && path === linkSwap.linkPath) {
+        // Phase trigger: swap after the handle has read the original link, so the
+        // re-verification lstat is the check that sees the new file.
+        linkSwap.swapAt = "";
+        const originalReadFile = handle.readFile.bind(handle);
+        (handle as unknown as { readFile: (...args: never[]) => Promise<unknown> }).readFile = async (...args: never[]) => {
+          const out = await (originalReadFile as (...a: never[]) => Promise<unknown>)(...args);
+          await swapInLinkFile();
+          return out;
+        };
       }
-      return actual.lstat(path);
+      return handle;
     },
+    lstat: async (path: string) => actual.lstat(path),
   };
 });
 
@@ -665,21 +672,27 @@ process.exit(0);
   async function cleanupWithLinkSwap(swapAt: "open" | "second-lstat", taskId: string) {
     const wt = createWorkdir(makeClaim(taskId, repoDir, true), dataDir);
     const linkPath = join(dataDir, "workspaces", "habitat-1", taskId.slice(0, 8));
+    const before = lstatSync(linkPath);
     linkSwap.linkPath = linkPath; linkSwap.content = wt.worktreePath; linkSwap.swapAt = swapAt; linkSwap.linkLstats = 0;
     const result = await cleanupOwnedWorkdir({ worktreePath: wt.worktreePath, repoPath: repoDir, branch: wt.branch, habitatId: "habitat-1", taskId, dataDir });
-    return { result, linkPath };
+    const after = existsSync(linkPath) ? lstatSync(linkPath) : null;
+    return { result, linkPath, before, after, worktreePath: wt.worktreePath };
   }
 
   it("keeps the link when it is swapped for a new same-content file before the handle is opened", async () => {
-    const { result, linkPath } = await cleanupWithLinkSwap("open", "dddddddd-2222-4333-8444-555555555555");
+    const { result, linkPath, before, after, worktreePath } = await cleanupWithLinkSwap("open", "dddddddd-2222-4333-8444-555555555555");
     expect(result).toMatchObject({ outcome: "removed", reason: "cleaned" });
-    expect(existsSync(linkPath)).toBe(true);
+    expect(after).not.toBeNull();
+    expect([after!.ino, after!.dev]).not.toEqual([before.ino, before.dev]);
+    expect(readFileSync(linkPath, "utf8")).toBe(worktreePath);
   });
 
   it("keeps the link when it is swapped for a new same-content file before the second identity check", async () => {
-    const { result, linkPath } = await cleanupWithLinkSwap("second-lstat", "eeeeeeee-2222-4333-8444-555555555555");
+    const { result, linkPath, before, after, worktreePath } = await cleanupWithLinkSwap("second-lstat", "eeeeeeee-2222-4333-8444-555555555555");
     expect(result).toMatchObject({ outcome: "removed", reason: "cleaned" });
-    expect(existsSync(linkPath)).toBe(true);
+    expect(after).not.toBeNull();
+    expect([after!.ino, after!.dev]).not.toEqual([before.ino, before.dev]);
+    expect(readFileSync(linkPath, "utf8")).toBe(worktreePath);
   });
 
   it("keeps a link whose content names another path while reporting removed", async () => {
