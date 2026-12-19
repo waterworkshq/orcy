@@ -19,20 +19,25 @@ export function usePresence(habitatId: string | null | undefined) {
     if (!habitatId) return;
 
     const sessionId = sessionIdRef.current;
+    let active = true;
 
-    api.presence.join({
-      sessionId,
-      habitatId,
-    }).catch(() => {});
+    const join = () => {
+      // A join still in flight at unmount/change must be undone once it lands.
+      void api.presence.join({ sessionId, habitatId }).catch(() => {}).then(() => {
+        if (!active) api.presence.leave({ sessionId, habitatId }).catch(() => {});
+      });
+    };
+
+    join();
 
     heartbeatRef.current = setInterval(() => {
-      api.presence.heartbeat({
-        sessionId,
-        habitatId,
+      api.presence.heartbeat({ sessionId, habitatId }).then((res) => {
+        if (active && res.registered === false) join();
       }).catch(() => {});
     }, 30_000);
 
     return () => {
+      active = false;
       if (heartbeatRef.current) clearInterval(heartbeatRef.current);
       api.presence.leave({ sessionId, habitatId }).catch(() => {});
     };

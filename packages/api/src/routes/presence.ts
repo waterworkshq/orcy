@@ -94,7 +94,7 @@ export async function presenceRoutes(fastify: FastifyInstance): Promise<void> {
     }
   );
 
-  /** POST /presence/heartbeat - Send presence heartbeat. Requires human auth. Returns { success: true } */
+  /** POST /presence/heartbeat - Send presence heartbeat. Requires human auth. Returns { success: true, registered } — registered is false when the server no longer holds this session (no-op, nothing stored), so the client can join again under the same session id. */
   fastify.post(
     '/presence/heartbeat',
     async (request: FastifyRequest, _reply: FastifyReply) => {
@@ -103,10 +103,11 @@ export async function presenceRoutes(fastify: FastifyInstance): Promise<void> {
       await checkHabitatAccess(request, habitatId);
       assertSessionOwnership(habitatId, sessionId, user.id);
       // Unknown sessions stay a no-op (preserves the pre-auth behavior).
-      if (getPresenceEntry(habitatId, sessionId)) {
+      const registered = Boolean(getPresenceEntry(habitatId, sessionId));
+      if (registered) {
         setViewingTask(habitatId, sessionId, viewingTaskId ?? null);
       }
-      return { success: true };
+      return { success: true, registered };
     }
   );
 

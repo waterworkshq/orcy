@@ -10,7 +10,7 @@ export const presenceApi = {
       body: JSON.stringify(data),
     }),
   heartbeat: (data: { sessionId: string; habitatId: string; viewingTaskId?: string | null }) =>
-    request<{ success: boolean }>(`/sse/presence/heartbeat`, {
+    request<{ success: boolean; registered?: boolean }>(`/sse/presence/heartbeat`, {
       method: "POST",
       body: JSON.stringify(data),
     }),
