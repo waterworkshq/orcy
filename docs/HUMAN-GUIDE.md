@@ -743,7 +743,7 @@ The daemon handles execution. You still:
 ### Session Lifecycle
 
 Sessions are isolated per task. Each session gets:
-- A fresh git worktree branch in `~/.orcy/workspaces/<habitatId>/`
+- A fresh git worktree on a new branch, named `task-<id>` beside the repository
 - MCP config injected with the managed agent's API key
 - The CLI's native task prompt (task title + description)
 
