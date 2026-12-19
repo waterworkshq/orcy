@@ -303,6 +303,18 @@ describe("TerminalIntentLog", () => {
     resetSaves();
     expect(await intents.flush(async () => Promise.reject(new TypeError("fetch failed")))).toEqual(["pending-session", "late-session"]);
     expect(fsyncs.file).toBe(0);
+    // The same settlement through a removal settled outside a pass.
+    intents.retain("acked-session", "task-acked", "completed", "done");
+    chmodSync(dataDir, 0o500);
+    try {
+      await intents.flush(async (intent) => { if (intent.sessionId !== "acked-session") throw new TypeError("fetch failed"); });
+    } finally {
+      chmodSync(dataDir, 0o700);
+    }
+    expect(intents.delivered("late-session", undefined)).toBe(false);
+    resetSaves();
+    expect(await intents.flush(async () => Promise.reject(new TypeError("fetch failed")))).toEqual(["pending-session"]);
+    expect([fsyncs.file, fileIds()]).toEqual([0, ["pending-session"]]);
   });
 
   it("keeps an outcome retained while a delivery is in flight", async () => {
