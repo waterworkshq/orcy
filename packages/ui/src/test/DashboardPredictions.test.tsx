@@ -180,6 +180,7 @@ it('est. completion says the work is complete when no work remains', async () =>
 
 it('est. completion shows the date and velocity subtitle when a date is given', async () => {
   const card = await etaCard({ estimatedCompletionDate: '2026-12-01T00:00:00.000Z' });
-  expect(card.getByText('Dec 1')).toBeVisible();
+  const expected = new Date('2026-12-01T00:00:00.000Z').toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  expect(card.getByText(expected)).toBeVisible();
   expect(card.getByText('at 2/day velocity')).toBeVisible();
 });
