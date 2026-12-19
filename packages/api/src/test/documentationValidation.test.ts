@@ -501,7 +501,10 @@ describe('Documentation validation', () => {
       return parts;
     };
     const topFieldNames = (block: string): string[] => splitTopLevel(block, ';')
-      .map((part) => /^\s*(?:readonly\s+)?([A-Za-z_$][\w$]*\??)\s*:/.exec(part)?.[1] ?? '')
+      .map((part) => {
+        const match = /^\s*(?:readonly\s+)?([A-Za-z_$][\w$]*)\s*(\?)?\s*:/.exec(part);
+        return match ? `${match[1]}${match[2] ?? ''}` : '';
+      })
       .filter(Boolean);
     function sharedFields(event: string): string[] | null {
       const src = readRootFile('packages/shared/src/types/events.ts');
@@ -538,7 +541,7 @@ describe('Documentation validation', () => {
       for (const [event, file, literal] of PUBLISHER_LITERALS) {
         if (!readRootFile(file).includes(literal)) errors.push(`${event}: publisher literal in ${file} no longer matches the documented row`);
       }
-      expect(topFieldNames('a: string; nested: { x: string; y: number }; b: string'), 'nested members are not top-level fields').toEqual(['a', 'nested', 'b']);
+      expect(topFieldNames('a: string; nested: { x: string; y: number }; b: string; c ?: string'), 'nested members are not top-level fields').toEqual(['a', 'nested', 'b', 'c?']);
       expect(errors).toEqual([]);
     });
 
