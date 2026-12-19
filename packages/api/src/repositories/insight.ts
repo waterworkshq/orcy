@@ -1,6 +1,6 @@
 import { getDb } from "../db/index.js";
 import { projectInsights } from "../db/schema/index.js";
-import { eq, and, count, desc, sql, gt, gte, lte } from "drizzle-orm";
+import { eq, and, count, desc, sql, gte, lte } from "drizzle-orm";
 import { v4 as uuid } from "uuid";
 import type { SignalType } from "./pulse.js";
 import {
@@ -8,6 +8,11 @@ import {
   repositoryNotFoundError,
   repositoryUpdateError,
 } from "../errors/repository.js";
+import {
+  buildCoarseTimestampPredicates,
+  normalizedTimestampSql,
+  normalizeTimestampBound,
+} from "./events/stats-helpers.js";
 
 export interface ProjectInsight {
   id: string;
@@ -144,8 +149,9 @@ export function deactivateInsight(id: string): boolean {
 }
 
 /**
- * Returns active project insights in a habitat with `created_at > since`, ordered newest-first
- * by `promoted_at`. Backs the `wikiAugmentationService` delta + chunk modes. Only `is_active = 1`
+ * Returns active project insights in a habitat with `created_at` strictly after `since` as an
+ * instant, ordered newest-first by the normalized `promoted_at` instant, then `created_at`, then
+ * `id`. Backs the `wikiAugmentationService` delta + chunk modes. Only `is_active = 1`
  * rows are returned (deactivated insights are authoring noise). `limit` defaults to 100. No side
  * effects.
  */
@@ -162,10 +168,15 @@ export function listActiveByHabitatSince(
       and(
         eq(projectInsights.habitatId, habitatId),
         eq(projectInsights.isActive, true),
-        gt(projectInsights.createdAt, since),
+        ...buildCoarseTimestampPredicates(projectInsights.createdAt, { since }),
+        sql`${normalizedTimestampSql(projectInsights.createdAt)} > ${normalizeTimestampBound(since)}`,
       ),
     )
-    .orderBy(desc(projectInsights.promotedAt))
+    .orderBy(
+      desc(normalizedTimestampSql(projectInsights.promotedAt)),
+      desc(normalizedTimestampSql(projectInsights.createdAt)),
+      desc(projectInsights.id),
+    )
     .limit(limit)
     .all();
   return rows.map(rowToInsight);
