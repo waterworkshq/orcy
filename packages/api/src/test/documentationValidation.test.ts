@@ -501,7 +501,7 @@ describe('Documentation validation', () => {
       return parts;
     };
     const topFieldNames = (block: string): string[] => splitTopLevel(block, ';')
-      .map((part) => /^\s*(?:readonly\s+)?([A-Za-z_$][\w$]*)\s*\??\s*:/.exec(part)?.[1] ?? '')
+      .map((part) => /^\s*(?:readonly\s+)?([A-Za-z_$][\w$]*\??)\s*:/.exec(part)?.[1] ?? '')
       .filter(Boolean);
     function sharedFields(event: string): string[] | null {
       const src = readRootFile('packages/shared/src/types/events.ts');
