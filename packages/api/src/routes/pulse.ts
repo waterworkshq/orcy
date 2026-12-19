@@ -51,6 +51,7 @@ const habitatPulseQuerySchema = z.object({
   signalTypes: signalTypesValue.optional(),
   scope: z.enum(pulseRepo.PULSE_SCOPES).optional(),
   taskId: z.string().optional(),
+  isAuto: z.enum(["true", "false"]).transform((v) => v === "true").optional(),
 });
 
 function validateIso8601(value: string | undefined): string | undefined {
@@ -274,6 +275,7 @@ export async function pulseRoutes(fastify: FastifyInstance): Promise<void> {
         signalType: parsed.data.signalType,
         scope: parsed.data.scope,
         taskId: parsed.data.taskId,
+        isAuto: parsed.data.isAuto,
         limit,
         offset,
       });

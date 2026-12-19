@@ -95,6 +95,12 @@ describe("Pulse list query validation", () => {
     }
   });
 
+  it("refuses malformed or repeated isAuto on the Habitat route", async () => {
+    for (const query of ["isAuto=yes", "isAuto=TRUE", "isAuto=1", "isAuto=", "isAuto=true&isAuto=false"]) {
+      await expectRefused(habitatPath, query);
+    }
+  });
+
   it("returns the same Mission rows for valid filters", async () => {
     await expectPage(missionPath, "", ["p-blocker-auto", "p-finding"], 2);
     await expectPage(missionPath, "signalType=finding", ["p-finding"], 1);
@@ -114,6 +120,9 @@ describe("Pulse list query validation", () => {
     await expectPage(habitatPath, "scope=mission", ["p-blocker-auto", "p-finding"], 2);
     await expectPage(habitatPath, "scope=habitat", ["p-habitat-finding"], 1);
     await expectPage(habitatPath, `taskId=${taskId}`, ["p-finding"], 1);
+    await expectPage(habitatPath, "isAuto=false", ["p-habitat-finding", "p-finding"], 2);
+    await expectPage(habitatPath, "isAuto=true", ["p-blocker-auto"], 1);
+    await expectPage(habitatPath, "isAuto=false&signalType=blocker", [], 0);
     await expectPage(habitatPath, "limit=2&offset=1", ["p-blocker-auto", "p-finding"], 3);
   });
 });
