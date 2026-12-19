@@ -68,6 +68,19 @@ export function registerSinceWindowListCases() {
       expect(pulseRepo.getNewPulseCount(missionId, SINCE)).toBe(AFTER.length);
     });
 
+    it("mission and target lists with since: only instants strictly after the bound, total follows", () => {
+      const { id: habitatId } = habitatRepo.createHabitat({ name: "Since mission target" });
+      const missionId = makeMission(habitatId);
+      for (const row of SPELLINGS) seedPulse(habitatId, [`ms-${row[0]}`, row[1]], { scope: "mission", missionId });
+      for (const row of SPELLINGS) seedPulse(habitatId, [`tg-${row[0]}`, row[1]], { toType: "agent", toId: "a1" });
+      const byMission = pulseRepo.getPulsesByMission(missionId, { since: SINCE });
+      expect(byMission.pulses.map((p) => p.id).toSorted()).toEqual(AFTER.map((id) => `ms-${id}`));
+      expect(byMission.total).toBe(AFTER.length);
+      const byTarget = pulseRepo.getPulsesByTarget("agent", "a1", { since: SINCE });
+      expect(byTarget.pulses.map((p) => p.id).toSorted()).toEqual(AFTER.map((id) => `tg-${id}`));
+      expect(byTarget.total).toBe(AFTER.length);
+    });
+
     it("skill list: every spelling after the bound listed; equal, before and invalid not", () => {
       const { id: habitatId } = habitatRepo.createHabitat({ name: "Since skill" });
       for (const row of SPELLINGS) seedSignal(habitatId, row);
@@ -84,6 +97,7 @@ export function registerSinceWindowListCases() {
       const { id: habitatId } = habitatRepo.createHabitat({ name: "Since pulse page" });
       for (const row of ORDER_ROWS) seedPulse(habitatId, row);
       expect(pulseRepo.listByHabitatSince(habitatId, SINCE, 2).map((p) => p.id)).toEqual(ORDERED.slice(0, 2));
+      expect(pulseRepo.listByHabitatSince(habitatId, SINCE).map((p) => p.id)).toEqual(ORDERED);
       const paged = pulseRepo.getPulsesByHabitat(habitatId, { since: SINCE, limit: 2 });
       expect(paged.pulses.map((p) => p.id)).toEqual(ORDERED.slice(0, 2));
       expect(paged.total).toBe(ORDER_ROWS.length);
@@ -99,22 +113,25 @@ export function registerSinceWindowListCases() {
       for (const row of ORDER_ROWS) seedPulse(targetHabitatId, [`t-${row[0]}`, row[1]], { toType: "agent", toId: "a1" });
       expect(pulseRepo.getPulsesByHabitat(habitatId).pulses.map((p) => p.id)).toEqual(ORDERED);
       expect(pulseRepo.getPulsesByMission(missionId).pulses.map((p) => p.id)).toEqual(ORDERED.map((id) => `m-${id}`));
-      expect(pulseRepo.getPulsesByTarget("agent", "a1", { limit: 2 }).pulses.map((p) => p.id)).toEqual(ORDERED.slice(0, 2).map((id) => `t-${id}`));
+      expect(pulseRepo.getPulsesByTarget("agent", "a1").pulses.map((p) => p.id)).toEqual(ORDERED.map((id) => `t-${id}`));
     });
 
     it("skill capped page: instant first, then strength, then id desc on an instant tie", () => {
       const { id: habitatId } = habitatRepo.createHabitat({ name: "Since skill page" });
       for (const row of ORDER_ROWS) seedSignal(habitatId, row, row[0] === "tie-a" ? 5 : 1);
+      seedSignal(habitatId, ["tie-c", "2026-06-09T12:00:07.000Z"]);
       seedSignal(habitatId, ["strong-old", "2026-06-09 12:00:01"], 9);
       expect(skillRepo.listByHabitatSince(habitatId, SINCE, 2).map((s) => s.id)).toEqual(["latest-space", "east-08"]);
-      expect(skillRepo.listByHabitatSince(habitatId, SINCE).map((s) => s.id)).toEqual(["latest-space", "east-08", "tie-a", "tie-b", "strong-old"]);
+      expect(skillRepo.listByHabitatSince(habitatId, SINCE).map((s) => s.id)).toEqual(["latest-space", "east-08", "tie-a", "tie-c", "tie-b", "strong-old"]);
     });
 
     it("insight capped page: promotedAt instant first, then createdAt instant, then id", () => {
       const { id: habitatId } = habitatRepo.createHabitat({ name: "Since insight page" });
       for (const [id, promotedAt] of ORDER_ROWS) seedInsight(habitatId, id, promotedAt, id === "tie-a" ? "2026-06-09T14:00:00.000Z" : "2026-06-09T13:00:00.000Z");
+      seedInsight(habitatId, "pair-a", "2026-06-09T12:00:05.000Z", "2026-06-09T13:30:00.000Z");
+      seedInsight(habitatId, "pair-z", "2026-06-09 12:00:05", "2026-06-09 13:30:00");
       expect(insightRepo.listActiveByHabitatSince(habitatId, SINCE, 2).map((i) => i.id)).toEqual(["latest-space", "east-08"]);
-      expect(insightRepo.listActiveByHabitatSince(habitatId, SINCE).map((i) => i.id)).toEqual(["latest-space", "east-08", "tie-a", "tie-b"]);
+      expect(insightRepo.listActiveByHabitatSince(habitatId, SINCE).map((i) => i.id)).toEqual(["latest-space", "east-08", "tie-a", "tie-b", "pair-z", "pair-a"]);
     });
   });
 }
