@@ -228,6 +228,7 @@ describe("commit crash-safety", () => {
     vi.resetModules();
     vi.doMock("../src/manifest.js", () => ({
       readManifest: () => null,
+      readManifestForJournalRecovery: () => null,
       writeManifest: () => {
         throw new Error("commit boom");
       },

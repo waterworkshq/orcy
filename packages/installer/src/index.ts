@@ -7,6 +7,7 @@ import { updateInstall, uninstallAll, listInstall, serviceStatus } from "./lifec
 import { installService, stopService, uninstallManagedService } from "./service-installer.js";
 import { verify } from "./verify.js";
 import { shellQuote } from "./shell-quote.js";
+import { MalformedManifestError } from "./manifest.js";
 
 function parseYesArgs(args: string[]): Record<string, string> {
   const opts: Record<string, string> = {};
@@ -260,7 +261,7 @@ async function main() {
       return;
     }
     case "command": {
-      program.parse(process.argv);
+      await program.parseAsync(process.argv);
       return;
     }
     case "error": {
@@ -272,7 +273,16 @@ async function main() {
 
 // T4.1: a thrown error (e.g. the stale-journal hard-fail) must propagate a
 // non-zero exit code so CI detects the failure — `console.error` alone exits 0.
+// A malformed-manifest refusal is mapped here, the one place every command
+// path ends: one short line naming the manifest and the repair advice, exit 1,
+// no stack trace — so no entry point (wizard, service, future commands) can
+// forget the mapping.
 main().catch((e) => {
+  if (e instanceof MalformedManifestError) {
+    console.error(e.message);
+    process.exitCode = 1;
+    return;
+  }
   console.error(e);
   process.exitCode = 1;
 });
