@@ -282,6 +282,10 @@ describe("TerminalIntentLog", () => {
       chmodSync(dataDir, 0o700);
     }
     expect([result, pendingIds(intents), fileIds()]).toEqual([["pending-session"], ["pending-session"], ["acked-session", "pending-session"]]);
+    // The failed write keeps the removal marker, so the next pass retries the save even though it removes nothing itself.
+    resetSaves();
+    expect(await intents.flush(async () => Promise.reject(new TypeError("fetch failed")))).toEqual(["pending-session"]);
+    expect([fsyncs.file, fileIds()]).toEqual([1, ["pending-session"]]);
   });
 
   it("keeps an outcome retained while a delivery is in flight", async () => {

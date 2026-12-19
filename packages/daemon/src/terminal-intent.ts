@@ -270,8 +270,8 @@ export class TerminalIntentLog {
     } finally {
       this.flushDepth--;
       if (this.flushDepth === 0 && this.flushRemoved) {
-        this.flushRemoved = false;
-        this.save(this.intents);
+        // A failed write keeps the marker: the next pass retries the save instead of losing the removals.
+        this.flushRemoved = !this.save(this.intents);
       }
     }
     return unacknowledged;
