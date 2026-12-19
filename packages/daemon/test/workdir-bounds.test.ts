@@ -25,6 +25,7 @@ case "$GIT_HANG" in
   worktree-list) [ "$1 $2" = "worktree list" ] && match=1 ;;
   status) [ "$1" = "status" ] && match=1 ;;
   status-pipe) [ "$1" = "status" ] && match=1 ;;
+  worktree-remove) [ "$1 $2" = "worktree remove" ] && match=1 ;;
 esac
 if [ "$match" = 1 ]; then
   [ "$GIT_IGNORE_TERM" = 1 ] && trap '' TERM
@@ -137,6 +138,15 @@ describe("workdir git bounds (real child processes)", () => {
     expect(Date.now() - start).toBeLessThan(2000);
     expect(result).toMatchObject({ outcome: "failed", reason: "remove_failed" });
     expect(result.message).toMatch(/budget of 400ms/);
+    expect(existsSync(worktreePath)).toBe(true);
+  });
+
+  it("cleanup whose worktree remove never answers fails with remove_failed and leaves the worktree", { timeout: 15000 }, async () => {
+    setupRepoAndWorktree();
+    useWrapper(hangDir, { GIT_HANG: "worktree-remove" });
+    const result = await cleanupOwnedWorkdir(ws(), bounds);
+    expect(result).toMatchObject({ outcome: "failed", reason: "remove_failed" });
+    expect(result.message).toMatch(/git worktree remove.*300ms/);
     expect(existsSync(worktreePath)).toBe(true);
   });
 
