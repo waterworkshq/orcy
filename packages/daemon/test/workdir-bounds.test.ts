@@ -56,8 +56,12 @@ describe("workdir git bounds (real child processes)", () => {
   const bounds = { commandMs: 300, graceMs: 150, cleanupBudgetMs: 5000 };
   const ws = () => ({ worktreePath, repoPath: repo, branch: BRANCH, habitatId: "habitat1", taskId: TASK_ID });
 
+  const ENV_KEYS = ["PATH", "GIT_HANG", "GIT_IGNORE_TERM", "GIT_FAIL_REMOVE", "GIT_WRAPPER_LOG"] as const;
+
   beforeEach(() => {
-    savedEnv = { ...process.env };
+    savedEnv = {};
+    for (const k of ENV_KEYS) savedEnv[k] = process.env[k];
+    for (const k of ENV_KEYS) delete process.env[k];
     root = mkdtempSync(join(tmpdir(), "orcy-bounds-"));
     repo = join(root, "repo");
     worktreePath = join(root, `task-${TASK_ID.slice(0, 8)}`);
@@ -71,7 +75,13 @@ describe("workdir git bounds (real child processes)", () => {
     }
   });
   afterEach(() => {
-    process.env = savedEnv;
+    // Restore per-key: wholesale `process.env = ...` replacement stops later
+    // children from seeing PATH/GIT_HANG updates on some Node 24 builds.
+    for (const k of ENV_KEYS) {
+      const v = savedEnv[k];
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
     try { rmSync(root, { recursive: true, force: true }); } catch {}
   });
 
