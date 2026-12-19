@@ -94,7 +94,15 @@ async function startLifecycle(taskId: string, daemonSessionId: string, agentId =
   return { session, callbacks };
 }
 
-const drain = () => new Promise((resolve) => setTimeout(resolve, 0));
+// Exit handling now awaits the async worktree cleanup, so wait until no terminal-status session is still awaiting eviction.
+const drain = async () => {
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    const pending = [...sessionsMap().values()].some((s) => ["completed", "failed", "lost", "released"].includes((s as { status: string }).status));
+    if (!pending) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+};
 
 describe("SessionManager terminal-session eviction (#141)", () => {
   beforeEach(() => {

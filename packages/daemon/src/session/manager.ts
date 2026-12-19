@@ -382,7 +382,7 @@ export class SessionManager implements ISessionManager {
     this.workspaces.delete(sessionId);
 
     if (newStatus === "completed") {
-      const cleanup = this.cleanupCompletedSessionWorkspace(session, workspace);
+      const cleanup = await this.cleanupCompletedSessionWorkspace(session, workspace);
       session.worktreeCleanup = cleanup;
       session.lastProgress = formatCompletionProgress(session.lastProgress, cleanup.message);
     }
@@ -398,10 +398,10 @@ export class SessionManager implements ISessionManager {
     }
   }
 
-  private cleanupCompletedSessionWorkspace(
+  private async cleanupCompletedSessionWorkspace(
     session: ActiveSession,
     workspace: SessionWorkspace | undefined,
-  ): WorktreeCleanupStatus {
+  ): Promise<WorktreeCleanupStatus> {
     if (!workspace || session.workdir !== workspace.worktreePath) {
       return {
         outcome: "preserved",
@@ -417,7 +417,7 @@ export class SessionManager implements ISessionManager {
       };
     }
     try {
-      return cleanupOwnedWorkdir({
+      return await cleanupOwnedWorkdir({
         worktreePath: workspace.worktreePath,
         repoPath: workspace.repoPath,
         branch: workspace.branch,

@@ -1,11 +1,9 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { access, lstat, readFile, realpath, rm } from "node:fs/promises";
 import {
   existsSync,
-  lstatSync,
   mkdirSync,
-  readFileSync,
   readdirSync,
-  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -93,6 +91,32 @@ function gitExec(args: string[], cwd: string): string {
     encoding: "utf-8",
     stdio: ["pipe", "pipe", "pipe"],
   });
+}
+
+function gitExecAsync(args: string[], cwd: string): Promise<string> {
+  return new Promise((resolvePromise, reject) => {
+    execFile(
+      "git",
+      args,
+      { cwd, encoding: "utf-8" },
+      (error: Error | null, stdout: string) => {
+        if (error) {
+          reject(error);
+        } else {
+          resolvePromise(stdout);
+        }
+      },
+    );
+  });
+}
+
+async function pathExists(targetPath: string): Promise<boolean> {
+  try {
+    await access(targetPath);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function getWorkspacesBase(dataDir?: string): string {
@@ -213,25 +237,20 @@ function parseWorktreeListPorcelain(output: string): WorktreeListEntry[] {
   return entries;
 }
 
-function safeRealpath(targetPath: string): string | null {
+async function safeRealpathAsync(targetPath: string): Promise<string | null> {
   try {
-    return realpathSync(targetPath);
+    return await realpath(targetPath);
   } catch {
     return null;
   }
 }
 
-function hasInProgressGitOperation(worktreePath: string): boolean {
-  const rawGitDir = gitExec(["rev-parse", "--git-dir"], worktreePath).trim();
+async function hasInProgressGitOperationAsync(worktreePath: string): Promise<boolean> {
+  const rawGitDir = (await gitExecAsync(["rev-parse", "--git-dir"], worktreePath)).trim();
   const gitDir = resolve(worktreePath, rawGitDir);
-  return (
-    existsSync(join(gitDir, "MERGE_HEAD")) ||
-    existsSync(join(gitDir, "REBASE_HEAD")) ||
-    existsSync(join(gitDir, "CHERRY_PICK_HEAD")) ||
-    existsSync(join(gitDir, "REVERT_HEAD")) ||
-    existsSync(join(gitDir, "rebase-merge")) ||
-    existsSync(join(gitDir, "rebase-apply"))
-  );
+  const markers = ["MERGE_HEAD", "REBASE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply"];
+  const found = await Promise.all(markers.map((marker) => pathExists(join(gitDir, marker))));
+  return found.some(Boolean);
 }
 
 function isSafePathSegment(segment: string): boolean {
@@ -245,21 +264,23 @@ function isSafePathSegment(segment: string): boolean {
   );
 }
 
-function removeOwnedWorkspaceLink(workspace: OwnedWorktree): void {
+async function removeOwnedWorkspaceLinkAsync(workspace: OwnedWorktree): Promise<void> {
   const taskSegment = workspace.taskId.slice(0, 8);
   if (!isSafePathSegment(workspace.habitatId) || !isSafePathSegment(taskSegment)) return;
   const workspacesBase = resolve(getWorkspacesBase(workspace.dataDir));
   const linkPath = resolve(workspacesBase, workspace.habitatId, taskSegment);
   if (!linkPath.startsWith(workspacesBase + sep)) return;
   try {
-    if (!existsSync(linkPath)) return;
-    if (lstatSync(linkPath).isSymbolicLink()) return;
-    const realBase = safeRealpath(workspacesBase);
-    const realLink = safeRealpath(linkPath);
+    if (!(await pathExists(linkPath))) return;
+    if ((await lstat(linkPath)).isSymbolicLink()) return;
+    const [realBase, realLink] = await Promise.all([
+      safeRealpathAsync(workspacesBase),
+      safeRealpathAsync(linkPath),
+    ]);
     if (!realBase || !realLink || !realLink.startsWith(realBase + sep)) return;
-    const target = readFileSync(linkPath, "utf-8").trim();
+    const target = (await readFile(linkPath, "utf-8")).trim();
     if (target === workspace.worktreePath) {
-      rmSync(linkPath, { force: true });
+      await rm(linkPath, { force: true });
     }
   } catch {}
 }
@@ -269,7 +290,7 @@ function removeOwnedWorkspaceLink(workspace: OwnedWorktree): void {
  * clean git worktree while preserving its Task branch and any uncommitted or
  * unverified workspaces.
  */
-export function cleanupOwnedWorkdir(workspace: OwnedWorktree): WorktreeCleanupStatus {
+export async function cleanupOwnedWorkdir(workspace: OwnedWorktree): Promise<WorktreeCleanupStatus> {
   const preserved = (detail: string): WorktreeCleanupStatus => ({
     outcome: "preserved",
     reason: "unverified_ownership",
@@ -310,21 +331,27 @@ export function cleanupOwnedWorkdir(workspace: OwnedWorktree): WorktreeCleanupSt
     return unverified("path does not match task workspace");
   }
 
-  if (!existsSync(repoPath) || !existsSync(resolvedWorktree)) {
+  const [repoExists, worktreeExists] = await Promise.all([
+    pathExists(repoPath),
+    pathExists(resolvedWorktree),
+  ]);
+  if (!repoExists || !worktreeExists) {
     return unverified("workspace or repository path does not exist");
   }
 
   try {
-    if (lstatSync(resolvedWorktree).isSymbolicLink()) {
+    if ((await lstat(resolvedWorktree)).isSymbolicLink()) {
       return unverified("workspace path is a symlink");
     }
   } catch {
     return unverified("workspace stat failed");
   }
 
-  const realWorktree = safeRealpath(resolvedWorktree);
-  const realRepo = safeRealpath(repoPath);
-  const realParent = safeRealpath(resolve(repoPath, ".."));
+  const [realWorktree, realRepo, realParent] = await Promise.all([
+    safeRealpathAsync(resolvedWorktree),
+    safeRealpathAsync(repoPath),
+    safeRealpathAsync(resolve(repoPath, "..")),
+  ]);
   if (
     !realWorktree ||
     !realRepo ||
@@ -341,21 +368,27 @@ export function cleanupOwnedWorkdir(workspace: OwnedWorktree): WorktreeCleanupSt
   let worktreeCommonDir: string | null;
   let repoCommonDir: string | null;
   try {
-    entries = parseWorktreeListPorcelain(gitExec(["worktree", "list", "--porcelain"], repoPath));
-    worktreeTopLevel = safeRealpath(gitExec(["rev-parse", "--show-toplevel"], resolvedWorktree).trim());
-    worktreeCommonDir = safeRealpath(
-      resolve(resolvedWorktree, gitExec(["rev-parse", "--git-common-dir"], resolvedWorktree).trim()),
+    entries = parseWorktreeListPorcelain(await gitExecAsync(["worktree", "list", "--porcelain"], repoPath));
+    worktreeTopLevel = await safeRealpathAsync(
+      (await gitExecAsync(["rev-parse", "--show-toplevel"], resolvedWorktree)).trim(),
     );
-    repoCommonDir = safeRealpath(
-      resolve(repoPath, gitExec(["rev-parse", "--git-common-dir"], repoPath).trim()),
+    worktreeCommonDir = await safeRealpathAsync(
+      resolve(resolvedWorktree, (await gitExecAsync(["rev-parse", "--git-common-dir"], resolvedWorktree)).trim()),
+    );
+    repoCommonDir = await safeRealpathAsync(
+      resolve(repoPath, (await gitExecAsync(["rev-parse", "--git-common-dir"], repoPath)).trim()),
     );
   } catch {
     return unverified("git worktree inspection failed");
   }
 
-  const linkedEntry = entries
-    .slice(1)
-    .find((entry) => safeRealpath(entry.path) === realWorktree);
+  let linkedEntry: WorktreeListEntry | undefined;
+  for (const entry of entries.slice(1)) {
+    if ((await safeRealpathAsync(entry.path)) === realWorktree) {
+      linkedEntry = entry;
+      break;
+    }
+  }
   if (!linkedEntry || linkedEntry.bare || linkedEntry.branch !== `refs/heads/${workspace.branch}`) {
     return unverified("worktree is not registered to the expected repository and task branch");
   }
@@ -366,8 +399,8 @@ export function cleanupOwnedWorkdir(workspace: OwnedWorktree): WorktreeCleanupSt
 
   let dirty = false;
   try {
-    const statusOut = gitExec(["status", "--porcelain", "--untracked-files=all"], resolvedWorktree);
-    dirty = statusOut.trim().length > 0 || hasInProgressGitOperation(resolvedWorktree);
+    const statusOut = await gitExecAsync(["status", "--porcelain", "--untracked-files=all"], resolvedWorktree);
+    dirty = statusOut.trim().length > 0 || (await hasInProgressGitOperationAsync(resolvedWorktree));
   } catch (err) {
     const detail = redact(err instanceof Error ? err.message : String(err));
     return {
@@ -386,7 +419,7 @@ export function cleanupOwnedWorkdir(workspace: OwnedWorktree): WorktreeCleanupSt
   }
 
   try {
-    gitExec(["worktree", "remove", resolvedWorktree], repoPath);
+    await gitExecAsync(["worktree", "remove", resolvedWorktree], repoPath);
   } catch (err) {
     const detail = redact(err instanceof Error ? err.message : String(err));
     return {
@@ -396,7 +429,7 @@ export function cleanupOwnedWorkdir(workspace: OwnedWorktree): WorktreeCleanupSt
     };
   }
 
-  removeOwnedWorkspaceLink({ ...workspace, worktreePath: resolvedWorktree });
+  await removeOwnedWorkspaceLinkAsync({ ...workspace, worktreePath: resolvedWorktree });
 
   return {
     outcome: "removed",

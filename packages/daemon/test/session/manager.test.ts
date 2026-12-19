@@ -88,7 +88,7 @@ describe("SessionManager", () => {
     updateSessionMock.mockReset().mockResolvedValue(undefined);
     validateWorktreeConfigMock.mockReset();
     createWorkdirMock.mockReset();
-    cleanupOwnedWorkdirMock.mockReset().mockReturnValue({
+    cleanupOwnedWorkdirMock.mockReset().mockResolvedValue({
       outcome: "removed",
       reason: "cleaned",
       message: "Worktree removed: /tmp/workdir",
@@ -634,10 +634,14 @@ describe("SessionManager", () => {
         "ds-1",
       );
       capturedOnExit(0, null);
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await vi.waitFor(() => expect(manager.getSession("ds-1")).toBeUndefined());
 
       expect(cleanupOwnedWorkdirMock).toHaveBeenCalledTimes(1);
-      expect(session1.worktreeCleanup).toMatchObject({ outcome: "removed", reason: "cleaned" });
+      expect(session1.worktreeCleanup).toEqual({
+        outcome: "removed",
+        reason: "cleaned",
+        message: "Worktree removed: /tmp/workdir",
+      });
 
       cleanupOwnedWorkdirMock.mockClear();
       const disabledClaim = makeClaim();
@@ -659,9 +663,7 @@ describe("SessionManager", () => {
         reason: "auto_cleanup_disabled",
       });
 
-      cleanupOwnedWorkdirMock.mockImplementationOnce(() => {
-        throw new Error("unexpected git error");
-      });
+      cleanupOwnedWorkdirMock.mockRejectedValueOnce(new Error("unexpected git error"));
       const session3 = await manager.startSession(
         makeClaim(),
         "agent-1",
@@ -696,7 +698,7 @@ describe("SessionManager", () => {
       });
 
       const longCleanupMessage = "W".repeat(9997); // leaves budget = 10000 - 9997 - 1 = 2
-      cleanupOwnedWorkdirMock.mockReturnValueOnce({
+      cleanupOwnedWorkdirMock.mockResolvedValueOnce({
         outcome: "removed",
         reason: "cleaned",
         message: longCleanupMessage,
