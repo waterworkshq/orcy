@@ -36,7 +36,7 @@ describe("readManifest — malformed manifest refusal", () => {
     expect(thrown).toBeInstanceOf(MalformedManifestError);
     expect((thrown as Error).message).toContain(manifestPath());
     expect((thrown as Error).message).toMatch(reason);
-    expect((thrown as Error).message).toMatch(/repair or remove/i);
+    expect((thrown as Error).message).toMatch(/repair it and run the command again/i);
     expect(fs.readFileSync(manifestPath(), "utf-8")).toBe(content);
   });
 

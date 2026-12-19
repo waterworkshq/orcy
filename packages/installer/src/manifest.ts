@@ -60,7 +60,9 @@ export class MalformedManifestError extends Error {
   constructor(manifestPath: string, reason: string) {
     super(
       `Malformed or unreadable install manifest at ${manifestPath}: ${reason}. ` +
-        "Inspect and back up the manifest, repair or remove it manually, then re-run. The manifest itself was not changed.",
+        "Inspect and back up the manifest, repair it and run the command again. " +
+        "For uninstall or update, if the manifest cannot be repaired, remove the recorded paths and the service by hand instead of removing the manifest. " +
+        "The manifest itself was not changed.",
     );
     this.name = "MalformedManifestError";
     this.manifestPath = manifestPath;

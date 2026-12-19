@@ -116,7 +116,10 @@ for (const [shape, content] of brokenManifests) {
       const r = await start(s.home, args).result;
       expect(r.code, r.output).toBe(1);
       expect(r.output).toContain(file);
-      expect(r.output).toMatch(/repair or remove/i);
+      expect(r.output).toMatch(/repair it and run the command again/i);
+      if (name === "uninstall") {
+        expect(r.output).toMatch(/instead of removing the manifest/i);
+      }
       expect(r.output).not.toMatch(/\n\s+at\s/);
       expect(fs.readFileSync(file, "utf8")).toBe(content);
     }, 20_000);
@@ -131,7 +134,7 @@ it("refuses service install on a damaged manifest: exit 1, path and advice, no s
   const r = await start(s.home, ["service", "install"]).result;
   expect(r.code, r.output).toBe(1);
   expect(r.output).toContain(file);
-  expect(r.output).toMatch(/repair or remove/i);
+  expect(r.output).toMatch(/repair it and run the command again/i);
   expect(r.output).not.toMatch(/\n\s+at\s/);
   expect(fs.readFileSync(file, "utf8")).toBe("{");
   expect(r.output).toMatch(/manifest itself was not changed/i);
