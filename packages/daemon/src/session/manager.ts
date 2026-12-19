@@ -15,10 +15,10 @@ import { getAdapter } from "./adapters.js";
 import { validateWorktreeConfig, createWorkdir, cleanupOwnedWorkdir } from "../workdir.js";
 import { WorkdirError } from "../workdir.js";
 import type { SessionUpdateReceipt, TerminalIntentOptions } from "../types.js";
-import { TerminalIntentLog, terminalIntentUpdates } from "../terminal-intent.js";
+import { API_LAST_PROGRESS_LIMIT, TerminalIntentLog, sanitizeProgress, terminalIntentUpdates } from "../terminal-intent.js";
 import { redact } from "../redact.js";
 
-const MAX_LAST_PROGRESS_CHARS = 10_000;
+const MAX_LAST_PROGRESS_CHARS = API_LAST_PROGRESS_LIMIT;
 
 interface SessionWorkspace {
   worktreePath: string;
@@ -351,7 +351,7 @@ export class SessionManager implements ISessionManager {
     const adapter = getAdapter(session.agentType);
     const parsed = adapter.parseOutput(data);
     if (parsed) {
-      session.lastProgress = parsed;
+      session.lastProgress = sanitizeProgress(parsed, this.executionTokens.get(session));
       session.lastProgressAt = Date.now();
     }
   }

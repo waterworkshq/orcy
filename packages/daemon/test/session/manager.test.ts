@@ -34,6 +34,7 @@ vi.mock("../../src/workdir.js", () => ({
 }));
 
 const { SessionManager } = await import("../../src/session/manager.js");
+const { HttpHeartbeatStrategy } = await import("../../src/httpHeartbeatStrategy.js");
 
 function makeMockChild(pid = 12345) {
   const child = new EventEmitter() as any;
@@ -727,6 +728,70 @@ describe("SessionManager", () => {
 
       expect(session.lastProgress).toBe(`AB\n${longCleanupMessage}`);
       expect(session.lastProgress!.length).toBe(10_000);
+    });
+  });
+
+  describe("captured progress", () => {
+    const EXECUTION_TOKEN = "11111111-2222-4333-8444-555555555555";
+    const AGENT_KEY = "123e4567-e89b-12d3-a456-426614174000-0123456789abcdef0123456789abcdef";
+    const DAEMON_TOKEN = `daemon-${"a".repeat(48)}`;
+    const ECHO = `key=${AGENT_KEY} daemon=${DAEMON_TOKEN} token=${EXECUTION_TOKEN}`;
+
+    async function startCapturing(id: string) {
+      validateWorktreeConfigMock.mockReturnValue(null);
+      createWorkdirMock.mockReturnValue({ path: "/tmp/workdir", branch: "task/task-001", worktreePath: "/tmp/workdir" });
+      let onStdout: (data: string) => void = () => {};
+      let onExit: (code: number | null, signal: NodeJS.Signals | null) => void = () => {};
+      spawnMock.mockImplementation((...args: unknown[]) => {
+        const callbacks = (args as any[])[9] as { onStdout: typeof onStdout; onExit: typeof onExit };
+        onStdout = callbacks.onStdout;
+        onExit = callbacks.onExit;
+        return { pid: 111, child: makeMockChild(111) };
+      });
+      const claim = { ...makeClaim(), task: { ...makeClaim().task, executionToken: EXECUTION_TOKEN } };
+      const session = await manager.startSession(claim as never, "agent-1", AGENT_KEY, "claude-code", "/bin/claude", id);
+      return { session, emit: (data: string) => onStdout(data), exit: (code: number) => onExit(code, null) };
+    }
+
+    const expectClean = (value: string | null | undefined) => {
+      expect(value).not.toContain(AGENT_KEY);
+      expect(value).not.toContain(DAEMON_TOKEN);
+      expect(value).not.toContain(EXECUTION_TOKEN);
+    };
+
+    it("stores an innocent line unchanged", async () => {
+      const { session, emit } = await startCapturing("ds-clean");
+      emit("Building the thing");
+      expect(session.lastProgress).toBe("Building the thing");
+    });
+
+    it("captures none of the credentials a worker echoes", async () => {
+      const { session, emit } = await startCapturing("ds-echo");
+      emit(ECHO);
+      expectClean(session.lastProgress);
+      expect(session.lastProgress).toContain("[REDACTED]");
+    });
+
+    it("sends none of them in the heartbeat body", async () => {
+      const { session, emit } = await startCapturing("ds-heartbeat");
+      emit(ECHO);
+      const heartbeat = vi.fn().mockResolvedValue(undefined);
+      await new HttpHeartbeatStrategy({ heartbeat } as never).sendHeartbeat("daemon-1", [], [session]);
+      expectClean(heartbeat.mock.calls[0][1][0].lastProgress);
+    });
+
+    it("sends none of them in the terminal write without retention", async () => {
+      const { emit, exit } = await startCapturing("ds-terminal");
+      emit(ECHO);
+      exit(1);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expectClean(updateSessionMock.mock.calls.at(-1)?.[1]?.lastProgress);
+    });
+
+    it("cuts output longer than the bound to 10000 characters at capture", async () => {
+      const { session, emit } = await startCapturing("ds-long");
+      emit("x".repeat(10_001));
+      expect(session.lastProgress).toHaveLength(10_000);
     });
   });
 });
