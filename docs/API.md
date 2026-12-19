@@ -4420,6 +4420,7 @@ List habitat-level signals for a habitat.
 | `signalTypes` | string | — | Comma-separated list of signal types (each one of the `signalType` values) |
 | `scope` | string | — | Filter by scope (`habitat` or `mission`) |
 | `taskId` | string | — | Filter by related task |
+| `isAuto` | string | — | Filter auto vs intentional signals (`true` or `false`) |
 | `limit` | number | 50 | Max results |
 | `offset` | number | 0 | Pagination offset |
 

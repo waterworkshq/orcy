@@ -275,4 +275,18 @@ describe("HabitatPulsePanel", () => {
     expect(screen.getByText("No habitat signals yet")).toBeInTheDocument();
     expect(screen.queryByTestId("pulse-signal-card")).not.toBeInTheDocument();
   });
+
+  it("sends isAuto=false only while Hide Auto is on", async () => {
+    renderPanel();
+    await waitFor(() => expect(listByHabitat).toHaveBeenCalledTimes(1));
+    expect(listByHabitat.mock.calls[0][1]).not.toHaveProperty("isAuto");
+    const hideAuto = screen.getByRole("button", { name: "Hide Auto" });
+    fireEvent.click(hideAuto);
+    await waitFor(() => expect(listByHabitat).toHaveBeenCalledTimes(2));
+    expect(listByHabitat.mock.calls[1].slice(0, 2)).toEqual(["habitat-1", { isAuto: "false" }]);
+    fireEvent.click(hideAuto);
+    await client.invalidateQueries();
+    await waitFor(() => expect(listByHabitat).toHaveBeenCalledTimes(3));
+    expect(listByHabitat.mock.calls[2][1]).not.toHaveProperty("isAuto");
+  });
 });
