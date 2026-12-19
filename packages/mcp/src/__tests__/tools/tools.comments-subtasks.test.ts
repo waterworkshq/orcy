@@ -523,6 +523,67 @@ describe("task dispatch update — status transitions", () => {
     expectNoClientCalls(client);
   });
 
+  it.each([
+    { label: "status-free result", args: { result: "done text" }, field: "result", validStatus: "submitted", action: "submit" },
+    { label: "status-free reviewNote", args: { reviewNote: "note" }, field: "reviewNote", validStatus: "done", action: "complete" },
+    { label: "status-free failureReason", args: { failureReason: "why" }, field: "failureReason", validStatus: "failed", action: "fail" },
+    { label: "done + result", args: { status: "done", result: "done text" }, field: "result", validStatus: "submitted", action: "submit" },
+    { label: "submitted + reviewNote", args: { status: "submitted", reviewNote: "note" }, field: "reviewNote", validStatus: "done", action: "complete" },
+    { label: "in_progress + failureReason", args: { status: "in_progress", failureReason: "why" }, field: "failureReason", validStatus: "failed", action: "fail" },
+    { label: "failed + result", args: { status: "failed", result: "done text" }, field: "result", validStatus: "submitted", action: "submit" },
+    { label: "Subtask + result", args: { subtaskId: "sub-1", subtaskCompleted: true, result: "done text" }, field: "result", validStatus: "submitted", action: "submit" },
+    { label: "Subtask + reviewNote", args: { subtaskId: "sub-1", subtaskCompleted: true, reviewNote: "note" }, field: "reviewNote", validStatus: "done", action: "complete" },
+    { label: "Subtask + failureReason", args: { subtaskId: "sub-1", subtaskCompleted: true, failureReason: "why" }, field: "failureReason", validStatus: "failed", action: "fail" },
+  ])("rejects $label before any client call", async ({ args, field, validStatus, action }) => {
+    const client = createMockClient();
+    const raw = await TASK_DISPATCH_HANDLER(client, { action: "update", taskId: "task-1", ...args });
+    expect(raw.isError).toBe(true);
+    expect(raw.content[0].text).toContain(field);
+    expect(raw.content[0].text).toContain(`"${validStatus}"`);
+    expect(raw.content[0].text).toContain(`action=${action}`);
+    expectNoClientCalls(client);
+  });
+
+  it("rejects an empty-string result on a status-free update", async () => {
+    const client = createMockClient();
+    const raw = await TASK_DISPATCH_HANDLER(client, { action: "update", taskId: "task-1", result: "" });
+    expect(raw.isError).toBe(true);
+    expect(raw.content[0].text).toContain("result");
+    expect(raw.content[0].text).toContain(`"submitted"`);
+    expect(raw.content[0].text).toContain("action=submit");
+    expectNoClientCalls(client);
+  });
+
+  it("reports an unsupported status before a status-bound field error", async () => {
+    const client = createMockClient();
+    const raw = await TASK_DISPATCH_HANDLER(client, { action: "update", taskId: "task-1", status: "bogus", result: "done text" });
+    expect(raw.isError).toBe(true);
+    expect(raw.content[0].text).toContain(`Invalid status "bogus"`);
+    expectNoClientCalls(client);
+  });
+
+  it("names every owner when several status-bound fields are supplied together", async () => {
+    const client = createMockClient();
+    const raw = await TASK_DISPATCH_HANDLER(client, {
+      action: "update", taskId: "task-1", result: "done text", failureReason: "why",
+    });
+    expect(raw.isError).toBe(true);
+    for (const text of ["result", `"submitted"`, "action=submit", "failureReason", `"failed"`, "action=fail"]) {
+      expect(raw.content[0].text).toContain(text);
+    }
+    expectNoClientCalls(client);
+  });
+
+  it("treats null status-bound fields as absent on a status-free update", async () => {
+    const client = createMockClient();
+    client.updateTask.mockResolvedValue({ task: { id: "task-1", assignedAgentId: null } });
+    const raw = await TASK_DISPATCH_HANDLER(client, {
+      action: "update", taskId: "task-1", title: "Renamed", result: null, reviewNote: null, failureReason: null,
+    });
+    expect(raw.isError).toBeUndefined();
+    expect(client.updateTask).toHaveBeenCalledTimes(1);
+  });
+
   it("still clears requiredCapabilities when sent alone", async () => {
     const client = createMockClient();
     client.updateTask.mockResolvedValue({ task: { id: "task-1", assignedAgentId: null } });

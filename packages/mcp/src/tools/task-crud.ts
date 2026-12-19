@@ -10,7 +10,7 @@ export const BOARD_UPDATE_TASK_TOOL: Tool = {
   name: "board_update_task",
   description:
     "Update a task's METADATA fields only (title, description, priority, requiredDomain, " +
-    "requiredCapabilities, estimatedMinutes, result, version). " +
+    "requiredCapabilities, estimatedMinutes, version). " +
     "Artifacts are not accepted here — send them with action=submit or action=complete. " +
     "Lifecycle status transitions are NOT available here — use dedicated lifecycle tools instead: " +
     "board_claim_task (claim), board_submit_task (submit for review), board_complete_task (mark done), " +
@@ -148,6 +148,38 @@ export async function habitatUpdateTask(
     );
   }
   if (
+    args.status !== undefined &&
+    args.status !== null &&
+    !TASK_UPDATE_STATUSES.includes(args.status)
+  ) {
+    throw new Error(
+      `Invalid status ${JSON.stringify(args.status)}. Valid status transitions: ${TASK_UPDATE_STATUSES.join(", ")}.`,
+    );
+  }
+  const STATUS_BOUND_FIELDS = [
+    { field: "result", status: "submitted", action: "submit" },
+    { field: "reviewNote", status: "done", action: "complete" },
+    { field: "failureReason", status: "failed", action: "fail" },
+  ] as const;
+  const unconsumedFields = STATUS_BOUND_FIELDS.filter(({ field, status }) => {
+    const value: unknown = args[field];
+    return value !== undefined && value !== null && args.status !== status;
+  });
+  if (unconsumedFields.length === 1) {
+    const { field, status, action } = unconsumedFields[0];
+    throw new Error(
+      `Cannot supply ${field} unless status is "${status}"; send it with status: "${status}" or action=${action}.`,
+    );
+  }
+  if (unconsumedFields.length > 1) {
+    const owners = unconsumedFields
+      .map(({ field, status, action }) => `${field} only with status "${status}" (action=${action})`)
+      .join(" and ");
+    throw new Error(
+      `Cannot supply ${unconsumedFields.map(({ field }) => field).join(", ")} together; ${owners}. Send only the field your chosen transition consumes.`,
+    );
+  }
+  if (
     args.subtaskId &&
     Array.isArray(args.requiredCapabilities) &&
     args.requiredCapabilities.length === 0
@@ -157,10 +189,7 @@ export async function habitatUpdateTask(
     );
   }
 
-  const STATUS_HANDLERS: Record<
-    string,
-    () => Promise<{ success: true; task?: any } | { success: true }>
-  > = {
+  const STATUS_HANDLERS = {
     in_progress: async () => {
       const result = await client.startTask(args.taskId, args.executionToken ?? null);
       const enrichedTask = await enrichTaskWithOptionalAgentName(client, result.task);
@@ -192,7 +221,10 @@ export async function habitatUpdateTask(
       const enrichedTask = await enrichTaskWithAgentName(client, result.task);
       return { success: true, task: enrichedTask };
     },
-  };
+  } satisfies Record<
+    (typeof TASK_UPDATE_STATUSES)[number],
+    () => Promise<{ success: true; task?: any } | { success: true }>
+  >;
 
   const hasTaskLevelFields =
     args.title !== undefined ||
@@ -204,11 +236,6 @@ export async function habitatUpdateTask(
     args.version !== undefined;
 
   if (args.status !== undefined && args.status !== null) {
-    if (typeof args.status !== "string" || !Object.hasOwn(STATUS_HANDLERS, args.status)) {
-      throw new Error(
-        `Invalid status ${JSON.stringify(args.status)}. Valid status transitions: ${Object.keys(STATUS_HANDLERS).join(", ")}.`,
-      );
-    }
     const hasSubtaskFields =
       args.subtaskId !== undefined ||
       args.subtaskTitle !== undefined ||
@@ -221,7 +248,8 @@ export async function habitatUpdateTask(
         "Cannot combine status with Task metadata, version, or Subtask fields; send the status transition and the other changes as separate update calls.",
       );
     }
-    return STATUS_HANDLERS[args.status]();
+    // Sound: the early guard admits only TASK_UPDATE_STATUSES members.
+    return STATUS_HANDLERS[args.status as (typeof TASK_UPDATE_STATUSES)[number]]();
   }
 
   if (args.subtaskId) {
