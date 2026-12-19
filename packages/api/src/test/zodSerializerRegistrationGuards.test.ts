@@ -48,7 +48,7 @@ describe("application Zod serializer registration guards", () => {
   // only at response time). Metadata only; a transform-free schema passes.
   it("serves no route whose response schema carries a transform", () => {
     const inventory = app!.routeInventory();
-    expect(inventory.find((e) => e.url === "/__serializer-probe__")?.responseSchemas).not.toBeNull();
+    expect(inventory.find((e) => e.url === "/__serializer-probe__")?.responseSchemas).toEqual({ 200: expect.anything() });
     const offenders = inventory
       .filter((e) => hasTransform(e.responseSchemas))
       .map((e) => `${e.method} ${e.url}`);
