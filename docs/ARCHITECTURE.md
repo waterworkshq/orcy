@@ -1165,9 +1165,9 @@ Scheduled audit export creation (`POST /habitats/:id/audit/schedule` and `auditE
 
 | Event | Trigger | Payload |
 |-------|---------|---------|
-| `scheduled_task.executed` | Scheduled task creates mission | `{ scheduleId, missionId, missionTitle }` |
+| `scheduled_task.executed` | Scheduled task creates mission | `{ scheduleId, missionId? }` (missionId only when a Mission was created) |
 | `scheduled_task.failed` | Execution fails | `{ scheduleId, error }` |
-| `scheduled_task.created` | New schedule configured | `{ scheduleId, name }` |
+| `scheduled_task.created` | New schedule configured (declared only; no current publisher) | `{ scheduleId, name }` |
 
 ## External Integrations (v0.12)
 
