@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
   MAX_TERMINAL_INTENTS,
   TERMINAL_INTENT_FILE,
+  TERMINAL_INTENT_PASS_TIMEOUT_MS,
   TERMINAL_INTENT_RETENTION_MS,
   TerminalIntentLog,
   terminalIntentUpdates,
@@ -39,6 +40,10 @@ const recorded = (status = "completed", lastProgress: string = "done"): Terminal
   recordedAt: new Date(START).toISOString(),
 });
 const messages = (level: TerminalIntentEvent["level"]) => events.filter((event) => event.level === level).map((event) => event.message);
+const resetSaves = () => { fsyncs.file = 0; fsyncs.dir = 0; };
+const pendingIds = (intents: TerminalIntentLog) => intents.pending.map((intent) => intent.sessionId);
+const fileIds = () => file().map((intent) => intent.sessionId);
+const bothIds = (intents: TerminalIntentLog) => [pendingIds(intents), fileIds()];
 
 describe("TerminalIntentLog", () => {
   beforeEach(() => {
@@ -226,6 +231,136 @@ describe("TerminalIntentLog", () => {
     log().retain("daemon-session-1", "task-1", "completed", "done");
     if (process.platform !== "win32") expect(statSync(path()).mode & 0o777).toBe(0o600);
     expect([fsyncs.file, fsyncs.dir]).toEqual([1, process.platform === "win32" ? 0 : 1]);
+  });
+
+  it("saves once at the end of a pass that acknowledges five outcomes", async () => {
+    const intents = log();
+    for (let index = 1; index <= 5; index++) intents.retain(`daemon-session-${index}`, `task-${index}`, "completed", "done");
+    resetSaves();
+    expect(await intents.flush(async () => undefined)).toEqual([]);
+    expect([fsyncs.file, fsyncs.dir]).toEqual([1, process.platform === "win32" ? 0 : 1]);
+    expect(bothIds(intents)).toEqual([[], []]);
+  });
+
+  it("saves once for a mixed pass and keeps only the unacknowledged outcome", async () => {
+    const intents = log();
+    clock.now = START - TERMINAL_INTENT_RETENTION_MS - 1;
+    intents.retain("expired-session", "task-expired", "failed", "timed out");
+    clock.now = START;
+    intents.retain("acked-session", "task-acked", "completed", "done");
+    intents.retain("pending-session", "task-pending", "failed", "busy");
+    resetSaves();
+    const result = await intents.flush(async (intent) => {
+      if (intent.sessionId === "pending-session") throw new TypeError("fetch failed");
+    });
+    expect(result).toEqual(["pending-session"]);
+    expect(fsyncs.file).toBe(1);
+    expect(bothIds(intents)).toEqual([["pending-session"], ["pending-session"]]);
+    // The successful write cleared the marker: a following pass that removes nothing writes nothing.
+    resetSaves();
+    expect(await intents.flush(async () => Promise.reject(new TypeError("fetch failed")))).toEqual(["pending-session"]);
+    expect(fsyncs.file).toBe(0);
+  });
+
+  it("saves nothing on an empty pass or when nothing is acknowledged", async () => {
+    const intents = log();
+    resetSaves();
+    expect(await intents.flush(async () => undefined)).toEqual([]);
+    expect(fsyncs.file).toBe(0);
+    intents.retain("daemon-session-1", "task-1", "completed", "done");
+    resetSaves();
+    expect(await intents.flush(async () => Promise.reject(new TypeError("fetch failed")))).toEqual(["daemon-session-1"]);
+    expect(fsyncs.file).toBe(0);
+    expect(bothIds(intents)).toEqual([["daemon-session-1"], ["daemon-session-1"]]);
+  });
+
+  it.runIf(process.platform !== "win32")("keeps every outcome on disk when the pass's write fails", async () => {
+    const intents = log();
+    intents.retain("acked-session", "task-acked", "completed", "done"); intents.retain("pending-session", "task-pending", "failed", "busy");
+    resetSaves();
+    chmodSync(dataDir, 0o500);
+    let result: string[] = [];
+    try {
+      result = await intents.flush(async (intent) => { if (intent.sessionId === "pending-session") throw new TypeError("fetch failed"); });
+    } finally {
+      chmodSync(dataDir, 0o700);
+    }
+    expect([result, pendingIds(intents), fileIds()]).toEqual([["pending-session"], ["pending-session"], ["acked-session", "pending-session"]]);
+    expect(messages("error")).toEqual([expect.stringContaining(`${TERMINAL_INTENT_FILE} could not be updated; outcomes acknowledged in this pass will be delivered again after a restart`)]);
+    // The failed write keeps the removal marker, so the next pass retries the save even though it removes nothing itself.
+    resetSaves();
+    expect(await intents.flush(async () => Promise.reject(new TypeError("fetch failed")))).toEqual(["pending-session"]);
+    expect([fsyncs.file, fileIds()]).toEqual([1, ["pending-session"]]);
+    // A successful publish outside a pass settles a marker left set by another failed pass-end write.
+    intents.retain("acked-session", "task-acked", "completed", "done");
+    chmodSync(dataDir, 0o500);
+    try {
+      await intents.flush(async (intent) => { if (intent.sessionId === "pending-session") throw new TypeError("fetch failed"); });
+    } finally {
+      chmodSync(dataDir, 0o700);
+    }
+    intents.retain("late-session", "task-late", "failed", "busy");
+    resetSaves();
+    expect(await intents.flush(async () => Promise.reject(new TypeError("fetch failed")))).toEqual(["pending-session", "late-session"]);
+    expect(fsyncs.file).toBe(0);
+    // The same settlement through a removal settled outside a pass.
+    intents.retain("acked-session", "task-acked", "completed", "done");
+    chmodSync(dataDir, 0o500);
+    try {
+      await intents.flush(async (intent) => { if (intent.sessionId !== "acked-session") throw new TypeError("fetch failed"); });
+    } finally {
+      chmodSync(dataDir, 0o700);
+    }
+    expect(intents.delivered("late-session", undefined)).toBe(false);
+    resetSaves();
+    expect(await intents.flush(async () => Promise.reject(new TypeError("fetch failed")))).toEqual(["pending-session"]);
+    expect([fsyncs.file, fileIds()]).toEqual([0, ["pending-session"]]);
+  });
+
+  it("keeps an outcome retained while a delivery is in flight", async () => {
+    const intents = log();
+    intents.retain("acked-session", "task-acked", "completed", "done");
+    await intents.flush(async (intent) => {
+      if (intent.sessionId === "acked-session") intents.retain("late-session", "task-late", "failed", "late");
+    });
+    expect(bothIds(intents)).toEqual([["late-session"], ["late-session"]]);
+  });
+
+  it("saves once when a pass ends by an exception inside the loop", async () => {
+    let calls = 0;
+    const intents = new TerminalIntentLog(dataDir, { onEvent: (event) => events.push(event) }, () => { if (++calls === 4) throw new Error("clock exploded"); return START; });
+    intents.retain("acked-session", "task-acked", "completed", "done"); intents.retain("boom-session", "task-boom", "failed", "timed out");
+    resetSaves();
+    await expect(intents.flush(async () => undefined)).rejects.toThrow("clock exploded");
+    expect(fsyncs.file).toBe(1);
+    expect(bothIds(intents)).toEqual([["boom-session"], ["boom-session"]]);
+  });
+
+  it("saves once when a pass runs out of time", async () => {
+    const passController = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => (ms === TERMINAL_INTENT_PASS_TIMEOUT_MS ? passController.signal : new AbortController().signal));
+    try {
+      const intents = log();
+      intents.retain("acked-session", "task-acked", "completed", "done"); intents.retain("slow-session", "task-slow", "failed", "busy");
+      resetSaves();
+      const flushing = intents.flush(async (intent, signal) => {
+        if (intent.sessionId === "slow-session") await new Promise<never>((_resolve, reject) => { if (signal?.aborted) reject(new Error("aborted")); else signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true }); });
+      });
+      passController.abort();
+      await expect(flushing).resolves.toEqual(["slow-session"]);
+      expect([fsyncs.file, fileIds()]).toEqual([1, ["slow-session"]]);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it("saves at once for a delivery settled outside a pass", () => {
+    const intents = log();
+    intents.retain("daemon-session-1", "task-1", "completed", "done");
+    resetSaves();
+    expect(intents.delivered("daemon-session-1", undefined)).toBe(false);
+    expect(fsyncs.file).toBe(1);
+    expect(bothIds(intents)).toEqual([[], []]);
   });
 
   it.runIf(process.platform !== "win32")("reports a warning and keeps the record when the directory flush fails", () => {
