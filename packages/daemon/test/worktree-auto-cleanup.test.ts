@@ -614,11 +614,14 @@ const timer = setInterval(() => {
     }
     await new Promise((resolve) => setTimeout(resolve, 25));
 
-    expect(existsSync(sessionA.workdir)).toBe(false);
-    expect(existsSync(sessionB.workdir)).toBe(true);
-    expect(existsSync(join(unrelatedDir, "notes.txt"))).toBe(true);
+    try {
+      expect(existsSync(sessionA.workdir)).toBe(false);
+      expect(existsSync(sessionB.workdir)).toBe(true);
+      expect(existsSync(join(unrelatedDir, "notes.txt"))).toBe(true);
+    } finally {
+      writeFileSync(bStopFile, "stop\n");
+    }
 
-    writeFileSync(bStopFile, "stop\n");
     await waitForIdle(manager);
     expect(existsSync(sessionB.workdir)).toBe(false);
     expect(existsSync(join(unrelatedDir, "notes.txt"))).toBe(true);
