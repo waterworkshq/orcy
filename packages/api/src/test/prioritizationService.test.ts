@@ -913,4 +913,16 @@ describe('buildEvaluationContext', () => {
     expect(evaluateCondition(missingTask, { type: 'sla_approaching', withinHours: 4 }, ctx)).toBe(false);
     expect(evaluateCondition(missingTask, { type: 'mission_status', status: 'in_progress' }, ctx)).toBe(false);
   });
+
+  it('reuses a supplied Mission map without reading Missions', () => {
+    const task = createTaskWithOverrides({ title: 'Supplied map' });
+    const supplied = new Map([[missionId, missionRepo.getMissionById(missionId)!]]);
+    const batch = vi.spyOn(missionRepo, 'getMissionsByIds');
+    const point = vi.spyOn(missionRepo, 'getMissionById');
+    try {
+      expect(buildEvaluationContext([task], supplied).missionMap).toBe(supplied);
+      expect(batch).not.toHaveBeenCalled();
+      expect(point).not.toHaveBeenCalled();
+    } finally { batch.mockRestore(); point.mockRestore(); }
+  });
 });
