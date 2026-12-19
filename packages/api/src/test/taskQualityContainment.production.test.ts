@@ -33,7 +33,7 @@ import {
 } from "../db/schema/index.js";
 import { AppError } from "../errors.js";
 import { RepositoryError } from "../errors/repository.js";
-import { ATTACH_FAULT_MESSAGE, armAttachFault, disarmAttachFault } from "./helpers/checklistAttachFault.js";
+import { ATTACH_FAULT_MESSAGE, armAttachFault, disarmAttachFault, createChecklistSnapshot, ensureRequiredChecklists } from "./helpers/checklistAttachFault.js";
 
 let dbFile: string;
 let habitatId: string;
@@ -72,7 +72,7 @@ function seed(title: string, opts?: { isRequired?: boolean }) {
     title,
     createdBy: "tqcp-seed",
   });
-  const checklist = qualityRepo.createTaskChecklist(task.id, template.id);
+  const checklist = createChecklistSnapshot(task.id, template.id);
   return {
     template,
     task,
@@ -172,7 +172,7 @@ beforeEach(async () => {
   habitatId = habitatRepo.createHabitat({ name: "tqcp-habitat" }).id;
   colA = seed("tqcp-a");
   colB = seed("tqcp-b");
-  colASecond = qualityRepo.createTaskChecklist(colA.task.id, colA.template.id).id;
+  colASecond = createChecklistSnapshot(colA.task.id, colA.template.id).id;
 });
 
 afterEach(() => {
@@ -483,7 +483,7 @@ describe("PRODUCTION DRIVER — snapshot attachment aggregate (issue #346)", () 
     armAttachFault();
     let thrown: unknown;
     try {
-      qualityRepo.createTaskChecklist(colA.task.id, template.id);
+      createChecklistSnapshot(colA.task.id, template.id);
     } catch (err) {
       thrown = err;
     }
@@ -495,12 +495,12 @@ describe("PRODUCTION DRIVER — snapshot attachment aggregate (issue #346)", () 
     expect((thrown as RepositoryError).cause?.message).toContain(ATTACH_FAULT_MESSAGE);
     disarmAttachFault();
 
-    const checklist = qualityRepo.createTaskChecklist(colA.task.id, template.id);
+    const checklist = createChecklistSnapshot(colA.task.id, template.id);
     expect(checklist.status).toBe("pending");
     expect(itemIds(checklist.id)).toEqual(templateItemIds(template.id));
   });
 
-  it("ensureTaskChecklists attaches every missing required snapshot as one unit and never duplicates an existing one", () => {
+  it("required-snapshot attachment attaches every missing required snapshot as one unit and never duplicates an existing one", () => {
     const probe = seed("tqcp-ensure");
     threeItemTemplate("tqcp-ensure-late-one");
     threeItemTemplate("tqcp-ensure-late-two");
@@ -514,7 +514,7 @@ describe("PRODUCTION DRIVER — snapshot attachment aggregate (issue #346)", () 
     armAttachFault();
     let thrown: unknown;
     try {
-      qualityRepo.ensureTaskChecklists(probe.task.id);
+      ensureRequiredChecklists(probe.task.id);
     } catch (err) {
       thrown = err;
     }
@@ -523,7 +523,7 @@ describe("PRODUCTION DRIVER — snapshot attachment aggregate (issue #346)", () 
     expect((thrown as RepositoryError).cause?.message).toContain(ATTACH_FAULT_MESSAGE);
     disarmAttachFault();
 
-    qualityRepo.ensureTaskChecklists(probe.task.id);
+    ensureRequiredChecklists(probe.task.id);
     const attached = qualityRepo.getTaskChecklists(probe.task.id);
     expect(attached.map((c) => c.templateId).sort()).toEqual(required.sort());
     for (const checklist of attached) {
@@ -532,7 +532,7 @@ describe("PRODUCTION DRIVER — snapshot attachment aggregate (issue #346)", () 
     // The probe's own pre-existing snapshot is the same row, not a second one.
     expect(attached.find((c) => c.templateId === probe.template.id)!.id).toBe(probe.checklist.id);
     // Re-running is a no-op: exactly one snapshot per required template stays.
-    qualityRepo.ensureTaskChecklists(probe.task.id);
+    ensureRequiredChecklists(probe.task.id);
     expect(qualityRepo.getTaskChecklists(probe.task.id).map((c) => c.id).sort()).toEqual(
       attached.map((c) => c.id).sort(),
     );

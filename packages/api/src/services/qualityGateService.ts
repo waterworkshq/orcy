@@ -109,11 +109,6 @@ export function getApprovalStatus(taskId: string): ApprovalStatus {
   };
 }
 
-/** Ensures the expected quality checklists exist for a task, creating any that are missing. */
-export function ensureTaskChecklists(taskId: string): void {
-  qualityRepo.ensureTaskChecklists(taskId);
-}
-
 /**
  * Ensures the expected quality checklists exist for a task on the supplied
  * transaction client — the Task start's own tx — creating any that are

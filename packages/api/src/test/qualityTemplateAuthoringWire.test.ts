@@ -12,9 +12,7 @@
  *  - a valid create persists in order and still attaches when a Task starts
  *    (the existing required-template snapshot).
  *
- * Disclosed limit: adoption is observed through the started Task's quality
- * report and the persisted template rows; `ensureTaskChecklists` itself is
- * not instrumented.
+ * Disclosed limit: adoption shows in the started Task's quality report and template rows; attachment is not instrumented.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import net from "node:net";

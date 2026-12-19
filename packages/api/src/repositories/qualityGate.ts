@@ -124,36 +124,15 @@ export function listTemplates(): QualityChecklistTemplate[] {
 type QualityDbClient = ReturnType<typeof getDb>;
 
 /**
- * Attaches one snapshot of `templateId` to the Task. One atomic aggregate
- * under the writer reservation: the snapshot and every item copied from the
- * template commit together or not at all, and the returned snapshot is read
- * on the same transaction. A failed item write must not leave a snapshot
- * that later attachment treats as existing and that the quality gate
- * evaluates as though it were the whole checklist.
- */
-export function createTaskChecklist(taskId: string, templateId: string): TaskQualityChecklist {
-  const id = uuid();
-  try {
-    return getDb().transaction(
-      (tx) => createTaskChecklistWithClient(tx, taskId, templateId, id),
-      { behavior: "immediate" },
-    );
-  } catch (err) {
-    // The statement failures inside rethrow unwrapped — never masked by a
-    // generic transaction error.
-    if (isAppError(err)) throw err;
-    throw repositoryTransactionError("taskQualityChecklist", err as Error, id);
-  }
-}
-
-/**
  * Client primitive for the snapshot aggregate — runs on the caller-supplied
  * `client` (the tx from `db.transaction`, or the Task start's own tx through
- * `ensureTaskChecklistsWithClient`). Never calls `getDb()`, never opens a
- * nested tx. A failed statement rethrows its repository error so the
- * caller's transaction rolls every write back.
+ * `ensureTaskChecklistsWithClient`). One atomic aggregate: the snapshot and
+ * every item copied from the template commit together or not at all, and the
+ * returned snapshot is read on the same transaction. Never calls `getDb()`,
+ * never opens a nested tx. A failed statement rethrows its repository error
+ * so the caller's transaction rolls every write back.
  */
-function createTaskChecklistWithClient(
+export function createTaskChecklistWithClient(
   client: QualityDbClient,
   taskId: string,
   templateId: string,
@@ -532,12 +511,6 @@ export function validateQualityGates(taskId: string): {
     passed: false,
     failures: report.missingRequirements,
   };
-}
-
-export function ensureTaskChecklists(taskId: string): void {
-  // Writer-reserved: every missing required snapshot attaches in ONE
-  // transaction, so a failed write leaves none of them behind.
-  getDb().transaction((tx) => ensureTaskChecklistsWithClient(tx, taskId), { behavior: "immediate" });
 }
 
 /**

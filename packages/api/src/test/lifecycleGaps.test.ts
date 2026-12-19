@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { updateTaskFixtureForTests } from "./helpers/taskFixtures.js";
-import { ATTACH_FAULT_MESSAGE, armAttachFault, disarmAttachFault } from './helpers/checklistAttachFault.js';
+import { ATTACH_FAULT_MESSAGE, armAttachFault, disarmAttachFault, createChecklistSnapshot } from './helpers/checklistAttachFault.js';
 import { initTestDb, closeDb, getDb } from '../db/index.js';
 import { qualityChecklistItems, taskEvents, taskReviewRequirements } from '../db/schema/index.js';
 import { RepositoryError } from '../errors/repository.js';
@@ -386,7 +386,7 @@ describe('Quality Gates', () => {
     });
     const task = taskRepo.createTask({ missionId, title: 'Quality task', createdBy: 'test-user' });
 
-    const checklist = qualityRepo.createTaskChecklist(task.id, template.id);
+    const checklist = createChecklistSnapshot(task.id, template.id);
     expect(checklist.taskId).toBe(task.id);
     expect(checklist.status).toBe('pending');
 
@@ -401,7 +401,7 @@ describe('Quality Gates', () => {
       items: [{ title: 'Check item', required: true }],
     });
     const task = taskRepo.createTask({ missionId, title: 'Update item task', createdBy: 'test-user' });
-    const checklist = qualityRepo.createTaskChecklist(task.id, template.id);
+    const checklist = createChecklistSnapshot(task.id, template.id);
     const items = qualityRepo.getChecklistItems(checklist.id);
 
     const updated = qualityService.updateChecklistItem(
@@ -422,7 +422,7 @@ describe('Quality Gates', () => {
       items: [{ title: 'Required item', required: true }, { title: 'Optional item', required: false }],
     });
     const task = taskRepo.createTask({ missionId, title: 'Status task', createdBy: 'test-user' });
-    const checklist = qualityRepo.createTaskChecklist(task.id, template.id);
+    const checklist = createChecklistSnapshot(task.id, template.id);
     const items = qualityRepo.getChecklistItems(checklist.id);
 
     const requiredItem = items.find(i => {
@@ -447,7 +447,7 @@ describe('Quality Gates', () => {
       items: [{ title: 'Tests pass', required: true }],
     });
     const task = taskRepo.createTask({ missionId, title: 'Validate task', createdBy: 'test-user' });
-    qualityRepo.createTaskChecklist(task.id, template.id);
+    createChecklistSnapshot(task.id, template.id);
 
     const validation = qualityService.validateQualityGates(task.id);
     expect(validation.passed).toBe(false);
@@ -462,7 +462,7 @@ describe('Quality Gates', () => {
       items: [{ title: 'Tests pass', required: true }],
     });
     const task = taskRepo.createTask({ missionId, title: 'Report task', createdBy: 'test-user' });
-    qualityRepo.createTaskChecklist(task.id, template.id);
+    createChecklistSnapshot(task.id, template.id);
 
     const report = qualityService.getQualityReport(task.id);
     expect(report.taskId).toBe(task.id);
@@ -479,7 +479,7 @@ describe('Quality Gates', () => {
       items: [{ title: 'Tests pass', required: true }],
     });
     const task = taskRepo.createTask({ missionId, title: 'Approval task', createdBy: 'test-user' });
-    qualityRepo.createTaskChecklist(task.id, template.id);
+    createChecklistSnapshot(task.id, template.id);
 
     const status = qualityService.getApprovalStatus(task.id);
     expect(status.canBeApproved).toBe(false);
