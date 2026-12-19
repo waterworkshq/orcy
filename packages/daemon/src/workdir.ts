@@ -25,6 +25,40 @@ export interface OwnedWorktree {
   dataDir?: string;
 }
 
+/** Per-command bound for every git call made for a task worktree. */
+export const GIT_COMMAND_BOUND_MS = 10_000;
+/** Async grace after SIGTERM before SIGKILL ends a stalled git call. */
+export const GIT_KILL_GRACE_MS = 2_000;
+/** Whole-cleanup budget for one `cleanupOwnedWorkdir` call. */
+export const CLEANUP_BUDGET_MS = 30_000;
+
+/** Optional bound overrides (tests pass small bounds; production callers use the defaults). */
+export interface WorkdirGitBounds {
+  commandMs?: number;
+  graceMs?: number;
+  cleanupBudgetMs?: number;
+}
+
+class GitTimeoutError extends Error {
+  readonly isGitTimeout = true;
+  constructor(
+    readonly command: string,
+    readonly boundMs: number,
+    readonly budgetMs?: number,
+  ) {
+    super(
+      budgetMs !== undefined
+        ? `git ${command} exceeded cleanup budget of ${budgetMs}ms (timed out after ${boundMs}ms)`
+        : `git ${command} timed out after ${boundMs}ms`,
+    );
+    this.name = "GitTimeoutError";
+  }
+}
+
+function isGitTimeout(err: unknown): err is GitTimeoutError {
+  return err instanceof GitTimeoutError;
+}
+
 const SAFE_BRANCH_RE = /^[a-zA-Z0-9._/-]+$/;
 const WINDOWS_DRIVE_PATH_RE = /^(?:[a-zA-Z]:[/\\]|\\\\)/;
 const WINDOWS_DRIVE_PATH_DETAIL =
@@ -80,28 +114,78 @@ function computeWorktreePath(repoPath: string, taskId: string): string {
   return resolved;
 }
 
-function gitExec(args: string[], cwd: string): string {
-  return execFileSync("git", args, {
-    cwd,
-    encoding: "utf-8",
-    stdio: ["pipe", "pipe", "pipe"],
-  });
+function gitExec(args: string[], cwd: string, bounds?: WorkdirGitBounds): string {
+  const commandMs = bounds?.commandMs ?? GIT_COMMAND_BOUND_MS;
+  try {
+    // Synchronous path: SIGKILL at the bound — a sync caller cannot wait out a grace period.
+    return execFileSync("git", args, {
+      cwd,
+      encoding: "utf-8",
+      stdio: ["pipe", "pipe", "pipe"],
+      timeout: commandMs,
+      killSignal: "SIGKILL",
+    });
+  } catch (err) {
+    if ((err as { code?: string })?.code === "ETIMEDOUT") {
+      throw new GitTimeoutError(args.join(" "), commandMs);
+    }
+    throw err;
+  }
 }
 
-function gitExecAsync(args: string[], cwd: string): Promise<string> {
+function gitExecAsync(
+  args: string[],
+  cwd: string,
+  bounds?: WorkdirGitBounds,
+  deadlineMs?: number,
+): Promise<string> {
+  const commandMs = bounds?.commandMs ?? GIT_COMMAND_BOUND_MS;
+  const graceMs = bounds?.graceMs ?? GIT_KILL_GRACE_MS;
+  const budgetMs = bounds?.cleanupBudgetMs ?? CLEANUP_BUDGET_MS;
+  let effectiveMs = commandMs;
+  let overBudget = false;
+  if (deadlineMs !== undefined) {
+    const remaining = deadlineMs - Date.now();
+    if (remaining <= 0) {
+      return Promise.reject(new GitTimeoutError(args.join(" "), 0, budgetMs));
+    }
+    if (remaining < commandMs) {
+      effectiveMs = remaining;
+      overBudget = true;
+    }
+  }
   return new Promise((resolvePromise, reject) => {
-    execFile(
+    let settled = false;
+    let timedOut = false;
+    let termTimer: ReturnType<typeof setTimeout> | undefined;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+    const clearTimers = () => {
+      if (termTimer) clearTimeout(termTimer);
+      if (killTimer) clearTimeout(killTimer);
+    };
+    const child = execFile(
       "git",
       args,
       { cwd, encoding: "utf-8" },
       (error: Error | null, stdout: string) => {
+        if (settled) return;
+        settled = true;
+        clearTimers();
         if (error) {
-          reject(error);
+          reject(timedOut ? new GitTimeoutError(args.join(" "), effectiveMs, overBudget ? budgetMs : undefined) : error);
         } else {
           resolvePromise(stdout);
         }
       },
     );
+    if (settled) return; // synchronous mock callbacks settle before timers exist
+    termTimer = setTimeout(() => {
+      timedOut = true;
+      try { child?.kill?.("SIGTERM"); } catch {}
+      killTimer = setTimeout(() => {
+        try { child?.kill?.("SIGKILL"); } catch {}
+      }, graceMs);
+    }, effectiveMs);
   });
 }
 
@@ -120,7 +204,7 @@ function getWorkspacesBase(dataDir?: string): string {
 }
 
 /** Materialises a git worktree for a claimed task — validates settings and creates the worktree + branch. */
-export function createWorkdir(claim: ClaimResult, _dataDir?: string): WorkdirResult {
+export function createWorkdir(claim: ClaimResult, _dataDir?: string, bounds?: WorkdirGitBounds): WorkdirResult {
   const settings = claim.worktreeSettings;
   if (!settings) {
     throw new WorkdirError(
@@ -144,21 +228,25 @@ export function createWorkdir(claim: ClaimResult, _dataDir?: string): WorkdirRes
 
   try {
     try {
-      gitExec(["worktree", "add", worktreePath, "-b", branchName], repoPath);
-    } catch {
-      gitExec(["worktree", "add", worktreePath, "-b", branchName, "--detach", "HEAD"], repoPath);
+      gitExec(["worktree", "add", worktreePath, "-b", branchName], repoPath, bounds);
+    } catch (err) {
+      if (isGitTimeout(err)) throw err;
+      gitExec(["worktree", "add", worktreePath, "-b", branchName, "--detach", "HEAD"], repoPath, bounds);
     }
-  } catch {
+  } catch (err) {
+    if (isGitTimeout(err)) {
+      throw new WorkdirError(`Failed to create git worktree: ${err.message}`);
+    }
     try {
-      const listing = gitExec(["branch", "--list", branchName], repoPath).trim();
+      const listing = gitExec(["branch", "--list", branchName], repoPath, bounds).trim();
       if (listing) {
-        gitExec(["worktree", "add", worktreePath, branchName], repoPath);
+        gitExec(["worktree", "add", worktreePath, branchName], repoPath, bounds);
       } else {
         throw new WorkdirError(`Failed to create git worktree at ${worktreePath}`);
       }
-    } catch (err) {
+    } catch (inner) {
       throw new WorkdirError(
-        `Failed to create git worktree: ${err instanceof Error ? err.message : String(err)}`,
+        `Failed to create git worktree: ${inner instanceof Error ? inner.message : String(inner)}`,
       );
     }
   }
@@ -230,8 +318,8 @@ async function safeRealpathAsync(targetPath: string): Promise<string | null> {
   }
 }
 
-async function hasInProgressGitOperationAsync(worktreePath: string): Promise<boolean> {
-  const rawGitDir = (await gitExecAsync(["rev-parse", "--git-dir"], worktreePath)).trim();
+async function hasInProgressGitOperationAsync(worktreePath: string, bounds?: WorkdirGitBounds, deadlineMs?: number): Promise<boolean> {
+  const rawGitDir = (await gitExecAsync(["rev-parse", "--git-dir"], worktreePath, bounds, deadlineMs)).trim();
   const gitDir = resolve(worktreePath, rawGitDir);
   const markers = ["MERGE_HEAD", "REBASE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply"];
   const found = await Promise.all(markers.map((marker) => pathExists(join(gitDir, marker))));
@@ -287,7 +375,9 @@ async function removeOwnedWorkspaceLinkAsync(workspace: OwnedWorktree): Promise<
  * clean git worktree while preserving its Task branch and any uncommitted or
  * unverified workspaces.
  */
-export async function cleanupOwnedWorkdir(workspace: OwnedWorktree): Promise<WorktreeCleanupStatus> {
+export async function cleanupOwnedWorkdir(workspace: OwnedWorktree, bounds?: WorkdirGitBounds): Promise<WorktreeCleanupStatus> {
+  const deadlineMs = Date.now() + (bounds?.cleanupBudgetMs ?? CLEANUP_BUDGET_MS);
+  const git = (args: string[], cwd: string) => gitExecAsync(args, cwd, bounds, deadlineMs);
   const preserved = (detail: string): WorktreeCleanupStatus => ({
     outcome: "preserved",
     reason: "unverified_ownership",
@@ -365,18 +455,19 @@ export async function cleanupOwnedWorkdir(workspace: OwnedWorktree): Promise<Wor
   let worktreeCommonDir: string | null;
   let repoCommonDir: string | null;
   try {
-    entries = parseWorktreeListPorcelain(await gitExecAsync(["worktree", "list", "--porcelain"], repoPath));
+    entries = parseWorktreeListPorcelain(await git(["worktree", "list", "--porcelain"], repoPath));
     worktreeTopLevel = await safeRealpathAsync(
-      (await gitExecAsync(["rev-parse", "--show-toplevel"], resolvedWorktree)).trim(),
+      (await git(["rev-parse", "--show-toplevel"], resolvedWorktree)).trim(),
     );
     worktreeCommonDir = await safeRealpathAsync(
-      resolve(resolvedWorktree, (await gitExecAsync(["rev-parse", "--git-common-dir"], resolvedWorktree)).trim()),
+      resolve(resolvedWorktree, (await git(["rev-parse", "--git-common-dir"], resolvedWorktree)).trim()),
     );
     repoCommonDir = await safeRealpathAsync(
-      resolve(repoPath, (await gitExecAsync(["rev-parse", "--git-common-dir"], repoPath)).trim()),
+      resolve(repoPath, (await git(["rev-parse", "--git-common-dir"], repoPath)).trim()),
     );
-  } catch {
-    return unverified("git worktree inspection failed");
+  } catch (err) {
+    const detail = redact(err instanceof Error ? err.message : String(err));
+    return unverified(`git worktree inspection failed: ${detail}`);
   }
 
   let linkedEntry: WorktreeListEntry | undefined;
@@ -396,8 +487,8 @@ export async function cleanupOwnedWorkdir(workspace: OwnedWorktree): Promise<Wor
 
   let dirty = false;
   try {
-    const statusOut = await gitExecAsync(["status", "--porcelain", "--untracked-files=all"], resolvedWorktree);
-    dirty = statusOut.trim().length > 0 || (await hasInProgressGitOperationAsync(resolvedWorktree));
+    const statusOut = await git(["status", "--porcelain", "--untracked-files=all"], resolvedWorktree);
+    dirty = statusOut.trim().length > 0 || (await hasInProgressGitOperationAsync(resolvedWorktree, bounds, deadlineMs));
   } catch (err) {
     const detail = redact(err instanceof Error ? err.message : String(err));
     return {
@@ -416,7 +507,7 @@ export async function cleanupOwnedWorkdir(workspace: OwnedWorktree): Promise<Wor
   }
 
   try {
-    await gitExecAsync(["worktree", "remove", resolvedWorktree], repoPath);
+    await git(["worktree", "remove", resolvedWorktree], repoPath);
   } catch (err) {
     const detail = redact(err instanceof Error ? err.message : String(err));
     return {
@@ -436,11 +527,13 @@ export async function cleanupOwnedWorkdir(workspace: OwnedWorktree): Promise<Wor
 }
 
 /** Tears down a worktree (and its branch) for a completed or released session; returns `true` on best-effort success. */
-export function removeWorkdir(workdirPath: string, repoPath: string): boolean {
+export function removeWorkdir(workdirPath: string, repoPath: string, bounds?: WorkdirGitBounds): boolean {
   try {
+    let gitRemoveFailed = false;
     try {
-      gitExec(["worktree", "remove", workdirPath, "--force"], repoPath);
+      gitExec(["worktree", "remove", workdirPath, "--force"], repoPath, bounds);
     } catch {
+      gitRemoveFailed = true;
       if (existsSync(workdirPath)) {
         const parentDir = resolve(repoPath, "..");
         const resolved = resolve(workdirPath);
@@ -453,11 +546,11 @@ export function removeWorkdir(workdirPath: string, repoPath: string): boolean {
     const branch = `task/${workdirPath.split("/").pop()?.replace("task-", "") ?? ""}`;
     try {
       if (SAFE_BRANCH_RE.test(branch)) {
-        gitExec(["branch", "-D", branch], repoPath);
+        gitExec(["branch", "-D", branch], repoPath, bounds);
       }
     } catch {}
 
-    return true;
+    return !gitRemoveFailed;
   } catch {
     return false;
   }
