@@ -286,6 +286,7 @@ describe("TerminalIntentLog", () => {
       chmodSync(dataDir, 0o700);
     }
     expect([result, pendingIds(intents), fileIds()]).toEqual([["pending-session"], ["pending-session"], ["acked-session", "pending-session"]]);
+    expect(messages("error")).toEqual([expect.stringContaining(`${TERMINAL_INTENT_FILE} could not be updated; outcomes acknowledged in this pass will be delivered again after a restart`)]);
     // The failed write keeps the removal marker, so the next pass retries the save even though it removes nothing itself.
     resetSaves();
     expect(await intents.flush(async () => Promise.reject(new TypeError("fetch failed")))).toEqual(["pending-session"]);

@@ -271,7 +271,14 @@ export class TerminalIntentLog {
       this.flushDepth--;
       if (this.flushDepth === 0 && this.flushRemoved) {
         // A failed write keeps the marker: the next pass retries the save instead of losing the removals.
-        this.flushRemoved = !this.save(this.intents);
+        if (this.save(this.intents)) {
+          this.flushRemoved = false;
+        } else {
+          this.report(
+            "error",
+            `Session outcome file ${this.path} could not be updated; outcomes acknowledged in this pass will be delivered again after a restart.`,
+          );
+        }
       }
     }
     return unacknowledged;
