@@ -10,6 +10,11 @@ import {
   repositoryUpsertError,
 } from "../errors/repository.js";
 import { SIGNAL_TYPES, type SignalType, parseDurationWindow } from "@orcy/shared";
+import {
+  buildCoarseTimestampPredicates,
+  normalizedTimestampSql,
+  normalizeTimestampBound,
+} from "./events/stats-helpers.js";
 
 export { type SignalType };
 
@@ -780,8 +785,10 @@ export function listFindings(habitatId: string, filters: FindingFilters = {}): P
   }
 
   const sinceIso = parseDurationWindow(filters.timeWindow);
+  const createdAtInstant = normalizedTimestampSql(pulses.createdAt);
   if (sinceIso) {
-    conditions.push(gt(pulses.createdAt, sinceIso));
+    conditions.push(...buildCoarseTimestampPredicates(pulses.createdAt, { since: sinceIso }));
+    conditions.push(sql`${createdAtInstant} > ${normalizeTimestampBound(sinceIso)}`);
   }
 
   const where = and(...conditions);
@@ -793,7 +800,7 @@ export function listFindings(habitatId: string, filters: FindingFilters = {}): P
     .select()
     .from(pulses)
     .where(where)
-    .orderBy(desc(pulses.createdAt), desc(pulses.id))
+    .orderBy(desc(createdAtInstant), desc(pulses.id))
     .limit(limit)
     .offset(offset)
     .all();
@@ -815,8 +822,10 @@ export function listDetected(
   const conditions = [eq(pulses.habitatId, habitatId), eq(pulses.signalType, "detected")];
 
   const sinceIso = parseDurationWindow(filters.timeWindow);
+  const createdAtInstant = normalizedTimestampSql(pulses.createdAt);
   if (sinceIso) {
-    conditions.push(gt(pulses.createdAt, sinceIso));
+    conditions.push(...buildCoarseTimestampPredicates(pulses.createdAt, { since: sinceIso }));
+    conditions.push(sql`${createdAtInstant} > ${normalizeTimestampBound(sinceIso)}`);
   }
 
   const where = and(...conditions);
@@ -828,7 +837,7 @@ export function listDetected(
     .select()
     .from(pulses)
     .where(where)
-    .orderBy(desc(pulses.createdAt), desc(pulses.id))
+    .orderBy(desc(createdAtInstant), desc(pulses.id))
     .limit(limit)
     .offset(offset)
     .all();
