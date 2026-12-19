@@ -1,6 +1,12 @@
 import { getDb } from "../db/index.js";
 import { pulses, tasks, missions, agents } from "../db/schema/index.js";
-import { eq, and, count, gt, inArray, isNotNull } from "drizzle-orm";
+import { eq, and, count, sql, inArray, isNotNull, type SQL } from "drizzle-orm";
+import type { SQLiteColumn } from "drizzle-orm/sqlite-core";
+import {
+  buildCoarseTimestampPredicates,
+  normalizeTimestampBound,
+  normalizedTimestampSql,
+} from "./events/stats-helpers.js";
 import type { ExperienceCategory } from "@orcy/shared";
 
 /** Raw experience signal row extracted for per-agent aggregation. */
@@ -27,12 +33,29 @@ export interface AgentIdentityRow {
 /** Experience signal status values that indicate the agent submitted work for review. */
 export const SUBMITTED_OR_BEYOND_STATUSES = ["submitted", "approved", "rejected", "done"] as const;
 
+/**
+ * Canonicalizes a stored timestamp column for instant comparison. Fractional
+ * digits beyond milliseconds are truncated to match normalizeTimestampBound's
+ * truncation, because strftime('%f') rounds and could move an equal instant
+ * past a strict bound.
+ */
+function normalizedExperienceTimestampSql(column: SQLiteColumn): SQL<string | null> {
+  const dot = sql`instr(${column}, '.')`;
+  const truncated = sql`CASE
+    WHEN ${dot} > 0 AND substr(${column}, ${dot} + 4, 1) GLOB '[0-9]'
+    THEN substr(${column}, 1, ${dot} + 3) || ltrim(substr(${column}, ${dot} + 4), '0123456789')
+    ELSE ${column}
+  END`;
+  return normalizedTimestampSql(truncated as unknown as SQLiteColumn);
+}
+
 /** Returns raw experience signal rows (fromId + category + timing) for a habitat within an optional time range. */
 export function getExperienceSignalRows(habitatId: string, since?: string): ExperienceSignalRow[] {
   const db = getDb();
   const conditions = [eq(pulses.signalType, "experience"), eq(pulses.habitatId, habitatId)];
   if (since) {
-    conditions.push(gt(pulses.createdAt, since));
+    conditions.push(...buildCoarseTimestampPredicates(pulses.createdAt, { since }));
+    conditions.push(sql`${normalizedExperienceTimestampSql(pulses.createdAt)} > ${normalizeTimestampBound(since)}`);
   }
   const rows = db
     .select({
@@ -61,7 +84,8 @@ export function getTasksWorkedCounts(habitatId: string, since?: string): TasksWo
     inArray(tasks.status, [...SUBMITTED_OR_BEYOND_STATUSES]),
   ];
   if (since) {
-    conditions.push(gt(tasks.submittedAt, since));
+    conditions.push(...buildCoarseTimestampPredicates(tasks.submittedAt, { since }));
+    conditions.push(sql`${normalizedExperienceTimestampSql(tasks.submittedAt)} > ${normalizeTimestampBound(since)}`);
   }
   const rows = db
     .select({
