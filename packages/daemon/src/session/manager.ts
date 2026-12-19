@@ -19,6 +19,8 @@ import { API_LAST_PROGRESS_LIMIT, TerminalIntentLog, sanitizeProgress, terminalI
 import { redact } from "../redact.js";
 
 const MAX_LAST_PROGRESS_CHARS = API_LAST_PROGRESS_LIMIT;
+/** How long a stop waits for an exited session's outcome — the bound the standalone stop and the embedded drain already work to. */
+const EXIT_HANDLING_SHUTDOWN_BOUND_MS = 5000;
 
 interface SessionWorkspace {
   worktreePath: string;
@@ -80,6 +82,8 @@ export class SessionManager implements ISessionManager {
   private terminalRetryTimer: ReturnType<typeof setTimeout> | null = null;
   private terminalRetriesStopped = false;
   private terminalFlushInFlight = false;
+  /** Exit handlings still running, so a stop can wait (bounded) for their outcomes. */
+  private pendingExitHandlings = new Set<Promise<void>>();
 
   constructor(deps: ManagerDeps) {
     this.sessionUpdater = deps.sessionUpdater;
@@ -197,7 +201,15 @@ export class SessionManager implements ISessionManager {
         {
           onStdout: (data) => this.handleOutput(sessionId, data),
           onStderr: (data) => this.handleOutput(sessionId, data),
-          onExit: (code, signal) => this.handleExit(sessionId, code, signal),
+          onExit: (code, signal) => {
+            const handling = this.handleExit(sessionId, code, signal);
+            this.pendingExitHandlings.add(handling);
+            void handling.then(
+              () => this.pendingExitHandlings.delete(handling),
+              () => this.pendingExitHandlings.delete(handling),
+            );
+            return handling;
+          },
           onError: (error) => this.handleProcessError(sessionId, error),
         },
       );
@@ -289,10 +301,28 @@ export class SessionManager implements ISessionManager {
       // Standalone stop shares one HTTP deadline. Signal all owned children
       // before waiting for any of their release requests.
       await Promise.all(activeIds.map((id) => this.releaseSession(id, release)));
-      return;
+    } else {
+      for (const id of activeIds) {
+        await this.releaseSession(id);
+      }
     }
-    for (const id of activeIds) {
-      await this.releaseSession(id);
+    await this.waitForPendingExitHandlings();
+  }
+
+  private async waitForPendingExitHandlings(): Promise<void> {
+    if (this.pendingExitHandlings.size === 0) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const bound = new Promise<void>((resolveBound) => {
+      timer = setTimeout(resolveBound, EXIT_HANDLING_SHUTDOWN_BOUND_MS);
+      timer.unref();
+    });
+    try {
+      await Promise.race([
+        Promise.allSettled(this.pendingExitHandlings).then(() => undefined),
+        bound,
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
 

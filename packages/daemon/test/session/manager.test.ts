@@ -689,6 +689,48 @@ describe("SessionManager", () => {
       );
     });
 
+    async function startExiting(id: string) {
+      validateWorktreeConfigMock.mockReturnValue(null);
+      createWorkdirMock.mockReturnValue({ path: "/tmp/workdir", branch: "task/task-001", worktreePath: "/tmp/workdir" });
+      let capturedOnExit: (code: number | null, signal: NodeJS.Signals | null) => void = () => {};
+      spawnMock.mockImplementation((...args: unknown[]) => {
+        capturedOnExit = (args as any[])[9].onExit;
+        return { pid: 111, child: makeMockChild(111) };
+      });
+      await manager.startSession(makeClaim(), "agent-1", "key", "claude-code", "/bin/claude", id);
+      return () => capturedOnExit(0, null);
+    }
+    it("shutdown waits for a pending cleanup so the completed outcome is sent before the stop returns", async () => {
+      let answerCleanup: (value: unknown) => void = () => {};
+      cleanupOwnedWorkdirMock.mockImplementationOnce(() => new Promise((resolvePromise) => { answerCleanup = resolvePromise; }));
+      const exit = await startExiting("ds-stop-wait");
+      exit();
+      let stopped = false;
+      const stop = manager.shutdownAll().then(() => { stopped = true; });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(stopped).toBe(false);
+      answerCleanup({ outcome: "removed", reason: "cleaned", message: "Worktree removed: /tmp/workdir" });
+      await stop;
+      expect(stopped).toBe(true);
+      expect(updateSessionMock).toHaveBeenLastCalledWith(
+        "ds-stop-wait",
+        expect.objectContaining({ status: "completed", lastProgress: expect.stringContaining("Worktree removed:") }),
+      );
+    });
+    it("shutdown returns at the bound when a cleanup never answers", async () => {
+      cleanupOwnedWorkdirMock.mockImplementationOnce(() => new Promise(() => {}));
+      const exit = await startExiting("ds-stop-bound");
+      exit();
+      vi.useFakeTimers();
+      try {
+        let stopped = false;
+        const stop = manager.shutdownAll().then(() => { stopped = true; });
+        await vi.advanceTimersByTimeAsync(5000);
+        await stop;
+        expect(stopped).toBe(true);
+      } finally { vi.useRealTimers(); }
+    });
+
     it("never exceeds the 10000-char lastProgress cap even when cleanup message leaves a 1-2 char budget", async () => {
       validateWorktreeConfigMock.mockReturnValue(null);
       createWorkdirMock.mockReturnValue({
