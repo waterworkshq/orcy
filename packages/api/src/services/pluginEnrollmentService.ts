@@ -87,7 +87,7 @@ function detectorAllowed(pluginId: string): boolean {
 /** Validates `config` against a contribution's Zod configSchema, if declared. */
 function validateConfig(
   contribution: Contribution,
-  config: Record<string, unknown> | undefined,
+  config: Record<string, unknown> | null | undefined,
 ): void {
   if (!("configSchema" in contribution) || !contribution.configSchema) return;
   const result = contribution.configSchema.safeParse(config ?? {});
@@ -97,8 +97,11 @@ function validateConfig(
 }
 
 /**
- * Creates a new enrollment row for a habitat-scoped contribution. New rows
- * start `enabled = 0` — the habitat admin toggles via PATCH. Detector
+ * Creates a new enrollment row for a habitat-scoped contribution, or repeats the
+ * enrollment for an existing Habitat, plugin and contribution: the repository
+ * upsert stores the request's config (omitted leaves the stored config) and a new
+ * `updatedAt` while keeping the existing row's id, `enabled` state and history.
+ * New rows start `enabled = 0` — the habitat admin toggles via PATCH. Detector
  * contributions are gated by `ORCY_DETECTOR_ALLOWLIST` (fail-closed).
  */
 export function createEnrollment(
@@ -125,7 +128,13 @@ export function createEnrollment(
   if (contribution.kind === "signalDetector" && !detectorAllowed(parsed.data.pluginId)) {
     throw forbidden(`Plugin '${parsed.data.pluginId}' not allowed by ORCY_DETECTOR_ALLOWLIST`);
   }
-  validateConfig(contribution, parsed.data.config);
+  const storedRow =
+    parsed.data.config === undefined
+      ? enrollmentRepo.getByContribution(habitatId, parsed.data.pluginId, parsed.data.contributionId)
+      : null;
+  const storedConfig =
+    storedRow?.contributionKind === contribution.kind ? storedRow.config : undefined;
+  validateConfig(contribution, parsed.data.config ?? storedConfig);
 
   const row = enrollmentRepo.create({
     habitatId,
