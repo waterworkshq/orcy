@@ -155,15 +155,18 @@ process.exit(0);
     } catch {}
   });
 
-  // Git wrapper first on PATH: "delay" sleeps 300 ms before `worktree remove`, "fail" exits 1 for it; all calls reach real git.
-  function installGitWrapper(mode: "delay" | "fail"): () => void {
+  // Git wrapper first on PATH: "delay-status"/"delay-remove" sleep 300 ms before that one
+  // command, "fail" exits 1 for `worktree remove`; all calls reach real git.
+  function installGitWrapper(mode: "delay-status" | "delay-remove" | "fail"): () => void {
     const realGit = process.env.PATH!.split(":").map((d) => join(d, "git")).find(existsSync)!;
     const wrapDir = join(rootDir, `wrap-${mode}`);
     mkdirSync(wrapDir, { recursive: true });
     const body =
-      mode === "delay"
-        ? 'if [ "$1" = "status" ] || { [ "$1" = "worktree" ] && [ "$2" = "remove" ]; }; then sleep 0.3; fi\n'
-        : 'if [ "$1" = "worktree" ] && [ "$2" = "remove" ]; then echo "forced remove failure" >&2; exit 1; fi\n';
+      mode === "fail"
+        ? 'if [ "$1" = "worktree" ] && [ "$2" = "remove" ]; then echo "forced remove failure" >&2; exit 1; fi\n'
+        : mode === "delay-status"
+          ? 'if [ "$1" = "status" ]; then sleep 0.3; fi\n'
+          : 'if [ "$1" = "worktree" ] && [ "$2" = "remove" ]; then sleep 0.3; fi\n';
     writeFileSync(join(wrapDir, "git"), `#!/bin/sh\n${body}exec ${realGit} "$@"\n`);
     chmodSync(join(wrapDir, "git"), 0o755);
     const origPath = process.env.PATH;
@@ -619,9 +622,9 @@ process.exit(0);
     expect(existsSync(repoDir)).toBe(true);
   });
 
-  it("lets a 50 ms timer fire before cleanup answers while `worktree remove` sleeps 300 ms", async () => {
-    const { input, worktreePath } = ownedWorkspace("bbbbbbbb-2222-4333-8444-555555555555");
-    const restore = installGitWrapper("delay");
+  async function expectTimerFiresDuring(mode: "delay-status" | "delay-remove", taskId: string) {
+    const { input, worktreePath } = ownedWorkspace(taskId);
+    const restore = installGitWrapper(mode);
     try {
       let timerFiredAt = -1;
       const startedAt = performance.now();
@@ -636,6 +639,14 @@ process.exit(0);
     } finally {
       restore();
     }
+  }
+
+  it("lets a 50 ms timer fire while `git status` sleeps 300 ms", async () => {
+    await expectTimerFiresDuring("delay-status", "abababab-2222-4333-8444-555555555555");
+  });
+
+  it("lets a 50 ms timer fire while `worktree remove` sleeps 300 ms", async () => {
+    await expectTimerFiresDuring("delay-remove", "cdcdcdcd-2222-4333-8444-555555555555");
   });
 
   it("answers failed with today's reason and message when `worktree remove` exits 1, worktree still there", async () => {
