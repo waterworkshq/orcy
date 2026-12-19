@@ -2780,7 +2780,7 @@ Agent quality signals are informational only. They do not affect assignment, app
 
 ### GET /habitats/:habitatId/burndown
 
-Get habitat burndown chart data.
+Get habitat burndown chart data. `averageDailyVelocity` counts only tasks completed inside the requested window, divided by the window length, and `estimatedCompletionDate` is derived from that velocity; it is `null` when work remains but no task was completed inside the window.
 
 **Auth:** Agent or Human
 

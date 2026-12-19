@@ -377,4 +377,40 @@ describe("predictionService", () => {
     expect(burndown.data.at(-1)).toMatchObject({ completed: 1, remaining: 1, totalTasks: 2 });
     expect(burndown.estimatedCompletionDate).toBe(daysFromNow(2));
   });
+
+  it("burndown velocity ignores completions before the window", () => {
+    const { habitat, mission } = createFixture();
+    for (let i = 0; i < 3; i++) completeTask(createTask(mission.id, `Old ${i}`).id, daysAgo(30));
+    for (let i = 0; i < 5; i++) createTask(mission.id, `Open ${i}`);
+    const burndown = predictionService.getBurndown(habitat.id, 7);
+    expect(burndown).toMatchObject({ completedTasks: 3, remainingTasks: 5, averageDailyVelocity: 0 });
+    expect(burndown.estimatedCompletionDate).toBeNull();
+  });
+
+  it("burndown velocity counts a completion inside the window", () => {
+    const { habitat, mission } = createFixture();
+    for (let i = 0; i < 2; i++) completeTask(createTask(mission.id, `Old ${i}`).id, daysAgo(30));
+    completeTask(createTask(mission.id, "Recent").id, daysAgo(2));
+    for (let i = 0; i < 5; i++) createTask(mission.id, `Open ${i}`);
+    const burndown = predictionService.getBurndown(habitat.id, 7);
+    expect(burndown).toMatchObject({ completedTasks: 3, remainingTasks: 5, averageDailyVelocity: 0.14 });
+    expect(burndown.estimatedCompletionDate).toBe(daysFromNow(35));
+    expect(burndown.data.find((point) => point.date === "2026-06-02")).toMatchObject({ completed: 3, remaining: 5 });
+  });
+
+  it("burndown with no history has zero velocity and no estimate", () => {
+    const { habitat, mission } = createFixture();
+    createTask(mission.id, "Open");
+    const burndown = predictionService.getBurndown(habitat.id, 7);
+    expect(burndown).toMatchObject({ averageDailyVelocity: 0, remainingTasks: 1 });
+    expect(burndown.estimatedCompletionDate).toBeNull();
+  });
+
+  it("burndown with nothing left estimates completion at the current time", () => {
+    const { habitat, mission } = createFixture();
+    completeTask(createTask(mission.id, "Done").id, daysAgo(1));
+    const burndown = predictionService.getBurndown(habitat.id, 7);
+    expect(burndown).toMatchObject({ remainingTasks: 0, averageDailyVelocity: 0.14 });
+    expect(burndown.estimatedCompletionDate).toBe(NOW);
+  });
 });
