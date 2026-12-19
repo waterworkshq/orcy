@@ -668,12 +668,14 @@ export function getBurndown(
 
   const data: BurndownDataPoint[] = [];
   const idealPerDay = totalTasks > 0 ? totalTasks / effectiveDays : 0;
+  let completedInWindow = 0;
 
   for (let i = 0; i <= effectiveDays; i++) {
     const currentDate = new Date(startDate.getTime() + i * MS_PER_DAY);
     const dateStr = utcDateKey(currentDate);
 
     const dailyCompleted = completedByDate[dateStr] ?? 0;
+    completedInWindow += dailyCompleted;
     cumulativeCompleted += dailyCompleted;
 
     const currentRemaining = totalTasks - cumulativeCompleted;
@@ -688,7 +690,7 @@ export function getBurndown(
     });
   }
 
-  const averageDailyVelocity = effectiveDays > 0 ? completedTasks / effectiveDays : 0;
+  const averageDailyVelocity = effectiveDays > 0 ? completedInWindow / effectiveDays : 0;
 
   let estimatedCompletionDate: string | null = null;
   if (averageDailyVelocity > 0 && remainingTasks > 0) {

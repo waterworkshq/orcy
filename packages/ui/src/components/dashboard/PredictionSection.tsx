@@ -19,8 +19,7 @@ interface PredictionSectionProps {
   burndown: BurndownResponse;
 }
 
-function formatEta(dateStr: string | null): string {
-  if (!dateStr) return 'N/A';
+function formatEta(dateStr: string): string {
   const date = new Date(dateStr);
   return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
@@ -57,8 +56,20 @@ export function PredictionSection({ predictions, burndown }: PredictionSectionPr
         />
         <KPICard
           title="Est. Completion"
-          value={formatEta(burndown.estimatedCompletionDate)}
-          subtitle={`at ${burndown.averageDailyVelocity}/day velocity`}
+          value={
+            burndown.remainingTasks === 0
+              ? 'Work complete'
+              : burndown.estimatedCompletionDate
+                ? formatEta(burndown.estimatedCompletionDate)
+                : 'No estimate yet'
+          }
+          subtitle={
+            burndown.remainingTasks === 0
+              ? 'No remaining tasks'
+              : burndown.estimatedCompletionDate
+                ? `at ${burndown.averageDailyVelocity}/day velocity`
+                : 'Needs a completion in this period'
+          }
           icon={<Calendar className="h-5 w-5 text-[var(--badge-done-text)]" />}
         />
       </div>

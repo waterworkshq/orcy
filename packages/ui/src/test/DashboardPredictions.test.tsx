@@ -159,3 +159,27 @@ it.each([
   expect(screen.queryByText('Predictive Analytics')).not.toBeInTheDocument();
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
 });
+
+async function etaCard(override: Partial<BurndownResponse>) {
+  mountDashboard(`/dashboard?habitatId=${habitatId}&period=7d`, (url) =>
+    url.pathname === burndownPath ? Response.json({ ...burndown, ...override }) : undefined);
+  return within((await screen.findByText('Est. Completion')).parentElement!);
+}
+
+it('est. completion says an estimate needs a completion in the period when work remains and there is no date', async () => {
+  const card = await etaCard({ averageDailyVelocity: 0 });
+  expect(card.getByText('No estimate yet')).toBeVisible();
+  expect(card.getByText(/needs a completion in this period/i)).toBeVisible();
+  expect(card.queryByText('N/A')).not.toBeInTheDocument();
+});
+
+it('est. completion says the work is complete when no work remains', async () => {
+  const card = await etaCard({ remainingTasks: 0, estimatedCompletionDate: '2026-11-26T00:00:00.000Z' });
+  expect(card.getByText('Work complete')).toBeVisible();
+});
+
+it('est. completion shows the date and velocity subtitle when a date is given', async () => {
+  const card = await etaCard({ estimatedCompletionDate: '2026-12-01T00:00:00.000Z' });
+  expect(card.getByText('Dec 1')).toBeVisible();
+  expect(card.getByText('at 2/day velocity')).toBeVisible();
+});
