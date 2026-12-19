@@ -96,7 +96,10 @@ function makeClaim(
 
 async function waitForIdle(manager: SessionManager, timeoutMs = 5000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
-  while (manager.activeCount > 0 && Date.now() < deadline) {
+  // activeCount falls at process exit, before the async cleanup settles; the session
+  // leaves the live map only after its completion is recorded, so wait for both.
+  const liveSessions = () => (manager as unknown as { sessions: Map<string, unknown> }).sessions;
+  while ((manager.activeCount > 0 || liveSessions().size > 0) && Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
   await new Promise((resolve) => setTimeout(resolve, 25));
