@@ -725,7 +725,9 @@ describe("SessionManager", () => {
       try {
         let stopped = false;
         const stop = manager.shutdownAll().then(() => { stopped = true; });
-        await vi.advanceTimersByTimeAsync(5000);
+        await vi.advanceTimersByTimeAsync(4999);
+        expect(stopped).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
         await stop;
         expect(stopped).toBe(true);
       } finally { vi.useRealTimers(); }

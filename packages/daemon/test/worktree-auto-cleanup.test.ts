@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
   chmodSync,
   existsSync,
@@ -14,6 +14,33 @@ import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { SessionManager, createWorkdir, cleanupOwnedWorkdir } from "../src/index.js";
 import type { ClaimResult } from "../src/types.js";
+
+// Partial fs/promises mock (calls through) that can swap the workspace link for a
+// new same-content file just before `open` or before the second link `lstat`.
+const linkSwap = vi.hoisted(() => ({ linkPath: "", content: "", swapAt: "" as "" | "open" | "second-lstat", linkLstats: 0 }));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  async function swapInLinkFile(): Promise<void> {
+    const tmpPath = `${linkSwap.linkPath}.swap-tmp`;
+    await actual.writeFile(tmpPath, linkSwap.content);
+    await actual.unlink(linkSwap.linkPath);
+    await actual.rename(tmpPath, linkSwap.linkPath);
+  }
+  return {
+    ...actual,
+    open: async (path: string, flags?: string) => {
+      if (linkSwap.swapAt === "open" && path === linkSwap.linkPath) { linkSwap.swapAt = ""; await swapInLinkFile(); }
+      return actual.open(path, flags);
+    },
+    lstat: async (path: string) => {
+      if (path === linkSwap.linkPath) {
+        linkSwap.linkLstats += 1;
+        if (linkSwap.swapAt === "second-lstat" && linkSwap.linkLstats === 2) { linkSwap.swapAt = ""; await swapInLinkFile(); }
+      }
+      return actual.lstat(path);
+    },
+  };
+});
 
 function git(args: string[], cwd: string): string {
   return execFileSync("git", args, {
@@ -78,6 +105,7 @@ describe("daemon worktree auto-cleanup (real Git)", () => {
   let dirtyCli: string;
 
   beforeEach(() => {
+    linkSwap.linkPath = ""; linkSwap.content = ""; linkSwap.swapAt = ""; linkSwap.linkLstats = 0;
     rootDir = mkdtempSync(join(tmpdir(), "orcy-wt-autoclean-"));
     repoDir = join(rootDir, "repo");
     dataDir = join(rootDir, "data");
@@ -134,7 +162,7 @@ process.exit(0);
     mkdirSync(wrapDir, { recursive: true });
     const body =
       mode === "delay"
-        ? 'if [ "$1" = "worktree" ] && [ "$2" = "remove" ]; then sleep 0.3; fi\n'
+        ? 'if [ "$1" = "status" ] || { [ "$1" = "worktree" ] && [ "$2" = "remove" ]; }; then sleep 0.3; fi\n'
         : 'if [ "$1" = "worktree" ] && [ "$2" = "remove" ]; then echo "forced remove failure" >&2; exit 1; fi\n';
     writeFileSync(join(wrapDir, "git"), `#!/bin/sh\n${body}exec ${realGit} "$@"\n`);
     chmodSync(join(wrapDir, "git"), 0o755);
@@ -616,9 +644,39 @@ process.exit(0);
     try {
       const result = await cleanupOwnedWorkdir(input);
       expect(result).toMatchObject({ outcome: "failed", reason: "remove_failed", message: expect.stringContaining("Worktree cleanup failed") });
+      expect(result.message).toContain("forced remove failure");
       expect(existsSync(worktreePath)).toBe(true);
     } finally {
       restore();
     }
+  });
+
+  async function cleanupWithLinkSwap(swapAt: "open" | "second-lstat", taskId: string) {
+    const wt = createWorkdir(makeClaim(taskId, repoDir, true), dataDir);
+    const linkPath = join(dataDir, "workspaces", "habitat-1", taskId.slice(0, 8));
+    linkSwap.linkPath = linkPath; linkSwap.content = wt.worktreePath; linkSwap.swapAt = swapAt; linkSwap.linkLstats = 0;
+    const result = await cleanupOwnedWorkdir({ worktreePath: wt.worktreePath, repoPath: repoDir, branch: wt.branch, habitatId: "habitat-1", taskId, dataDir });
+    return { result, linkPath };
+  }
+
+  it("keeps the link when it is swapped for a new same-content file before the handle is opened", async () => {
+    const { result, linkPath } = await cleanupWithLinkSwap("open", "dddddddd-2222-4333-8444-555555555555");
+    expect(result).toMatchObject({ outcome: "removed", reason: "cleaned" });
+    expect(existsSync(linkPath)).toBe(true);
+  });
+
+  it("keeps the link when it is swapped for a new same-content file before the second identity check", async () => {
+    const { result, linkPath } = await cleanupWithLinkSwap("second-lstat", "eeeeeeee-2222-4333-8444-555555555555");
+    expect(result).toMatchObject({ outcome: "removed", reason: "cleaned" });
+    expect(existsSync(linkPath)).toBe(true);
+  });
+
+  it("keeps a link whose content names another path while reporting removed", async () => {
+    const wt = createWorkdir(makeClaim("ffffffff-2222-4333-8444-555555555555", repoDir, true), dataDir);
+    const linkPath = join(dataDir, "workspaces", "habitat-1", "ffffffff");
+    writeFileSync(linkPath, "/somewhere/else\n");
+    const result = await cleanupOwnedWorkdir({ worktreePath: wt.worktreePath, repoPath: repoDir, branch: wt.branch, habitatId: "habitat-1", taskId: "ffffffff-2222-4333-8444-555555555555", dataDir });
+    expect(result).toMatchObject({ outcome: "removed", reason: "cleaned" });
+    expect(readFileSync(linkPath, "utf8")).toBe("/somewhere/else\n");
   });
 });
