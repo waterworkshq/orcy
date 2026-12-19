@@ -184,6 +184,12 @@ function gitExecAsync(
       try { child?.kill?.("SIGTERM"); } catch {}
       killTimer = setTimeout(() => {
         try { child?.kill?.("SIGKILL"); } catch {}
+        // Settle at bound+grace even if a descendant holds stdio open past the kill.
+        if (!settled) {
+          settled = true;
+          clearTimers();
+          reject(new GitTimeoutError(args.join(" "), effectiveMs, overBudget ? budgetMs : undefined));
+        }
       }, graceMs);
     }, effectiveMs);
   });
