@@ -187,7 +187,7 @@ export class TerminalIntentLog {
       progress,
     );
     this.intents = [...this.intents, intent];
-    if (this.save(this.intents)) return progress;
+    if (this.publish()) return progress;
     this.intents.pop();
     this.report(
       "error",
@@ -303,13 +303,20 @@ export class TerminalIntentLog {
     );
   }
 
+  /** Saves the list now. A successful write settles any marker a failed pass-end write left set. */
+  private publish(): boolean {
+    const saved = this.save(this.intents);
+    if (saved) this.flushRemoved = false;
+    return saved;
+  }
+
   /** Saves a removal at once, unless a flush pass is running: the pass saves the list as it stands once, at its end. */
   private saveRemoval(): void {
     if (this.flushDepth > 0) {
       this.flushRemoved = true;
       return;
     }
-    this.save(this.intents);
+    this.publish();
   }
 
   private load(): void {
