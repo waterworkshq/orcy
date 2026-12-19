@@ -133,7 +133,7 @@ interface ProxyRecord {
 }
 
 function formatProxyRecords(records: ProxyRecord[]): string {
-  return records.map((r) => `#${r.seq} ${r.method} ${r.route} ${r.answeredBy} ${r.status ?? r.error ?? ""}`).join("\n") || "(no proxy records)";
+  return records.map((r) => `#${r.seq} ${r.method} ${r.route} ${r.answeredBy} ${[r.status ?? "", r.error ?? ""].filter(Boolean).join(" ")}`.trimEnd()).join("\n") || "(no proxy records)";
 }
 
 /** Forwards every request to the served API; while `armed`, agent lookups
@@ -1071,6 +1071,7 @@ describe("local MCP Task approval receipts — served MCP wire", () => {
       expect(badProxy.records).toHaveLength(2);
       expect(badProxy.records[0]).toMatchObject({ answeredBy: "api", error: expect.any(String) });
       expect(badProxy.records[1]).toMatchObject({ answeredBy: "api", status: 200, error: expect.any(String) });
+      expect(formatProxyRecords(badProxy.records)).toContain(`200 ${String(badProxy.records[1]?.error)}`);
     } finally {
       await badProxy.close();
       upstream.closeAllConnections();
