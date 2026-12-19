@@ -94,6 +94,8 @@ describe("failed delivery retention", () => {
     expect(row(anchored.id).status).toBe("cleared");
     expect(row(plain.id)).toMatchObject({ status: "failed", clearAfter: null });
     expect(row(other.id).status).toBe("failed"); expect(row(zero.id).status).toBe("failed");
+    const anchoredOld = seedFailed(hab.id, "2025-12-31T00:00:00.000Z");
+    expect([adminClearDeliveries(hab.id, [anchoredOld.id]).cleared, row(anchoredOld.id).status]).toEqual([1, "cleared"]);
     expect(adminClearDeliveries(hab.id, [plain.id]).cleared).toBe(1);
     expect(row(plain.id).status).toBe("cleared");
     expect(deliveryRepo.acknowledgeDelivery(ackable.id)).toMatchObject({ status: "acknowledged", clearAfter: A0 });
