@@ -69,7 +69,8 @@ describe("wiki cadence Habitat update publication", () => {
     const before = storedCadence();
     observePublication(); getDb().run(sql.raw(DELETE_FAULT));
     const r = await deleteCadence();
-    expect(r.statusCode, r.body).not.toBe(200);
+    expect(r.statusCode, r.body).toBe(500);
+    expect(r.body).toContain("injected: scheduled_tasks delete failed");
     expect(publishedHere()).toEqual([]); expect(storedCadence()).toEqual(before);
   });
   it("rolled-back cadence replacement publishes no habitat.updated and leaves the cadence unchanged", async () => {
