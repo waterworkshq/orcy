@@ -159,12 +159,25 @@ export function mergeEntryFields(existing: ManifestEntry, incoming: ManifestEntr
   return changed;
 }
 
-/** Look up a recorded entry by {path, action} (manifest only; not the journal). */
+/**
+ * Look up a recorded entry by {path, action} (manifest only; not the journal).
+ * The one ordinary reader that stays permissive: a malformed manifest answers
+ * `undefined`, as the old null-collapsing reader did. `installSkills` calls
+ * this on the wizard's recovery path (journal present, before `commitJournal`),
+ * where today's answer must survive; without a journal the wizard refuses a
+ * malformed manifest before reaching here, and update meets the strict reader
+ * earlier, so no command path regresses to silent absence.
+ */
 export function findEntry(
   entryPath: string,
   action: ManifestEntry["action"],
 ): ManifestEntry | undefined {
-  return readManifest()?.files.find((f) => f.path === entryPath && f.action === action);
+  try {
+    return readManifest()?.files.find((f) => f.path === entryPath && f.action === action);
+  } catch (err) {
+    if (err instanceof MalformedManifestError) return undefined;
+    throw err;
+  }
 }
 
 export function addComponent(name: string): void {

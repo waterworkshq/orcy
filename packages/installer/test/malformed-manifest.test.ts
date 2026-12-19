@@ -7,7 +7,7 @@ import { appendStep, commitJournal, createJournal, journalExists, markStepDone }
 import { listInstall } from "../src/lifecycle.js";
 import { getContext } from "../src/context.js";
 
-const { readManifest, record } = manifestModule;
+const { readManifest, record, findEntry } = manifestModule;
 const MalformedManifestError = (
   manifestModule as unknown as { MalformedManifestError?: new (p: string, r: string) => Error }
 ).MalformedManifestError;
@@ -38,6 +38,32 @@ describe("readManifest — malformed manifest refusal", () => {
     expect((thrown as Error).message).toMatch(reason);
     expect((thrown as Error).message).toMatch(/repair or remove/i);
     expect(fs.readFileSync(manifestPath(), "utf-8")).toBe(content);
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "an unreadable manifest (mode 0) throws the typed error with the path",
+    () => {
+      fs.writeFileSync(manifestPath(), JSON.stringify({ components: [], files: [] }));
+      fs.chmodSync(manifestPath(), 0o000);
+      try {
+        expect(() => readManifest()).toThrow(MalformedManifestError);
+        let thrown: unknown;
+        try {
+          readManifest();
+        } catch (e) {
+          thrown = e;
+        }
+        expect((thrown as Error).message).toContain(manifestPath());
+      } finally {
+        fs.chmodSync(manifestPath(), 0o600);
+      }
+    },
+  );
+
+  it("findEntry stays permissive on the journal-present wizard recovery path", () => {
+    createJournal({ components: ["cli"] });
+    fs.writeFileSync(manifestPath(), "{ not json");
+    expect(findEntry("/tmp/x", "copied")).toBeUndefined();
   });
 
   it("record() refuses a damaged manifest instead of replacing it with a new ledger", () => {
