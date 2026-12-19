@@ -7690,43 +7690,43 @@ Everything else is suppressed, including **Task and Mission deletion** (`task.de
 | `task.claimed` | `{ taskId, agentId }` | Task claimed by agent |
 | `task.submitted` | `{ taskId, agentId }` | Task submitted for review |
 | `task.approved` | `{ taskId, reviewerId }` | Task approved |
-| `task.rejected` | `{ taskId, reason }` | Task rejected |
+| `task.rejected` | `{ taskId, reason, reviewerId }` | Task rejected |
 | `task.completed` | `{ taskId }` | Task marked done |
 | `task.failed` | `{ taskId, reason }` | Task failed |
 | `task.released` | `{ taskId, reason }` | Task released |
-| `task.moved` | `{ taskId, fromStatus, toStatus }` | Task status changed |
+| `task.moved` | `{ taskId, fromColumn, toColumn }` | Task moved between columns (declared only; no current publisher) |
 | `task.deleted` | `{ taskId }` | Task deleted |
-| `task.delegated` | `{ taskId, toAgentId }` | Task delegated to another agent |
-| `task.cloned` | `{ taskId, clonedTaskId }` | Task cloned |
+| `task.delegated` | `{ taskId, fromAgentId, toAgentId }` | Task delegated to another agent |
+| `task.cloned` | `{ sourceTaskId, clonedTask }` | Task cloned; `clonedTask` is the full new Task |
 | `task.overdue` | `{ taskId, habitatId, detectedAt }` | Task's Mission deadline or SLA deadline passed, as detected by the periodic overdue scan |
-| `task.retry_scheduled` | `{ taskId }` | Retry scheduled for failed task |
-| `task.retry_executed` | `{ taskId }` | Retry executed |
-| `task.escalated` | `{ taskId, reason }` | Task escalated |
+| `task.retry_scheduled` | `{ taskId, nextRetryAt, retryCount }` | Retry scheduled for failed task |
+| `task.retry_executed` | `{ taskId, retryCount }` | Retry executed |
+| `task.escalated` | `{ taskId, retryCount, reason }` | Task escalated |
 | `task.commented` | `{ taskId, comment }` | Comment added to task |
 | `task.comment_deleted` | `{ taskId, commentId }` | Comment deleted from task |
 | `task.mentioned` | `{ taskId, commentId, mentionedType, mentionedId, mentionedName, habitatId, commentContent }` | User @mentioned in task comment |
-| `task.priority_changed` | `{ taskId, ruleName, score }` | Priority changed by rule engine |
-| `scheduled_task.executed` | `{ scheduleId, missionId, missionTitle }` | Scheduled task created a mission |
+| `task.priority_changed` | `{ taskId, ruleName, oldPriority, newPriority, score }` | Priority changed by rule engine |
+| `scheduled_task.executed` | `{ scheduleId, missionId? }` | Scheduled task created a mission; `missionId` is present only when a Mission was created |
 | `scheduled_task.failed` | `{ scheduleId, error }` | Scheduled execution failed |
-| `scheduled_task.created` | `{ scheduleId, name }` | New schedule configured |
+| `scheduled_task.created` | `{ scheduleId, name }` | New schedule configured (declared only; no current publisher) |
 | `mission.commented` | `{ missionId, comment }` | Comment added to mission |
 | `mission.mentioned` | `{ missionId, commentId, mentionedType, mentionedId, mentionedName, habitatId, commentContent }` | User @mentioned in mission comment |
 | `mission.comment_deleted` | `{ missionId, commentId }` | Comment deleted from mission |
 | `subtask.created` | `{ taskId, subtask }` | Subtask created |
 | `subtask.updated` | `{ taskId, subtask }` | Subtask updated |
-| `subtask.deleted` | `{ taskId }` | Subtask deleted |
-| `agent.message_received` | `{ fromAgentId, subject }` | Agent received a message |
-| `anomaly.detected` | `{ anomaly }` | Anomaly detected |
+| `subtask.deleted` | `{ taskId, subtaskId }` | Subtask deleted |
+| `agent.message_received` | `{ messageId, fromAgentId, fromAgentName, toAgentId, subject, messageType, priority, taskId, habitatId }` | Agent received a message (envelope only; no message body) |
+| `anomaly.detected` | `{ type, severity, message, data, habitatId, detectedAt }` | Anomaly detected; the anomaly fields are flattened into the payload alongside `habitatId` and `detectedAt` |
 | `agent.status_changed` | `{ agentId, status }` | Agent status changed |
 | `agent.heartbeat` | `{ agentId, taskId }` | Agent heartbeat received |
-| `habitat.created` | `Habitat` | Habitat created |
-| `habitat.updated` | `Habitat` | Habitat updated |
+| `habitat.created` | `PublicHabitat` | Habitat created; the masked public Habitat shape (secrets stripped) |
+| `habitat.updated` | `PublicHabitat` | Habitat updated; the masked public Habitat shape (secrets stripped) |
 | `habitat.deleted` | `{ habitatId }` | Habitat deleted |
 | `column.created` | `Column` | Column created |
 | `column.updated` | `Column` | Column updated |
 | `column.deleted` | `{ columnId, habitatId }` | Column deleted |
-| `column.wip_limit_reached` | `{ columnId, limit }` | WIP limit exceeded |
-| `code_evidence.updated` | `{ targetType, targetId, evidenceLinkId, changeKind }` | Code evidence link created, corrected, or gap reported |
+| `column.wip_limit_reached` | `{ columnId, limit }` | WIP limit exceeded (declared only; no current publisher) |
+| `code_evidence.updated` | `{ targetType, targetId, evidenceLinkId, changeKind }` | Code evidence link changed; `changeKind` is one of `linked`, `corrected`, `gap_reported`, `not_applicable`, or `verified` |
 | `effort.updated` | `{ taskId, entryId, actorType, actorId, source, minutes }` | Effort entry logged or corrected |
 
 **`task.overdue` fields.** `taskId` is the overdue Task and `habitatId` is its Habitat, which is also the stream the event is published on. `detectedAt` is an ISO 8601 UTC timestamp (`YYYY-MM-DDTHH:mm:ss.sssZ`) recording when the periodic scan detected the condition for this published occurrence — not the deadline that made the Task overdue. The scan runs about once per minute, so while the process keeps running and the Task remains continuously overdue, `detectedAt` is the tick that first observed it. A process restart, or the Task leaving the overdue set and later re-entering it, republishes the event with a new `detectedAt`; the original detection time is not preserved.

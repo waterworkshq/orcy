@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { readdirSync, readFileSync } from 'fs';
 import { resolve } from 'path';
 import { EVENT_ACTIONS, MISSION_EVENT_ACTIONS } from '@orcy/shared';
@@ -420,6 +420,121 @@ describe('Documentation validation', () => {
         ['`task.commented`', '`{ taskId, comment }`'],
         ['`task.comment_deleted`', '`{ taskId, commentId }`'],
       ]);
+    });
+  });
+
+  describe('live Event Types payloads in API.md', () => {
+    const doc = readDoc('API.md');
+    const start = doc.indexOf('### Event Types');
+    const end = doc.indexOf('### Reconnection', start);
+    const section = start > -1 && end > start ? doc.substring(start, end) : '';
+    const rows = section.split('\n').flatMap((line) => {
+      const match = /^\| `([^`]+)` \| `([^`]*)` \| (.*) \|$/.exec(line.trim());
+      return match ? [{ type: match[1], data: match[2], text: line }] : [];
+    });
+    const fieldsOf = (data: string): string[] | null => {
+      const inner = /^\{([\s\S]*)\}$/.exec(data.trim());
+      return inner ? inner[1].split(',').map((s) => s.trim().replace(/\?$/, '')).filter(Boolean) : null;
+    };
+    const documentedFields = new Map(rows.map((row) => [row.type, fieldsOf(row.data)]));
+    const EXPECTED = [
+      'connected', 'mission.created', 'mission.updated', 'mission.moved', 'mission.status_changed', 'mission.deleted', 'mission.progress',
+      'task.created', 'task.updated', 'task.claimed', 'task.submitted', 'task.approved', 'task.rejected', 'task.completed', 'task.failed',
+      'task.released', 'task.moved', 'task.deleted', 'task.delegated', 'task.cloned', 'task.overdue', 'task.retry_scheduled', 'task.retry_executed',
+      'task.escalated', 'task.commented', 'task.comment_deleted', 'task.mentioned', 'task.priority_changed', 'scheduled_task.executed',
+      'scheduled_task.failed', 'scheduled_task.created', 'mission.commented', 'mission.mentioned', 'mission.comment_deleted', 'subtask.created',
+      'subtask.updated', 'subtask.deleted', 'agent.message_received', 'anomaly.detected', 'agent.status_changed', 'agent.heartbeat',
+      'habitat.created', 'habitat.updated', 'habitat.deleted', 'column.created', 'column.updated', 'column.deleted', 'column.wip_limit_reached',
+      'code_evidence.updated', 'effort.updated',
+    ];
+    // Named-type rows state the public shape name instead of inline fields.
+    const NAMED: Record<string, string> = {
+      'mission.created': 'Mission', 'mission.updated': 'Mission', 'task.created': 'Task', 'task.updated': 'Task',
+      'habitat.created': 'PublicHabitat', 'habitat.updated': 'PublicHabitat', 'column.created': 'Column', 'column.updated': 'Column',
+    };
+    // Declared in the shared union but published by no production code on the local wire today.
+    const NO_PUBLISHER = ['task.moved', 'column.wip_limit_reached', 'scheduled_task.created'];
+    // Publishers whose wire shape differs from the shared declaration (or is absent from it).
+    const EXPLICIT: Record<string, string[]> = {
+      connected: ['habitatId'],
+      'anomaly.detected': ['type', 'severity', 'message', 'data', 'habitatId', 'detectedAt'],
+      'scheduled_task.executed': ['scheduleId', 'missionId'],
+      'code_evidence.updated': ['targetType', 'targetId', 'evidenceLinkId', 'changeKind'],
+    };
+    const EMITTER_ACTIONS = [
+      'claimed', 'submitted', 'approved', 'completed', 'rejected', 'released', 'failed', 'delegated', 'deleted',
+      'retry_scheduled', 'retry_executed', 'escalated',
+    ] as const;
+    function sharedFields(event: string): string[] | null {
+      const src = readRootFile('packages/shared/src/types/events.ts');
+      const at = src.indexOf(`"${event}"`);
+      const dataAt = at < 0 ? -1 : src.indexOf('data:', at);
+      const open = dataAt < 0 ? -1 : src.indexOf('{', dataAt);
+      if (open < 0) return null;
+      let depth = 0;
+      for (let i = open; i < src.length; i += 1) {
+        if (src[i] === '{') depth += 1;
+        if (src[i] === '}' && (depth -= 1) === 0) {
+          return src.slice(open + 1, i).split(';')
+            .map((part) => part.split(':')[0].trim().replace(/\?$/, ''))
+            .filter((name) => /^[A-Za-z_$][\w$]*$/.test(name));
+        }
+      }
+      return null;
+    }
+    const sameFields = (a: readonly string[] | null, b: readonly string[] | null): boolean =>
+      a !== null && b !== null && a.length === b.length && a.every((v, i) => v === b[i]);
+
+    it('lists each local row once, with fields matching its source and no-publisher marks intact', () => {
+      const errors: string[] = [];
+      const names = rows.map((row) => row.type);
+      for (const type of EXPECTED) {
+        if (!names.includes(type)) errors.push(`${type}: row missing from the local Event Types table`);
+        if (names.filter((n) => n === type).length > 1) errors.push(`${type}: row duplicated in the local Event Types table`);
+      }
+      for (const name of names) if (!EXPECTED.includes(name)) errors.push(`${name}: unexpected row in the local Event Types table`);
+      for (const row of rows) {
+        const emitterEvent = EMITTER_ACTIONS.some((action) => `task.${action}` === row.type);
+        if (row.type in NAMED) {
+          if (row.data !== NAMED[row.type]) errors.push(`${row.type}: named-type row must say ${NAMED[row.type]}, found ${row.data}`);
+        } else if (row.type in EXPLICIT) {
+          if (!sameFields(documentedFields.get(row.type) ?? null, EXPLICIT[row.type])) errors.push(`${row.type}: fields ${JSON.stringify(documentedFields.get(row.type) ?? null)} != publisher ${JSON.stringify(EXPLICIT[row.type])}`);
+        } else if (!emitterEvent) {
+          const expected = sharedFields(row.type);
+          if (!sameFields(documentedFields.get(row.type) ?? null, expected)) errors.push(`${row.type}: fields ${JSON.stringify(documentedFields.get(row.type) ?? null)} != shared declaration ${JSON.stringify(expected)}`);
+        }
+        if (NO_PUBLISHER.includes(row.type) && !/no current publisher/i.test(row.text)) errors.push(`${row.type}: no-publisher mark missing`);
+      }
+      expect(errors).toEqual([]);
+    });
+
+    it('Task transition rows match the keys the real transition emitter publishes', async () => {
+      vi.resetModules();
+      vi.doMock('../sse/broadcaster.js', () => ({ sseBroadcaster: { publish: vi.fn() } }));
+      vi.doMock('../lib/logger.js', () => ({ logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn() } }));
+      vi.doMock('../repositories/task.js', () => ({ getTaskById: vi.fn(), getTasksByDependency: vi.fn().mockReturnValue([]), areAllDependenciesMet: vi.fn(), getHabitatIdForTask: vi.fn() }));
+      vi.doMock('../repositories/event.js', () => ({ createEvent: vi.fn() }));
+      vi.doMock('../services/watcherService.js', () => ({ notifyWatchers: vi.fn() }));
+      vi.doMock('../services/retryService.js', () => ({ shouldRetry: vi.fn().mockReturnValue(false), scheduleRetry: vi.fn(), escalateToHuman: vi.fn(), getEffectivePolicy: vi.fn().mockReturnValue(null) }));
+      vi.doMock('../services/missionService.js', () => ({ recalculateMissionStatus: vi.fn() }));
+      vi.doMock('../services/pulseService.js', () => ({ emitAutoSignal: vi.fn() }));
+      const emitter = await import('../services/tasks/transition-emitter.js');
+      const broadcaster = await import('../sse/broadcaster.js') as unknown as { sseBroadcaster: { publish: { mock: { calls: unknown[][] } } } };
+      const errors: string[] = [];
+      for (const action of EMITTER_ACTIONS) {
+        emitter.emitTransition('task-1', action, 'hab-1', {
+          actorId: 'agent-1', reviewerId: 'reviewer-1', reason: 'r', fromAgentId: 'agent-0', toAgentId: 'agent-2',
+          nextRetryAt: '2026-01-01T00:00:00.000Z', retryCount: 3,
+        });
+        const published = broadcaster.sseBroadcaster.publish.mock.calls
+          .map((call) => call[1] as { type: string; data: Record<string, unknown> })
+          .filter((event) => event.type === `task.${action}`);
+        const keys = published.length === 1 ? Object.keys(published[0].data) : null;
+        const documented = documentedFields.get(`task.${action}`) ?? null;
+        if (!sameFields(documented, keys)) errors.push(`task.${action}: documented ${JSON.stringify(documented)} != emitter keys ${JSON.stringify(keys)}`);
+        broadcaster.sseBroadcaster.publish.mock.calls.length = 0;
+      }
+      expect(errors).toEqual([]);
     });
   });
 
