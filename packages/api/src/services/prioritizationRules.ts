@@ -81,7 +81,7 @@ export function getPrioritizationRules(habitatId: string): PrioritizationSetting
 
 /** Pre-hydrated lookup tables built by {@link buildEvaluationContext} so rule conditions can evaluate tasks without per-task database reads. */
 export interface EvaluationContext {
-  missionMap: ReadonlyMap<string, Mission | null>;
+  missionMap: ReadonlyMap<string, Mission>;
   agentHeartbeatMap: Map<string, string>;
   blockingCountMap: Map<string, number>;
   blockedByCountMap: Map<string, number>;
@@ -133,10 +133,8 @@ export function buildEvaluationContext(
   lookups = ALL_RULE_LOOKUPS,
 ): EvaluationContext {
   const db = getDb();
-  const missionMap = missionsById ?? new Map(
-    [...new Set(habitatTasks.map((task) => task.missionId))]
-      .map((id) => [id, missionRepo.getMissionById(id)] as const),
-  );
+  const missionMap =
+    missionsById ?? missionRepo.getMissionsByIds(habitatTasks.map((task) => task.missionId));
 
   const agentIds = lookups.has("agent_idle")
     ? [...new Set(habitatTasks.map((t) => t.assignedAgentId).filter((id): id is string => id !== null))]
