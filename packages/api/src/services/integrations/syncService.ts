@@ -7,7 +7,11 @@ import * as missionRepo from "../../repositories/mission.js";
 import * as taskRepo from "../../repositories/task.js";
 import { getDb } from "../../db/index.js";
 import { resolveImportColumn } from "../../repositories/column.js";
-import { createMissionEventWithClient } from "../../repositories/events/event-feature.js";
+import {
+  createMissionEventWithClient,
+  hasExternalClosedLabelAddEvent,
+  hasExternalClosedLabelAddEventWithClient,
+} from "../../repositories/events/event-feature.js";
 import { githubIssueOrdering } from "./githubIssueOrdering.js";
 import { admitWorkSourceMission } from "./missionAdmission.js";
 import { emitMissionAuditEvent } from "../auditEventEmitter.js";
@@ -29,6 +33,7 @@ type LinkedSnapshotStore = {
   updateMission: typeof missionRepo.updateMission;
   updateLink: typeof linkRepo.update;
   audit: typeof emitMissionAuditEvent;
+  hasExternalClosedLabel: typeof hasExternalClosedLabelAddEvent;
 };
 
 /**
@@ -291,6 +296,7 @@ function updateLinkedMission(
       updateMission: missionRepo.updateMission,
       updateLink: linkRepo.update,
       audit: emitMissionAuditEvent,
+      hasExternalClosedLabel: hasExternalClosedLabelAddEvent,
     }, syncRunId);
   }
 
@@ -300,8 +306,8 @@ function updateLinkedMission(
     () => applyLinkedSnapshot(connection, issue, missionId, linkId, {
       getLink: (id) => linkRepo.getById(id, db),
       getMission: (id) => missionRepo.getMissionByIdWithClient(db, id),
-      updateMission: (id, input) => {
-        const result = missionRepo.updateMissionWithClient(db, id, input);
+      updateMission: (id, input, expectedVersion) => {
+        const result = missionRepo.updateMissionWithClient(db, id, input, expectedVersion);
         if (!result.success) throw notFound("Linked mission update failed");
         return result;
       },
@@ -313,6 +319,7 @@ function updateLinkedMission(
         return link;
       },
       audit: (input) => createMissionEventWithClient(db, input),
+      hasExternalClosedLabel: (mid, lid) => hasExternalClosedLabelAddEventWithClient(db, mid, lid),
     }, syncRunId),
     { behavior: "immediate" },
   );
@@ -340,7 +347,15 @@ function applyLinkedSnapshot(
     state !== null && "type" in state && state.type === "canceled";
   const allTerminal = issue.status === "closed" &&
     taskRepo.getTasksByMissionId(missionId).every((t) => TERMINAL_TASK_STATUSES.includes(t.status));
-  const orcyOnlyLabels = currentLabels.filter((l) => !previousProviderLabels.includes(l));
+  let orcyOnlyLabels = currentLabels.filter((l) => !previousProviderLabels.includes(l));
+  // On reopen, drop the integration-added marker from the Orcy-only part; a
+  // provider label of the same name still passes through via issue.labels.
+  const removedClosedLabel = issue.status !== "closed" &&
+    orcyOnlyLabels.includes("external-closed") &&
+    store.hasExternalClosedLabel(missionId, linkId);
+  if (removedClosedLabel) {
+    orcyOnlyLabels = orcyOnlyLabels.filter((l) => l !== "external-closed");
+  }
   const newLabels = [...orcyOnlyLabels, ...issue.labels];
   if (!newLabels.includes(`external:${issue.provider}`)) {
     newLabels.push(`external:${issue.provider}`);
@@ -372,6 +387,10 @@ function applyLinkedSnapshot(
         changedFields: ["title", "description", "labels"],
       }),
     });
+  }
+
+  if (removedClosedLabel && !newLabels.includes("external-closed")) {
+    auditExternalClosedRemoval(store, connection, issue, syncRunId, missionId, linkId);
   }
 
   if (issue.status === "closed") {
@@ -421,8 +440,12 @@ function handleExternalClose(
       !sameLabelSet(existingLink.providerLabels ?? [], issue.labels) ||
       existingLink.syncStatus !== "synced" ||
       existingLink.syncWarning !== null;
+    const currentLabels = store.getMission(missionId)?.labels ?? [];
+    const removeClosedLabel = !issue.labels.includes("external-closed") &&
+      currentLabels.includes("external-closed") &&
+      store.hasExternalClosedLabel(missionId, linkId);
 
-    if (!transition && !missionFieldsChanged && !linkChanged) {
+    if (!transition && !missionFieldsChanged && !linkChanged && !removeClosedLabel) {
       return { action: "skipped", missionId, linkId };
     }
 
@@ -441,6 +464,25 @@ function handleExternalClose(
           externalStatus: "closed",
         }),
       });
+    }
+
+    if (removeClosedLabel) {
+      const latestMission = store.getMission(missionId);
+      if (latestMission?.labels.includes("external-closed")) {
+        const updated = store.updateMission(
+          missionId,
+          { labels: latestMission.labels.filter((l) => l !== "external-closed") },
+          latestMission.version,
+        );
+        if (!updated.success) {
+          store.updateLink(linkId, {
+            syncStatus: "warning",
+            syncWarning: "Failed to remove external-closed label from Orcy mission; the next sync retries",
+          });
+          return { action: "warning", missionId, linkId };
+        }
+        auditExternalClosedRemoval(store, connection, issue, syncRunId, missionId, linkId);
+      }
     }
 
     store.updateLink(linkId, {
@@ -507,6 +549,26 @@ function orderIssueSnapshot(
     return { stale: false, watermark: issue.updatedAt };
   }
   return githubIssueOrdering(issue.updatedAt, existing?.externalUpdatedAt);
+}
+
+function auditExternalClosedRemoval(
+  store: LinkedSnapshotStore,
+  connection: IntegrationConnection,
+  issue: ExternalIssue,
+  syncRunId: string | undefined,
+  missionId: string,
+  linkId: string,
+): void {
+  store.audit({
+    missionId,
+    actorType: "system",
+    actorId: "system:integration-sync",
+    action: "updated",
+    metadata: integrationAuditMetadata(connection, issue, syncRunId, {
+      externalIssueLinkId: linkId,
+      changedFields: ["labels"],
+    }),
+  });
 }
 
 function integrationAuditMetadata(

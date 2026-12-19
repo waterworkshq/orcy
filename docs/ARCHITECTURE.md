@@ -1197,7 +1197,7 @@ New automatic-import Missions and their external issue links commit in one SQLit
 
 ### Source Evidence vs. Orcy Execution Authority
 
-An external issue link (`external_issue_links`) is durable provenance, not canonical execution state. The Orcy mission owns its own lifecycle: status, priority, labels, task decomposition. External issue edits update linked missions (title, body, labels) but never overwrite Orcy-only state. The guarded close rule protects active work: an upstream issue closure only marks a mission `done` if all its tasks are terminal; otherwise it adds an `external-closed` label and sync warning.
+An external issue link (`external_issue_links`) is durable provenance, not canonical execution state. The Orcy mission owns its own lifecycle: status, priority, labels, task decomposition. External issue edits update linked missions (title, body, labels) but never overwrite Orcy-only state. The guarded close rule protects active work: an upstream issue closure only marks a mission `done` if all its tasks are terminal; otherwise it adds an `external-closed` label and sync warning. That label is removed — with one Mission event naming the link and the label change — when the close becomes ordinary (all tasks terminal) and when the external issue reopens, but only when the guarded close was the one that added it, as its attributed Mission event records; a hand-placed or provider-supplied `external-closed` label is preserved, as is the canceled-Linear behaviour.
 
 ### Sync Service
 

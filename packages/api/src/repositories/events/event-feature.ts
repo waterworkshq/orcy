@@ -133,6 +133,39 @@ export function getMissionEventsByMissionId(
   return { events: result, total: totalResult?.count ?? 0 };
 }
 
+/** Whether the integration guarded close added `external-closed` for this link (its attributed label event). */
+export function hasExternalClosedLabelAddEvent(missionId: string, linkId: string): boolean {
+  return hasExternalClosedLabelAddEventWithClient(getDb(), missionId, linkId);
+}
+
+export function hasExternalClosedLabelAddEventWithClient(
+  client: EventDbClient,
+  missionId: string,
+  linkId: string,
+): boolean {
+  const rows = client
+    .select({ metadata: missionEvents.metadata })
+    .from(missionEvents)
+    .where(and(
+      eq(missionEvents.missionId, missionId),
+      eq(missionEvents.actorType, "system"),
+      eq(missionEvents.actorId, "system:integration-sync"),
+      eq(missionEvents.action, "updated"),
+      sql`json_extract(${missionEvents.metadata}, '$.externalIssueLinkId') = ${linkId}`,
+      sql`json_array_length(${missionEvents.metadata}, '$.changedFields') = 1`,
+      sql`json_extract(${missionEvents.metadata}, '$.changedFields[0]') = 'labels'`,
+    ))
+    .orderBy(desc(missionEvents.timestamp), desc(sql`rowid`))
+    .limit(1)
+    .all();
+  // The newest dedicated labels event decides ownership: an add carries
+  // externalStatus "closed"; a later removal makes a hand-placed label manual again.
+  const row = rows[0];
+  if (!row) return false;
+  const metadata = typeof row.metadata === "string" ? JSON.parse(row.metadata) : row.metadata;
+  return metadata?.externalStatus === "closed";
+}
+
 export interface MissionEventsFilters {
   since?: string;
   until?: string;
