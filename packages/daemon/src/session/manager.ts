@@ -280,6 +280,9 @@ export class SessionManager implements ISessionManager {
   }
 
   async shutdownAll(release?: (sessionId: string) => Promise<void>): Promise<void> {
+    // The exit-handling bound counts from here, so the whole stop fits the
+    // five seconds its callers already race against.
+    const shutdownDeadline = performance.now() + EXIT_HANDLING_SHUTDOWN_BOUND_MS;
     this.stopTimeoutCheck();
     // Retries end with this process; anything still owed is replayed at the next start.
     this.terminalRetriesStopped = true;
@@ -306,14 +309,16 @@ export class SessionManager implements ISessionManager {
         await this.releaseSession(id);
       }
     }
-    await this.waitForPendingExitHandlings();
+    await this.waitForPendingExitHandlings(shutdownDeadline);
   }
 
-  private async waitForPendingExitHandlings(): Promise<void> {
+  private async waitForPendingExitHandlings(deadline: number): Promise<void> {
     if (this.pendingExitHandlings.size === 0) return;
+    const remainingMs = deadline - performance.now();
+    if (remainingMs <= 0) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const bound = new Promise<void>((resolveBound) => {
-      timer = setTimeout(resolveBound, EXIT_HANDLING_SHUTDOWN_BOUND_MS);
+      timer = setTimeout(resolveBound, remainingMs);
       timer.unref();
     });
     try {

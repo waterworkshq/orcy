@@ -733,6 +733,21 @@ describe("SessionManager", () => {
       } finally { vi.useRealTimers(); }
     });
 
+    it("shutdown returns as soon as the releases end when they already used up the bound", async () => {
+      cleanupOwnedWorkdirMock.mockImplementationOnce(() => new Promise(() => {}));
+      const exit = await startExiting("ds-bound-exit");
+      exit();
+      await startExiting("ds-bound-running");
+      vi.useFakeTimers();
+      try {
+        let stopped = false;
+        const stop = manager.shutdownAll(() => new Promise<void>((resolveRelease) => setTimeout(resolveRelease, 6000))).then(() => { stopped = true; });
+        await vi.advanceTimersByTimeAsync(6000);
+        expect(stopped).toBe(true);
+        await stop;
+      } finally { vi.useRealTimers(); }
+    });
+
     it("never exceeds the 10000-char lastProgress cap even when cleanup message leaves a 1-2 char budget", async () => {
       validateWorktreeConfigMock.mockReturnValue(null);
       createWorkdirMock.mockReturnValue({
