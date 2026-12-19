@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from "node:child_process";
-import { access, lstat, readFile, realpath, rm } from "node:fs/promises";
+import { access, lstat, open, realpath, rm } from "node:fs/promises";
 import {
   existsSync,
   mkdirSync,
@@ -272,13 +272,24 @@ async function removeOwnedWorkspaceLinkAsync(workspace: OwnedWorktree): Promise<
   if (!linkPath.startsWith(workspacesBase + sep)) return;
   try {
     if (!(await pathExists(linkPath))) return;
-    if ((await lstat(linkPath)).isSymbolicLink()) return;
+    const linkStat = await lstat(linkPath);
+    if (linkStat.isSymbolicLink()) return;
     const [realBase, realLink] = await Promise.all([
       safeRealpathAsync(workspacesBase),
       safeRealpathAsync(linkPath),
     ]);
     if (!realBase || !realLink || !realLink.startsWith(realBase + sep)) return;
-    const target = (await readFile(linkPath, "utf-8")).trim();
+    // Read through one open handle and confirm it is the file lstat saw, so a
+    // swap between the check and the read cannot steer the comparison or rm.
+    const handle = await open(linkPath, "r");
+    let target = "";
+    try {
+      const openedStat = await handle.stat();
+      if (openedStat.ino !== linkStat.ino || openedStat.dev !== linkStat.dev) return;
+      target = (await handle.readFile("utf-8")).trim();
+    } finally {
+      await handle.close();
+    }
     if (target === workspace.worktreePath) {
       await rm(linkPath, { force: true });
     }
