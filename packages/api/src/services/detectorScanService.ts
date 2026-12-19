@@ -16,9 +16,13 @@
  */
 import { getDb } from "../db/index.js";
 import { pulses, taskEvents, tasks, missions } from "../db/schema/index.js";
-import { eq, and, gte } from "drizzle-orm";
+import { eq, and } from "drizzle-orm";
 import * as enrollmentRepo from "../repositories/pluginEnrollment.js";
 import * as effectReceiptRepo from "../repositories/effectReceipts.js";
+import {
+  buildSargableTimestampPredicates,
+  normalizedTimestampSql,
+} from "../repositories/events/stats-helpers.js";
 import * as pluginManager from "../plugins/pluginManager.js";
 import { logger } from "../lib/logger.js";
 import type { EventSourceRef } from "../plugins/types.js";
@@ -45,7 +49,16 @@ function queryMissedPulses(habitatId: string, since: string): EventSourceRef[] {
   const rows = db
     .select({ id: pulses.id, createdAt: pulses.createdAt, signalType: pulses.signalType })
     .from(pulses)
-    .where(and(eq(pulses.habitatId, habitatId), gte(pulses.createdAt, since)))
+    .where(
+      and(
+        eq(pulses.habitatId, habitatId),
+        ...buildSargableTimestampPredicates(
+          pulses.createdAt,
+          normalizedTimestampSql(pulses.createdAt),
+          { since },
+        ),
+      ),
+    )
     .all();
   return rows
     .filter((r) => r.signalType !== "detected")
@@ -81,7 +94,16 @@ function queryMissedTaskEvents(
     .from(taskEvents)
     .innerJoin(tasks, eq(taskEvents.taskId, tasks.id))
     .innerJoin(missions, eq(tasks.missionId, missions.id))
-    .where(and(eq(missions.habitatId, habitatId), gte(taskEvents.timestamp, since)))
+    .where(
+      and(
+        eq(missions.habitatId, habitatId),
+        ...buildSargableTimestampPredicates(
+          taskEvents.timestamp,
+          normalizedTimestampSql(taskEvents.timestamp),
+          { since },
+        ),
+      ),
+    )
     .all();
   const ownedRowIds = new Set<string>();
   const refs: EventSourceRef[] = [];
