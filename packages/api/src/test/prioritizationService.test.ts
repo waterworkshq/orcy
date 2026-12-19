@@ -66,7 +66,7 @@ function createTaskWithOverrides(overrides: Partial<Task> = {}): Task {
 }
 
 function makeContext(overrides: Partial<EvaluationContext> = {}): EvaluationContext {
-  const missionMap = overrides.missionMap ?? new Map<string, Mission | null>();
+  const missionMap = overrides.missionMap ?? new Map<string, Mission>();
   return {
     missionMap,
     agentHeartbeatMap: overrides.agentHeartbeatMap ?? new Map<string, string>(),
@@ -880,5 +880,49 @@ describe('buildEvaluationContext', () => {
     expect(ctx.blockedByCountMap.get(task2.id)).toBe(1);
     expect(ctx.agentHeartbeatMap.has(agentId)).toBe(true);
     expect(ctx.missionMap.has(missionId)).toBe(true);
+  });
+
+  it('answers every Mission-backed condition from the fallback context, for repeated and missing Missions', () => {
+    const db = getDb();
+    const hour = 3_600_000;
+    const day = 86_400_000;
+    const setMission = (id: string, values: { dueAt?: string; slaDeadlineAt?: string; status?: Mission['status'] }) =>
+      db.update(missions).set(values).where(eq(missions.id, id)).run();
+    setMission(missionId, { dueAt: new Date(Date.now() - day).toISOString() });
+    const dueSoon = missionRepo.createMission({ habitatId, columnId, title: 'Due soon mission', createdBy: 'human' });
+    setMission(dueSoon.id, { dueAt: new Date(Date.now() + 12 * hour).toISOString() });
+    const sla = missionRepo.createMission({ habitatId, columnId, title: 'SLA mission', createdBy: 'human' });
+    setMission(sla.id, { slaDeadlineAt: new Date(Date.now() + 2 * hour).toISOString(), status: 'in_progress' });
+
+    const onMission = (mission: string, title: string) =>
+      taskRepo.createTask({ missionId: mission, title, createdBy: 'human' });
+    const overdueTask = onMission(missionId, 'Overdue');
+    const overdueTask2 = onMission(missionId, 'Overdue repeat');
+    const dueSoonTask = onMission(dueSoon.id, 'Due soon');
+    const slaTask = onMission(sla.id, 'SLA');
+    const missingTask = makeTask({ missionId: 'mission-does-not-exist' });
+
+    const ctx = buildEvaluationContext([overdueTask, overdueTask2, dueSoonTask, slaTask, missingTask]);
+    expect(evaluateCondition(overdueTask, { type: 'overdue' }, ctx)).toBe(true);
+    expect(evaluateCondition(overdueTask2, { type: 'overdue' }, ctx)).toBe(true);
+    expect(evaluateCondition(dueSoonTask, { type: 'due_soon', withinDays: 1 }, ctx)).toBe(true);
+    expect(evaluateCondition(slaTask, { type: 'sla_approaching', withinHours: 4 }, ctx)).toBe(true);
+    expect(evaluateCondition(slaTask, { type: 'mission_status', status: 'in_progress' }, ctx)).toBe(true);
+    expect(evaluateCondition(missingTask, { type: 'overdue' }, ctx)).toBe(false);
+    expect(evaluateCondition(missingTask, { type: 'due_soon', withinDays: 1 }, ctx)).toBe(false);
+    expect(evaluateCondition(missingTask, { type: 'sla_approaching', withinHours: 4 }, ctx)).toBe(false);
+    expect(evaluateCondition(missingTask, { type: 'mission_status', status: 'in_progress' }, ctx)).toBe(false);
+  });
+
+  it('reuses a supplied Mission map without reading Missions', () => {
+    const task = createTaskWithOverrides({ title: 'Supplied map' });
+    const supplied = new Map([[missionId, missionRepo.getMissionById(missionId)!]]);
+    const batch = vi.spyOn(missionRepo, 'getMissionsByIds');
+    const point = vi.spyOn(missionRepo, 'getMissionById');
+    try {
+      expect(buildEvaluationContext([task], supplied).missionMap).toBe(supplied);
+      expect(batch).not.toHaveBeenCalled();
+      expect(point).not.toHaveBeenCalled();
+    } finally { batch.mockRestore(); point.mockRestore(); }
   });
 });
