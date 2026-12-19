@@ -563,10 +563,22 @@ process.exit(0);
     mkdirSync(unrelatedDir, { recursive: true });
     writeFileSync(join(unrelatedDir, "notes.txt"), "do not touch\n", "utf8");
 
+    // B runs until the stop file appears (15 s hard cap), so its lifetime does not
+    // rest on a fixed duration the assertions race against.
+    const bStopFile = join(rootDir, "b-stop");
     const slowCli = join(rootDir, "cli-slow.mjs");
     writeFileSync(
       slowCli,
-      "#!/usr/bin/env node\nsetTimeout(() => process.exit(0), 300);\n",
+      `#!/usr/bin/env node
+import { existsSync } from "node:fs";
+const startedAt = Date.now();
+const timer = setInterval(() => {
+  if (existsSync(${JSON.stringify(bStopFile)}) || Date.now() - startedAt > 15000) {
+    clearInterval(timer);
+    process.exit(0);
+  }
+}, 10);
+`,
       { mode: 0o755 },
     );
 
@@ -606,6 +618,7 @@ process.exit(0);
     expect(existsSync(sessionB.workdir)).toBe(true);
     expect(existsSync(join(unrelatedDir, "notes.txt"))).toBe(true);
 
+    writeFileSync(bStopFile, "stop\n");
     await waitForIdle(manager);
     expect(existsSync(sessionB.workdir)).toBe(false);
     expect(existsSync(join(unrelatedDir, "notes.txt"))).toBe(true);
