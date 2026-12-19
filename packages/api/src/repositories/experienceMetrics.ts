@@ -1,6 +1,11 @@
 import { getDb } from "../db/index.js";
 import { pulses, tasks, missions, agents } from "../db/schema/index.js";
-import { eq, and, count, gt, inArray, isNotNull } from "drizzle-orm";
+import { eq, and, count, sql, inArray, isNotNull } from "drizzle-orm";
+import {
+  buildCoarseTimestampPredicates,
+  normalizeTimestampBound,
+  normalizedTimestampSql,
+} from "./events/stats-helpers.js";
 import type { ExperienceCategory } from "@orcy/shared";
 
 /** Raw experience signal row extracted for per-agent aggregation. */
@@ -32,7 +37,8 @@ export function getExperienceSignalRows(habitatId: string, since?: string): Expe
   const db = getDb();
   const conditions = [eq(pulses.signalType, "experience"), eq(pulses.habitatId, habitatId)];
   if (since) {
-    conditions.push(gt(pulses.createdAt, since));
+    conditions.push(...buildCoarseTimestampPredicates(pulses.createdAt, { since }));
+    conditions.push(sql`${normalizedTimestampSql(pulses.createdAt)} > ${normalizeTimestampBound(since)}`);
   }
   const rows = db
     .select({
@@ -61,7 +67,8 @@ export function getTasksWorkedCounts(habitatId: string, since?: string): TasksWo
     inArray(tasks.status, [...SUBMITTED_OR_BEYOND_STATUSES]),
   ];
   if (since) {
-    conditions.push(gt(tasks.submittedAt, since));
+    conditions.push(...buildCoarseTimestampPredicates(tasks.submittedAt, { since }));
+    conditions.push(sql`${normalizedTimestampSql(tasks.submittedAt)} > ${normalizeTimestampBound(since)}`);
   }
   const rows = db
     .select({
