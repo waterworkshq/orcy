@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
 import { adminOnly } from "../middleware/rbac.js";
 import { getExperienceMetrics } from "../services/experienceMetricsService.js";
 import { getWorkflowMetrics } from "../services/workflowMetricsService.js";
+import { MS_PER_DAY } from "../services/analyticsDate.js";
 import { badRequest } from "../errors.js";
 import { applyDeclaredAuthPolicies } from "../authPolicy.js";
 
@@ -9,6 +10,9 @@ const metricsDaysSchema = (raw: unknown): number => {
   const n = Number(raw);
   if (!Number.isFinite(n) || n < 0 || !Number.isInteger(n)) {
     throw badRequest("days must be a non-negative integer");
+  }
+  if (!Number.isFinite(new Date(Date.now() - n * MS_PER_DAY).getTime())) {
+    throw badRequest("days is too large to represent a valid date");
   }
   return n;
 };
