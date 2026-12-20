@@ -70,6 +70,7 @@ function setupScope(label: string) {
 
 type Family = "evidence" | "effort" | "comments";
 const FAMILIES: readonly Family[] = ["evidence", "effort", "comments"];
+const sources = (family: Family): readonly ("task" | "mission")[] => (family === "effort" ? ["task"] : ["task", "mission"]);
 
 function seed(family: Family, target: { missionId: string; taskId: string }, [id, ts]: readonly [string, string], source: "task" | "mission" = "task") {
   const db = getDb();
@@ -109,31 +110,37 @@ export function registerAuthoringWindowListCases() {
   describe("authoring window lists by instant", () => {
     it.each(FAMILIES)("%s Since: strict > by instant across spellings, excludes equal and invalid", (family) => {
       const scope = setupScope(`${family} since`);
-      for (const row of SINCE_ROWS) seed(family, scope, row);
-      expect(listSince(family, scope.habitatId, SINCE).toSorted()).toEqual(SINCE_LISTED);
+      const srcs = sources(family);
+      for (const src of srcs) for (const [id, ts] of SINCE_ROWS) seed(family, scope, [`${src}-${id}`, ts], src);
+      expect(listSince(family, scope.habitatId, SINCE).toSorted()).toEqual(srcs.flatMap((src) => SINCE_LISTED.map((id) => `${src}-${id}`)).toSorted());
     });
 
     it.each(FAMILIES)("%s Between: inclusive [from, to] by instant across spellings, excludes outside and invalid", (family) => {
       const scope = setupScope(`${family} between`);
-      for (const row of BETWEEN_ROWS) seed(family, scope, row);
-      expect(listBetween(family, scope.habitatId, FROM, TO).toSorted()).toEqual(BETWEEN_LISTED);
+      const srcs = sources(family);
+      for (const src of srcs) for (const [id, ts] of BETWEEN_ROWS) seed(family, scope, [`${src}-${id}`, ts], src);
+      expect(listBetween(family, scope.habitatId, FROM, TO).toSorted()).toEqual(srcs.flatMap((src) => BETWEEN_LISTED.map((id) => `${src}-${id}`)).toSorted());
     });
 
     it.each(FAMILIES)("%s capped page: instant desc with id desc tiebreaker under mixed spellings", (family) => {
-      const scope = setupScope(`${family} order`);
-      for (const row of ORDER_ROWS) seed(family, scope, row);
-      expect(listSince(family, scope.habitatId, SINCE, 3)).toEqual(["latest-space", "east-08", "tie-b"]);
-      expect(listBetween(family, scope.habitatId, FROM, "2026-06-09T12:00:10.000Z", 3)).toEqual(["latest-space", "east-08", "tie-b"]);
+      for (const src of sources(family)) {
+        const scope = setupScope(`${family} ${src} order`);
+        for (const [id, ts] of ORDER_ROWS) seed(family, scope, [`${src}-${id}`, ts], src);
+        expect(listSince(family, scope.habitatId, SINCE, 2)).toEqual([`${src}-latest-space`, `${src}-east-08`]);
+        expect(listBetween(family, scope.habitatId, FROM, "2026-06-09T12:00:10.000Z", 2)).toEqual([`${src}-latest-space`, `${src}-east-08`]);
+        expect(listSince(family, scope.habitatId, SINCE, 3)).toEqual([`${src}-latest-space`, `${src}-east-08`, `${src}-tie-b`]);
+        expect(listBetween(family, scope.habitatId, FROM, "2026-06-09T12:00:10.000Z", 3)).toEqual([`${src}-latest-space`, `${src}-east-08`, `${src}-tie-b`]);
+      }
     });
 
     it.each(["evidence", "comments"] as const)("%s combined page: merges task and mission rows by instant desc then id desc before slice", (family) => {
       const scope = setupScope(`${family} combined`);
-      seed(family, scope, ["task-latest", "2026-06-09 12:00:09"], "task");
+      seed(family, scope, ["mission-latest", "2026-06-09 12:00:09"], "mission");
+      seed(family, scope, ["task-mid", "2026-06-09T17:30:08+05:30"], "task");
       seed(family, scope, ["tie-a", "2026-06-09 12:00:07"], "task");
-      seed(family, scope, ["mission-mid", "2026-06-09T17:30:08+05:30"], "mission");
       seed(family, scope, ["tie-b", "2026-06-09T12:00:07.000Z"], "mission");
-      expect(listSince(family, scope.habitatId, SINCE, 3)).toEqual(["task-latest", "mission-mid", "tie-b"]);
-      expect(listBetween(family, scope.habitatId, FROM, "2026-06-09T12:00:10.000Z", 3)).toEqual(["task-latest", "mission-mid", "tie-b"]);
+      expect(listSince(family, scope.habitatId, SINCE, 3)).toEqual(["mission-latest", "task-mid", "tie-b"]);
+      expect(listBetween(family, scope.habitatId, FROM, "2026-06-09T12:00:10.000Z", 3)).toEqual(["mission-latest", "task-mid", "tie-b"]);
     });
 
     it("comments writers: createComment ISO control beside manifest-imported verbatim space timestamp", () => {
