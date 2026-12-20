@@ -26,6 +26,7 @@ import {
   taskCreationAttempts,
   taskEvents,
   tasks,
+  taskSubtasks,
   missionRecalculationMarkers,
   taskCreationDispatchTargets,
   taskCreationEnvelopes,
@@ -294,6 +295,10 @@ describe("transaction rollback atomicity", () => {
 // ---------------------------------------------------------------------------
 
 describe("createSubtaskWithClient", () => {
+  const INSTANT = "2026-12-19T12:34:56.789Z";
+  beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date(INSTANT)); });
+  afterEach(() => vi.useRealTimers());
+
   it("inserts a subtask on the passed client", () => {
     const db = getDb();
     const missionId = seedMission();
@@ -308,6 +313,10 @@ describe("createSubtaskWithClient", () => {
     });
 
     expect(subtaskId).toBeTruthy();
+    const stored = getDb().select().from(taskSubtasks).where(eq(taskSubtasks.id, subtaskId)).all();
+    expect(stored).toHaveLength(1);
+    expect(stored[0].createdAt).toBe(INSTANT);
+    expect(stored[0].updatedAt).toBe(INSTANT);
   });
 });
 
