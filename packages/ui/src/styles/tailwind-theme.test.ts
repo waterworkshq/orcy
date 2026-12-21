@@ -542,7 +542,7 @@ describe('integrated production CSS', () => {
 
     // Keep these literals split so this test file itself does not make the
     // Tailwind source scanner emit the fixture-only utilities under src/.
-    for (const fixtureOnly of ['.pb-' + '28', '.md\\:grid-cols-' + '3']) {
+    for (const fixtureOnly of [['.pb', '28'].join('-'), ['.md\\:grid-cols', '3'].join('-')]) {
       expect(
         normalizeCss(productionCss),
         `e2e fixture utility ${fixtureOnly} must not leak into production CSS`,
