@@ -1,3 +1,5 @@
+@layer theme, base, components, utilities;
+
 @font-face {
   font-family: 'Space Grotesk';
   font-style: normal;
@@ -167,6 +169,7 @@
   --easing-exit: cubic-bezier(0.4, 0, 1, 1);
 }
 
+@layer components {
 .ghost-border {
   border: 1px solid rgba(68, 72, 77, 0.3);
 }
@@ -377,6 +380,7 @@
   background-size: 256px 256px;
   border-radius: inherit;
 }
+}
 
 @keyframes card-hover {
   from {
@@ -445,6 +449,7 @@
   }
 }
 
+@layer components {
 .animate-card-hover {
   transition: transform 150ms ease, box-shadow 150ms ease;
 }
@@ -505,6 +510,7 @@
 /* Hidden scrollbar - clean look */
 .muted-scrollbar::-webkit-scrollbar { width: 0; height: 0; }
 .muted-scrollbar { scrollbar-width: none; }
+}
 
 @keyframes toast-slide-in {
   from {
@@ -537,6 +543,7 @@
   }
 }
 
+@layer components {
 .glass-toast {
   background-color: rgba(23, 26, 29, 0.8);
   backdrop-filter: blur(30px);
@@ -594,8 +601,10 @@
 .glass-toast-action:hover {
   background-color: rgba(62, 86, 97, 0.9);
 }
+}
 
 @media (prefers-reduced-motion: reduce) {
+  @layer components {
   .animate-card-hover,
   .animate-card-hover:hover {
     transform: none;
@@ -635,6 +644,7 @@
   .glass-toast-progress {
     animation: none;
     width: 100%;
+  }
   }
 
   @keyframes toast-slide-in {

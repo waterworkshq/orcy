@@ -4,19 +4,17 @@
 @tailwind components;
 @tailwind utilities;
 
-* {
-  border-color: var(--outline-variant);
-}
+@layer base {
+  html, body, #root {
+    height: 100%;
+    margin: 0;
+  }
 
-html, body, #root {
-  height: 100%;
-  margin: 0;
-}
-
-body {
-  font-family: "Manrope", system-ui, -apple-system, sans-serif;
-  background-color: var(--surface);
-  color: var(--on-surface);
+  body {
+    font-family: "Manrope", system-ui, -apple-system, sans-serif;
+    background-color: var(--surface);
+    color: var(--on-surface);
+  }
 }
 
 @keyframes task-flash {
@@ -42,6 +40,7 @@ body {
   to { opacity: 1; transform: translateY(0); }
 }
 
+@layer components {
 .animate-task-flash {
   animation: task-flash 600ms ease-out;
 }
@@ -176,7 +175,13 @@ body {
     opacity: 1 !important;
   }
 }
+}
 
+/*
+ * Keep the xyflow overrides unlayered: @xyflow/react/dist/style.css is imported
+ * from DependencyGraph.tsx without a cascade layer, and unlayered author CSS
+ * beats all layered CSS regardless of specificity or order.
+ */
 .react-flow__controls button {
   background-color: var(--surface-container);
   border-color: var(--outline-variant);
