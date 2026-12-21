@@ -121,7 +121,7 @@ export function registerConvertedInstantWitnessCases() {
       const sub = setup("review-submitted");
       for (const [suffix, submittedAt, submittedEventTs, decisionTs] of [
         ["in", `${B}.124Z`, `${B}.124Z`, `${B}.124Z`],
-        ["out", `${B}.123Z`, `${B}.124Z`, `${B}.123Z`],
+        ["out", `${B}.123Z`, `${B}.123Z`, `${B}.124Z`],
       ] as const) {
         const task = taskRepo.createTask({ missionId: sub.missionId, title: `review-submitted-${suffix}`, createdBy: "tester" });
         taskEvent(`review-submitted-sub-${suffix}`, task.id, submittedEventTs, {
