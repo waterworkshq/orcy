@@ -32,8 +32,18 @@ function keyframeEndTransform(css: string, name: string): string | undefined {
   return end?.style.getPropertyValue('transform');
 }
 
+function flattenRules(rules: CSSRule[]): CSSRule[] {
+  const flattened: CSSRule[] = [];
+  for (const rule of rules) {
+    flattened.push(rule);
+    const nested = (rule as CSSRule & { cssRules?: CSSRuleList }).cssRules;
+    if (nested) flattened.push(...flattenRules(Array.from(nested)));
+  }
+  return flattened;
+}
+
 function findStyleRule(rules: CSSRule[], selector: string): CSSStyleRule | undefined {
-  return rules.find(
+  return flattenRules(rules).find(
     (rule): rule is CSSStyleRule =>
       rule.type === CSSRule.STYLE_RULE &&
       (rule as CSSStyleRule).selectorText.split(',').some((item) => item.trim() === selector)
