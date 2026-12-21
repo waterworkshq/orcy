@@ -160,6 +160,39 @@ export function registerSinceWindowListCases() {
         .toEqual(["b-fine-eq", "b-fine-mid", "b-fine-to"]);
     });
 
+    it("skill Between: inclusive window by instant across spellings, equal-instant ordering by strength then id", () => {
+      const { id: habitatId } = habitatRepo.createHabitat({ name: "Since skill between" });
+      const rows: ReadonlyArray<readonly [string, string]> = [
+        ["sk-before", "2026-06-08 23:59:59"],
+        ["sk-space-from", "2026-06-09 00:00:00"],
+        ["sk-offset-to", "2026-06-09T17:30:00+05:30"],
+        ["sk-subms-in", "2026-06-09T11:59:59.9999Z"],
+        ["sk-subms-out", "2026-06-09T12:00:00.0009Z"],
+        ["sk-after", "2026-06-09T12:00:01z"],
+        ["sk-invalid", "not-a-timestamp"],
+        ["sk-ord-iso", "2026-06-09T07:00:00.000Z"],
+        ["sk-ord-space", "2026-06-09 07:00:00"],
+      ];
+      for (const row of rows) seedSignal(habitatId, row);
+      expect(skillRepo.listByHabitatBetween(habitatId, "2026-06-09T00:00:00.000Z", "2026-06-09T12:00:00.000Z").map((s) => s.id))
+        .toEqual(["sk-offset-to", "sk-subms-in", "sk-ord-space", "sk-ord-iso", "sk-space-from"]);
+    });
+
+    it("insight Between: inclusive window by instant across spellings, promoted tie broken by created instant", () => {
+      const { id: habitatId } = habitatRepo.createHabitat({ name: "Since insight between" });
+      const t = (h: string) => `2026-06-09T${h}Z`;
+      seedInsight(habitatId, "in-before", t("16:00:00.000"), "2026-06-08 23:59:59");
+      seedInsight(habitatId, "in-space-from", t("13:30:00.000"), "2026-06-09 00:00:00");
+      seedInsight(habitatId, "in-offset-to", t("14:00:00.000"), "2026-06-09T17:30:00+05:30");
+      seedInsight(habitatId, "ord-a-space", "2026-06-09 13:00:00", "2026-06-09T06:00:00.000Z");
+      seedInsight(habitatId, "ord-b-iso", t("13:00:00.000"), "2026-06-09T05:00:00.000Z");
+      seedInsight(habitatId, "out-subms", t("15:00:00.000"), "2026-06-09T12:00:00.0009Z");
+      seedInsight(habitatId, "out-after", t("17:00:00.000"), "2026-06-09T12:00:01z");
+      seedInsight(habitatId, "in-invalid", t("18:00:00.000"), "not-a-timestamp");
+      expect(insightRepo.listActiveByHabitatBetween(habitatId, "2026-06-09T00:00:00.000Z", "2026-06-09T12:00:00.000Z").map((i) => i.id))
+        .toEqual(["in-offset-to", "in-space-from", "ord-a-space", "ord-b-iso"]);
+    });
+
     it("finer-than-millisecond since bound: equal and trailing-zero spellings out, 0.01ms later in", () => {
       const fine = "2026-06-09T12:00:00.1234Z";
       const rows: ReadonlyArray<readonly [string, string]> = [
