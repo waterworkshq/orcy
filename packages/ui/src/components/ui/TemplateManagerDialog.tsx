@@ -238,7 +238,7 @@ export function TemplateManagerDialog({ habitatId, open, onClose }: TemplateMana
                 value={editing!.name}
                 onChange={(e) => setEditing({ ...editing!, name: e.target.value })}
                 placeholder="Bug Fix"
-                className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
               />
             </div>
 
@@ -249,7 +249,7 @@ export function TemplateManagerDialog({ habitatId, open, onClose }: TemplateMana
                 value={editing!.titlePattern}
                 onChange={(e) => setEditing({ ...editing!, titlePattern: e.target.value })}
                 placeholder="Fix: "
-                className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
               />
             </div>
 
@@ -260,7 +260,7 @@ export function TemplateManagerDialog({ habitatId, open, onClose }: TemplateMana
                 onChange={(e) => setEditing({ ...editing!, descriptionPattern: e.target.value })}
                 placeholder="## Steps to Reproduce&#10;...&#10;&#10;## Expected Behavior&#10;..."
                 rows={4}
-                className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
               />
             </div>
 
@@ -272,7 +272,7 @@ export function TemplateManagerDialog({ habitatId, open, onClose }: TemplateMana
                   onChange={(e) =>
                     setEditing({ ...editing!, priority: e.target.value as TaskPriority })
                   }
-                  className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                  className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
                 >
                   <option value="low">Low</option>
                   <option value="medium">Medium</option>
@@ -288,7 +288,7 @@ export function TemplateManagerDialog({ habitatId, open, onClose }: TemplateMana
                   value={editing!.labels}
                   onChange={(e) => setEditing({ ...editing!, labels: e.target.value })}
                   placeholder="bug, urgent (comma-separated)"
-                  className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                  className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
                 />
               </div>
             </div>
@@ -298,7 +298,7 @@ export function TemplateManagerDialog({ habitatId, open, onClose }: TemplateMana
               <select
                 value={editing!.requiredDomain}
                 onChange={(e) => setEditing({ ...editing!, requiredDomain: e.target.value })}
-                className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
               >
                 <option value="">Any domain</option>
                 <option value="frontend">Frontend</option>
@@ -350,7 +350,7 @@ export function TemplateManagerDialog({ habitatId, open, onClose }: TemplateMana
                           setEditing({ ...editing!, tasksTemplate: tasks });
                         }}
                         placeholder={`task_${taskIndex + 1}`}
-                        className="mt-1 block w-full rounded border border-input bg-background px-2 py-1.5 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-primary"
+                        className="mt-1 block w-full rounded border border-input bg-background px-2 py-1.5 text-xs font-mono focus:outline-hidden focus:ring-2 focus:ring-primary"
                       />
                     </div>
                     <div className="col-span-4">
@@ -365,7 +365,7 @@ export function TemplateManagerDialog({ habitatId, open, onClose }: TemplateMana
                           setEditing({ ...editing!, tasksTemplate: tasks });
                         }}
                         placeholder="Build"
-                        className="mt-1 block w-full rounded border border-input bg-background px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-primary"
+                        className="mt-1 block w-full rounded border border-input bg-background px-2 py-1.5 text-xs focus:outline-hidden focus:ring-2 focus:ring-primary"
                       />
                     </div>
                     <div className="col-span-3">
@@ -383,7 +383,7 @@ export function TemplateManagerDialog({ habitatId, open, onClose }: TemplateMana
                           setEditing({ ...editing!, tasksTemplate: tasks });
                         }}
                         placeholder="(optional)"
-                        className="mt-1 block w-full rounded border border-input bg-background px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-primary"
+                        className="mt-1 block w-full rounded border border-input bg-background px-2 py-1.5 text-xs focus:outline-hidden focus:ring-2 focus:ring-primary"
                       />
                     </div>
                     <div className="col-span-2">
@@ -402,7 +402,7 @@ export function TemplateManagerDialog({ habitatId, open, onClose }: TemplateMana
                           setEditing({ ...editing!, tasksTemplate: tasks });
                         }}
                         placeholder="--"
-                        className="mt-1 block w-full rounded border border-input bg-background px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-primary"
+                        className="mt-1 block w-full rounded border border-input bg-background px-2 py-1.5 text-xs focus:outline-hidden focus:ring-2 focus:ring-primary"
                       />
                     </div>
                     <div className="col-span-1 flex items-center justify-center pb-1">

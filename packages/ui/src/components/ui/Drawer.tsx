@@ -33,7 +33,7 @@ function Drawer({ open, onClose, children, className, 'aria-labelledby': ariaLab
         aria-modal="true"
         aria-labelledby={titleId}
         tabIndex={-1}
-        className={clsx('relative z-50 h-full bg-surface-container/85 backdrop-blur-2xl shadow-xl border-l border-outline-variant/15 mobile-full-screen outline-none', className)}
+        className={clsx('relative z-50 h-full bg-surface-container/85 backdrop-blur-2xl shadow-xl border-l border-outline-variant/15 mobile-full-screen outline-hidden', className)}
       >
         {children}
       </div>

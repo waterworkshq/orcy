@@ -77,6 +77,17 @@ describe("Drawer — a11y wiring", () => {
     expect(panel).toHaveAttribute("aria-labelledby", heading.id);
   });
 
+  it("panel uses outline-hidden (v3 invisible-outline semantics) instead of outline-none", () => {
+    render(
+      <Drawer open onClose={vi.fn()}>
+        <h2>Outline</h2>
+      </Drawer>,
+    );
+    const panel = screen.getByRole("dialog");
+    expect(panel).toHaveClass("outline-hidden");
+    expect(panel.className.split(/\s+/)).not.toContain("outline-none");
+  });
+
   it("panel is programmatically focusable (tabIndex=-1)", () => {
     render(
       <Drawer open onClose={vi.fn()}>

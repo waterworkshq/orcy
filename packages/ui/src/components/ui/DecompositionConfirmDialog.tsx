@@ -93,7 +93,7 @@ export function DecompositionConfirmDialog({
               item.deleted ? 'opacity-50 bg-muted/30' : 'bg-card'
             }`}
           >
-            <GripVertical className="h-4 w-4 mt-2 text-muted-foreground flex-shrink-0 cursor-grab" />
+            <GripVertical className="h-4 w-4 mt-2 text-muted-foreground shrink-0 cursor-grab" />
             <div className="flex-1 min-w-0">
               {item.deleted ? (
                 <div className="flex items-center justify-between">
@@ -113,7 +113,7 @@ export function DecompositionConfirmDialog({
                     type="text"
                     value={item.editedTitle || item.title}
                     onChange={(e) => handleEditTitle(item.id, e.target.value)}
-                    className="w-full rounded border border-input bg-background px-2 py-1 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                    className="w-full rounded border border-input bg-background px-2 py-1 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
                   />
                   {item.editedTitle !== undefined && item.description && (
                     <p className="text-xs text-muted-foreground mt-1 truncate">
@@ -126,7 +126,7 @@ export function DecompositionConfirmDialog({
             {!item.deleted && (
               <button
                 onClick={() => handleDelete(item.id)}
-                className="flex-shrink-0 text-muted-foreground hover:text-destructive p-1"
+                className="shrink-0 text-muted-foreground hover:text-destructive p-1"
                 title="Delete subtask"
               >
                 <Trash2 className="h-3.5 w-3.5" />
