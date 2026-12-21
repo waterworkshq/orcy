@@ -114,6 +114,46 @@ For each proposed minimum and the preceding release, record browser build and OS
 
 **Proposed review rule.** Maintainers review the matrix on each new Current release, LTS promotion or incompatible dependency. Follow [the Node rollover policy](../CONTRIBUTING.md#supported-nodejs-versions). Require explicit approval before narrowing either floor or browser coverage. Publish upgrade instructions, align manifests, pins, preflight, workflows and install docs together, and repeat the matrix. Roll back incompatible tooling with its lockfile.
 
+### Visual and interaction regression controls (Tailwind 3)
+
+`packages/ui/e2e/visual/` holds deterministic visual controls for the five #729 surface groups: Habitat board and Mission cards; Mission detail and settings; Dashboard and workflow graph; Wiki and rich text; and Agent registration plus mobile navigation. The fixture mounts the real UI components in a Vite browser bundle with disposable synthetic data and intercepted `/api` responses; no API, database, listening port or seeded database is used. Every surface is covered at 1440×900 desktop and 390×844 mobile, in dark (`.dark` on `<html>`) and light (no `.dark` class, matching the existing `themeSlice`) themes.
+
+The harness fixes time with Playwright `page.clock.setFixedTime` at `2026-06-15T12:00:00.000Z`, pins UTC/`en-US`, emulates `prefers-reduced-motion: reduce`, waits for `document.fonts.ready` plus `document.fonts.check` for Manrope and Space Grotesk (the repository `public/fonts/*.woff2` files are served by the route stub), and uses `animations: "disabled"`, `caret: "hide"`, `scale: "css"`, `maxDiffPixels: 0` (threshold `0.2`). Each test pairs screenshots with computed style, focus, layout/overflow and real interaction checks: board horizontal/vertical scroll, truncation, badges, live pointer drag/drop or column switching; Mission task status, edit validation, tab reachability, stacked dialog Escape/focus return; chart contrast, tooltip contrast/content, DAG node geometry/connector alignment and gate panel; wiki headings/lists/links/code blocks and rich-text editor focus/toolbar; Agent registration form validation/success and mobile navigation touch targets/no-clipped-actions checks.
+
+**Prerequisites and exact commands** (run from the repository root; this batch was verified with Node `24.22.1` via `PATH="$HOME/.nvm/versions/node/v24.22.1/bin:$PATH"` and Corepack pnpm `10.34.8`; frozen install, then build `@orcy/shared` because the fixture imports it exactly as the app does):
+
+```sh
+export PATH="$HOME/.nvm/versions/node/v24.22.1/bin:$PATH"
+corepack pnpm install --frozen-lockfile
+corepack pnpm --filter @orcy/shared build
+
+# Compare against baselines. Missing or changed screenshots fail; nothing is written.
+corepack pnpm --filter @orcy/ui exec playwright test --config e2e/visual/playwright.visual.config.ts surfaces.visual.ts
+
+# Typecheck the visual test files.
+corepack pnpm --filter @orcy/ui exec tsc --noEmit -p e2e/visual/tsconfig.json
+
+# Demonstrate real drift detection with reversible token edits, then restore and verify.
+node packages/ui/e2e/visual/drift-demo.mjs
+```
+
+Ordinary runs set `updateSnapshots: "none"`, so baselines are never replaced automatically. Baselines live outside git (30 PNGs, ~2.1 MB) under `ORCY_VISUAL_BASELINE_DIR`, default `/run/media/vikas/Work/orcy-visual-baselines/tailwind-3`; Playwright failure output/artifacts go under `ORCY_VISUAL_OUTPUT_DIR`, default `/run/media/vikas/Work/orcy-visual-output/tailwind-3`. To capture or intentionally review a baseline change, opt in explicitly and inspect the resulting images before committing code:
+
+```sh
+ORCY_VISUAL_UPDATE_BASELINES=1 corepack pnpm --filter @orcy/ui exec playwright test --config e2e/visual/playwright.visual.config.ts surfaces.visual.ts
+```
+
+The drift demo temporarily edits `packages/ui/src/styles/design-system.css` twice (`--primary` proves screenshot mismatch; `--on-surface` proves computed-style failure), restores the original bytes and checksum, verifies baseline hashes did not change, and reruns the restored test expecting pass. It refuses to leave the edit behind on failure/interrupt and keeps logs in a unique scratch directory under `/run/media/vikas/Work`.
+
+**Reusing on Tailwind 4.** Keep the tailwind-3 baselines untouched. Before cutover, run the suite with `ORCY_VISUAL_BASELINE_DIR=/run/media/vikas/Work/orcy-visual-baselines/tailwind-3` against the v4 tree to see every screenshot/computed-style difference, then (only after reviewing and accepting each difference) capture a separate v4 baseline directory with `ORCY_VISUAL_BASELINE_DIR=/run/media/vikas/Work/orcy-visual-baselines/tailwind-4 ORCY_VISUAL_UPDATE_BASELINES=1 ...`. No dependency or manifest changes were made for these controls; they use the already-declared `@playwright/test` 1.66.0, Vite 8 and workspace packages.
+
+**Limits and remaining gaps (recorded on Tailwind 3, base `38df4621`):**
+
+- Chromium only through system Chrome (`channel: "chrome"`, Linux x64, headless, device scale 1). Firefox, WebKit and real Safari are not exercised here; there is no touchscreen gesture coverage, and the tests use mounted components with mocked HTTP rather than the production `/app/` server, SSE or a seeded database. `page.clock.setFixedTime` fixes `Date` but not timers; Recharts' requestAnimationFrame animation is waited out before screenshots.
+- Light theme is the absence of `.dark`; the design-system tokens are dark-first, so most surfaces are identical between themes (board release badges and wiki/rich-text links differ and are asserted). Theme persistence across reload is not part of this suite.
+- Pre-existing visual gaps pinned or documented rather than fixed here (production source was out of scope): mobile board uses `ColumnSwiper` with a `flex-1 overflow-y-auto` child inside a non-flex `overflow-hidden` wrapper, so tall mobile columns clip instead of scrolling at 390×844 (desktop horizontal/vertical scrolling works); the 17-tab Habitat Settings strip overflows the 512px dialog horizontally (all tabs remain keyboard-focusable and activatable, pinned by the keyboard test and settings screenshot); legacy `hsl(var(--...))` declarations in `RichTextEditor.css` and workflow DAG SVG colors are invalid against the hex CSS custom properties, leaving rich-text wrapper/background styling and unsatisfied/failed DAG edge/node colors unresolved/unpainted (only satisfied edge/primary chart contrast is asserted); `--badge-*` pie slices sit around a 2:1 contrast floor (asserted ≥2); Agent dialog controls are 36–39px high (asserted ≥36, below the 44px touch guideline); settings tabs mount hidden panels' queries and require the fixture mocks to cover them.
+- These controls start with screenshots only; they are not yet wired into a CI job or the default Playwright config (the dedicated config matches `*.visual.ts` so the shared e2e config does not collect them).
+
 ## Testing Strategy
 
 | Layer | Framework | Location | Count |
