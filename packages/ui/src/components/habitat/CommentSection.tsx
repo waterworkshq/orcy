@@ -195,7 +195,7 @@ export function CommentSection({ taskId, initialComments = [] }: CommentSectionP
               value={content}
               onChange={(e) => setContent(e.target.value)}
               placeholder="Add a comment..."
-              className="flex-1 rounded border border-input bg-background px-3 py-2 text-sm resize-none focus:outline-none focus:ring-2 focus:ring-primary"
+              className="flex-1 rounded border border-input bg-background px-3 py-2 text-sm resize-none focus:outline-hidden focus:ring-2 focus:ring-primary"
               rows={2}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !e.shiftKey) {
@@ -289,7 +289,7 @@ function CommentItem({
               <textarea
                 value={editContent}
                 onChange={(e) => setEditContent(e.target.value)}
-                className="w-full rounded border border-input bg-background px-3 py-2 text-sm resize-none focus:outline-none focus:ring-2 focus:ring-primary"
+                className="w-full rounded border border-input bg-background px-3 py-2 text-sm resize-none focus:outline-hidden focus:ring-2 focus:ring-primary"
                 rows={3}
                 autoFocus
               />
@@ -310,7 +310,7 @@ function CommentItem({
                   className="text-sm"
                 />
               </div>
-              <div className="flex items-center gap-3 mt-2 opacity-0 group-hover:opacity-100 transition-opacity">
+              <div className="flex items-center gap-3 mt-2 opacity-0 group-hover:opacity-100 [@media(hover:none)]:opacity-100 transition-opacity">
                 <button
                   onClick={onReply}
                   className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"

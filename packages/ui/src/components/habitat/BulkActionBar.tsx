@@ -139,7 +139,7 @@ export function BulkActionBar({ habitatId }: BulkActionBarProps) {
   }
 
   return (
-    <div className="flex items-center gap-3 rounded-lg border bg-card p-3 shadow-sm">
+    <div className="flex items-center gap-3 rounded-lg border bg-card p-3 shadow-xs">
       <span className="text-sm font-medium">
         {scopedMissionIds.length} feature{scopedMissionIds.length !== 1 ? "s" : ""} selected
       </span>

@@ -164,7 +164,7 @@ export function CreateMissionForm({ open, onClose, habitatId }: CreateMissionFor
                 placeholder="Mission title"
                 required
                 maxLength={200}
-                className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
               />
             </div>
 
@@ -194,7 +194,7 @@ export function CreateMissionForm({ open, onClose, habitatId }: CreateMissionFor
                 <select
                   value={columnId}
                   onChange={(e) => setColumnId(e.target.value)}
-                  className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                  className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
                 >
                   {columns.map((col) => (
                     <option key={col.id} value={col.id}>
@@ -209,7 +209,7 @@ export function CreateMissionForm({ open, onClose, habitatId }: CreateMissionFor
                 <select
                   value={priority}
                   onChange={(e) => setPriority(e.target.value as TaskPriority)}
-                  className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                  className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
                 >
                   <option value="low">Low</option>
                   <option value="medium">Medium</option>
@@ -226,7 +226,7 @@ export function CreateMissionForm({ open, onClose, habitatId }: CreateMissionFor
                 value={labels}
                 onChange={(e) => setLabels(e.target.value)}
                 placeholder="auth, api, bug (comma-separated)"
-                className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
               />
             </div>
 
@@ -262,7 +262,7 @@ export function CreateMissionForm({ open, onClose, habitatId }: CreateMissionFor
                     onChange={(e) =>
                       setReleaseGateType(e.target.value as "patch" | "minor" | "major" | "")
                     }
-                    className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                    className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
                   >
                     <option value="">No gate</option>
                     <option value="patch">Patch</option>
@@ -278,7 +278,7 @@ export function CreateMissionForm({ open, onClose, habitatId }: CreateMissionFor
                       value={releaseGateVersion}
                       onChange={(e) => setReleaseGateVersion(e.target.value)}
                       placeholder="e.g. v0.25 or v0.25.0"
-                      className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                      className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
                     />
                   </div>
                 )}
@@ -294,7 +294,7 @@ export function CreateMissionForm({ open, onClose, habitatId }: CreateMissionFor
                     onChange={(e) =>
                       setReleaseDeadlineType(e.target.value as "patch" | "minor" | "major" | "")
                     }
-                    className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                    className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
                   >
                     <option value="">No deadline</option>
                     <option value="patch">Patch</option>
@@ -310,7 +310,7 @@ export function CreateMissionForm({ open, onClose, habitatId }: CreateMissionFor
                       value={releaseDeadlineVersion}
                       onChange={(e) => setReleaseDeadlineVersion(e.target.value)}
                       placeholder="e.g. v0.26 or v0.26.0"
-                      className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                      className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
                     />
                   </div>
                 )}

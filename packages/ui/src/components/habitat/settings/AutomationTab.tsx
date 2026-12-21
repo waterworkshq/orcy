@@ -230,7 +230,7 @@ export const AutomationTab = forwardRef<AutomationTabHandle, AutomationTabProps>
                   <input
                     value={name}
                     onChange={(e) => setName(e.target.value)}
-                    className="w-full rounded border border-input bg-background px-2 py-1 text-xs focus:outline-none focus:ring-1 focus:ring-primary"
+                    className="w-full rounded border border-input bg-background px-2 py-1 text-xs focus:outline-hidden focus:ring-1 focus:ring-primary"
                     placeholder="Rule name"
                   />
                 </div>
@@ -240,7 +240,7 @@ export const AutomationTab = forwardRef<AutomationTabHandle, AutomationTabProps>
                     type="number"
                     value={priority}
                     onChange={(e) => setPriority(Number(e.target.value))}
-                    className="w-full rounded border border-input bg-background px-2 py-1 text-xs focus:outline-none focus:ring-1 focus:ring-primary"
+                    className="w-full rounded border border-input bg-background px-2 py-1 text-xs focus:outline-hidden focus:ring-1 focus:ring-primary"
                   />
                 </div>
               </div>
@@ -262,7 +262,7 @@ export const AutomationTab = forwardRef<AutomationTabHandle, AutomationTabProps>
                   rows={3}
                   value={triggerJson}
                   onChange={(e) => setTriggerJson(e.target.value)}
-                  className="w-full rounded border border-input bg-background px-2 py-1 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+                  className="w-full rounded border border-input bg-background px-2 py-1 text-xs font-mono focus:outline-hidden focus:ring-1 focus:ring-primary"
                 />
               </div>
               <div>
@@ -271,7 +271,7 @@ export const AutomationTab = forwardRef<AutomationTabHandle, AutomationTabProps>
                   rows={3}
                   value={conditionJson}
                   onChange={(e) => setConditionJson(e.target.value)}
-                  className="w-full rounded border border-input bg-background px-2 py-1 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+                  className="w-full rounded border border-input bg-background px-2 py-1 text-xs font-mono focus:outline-hidden focus:ring-1 focus:ring-primary"
                 />
               </div>
               <div>
@@ -280,7 +280,7 @@ export const AutomationTab = forwardRef<AutomationTabHandle, AutomationTabProps>
                   rows={4}
                   value={actionsJson}
                   onChange={(e) => setActionsJson(e.target.value)}
-                  className="w-full rounded border border-input bg-background px-2 py-1 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+                  className="w-full rounded border border-input bg-background px-2 py-1 text-xs font-mono focus:outline-hidden focus:ring-1 focus:ring-primary"
                   placeholder='[{"type":"notify","recipients":[{"type":"assignee"}],"template":"Task rejected"}]'
                 />
               </div>

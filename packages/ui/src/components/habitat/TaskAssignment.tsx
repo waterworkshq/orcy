@@ -70,7 +70,7 @@ export function TaskAssignment({
               <select
                 value={delegateAgentId}
                 onChange={(e) => onDelegateAgentIdChange(e.target.value)}
-                className="w-full rounded border border-input bg-background px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                className="w-full rounded border border-input bg-background px-3 py-1.5 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
               >
                 <option value="">Select agent...</option>
                 {agents

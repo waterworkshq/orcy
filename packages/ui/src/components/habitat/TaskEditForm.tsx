@@ -63,7 +63,7 @@ export function TaskEditForm({
       <input
         value={editForm.title}
         onChange={(e) => onFormChange({ ...editForm, title: e.target.value })}
-        className="mb-2 w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+        className="mb-2 w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
         required
       />
       <div className="mb-2">
@@ -78,7 +78,7 @@ export function TaskEditForm({
         <select
           value={editForm.priority}
           onChange={(e) => onFormChange({ ...editForm, priority: e.target.value as 'low' | 'medium' | 'high' | 'critical' })}
-          className="rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+          className="rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
         >
           <option value="low">Low</option>
           <option value="medium">Medium</option>
@@ -88,7 +88,7 @@ export function TaskEditForm({
         <select
           value={editForm.requiredDomain}
           onChange={(e) => onFormChange({ ...editForm, requiredDomain: e.target.value })}
-          className="rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+          className="rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
         >
           <option value="">Any domain</option>
           <option value="frontend">Frontend</option>
@@ -129,7 +129,7 @@ export function TaskEditForm({
                 addCapability();
               }
             }}
-            className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+            className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
           />
           <Button type="button" variant="outline" size="sm" onClick={addCapability}>Add</Button>
         </div>
@@ -142,7 +142,7 @@ export function TaskEditForm({
           placeholder="e.g., 120"
           value={editEstimatedMinutes}
           onChange={(e) => onEstimatedMinutesChange(e.target.value)}
-          className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+          className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
         />
       </div>
       <div className="mb-2 border-t pt-2">
@@ -157,7 +157,7 @@ export function TaskEditForm({
               placeholder="3"
               value={retryForm.maxRetries}
               onChange={(e) => onRetryFormChange({ ...retryForm, maxRetries: e.target.value })}
-              className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+              className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
             />
           </div>
           <div>
@@ -168,7 +168,7 @@ export function TaskEditForm({
               placeholder="60"
               value={retryForm.backoffBase}
               onChange={(e) => onRetryFormChange({ ...retryForm, backoffBase: e.target.value })}
-              className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+              className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
             />
           </div>
         </div>
@@ -182,7 +182,7 @@ export function TaskEditForm({
               placeholder="2"
               value={retryForm.backoffMultiplier}
               onChange={(e) => onRetryFormChange({ ...retryForm, backoffMultiplier: e.target.value })}
-              className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+              className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
             />
           </div>
           <div>
@@ -193,7 +193,7 @@ export function TaskEditForm({
               placeholder="3600"
               value={retryForm.maxBackoff}
               onChange={(e) => onRetryFormChange({ ...retryForm, maxBackoff: e.target.value })}
-              className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+              className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
             />
           </div>
         </div>

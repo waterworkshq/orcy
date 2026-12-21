@@ -93,7 +93,7 @@ export const RoadmapSettingsTab = forwardRef<RoadmapSettingsTabHandle, RoadmapSe
             id="roadmap-mode"
             value={mode}
             onChange={(e) => setMode(e.target.value as "release" | "feature")}
-            className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+            className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
           >
             <option value="release">Release-based (show release-gate fields in forms)</option>
             <option value="feature">Feature-based (hide release-gate fields in forms)</option>
@@ -112,7 +112,7 @@ export const RoadmapSettingsTab = forwardRef<RoadmapSettingsTabHandle, RoadmapSe
             id="roadmap-scoring-algorithm"
             value={algorithm}
             onChange={(e) => setAlgorithm(e.target.value as RoadmapScoringAlgorithm)}
-            className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+            className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
           >
             {ALGORITHMS.map((a) => (
               <option key={a.value} value={a.value}>
@@ -131,7 +131,7 @@ export const RoadmapSettingsTab = forwardRef<RoadmapSettingsTabHandle, RoadmapSe
               id="roadmap-focus-mission"
               value={focusMissionId ?? ""}
               onChange={(e) => setFocusMissionId(e.target.value || null)}
-              className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+              className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
             >
               <option value="">Auto-derive (biggest bottleneck)</option>
               {missions.map((m) => (

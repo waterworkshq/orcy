@@ -91,7 +91,7 @@ export const GeneralTab = forwardRef<GeneralTabHandle, GeneralTabProps>(function
             type="text"
             value={name}
             onChange={(e) => setName(e.target.value)}
-            className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+            className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
           />
         </div>
         <div>
@@ -100,7 +100,7 @@ export const GeneralTab = forwardRef<GeneralTabHandle, GeneralTabProps>(function
             value={description}
             onChange={(e) => setDescription(e.target.value)}
             rows={3}
-            className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+            className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
           />
         </div>
       </div>

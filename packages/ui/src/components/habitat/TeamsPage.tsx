@@ -481,7 +481,7 @@ export function TeamsPage() {
                       onChange={e => { setOrgName(e.target.value); setOrgSlug(slugify(e.target.value)); }}
                       placeholder="Acme Corp"
                       required
-                      className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                      className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
                     />
                   </div>
                   <div>
@@ -492,7 +492,7 @@ export function TeamsPage() {
                       onChange={e => setOrgSlug(e.target.value)}
                       placeholder="acme-corp"
                       required
-                      className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                      className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
                     />
                   </div>
                 </div>
@@ -519,7 +519,7 @@ export function TeamsPage() {
                       onChange={e => { setTeamName(e.target.value); setTeamSlug(slugify(e.target.value)); }}
                       placeholder="Engineering"
                       required
-                      className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                      className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
                     />
                   </div>
                   <div>
@@ -530,7 +530,7 @@ export function TeamsPage() {
                       onChange={e => setTeamSlug(e.target.value)}
                       placeholder="engineering"
                       required
-                      className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                      className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
                     />
                   </div>
                 </div>
@@ -557,7 +557,7 @@ export function TeamsPage() {
                       onChange={e => setMemberUserId(e.target.value)}
                       placeholder="User UUID"
                       required
-                      className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                      className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
                     />
                   </div>
                   <div>
@@ -565,7 +565,7 @@ export function TeamsPage() {
                     <select
                       value={memberRole}
                       onChange={e => setMemberRole(e.target.value as 'owner' | 'admin' | 'member')}
-                      className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                      className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
                     >
                       <option value="member">Member</option>
                       <option value="admin">Admin</option>

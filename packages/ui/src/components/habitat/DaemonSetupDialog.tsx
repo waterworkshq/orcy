@@ -140,7 +140,7 @@ export function DaemonSetupDialog({ open, onClose, habitatIds }: DaemonSetupDial
                 type="text"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
               />
             </div>
             <div>
@@ -154,7 +154,7 @@ export function DaemonSetupDialog({ open, onClose, habitatIds }: DaemonSetupDial
                 onChange={(e) => setMaxConcurrent(e.target.value)}
                 min={1}
                 max={16}
-                className="w-24 rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                className="w-24 rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
               />
             </div>
             <Button

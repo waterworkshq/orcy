@@ -291,6 +291,7 @@ describe("MissionCard", () => {
     const { container } = render(<MissionCard mission={baseMission} />);
     const card = container.querySelector('[data-testid="feature-card-f1"]');
     expect(card!.className).toContain("hover:-translate-y-0.5");
+    expect(card!.className).toContain("hover:transform-none");
     expect(card!.className).toContain("duration-200");
     expect(card!.className).toContain("ease-out");
   });

@@ -60,7 +60,7 @@ export function TaskSubtasks({
               </span>
               <button
                 onClick={() => onDelete(subtask)}
-                className="flex-shrink-0 text-muted-foreground hover:text-destructive opacity-0 group-hover:opacity-100 transition-opacity"
+                className="flex-shrink-0 text-muted-foreground hover:text-destructive opacity-0 group-hover:opacity-100 [@media(hover:none)]:opacity-100 transition-opacity"
               >
                 <Trash2 className="h-3.5 w-3.5" />
               </button>
@@ -76,7 +76,7 @@ export function TaskSubtasks({
             value={newSubtaskTitle}
             onChange={(e) => onTitleChange(e.target.value)}
             placeholder="Add subtask..."
-            className="flex-1 rounded border border-input bg-background px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+            className="flex-1 rounded border border-input bg-background px-3 py-1.5 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
           />
           <Button
             type="submit"

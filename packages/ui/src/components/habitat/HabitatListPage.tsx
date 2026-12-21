@@ -168,7 +168,7 @@ export function HabitatListPage() {
                       onChange={(e) => setNewName(e.target.value)}
                       placeholder="Sprint 24"
                       required
-                      className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                      className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
                     />
                   </div>
                   <div>
@@ -178,7 +178,7 @@ export function HabitatListPage() {
                       onChange={(e) => setNewDesc(e.target.value)}
                       placeholder="Optional description"
                       rows={3}
-                      className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                      className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
                     />
                   </div>
                   {teams.length > 0 && (
@@ -187,7 +187,7 @@ export function HabitatListPage() {
                       <select
                         value={newTeamId}
                         onChange={(e) => setNewTeamId(e.target.value)}
-                        className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                        className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
                       >
                         <option value="">No team</option>
                         {teams.map((t) => (

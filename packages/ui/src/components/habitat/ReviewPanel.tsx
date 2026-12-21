@@ -227,7 +227,7 @@ export function ReviewPanel({
               value={legacyReviewerId}
               onChange={(e) => setLegacyReviewerId(e.target.value)}
               placeholder="Your user ID"
-              className="w-full rounded border border-amber-300 px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500 dark:border-amber-600 dark:bg-amber-950 dark:text-amber-100"
+              className="w-full rounded border border-amber-300 px-3 py-1.5 text-sm focus:outline-hidden focus:ring-2 focus:ring-amber-500 dark:border-amber-600 dark:bg-amber-950 dark:text-amber-100"
             />
           </div>
         </>
@@ -243,7 +243,7 @@ export function ReviewPanel({
             onChange={(e) => setRejectReason(e.target.value)}
             placeholder="What needs to be fixed?"
             rows={3}
-            className="w-full rounded border border-amber-300 px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500 dark:border-amber-600 dark:bg-amber-950 dark:text-amber-100"
+            className="w-full rounded border border-amber-300 px-3 py-1.5 text-sm focus:outline-hidden focus:ring-2 focus:ring-amber-500 dark:border-amber-600 dark:bg-amber-950 dark:text-amber-100"
           />
         </div>
       )}

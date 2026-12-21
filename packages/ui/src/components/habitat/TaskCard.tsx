@@ -90,7 +90,7 @@ export const TaskCard = memo(function TaskCard({
           handleCardClick();
         }
       }}
-      className={`group glass-card ${borderClass} p-3 hover:-translate-y-0.5 transition-colors transition-shadow duration-200 ease-out ${
+      className={`group glass-card ${borderClass} p-3 hover:-translate-y-0.5 hover:transform-none transition-colors transition-shadow duration-200 ease-out ${
         isDragOverlay ? "shadow-lg ring-2 ring-primary" : "animate-card-hover"
       } cursor-pointer`}
     >

@@ -611,7 +611,7 @@ export function CloneTaskForm({ open, onClose, sourceTask, habitatId }: CloneTas
                     onChange={(e) => setTargetMissionId(e.target.value)}
                     placeholder="Mission id"
                     required
-                    className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                    className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
                   />
                   <p className="text-xs text-muted-foreground mt-1">
                     Defaults to the source's Mission. Use another active Mission in the same
@@ -628,7 +628,7 @@ export function CloneTaskForm({ open, onClose, sourceTask, habitatId }: CloneTas
                     placeholder="Task title"
                     required
                     maxLength={500}
-                    className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                    className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
                   />
                 </div>
 
@@ -648,7 +648,7 @@ export function CloneTaskForm({ open, onClose, sourceTask, habitatId }: CloneTas
                     <select
                       value={priority}
                       onChange={(e) => setPriority(e.target.value as TaskPriority)}
-                      className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                      className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
                     >
                       <option value="low">Low</option>
                       <option value="medium">Medium</option>
@@ -662,7 +662,7 @@ export function CloneTaskForm({ open, onClose, sourceTask, habitatId }: CloneTas
                     <select
                       value={requiredDomain}
                       onChange={(e) => setRequiredDomain(e.target.value)}
-                      className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                      className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
                     >
                       <option value="">Any domain</option>
                       <option value="frontend">Frontend</option>
@@ -685,7 +685,7 @@ export function CloneTaskForm({ open, onClose, sourceTask, habitatId }: CloneTas
                           value={s.title}
                           onChange={(e) => updateSubtask(i, e.target.value)}
                           placeholder={`Subtask ${i + 1}`}
-                          className="flex-1 rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                          className="flex-1 rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
                         />
                         <Button
                           type="button"
@@ -712,7 +712,7 @@ export function CloneTaskForm({ open, onClose, sourceTask, habitatId }: CloneTas
                     placeholder="e.g., 60"
                     value={estimatedMinutes}
                     onChange={(e) => setEstimatedMinutes(e.target.value)}
-                    className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                    className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
                   />
                 </div>
 

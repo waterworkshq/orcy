@@ -142,7 +142,7 @@ export function EditMissionForm({ open, onClose, mission, presentationId }: Edit
               type="text"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+              className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
               required
             />
           </div>
@@ -169,7 +169,7 @@ export function EditMissionForm({ open, onClose, mission, presentationId }: Edit
                 id={fieldId("priority")}
                 value={priority}
                 onChange={(e) => setPriority(e.target.value as TaskPriority)}
-                className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
               >
                 <option value="low">Low</option>
                 <option value="medium">Medium</option>
@@ -184,7 +184,7 @@ export function EditMissionForm({ open, onClose, mission, presentationId }: Edit
                 type="text"
                 value={labels}
                 onChange={(e) => setLabels(e.target.value)}
-                className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
               />
             </div>
           </div>
@@ -197,7 +197,7 @@ export function EditMissionForm({ open, onClose, mission, presentationId }: Edit
                 type="datetime-local"
                 value={dueAt}
                 onChange={(e) => setDueAt(e.target.value)}
-                className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
               />
             </div>
             <div>
@@ -208,7 +208,7 @@ export function EditMissionForm({ open, onClose, mission, presentationId }: Edit
                 min="1"
                 value={slaMinutes}
                 onChange={(e) => setSlaMinutes(e.target.value)}
-                className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
               />
             </div>
           </div>
@@ -223,7 +223,7 @@ export function EditMissionForm({ open, onClose, mission, presentationId }: Edit
                   onChange={(e) =>
                     setReleaseGateType(e.target.value as "patch" | "minor" | "major" | "")
                   }
-                  className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                  className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
                 >
                   <option value="">No gate</option>
                   <option value="patch">Patch</option>
@@ -240,7 +240,7 @@ export function EditMissionForm({ open, onClose, mission, presentationId }: Edit
                     value={releaseGateVersion}
                     onChange={(e) => setReleaseGateVersion(e.target.value)}
                     placeholder="e.g. v0.25 or v0.25.0"
-                    className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                    className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
                   />
                 </div>
               )}
@@ -257,7 +257,7 @@ export function EditMissionForm({ open, onClose, mission, presentationId }: Edit
                   onChange={(e) =>
                     setReleaseDeadlineType(e.target.value as "patch" | "minor" | "major" | "")
                   }
-                  className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                  className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
                 >
                   <option value="">No deadline</option>
                   <option value="patch">Patch</option>
@@ -274,7 +274,7 @@ export function EditMissionForm({ open, onClose, mission, presentationId }: Edit
                     value={releaseDeadlineVersion}
                     onChange={(e) => setReleaseDeadlineVersion(e.target.value)}
                     placeholder="e.g. v0.26 or v0.26.0"
-                    className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                    className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
                   />
                 </div>
               )}
