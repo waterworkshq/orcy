@@ -1,8 +1,9 @@
 @import './styles/design-system.css';
-
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import "tailwindcss";
+@config "../tailwind.config.js";
+@source inline("font-headline");
+@source inline("font-body");
+@source inline("font-label");
 
 * {
   border-color: var(--outline-variant);
