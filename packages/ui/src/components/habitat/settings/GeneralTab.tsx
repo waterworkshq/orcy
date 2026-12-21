@@ -115,7 +115,7 @@ export const GeneralTab = forwardRef<GeneralTabHandle, GeneralTabProps>(function
           </Button>
         </div>
       </div>
-      <div className="mt-2 pt-4 border-t border-destructive/20 px-6 pb-4">
+      <div className="mt-2 pt-4 border-t px-6 pb-4">
         <h4 className="text-sm font-medium text-destructive mb-2">Danger Zone</h4>
         <Button variant="destructive" size="sm" onClick={onDeleteOpen}>
           Delete Habitat

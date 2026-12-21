@@ -91,11 +91,7 @@ function DependenciesCard({
   const isHealthy = dependencies.dependsOn.length === 0;
 
   return (
-    <div
-      className={`glass-card p-4 ${
-        !isHealthy ? 'border-[var(--error)]/30' : ''
-      }`}
-    >
+    <div className="glass-card p-4">
       <div className="text-[10px] font-bold text-[var(--on-surface-variant)] uppercase mb-2">
         Dependencies
       </div>

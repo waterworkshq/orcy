@@ -87,7 +87,7 @@ export { KANBAN_COLUMNS };
 export function FeatureTaskKanban({ tasks }: FeatureTaskKanbanProps) {
   return (
     <div className="bg-[var(--surface-container)] border border-[var(--outline-variant)] rounded-lg overflow-hidden">
-      <div className="px-4 py-3 bg-[var(--surface-container-high)]/50 border-b border-[var(--outline-variant)] flex items-center gap-2">
+      <div className="px-4 py-3 border-b border-[var(--outline-variant)] flex items-center gap-2">
         <BarChart3 className="h-4 w-4 text-[var(--on-surface-variant)]" />
         <span className="text-xs font-bold text-[var(--on-surface)]">Task Kanban</span>
         <span className="text-[10px] text-[var(--on-surface-variant)] ml-auto">
@@ -102,7 +102,7 @@ export function FeatureTaskKanban({ tasks }: FeatureTaskKanbanProps) {
               key={col.label}
               className="border-r border-[var(--outline-variant)] last:border-r-0"
             >
-              <div className="px-3 py-2 border-b border-[var(--outline-variant)] bg-[var(--surface-container-high)]/30 flex items-center justify-between">
+              <div className="px-3 py-2 border-b border-[var(--outline-variant)] flex items-center justify-between">
                 <span className="text-[10px] font-bold text-[var(--on-surface-variant)] uppercase">
                   {col.label}
                 </span>
