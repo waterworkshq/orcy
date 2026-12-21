@@ -114,38 +114,77 @@ For each proposed minimum and the preceding release, record browser build and OS
 
 **Proposed review rule.** Maintainers review the matrix on each new Current release, LTS promotion or incompatible dependency. Follow [the Node rollover policy](../CONTRIBUTING.md#supported-nodejs-versions). Require explicit approval before narrowing either floor or browser coverage. Publish upgrade instructions, align manifests, pins, preflight, workflows and install docs together, and repeat the matrix. Roll back incompatible tooling with its lockfile.
 
-### Visual and interaction regression controls (Tailwind 3)
+### Visual and interaction regression controls
 
 `packages/ui/e2e/visual/` holds deterministic visual controls for the five #729 surface groups: Habitat board and Mission cards; Mission detail and settings; Dashboard and workflow graph; Wiki and rich text; and Agent registration plus mobile navigation. The fixture mounts the real UI components in a Vite browser bundle with disposable synthetic data and intercepted `/api` responses; no API, database, listening port or seeded database is used. Every surface is covered at 1440×900 desktop and 390×844 mobile, in dark (`.dark` on `<html>`) and light (no `.dark` class, matching the existing `themeSlice`) themes.
 
+The fixture bundles through the repository `packages/ui/vite.config.ts` (including the real `@tailwindcss/vite` plugin and the app's production source base), overriding only the output for in-page injection: `base: "/"`, a single self-contained JS chunk and `write: false`. The harness fails the run if the generated CSS is missing Tailwind output, still contains unresolved `@tailwind`/`@import`/`@config`/`@source` directives, or lacks the safelisted font utilities and a production-source utility from a component the fixture does not import; tests also assert that generated utilities apply to computed styles in the DOM.
+
 The harness fixes time with Playwright `page.clock.setFixedTime` at `2026-06-15T12:00:00.000Z`, pins UTC/`en-US`, emulates `prefers-reduced-motion: reduce`, waits for `document.fonts.ready` plus `document.fonts.check` for Manrope and Space Grotesk (the repository `public/fonts/*.woff2` files are served by the route stub), and uses `animations: "disabled"`, `caret: "hide"`, `scale: "css"`, `maxDiffPixels: 0` (threshold `0.2`). Each test pairs screenshots with computed style, focus, layout/overflow and real interaction checks: board horizontal/vertical scroll, truncation, badges, live pointer drag/drop or column switching; Mission task status, edit validation, tab reachability, stacked dialog Escape/focus return; chart contrast, tooltip contrast/content, DAG node geometry/connector alignment and gate panel; wiki headings/lists/links/code blocks and rich-text editor focus/toolbar; Agent registration form validation/success and mobile navigation touch targets/no-clipped-actions checks.
 
-**Prerequisites and exact commands** (run from the repository root; this batch was verified with Node `24.22.1` via `PATH="$HOME/.nvm/versions/node/v24.22.1/bin:$PATH"` and Corepack pnpm `10.34.8`; frozen install, then build `@orcy/shared` because the fixture imports it exactly as the app does):
+**Prerequisites and commands.** Run from the repository root with a supported Node 24 release and the repository's Corepack pnpm; frozen install and an `@orcy/shared` build are required because the fixture imports the same compiled workspace package as the app:
 
 ```sh
-export PATH="$HOME/.nvm/versions/node/v24.22.1/bin:$PATH"
+node -v
+corepack pnpm --version
 corepack pnpm install --frozen-lockfile
 corepack pnpm --filter @orcy/shared build
 
-# Compare against baselines. Missing or changed screenshots fail; nothing is written.
-corepack pnpm --filter @orcy/ui exec playwright test --config e2e/visual/playwright.visual.config.ts surfaces.visual.ts
+# Compare against a baseline directory. Missing or changed screenshots fail; nothing is written.
+ORCY_VISUAL_BASELINE_DIR="/path/to/tailwind-3-baselines" \
+ORCY_VISUAL_OUTPUT_DIR="$(mktemp -d)" \
+  corepack pnpm --filter @orcy/ui exec playwright test \
+    --config e2e/visual/playwright.visual.config.ts surfaces.visual.ts
 
 # Typecheck the visual test files.
 corepack pnpm --filter @orcy/ui exec tsc --noEmit -p e2e/visual/tsconfig.json
 
-# Demonstrate real drift detection with reversible token edits, then restore and verify.
-node packages/ui/e2e/visual/drift-demo.mjs
+# Demonstrate drift detection without editing production CSS or shared baselines.
+# If ORCY_VISUAL_BASELINE_DIR is set, the demo also verifies its hashes stay unchanged.
+ORCY_VISUAL_BASELINE_DIR="/path/to/tailwind-3-baselines" \
+  node packages/ui/e2e/visual/drift-demo.mjs
 ```
 
-Ordinary runs set `updateSnapshots: "none"`, so baselines are never replaced automatically. Baselines live outside git (30 PNGs, ~2.1 MB) under `ORCY_VISUAL_BASELINE_DIR`, default `/run/media/vikas/Work/orcy-visual-baselines/tailwind-3`; Playwright failure output/artifacts go under `ORCY_VISUAL_OUTPUT_DIR`, default `/run/media/vikas/Work/orcy-visual-output/tailwind-3`. To capture or intentionally review a baseline change, opt in explicitly and inspect the resulting images before committing code:
+Ordinary runs set `updateSnapshots: "none"`, so baselines are never replaced automatically and Playwright's `-u`/`--update-snapshots` flags are rejected unless explicitly enabled. Baselines are not committed: `ORCY_VISUAL_BASELINE_DIR` defaults to the gitignored `packages/ui/e2e/visual/.baselines/tailwind-3` and is usually supplied explicitly per checkout. `ORCY_VISUAL_OUTPUT_DIR` defaults to a fresh unique directory per process; if set explicitly it must be new/empty and separate from the baseline directory so concurrent runs cannot collide. To capture into a fresh directory (after reviewing every expected difference), opt in explicitly; update mode requires an explicit baseline directory and refuses non-empty directories unless `ORCY_VISUAL_REPLACE_BASELINES=1` is also set:
 
 ```sh
-ORCY_VISUAL_UPDATE_BASELINES=1 corepack pnpm --filter @orcy/ui exec playwright test --config e2e/visual/playwright.visual.config.ts surfaces.visual.ts
+ORCY_VISUAL_BASELINE_DIR="$(mktemp -d)" \
+ORCY_VISUAL_OUTPUT_DIR="$(mktemp -d)" \
+ORCY_VISUAL_UPDATE_BASELINES=1 \
+  corepack pnpm --filter @orcy/ui exec playwright test \
+    --config e2e/visual/playwright.visual.config.ts surfaces.visual.ts
 ```
 
-The drift demo temporarily edits `packages/ui/src/styles/design-system.css` twice (`--primary` proves screenshot mismatch; `--on-surface` proves computed-style failure), restores the original bytes and checksum, verifies baseline hashes did not change, and reruns the restored test expecting pass. It refuses to leave the edit behind on failure/interrupt and keeps logs in a unique scratch directory under `/run/media/vikas/Work`.
+**Reproducing the Tailwind 3 baseline.** The canonical v3 baseline was captured from commit `a3a943d4` (the visual-controls commit before the Tailwind 4 tooling merge). Build an isolated worktree at that commit and capture into a disposable baseline directory, then compare the current tree against it:
 
-**Reusing on Tailwind 4.** Keep the tailwind-3 baselines untouched. Before cutover, run the suite with `ORCY_VISUAL_BASELINE_DIR=/run/media/vikas/Work/orcy-visual-baselines/tailwind-3` against the v4 tree to see every screenshot/computed-style difference, then (only after reviewing and accepting each difference) capture a separate v4 baseline directory with `ORCY_VISUAL_BASELINE_DIR=/run/media/vikas/Work/orcy-visual-baselines/tailwind-4 ORCY_VISUAL_UPDATE_BASELINES=1 ...`. No dependency or manifest changes were made for these controls; they use the already-declared `@playwright/test` 1.66.0, Vite 8 and workspace packages.
+```sh
+V3_ROOT="$(mktemp -d)"
+V3_TREE="$V3_ROOT/orcy-v3"
+V3_BASELINES="$V3_ROOT/baselines"
+git worktree add --detach "$V3_TREE" a3a943d4
+(
+  cd "$V3_TREE"
+  corepack pnpm install --frozen-lockfile
+  corepack pnpm --filter @orcy/shared build
+  ORCY_VISUAL_BASELINE_DIR="$V3_BASELINES" \
+  ORCY_VISUAL_OUTPUT_DIR="$(mktemp -d "$V3_ROOT/output-XXXXXX")" \
+  ORCY_VISUAL_UPDATE_BASELINES=1 \
+    corepack pnpm --filter @orcy/ui exec playwright test \
+      --config e2e/visual/playwright.visual.config.ts surfaces.visual.ts
+)
+
+# Compare the current branch against that captured v3 baseline (nothing written).
+ORCY_VISUAL_BASELINE_DIR="$V3_BASELINES" \
+ORCY_VISUAL_OUTPUT_DIR="$(mktemp -d)" \
+  corepack pnpm --filter @orcy/ui exec playwright test \
+    --config e2e/visual/playwright.visual.config.ts surfaces.visual.ts
+
+git worktree remove --force "$V3_TREE"
+```
+
+Baseline PNG comparison uses the fixed Chrome/Linux x64/headless environment and bundled font files (`maxDiffPixels: 0`, threshold `0.2`); font rasterization can still vary with browser build, OS and installed fonts, so capture baselines in a matching environment when investigating screenshot pixels and regenerate them from commit `a3a943d4` rather than copying from another platform. Keep the shared v3 baseline read-only. When evaluating Tailwind 4, first run against the v3 baseline to list every screenshot/computed-style difference, then (only after reviewing and accepting each difference) capture a separate fresh v4 baseline directory with `ORCY_VISUAL_BASELINE_DIR=<fresh-dir> ORCY_VISUAL_OUTPUT_DIR=<fresh-dir> ORCY_VISUAL_UPDATE_BASELINES=1 ...`.
+
+The drift demo leaves `packages/ui/src/styles/design-system.css` untouched: it captures a disposable baseline for the Mission desktop dark surface in an OS temporary directory, creates two disposable mutated copies of the stylesheet (`--primary` proves screenshot mismatch; `--on-surface` proves computed-style failure), passes each through `ORCY_VISUAL_DRIFT_CSS_FILE` to the fixture build, verifies that no tracked source or shared baseline (when `ORCY_VISUAL_BASELINE_DIR` is supplied) changed, and reruns the unmodified tree against the disposable baseline expecting pass. It therefore works before v4 parity is complete and never writes the shared read-only baseline; logs stay in its unique temporary scratch directory. No dependency or manifest changes were made for these controls; they use the already-declared `@playwright/test` 1.66.0, Vite 8 and workspace packages.
 
 **Limits and remaining gaps (recorded on Tailwind 3, base `38df4621`):**
 

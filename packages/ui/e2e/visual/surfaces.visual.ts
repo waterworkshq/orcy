@@ -74,6 +74,14 @@ async function assertBoard(
   expect(bodyStyle.color).toBe("rgb(226, 230, 235)");
   expect(bodyStyle.fontFamily).toContain("Manrope");
 
+  // Generated Tailwind utilities from the real Vite plugin must apply to the fixture DOM.
+  const surfaceRootStyle = await computedStyle(page.locator(".bg-surface").first(), [
+    "backgroundColor",
+    "color",
+  ]);
+  expect(surfaceRootStyle.backgroundColor).toBe("rgb(12, 14, 16)");
+  expect(surfaceRootStyle.color).toBe("rgb(226, 230, 235)");
+
   const card = page.locator('[data-testid="feature-card-m-backlog-01"]');
   await expect(card).toBeVisible();
   const cardStyle = await computedStyle(card, [
