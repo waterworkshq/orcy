@@ -201,7 +201,7 @@ export function getMissionEventsByHabitatId(
     .from(missionEvents)
     .innerJoin(missions, eq(missionEvents.missionId, missions.id))
     .where(whereClause)
-    .orderBy(desc(missionEvents.timestamp))
+    .orderBy(desc(normalizedTimestamp), desc(missionEvents.id))
     .limit(limit)
     .offset(offset)
     .all();

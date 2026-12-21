@@ -314,7 +314,16 @@ function earliestPrimitiveTimestamp(habitatId: string): string | null {
       SELECT (SELECT ${normalizedTimestampSql(projectInsights.createdAt)} FROM project_insights WHERE habitat_id = ${habitatId} AND ${storedDeadlineJulianday(projectInsights.createdAt)} IS NOT NULL ORDER BY ${storedDeadlineJulianday(projectInsights.createdAt)} ASC LIMIT 1)
     ) WHERE julianday(ts) IS NOT NULL ORDER BY julianday(ts) ASC LIMIT 1
   `);
-  return result?.ts ?? null;
+  const ts = result?.ts ?? null;
+  if (ts === null) return null;
+  // The converted key may carry exact beyond-millisecond digits in the next millisecond
+  // slot; the coverage bound this returns has always been millisecond ISO text and must
+  // contain the instant it came from, so render the slot before the one the key names
+  // (Date.parse reads the key at its named slot; a .999 carry names the next second).
+  const ms = Date.parse(ts);
+  if (!Number.isFinite(ms)) return ts;
+  const fraction = /\.(\d+)Z$/.exec(ts)?.[1] ?? "";
+  return new Date(fraction.length > 3 ? ms - 1 : ms).toISOString();
 }
 
 /** Returns the default chunk size in days used by {@link triggerBootstrap}. */

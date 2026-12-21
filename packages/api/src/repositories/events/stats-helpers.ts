@@ -10,28 +10,113 @@ export interface EventCountPeriod {
 }
 
 /**
- * Normalizes a stored event timestamp column to UTC ISO-8601 (`YYYY-MM-DDTHH:MM:SS.sssZ`)
- * so `datetime('now')` space-separated defaults, explicit offsets, and noncanonical
- * SQLite-valid values compare identically to `strftime`. Returns NULL for SQLite's
- * non-deterministic clock keywords (`now`, `subsec`, `subsecond`, exact text up to
- * the first NUL byte in any letter case) so reads never resolve them to the read
- * moment and the emitted expression stays deterministic for expression indexes.
+ * Encodes fraction digits beyond the milliseconds for the exact-instant key: each digit
+ * `d` becomes the pair `1d`, so the encoded run never contains `0` and the trailing `0`
+ * terminator in the key sorts before every encoded digit. Trailing zeros are trimmed by
+ * the caller, so equal instants spelled with different fraction lengths encode alike.
+ * Built as two replace passes through distinct placeholder characters, keeping every
+ * pass linear in the digit run.
+ */
+function encodeBeyondMilliseconds(digits: SQL<string>): SQL<string> {
+  // Literals are embedded as raw SQL text (loop values are the digits 0-9), never bind
+  // parameters, so the emitted expression stays usable verbatim in an index. The digit
+  // `1` is parked on a placeholder first because every encoding starts with `1`; the
+  // remaining digits then map straight to their pair in one pass each.
+  let encoded: SQL<string> = sql<string>`replace(${digits}, '1', char(31))`;
+  for (const d of [0, 2, 3, 4, 5, 6, 7, 8, 9]) {
+    encoded = sql<string>`replace(${encoded}, ${sql.raw(`'${d}'`)}, ${sql.raw(`'1${d}'`)})`;
+  }
+  return sql<string>`replace(${encoded}, char(31), '11')`;
+}
+
+/**
+ * Normalizes a stored timestamp column to a UTC key (`YYYY-MM-DDTHH:MM:SS.sssZ` at
+ * millisecond precision) so `datetime('now')` space-separated defaults, explicit offsets,
+ * and noncanonical SQLite-valid values compare identically to `strftime`. Returns NULL
+ * for SQLite's non-deterministic clock keywords (`now`, `subsec`, `subsecond`, exact
+ * text up to the first NUL byte in any letter case) so reads never resolve them to the
+ * read moment and the emitted expression stays deterministic for expression indexes.
+ *
+ * A fraction finer than a millisecond keeps its exact digits in the key instead of
+ * rounding to the nearest millisecond: the key carries the next millisecond slot with
+ * the beyond-millisecond digits pair-encoded (see `encodeBeyondMilliseconds`) ahead of
+ * a `0` terminator, so plain text order of keys is the order of the instants they
+ * denote at any fraction length. A stored `…00.9999Z` carries into the next second
+ * slot the same way. Millisecond-precision spellings keep the historical `.sssZ` key:
+ * a cheap test inside the clock-word guard (no dot, or the fourth character after the
+ * dot is not a digit) sends every text that cannot carry a fourth fraction digit down
+ * the earlier `strftime('%Y-%m-%dT%H:%M:%fZ', …)` conversion verbatim, which returns
+ * the identical text for such input because there is nothing to round.
+ * SQLite's own parser drops (or rejects, on very long runs) digits past the
+ * milliseconds, so the fraction is cut from the text before `strftime` sees it and
+ * appended back as written; offsets are whole minutes in the accepted grammar, so the
+ * digits are invariant under the UTC conversion `strftime` performs on the rest.
  */
 export function normalizedTimestampSql(timestampColumn: SQLiteColumn): SQL<string | null> {
+  const c = timestampColumn;
+  // The compact-offset rewrite inserts its colon after the fraction dot, so the dot
+  // position and fraction digits read directly off the raw column already match the
+  // fixed text; the fixed text itself is only cut at that same dot for the base.
+  const fixed = sql<string>`CASE
+    WHEN substr(${c}, -5, 1) IN ('+', '-') AND substr(${c}, -4) NOT GLOB '*[^0-9]*'
+    THEN substr(${c}, 1, length(${c}) - 2) || ':' || substr(${c}, -2)
+    ELSE ${c}
+  END`;
+  const dot = sql<number>`instr(${c}, '.')`;
+  const rest = sql<string>`substr(${c}, ${dot} + 1)`;
+  const digitRun = sql<string>`substr(${rest}, 1, length(${rest}) - length(ltrim(${rest}, '0123456789')))`;
+  const hasFraction = sql<number>`${dot} > 0 AND instr(substr(${c}, 1, ${dot} - 1), '-') > 0 AND length(${digitRun}) > 0`;
+  const baseText = sql<string>`CASE WHEN ${hasFraction}
+    THEN substr(${fixed}, 1, ${dot} - 1) || substr(${fixed}, ${dot} + length(${digitRun}) + 1)
+    ELSE ${fixed} END`;
+  const baseSeconds = sql<string | null>`strftime('%Y-%m-%dT%H:%M:%S', ${baseText})`;
+  const milliseconds = sql<string | null>`CASE WHEN ${hasFraction}
+    THEN substr(${digitRun} || '000', 1, 3)
+    ELSE substr(strftime('%f', ${fixed}), 4, 3) END`;
+  const beyond = sql<string>`CASE WHEN ${hasFraction} THEN rtrim(substr(${digitRun}, 4), '0') ELSE '' END`;
+  const encodedBeyond = encodeBeyondMilliseconds(beyond);
+  const noFourthFractionDigit = sql<number>`${timestampColumn} NOT GLOB '*.[0-9][0-9][0-9][0-9]*'`;
   return sql<string | null>`CASE
     WHEN length(${timestampColumn}) IN (3, 6, 9)
       AND lower(substr(${timestampColumn}, 1, length(${timestampColumn}))) IN ('now', 'subsec', 'subsecond') THEN NULL
-    ELSE strftime('%Y-%m-%dT%H:%M:%fZ', CASE
-      WHEN substr(${timestampColumn}, -5, 1) IN ('+', '-') AND substr(${timestampColumn}, -4) NOT GLOB '*[^0-9]*'
-      THEN substr(${timestampColumn}, 1, length(${timestampColumn}) - 2) || ':' || substr(${timestampColumn}, -2)
-      ELSE ${timestampColumn}
-    END)
+    WHEN ${noFourthFractionDigit}
+      THEN strftime('%Y-%m-%dT%H:%M:%fZ', ${fixed})
+    WHEN ${beyond} = '' THEN ${baseSeconds} || '.' || ${milliseconds} || 'Z'
+    ELSE (CASE WHEN ${milliseconds} = '999'
+      THEN strftime('%Y-%m-%dT%H:%M:%S', ${baseText}, '+1 second') || '.000'
+      ELSE ${baseSeconds} || '.' || printf('%03d', CAST(${milliseconds} AS INTEGER) + 1) END)
+      || ${encodedBeyond} || '0Z'
   END`;
 }
 
+/**
+ * The JavaScript side of `normalizedTimestampSql`: the same key text for the same
+ * written instant. A millisecond-precision spelling gives the historical ISO text; a
+ * finer fraction shifts into the next millisecond slot with its beyond-millisecond
+ * digits pair-encoded, and a `.999…` fraction into the next second. Text SQLite would
+ * not parse as a timestamp (a null epoch from `storedDeadlineEpochMs`) keeps the raw
+ * fallback, unchanged.
+ */
 export function normalizeTimestampBound(value: string): string {
   const epochMs = storedDeadlineEpochMs(value);
-  return epochMs === null ? value : new Date(epochMs).toISOString();
+  if (epochMs === null) return value;
+  const iso = new Date(epochMs).toISOString();
+  const dot = value.indexOf('.');
+  if (dot < 0) return iso;
+  let end = dot + 1;
+  while (end < value.length && value.charCodeAt(end) >= 48 && value.charCodeAt(end) <= 57) end++;
+  let extraEnd = end;
+  while (extraEnd > dot + 4 && value.charCodeAt(extraEnd - 1) === 48) extraEnd--;
+  const extra = value.slice(dot + 4, extraEnd);
+  if (extra === "") return iso;
+  const milliseconds = iso.slice(-4, -1);
+  const encoded = [...extra].map((d) => `1${d}`).join("");
+  const seconds = iso.slice(0, -5);
+  if (milliseconds === "999") {
+    const nextSecond = new Date(epochMs - 999 + 1000).toISOString().slice(0, -5);
+    return `${nextSecond}.000${encoded}0Z`;
+  }
+  return `${seconds}.${String(Number(milliseconds) + 1).padStart(3, "0")}${encoded}0Z`;
 }
 
 /**

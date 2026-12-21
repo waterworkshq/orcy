@@ -49,6 +49,8 @@ const BETWEEN_LISTED = ["compact-from", "date-from", "iso-from", "iso-to", "lowe
 const ORDER_ROWS: ReadonlyArray<readonly [string, string]> = [
   ["tie-a", "2026-06-09 12:00:07"],
   ["tie-b", "2026-06-09T12:00:07.000Z"],
+  ["subms-07a", "2026-06-09T12:00:07.0001Z"],
+  ["subms-07b", "2026-06-09T12:00:07.0004Z"],
   ["latest-space", "2026-06-09 12:00:09"],
   ["east-08", "2026-06-09T17:30:08+05:30"],
 ];
@@ -128,8 +130,8 @@ export function registerAuthoringWindowListCases() {
         for (const [id, ts] of ORDER_ROWS) seed(family, scope, [`${src}-${id}`, ts], src);
         expect(listSince(family, scope.habitatId, SINCE, 2)).toEqual([`${src}-latest-space`, `${src}-east-08`]);
         expect(listBetween(family, scope.habitatId, FROM, "2026-06-09T12:00:10.000Z", 2)).toEqual([`${src}-latest-space`, `${src}-east-08`]);
-        expect(listSince(family, scope.habitatId, SINCE, 3)).toEqual([`${src}-latest-space`, `${src}-east-08`, `${src}-tie-b`]);
-        expect(listBetween(family, scope.habitatId, FROM, "2026-06-09T12:00:10.000Z", 3)).toEqual([`${src}-latest-space`, `${src}-east-08`, `${src}-tie-b`]);
+        expect(listSince(family, scope.habitatId, SINCE, 3)).toEqual([`${src}-latest-space`, `${src}-east-08`, `${src}-subms-07b`]);
+        expect(listBetween(family, scope.habitatId, FROM, "2026-06-09T12:00:10.000Z", 3)).toEqual([`${src}-latest-space`, `${src}-east-08`, `${src}-subms-07b`]);
       }
     });
 
@@ -141,6 +143,24 @@ export function registerAuthoringWindowListCases() {
       seed(family, scope, ["tie-b", "2026-06-09T12:00:07.000Z"], "mission");
       expect(listSince(family, scope.habitatId, SINCE, 3)).toEqual(["mission-latest", "task-mid", "tie-b"]);
       expect(listBetween(family, scope.habitatId, FROM, "2026-06-09T12:00:10.000Z", 3)).toEqual(["mission-latest", "task-mid", "tie-b"]);
+    });
+
+    it.each(FAMILIES)("%s finer bounds: strict since at .1234Z, inclusive between [.1234Z, .12341Z]", (family) => {
+      const scope = setupScope(`${family} fine`);
+      const srcs = sources(family);
+      const rows: ReadonlyArray<readonly [string, string]> = [
+        ["fine-before", "2026-06-09T12:00:00.1233Z"],
+        ["fine-eq", "2026-06-09T12:00:00.1234Z"],
+        ["fine-eq-space", "2026-06-09 12:00:00.12340"],
+        ["fine-mid", "2026-06-09T12:00:00.123405Z"],
+        ["fine-to", "2026-06-09T12:00:00.12341Z"],
+        ["fine-after", "2026-06-09T12:00:00.12342Z"],
+      ];
+      for (const src of srcs) for (const row of rows) seed(family, scope, [`${src}-${row[0]}`, row[1]], src);
+      expect(listSince(family, scope.habitatId, "2026-06-09T12:00:00.1234Z").toSorted())
+        .toEqual(srcs.flatMap((src) => ["fine-after", "fine-mid", "fine-to"].map((id) => `${src}-${id}`)).toSorted());
+      expect(listBetween(family, scope.habitatId, "2026-06-09T12:00:00.1234Z", "2026-06-09T12:00:00.12341Z").toSorted())
+        .toEqual(srcs.flatMap((src) => ["fine-eq", "fine-eq-space", "fine-mid", "fine-to"].map((id) => `${src}-${id}`)).toSorted());
     });
 
     it("comments writers: createComment ISO control beside manifest-imported verbatim space timestamp", () => {

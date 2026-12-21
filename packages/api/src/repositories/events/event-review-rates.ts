@@ -1,7 +1,7 @@
 import { sql } from "drizzle-orm";
 import type { getDb } from "../../db/index.js";
 import { taskEvents } from "../../db/schema/index.js";
-import { buildCoarseTimestampPredicates, normalizedTimestampSql } from "./stats-helpers.js";
+import { buildCoarseTimestampPredicates, normalizeTimestampBound, normalizedTimestampSql } from "./stats-helpers.js";
 
 interface ReviewScope {
   habitatId?: string;
@@ -61,8 +61,8 @@ function scopedReviewTasks({ habitatId, startDate, endDate, agentId }: ReviewSco
       LEFT JOIN missions m ON m.id = t.mission_id` : sql.empty()}
     WHERE ${humanOrAgentDecision}
       ${decisionBounds.length ? sql`AND ${sql.join(decisionBounds, sql` AND `)}` : sql.empty()}
-      ${startDate ? sql`AND ${decisionAt} >= ${startDate}` : sql.empty()}
-      ${endDate ? sql`AND ${decisionAt} <= ${endDate}` : sql.empty()}
+      ${startDate ? sql`AND ${decisionAt} >= ${normalizeTimestampBound(startDate)}` : sql.empty()}
+      ${endDate ? sql`AND ${decisionAt} <= ${normalizeTimestampBound(endDate)}` : sql.empty()}
       ${habitatId ? sql`AND COALESCE(${decisionHabitat}, m.habitat_id) = ${habitatId}` : sql.empty()}
   `;
 }
@@ -153,8 +153,8 @@ export function queryReviewRates(
           AND (s.task_id IS NULL OR d.unambiguous IS NOT 1
             OR e.from_status IS NOT 'submitted' OR e.to_status IS NOT e.action)
           ${habitatId ? sql`AND COALESCE(e.habitat_id, m.habitat_id) = ${habitatId}` : sql.empty()}
-          ${startDate ? sql`AND e.event_at >= ${startDate}` : sql.empty()}
-          ${endDate ? sql`AND e.event_at <= ${endDate}` : sql.empty()}
+          ${startDate ? sql`AND e.event_at >= ${normalizeTimestampBound(startDate)}` : sql.empty()}
+          ${endDate ? sql`AND e.event_at <= ${normalizeTimestampBound(endDate)}` : sql.empty()}
       )
     `}
   `);

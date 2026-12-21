@@ -23,17 +23,21 @@ const SPELLINGS: ReadonlyArray<readonly [string, string]> = [
   ["equal-iso", "2026-06-09T12:00:00.000Z"],
   ["equal-space", "2026-06-09 12:00:00"],
   ["equal-offset", "2026-06-09T17:30:00+05:30"],
+  ["equal-subms-zero", "2026-06-09T12:00:00.0000Z"],
+  ["subms-after", "2026-06-09T12:00:00.0009Z"],
   ["before-space", "2026-06-09 11:59:59"],
   ["invalid", "not-a-timestamp"],
 ];
-const AFTER = ["compact-after", "dateonly-after", "iso-after", "lowerz-after", "offset-after", "space-after"];
+const AFTER = ["compact-after", "dateonly-after", "iso-after", "lowerz-after", "offset-after", "space-after", "subms-after"];
 const ORDER_ROWS: ReadonlyArray<readonly [string, string]> = [
   ["tie-a", "2026-06-09 12:00:07"],
   ["tie-b", "2026-06-09T12:00:07.000Z"],
+  ["subms-07a", "2026-06-09T12:00:07.0001Z"],
+  ["subms-07b", "2026-06-09T12:00:07.0004Z"],
   ["latest-space", "2026-06-09 12:00:09"],
   ["east-08", "2026-06-09T17:30:08+05:30"],
 ];
-const ORDERED = ["latest-space", "east-08", "tie-b", "tie-a"];
+const ORDERED = ["latest-space", "east-08", "subms-07b", "subms-07a", "tie-b", "tie-a"];
 
 function seedPulse(habitatId: string, [id, createdAt]: readonly [string, string], extra: Record<string, unknown> = {}) {
   getDb().insert(pulses).values({ id, habitatId, scope: "habitat", fromType: "human", fromId: "h", signalType: "experience", subject: id, body: "", metadata: {}, createdAt, ...extra }).run();
@@ -122,7 +126,7 @@ export function registerSinceWindowListCases() {
       seedSignal(habitatId, ["tie-c", "2026-06-09T12:00:07.000Z"]);
       seedSignal(habitatId, ["strong-old", "2026-06-09 12:00:01"], 9);
       expect(skillRepo.listByHabitatSince(habitatId, SINCE, 2).map((s) => s.id)).toEqual(["latest-space", "east-08"]);
-      expect(skillRepo.listByHabitatSince(habitatId, SINCE).map((s) => s.id)).toEqual(["latest-space", "east-08", "tie-a", "tie-c", "tie-b", "strong-old"]);
+      expect(skillRepo.listByHabitatSince(habitatId, SINCE).map((s) => s.id)).toEqual(["latest-space", "east-08", "subms-07b", "subms-07a", "tie-a", "tie-c", "tie-b", "strong-old"]);
     });
 
     it("insight capped page: promotedAt instant first, then createdAt instant, then id", () => {
@@ -131,7 +135,28 @@ export function registerSinceWindowListCases() {
       seedInsight(habitatId, "pair-a", "2026-06-09T12:00:05.000Z", "2026-06-09T13:30:00.000Z");
       seedInsight(habitatId, "pair-z", "2026-06-09 12:00:05", "2026-06-09 13:30:00");
       expect(insightRepo.listActiveByHabitatSince(habitatId, SINCE, 2).map((i) => i.id)).toEqual(["latest-space", "east-08"]);
-      expect(insightRepo.listActiveByHabitatSince(habitatId, SINCE).map((i) => i.id)).toEqual(["latest-space", "east-08", "tie-a", "tie-b", "pair-z", "pair-a"]);
+      expect(insightRepo.listActiveByHabitatSince(habitatId, SINCE).map((i) => i.id)).toEqual(["latest-space", "east-08", "subms-07b", "subms-07a", "tie-a", "tie-b", "pair-z", "pair-a"]);
+    });
+
+    it("finer-than-millisecond since bound: equal and trailing-zero spellings out, 0.01ms later in", () => {
+      const fine = "2026-06-09T12:00:00.1234Z";
+      const rows: ReadonlyArray<readonly [string, string]> = [
+        ["fine-before", "2026-06-09T12:00:00.1233Z"],
+        ["fine-eq", "2026-06-09T12:00:00.1234Z"],
+        ["fine-eq-space", "2026-06-09 12:00:00.12340"],
+        ["fine-after", "2026-06-09T12:00:00.12341Z"],
+      ];
+      const pulseHabitat = habitatRepo.createHabitat({ name: "Since fine pulse" });
+      const skillHabitat = habitatRepo.createHabitat({ name: "Since fine skill" });
+      const insightHabitat = habitatRepo.createHabitat({ name: "Since fine insight" });
+      for (const row of rows) {
+        seedPulse(pulseHabitat.id, row);
+        seedSignal(skillHabitat.id, row);
+        seedInsight(insightHabitat.id, row[0], "2026-06-09T13:00:00.000Z", row[1]);
+      }
+      expect(pulseRepo.listByHabitatSince(pulseHabitat.id, fine).map((p) => p.id)).toEqual(["fine-after"]);
+      expect(skillRepo.listByHabitatSince(skillHabitat.id, fine).map((s) => s.id)).toEqual(["fine-after"]);
+      expect(insightRepo.listActiveByHabitatSince(insightHabitat.id, fine).map((i) => i.id)).toEqual(["fine-after"]);
     });
   });
 }
