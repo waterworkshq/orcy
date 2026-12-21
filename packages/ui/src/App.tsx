@@ -15,6 +15,7 @@ import { AdminWorkflowsPage } from "./pages/AdminWorkflowsPage.js";
 import { WikiPage } from "./pages/WikiPage.js";
 import { AppShell } from "./components/layout/AppShell.js";
 import { useHabitatStore } from "./store/habitatStore.js";
+import { applyThemeToDocument } from "./store/slices/themeSlice.js";
 import { SessionStateProvider } from "./lib/sessionState.js";
 
 const DashboardPage = React.lazy(() =>
@@ -22,11 +23,10 @@ const DashboardPage = React.lazy(() =>
 );
 
 function ThemeInitializer() {
-  const setTheme = useHabitatStore((s) => s.setTheme);
+  const theme = useHabitatStore((s) => s.theme);
   useEffect(() => {
-    document.documentElement.classList.add("dark");
-    setTheme("dark");
-  }, [setTheme]);
+    applyThemeToDocument(theme);
+  }, [theme]);
   return null;
 }
 

@@ -34,6 +34,42 @@ async function installRoutes(page: Page): Promise<FixtureApi> {
   return api;
 }
 
+interface ThemeWrite {
+  key: string;
+  value: string;
+}
+
+interface ThemeProbeWindow extends Window {
+  __themeStorageWrites: ThemeWrite[];
+}
+
+async function instrumentThemeStorage(page: Page) {
+  await page.addInitScript(() => {
+    const originalSetItem = Storage.prototype.setItem;
+    const writes: Array<{ key: string; value: string }> = [];
+    Object.defineProperty(window, "__themeStorageWrites", {
+      value: writes,
+      configurable: true,
+    });
+    Storage.prototype.setItem = function (this: Storage, key: string, value: string) {
+      if (key === "orcy_theme") writes.push({ key, value });
+      return originalSetItem.call(this, key, value);
+    };
+  });
+}
+
+async function themeStorageWrites(page: Page): Promise<ThemeWrite[]> {
+  return page.evaluate(
+    () => (window as unknown as ThemeProbeWindow).__themeStorageWrites,
+  );
+}
+
+async function clearThemeStorageWrites(page: Page) {
+  await page.evaluate(() => {
+    (window as unknown as ThemeProbeWindow).__themeStorageWrites.length = 0;
+  });
+}
+
 async function loadFixture(page: Page, url: string) {
   const bundle = await buildRuntimeBundle();
   await page.goto(url);
@@ -62,28 +98,28 @@ test("production utilities, theme toggle, focus and controls, and POST callback"
   await loadFixture(page, `${ORIGIN}/`);
 
   const fixture = page.getByTestId("runtime-fixture");
-  await expect(fixture).toHaveAttribute("data-theme", "light");
-  await expect(page.locator("html")).not.toHaveClass(/dark/);
+  await expect(fixture).toHaveAttribute("data-theme", "dark");
+  await expect(page.locator("html")).toHaveClass(/dark/);
   expect(await page.evaluate(() => localStorage.getItem("orcy_theme"))).toBeNull();
 
   const background = () => page.locator("output").evaluate((element) => getComputedStyle(element).backgroundColor);
   const storedTheme = () => page.evaluate(() => localStorage.getItem("orcy_theme"));
-  const light = await background();
-  expect(light).not.toBe("rgba(0, 0, 0, 0)");
+  const dark = await background();
+  expect(dark).not.toBe("rgba(0, 0, 0, 0)");
 
   const toggle = page.getByRole("button", { name: "Toggle theme" });
   await toggle.click();
-  await expect(fixture).toHaveAttribute("data-theme", "dark");
-  await expect(page.locator("html")).toHaveClass(/dark/);
-  await expect.poll(background).not.toBe(light);
-  const dark = await background();
-  expect(dark).not.toBe("rgba(0, 0, 0, 0)");
-  expect(await storedTheme()).toBe("dark");
-  await toggle.click();
   await expect(fixture).toHaveAttribute("data-theme", "light");
   await expect(page.locator("html")).not.toHaveClass(/dark/);
-  await expect.poll(background).toBe(light);
+  await expect.poll(background).not.toBe(dark);
+  const light = await background();
+  expect(light).not.toBe("rgba(0, 0, 0, 0)");
   expect(await storedTheme()).toBe("light");
+  await toggle.click();
+  await expect(fixture).toHaveAttribute("data-theme", "dark");
+  await expect(page.locator("html")).toHaveClass(/dark/);
+  await expect.poll(background).toBe(dark);
+  expect(await storedTheme()).toBe("dark");
 
   const add = page.getByRole("button", { name: "Add column" });
   await add.focus();
@@ -124,35 +160,104 @@ test("production utilities, theme toggle, focus and controls, and POST callback"
   expect(api.columnPosts).toEqual([{ name: "Review", wipLimit: null }]);
 });
 
-test("production App boot forces dark across reload and overrides stored light", async ({ page, browser }) => {
+test("production App restores explicit light and dark across reload without rewriting storage", async ({ page, browser }) => {
   console.log(browser.browserType().name(), browser.version());
-  const api = await installRoutes(page);
-  await page.addInitScript(() => {
-    if (!sessionStorage.getItem("runtime-theme-seeded")) {
-      localStorage.setItem("orcy_theme", "light");
-      sessionStorage.setItem("runtime-theme-seeded", "1");
-    }
-  });
-  await loadFixture(page, `${ORIGIN}/login?boot=app`);
+  await installRoutes(page);
+  await instrumentThemeStorage(page);
+  await page.goto(`${ORIGIN}/login?boot=app`);
+  await page.evaluate(() => localStorage.setItem("orcy_theme", "light"));
+  await clearThemeStorageWrites(page);
+  await mountBundle(page, await buildRuntimeBundle());
   await expect(page.getByRole("heading", { name: "Sign In" })).toBeVisible();
-  await expect(page.locator("html")).toHaveClass(/dark/);
-  await expect.poll(() => page.evaluate(() => localStorage.getItem("orcy_theme"))).toBe("dark");
-  await expect(page.getByTestId("runtime-fixture")).toHaveAttribute("data-theme", "dark");
-  expect(api.setupStatusRequests).toBe(1);
 
+  const fixture = page.getByTestId("runtime-fixture");
+  const html = page.locator("html");
   const toggle = page.getByRole("button", { name: "Toggle theme" });
-  await toggle.click();
-  await expect(page.locator("html")).not.toHaveClass(/dark/);
-  await expect.poll(() => page.evaluate(() => localStorage.getItem("orcy_theme"))).toBe("light");
-  await expect(page.getByTestId("runtime-fixture")).toHaveAttribute("data-theme", "light");
+  const storedTheme = () => page.evaluate(() => localStorage.getItem("orcy_theme"));
 
-  // Reload keeps the tab's stored light value, but production ThemeInitializer
-  // applies dark again and writes it back to localStorage.
+  await expect(html).not.toHaveClass(/dark/);
+  await expect(fixture).toHaveAttribute("data-theme", "light");
+  expect(await storedTheme()).toBe("light");
+  expect(await themeStorageWrites(page)).toEqual([]);
+
+  await toggle.click();
+  await expect(html).toHaveClass(/dark/);
+  await expect(fixture).toHaveAttribute("data-theme", "dark");
+  expect(await storedTheme()).toBe("dark");
+  expect(await themeStorageWrites(page)).toEqual([{ key: "orcy_theme", value: "dark" }]);
+
   await page.reload();
   await mountBundle(page, await buildRuntimeBundle());
   await expect(page.getByRole("heading", { name: "Sign In" })).toBeVisible();
+  await expect(html).toHaveClass(/dark/);
+  await expect(fixture).toHaveAttribute("data-theme", "dark");
+  expect(await storedTheme()).toBe("dark");
+  expect(await themeStorageWrites(page)).toEqual([]);
+
+  await toggle.click();
+  await expect(html).not.toHaveClass(/dark/);
+  await expect(fixture).toHaveAttribute("data-theme", "light");
+  expect(await storedTheme()).toBe("light");
+  expect(await themeStorageWrites(page)).toEqual([{ key: "orcy_theme", value: "light" }]);
+
+  await page.reload();
+  await mountBundle(page, await buildRuntimeBundle());
+  await expect(page.getByRole("heading", { name: "Sign In" })).toBeVisible();
+  await expect(html).not.toHaveClass(/dark/);
+  await expect(fixture).toHaveAttribute("data-theme", "light");
+  expect(await storedTheme()).toBe("light");
+  expect(await themeStorageWrites(page)).toEqual([]);
+});
+
+test("production App defaults to dark without writing when storage is absent", async ({ page, browser }) => {
+  console.log(browser.browserType().name(), browser.version());
+  await installRoutes(page);
+  await instrumentThemeStorage(page);
+  await page.goto(`${ORIGIN}/login?boot=app`);
+  await clearThemeStorageWrites(page);
+  await mountBundle(page, await buildRuntimeBundle());
+  await expect(page.getByRole("heading", { name: "Sign In" })).toBeVisible();
+
   await expect(page.locator("html")).toHaveClass(/dark/);
-  await expect.poll(() => page.evaluate(() => localStorage.getItem("orcy_theme"))).toBe("dark");
   await expect(page.getByTestId("runtime-fixture")).toHaveAttribute("data-theme", "dark");
-  expect(api.setupStatusRequests).toBe(2);
+  expect(await page.evaluate(() => localStorage.getItem("orcy_theme"))).toBeNull();
+  expect(await themeStorageWrites(page)).toEqual([]);
+});
+
+test("production App defaults to dark without rewriting invalid storage", async ({ page, browser }) => {
+  console.log(browser.browserType().name(), browser.version());
+  await installRoutes(page);
+  await instrumentThemeStorage(page);
+  await page.goto(`${ORIGIN}/login?boot=app`);
+  await page.evaluate(() => localStorage.setItem("orcy_theme", "sepia"));
+  await clearThemeStorageWrites(page);
+  await mountBundle(page, await buildRuntimeBundle());
+  await expect(page.getByRole("heading", { name: "Sign In" })).toBeVisible();
+
+  await expect(page.locator("html")).toHaveClass(/dark/);
+  await expect(page.getByTestId("runtime-fixture")).toHaveAttribute("data-theme", "dark");
+  expect(await page.evaluate(() => localStorage.getItem("orcy_theme"))).toBe("sepia");
+  expect(await themeStorageWrites(page)).toEqual([]);
+});
+
+test("production App defaults to dark when storage is inaccessible", async ({ page, browser }) => {
+  console.log(browser.browserType().name(), browser.version());
+  await installRoutes(page);
+  await instrumentThemeStorage(page);
+  await page.addInitScript(() => {
+    const originalGetItem = Storage.prototype.getItem;
+    Storage.prototype.getItem = function (this: Storage, key: string) {
+      if (key === "orcy_theme") {
+        throw new DOMException("storage is blocked", "SecurityError");
+      }
+      return originalGetItem.call(this, key);
+    };
+  });
+  await page.goto(`${ORIGIN}/login?boot=app`);
+  await mountBundle(page, await buildRuntimeBundle());
+  await expect(page.getByRole("heading", { name: "Sign In" })).toBeVisible();
+
+  await expect(page.locator("html")).toHaveClass(/dark/);
+  await expect(page.getByTestId("runtime-fixture")).toHaveAttribute("data-theme", "dark");
+  expect(await themeStorageWrites(page)).toEqual([]);
 });

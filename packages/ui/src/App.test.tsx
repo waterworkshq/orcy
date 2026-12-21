@@ -6,6 +6,7 @@ import { MemoryRouter, useParams } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 const mockSetTheme = vi.hoisted(() => vi.fn());
+const mockTheme = vi.hoisted(() => ({ value: "dark" as "light" | "dark" }));
 
 function ParamsEcho() {
   const { id } = useParams();
@@ -71,6 +72,7 @@ vi.mock("./components/habitat/TaskDetailModal.js", () => ({
 vi.mock("./store/habitatStore.js", () => ({
   useHabitatStore: (selector?: any) => {
     const state = {
+      theme: mockTheme.value,
       setTheme: mockSetTheme,
       notifications: [],
       markNotificationRead: vi.fn(),
@@ -107,6 +109,7 @@ function renderApp(initialPath: string) {
 describe("App routes", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockTheme.value = "dark";
     localStorage.setItem("orcy_token", "test-token");
     document.documentElement.className = "";
   });
@@ -117,15 +120,29 @@ describe("App routes", () => {
     document.documentElement.className = "";
   });
 
-  it("always applies dark mode to the html element", async () => {
-    localStorage.setItem("orcy-theme", "light");
+  it("applies the hydrated light theme without rewriting stored preference", async () => {
+    localStorage.setItem("orcy_theme", "light");
+    mockTheme.value = "light";
+
+    renderApp("/");
+
+    await waitFor(() => {
+      expect(document.documentElement).not.toHaveClass("dark");
+    });
+    expect(localStorage.getItem("orcy_theme")).toBe("light");
+    expect(mockSetTheme).not.toHaveBeenCalled();
+  });
+
+  it("applies the dark theme without writing storage during boot", async () => {
+    mockTheme.value = "dark";
 
     renderApp("/");
 
     await waitFor(() => {
       expect(document.documentElement).toHaveClass("dark");
-      expect(mockSetTheme).toHaveBeenCalledWith("dark");
     });
+    expect(localStorage.getItem("orcy_theme")).toBeNull();
+    expect(mockSetTheme).not.toHaveBeenCalled();
   });
 
   it("renders HabitatListPage at /", () => {
