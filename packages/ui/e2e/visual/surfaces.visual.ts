@@ -48,6 +48,38 @@ function blend(foreground: string, background: string) {
   return rgb(compositeColor(parseColor(foreground), parseColor(background)));
 }
 
+// Tailwind 4 opacity modifiers serialize through color-mix as oklab(... / alpha)
+// instead of Tailwind 3's rgba(...). Normalize to the rendered 8-bit sRGB channels
+// plus the exact alpha so the assertion stays exact (no tolerance).
+function normalizedSrgb(color: string): [number, number, number, number] {
+  if (/^rgba?\(/i.test(color)) return parseColor(color);
+  const match = color.match(/^oklab\(([^)]+)\)$/i);
+  if (!match) throw new Error(`Unsupported color syntax: ${color}`);
+  const [components, alphaToken] = match[1].split("/").map((part) => part.trim());
+  const tokens = components.split(/\s+/).map(Number);
+  const alpha = alphaToken === undefined ? 1 : alphaToken.endsWith("%") ? Number(alphaToken.slice(0, -1)) / 100 : Number(alphaToken);
+  if (tokens.length !== 3 || tokens.some(Number.isNaN) || Number.isNaN(alpha)) {
+    throw new Error(`Unsupported color syntax: ${color}`);
+  }
+  const [l, a, b] = tokens;
+  const lms = [
+    l + 0.3963377774 * a + 0.2158037573 * b,
+    l - 0.1055613458 * a - 0.0638541728 * b,
+    l - 0.0894841775 * a - 1.291485548 * b,
+  ].map((value) => value ** 3);
+  const linear = [
+    4.0767416621 * lms[0] - 3.3077115913 * lms[1] + 0.2309699292 * lms[2],
+    -1.2684380046 * lms[0] + 2.6097574011 * lms[1] - 0.3413193965 * lms[2],
+    -0.0041960863 * lms[0] - 0.7034186147 * lms[1] + 1.707614701 * lms[2],
+  ];
+  const channels = linear.map((value) => {
+    const clamped = Math.max(0, value);
+    const encoded = clamped <= 0.0031308 ? 12.92 * clamped : 1.055 * clamped ** (1 / 2.4) - 0.055;
+    return Math.round(Math.min(1, encoded) * 255);
+  });
+  return [channels[0], channels[1], channels[2], alpha];
+}
+
 function trackPage(page: Page) {
   const pageErrors: string[] = [];
   const consoleErrors: string[] = [];
@@ -825,7 +857,7 @@ async function assertAgents(
   const nextSteps = registered.locator(".rounded.bg-blue-50");
   const nextStepsStyle = await computedStyle(nextSteps, ["backgroundColor", "color"]);
   if (options.theme === "dark") {
-    expect(nextStepsStyle.backgroundColor).toBe("rgba(30, 58, 138, 0.3)");
+    expect(normalizedSrgb(nextStepsStyle.backgroundColor)).toEqual([30, 58, 138, 0.3]);
     expect(nextStepsStyle.color).toBe("rgb(147, 197, 253)");
   } else {
     expect(nextStepsStyle.backgroundColor).toBe("rgb(239, 246, 255)");
