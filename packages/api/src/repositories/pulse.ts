@@ -1,6 +1,6 @@
 import { getDb } from "../db/index.js";
 import { pulses, pulseCursors } from "../db/schema/index.js";
-import { eq, and, or, gte, lte, count, desc, inArray, sql } from "drizzle-orm";
+import { eq, and, or, count, desc, inArray, sql } from "drizzle-orm";
 import { v4 as uuid } from "uuid";
 import {
   repositoryCreateError,
@@ -642,11 +642,12 @@ export function listByHabitatSince(habitatId: string, since: string, limit = 100
 }
 
 /**
- * Returns pulses in a habitat with `created_at` in the inclusive window `[from, to]`, ordered
- * newest-first. Backs the `wikiAugmentationService` chunk mode so old bootstrap chunks in active
- * habitats return the rows actually in the window, instead of the newest `limit*4` since 1970
- * filtered in memory (which crowded out historical rows). `limit` defaults to 100. No side
- * effects.
+ * Returns pulses in a habitat with `created_at` in the inclusive window `[from, to]` compared
+ * as normalized UTC instants (excluding non-timestamp values), ordered newest-first by the
+ * normalized instant, then `id`. Backs the `wikiAugmentationService` chunk mode so old
+ * bootstrap chunks in active habitats return the rows actually in the window, instead of the
+ * newest `limit*4` since 1970 filtered in memory (which crowded out historical rows).
+ * `limit` defaults to 100. No side effects.
  */
 export function listByHabitatBetween(
   habitatId: string,
@@ -659,9 +660,14 @@ export function listByHabitatBetween(
     .select()
     .from(pulses)
     .where(
-      and(eq(pulses.habitatId, habitatId), gte(pulses.createdAt, from), lte(pulses.createdAt, to)),
+      and(
+        eq(pulses.habitatId, habitatId),
+        ...buildCoarseTimestampPredicates(pulses.createdAt, { since: from, until: to }),
+        sql`${normalizedTimestampSql(pulses.createdAt)} >= ${normalizeTimestampBound(from)}`,
+        sql`${normalizedTimestampSql(pulses.createdAt)} <= ${normalizeTimestampBound(to)}`,
+      ),
     )
-    .orderBy(desc(pulses.createdAt), desc(pulses.id))
+    .orderBy(desc(normalizedTimestampSql(pulses.createdAt)), desc(pulses.id))
     .limit(limit)
     .all();
   return rows.map(rowToPulse);

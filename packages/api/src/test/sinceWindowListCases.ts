@@ -138,6 +138,28 @@ export function registerSinceWindowListCases() {
       expect(insightRepo.listActiveByHabitatSince(habitatId, SINCE).map((i) => i.id)).toEqual(["latest-space", "east-08", "subms-07b", "subms-07a", "tie-a", "tie-b", "pair-z", "pair-a"]);
     });
 
+    it("pulse Between: inclusive window by instant across spellings, and at finer bounds", () => {
+      const { id: habitatId } = habitatRepo.createHabitat({ name: "Since pulse between" });
+      const rows: ReadonlyArray<readonly [string, string]> = [
+        ["b-before", "2026-06-08 23:59:59"],
+        ["b-from-space", "2026-06-09 00:00:00"],
+        ["b-mid-offset", "2026-06-09T17:30:00+05:30"],
+        ["b-subms-in", "2026-06-09T11:59:59.9999Z"],
+        ["b-subms-out", "2026-06-09T12:00:00.0009Z"],
+        ["b-after", "2026-06-09T12:00:01z"],
+        ["b-invalid", "not-a-timestamp"],
+        ["b-fine-eq", "2026-06-09T12:00:00.1234Z"],
+        ["b-fine-mid", "2026-06-09T12:00:00.123405Z"],
+        ["b-fine-to", "2026-06-09T12:00:00.12341Z"],
+        ["b-fine-after", "2026-06-09T12:00:00.12342Z"],
+      ];
+      for (const row of rows) seedPulse(habitatId, row);
+      expect(pulseRepo.listByHabitatBetween(habitatId, "2026-06-09T00:00:00.000Z", "2026-06-09T12:00:00.000Z").map((p) => p.id).toSorted())
+        .toEqual(["b-from-space", "b-mid-offset", "b-subms-in"]);
+      expect(pulseRepo.listByHabitatBetween(habitatId, "2026-06-09T12:00:00.1234Z", "2026-06-09T12:00:00.12341Z").map((p) => p.id).toSorted())
+        .toEqual(["b-fine-eq", "b-fine-mid", "b-fine-to"]);
+    });
+
     it("finer-than-millisecond since bound: equal and trailing-zero spellings out, 0.01ms later in", () => {
       const fine = "2026-06-09T12:00:00.1234Z";
       const rows: ReadonlyArray<readonly [string, string]> = [
