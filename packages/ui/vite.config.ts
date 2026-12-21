@@ -1,5 +1,6 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import tailwindcss from "@tailwindcss/vite";
 import path from "path";
 import { apiOrigin, resolveApiPort } from "./e2e.harness.endpoints.ts";
 
@@ -10,6 +11,7 @@ const API_TARGET = apiOrigin(resolveApiPort());
 export default defineConfig(({ mode }) => ({
   plugins: [
     react(),
+    tailwindcss(),
     {
       name: "strip-lazy-preloads",
       enforce: "post",
