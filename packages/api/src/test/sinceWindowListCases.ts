@@ -39,6 +39,8 @@ const ORDER_ROWS: ReadonlyArray<readonly [string, string]> = [
 ];
 const ORDERED = ["latest-space", "east-08", "subms-07b", "subms-07a", "tie-b", "tie-a"];
 
+const june9 = (h: string) => `2026-06-09T${h}Z`;
+
 function seedPulse(habitatId: string, [id, createdAt]: readonly [string, string], extra: Record<string, unknown> = {}) {
   getDb().insert(pulses).values({ id, habitatId, scope: "habitat", fromType: "human", fromId: "h", signalType: "experience", subject: id, body: "", metadata: {}, createdAt, ...extra }).run();
 }
@@ -148,14 +150,21 @@ export function registerSinceWindowListCases() {
         ["b-subms-out", "2026-06-09T12:00:00.0009Z"],
         ["b-after", "2026-06-09T12:00:01z"],
         ["b-invalid", "not-a-timestamp"],
+        ["b-ord-iso", "2026-06-09T07:00:00.000Z"],
+        ["b-ord-space", "2026-06-09 07:00:00"],
         ["b-fine-eq", "2026-06-09T12:00:00.1234Z"],
         ["b-fine-mid", "2026-06-09T12:00:00.123405Z"],
         ["b-fine-to", "2026-06-09T12:00:00.12341Z"],
         ["b-fine-after", "2026-06-09T12:00:00.12342Z"],
       ];
       for (const row of rows) seedPulse(habitatId, row);
-      expect(pulseRepo.listByHabitatBetween(habitatId, "2026-06-09T00:00:00.000Z", "2026-06-09T12:00:00.000Z").map((p) => p.id).toSorted())
-        .toEqual(["b-from-space", "b-mid-offset", "b-subms-in"]);
+      const windowOrder = ["b-mid-offset", "b-subms-in", "b-ord-space", "b-ord-iso", "b-from-space"];
+      expect(pulseRepo.listByHabitatBetween(habitatId, "2026-06-09T00:00:00.000Z", "2026-06-09T12:00:00.000Z").map((p) => p.id))
+        .toEqual(windowOrder);
+      // The same window spelled with offsets: a raw lower bound drops the space row at
+      // the start and a raw upper bound admits the sub-millisecond row after the end.
+      expect(pulseRepo.listByHabitatBetween(habitatId, "2026-06-09T05:30:00+05:30", "2026-06-09T17:30:00+05:30").map((p) => p.id))
+        .toEqual(windowOrder);
       expect(pulseRepo.listByHabitatBetween(habitatId, "2026-06-09T12:00:00.1234Z", "2026-06-09T12:00:00.12341Z").map((p) => p.id).toSorted())
         .toEqual(["b-fine-eq", "b-fine-mid", "b-fine-to"]);
     });
@@ -174,23 +183,28 @@ export function registerSinceWindowListCases() {
         ["sk-ord-space", "2026-06-09 07:00:00"],
       ];
       for (const row of rows) seedSignal(habitatId, row);
+      const windowOrder = ["sk-offset-to", "sk-subms-in", "sk-ord-space", "sk-ord-iso", "sk-space-from"];
       expect(skillRepo.listByHabitatBetween(habitatId, "2026-06-09T00:00:00.000Z", "2026-06-09T12:00:00.000Z").map((s) => s.id))
-        .toEqual(["sk-offset-to", "sk-subms-in", "sk-ord-space", "sk-ord-iso", "sk-space-from"]);
+        .toEqual(windowOrder);
+      expect(skillRepo.listByHabitatBetween(habitatId, "2026-06-09T05:30:00+05:30", "2026-06-09T17:30:00+05:30").map((s) => s.id))
+        .toEqual(windowOrder);
     });
 
     it("insight Between: inclusive window by instant across spellings, promoted tie broken by created instant", () => {
       const { id: habitatId } = habitatRepo.createHabitat({ name: "Since insight between" });
-      const t = (h: string) => `2026-06-09T${h}Z`;
-      seedInsight(habitatId, "in-before", t("16:00:00.000"), "2026-06-08 23:59:59");
-      seedInsight(habitatId, "in-space-from", t("13:30:00.000"), "2026-06-09 00:00:00");
-      seedInsight(habitatId, "in-offset-to", t("14:00:00.000"), "2026-06-09T17:30:00+05:30");
+      seedInsight(habitatId, "in-before", june9("16:00:00.000"), "2026-06-08 23:59:59");
+      seedInsight(habitatId, "in-space-from", june9("13:30:00.000"), "2026-06-09 00:00:00");
+      seedInsight(habitatId, "in-offset-to", june9("14:00:00.000"), "2026-06-09T17:30:00+05:30");
       seedInsight(habitatId, "ord-a-space", "2026-06-09 13:00:00", "2026-06-09T06:00:00.000Z");
-      seedInsight(habitatId, "ord-b-iso", t("13:00:00.000"), "2026-06-09T05:00:00.000Z");
-      seedInsight(habitatId, "out-subms", t("15:00:00.000"), "2026-06-09T12:00:00.0009Z");
-      seedInsight(habitatId, "out-after", t("17:00:00.000"), "2026-06-09T12:00:01z");
-      seedInsight(habitatId, "in-invalid", t("18:00:00.000"), "not-a-timestamp");
+      seedInsight(habitatId, "ord-b-iso", june9("13:00:00.000"), "2026-06-09T05:00:00.000Z");
+      seedInsight(habitatId, "out-subms", june9("15:00:00.000"), "2026-06-09T12:00:00.0009Z");
+      seedInsight(habitatId, "out-after", june9("17:00:00.000"), "2026-06-09T12:00:01z");
+      seedInsight(habitatId, "in-invalid", june9("18:00:00.000"), "not-a-timestamp");
+      const windowOrder = ["in-offset-to", "in-space-from", "ord-a-space", "ord-b-iso"];
       expect(insightRepo.listActiveByHabitatBetween(habitatId, "2026-06-09T00:00:00.000Z", "2026-06-09T12:00:00.000Z").map((i) => i.id))
-        .toEqual(["in-offset-to", "in-space-from", "ord-a-space", "ord-b-iso"]);
+        .toEqual(windowOrder);
+      expect(insightRepo.listActiveByHabitatBetween(habitatId, "2026-06-09T05:30:00+05:30", "2026-06-09T17:30:00+05:30").map((i) => i.id))
+        .toEqual(windowOrder);
     });
 
     it("finer-than-millisecond since bound: equal and trailing-zero spellings out, 0.01ms later in", () => {
