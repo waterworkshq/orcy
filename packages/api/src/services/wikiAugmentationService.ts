@@ -23,7 +23,7 @@ const RELEVANT_PRIMITIVES_LIMIT = 20;
 export interface AuthoringContext {
   /** Habitat id the context belongs to. Echoed back for convenience. */
   habitatId: string;
-  /** Lower bound (`>=`) used for the primitive query — either the page's `lastUpdatedAt` (delta) or the chunk `from` (chunk). */
+  /** Lower bound used for the primitive query — strict-after (`>`) in delta mode (the page's `lastUpdatedAt`), inclusive (`>=`) in chunk mode (the chunk `from`). */
   from: string;
   /** Upper bound (`<=`) used for the primitive query — only set in chunk mode. */
   to: string | null;

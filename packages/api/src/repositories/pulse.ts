@@ -1,6 +1,6 @@
 import { getDb } from "../db/index.js";
 import { pulses, pulseCursors } from "../db/schema/index.js";
-import { eq, and, or, gt, gte, lte, count, desc, inArray, sql } from "drizzle-orm";
+import { eq, and, or, gte, lte, count, desc, inArray, sql } from "drizzle-orm";
 import { v4 as uuid } from "uuid";
 import {
   repositoryCreateError,
@@ -289,7 +289,8 @@ export function getPulsesByMission(
     conditions.push(eq(pulses.taskId, filters.taskId));
   }
   if (filters?.since) {
-    conditions.push(gt(pulses.createdAt, filters.since));
+    conditions.push(...buildCoarseTimestampPredicates(pulses.createdAt, { since: filters.since }));
+    conditions.push(sql`${normalizedTimestampSql(pulses.createdAt)} > ${normalizeTimestampBound(filters.since)}`);
   }
 
   const where = and(...conditions);
@@ -304,7 +305,7 @@ export function getPulsesByMission(
     .select()
     .from(pulses)
     .where(where)
-    .orderBy(desc(pulses.createdAt), desc(pulses.id))
+    .orderBy(desc(normalizedTimestampSql(pulses.createdAt)), desc(pulses.id))
     .limit(limit)
     .offset(offset)
     .all();
@@ -334,7 +335,8 @@ export function getPulsesByHabitat(
     conditions.push(eq(pulses.taskId, filters.taskId));
   }
   if (filters?.since) {
-    conditions.push(gt(pulses.createdAt, filters.since));
+    conditions.push(...buildCoarseTimestampPredicates(pulses.createdAt, { since: filters.since }));
+    conditions.push(sql`${normalizedTimestampSql(pulses.createdAt)} > ${normalizeTimestampBound(filters.since)}`);
   }
 
   const where = and(...conditions);
@@ -349,7 +351,7 @@ export function getPulsesByHabitat(
     .select()
     .from(pulses)
     .where(where)
-    .orderBy(desc(pulses.createdAt), desc(pulses.id))
+    .orderBy(desc(normalizedTimestampSql(pulses.createdAt)), desc(pulses.id))
     .limit(limit)
     .offset(offset)
     .all();
@@ -371,7 +373,8 @@ export function getPulsesByTarget(
     conditions.push(eq(pulses.signalType, filters.signalType));
   }
   if (filters?.since) {
-    conditions.push(gt(pulses.createdAt, filters.since));
+    conditions.push(...buildCoarseTimestampPredicates(pulses.createdAt, { since: filters.since }));
+    conditions.push(sql`${normalizedTimestampSql(pulses.createdAt)} > ${normalizeTimestampBound(filters.since)}`);
   }
 
   const where = and(...conditions);
@@ -386,7 +389,7 @@ export function getPulsesByTarget(
     .select()
     .from(pulses)
     .where(where)
-    .orderBy(desc(pulses.createdAt), desc(pulses.id))
+    .orderBy(desc(normalizedTimestampSql(pulses.createdAt)), desc(pulses.id))
     .limit(limit)
     .offset(offset)
     .all();
@@ -427,7 +430,8 @@ export function getNewPulseCount(missionId: string, since: string): number {
       and(
         eq(pulses.missionId, missionId),
         eq(pulses.scope, "mission"),
-        gt(pulses.createdAt, since),
+        ...buildCoarseTimestampPredicates(pulses.createdAt, { since }),
+        sql`${normalizedTimestampSql(pulses.createdAt)} > ${normalizeTimestampBound(since)}`,
       ),
     )
     .all();
@@ -613,19 +617,25 @@ export function getPulseDigest(
 }
 
 /**
- * Returns the latest pulses in a habitat with `createdAt > since` (delta/chunk mode for
- * `wikiAugmentationService`). `limit` defaults to 100, ordered newest-first by `createdAt`.
- * Bypasses the standard `PulseFilters` path because that one couples to a habitat query key
- * (not a raw ISO timestamp) and the augmentation service needs a stable, no-paging signature.
- * No side effects.
+ * Returns the latest pulses in a habitat with `createdAt` strictly after `since` as an instant
+ * (delta/chunk mode for `wikiAugmentationService`). `limit` defaults to 100, ordered newest-first
+ * by the normalized `createdAt` instant, then `id`. Bypasses the standard `PulseFilters` path
+ * because that one couples to a habitat query key (not a raw ISO timestamp) and the augmentation
+ * service needs a stable, no-paging signature. No side effects.
  */
 export function listByHabitatSince(habitatId: string, since: string, limit = 100): Pulse[] {
   const db = getDb();
   const rows = db
     .select()
     .from(pulses)
-    .where(and(eq(pulses.habitatId, habitatId), gt(pulses.createdAt, since)))
-    .orderBy(desc(pulses.createdAt), desc(pulses.id))
+    .where(
+      and(
+        eq(pulses.habitatId, habitatId),
+        ...buildCoarseTimestampPredicates(pulses.createdAt, { since }),
+        sql`${normalizedTimestampSql(pulses.createdAt)} > ${normalizeTimestampBound(since)}`,
+      ),
+    )
+    .orderBy(desc(normalizedTimestampSql(pulses.createdAt)), desc(pulses.id))
     .limit(limit)
     .all();
   return rows.map(rowToPulse);
@@ -673,7 +683,8 @@ export function getHabitatPulseDigest(
       and(
         eq(pulses.habitatId, habitatId),
         eq(pulses.scope, "habitat"),
-        gt(pulses.createdAt, sinceEpoch),
+        ...buildCoarseTimestampPredicates(pulses.createdAt, { since: sinceEpoch }),
+        sql`${normalizedTimestampSql(pulses.createdAt)} > ${normalizeTimestampBound(sinceEpoch)}`,
       ),
     )
     .all();
