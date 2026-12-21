@@ -19,7 +19,8 @@ export interface EventCountPeriod {
  */
 export function normalizedTimestampSql(timestampColumn: SQLiteColumn): SQL<string | null> {
   return sql<string | null>`CASE
-    WHEN lower(substr(${timestampColumn}, 1, length(${timestampColumn}))) IN ('now', 'subsec', 'subsecond') THEN NULL
+    WHEN length(${timestampColumn}) IN (3, 6, 9)
+      AND lower(substr(${timestampColumn}, 1, length(${timestampColumn}))) IN ('now', 'subsec', 'subsecond') THEN NULL
     ELSE strftime('%Y-%m-%dT%H:%M:%fZ', CASE
       WHEN substr(${timestampColumn}, -5, 1) IN ('+', '-') AND substr(${timestampColumn}, -4) NOT GLOB '*[^0-9]*'
       THEN substr(${timestampColumn}, 1, length(${timestampColumn}) - 2) || ':' || substr(${timestampColumn}, -2)
