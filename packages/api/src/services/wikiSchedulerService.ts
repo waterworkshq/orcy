@@ -299,20 +299,22 @@ export function getCadenceSchedule(habitatId: string): ScheduledTask | null {
  * the `created_at` / `updated_at` values across the four primitive tables in the habitat,
  * however each value is spelled (compact `±HHMM` offsets included, via the shared stored-time
  * helpers), and returns it as UTC ISO text, so the bound never depends on this process's zone
- * when consumers parse it.
+ * when consumers parse it. Per-table picks keep the julianday order with the converted key
+ * as tiebreak, and the outer pick orders by the key text itself, whose order is the
+ * instant order at any fraction length (julianday alone ties within a millisecond).
  * Returns `null` when no primitives exist (the caller can then treat the gap as empty). */
 function earliestPrimitiveTimestamp(habitatId: string): string | null {
   const db = getDb();
   const result = db.get<{ ts: string | null }>(sql`
     SELECT ts FROM (
-      SELECT (SELECT ${normalizedTimestampSql(wikiPages.createdAt)} FROM wiki_pages WHERE habitat_id = ${habitatId} AND ${storedDeadlineJulianday(wikiPages.createdAt)} IS NOT NULL ORDER BY ${storedDeadlineJulianday(wikiPages.createdAt)} ASC LIMIT 1) AS ts
+      SELECT (SELECT ${normalizedTimestampSql(wikiPages.createdAt)} FROM wiki_pages WHERE habitat_id = ${habitatId} AND ${storedDeadlineJulianday(wikiPages.createdAt)} IS NOT NULL ORDER BY ${storedDeadlineJulianday(wikiPages.createdAt)} ASC, ${normalizedTimestampSql(wikiPages.createdAt)} ASC LIMIT 1) AS ts
       UNION ALL
-      SELECT (SELECT ${normalizedTimestampSql(pulses.createdAt)} FROM pulses WHERE habitat_id = ${habitatId} AND ${storedDeadlineJulianday(pulses.createdAt)} IS NOT NULL ORDER BY ${storedDeadlineJulianday(pulses.createdAt)} ASC LIMIT 1)
+      SELECT (SELECT ${normalizedTimestampSql(pulses.createdAt)} FROM pulses WHERE habitat_id = ${habitatId} AND ${storedDeadlineJulianday(pulses.createdAt)} IS NOT NULL ORDER BY ${storedDeadlineJulianday(pulses.createdAt)} ASC, ${normalizedTimestampSql(pulses.createdAt)} ASC LIMIT 1)
       UNION ALL
-      SELECT (SELECT ${normalizedTimestampSql(habitatSkillSignals.updatedAt)} FROM habitat_skill_signals WHERE habitat_id = ${habitatId} AND ${storedDeadlineJulianday(habitatSkillSignals.updatedAt)} IS NOT NULL ORDER BY ${storedDeadlineJulianday(habitatSkillSignals.updatedAt)} ASC LIMIT 1)
+      SELECT (SELECT ${normalizedTimestampSql(habitatSkillSignals.updatedAt)} FROM habitat_skill_signals WHERE habitat_id = ${habitatId} AND ${storedDeadlineJulianday(habitatSkillSignals.updatedAt)} IS NOT NULL ORDER BY ${storedDeadlineJulianday(habitatSkillSignals.updatedAt)} ASC, ${normalizedTimestampSql(habitatSkillSignals.updatedAt)} ASC LIMIT 1)
       UNION ALL
-      SELECT (SELECT ${normalizedTimestampSql(projectInsights.createdAt)} FROM project_insights WHERE habitat_id = ${habitatId} AND ${storedDeadlineJulianday(projectInsights.createdAt)} IS NOT NULL ORDER BY ${storedDeadlineJulianday(projectInsights.createdAt)} ASC LIMIT 1)
-    ) WHERE julianday(ts) IS NOT NULL ORDER BY julianday(ts) ASC LIMIT 1
+      SELECT (SELECT ${normalizedTimestampSql(projectInsights.createdAt)} FROM project_insights WHERE habitat_id = ${habitatId} AND ${storedDeadlineJulianday(projectInsights.createdAt)} IS NOT NULL ORDER BY ${storedDeadlineJulianday(projectInsights.createdAt)} ASC, ${normalizedTimestampSql(projectInsights.createdAt)} ASC LIMIT 1)
+    ) WHERE ts IS NOT NULL ORDER BY ts ASC LIMIT 1
   `);
   const ts = result?.ts ?? null;
   if (ts === null) return null;

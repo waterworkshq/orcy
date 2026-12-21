@@ -116,6 +116,22 @@ export function registerConvertedInstantWitnessCases() {
       expect(queryReviewRates(getDb(), { habitatId: atStart.habitatId, startDate: `${B}.1235Z` }).unresolvedReviewDecisions).toBe(1);
       const atEnd = seed("review-end");
       expect(queryReviewRates(getDb(), { habitatId: atEnd.habitatId, endDate: `${B}.1235Z` }).unresolvedReviewDecisions).toBe(1);
+      // Submission bounds read the same way: a canonical submittedAt a fraction of a
+      // millisecond before a finer startDate is out of scope, not lexically inside it.
+      const sub = setup("review-submitted");
+      for (const [suffix, submittedAt] of [["in", `${B}.124Z`], ["out", `${B}.123Z`]] as const) {
+        const task = taskRepo.createTask({ missionId: sub.missionId, title: `review-submitted-${suffix}`, createdBy: "tester" });
+        taskEvent(`review-submitted-sub-${suffix}`, task.id, submittedAt, {
+          action: "submitted", fromStatus: "in_progress", toStatus: "submitted",
+          metadata: { reviewAttempt: { habitatId: sub.habitatId, generation: 1, round: 1, submittedAt } },
+        });
+        taskEvent(`review-submitted-dec-${suffix}`, task.id, `${B}.124Z`, {
+          action: "approved", fromStatus: "submitted", toStatus: "approved",
+          metadata: { reviewAttempt: { habitatId: sub.habitatId, generation: 1, round: 1, submittedAt } },
+        });
+      }
+      const rates = queryReviewRates(getDb(), { habitatId: sub.habitatId, startDate: `${B}.1235Z` });
+      expect(rates.byAgent.get("agent-1")).toMatchObject({ submissions: 1, approvals: 1 });
     });
 
     it("experience signals: strict after a .1234Z bound, trailing-zero equal excluded (tasks-worked stays pinned by experienceMetricsInstantWindow.test.ts)", () => {

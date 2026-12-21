@@ -51,8 +51,8 @@ function scopedReviewTasks({ habitatId, startDate, endDate, agentId }: ReviewSco
       AND CASE WHEN json_valid(metadata) THEN
         1 = 1
         ${habitatId ? sql`AND json_extract(metadata, '$.reviewAttempt.habitatId') = ${habitatId}` : sql.empty()}
-        ${startDate ? sql`AND json_extract(metadata, '$.reviewAttempt.submittedAt') >= ${startDate}` : sql.empty()}
-        ${endDate ? sql`AND json_extract(metadata, '$.reviewAttempt.submittedAt') <= ${endDate}` : sql.empty()}
+        ${startDate ? sql`AND json_extract(metadata, '$.reviewAttempt.submittedAt') >= ${normalizeTimestampBound(startDate)}` : sql.empty()}
+        ${endDate ? sql`AND json_extract(metadata, '$.reviewAttempt.submittedAt') <= ${normalizeTimestampBound(endDate)}` : sql.empty()}
       END
     UNION
     SELECT task_events.task_id
@@ -134,8 +134,8 @@ export function queryReviewRates(
     WHERE s.actor_type = 'agent'
       ${agentId ? sql`AND s.actor_id = ${agentId}` : sql.empty()}
       ${habitatId ? sql`AND s.habitat_id = ${habitatId}` : sql.empty()}
-      ${startDate ? sql`AND s.submitted_at >= ${startDate}` : sql.empty()}
-      ${endDate ? sql`AND s.submitted_at <= ${endDate}` : sql.empty()}
+      ${startDate ? sql`AND s.submitted_at >= ${normalizeTimestampBound(startDate)}` : sql.empty()}
+      ${endDate ? sql`AND s.submitted_at <= ${normalizeTimestampBound(endDate)}` : sql.empty()}
     GROUP BY s.actor_id
     ${agentId ? sql.empty() : sql`
       UNION ALL
