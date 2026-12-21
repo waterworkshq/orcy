@@ -307,13 +307,13 @@ function earliestPrimitiveTimestamp(habitatId: string): string | null {
   const db = getDb();
   const result = db.get<{ ts: string | null }>(sql`
     SELECT ts FROM (
-      SELECT (SELECT ${normalizedTimestampSql(wikiPages.createdAt)} FROM wiki_pages WHERE habitat_id = ${habitatId} AND ${storedDeadlineJulianday(wikiPages.createdAt)} IS NOT NULL ORDER BY ${storedDeadlineJulianday(wikiPages.createdAt)} ASC, ${normalizedTimestampSql(wikiPages.createdAt)} ASC LIMIT 1) AS ts
+      SELECT (SELECT ts FROM (SELECT ${normalizedTimestampSql(wikiPages.createdAt)} AS ts, ${storedDeadlineJulianday(wikiPages.createdAt)} AS jd FROM wiki_pages WHERE habitat_id = ${habitatId} LIMIT -1) WHERE jd IS NOT NULL ORDER BY jd ASC, ts ASC LIMIT 1) AS ts
       UNION ALL
-      SELECT (SELECT ${normalizedTimestampSql(pulses.createdAt)} FROM pulses WHERE habitat_id = ${habitatId} AND ${storedDeadlineJulianday(pulses.createdAt)} IS NOT NULL ORDER BY ${storedDeadlineJulianday(pulses.createdAt)} ASC, ${normalizedTimestampSql(pulses.createdAt)} ASC LIMIT 1)
+      SELECT (SELECT ts FROM (SELECT ${normalizedTimestampSql(pulses.createdAt)} AS ts, ${storedDeadlineJulianday(pulses.createdAt)} AS jd FROM pulses WHERE habitat_id = ${habitatId} LIMIT -1) WHERE jd IS NOT NULL ORDER BY jd ASC, ts ASC LIMIT 1)
       UNION ALL
-      SELECT (SELECT ${normalizedTimestampSql(habitatSkillSignals.updatedAt)} FROM habitat_skill_signals WHERE habitat_id = ${habitatId} AND ${storedDeadlineJulianday(habitatSkillSignals.updatedAt)} IS NOT NULL ORDER BY ${storedDeadlineJulianday(habitatSkillSignals.updatedAt)} ASC, ${normalizedTimestampSql(habitatSkillSignals.updatedAt)} ASC LIMIT 1)
+      SELECT (SELECT ts FROM (SELECT ${normalizedTimestampSql(habitatSkillSignals.updatedAt)} AS ts, ${storedDeadlineJulianday(habitatSkillSignals.updatedAt)} AS jd FROM habitat_skill_signals WHERE habitat_id = ${habitatId} LIMIT -1) WHERE jd IS NOT NULL ORDER BY jd ASC, ts ASC LIMIT 1)
       UNION ALL
-      SELECT (SELECT ${normalizedTimestampSql(projectInsights.createdAt)} FROM project_insights WHERE habitat_id = ${habitatId} AND ${storedDeadlineJulianday(projectInsights.createdAt)} IS NOT NULL ORDER BY ${storedDeadlineJulianday(projectInsights.createdAt)} ASC, ${normalizedTimestampSql(projectInsights.createdAt)} ASC LIMIT 1)
+      SELECT (SELECT ts FROM (SELECT ${normalizedTimestampSql(projectInsights.createdAt)} AS ts, ${storedDeadlineJulianday(projectInsights.createdAt)} AS jd FROM project_insights WHERE habitat_id = ${habitatId} LIMIT -1) WHERE jd IS NOT NULL ORDER BY jd ASC, ts ASC LIMIT 1)
     ) WHERE ts IS NOT NULL ORDER BY ts ASC LIMIT 1
   `);
   const ts = result?.ts ?? null;
