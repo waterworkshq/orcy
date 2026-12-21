@@ -78,7 +78,7 @@ export function FindingTriageList({
         <select
           value={status}
           onChange={(e) => setStatus(e.target.value)}
-          className="rounded border border-input bg-background px-2 py-1 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+          className="rounded border border-input bg-background px-2 py-1 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
         >
           {STATUS_OPTIONS.map((o) => (
             <option key={o.value} value={o.value}>
@@ -89,7 +89,7 @@ export function FindingTriageList({
         <select
           value={bucket}
           onChange={(e) => setBucket(e.target.value)}
-          className="rounded border border-input bg-background px-2 py-1 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+          className="rounded border border-input bg-background px-2 py-1 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
         >
           {BUCKET_OPTIONS.map((o) => (
             <option key={o.value} value={o.value}>
@@ -113,7 +113,7 @@ export function FindingTriageList({
                 <button
                   type="button"
                   onClick={() => setExpandedId(expanded ? null : f.id)}
-                  className="flex w-full items-center justify-between gap-3 px-3 py-2 text-left hover:bg-muted/50"
+                  className="flex w-full items-center justify-between gap-3 px-3 py-2 text-left"
                 >
                   <div className="min-w-0">
                     <p className="truncate text-sm font-medium">{f.clusterKey}</p>
@@ -137,7 +137,7 @@ export function FindingTriageList({
                   </div>
                 </button>
                 {expanded && (
-                  <div className="space-y-2 border-t border-border bg-muted/20 px-3 py-2 text-xs">
+                  <div className="space-y-2 border-t border-border px-3 py-2 text-xs">
                     <Detail label="Finding ID" value={f.id} />
                     <Detail label="Corrective mission" value={f.correctiveMissionId ?? "—"} />
                     <Detail label="Triaged by" value={f.triagedById ?? "—"} />
@@ -156,7 +156,7 @@ export function FindingTriageList({
                       <button
                         type="button"
                         onClick={() => onSelect(f)}
-                        className="mt-1 rounded bg-primary px-3 py-1 text-xs font-medium text-primary-foreground hover:bg-primary/90"
+                        className="mt-1 rounded bg-primary px-3 py-1 text-xs font-medium text-primary-foreground"
                       >
                         Triage
                       </button>

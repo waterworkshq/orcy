@@ -151,7 +151,7 @@ export function WikiPage() {
                     onClick={() => setTab(id)}
                     className={`flex-1 px-3 py-2 text-[11px] font-semibold uppercase tracking-wider transition-colors flex items-center justify-center gap-1.5 ${
                       active
-                        ? "text-[var(--primary)] border-b-2 border-[var(--primary)] bg-[var(--surface-container)]/40"
+                        ? "text-[var(--primary)] border-b-2 border-[var(--primary)]"
                         : "text-[var(--on-surface-variant)] hover:text-[var(--on-surface)]"
                     }`}
                   >

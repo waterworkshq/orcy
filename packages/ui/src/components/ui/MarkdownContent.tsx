@@ -27,10 +27,9 @@ export function MarkdownContent({ content, className = "" }: MarkdownContentProp
         components={{
           a: ({ href, children, ...props }: any) => {
             if (typeof href === "string" && href.startsWith("mention://")) {
-              const [, mentionedType] = href.replace("mention://", "").split("/");
               return (
                 <span
-                  className={`rounded px-1 py-0.5 font-medium ${mentionedType === "agent" ? "bg-[var(--agent-purple)]/15 text-[var(--badge-active-text)]" : "bg-[var(--agent-blue)]/15 text-[var(--badge-active-text)]"}`}
+                  className="rounded px-1 py-0.5 font-medium text-[var(--badge-active-text)]"
                   {...props}
                 >
                   {children}
@@ -42,7 +41,7 @@ export function MarkdownContent({ content, className = "" }: MarkdownContentProp
                 href={href}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="text-blue-600 hover:underline dark:text-blue-400"
+                className="hover:underline dark:text-[rgb(96,165,250)]"
                 {...props}
               >
                 {children}
@@ -51,29 +50,31 @@ export function MarkdownContent({ content, className = "" }: MarkdownContentProp
           },
           code: ({ inline, children, ...props }: any) =>
             inline ? (
-              <code className="rounded bg-secondary px-1 py-0.5 text-xs font-mono" {...props}>
+              <code className="rounded px-1 py-0.5 font-mono text-[0.875em] leading-4" {...props}>
                 {children}
               </code>
             ) : (
               <code
-                className="block rounded bg-secondary p-2 text-xs font-mono overflow-x-auto"
+                className="block rounded font-mono text-[0.875em] leading-4 overflow-x-auto"
                 {...props}
               >
                 {children}
               </code>
             ),
           pre: ({ children }) => (
-            <pre className="rounded bg-secondary p-3 overflow-x-auto">{children}</pre>
+            <pre className="overflow-x-auto">{children}</pre>
           ),
-          ul: ({ children }) => <ul className="ml-4 list-disc space-y-1">{children}</ul>,
-          ol: ({ children }) => <ol className="ml-4 list-decimal space-y-1">{children}</ol>,
+          ul: ({ children }) => (
+            <ul className="ml-4 list-disc space-y-1 [&>li:first-child]:mt-1 [&>li:last-child]:mb-0">{children}</ul>
+          ),
+          ol: ({ children }) => (
+            <ol className="ml-4 list-decimal space-y-1 [&>li:first-child]:mt-1 [&>li:last-child]:mb-0">{children}</ol>
+          ),
           blockquote: ({ children }) => (
-            <blockquote className="border-l-2 border-muted pl-3 italic text-muted-foreground">
-              {children}
-            </blockquote>
+            <blockquote className="pl-3 italic">{children}</blockquote>
           ),
-          h1: ({ children }) => <h1 className="text-base font-bold">{children}</h1>,
-          h2: ({ children }) => <h2 className="text-sm font-bold">{children}</h2>,
+          h1: ({ children }) => <h1 className="text-base font-semibold">{children}</h1>,
+          h2: ({ children }) => <h2 className="text-sm font-semibold">{children}</h2>,
           h3: ({ children }) => <h3 className="text-sm font-semibold">{children}</h3>,
           table: ({ children }) => (
             <table className="w-full text-xs border-collapse">{children}</table>

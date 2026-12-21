@@ -197,13 +197,13 @@ function PrimitiveItem({ item }: { item: Record<string, unknown> }) {
     str(item, "body") || str(item, "summary") || str(item, "note") || str(item, "content") || "";
   const ts = str(item, "createdAt") || str(item, "updatedAt") || str(item, "lastSeenAt") || "";
   return (
-    <div className="rounded border border-[var(--outline-variant)]/60 bg-[var(--surface)] px-2 py-1.5">
+    <div className="rounded border bg-[var(--surface)] px-2 py-1.5">
       <p className="text-[10px] font-medium text-[var(--on-surface)] line-clamp-2">{subject}</p>
       {body && (
         <p className="text-[9px] text-[var(--on-surface-variant)] line-clamp-3 mt-0.5">{body}</p>
       )}
       {ts && (
-        <p className="text-[8px] text-[var(--on-surface-variant)]/70 mt-0.5">
+        <p className="text-[8px] mt-0.5">
           {new Date(ts).toLocaleString()}
         </p>
       )}

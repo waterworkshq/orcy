@@ -79,7 +79,7 @@ export function FlowAnalyticsData({
               {bottlenecks.bottlenecks.slice(0, 4).map((finding) => (
                 <article
                   key={`${finding.signal}:${finding.columnId ?? finding.missionId ?? finding.summary}`}
-                  className="rounded-lg border border-outline-variant/40 p-3"
+                  className="rounded-lg border p-3"
                 >
                   <div className="flex items-center justify-between gap-3">
                     <h3 className="text-sm font-medium text-on-surface">{finding.summary}</h3>

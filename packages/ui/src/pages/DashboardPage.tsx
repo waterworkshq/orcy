@@ -63,7 +63,7 @@ function ScopedDashboardPage() {
 
   return (
     <div className="min-h-screen bg-surface">
-      <header className="bg-surface-container border-b border-outline-variant/30 sticky top-0 z-10">
+      <header className="bg-surface-container border-b sticky top-0 z-10">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-4">
@@ -84,7 +84,7 @@ function ScopedDashboardPage() {
                 <select
                   value={period}
                   onChange={(e) => handlePeriodChange(e.target.value)}
-                  className="px-3 py-1.5 border border-outline-variant rounded-md bg-surface-container text-on-surface text-sm focus:outline-none focus:ring-2 focus:ring-primary/40"
+                  className="px-3 py-1.5 border border-outline-variant rounded-md bg-surface-container text-on-surface text-sm focus:outline-hidden focus:ring-2"
                 >
                   <option value="7d">7 days</option>
                   <option value="30d">30 days</option>

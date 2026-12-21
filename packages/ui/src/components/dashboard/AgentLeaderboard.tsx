@@ -43,7 +43,7 @@ export function AgentLeaderboard({ data }: AgentLeaderboardProps) {
         layout="vertical"
         margin={{ top: 5, right: 30, left: 80, bottom: 5 }}
       >
-        <CartesianGrid strokeDasharray="3 3" className="stroke-outline-variant/30" />
+        <CartesianGrid strokeDasharray="3 3" />
         <XAxis type="number" tick={{ fontSize: 12 }} className="text-on-surface-variant" />
         <YAxis dataKey="name" type="category" tick={{ fontSize: 12 }} width={80} className="text-on-surface-variant" />
         <Tooltip

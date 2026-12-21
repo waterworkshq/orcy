@@ -37,7 +37,7 @@ export function TaskEstimates({ estimates }: TaskEstimatesProps) {
         </thead>
         <tbody>
           {estimates.map((est) => (
-            <tr key={est.taskId} className="border-b border-border/50">
+            <tr key={est.taskId} className="border-b">
               <td className="py-2 px-3 max-w-[200px] truncate font-medium text-foreground">
                 {est.taskTitle}
               </td>
@@ -49,7 +49,7 @@ export function TaskEstimates({ estimates }: TaskEstimatesProps) {
                 </span>
               </td>
               <td className="py-2 px-3 text-muted-foreground">{est.status.replaceAll("_", " ")}</td>
-              <td className="py-2 px-3 text-right font-mono text-foreground/70">
+              <td className="py-2 px-3 text-right font-mono">
                 {est.daysUntilEstimated !== null ? `${est.daysUntilEstimated}d` : "-"}
               </td>
               <td className="py-2 px-3 text-right">

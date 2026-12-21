@@ -357,7 +357,7 @@ export function WorkflowDagView({ missionId, tasks, isAdmin }: WorkflowDagViewPr
                   aria-label={`${edge.label} gate from ${upstreamTitle} to ${downstreamTitle}, ${stateLabel}`}
                   onClick={() => setSelectedGateId(gate.id)}
                   onKeyDown={(e) => handleSvgButtonKeyDown(e, () => setSelectedGateId(gate.id))}
-                  className="cursor-pointer focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+                  className="cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
                   data-testid={`dag-gate-${gate.id}`}
                   data-gate-id={gate.id}
                   data-gate-type={gate.gateType}
@@ -406,7 +406,7 @@ export function WorkflowDagView({ missionId, tasks, isAdmin }: WorkflowDagViewPr
                 aria-label={`Task ${node.data.title}, status ${node.data.status}`}
                 onClick={() => navigate(`/tasks/${node.id}`)}
                 onKeyDown={(e) => handleSvgButtonKeyDown(e, () => navigate(`/tasks/${node.id}`))}
-                className="cursor-pointer focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+                className="cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
                 data-testid={`dag-task-${node.id}`}
               >
                 <rect

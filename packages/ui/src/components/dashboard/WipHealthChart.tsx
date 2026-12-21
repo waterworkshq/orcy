@@ -41,7 +41,7 @@ export function WipHealthChart({ data }: WipHealthChartProps) {
   return (
     <ResponsiveContainer width="100%" height={280}>
       <BarChart data={chartData} margin={{ top: 5, right: 20, left: 0, bottom: 5 }}>
-        <CartesianGrid strokeDasharray="3 3" className="stroke-outline-variant/30" />
+        <CartesianGrid strokeDasharray="3 3" />
         <XAxis dataKey="name" tick={{ fontSize: 11 }} className="text-on-surface-variant" />
         <YAxis tick={{ fontSize: 12 }} className="text-on-surface-variant" />
         <Tooltip

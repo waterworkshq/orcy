@@ -59,8 +59,8 @@ export function ExtractionReviewQueue({
           onClick={() => onSelectFinding(finding.id)}
           className={`w-full text-left rounded border p-3 transition-colors ${
             selectedFindingId === finding.id
-              ? "border-primary bg-primary/5"
-              : "border-border hover:bg-muted/30"
+              ? "border-primary"
+              : "border-border"
           }`}
           aria-label={`Review finding: ${finding.subject}`}
           data-testid={`queue-item-${finding.id}`}

@@ -29,7 +29,7 @@ export function WikiReadFailure({
     return (
       <div
         role="alert"
-        className="flex items-center justify-between gap-2 rounded-md border border-[var(--error)]/40 bg-[var(--error)]/5 px-2.5 py-2"
+        className="flex items-center justify-between gap-2 rounded-md border px-2.5 py-2"
       >
         <span className="inline-flex items-center gap-1.5 text-[11px] text-[var(--error)]">
           <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
@@ -38,7 +38,7 @@ export function WikiReadFailure({
         <button
           type="button"
           onClick={onRetry}
-          className="inline-flex items-center gap-1 shrink-0 rounded px-1.5 py-0.5 text-[11px] font-semibold text-[var(--error)] hover:bg-[var(--error)]/10 transition-colors"
+          className="inline-flex items-center gap-1 shrink-0 rounded px-1.5 py-0.5 text-[11px] font-semibold text-[var(--error)] transition-colors"
         >
           <RotateCw className="h-3 w-3" />
           Retry

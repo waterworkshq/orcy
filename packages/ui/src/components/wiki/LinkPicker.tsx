@@ -81,7 +81,7 @@ export function LinkPicker({ habitatId, pageId }: LinkPickerProps) {
             <select
               value={targetType}
               onChange={(e) => setTargetType(e.target.value as WikiLinkTargetType)}
-              className="rounded-md border border-[var(--outline-variant)] bg-[var(--surface)] px-1.5 py-1 text-[10px] text-[var(--on-surface)] focus:outline-none focus:ring-1 focus:ring-[var(--primary)]"
+              className="rounded-md border border-[var(--outline-variant)] bg-[var(--surface)] px-1.5 py-1 text-[10px] text-[var(--on-surface)] focus:outline-hidden focus:ring-1 focus:ring-[var(--primary)]"
             >
               {WIKI_LINK_TARGET_TYPES.map((t) => (
                 <option key={t} value={t}>
@@ -94,7 +94,7 @@ export function LinkPicker({ habitatId, pageId }: LinkPickerProps) {
               value={targetId}
               onChange={(e) => setTargetId(e.target.value)}
               placeholder="Target ID…"
-              className="flex-1 min-w-0 rounded-md border border-[var(--outline-variant)] bg-[var(--surface)] px-2 py-1 text-[10px] text-[var(--on-surface)] placeholder:text-[var(--on-surface-variant)] focus:outline-none focus:ring-1 focus:ring-[var(--primary)]"
+              className="flex-1 min-w-0 rounded-md border border-[var(--outline-variant)] bg-[var(--surface)] px-2 py-1 text-[10px] text-[var(--on-surface)] placeholder:text-[var(--on-surface-variant)] focus:outline-hidden focus:ring-1 focus:ring-[var(--primary)]"
             />
           </div>
           <input
@@ -102,7 +102,7 @@ export function LinkPicker({ habitatId, pageId }: LinkPickerProps) {
             value={note}
             onChange={(e) => setNote(e.target.value)}
             placeholder="Optional note…"
-            className="w-full rounded-md border border-[var(--outline-variant)] bg-[var(--surface)] px-2 py-1 text-[10px] text-[var(--on-surface)] placeholder:text-[var(--on-surface-variant)] focus:outline-none focus:ring-1 focus:ring-[var(--primary)]"
+            className="w-full rounded-md border border-[var(--outline-variant)] bg-[var(--surface)] px-2 py-1 text-[10px] text-[var(--on-surface)] placeholder:text-[var(--on-surface-variant)] focus:outline-hidden focus:ring-1 focus:ring-[var(--primary)]"
           />
           <div className="flex items-center gap-1.5">
             <button
@@ -175,7 +175,7 @@ function LinkRow({
     <div
       className={`flex items-center gap-1.5 rounded-md border px-2 py-1.5 text-[10px] transition-colors ${
         dangling
-          ? "border-[var(--error)]/40 bg-[var(--error)]/5"
+          ? ""
           : "border-[var(--outline-variant)] bg-[var(--surface-container-low)]"
       }`}
     >
@@ -206,7 +206,7 @@ function LinkRow({
         type="button"
         onClick={onRemove}
         disabled={removing}
-        className="text-[var(--error)] hover:bg-[var(--error)]/10 rounded p-0.5 transition-colors disabled:opacity-50 shrink-0"
+        className="text-[var(--error)] rounded p-0.5 transition-colors disabled:opacity-50 shrink-0"
         title="Remove citation"
       >
         {removing ? <Loader2 className="h-3 w-3 animate-spin" /> : <X className="h-3 w-3" />}

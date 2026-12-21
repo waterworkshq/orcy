@@ -126,7 +126,7 @@ export function CadencePanel({ habitatId }: CadencePanelProps) {
         <CalendarClock className="h-3.5 w-3.5 text-[var(--primary)]" />
         <span className="text-xs font-semibold text-[var(--on-surface)]">Cadence Status</span>
         {enabled && (
-          <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-[var(--tertiary)]/15 text-[var(--tertiary)] shrink-0">
+          <span className="text-[9px] px-1.5 py-0.5 rounded-full text-[var(--tertiary)] shrink-0">
             enabled
           </span>
         )}
@@ -165,7 +165,7 @@ export function CadencePanel({ habitatId }: CadencePanelProps) {
                     <select
                       value={interval}
                       onChange={(e) => setIntervalValue(e.target.value as CadenceInterval)}
-                      className="mt-1 w-full rounded-md border border-[var(--outline-variant)] bg-[var(--surface-container-low)] px-2 py-1.5 text-xs text-[var(--on-surface)] focus:outline-none focus:ring-1 focus:ring-[var(--primary)]"
+                      className="mt-1 w-full rounded-md border border-[var(--outline-variant)] bg-[var(--surface-container-low)] px-2 py-1.5 text-xs text-[var(--on-surface)] focus:outline-hidden focus:ring-1 focus:ring-[var(--primary)]"
                     >
                       <option value="daily">Daily</option>
                       <option value="weekly">Weekly</option>
@@ -269,7 +269,7 @@ export function CadencePanel({ habitatId }: CadencePanelProps) {
                           type="date"
                           value={nuFrom}
                           onChange={(e) => setNuFrom(e.target.value)}
-                          className="mt-0.5 w-full rounded-md border border-[var(--outline-variant)] bg-[var(--surface-container-low)] px-2 py-1 text-[10px] text-[var(--on-surface)] focus:outline-none focus:ring-1 focus:ring-[var(--primary)]"
+                          className="mt-0.5 w-full rounded-md border border-[var(--outline-variant)] bg-[var(--surface-container-low)] px-2 py-1 text-[10px] text-[var(--on-surface)] focus:outline-hidden focus:ring-1 focus:ring-[var(--primary)]"
                         />
                       </label>
                       <label className="block flex-1">
@@ -280,7 +280,7 @@ export function CadencePanel({ habitatId }: CadencePanelProps) {
                           type="date"
                           value={nuTo}
                           onChange={(e) => setNuTo(e.target.value)}
-                          className="mt-0.5 w-full rounded-md border border-[var(--outline-variant)] bg-[var(--surface-container-low)] px-2 py-1 text-[10px] text-[var(--on-surface)] focus:outline-none focus:ring-1 focus:ring-[var(--primary)]"
+                          className="mt-0.5 w-full rounded-md border border-[var(--outline-variant)] bg-[var(--surface-container-low)] px-2 py-1 text-[10px] text-[var(--on-surface)] focus:outline-hidden focus:ring-1 focus:ring-[var(--primary)]"
                         />
                       </label>
                     </div>
@@ -289,7 +289,7 @@ export function CadencePanel({ habitatId }: CadencePanelProps) {
                       value={nuReason}
                       onChange={(e) => setNuReason(e.target.value)}
                       placeholder="Optional reason…"
-                      className="w-full rounded-md border border-[var(--outline-variant)] bg-[var(--surface-container-low)] px-2 py-1 text-[10px] text-[var(--on-surface)] placeholder:text-[var(--on-surface-variant)] focus:outline-none focus:ring-1 focus:ring-[var(--primary)]"
+                      className="w-full rounded-md border border-[var(--outline-variant)] bg-[var(--surface-container-low)] px-2 py-1 text-[10px] text-[var(--on-surface)] placeholder:text-[var(--on-surface-variant)] focus:outline-hidden focus:ring-1 focus:ring-[var(--primary)]"
                     />
                     <button
                       type="button"
