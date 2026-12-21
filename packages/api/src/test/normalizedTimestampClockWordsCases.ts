@@ -16,7 +16,14 @@ const probe = sqliteTable("ts_clock_probe", {
   ts: text("ts").notNull(),
 });
 
-const CLOCK_WORDS = ["now", "NOW", "NoW", "subsec", "SUBSEC", "SubSec", "subsecond", "SUBSECOND", "SubSecond"] as const;
+const NUL = String.fromCharCode(0);
+const CLOCK_WORDS: ReadonlyArray<readonly [id: string, stored: string]> = [
+  ["w-now", "now"], ["w-NOW", "NOW"], ["w-NoW", "NoW"],
+  ["w-subsec", "subsec"], ["w-SUBSEC", "SUBSEC"], ["w-SubSec", "SubSec"],
+  ["w-subsecond", "subsecond"], ["w-SUBSECOND", "SUBSECOND"], ["w-SubSecond", "SubSecond"],
+  ["w-now-nul", `now${NUL}`], ["w-NOW-nul", `NOW${NUL}`],
+  ["w-subsec-nul", `subsec${NUL}`], ["w-SubSecond-nul-tail", `SubSecond${NUL}tail`],
+];
 
 const LITERAL_CASES: ReadonlyArray<readonly [label: string, stored: string, expected: string | null]> = [
   ["space", "2026-06-09 12:00:01", "2026-06-09T12:00:01.000Z"],
@@ -68,7 +75,7 @@ export function registerNormalizedTimestampClockWordsCases() {
   describe("normalizedTimestampSql clock words", () => {
     it("excludes all clock words in strict, inclusive, and ordering reads", () => {
       const rows: Array<readonly [string, string]> = [
-        ...CLOCK_WORDS.map((w) => [`w-${w}`, w] as const),
+        ...CLOCK_WORDS,
         ["before", "2020-01-01T00:00:00.000Z"],
         ["at-lo", "2026-06-09T12:00:00.000Z"],
         ["after", "2026-06-10T12:00:00.000Z"],
@@ -91,7 +98,7 @@ export function registerNormalizedTimestampClockWordsCases() {
           strict: ["after"],
           inclusive: ["after", "at-lo"],
           head: ["after", "at-lo", "before"],
-          clock: CLOCK_WORDS.map((w) => [`w-${w}`, null]).toSorted((a, b) => (a[0]! < b[0]! ? 1 : -1)),
+          clock: CLOCK_WORDS.map(([id]) => [id, null]).toSorted((a, b) => (a[0]! < b[0]! ? 1 : -1)),
         });
       });
     });
@@ -128,9 +135,8 @@ export function registerNormalizedTimestampClockWordsCases() {
     it("builds and maintains a temporary index on the exact helper expression", () => {
       const initial: Array<readonly [string, string]> = [
         ["normal", "2026-06-09T12:00:00.000Z"],
-        ["w-now", "NoW"],
-        ["w-subsec", "SubSec"],
-        ["w-subsecond", "SubSecond"],
+        ["w-now", "NoW"], ["w-subsec", "SubSec"], ["w-subsecond", "SubSecond"],
+        ["w-now-nul", `now${NUL}`], ["w-NOW-nul", `NOW${NUL}`], ["w-subsec-nul", `subsec${NUL}`], ["w-SubSecond-nul-tail", `SubSecond${NUL}tail`],
       ];
       withProbeTable(initial, () => {
         const db = getDb();
@@ -143,8 +149,8 @@ export function registerNormalizedTimestampClockWordsCases() {
         const indexExpr = compiled.sql.replaceAll('"ts_clock_probe".', "");
         db.run(sql.raw(`CREATE INDEX idx_ts_clock_norm ON ts_clock_probe (${indexExpr})`));
 
-        for (const word of ["now", "NOW", "subsec", "subsecond", "SubSecond"]) {
-          db.insert(probe).values({ id: `ins-${word}`, ts: word }).run();
+        for (const [i, word] of ["now", "NOW", "subsec", "subsecond", "SubSecond", `now${NUL}`, `NOW${NUL}`, `subsec${NUL}`, `SubSecond${NUL}tail`].entries()) {
+          db.insert(probe).values({ id: `ins-${i}`, ts: word }).run();
         }
         const normal = db.select({ id: probe.id }).from(probe)
           .where(sql`${expr} > ${"2026-06-09T00:00:00.000Z"}`).all().map((r) => r.id);
