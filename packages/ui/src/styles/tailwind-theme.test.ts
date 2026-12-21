@@ -316,6 +316,7 @@ describe('tailwind-theme.css in the integrated v4 pipeline', () => {
       'tailwindcss',
       './styles/tailwind-theme.css',
     ]);
+    expect(INDEX_CSS).toMatch(/@import\s+['"]tailwindcss['"]\s+source\(none\)/);
     expect(INDEX_CSS).not.toMatch(/@tailwind\s+(?:base|components|utilities)\b/);
   });
 
@@ -324,6 +325,69 @@ describe('tailwind-theme.css in the integrated v4 pipeline', () => {
       .filter((source) => !source.negated)
       .map((source) => resolve(source.base, source.pattern));
     expect(sourcePaths).toContain(resolve(UI_ROOT, 'src'));
+  });
+
+  it('restores the v3 built-in palette as hex values instead of v4 oklch defaults', () => {
+    const output = emitCss(['bg-amber-900', 'text-amber-300', 'dark:bg-amber-900']);
+    const normalized = normalizeCss(output);
+    expect(normalized).toContain('--color-amber-900:#78350f');
+    expect(normalized).toContain('--color-amber-300:#fcd34d');
+    expect(normalized).not.toContain('--color-amber-900:oklch');
+    expect(normalized).not.toContain('--color-amber-300:oklch');
+    expect(combinedDeclarations(parseStyleRules(output), '.bg-amber-900')).toContain(
+      'background-color:var(--color-amber-900)',
+    );
+  });
+
+  it('restores v3 space-y and space-x sibling margin semantics', () => {
+    const output = emitCss(['space-y-2', 'space-y-1.5', 'space-x-3']);
+    const rules = parseStyleRules(output);
+    const flatSelector = (selector: string) => canonicalSelector(selector).replace(/\s+/g, '');
+    const spaceY = rules.find((rule) =>
+      rule.selectors.some(
+        (selector) => flatSelector(selector) === '.space-y-2>:not([hidden])~:not([hidden])',
+      ),
+    );
+    expect(spaceY, 'v3 space-y sibling selector must be generated').toBeDefined();
+    expect(declarationText(spaceY!)).toContain('margin-top:calc(var(--spacing) * 2 * (1 - var(--tw-space-y-reverse)))');
+    expect(declarationText(spaceY!)).toContain('margin-bottom:calc(var(--spacing) * 2 * var(--tw-space-y-reverse))');
+    const spaceYHalf = rules.find((rule) =>
+      rule.selectors.some(
+        (selector) => flatSelector(selector) === '.space-y-1\\.5>:not([hidden])~:not([hidden])',
+      ),
+    );
+    expect(spaceYHalf, 'decimal spacing values must still generate').toBeDefined();
+    expect(declarationText(spaceYHalf!)).toContain('calc(var(--spacing) * 1.5');
+    const spaceX = rules.find((rule) =>
+      rule.selectors.some(
+        (selector) => flatSelector(selector) === '.space-x-3>:not([hidden])~:not([hidden])',
+      ),
+    );
+    expect(spaceX, 'v3 space-x sibling selector must be generated').toBeDefined();
+    expect(declarationText(spaceX!)).toContain('margin-left:calc(var(--spacing) * 3 * (1 - var(--tw-space-x-reverse)))');
+    // v4's built-in margin-block-end on the preceding sibling must be neutralized
+    // so flex containers do not double the gap.
+    for (const value of ['2', '1\\.5']) {
+      const reset = rules.find((rule) =>
+        rule.selectors.some((selector) => flatSelector(selector) === `.space-y-${value}>:not(:last-child)`),
+      );
+      expect(reset, `space-y-${value} built-in margin-block-end reset`).toBeDefined();
+      expect(declarationText(reset!)).toContain('margin-block-end:0');
+    }
+    const spaceXReset = rules.find((rule) =>
+      rule.selectors.some((selector) => flatSelector(selector) === '.space-x-3>:not(:last-child)'),
+    );
+    expect(spaceXReset, 'space-x built-in margin-inline-end reset').toBeDefined();
+    expect(declarationText(spaceXReset!)).toContain('margin-inline-end:0');
+  });
+
+  it('restores absolute v3 line-heights for text size scale tokens', () => {
+    const output = emitCss(['text-xs', 'text-sm', 'text-base', 'text-lg']);
+    const normalized = normalizeCss(output);
+    expect(normalized).toContain('--text-xs--line-height:1rem');
+    expect(normalized).toContain('--text-sm--line-height:1.25rem');
+    expect(normalized).toContain('--text-base--line-height:1.5rem');
+    expect(normalized).toContain('--text-lg--line-height:1.75rem');
   });
 
   it('defines every semantic color as an inline alias of the design-system runtime token', () => {
@@ -384,7 +448,7 @@ describe('tailwind-theme.css in the integrated v4 pipeline', () => {
     const output = emitCss(['bg-card', 'dark:bg-card']);
     const rules = parseStyleRules(output);
     const darkRule = rules.find((rule) =>
-      rule.selectors.some((selector) => canonicalSelector(selector) === '.dark\\:bg-card:where(.dark,.dark *)'),
+      rule.selectors.some((selector) => canonicalSelector(selector) === '.dark\\:bg-card:is(.dark,.dark *)'),
     );
     expect(darkRule, 'dark utility should target .dark and its descendants').toBeDefined();
     expect(declarationText(darkRule!)).toContain('background-color:var(--card)');
@@ -440,7 +504,7 @@ describe('integrated production CSS', () => {
     expect(hoverAlpha).toMatch(/color-mix\(in oklab,var\(--primary\) 90%,transparent\)/);
   });
 
-  it('orders layers so Tailwind utilities win over components while base stays lowest', () => {
+  it('orders layers so Tailwind utilities win over components, app CSS follows utilities and base stays lowest', () => {
     const layerOrder = Array.from(
       productionCss.matchAll(/@layer\s+(properties|theme|base|components|utilities)\s*\{/g),
       (match) => match[1],
@@ -455,9 +519,16 @@ describe('integrated production CSS', () => {
     expect(buttonRules.length).toBeGreaterThan(0);
     expect(buttonRules.every((rule) => rule.layers.includes('components'))).toBe(true);
 
+    // v3 emitted index.css rules after @tailwind utilities; keeping them in the
+    // utilities layer lets .prose h1 beat font-bold by specificity while
+    // dark:text-blue-400 still beats .prose a.
     const proseRules = rulesFor(productionRules, '.prose');
     expect(proseRules.length).toBeGreaterThan(0);
-    expect(proseRules.every((rule) => rule.layers.includes('components'))).toBe(true);
+    expect(proseRules.every((rule) => rule.layers.includes('utilities'))).toBe(true);
+
+    const proseHeadingRules = rulesFor(productionRules, '.prose h1');
+    expect(proseHeadingRules.length).toBeGreaterThan(0);
+    expect(proseHeadingRules.every((rule) => rule.layers.includes('utilities'))).toBe(true);
 
     const utilityRules = rulesFor(productionRules, '.bg-primary');
     expect(utilityRules.length).toBeGreaterThan(0);
@@ -468,6 +539,15 @@ describe('integrated production CSS', () => {
       declarationText(rule).includes('border-color:var(--outline-variant)'),
     );
     expect(baseBorderRules).toHaveLength(1);
+
+    // Keep these literals split so this test file itself does not make the
+    // Tailwind source scanner emit the fixture-only utilities under src/.
+    for (const fixtureOnly of ['.pb-' + '28', '.md\\:grid-cols-' + '3']) {
+      expect(
+        normalizeCss(productionCss),
+        `e2e fixture utility ${fixtureOnly} must not leak into production CSS`,
+      ).not.toContain(fixtureOnly);
+    }
   });
 
   it('keeps the xyflow overrides unlayered so they still beat the unlayered vendor stylesheet', () => {

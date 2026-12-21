@@ -38,7 +38,14 @@
   to { opacity: 1; transform: translateY(0); }
 }
 
-@layer components {
+/*
+ * In v3 these rules were emitted after Tailwind's utilities output, so they
+ * beat plain utilities by specificity/order (e.g. .prose h1 over font-bold)
+ * while higher-specificity variants such as dark:text-blue-400 still won.
+ * Keeping them in the utilities layer after Tailwind's output preserves that
+ * cascade.
+ */
+@layer utilities {
 .animate-task-flash {
   animation: task-flash 600ms ease-out;
 }
