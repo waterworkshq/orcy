@@ -642,7 +642,7 @@ Similarly, `GET /missions/:id/details` returns mission + tasks + events + progre
 
 ### ADR-10: Mission Status Derivation Engine
 
-**Decision:** Mission status is always derived from child task states. No manual status field.
+**Decision:** Mission status is derived from child task states. `PATCH /missions/:id` also accepts a manual `status` transition, which a later task-driven recalculation can replace.
 
 **Rationale:**
 
@@ -927,7 +927,7 @@ Terminal/crash/session-loss recovery for daemon sessions runs server-side, keyed
 
 ### Mission Status Derivation
 
-Mission status is **auto-derived** from child task states. There is no manual status management.
+Mission status is **auto-derived** from child task states. A manual `status` transition through `PATCH /missions/:id` is recorded the same way, and a later task-driven recalculation can replace it.
 
 ```
 

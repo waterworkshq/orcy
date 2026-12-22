@@ -145,7 +145,12 @@ export async function missionRoutes(fastify: FastifyInstance): Promise<void> {
         throw forbidden("Cannot modify an archived mission");
       }
 
-      const result = missionService.updateMission(request.params.missionId, parsed, actorId);
+      const result = missionService.updateMission(
+        request.params.missionId,
+        parsed,
+        actorId,
+        request.agent ? "agent" : "human",
+      );
       if (!result.success) {
         if (result.notFound) {
           throw notFound("Mission not found");

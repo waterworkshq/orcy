@@ -305,11 +305,12 @@ function isForeignKeyViolation(err: unknown): boolean {
   return false;
 }
 
-/** Updates editable fields of a mission with optimistic-concurrency version checks; side effects: persists the change, emits an `updated` mission event listing changed fields, and broadcasts a `mission.updated` SSE event. A `status` that differs from the stored one is a transition: it is recorded as one `status_changed` event carrying the editor and the from/to statuses and publishes `mission.status_changed` first, while the other supplied fields keep their `updated` event. A body that only repeats the stored status changes nothing: no write, event or broadcast. Generic gate edits are additionally guarded: clearing the last gate while linked Findings are non-terminal, or adding/replacing a gate while linked Findings are `in_progress`, reject before write (activation owns gate clearing — see `findingTriageHistoryGuards`). */
+/** Updates editable fields of a mission with optimistic-concurrency version checks; side effects: persists the change, emits an `updated` mission event listing changed fields, and broadcasts a `mission.updated` SSE event. A `status` that differs from the stored one is a transition: it is recorded as one `status_changed` event with `metadata.reason` `manual_edit`, the editor and the from/to statuses, and publishes `mission.status_changed` first, while the other supplied fields keep their `updated` event; both events carry the editor as `actorId` with `actorType` naming the caller kind. A body that only repeats the stored status changes nothing: no write, event or broadcast. Generic gate edits are additionally guarded: clearing the last gate while linked Findings are non-terminal, or adding/replacing a gate while linked Findings are `in_progress`, reject before write (activation owns gate clearing — see `findingTriageHistoryGuards`). */
 export function updateMission(
   missionId: string,
   input: Parameters<typeof missionRepo.updateMission>[1] & { version?: number },
   editorId: string,
+  actorType: "human" | "agent" = "human",
 ):
   | { success: true; mission: Mission }
   | {
@@ -370,9 +371,14 @@ export function updateMission(
     if (!written.success) return written;
     manual.changed = true;
 
-    const actor = { missionId: current.id, actorType: "human" as const, actorId: editorId };
+    const actor = { missionId: current.id, actorType, actorId: editorId };
     if (transition) {
-      eventRepo.createMissionEvent({ ...actor, action: "status_changed", ...transition });
+      eventRepo.createMissionEvent({
+        ...actor,
+        action: "status_changed",
+        ...transition,
+        metadata: { reason: "manual_edit" },
+      });
     }
     if (!statusOnly) {
       eventRepo.createMissionEvent({ ...actor, action: "updated", metadata: { changedFields } });
