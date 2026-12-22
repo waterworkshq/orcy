@@ -1193,8 +1193,9 @@ describe('Documentation validation', () => {
       expect(rm, `${label}: delete of ${target}`).toBeGreaterThan(-1);
       for (const stop of stops) expect(occursBefore(section, stop, `rm -f ${target}`), `${label}: ${stop} before delete`).toBe(true);
       expect(warnedBefore(section, target), `${label}: warning before delete in its subsection`).toBe(true);
+      const rmLine = section.split(/\r?\n/).find((line) => line.includes(`rm -f ${target}`)) ?? '';
       for (const sidecar of [`${target}-wal`, `${target}-shm`]) {
-        expect(namesExactly(section, sidecar), `${label}: names ${sidecar}`).toBe(true);
+        expect(rmLine.includes(sidecar), `${label}: delete line names ${sidecar}`).toBe(true);
       }
       for (const restart of restarts) expect(section.slice(rm), `${label}: ${restart} after delete`).toContain(restart);
     };
@@ -1242,6 +1243,13 @@ describe('Documentation validation', () => {
     it('ordering controls: a stop after the delete does not count as before it', () => {
       expect(occursBefore(`orcy serve stop\nrm -f ${installedDb}`, 'orcy serve stop', `rm -f ${installedDb}`)).toBe(true);
       expect(occursBefore(`rm -f ${installedDb}\norcy serve stop`, 'orcy serve stop', `rm -f ${installedDb}`)).toBe(false);
+    });
+
+    it('sidecars must be on the delete line, not merely mentioned in prose (mutant control)', () => {
+      const onDeleteLine = `Ctrl-C\nwhole-database data loss\nrm -f ${devApiDb} ${devApiDb}-wal ${devApiDb}-shm\npnpm dev`;
+      expect(() => assertResetProcedure('mutant-control', onDeleteLine, ['Ctrl-C'], devApiDb, ['pnpm dev'])).not.toThrow();
+      const proseOnly = `Ctrl-C\nwhole-database data loss\nrm -f ${devApiDb}\nalso mentions ${devApiDb}-wal and ${devApiDb}-shm\npnpm dev`;
+      expect(() => assertResetProcedure('mutant-control', proseOnly, ['Ctrl-C'], devApiDb, ['pnpm dev'])).toThrow();
     });
 
     it('reset FAQ states no Compose deployment and uses no container-runtime stop command', () => {
