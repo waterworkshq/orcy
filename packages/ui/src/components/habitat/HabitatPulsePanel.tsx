@@ -187,10 +187,10 @@ function HabitatPulseComposeDialog({
   const sessionRef = React.useRef(0);
   const submittedSessionRef = React.useRef<number | null>(null);
   const openRef = React.useRef(open);
-  openRef.current = open;
   const [, countSession] = React.useReducer((n: number) => n + 1, 0);
 
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
+    openRef.current = open;
     if (open) {
       sessionRef.current += 1;
       countSession();
