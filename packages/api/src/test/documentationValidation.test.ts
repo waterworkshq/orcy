@@ -1184,7 +1184,7 @@ describe('Documentation validation', () => {
     const sectionBetween = (doc: string, start: string, end: string): string => {
       const from = doc.indexOf(start);
       const to = end ? doc.indexOf(end, from + start.length) : -1;
-      return from < 0 ? '' : doc.slice(from, to < 0 ? undefined : to);
+      return from < 0 || (end !== '' && to < 0) ? '' : doc.slice(from, to < 0 ? undefined : to);
     };
     /** One reset procedure: every stop before the delete, warning before the delete in its subsection, exact sidecars on the delete line, every restart after it. */
     const assertResetProcedure = (label: string, section: string, stops: string[], target: string, restarts: string[]) => {
@@ -1282,6 +1282,10 @@ describe('Documentation validation', () => {
       for (const named of [installedDb, `${installedDb}-wal`, `${installedDb}-shm`, 'DB_PATH', ...installedStops]) {
         expect(databaseReset, `DATABASE.md reset names ${named}`).toContain(named);
       }
+      // Installed procedure is prose (no `rm` block): both stops before the delete wording, restarts after it.
+      for (const stop of installedStops) expect(occursBefore(databaseReset, stop, `delete \`${installedDb}\``), `DATABASE.md installed: ${stop} before delete`).toBe(true);
+      const installedAt = databaseReset.indexOf(`delete \`${installedDb}\``);
+      for (const restart of installedRestarts) expect(databaseReset.slice(installedAt), `DATABASE.md installed: ${restart} after delete`).toContain(restart);
     });
   });
 });

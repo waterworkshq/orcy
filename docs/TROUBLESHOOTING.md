@@ -770,7 +770,7 @@ Orcy ships no Compose deployment, so there is no container-runtime stop command 
 
 #### Installed instance
 
-1. Stop the API with the command that matches how it is running: `orcy serve stop` for an `orcy serve` process, or `systemctl --user stop orcy-api` for the installer-managed service.
+1. Stop the API with the command that matches how it is running: `orcy serve stop` for a detached `orcy serve` process (Ctrl-C in its terminal for a foreground one), or `systemctl --user stop orcy-api` for the installer-managed service.
 2. **Warning — whole-database data loss.** Deleting the database destroys the entire database and all of its data. A new empty database is created on the next start.
 
    ```bash
