@@ -1,6 +1,11 @@
 import { getDb } from "../db/index.js";
 import { taskComments, missionComments, tasks, missions } from "../db/schema/index.js";
-import { eq, and, desc, count, gt, gte, lte, sql, inArray } from "drizzle-orm";
+import { eq, and, desc, count, sql, inArray } from "drizzle-orm";
+import {
+  buildCoarseTimestampPredicates,
+  normalizedTimestampSql,
+  normalizeTimestampBound,
+} from "./events/stats-helpers.js";
 import { v4 as uuid } from "uuid";
 import * as commentMentionRepo from "./commentMention.js";
 import type { TaskCommentMention } from "../models/index.js";
@@ -288,16 +293,32 @@ export function isCommentAuthor(commentId: string, authorType: string, authorId:
   return row.authorType === authorType && row.authorId === authorId;
 }
 
+function compareByInstantDesc(
+  a: { instant: string | null; row: ScopedComment },
+  b: { instant: string | null; row: ScopedComment },
+): number {
+  if (a.instant !== b.instant) {
+    if (a.instant === null) return 1;
+    if (b.instant === null) return -1;
+    return a.instant < b.instant ? 1 : -1;
+  }
+  return a.row.id < b.row.id ? 1 : a.row.id > b.row.id ? -1 : 0;
+}
+
 /**
  * Returns recent comments in a habitat (both task comments and mission comments) with
- * `created_at > since`. Backs the `wikiAugmentationService` delta + chunk modes. Task comments
- * are scoped via `task_comments.task_id → tasks.mission_id → missions.habitat_id`; mission
- * comments are scoped via `mission_comments.mission_id → missions.habitat_id`. `limit` is a
- * soft cap on the combined result (per-source caps are `limit` each; combined then trimmed).
- * No side effects.
+ * `created_at > since` compared as normalized UTC instants (excluding non-timestamp values).
+ * Backs the `wikiAugmentationService` delta + chunk modes. Task comments are scoped via
+ * `task_comments.task_id → tasks.mission_id → missions.habitat_id`; mission comments are scoped
+ * via `mission_comments.mission_id → missions.habitat_id`. `limit` is a soft cap on the combined
+ * result (per-source caps are `limit` each; combined then sorted by normalized instant descending
+ * and `id` descending before trimming). No side effects.
  */
 export function listByHabitatSince(habitatId: string, since: string, limit = 100): ScopedComment[] {
   const db = getDb();
+  const taskCreatedAtInstant = normalizedTimestampSql(taskComments.createdAt);
+  const missionCreatedAtInstant = normalizedTimestampSql(missionComments.createdAt);
+  const sinceBound = normalizeTimestampBound(since);
 
   const taskRows = db
     .select({
@@ -307,12 +328,19 @@ export function listByHabitatSince(habitatId: string, since: string, limit = 100
       authorId: taskComments.authorId,
       createdAt: taskComments.createdAt,
       taskId: taskComments.taskId,
+      instant: taskCreatedAtInstant.as("created_at_instant"),
     })
     .from(taskComments)
     .innerJoin(tasks, eq(tasks.id, taskComments.taskId))
     .innerJoin(missions, eq(missions.id, tasks.missionId))
-    .where(and(eq(missions.habitatId, habitatId), gt(taskComments.createdAt, since)))
-    .orderBy(desc(taskComments.createdAt))
+    .where(
+      and(
+        eq(missions.habitatId, habitatId),
+        ...buildCoarseTimestampPredicates(taskComments.createdAt, { since }),
+        sql`${taskCreatedAtInstant} > ${sinceBound}`,
+      ),
+    )
+    .orderBy(desc(taskCreatedAtInstant), desc(taskComments.id))
     .limit(limit)
     .all();
 
@@ -324,46 +352,61 @@ export function listByHabitatSince(habitatId: string, since: string, limit = 100
       authorId: missionComments.authorId,
       createdAt: missionComments.createdAt,
       missionId: missionComments.missionId,
+      instant: missionCreatedAtInstant.as("created_at_instant"),
     })
     .from(missionComments)
     .innerJoin(missions, eq(missions.id, missionComments.missionId))
-    .where(and(eq(missions.habitatId, habitatId), gt(missionComments.createdAt, since)))
-    .orderBy(desc(missionComments.createdAt))
+    .where(
+      and(
+        eq(missions.habitatId, habitatId),
+        ...buildCoarseTimestampPredicates(missionComments.createdAt, { since }),
+        sql`${missionCreatedAtInstant} > ${sinceBound}`,
+      ),
+    )
+    .orderBy(desc(missionCreatedAtInstant), desc(missionComments.id))
     .limit(limit)
     .all();
 
-  const combined: ScopedComment[] = [
+  const combined = [
     ...taskRows.map((r) => ({
-      id: r.id,
-      scope: "task" as const,
-      taskId: r.taskId,
-      missionId: null,
-      content: r.content,
-      authorType: r.authorType,
-      authorId: r.authorId,
-      createdAt: r.createdAt,
+      instant: r.instant,
+      row: {
+        id: r.id,
+        scope: "task" as const,
+        taskId: r.taskId,
+        missionId: null,
+        content: r.content,
+        authorType: r.authorType,
+        authorId: r.authorId,
+        createdAt: r.createdAt,
+      },
     })),
     ...missionRows.map((r) => ({
-      id: r.id,
-      scope: "mission" as const,
-      taskId: null,
-      missionId: r.missionId,
-      content: r.content,
-      authorType: r.authorType,
-      authorId: r.authorId,
-      createdAt: r.createdAt,
+      instant: r.instant,
+      row: {
+        id: r.id,
+        scope: "mission" as const,
+        taskId: null,
+        missionId: r.missionId,
+        content: r.content,
+        authorType: r.authorType,
+        authorId: r.authorId,
+        createdAt: r.createdAt,
+      },
     })),
   ];
 
-  combined.sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0));
-  return combined.slice(0, limit);
+  combined.sort(compareByInstantDesc);
+  return combined.slice(0, limit).map((entry) => entry.row);
 }
 
 /**
  * Returns comments in a habitat (both task and mission) with `created_at` in the inclusive window
- * `[from, to]`. Backs the `wikiAugmentationService` chunk mode (SQL-bounded window instead of
- * newest-`limit*4`-since-1970 filtered in memory). `limit` is a soft cap on the combined result
- * (per-source caps are `limit` each; combined then trimmed). No side effects.
+ * `[from, to]` compared as normalized UTC instants (excluding non-timestamp values). Backs the
+ * `wikiAugmentationService` chunk mode (SQL-bounded window instead of newest-`limit*4`-since-1970
+ * filtered in memory). `limit` is a soft cap on the combined result (per-source caps are `limit`
+ * each; combined then sorted by normalized instant descending and `id` descending before
+ * trimming). No side effects.
  */
 export function listByHabitatBetween(
   habitatId: string,
@@ -372,6 +415,10 @@ export function listByHabitatBetween(
   limit = 100,
 ): ScopedComment[] {
   const db = getDb();
+  const taskCreatedAtInstant = normalizedTimestampSql(taskComments.createdAt);
+  const missionCreatedAtInstant = normalizedTimestampSql(missionComments.createdAt);
+  const fromBound = normalizeTimestampBound(from);
+  const toBound = normalizeTimestampBound(to);
 
   const taskRows = db
     .select({
@@ -381,6 +428,7 @@ export function listByHabitatBetween(
       authorId: taskComments.authorId,
       createdAt: taskComments.createdAt,
       taskId: taskComments.taskId,
+      instant: taskCreatedAtInstant.as("created_at_instant"),
     })
     .from(taskComments)
     .innerJoin(tasks, eq(tasks.id, taskComments.taskId))
@@ -388,11 +436,12 @@ export function listByHabitatBetween(
     .where(
       and(
         eq(missions.habitatId, habitatId),
-        gte(taskComments.createdAt, from),
-        lte(taskComments.createdAt, to),
+        ...buildCoarseTimestampPredicates(taskComments.createdAt, { since: from, until: to }),
+        sql`${taskCreatedAtInstant} >= ${fromBound}`,
+        sql`${taskCreatedAtInstant} <= ${toBound}`,
       ),
     )
-    .orderBy(desc(taskComments.createdAt))
+    .orderBy(desc(taskCreatedAtInstant), desc(taskComments.id))
     .limit(limit)
     .all();
 
@@ -404,43 +453,51 @@ export function listByHabitatBetween(
       authorId: missionComments.authorId,
       createdAt: missionComments.createdAt,
       missionId: missionComments.missionId,
+      instant: missionCreatedAtInstant.as("created_at_instant"),
     })
     .from(missionComments)
     .innerJoin(missions, eq(missions.id, missionComments.missionId))
     .where(
       and(
         eq(missions.habitatId, habitatId),
-        gte(missionComments.createdAt, from),
-        lte(missionComments.createdAt, to),
+        ...buildCoarseTimestampPredicates(missionComments.createdAt, { since: from, until: to }),
+        sql`${missionCreatedAtInstant} >= ${fromBound}`,
+        sql`${missionCreatedAtInstant} <= ${toBound}`,
       ),
     )
-    .orderBy(desc(missionComments.createdAt))
+    .orderBy(desc(missionCreatedAtInstant), desc(missionComments.id))
     .limit(limit)
     .all();
 
-  const combined: ScopedComment[] = [
+  const combined = [
     ...taskRows.map((r) => ({
-      id: r.id,
-      scope: "task" as const,
-      taskId: r.taskId,
-      missionId: null,
-      content: r.content,
-      authorType: r.authorType,
-      authorId: r.authorId,
-      createdAt: r.createdAt,
+      instant: r.instant,
+      row: {
+        id: r.id,
+        scope: "task" as const,
+        taskId: r.taskId,
+        missionId: null,
+        content: r.content,
+        authorType: r.authorType,
+        authorId: r.authorId,
+        createdAt: r.createdAt,
+      },
     })),
     ...missionRows.map((r) => ({
-      id: r.id,
-      scope: "mission" as const,
-      taskId: null,
-      missionId: r.missionId,
-      content: r.content,
-      authorType: r.authorType,
-      authorId: r.authorId,
-      createdAt: r.createdAt,
+      instant: r.instant,
+      row: {
+        id: r.id,
+        scope: "mission" as const,
+        taskId: null,
+        missionId: r.missionId,
+        content: r.content,
+        authorType: r.authorType,
+        authorId: r.authorId,
+        createdAt: r.createdAt,
+      },
     })),
   ];
 
-  combined.sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0));
-  return combined.slice(0, limit);
+  combined.sort(compareByInstantDesc);
+  return combined.slice(0, limit).map((entry) => entry.row);
 }
