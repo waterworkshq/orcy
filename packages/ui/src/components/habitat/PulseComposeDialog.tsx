@@ -197,7 +197,7 @@ export function PulseComposeDialog({ missionId, open, onClose }: PulseComposeDia
               type="button"
               variant="ghost"
               onClick={onClose}
-              disabled={mutation.isPending}
+              disabled={ownPending}
             >
               Cancel
             </Button>

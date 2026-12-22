@@ -303,11 +303,15 @@ describe("MissionCommunicationBoard", () => {
       expect(subjectInput()).toHaveValue("New draft");
     });
 
-    it("stays dismissible while an earlier request is pending", async () => {
+    it.each([
+      ["Cancel", () => fireEvent.click(screen.getByRole("button", { name: "Cancel" }))],
+      ["Escape", closeComposer],
+    ])("closes a reopened composer by %s while an earlier request is pending, without sending a second request", async (_, dismiss) => {
       await startEarlierPost();
       closeComposer();
       reopenWithDraft("New draft");
-      closeComposer();
+      expect(subjectInput()).toHaveValue("New draft");
+      dismiss();
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
       expect(postPulse).toHaveBeenCalledTimes(1);
     });
