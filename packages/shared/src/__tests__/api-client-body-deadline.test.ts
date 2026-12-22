@@ -3,7 +3,8 @@ import { once } from 'node:events';
 import { expect, it } from 'vitest';
 import { ApiClientError, createApiClient } from '../api-client.js';
 
-it('aborts a slow successful write acknowledgement without replaying it', async () => {
+// A body deadline must stay a 408 for a non-replayable write too, not become an unreadable body.
+it.each([undefined, 'safe-methods'] as const)('aborts a slow successful write acknowledgement without replaying it (%s)', async (replayPolicy) => {
   let attempts = 0;
   let closed = false;
   const server = createServer((_req, res) => {
@@ -18,7 +19,7 @@ it('aborts a slow successful write acknowledgement without replaying it', async 
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('missing address');
   try {
-    const client = createApiClient({ baseUrl: `http://127.0.0.1:${address.port}`, timeoutMs: 80, maxRetries: 2, baseDelay: 1 });
+    const client = createApiClient({ baseUrl: `http://127.0.0.1:${address.port}`, timeoutMs: 80, maxRetries: 2, baseDelay: 1, replayPolicy });
     const result = await client.post('/write', { synthetic: true }).then(() => 'success', (error: unknown) => error);
     expect(result).toBeInstanceOf(ApiClientError);
     expect((result as ApiClientError).status).toBe(408);

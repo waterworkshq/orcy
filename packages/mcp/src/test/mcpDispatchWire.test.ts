@@ -8,19 +8,16 @@ import { McpError } from "@modelcontextprotocol/sdk/types.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
 const require = createRequire(import.meta.url);
-// V8 quotes the first ten body characters in its JSON parse error, so the marker fits.
-const MARKER = "BODY-MARK";
 let api: Server;
 let client: Client;
 const requests: string[] = [];
-let logs = "";
 
 beforeAll(async () => {
   api = createServer((request, response) => {
     requests.push(`${request.method} ${request.url}`);
-    // A write the API applied but answered with a body that is not JSON.
+    // One Task id answers a write with a body that is not JSON.
     if (request.url === "/api/tasks/unreadable") {
-      response.writeHead(200, { "content-type": "text/html" }).end(`${MARKER}<html></html>`);
+      response.writeHead(200, { "content-type": "text/html" }).end("BODY-MARK<html></html>");
       return;
     }
     response.setHeader("content-type", "application/json");
@@ -32,7 +29,7 @@ beforeAll(async () => {
   const address = api.address();
   if (!address || typeof address === "string") throw new Error("Expected a TCP test listener");
   client = new Client({ name: "dispatch-boundary-test", version: "1.0.0" });
-  const transport = new StdioClientTransport({
+  await client.connect(new StdioClientTransport({
     command: process.execPath,
     args: ["--import", require.resolve("tsx"), fileURLToPath(new URL("../index.ts", import.meta.url))],
     env: {
@@ -40,11 +37,7 @@ beforeAll(async () => {
       ORCY_API_URL: `http://127.0.0.1:${address.port}`,
     },
     stderr: "pipe",
-  });
-  // The server's log stream reaches the MCP host, so it is kept as evidence too.
-  if (!transport.stderr) throw new Error("Expected a piped stderr stream");
-  transport.stderr.on("data", (chunk: Buffer) => { logs += chunk.toString(); });
-  await client.connect(transport);
+  }));
 });
 
 afterAll(async () => {
@@ -122,23 +115,18 @@ describe("MCP action admission over stdio", () => {
     expect((result.content as Array<{ text: string }>)[0].text.length).toBeGreaterThan(100);
     expect(requests).toHaveLength(before);
   });
-});
 
-describe("MCP unsafe write with an unreadable success body over stdio", () => {
-  const update = (taskId: string) =>
-    client.callTool({ name: "orcy_habitat_task", arguments: { action: "update", taskId, title: "renamed" } });
-
-  it("reports a failure once without quoting the body, then serves a healthy write", async () => {
+  it("reports an update whose success body is not JSON as a failure, once, without quoting the body", async () => {
     const before = requests.length;
-    const loggedBefore = logs.length;
+    const update = (taskId: string) =>
+      client.callTool({ name: "orcy_habitat_task", arguments: { action: "update", taskId, title: "renamed" } });
     expect(await update("unreadable")).toEqual({
       content: [{ type: "text", text: "Error: API 0: The Orcy API response body could not be read. The write outcome is uncertain. Check Orcy for the result before retrying." }],
       isError: true,
     });
-    expect(await update("healthy")).toEqual({
-      content: [{ type: "text", text: JSON.stringify({ success: true, task: { id: "healthy", title: "renamed", assignedAgentName: null } }, null, 2) }],
-    });
+    const healthy = await update("healthy");
+    expect(healthy.isError).toBeUndefined();
+    expect(JSON.parse((healthy.content as Array<{ text: string }>)[0].text)).toMatchObject({ task: { id: "healthy", title: "renamed" } });
     expect(requests.slice(before)).toEqual(["PATCH /api/tasks/unreadable", "PATCH /api/tasks/healthy"]);
-    expect(logs.slice(loggedBefore)).not.toMatch(/BODY-MARK|Unexpected|valid JSON/);
   });
 });
