@@ -349,6 +349,10 @@ describe("production route surface characterization", () => {
     uiDir = await mkdtemp(path.join(tmpdir(), "route-char-ui-"));
     await writeFile(path.join(uiDir, "index.html"), "<html>char-ui</html>", "utf8");
     await writeFile(path.join(uiDir, "asset.txt"), "asset", "utf8");
+    // Dot-prefixed files sit in the installed UI too; a request probe below proves they are never served.
+    await mkdir(path.join(uiDir, "assets"));
+    await writeFile(path.join(uiDir, ".env"), "DOTFILE_MUST_NOT_BE_SERVED", "utf8");
+    await writeFile(path.join(uiDir, "assets", ".env"), "DOTFILE_MUST_NOT_BE_SERVED", "utf8");
     process.env.ORCY_UI_PATH = uiDir;
     pluginManager.resetPlugins();
     uiInstalled = await buildObservedApp({});
@@ -1199,6 +1203,17 @@ describe("production route surface characterization", () => {
       const res = await uiInstalled.app.inject({ method: "GET", url: "/app/" });
       expect(res.statusCode).toBe(200);
       expect(res.body).toContain("char-ui");
+    });
+
+    it("UI-installed mode never serves a dot-prefixed file from the UI directory", async () => {
+      // The installed UI lives under the user's home; a stray `.env` there must
+      // answer with the SPA index like any other unknown path, never with the file.
+      for (const url of ["/app/.env", "/app/assets/.env"]) {
+        const res = await uiInstalled.app.inject({ method: "GET", url });
+        expect(res.statusCode, url).toBe(200);
+        expect(res.headers["content-type"], url).toContain("text/html");
+        expect(res.body, url).toBe("<html>char-ui</html>");
+      }
     });
 
     it("local API requires authentication and serves with a valid human token", async () => {
