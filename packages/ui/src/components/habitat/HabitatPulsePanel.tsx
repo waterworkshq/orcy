@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, Plus, Loader2 } from "lucide-react";
 import { api } from "../../api/index.js";
 import { queryKeys } from "../../lib/queryKeys.js";
+import { notify } from "../../lib/toast.js";
 import { PulseFilterBar } from "./PulseFilterBar.js";
 import { PulseSignalCard } from "./PulseSignalCard.js";
 import { SIGNAL_LABELS, SIGNAL_COLORS, SIGNAL_TYPES } from "../../lib/signalConfig.js";
@@ -185,6 +186,8 @@ function HabitatPulseComposeDialog({
   const [error, setError] = useState<string | null>(null);
   const sessionRef = React.useRef(0);
   const submittedSessionRef = React.useRef<number | null>(null);
+  const openRef = React.useRef(open);
+  openRef.current = open;
   const [, countSession] = React.useReducer((n: number) => n + 1, 0);
 
   React.useEffect(() => {
@@ -208,8 +211,10 @@ function HabitatPulseComposeDialog({
       }
     },
     onError: (err: Error) => {
-      if (submittedSessionRef.current === sessionRef.current) {
+      if (submittedSessionRef.current === sessionRef.current && openRef.current) {
         setError(err.message || "Failed to post signal");
+      } else {
+        notify.error("An earlier Habitat signal failed to post.");
       }
     },
   });
