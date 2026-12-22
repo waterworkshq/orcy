@@ -1007,8 +1007,8 @@ describe('Documentation validation', () => {
     const devApiDb = scriptDatabase('dev:api');
     /** `path` as a regular-expression source that matches exactly that text. */
     const asRegExp = (path: string): string => path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    /** True when `path` appears as a whole name, not as the tail of a longer path (so a path derived too short does not pass). */
-    const namesExactly = (doc: string, path: string): boolean => new RegExp(`(?<![/\\w.-])${asRegExp(path)}(?![/\\w-])`).test(doc);
+    /** True when `path` appears as a whole name, not as the tail of a longer path or the stem of a dot-suffixed name such as `orcy.db.backup-...` (so a path derived too short does not pass). */
+    const namesExactly = (doc: string, path: string): boolean => new RegExp(`(?<![/\\w.-])${asRegExp(path)}(?![/\\w-]|\\.\\w)`).test(doc);
     /** True when one paragraph names `pnpm <script>` together with two files: the statement that two scripts do not share a database. */
     const paragraphNamesBoth = (doc: string, script: string, first: string, second: string): boolean =>
       doc.split(/\r?\n\s*\r?\n/).some((paragraph) => paragraph.includes(`\`pnpm ${script}\``) && namesExactly(paragraph, first) && namesExactly(paragraph, second));
@@ -1063,6 +1063,9 @@ describe('Documentation validation', () => {
       expect(namesExactly('rm packages/api/orcy-dev.db', 'orcy-dev.db')).toBe(false);
       // A derived path is matched as text, metacharacters included.
       expect(namesExactly(`opens ${devApiDb}+old`, `${devApiDb}+old`)).toBe(true);
+      // A dot-suffixed name (a backup such as `orcy.db.backup-…`) is not the path; a sentence-final period is.
+      expect(namesExactly(`backup of ${installedDb}.backup-2026-12-22`, installedDb)).toBe(false);
+      expect(namesExactly(`delete ${installedDb}. Then restart.`, installedDb)).toBe(true);
     });
 
     it('spells derived paths with "/" on every platform', () => {
