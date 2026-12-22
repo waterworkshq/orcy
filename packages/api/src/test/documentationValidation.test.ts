@@ -439,7 +439,8 @@ describe('Documentation validation', () => {
     const documentedFields = new Map(rows.map((row) => [row.type, fieldsOf(row.data)]));
     // Every member of the shared union, read from its source, plus the route-written `connected` frame.
     const union = readRootFile('packages/shared/src/types/events.ts').split('export type SSEEvent =')[1]?.split('\nexport ')[0] ?? '';
-    const EXPECTED = [...new Set(Array.from(union.matchAll(/type:\s*"([^"]+)"/g), (match) => match[1])), 'connected'];
+    const UNION = [...new Set(Array.from(union.matchAll(/type:\s*"([^"]+)"/g), (match) => match[1]))];
+    const EXPECTED = [...UNION, 'connected'];
     // Named-type rows state the public shape name instead of inline fields.
     const NAMED: Record<string, string> = {
       'mission.created': 'Mission', 'mission.updated': 'Mission', 'task.created': 'Task', 'task.updated': 'Task',
@@ -457,8 +458,22 @@ describe('Documentation validation', () => {
       'scheduled_task.executed': ['scheduleId', 'missionId?'],
       'code_evidence.updated': ['targetType', 'targetId', 'evidenceLinkId', 'changeKind'],
       'webhook.delivery_failed': ['habitatId', 'endpointId', 'endpointUrl', 'error'],
+      // The wiki and presence publishers cast to `SSEEvent`, so the compiler
+      // cannot tie their payloads to the declaration; their call sites are pinned.
+      'wiki_page_created': ['pageId', 'habitatId', 'title', 'status', 'parentId'],
+      'wiki_page_updated': ['pageId', 'habitatId', 'title', 'versionNumber', 'status'],
+      'wiki_page_deleted': ['pageId', 'habitatId', 'parentId'],
+      'wiki_coverage_changed': ['habitatId', 'watermark', 'markerType'],
+      'presence.joined': ['habitatId', 'presence'],
+      'presence.left': ['habitatId', 'sessionId'],
+      'presence.refresh': ['habitatId', 'presence'],
+      'presence.summary': ['habitatId', 'viewers'],
     };
-    const PUBLISHER_LITERALS: Array<[string, string, string]> = [
+    const WIKI = 'packages/api/src/services/wikiService.ts';
+    const PRESENCE = 'packages/api/src/sse/presence.ts';
+    // [event, publisher file, literal, times the literal must occur]. Every
+    // publishing call site of an explicit row is listed; identical sites are counted.
+    const PUBLISHER_LITERALS: Array<[string, string, string, number?]> = [
       ['connected', 'packages/api/src/routes/sse.ts', 'data: { habitatId }'],
       ['anomaly.detected', 'packages/api/src/services/anomalyService.ts', 'data: { ...anomaly, habitatId, detectedAt: now }'],
       ['scheduled_task.executed', 'packages/api/src/services/scheduledTaskService.ts', 'data: { scheduleId: schedule.id, ...(projection.missionId ? { missionId: projection.missionId } : {}) }'],
@@ -468,6 +483,17 @@ describe('Documentation validation', () => {
       ['code_evidence.updated', 'packages/api/src/routes/codeEvidence/missionRoutes.ts', 'data: {\n          targetType: "mission",\n          targetId: mission.id,\n          evidenceLinkId: "",\n          changeKind: "not_applicable",\n        }'],
       ['code_evidence.updated', 'packages/api/src/routes/codeEvidence/missionRoutes.ts', 'data: {\n          targetType: "mission",\n          targetId: mission.id,\n          evidenceLinkId: "",\n          changeKind: "verified",\n        }'],
       ['webhook.delivery_failed', 'packages/api/src/services/compactRemoteWebhookDispatcher.ts', 'data: {\n        habitatId,\n        endpointId: endpoint.id,\n        endpointUrl: endpoint.url,\n        error,\n      }'],
+      ['wiki_page_created', WIKI, '"wiki_page_created", {\n    pageId: page.id,\n    habitatId: page.habitatId,\n    title: page.title,\n    status: page.status,\n    parentId: page.parentId,\n  }'],
+      ['wiki_page_updated', WIKI, '"wiki_page_updated", {\n    pageId: updated.id,\n    habitatId: updated.habitatId,\n    title: updated.title,\n    versionNumber: updated.currentVersionNumber,\n    status: updated.status,\n  }', 2],
+      ['wiki_page_deleted', WIKI, '"wiki_page_deleted", {\n    pageId: page.id,\n    habitatId: page.habitatId,\n    parentId: page.parentId,\n  }'],
+      ['wiki_coverage_changed', WIKI, '"wiki_coverage_changed", {\n      habitatId,\n      watermark: wikiCoverageRepo.getWatermark(habitatId),\n      markerType: "page",\n    }'],
+      ['wiki_coverage_changed', WIKI, '"wiki_coverage_changed", {\n      habitatId: updated.habitatId,\n      watermark: wikiCoverageRepo.getWatermark(updated.habitatId),\n      markerType: isPublishing ? "page" : "no_update_needed",\n    }'],
+      ['wiki_coverage_changed', WIKI, '"wiki_coverage_changed", {\n      habitatId: page.habitatId,\n      watermark: wikiCoverageRepo.getWatermark(page.habitatId),\n      markerType: "no_update_needed",\n    }'],
+      ['wiki_coverage_changed', WIKI, '"wiki_coverage_changed", {\n    habitatId,\n    watermark: wikiCoverageRepo.getWatermark(habitatId),\n    markerType: "no_update_needed",\n  }'],
+      ['presence.summary', PRESENCE, "type: 'presence.summary', data: { habitatId, viewers }"],
+      ['presence.joined', PRESENCE, "type: 'presence.joined', data: { habitatId, presence: newEntry }"],
+      ['presence.left', PRESENCE, "type: 'presence.left', data: { habitatId, sessionId }", 2],
+      ['presence.refresh', PRESENCE, "type: 'presence.refresh', data: { habitatId, presence: entry }"],
     ];
     const EMITTER_ACTIONS = [
       'claimed', 'submitted', 'approved', 'completed', 'rejected', 'released', 'failed', 'delegated', 'deleted',
@@ -501,14 +527,29 @@ describe('Documentation validation', () => {
         return match ? `${match[1]}${match[2] ?? ''}` : '';
       })
       .filter(Boolean);
+    // A type declared with an inline block in a sibling file, as `Anomaly` is in `data: Anomaly & { … }`.
+    function importedFields(name: string): string[] {
+      const dir = resolve(ROOT_DIR, 'packages/shared/src/types');
+      for (const file of readdirSync(dir)) {
+        const src = readFileSync(resolve(dir, file), 'utf-8');
+        const at = src.search(new RegExp(`export (?:interface|type) ${name}\\s*=?\\s*\\{`));
+        const block = at < 0 ? null : captureBlock(src, src.indexOf('{', at));
+        if (block !== null) return topFieldNames(block);
+      }
+      return [];
+    }
+    // Inline fields of the member's `data`, preceded by the fields of a named
+    // type it is intersected with; null when `data` names a type without one.
     function sharedFields(event: string): string[] | null {
       const src = readRootFile('packages/shared/src/types/events.ts');
       const at = src.indexOf(`"${event}"`);
       const dataAt = at < 0 ? -1 : src.indexOf('data:', at);
-      const open = dataAt >= 0 && /^\s*\{/.test(src.slice(dataAt + 5)) ? src.indexOf('{', dataAt) : -1;
+      const data = src.slice(dataAt + 5);
+      const named = /^\s*(\w+)\s*&\s*\{/.exec(data);
+      const open = dataAt >= 0 && (named || /^\s*\{/.test(data)) ? src.indexOf('{', dataAt) : -1;
       if (open < 0) return null;
       const block = captureBlock(src, open);
-      return block === null ? null : topFieldNames(block);
+      return block === null ? null : [...(named ? importedFields(named[1]) : []), ...topFieldNames(block)];
     }
     const sameFields = (a: readonly string[] | null, b: readonly string[] | null): boolean =>
       a !== null && b !== null && a.length === b.length && a.every((v, i) => v === b[i]);
@@ -529,8 +570,12 @@ describe('Documentation validation', () => {
           if (!sameFields(documentedFields.get(row.type) ?? null, EXPLICIT_FIELDS[row.type])) errors.push(`${row.type}: fields ${JSON.stringify(documentedFields.get(row.type) ?? null)} != publisher fields ${JSON.stringify(EXPLICIT_FIELDS[row.type])}`);
           // Order- and optionality-blind: the publisher fixes the wire, so the
           // declaration only has to keep every documented field.
-          const declared = (sharedFields(row.type) ?? []).map((field) => field.replace(/\?$/, ''));
-          if (declared.length) {
+          const declaredFields = sharedFields(row.type);
+          const declared = (declaredFields ?? []).map((field) => field.replace(/\?$/, ''));
+          if (!declared.length) {
+            // Only a row outside the union (`connected`) has no declaration to read.
+            if (UNION.includes(row.type)) errors.push(`${row.type}: in the shared union but no declaration fields were parsed`);
+          } else {
             for (const field of documentedFields.get(row.type) ?? []) {
               if (!declared.includes(field.replace(/\?$/, ''))) errors.push(`${row.type}: documented field ${field} is absent from the shared declaration`);
             }
@@ -541,8 +586,9 @@ describe('Documentation validation', () => {
         }
         if (NO_PUBLISHER.includes(row.type) && !/no current publisher/i.test(row.text)) errors.push(`${row.type}: no-publisher mark missing`);
       }
-      for (const [event, file, literal] of PUBLISHER_LITERALS) {
-        if (!readRootFile(file).includes(literal)) errors.push(`${event}: publisher literal in ${file} no longer matches the documented row`);
+      for (const [event, file, literal, times = 1] of PUBLISHER_LITERALS) {
+        const seen = readRootFile(file).split(literal).length - 1;
+        if (seen !== times) errors.push(`${event}: publisher literal in ${file} occurs ${seen} times, expected ${times}`);
       }
       expect(topFieldNames('a: string; nested: { x: string; y: number }; b: string; c ?: string'), 'nested members are not top-level fields').toEqual(['a', 'nested', 'b', 'c?']);
       expect(errors).toEqual([]);

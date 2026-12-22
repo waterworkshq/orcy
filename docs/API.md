@@ -7748,7 +7748,7 @@ Everything else is suppressed, including **Task and Mission deletion** (`task.de
 | `extraction.finding_proposed` | `{ habitatId, findingId, findingType }` | A completed extraction run proposed a finding |
 | `extraction.decision_changed` | `{ habitatId, findingId, decision }` | The review decision on an extracted finding changed |
 | `extraction.finding_withdrawn` | `{ habitatId, findingId }` | An extracted finding was withdrawn |
-| `webhook.delivery_failed` | `{ habitatId, endpointId, endpointUrl, error }` | A remote webhook delivery failed; `endpointId` is always present on the wire, although the shared declaration marks it optional |
+| `webhook.delivery_failed` | `{ habitatId, endpointId, endpointUrl, error }` | A remote webhook delivery failed; `endpointId` is always present on the wire, although the shared declaration marks it optional. The event reaches every local subscriber of the Habitat, so `endpointUrl` (the registered endpoint's full URL) and the delivery error text are exposed to all of them, not only to operators. This is a known exposure, tracked in #1095 |
 | `presence.joined` | `{ habitatId, presence }` | A human session started viewing the Habitat; `presence` is the joining session's `PresenceEntry` |
 | `presence.left` | `{ habitatId, sessionId }` | A human session left the Habitat or its presence expired |
 | `presence.refresh` | `{ habitatId, presence }` | A viewing session changed the Task it is viewing, or cleared it |
