@@ -127,7 +127,7 @@ export function getInsightsByHabitat(
     .select()
     .from(projectInsights)
     .where(where)
-    .orderBy(desc(projectInsights.promotedAt))
+    .orderBy(desc(projectInsights.promotedAt), desc(projectInsights.id))
     .limit(limit)
     .offset(offset)
     .all();
@@ -249,7 +249,7 @@ export function getRelevantInsights(
     .select()
     .from(projectInsights)
     .where(where)
-    .orderBy(sql`rowid`)
+    .orderBy(desc(projectInsights.promotedAt), desc(projectInsights.id))
     .limit(limit)
     .offset(offset)
     .all();

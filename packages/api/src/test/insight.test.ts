@@ -273,6 +273,17 @@ describe("GET /habitats/:habitatId/insights", () => {
       filterRow("a-finding", "finding", true, 1), filterRow("a-question", "question", true, 2),
       filterRow("i-finding", "finding", false, 3), filterRow("i-question", "question", false, 4),
     ]).run();
+    getDb().insert(habitats).values([{ id: "h-877", name: "H877" }, { id: "h-tie", name: "HTie" }]).run();
+    const orderedRow = (id: string, habitatId: string, tag: string, minute: number) => ({
+      id, habitatId, signalType: "finding", subject: id, body: "", relevanceTags: [tag], promotedBy: "u-paging",
+      promotedAt: new Date(Date.UTC(2026, 1, 1, 0, minute)).toISOString(), isActive: true,
+    });
+    getDb().insert(projectInsights).values([
+      orderedRow("r2", "h-877", "t877", 1), orderedRow("r6", "h-877", "t877", 4), orderedRow("r3", "h-877", "t877", 1),
+      orderedRow("r1", "h-877", "t877", 0), orderedRow("r5", "h-877", "t877", 3), orderedRow("r4", "h-877", "t877", 2),
+      orderedRow("e3", "h-tie", "tie", 10), orderedRow("e1", "h-tie", "tie", 10), orderedRow("e5", "h-tie", "tie", 10),
+      orderedRow("e2", "h-tie", "tie", 10), orderedRow("e4", "h-tie", "tie", 10),
+    ]).run();
     tagIds = rows60.map((r) => r.id);
     plainIds = tagIds.toReversed();
     app = await createHttpApplication({ logger: false });
@@ -308,12 +319,33 @@ describe("GET /habitats/:habitatId/insights", () => {
 
   it("preserves default limits (50 plain, 5 with tags) and full total on 60 insights", async () => {
     await expectPage("h-60/insights", plainIds.slice(0, 50), 60);
-    await expectPage("h-60/insights?tags=t60", tagIds.slice(0, 5), 60);
+    await expectPage("h-60/insights?tags=t60", plainIds.slice(0, 5), 60);
   });
 
-  it("applies valid limit and offset in existing order with full total on both branches", async () => {
-    await expectPage("h-60/insights?tags=t60&limit=5&offset=55", tagIds.slice(55, 60), 60);
+  it("applies valid limit and offset in total order with full total on both branches", async () => {
+    await expectPage("h-60/insights?tags=t60&limit=5&offset=55", plainIds.slice(55, 60), 60);
     await expectPage("h-60/insights?limit=7&offset=10", plainIds.slice(10, 17), 60);
+  });
+
+  it("returns the same newest-first order on plain and tag-filtered lists", async () => {
+    const plain = await get("h-877/insights?limit=6");
+    const tags = await get("h-877/insights?tags=t877&limit=6");
+    expect(plain.json().items.map((r: { id: string }) => r.id)).toEqual(["r6", "r5", "r4", "r3", "r2", "r1"]);
+    expect(tags.json().items).toEqual(plain.json().items);
+    expect([plain.json().total, tags.json().total]).toEqual([6, 6]);
+  });
+
+  it("pages equal-promotedAt rows by id DESC on both branches", async () => {
+    const expected = ["e5", "e4", "e3", "e2", "e1"];
+    for (const prefix of ["", "tags=tie&"]) {
+      const pages = await Promise.all(
+        [0, 2, 4].map((offset) => get(`h-tie/insights?${prefix}limit=2&offset=${offset}`)),
+      );
+      for (const page of pages) expect([page.statusCode, page.json().total]).toEqual([200, 5]);
+      const ids = pages.flatMap((page) => page.json().items.map((r: { id: string }) => r.id));
+      expect(ids, prefix).toEqual(expected);
+      expect(new Set(ids).size, prefix).toBe(5);
+    }
   });
 
   it.each(["tags=a&tags=b", "tags=t60&tags=t60"])("rejects repeated %s on both prefixes", async (q) => {
@@ -362,7 +394,7 @@ describe("GET /habitats/:habitatId/insights", () => {
   });
 
   it("splits comma-separated tags and rejects more than 100", async () => {
-    await expectPage("h-60/insights?tags=none,t60", tagIds.slice(0, 5), 60);
+    await expectPage("h-60/insights?tags=none,t60", plainIds.slice(0, 5), 60);
     const tags = (n: number) => Array.from({ length: n }, (_, i) => `t${i}`).join(",");
     expect((await get(`h-60/insights?tags=${tags(100)}`)).statusCode).toBe(200);
     const res = await get(`h-60/insights?tags=${tags(101)}`);
