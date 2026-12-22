@@ -32,6 +32,9 @@ const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_RETRIES = 3;
 const DEFAULT_BASE_DELAY = 1_000;
 const DEFAULT_MAX_DELAY = 30_000;
+// Public text for a non-replayable request whose successful response body could not be read.
+const UNREADABLE_BODY =
+  "The Orcy API response body could not be read. The write outcome is uncertain. Check Orcy for the result before retrying.";
 
 const CONNECT_FAILURE_CODES = new Set([
   "ECONNREFUSED",
@@ -180,9 +183,10 @@ export function createApiClient(config: ApiClientConfig): ApiClient {
           if (controller.signal.aborted && err instanceof DOMException && err.name === "AbortError") {
             throw err;
           }
-          if (!canReplay && err instanceof TypeError) {
+          if (!canReplay) {
             // The write received a successful status, but its body could not be read.
-            const error = new ApiClientError(0, err.message);
+            // The raw error may quote the body, so it stays on `cause`.
+            const error = new ApiClientError(0, UNREADABLE_BODY);
             error.cause = err;
             error.outcomeUncertain = true;
             throw error;

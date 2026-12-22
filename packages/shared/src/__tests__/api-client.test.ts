@@ -274,5 +274,71 @@ describe('createApiClient', () => {
         headers: expect.objectContaining({ 'Idempotency-Key': 'original', 'Content-Type': 'application/json' }),
       }));
     });
+
+    describe('unreadable successful body', () => {
+      const safe = () => createApiClient({ ...config, replayPolicy: 'safe-methods' });
+      // V8 quotes the first ten body characters in its JSON parse error, so the marker fits.
+      const MARKER = 'BODY-MARK';
+      const uncertain = 'API 0: The Orcy API response body could not be read. The write outcome is uncertain. Check Orcy for the result before retrying.';
+      const shapes = [
+        ['HTML', SyntaxError, () => new Response(`${MARKER}<html></html>`, { status: 200, headers: { 'content-type': 'text/html' } })],
+        ['invalid JSON', SyntaxError, () => new Response(`{"title":"${MARKER}"`, { status: 200 })],
+        ['empty', SyntaxError, () => new Response(null, { status: 200 })],
+        ['truncated', TypeError, () => new Response(new ReadableStream({
+          start: (controller) => {
+            controller.enqueue(new TextEncoder().encode(`{"title":"${MARKER}`));
+            controller.error(new TypeError('terminated'));
+          },
+        }), { status: 200 })],
+      ] as const;
+
+      it.each(shapes)('reports one uncertain write for a non-replayable 2xx body that is %s', async (_shape, raw, respond) => {
+        const mockFetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(respond());
+        const result = await safe().post('/write', { title: 'synthetic' }).catch((error: unknown) => error);
+        expect(mockFetch).toHaveBeenCalledTimes(1);
+        expect(result).toMatchObject({ status: 0, message: uncertain, outcomeUncertain: true });
+        expect((result as ApiClientError).cause).toBeInstanceOf(raw);
+        // The raw error stays on `cause`; no serialized view of the error quotes it.
+        expect(JSON.stringify(result)).not.toMatch(/BODY-MARK|Unexpected|JSON at position|terminated/);
+      });
+
+      it.each([
+        ['a safe read', () => safe().get('/write')],
+        ['a no-policy client', () => createApiClient(config).post('/write', {})],
+        ['an explicit replay-safe write', () => safe().request('POST', '/write', { body: {}, replayPolicy: 'replay-safe' })],
+      ] as const)('keeps every raw body error for %s, without a retry', async (_caller, send) => {
+        for (const [shape, raw, respond] of shapes) {
+          vi.restoreAllMocks();
+          const mockFetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(respond());
+          const result = await send().catch((error: unknown) => error);
+          expect(result, shape).toBeInstanceOf(raw);
+          expect(result, shape).not.toBeInstanceOf(ApiClientError);
+          expect(mockFetch, shape).toHaveBeenCalledTimes(1);
+          // Control: the raw error does quote the body that the uncertain write withholds.
+          if (shape === 'HTML') expect((result as SyntaxError).message).toContain(MARKER);
+        }
+      });
+
+      it.each([
+        ['valid JSON', () => new Response('{"ok":true}', { status: 200 }), { ok: true }],
+        ['204', () => new Response(null, { status: 204 }), undefined],
+        ['an explicit zero length', () => new Response(null, { status: 200, headers: { 'content-length': '0' } }), undefined],
+      ] as const)('resolves %s for a non-replayable write', async (_shape, respond, value) => {
+        const mockFetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(respond());
+        await expect(safe().post('/write', {})).resolves.toEqual(value);
+        expect(mockFetch).toHaveBeenCalledTimes(1);
+      });
+
+      it('keeps a body deadline a 408 rather than an unreadable body', async () => {
+        const stalled = (signal: AbortSignal | null | undefined) => new Response(new ReadableStream({
+          start: (controller) => signal?.addEventListener('abort', () => controller.error(new DOMException('The operation was aborted', 'AbortError'))),
+        }), { status: 200 });
+        const mockFetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => stalled(init?.signal));
+        const result = await createApiClient({ ...config, replayPolicy: 'safe-methods', timeoutMs: 30 })
+          .post('/write', {}).catch((error: unknown) => error);
+        expect(result).toMatchObject({ status: 408, outcomeUncertain: true });
+        expect(mockFetch).toHaveBeenCalledTimes(1);
+      });
+    });
   });
 });
