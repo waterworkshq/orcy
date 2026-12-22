@@ -228,12 +228,13 @@ function prepareLegacyLedgerDatabase(db: Database.Database): void {
  * plus captured stdout/stderr on failure. Cleanup on every path awaits both
  * the observed exit and close (bounded, explicit failure on timeout). The
  * caller owns temp-file cleanup. Resolves with the captured stdout/stderr so
- * callers can assert on what the process logged.
+ * callers can assert on what the process logged. A probe receives the base URL
+ * and a reader for the output captured so far.
  */
 async function launchAndWaitForHealth(
   entrypoint: string,
   env: NodeJS.ProcessEnv,
-  probes?: (baseUrl: string) => Promise<void>,
+  probes?: (baseUrl: string, output: () => string) => Promise<void>,
 ): Promise<{ stdout: string; stderr: string }> {
   const port = parseInt(env.PORT!, 10);
   const child = spawn(process.execPath, [entrypoint], {
@@ -311,7 +312,7 @@ async function launchAndWaitForHealth(
     }
 
     if (probes) {
-      await probes(`http://127.0.0.1:${port}`);
+      await probes(`http://127.0.0.1:${port}`, () => stdout + stderr);
     }
 
     // Shutdown receipt, from the single spawn-time exit observation. The
@@ -446,6 +447,57 @@ describe("F1 — ESM-safe compiled API startup", () => {
           HOME: tempDir,
           LOG_LEVEL: "error",
         });
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    }, 120_000);
+  });
+
+  // The default logger sends every line through pino-pretty outside production
+  // (`productionLogger` in src/httpApp.ts). No other case starts the compiled API
+  // that way, so this pins the transport: a logger whose transport cannot start
+  // prints no such line.
+  describe("development logger", () => {
+    it("prints the application's own lines through pino-pretty outside production", async () => {
+      const tempDir = join(tmpdir(), `orcy-f1-devlog-${process.pid}-${Date.now()}`);
+      mkdirSync(tempDir, { recursive: true });
+
+      try {
+        const dbPath = join(tempDir, "smoke.db");
+        const port = await getFreePort();
+        writeSqliteFixture(dbPath, prepareCurrentSchemaDatabase);
+
+        // pino-pretty colourises these lines; the escape sequences are dropped before comparing.
+        const escapeSequences = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g");
+        const listening = new RegExp(
+          `\\[\\d{2}:\\d{2}:\\d{2}\\.\\d{3}\\] INFO \\(\\d+\\): Server listening at http://127\\.0\\.0\\.1:${port}`,
+        );
+
+        const { stdout, stderr } = await launchAndWaitForHealth(
+          compiledApi.entrypoint,
+          {
+            ...process.env,
+            NODE_ENV: "development",
+            DB_PATH: dbPath,
+            PORT: String(port),
+            HOST: "127.0.0.1",
+            JWT_SECRET: STRONG_JWT,
+            ORCY_REGISTRATION_TOKEN: "f1-smoke-test-only-token",
+            HOME: tempDir,
+            LOG_LEVEL: "info",
+          },
+          // pino-pretty writes from a worker thread, so the line can still be in flight when /health
+          // answers, and a line in flight dies with the process. Wait for it instead of guessing a delay.
+          async (_baseUrl, output) => {
+            const deadline = Date.now() + 10_000;
+            while (!listening.test(output().replace(escapeSequences, "")) && Date.now() < deadline) {
+              await new Promise((resolve) => setTimeout(resolve, 50));
+            }
+          },
+        );
+        const plain = (stdout + stderr).replace(escapeSequences, "");
+        expect(plain).toMatch(listening);
+        expect(plain).not.toContain('"msg":"Server listening');
       } finally {
         rmSync(tempDir, { recursive: true, force: true });
       }
