@@ -185,9 +185,8 @@ export function createApiClient(config: ApiClientConfig): ApiClient {
           }
           if (!canReplay) {
             // The write received a successful status, but its body could not be read.
-            // The raw error may quote the body, so it stays on `cause`.
+            // The raw error may quote the body, so nothing of it is kept.
             const error = new ApiClientError(0, UNREADABLE_BODY);
-            error.cause = err;
             error.outcomeUncertain = true;
             throw error;
           }

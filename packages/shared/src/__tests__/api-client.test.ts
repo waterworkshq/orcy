@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { inspect } from 'node:util';
 import { createApiClient, ApiClientError, type RequestOptions } from '../api-client.js';
 
 const BASE_URL = 'http://localhost:9999';
@@ -292,14 +293,15 @@ describe('createApiClient', () => {
         }), { status: 200 })],
       ] as const;
 
-      it.each(shapes)('reports one uncertain write for a non-replayable 2xx body that is %s', async (_shape, raw, respond) => {
+      it.each(shapes)('reports one uncertain write for a non-replayable 2xx body that is %s', async (_shape, _raw, respond) => {
         const mockFetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(respond());
         const result = await safe().post('/write', { title: 'synthetic' }).catch((error: unknown) => error);
         expect(mockFetch).toHaveBeenCalledTimes(1);
         expect(result).toMatchObject({ status: 0, message: uncertain, outcomeUncertain: true });
-        expect((result as ApiClientError).cause).toBeInstanceOf(raw);
-        // The raw error stays on `cause`; no serialized view of the error quotes it.
-        expect(JSON.stringify(result)).not.toMatch(/BODY-MARK|Unexpected|JSON at position|terminated/);
+        // Nothing of the raw error is kept, so no serializer of the error can quote the body.
+        expect([String(result), (result as Error).stack, inspect(result), JSON.stringify(result)].join('\n'))
+          .not.toMatch(/BODY-MARK|Unexpected|JSON at position|terminated/);
+        expect(result).not.toHaveProperty('cause');
       });
 
       it.each([
