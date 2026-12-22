@@ -1,6 +1,7 @@
 import * as subtaskRepo from "../repositories/subtask.js";
 import { getTaskById, getHabitatIdForTask } from "../repositories/task.js";
 import { sseBroadcaster } from "../sse/broadcaster.js";
+import { badRequest } from "../errors.js";
 import type { SSEEvent } from "../models/index.js";
 
 /**
@@ -57,6 +58,14 @@ export function updateSubtask(
 ) {
   const existing = subtaskRepo.getSubtaskById(subtaskId);
   if (!existing || existing.taskId !== taskId) return null;
+
+  // Boolean-only completion at the trust boundary: any other supplied
+  // `completed` type would be truthiness-coerced or fault the NOT NULL
+  // column. Sibling fields keep their existing mapping unchanged.
+  const rawCompleted = (data as { completed?: unknown } | null | undefined)?.completed;
+  if (rawCompleted !== undefined && typeof rawCompleted !== "boolean") {
+    throw badRequest("completed must be a boolean");
+  }
 
   const updated = subtaskRepo.updateSubtask(taskId, subtaskId, data);
   if (!updated) return null;
