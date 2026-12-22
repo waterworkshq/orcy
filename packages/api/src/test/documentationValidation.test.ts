@@ -1167,19 +1167,27 @@ describe('Documentation validation', () => {
     // Reset-procedure guards (#1093 will revise the seed-path sentence and its expectation when script paths converge).
     // Flags may sit between the runtime/compose words and the action (`docker compose -f x down`); the match may be
     // inline, backticked, or sudo-prefixed — anywhere in the text, not only at a line start.
-    const containerStop = /(?:^|[^\w-])(?:sudo[ \t]+)?(?:docker(?:[ \t]+compose)?|docker-compose|podman(?:[ \t]+compose)?|podman-compose)(?:[ \t]+--?[\w-]+(?:=[^\s`]+|[ \t]+[^\s`]+)?)*[ \t]+(?:down|stop|restart|kill)\b/i;
+    // Space-separated flag values may not start with `-` (attached `--flag=value` values may), so each dash token parses one way and cannot backtrack combinatorially.
+    const containerStop = /(?:^|[^\w-])(?:sudo[ \t]+)?(?:docker(?:[ \t]+compose)?|docker-compose|podman(?:[ \t]+compose)?|podman-compose)(?:[ \t]+--?[\w-]+(?:=[^\s`]+|[ \t]+(?![-\s`])[^\s`]+)?)*[ \t]+(?:down|stop|restart|kill)\b/i;
     const hasContainerStop = (text: string): boolean => containerStop.test(text);
     const occursBefore = (text: string, first: string, second: string): boolean => {
       const a = text.indexOf(first);
       const b = text.indexOf(second);
       return a > -1 && b > -1 && a < b;
     };
-    /** Warning must precede the delete within the same heading subsection, so a dev warning cannot serve an installed delete in a later subsection. */
+    /** Warning must precede the delete within the same heading subsection, so a dev warning cannot serve an installed delete in a later subsection. Fenced lines are not headings: a `#` comment inside a code fence does not reset the subsection. */
     const warnedBefore = (text: string, target: string): boolean => {
-      const rm = text.search(new RegExp(`rm -f[^\\n]*${asRegExp(target)}`));
-      if (rm < 0) return false;
-      const boundary = text.lastIndexOf('\n#', rm);
-      return text.slice(boundary < 0 ? 0 : boundary, rm).includes('whole-database data loss');
+      const lines = text.split(/\r?\n/);
+      const rmLine = lines.findIndex((line) => line.includes(`rm -f ${target}`));
+      if (rmLine < 0) return false;
+      let inFence = false;
+      let boundary = 0;
+      for (let i = 0; i < rmLine; i++) {
+        if (lines[i].trimStart().startsWith('```')) inFence = !inFence;
+        else if (!inFence && /^#{1,6}\s/.test(lines[i])) boundary = i + 1;
+      }
+      const beforeOnDeleteLine = lines[rmLine].slice(0, lines[rmLine].indexOf('rm -f'));
+      return [...lines.slice(boundary, rmLine), beforeOnDeleteLine].join('\n').includes('whole-database data loss');
     };
     const sectionBetween = (doc: string, start: string, end: string): string => {
       const from = doc.indexOf(start);
@@ -1194,8 +1202,9 @@ describe('Documentation validation', () => {
       for (const stop of stops) expect(occursBefore(section, stop, `rm -f ${target}`), `${label}: ${stop} before delete`).toBe(true);
       expect(warnedBefore(section, target), `${label}: warning before delete in its subsection`).toBe(true);
       const rmLine = section.split(/\r?\n/).find((line) => line.includes(`rm -f ${target}`)) ?? '';
-      for (const sidecar of [`${target}-wal`, `${target}-shm`]) {
-        expect(rmLine.includes(sidecar), `${label}: delete line names ${sidecar}`).toBe(true);
+      const rmTokens = rmLine.split(/[\s`]+/);
+      for (const token of [target, `${target}-wal`, `${target}-shm`]) {
+        expect(rmTokens.includes(token), `${label}: delete line includes whole token ${token}`).toBe(true);
       }
       for (const restart of restarts) expect(section.slice(rm), `${label}: ${restart} after delete`).toContain(restart);
     };
@@ -1225,6 +1234,7 @@ describe('Documentation validation', () => {
       'systemctl --user stop orcy-api',
       'Stop the foreground process with Ctrl-C.',
       'If using Docker networking, ensure the host is reachable.',
+      'docker compose --alpha --bravo --charlie --delta --echo --foxtrot',
     ])('does not flag supported stop wording: %s', (line) => {
       expect(hasContainerStop(line)).toBe(false);
     });
@@ -1238,6 +1248,9 @@ describe('Documentation validation', () => {
       expect(warnedBefore(bothWarned, installedDb)).toBe(true);
       expect(warnedBefore(`rm -f ${devApiDb}\nwhole-database data loss`, devApiDb)).toBe(false);
       expect(warnedBefore(`rm -f ${devApiDb}`, devApiDb)).toBe(false);
+      // A `#` comment inside a code fence is not a heading boundary and must not hide the warning above it.
+      const fenced = `\n#### Development checkout\nwhole-database data loss\n\`\`\`bash\n# Start the API afterwards\nrm -f ${devApiDb}\n\`\`\``;
+      expect(warnedBefore(fenced, devApiDb)).toBe(true);
     });
 
     it('ordering controls: a stop after the delete does not count as before it', () => {
@@ -1250,6 +1263,9 @@ describe('Documentation validation', () => {
       expect(() => assertResetProcedure('mutant-control', onDeleteLine, ['Ctrl-C'], devApiDb, ['pnpm dev'])).not.toThrow();
       const proseOnly = `Ctrl-C\nwhole-database data loss\nrm -f ${devApiDb}\nalso mentions ${devApiDb}-wal and ${devApiDb}-shm\npnpm dev`;
       expect(() => assertResetProcedure('mutant-control', proseOnly, ['Ctrl-C'], devApiDb, ['pnpm dev'])).toThrow();
+      // A sidecar-only delete line must not pass by prefix: the main file token itself is required.
+      const sidecarOnly = `Ctrl-C\nwhole-database data loss\nrm -f ${devApiDb}-wal ${devApiDb}-shm\npnpm dev`;
+      expect(() => assertResetProcedure('mutant-control', sidecarOnly, ['Ctrl-C'], devApiDb, ['pnpm dev'])).toThrow();
     });
 
     it('reset FAQ states no Compose deployment and uses no container-runtime stop command', () => {
