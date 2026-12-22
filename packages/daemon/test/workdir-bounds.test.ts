@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, chmodSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { createWorkdir, cleanupOwnedWorkdir, removeWorkdir } from "../src/workdir.js";
+import { createWorkdir, cleanupOwnedWorkdir, removeWorkdir, WorkdirError } from "../src/workdir.js";
 
 const REAL_GIT = (process.env.PATH ?? "")
   .split(":")
@@ -163,5 +163,95 @@ describe("workdir git bounds (real child processes)", () => {
     setupRepoAndWorktree();
     useWrapper(normalDir, { GIT_FAIL_REMOVE: "1" });
     expect(removeWorkdir(worktreePath, repo, { commandMs: 300 })).toBe(false);
+  });
+
+  describe("createWorkdir recovery chain (recording wrapper)", () => {
+    function initRepo(dir: string) {
+      mkdirSync(dir, { recursive: true });
+      git(["init", "-q", "-b", "main"], dir);
+      git(["config", "user.email", "t@example.com"], dir);
+      git(["config", "user.name", "T"], dir);
+      writeFileSync(join(dir, "f.txt"), "main\n");
+      git(["add", "."], dir);
+      git(["commit", "-qm", "init"], dir);
+    }
+    function recordedCommands(): string[] {
+      return readFileSync(logPath, "utf-8").split("\n").filter(Boolean);
+    }
+    function expectValidRecoveryCommands() {
+      const invalid = recordedCommands().filter((line) => {
+        const args = line.split(" ");
+        return args.some((a) => a === "-b" || a === "-B") && args.includes("--detach");
+      });
+      expect(invalid).toEqual([]);
+    }
+    const makeClaim = () => ({
+      task: { id: TASK_ID, habitatId: "habitat1" },
+      worktreeSettings: { repoPath: repo, branchPrefix: "task/", autoCleanup: true },
+    }) as any;
+
+    it("fresh creation creates the Task branch worktree with only valid commands", () => {
+      initRepo(repo);
+      useWrapper(normalDir, {});
+
+      const result = createWorkdir(makeClaim(), undefined, { commandMs: 3000 });
+
+      expect(result).toEqual({ path: worktreePath, branch: BRANCH, worktreePath });
+      expect(existsSync(worktreePath)).toBe(true);
+      expect(git(["rev-parse", "--abbrev-ref", "HEAD"], worktreePath).trim()).toBe(BRANCH);
+      expect(git(["branch", "--list", BRANCH], repo)).toContain(BRANCH);
+      expect(recordedCommands().filter((line) => line.startsWith("worktree add"))).toHaveLength(1);
+      expectValidRecoveryCommands();
+    });
+
+    it("existing-unheld recovery checks out the exact branch and preserves its SHA", () => {
+      initRepo(repo);
+      git(["checkout", "-q", "-b", BRANCH], repo);
+      writeFileSync(join(repo, "task.txt"), "task work\n");
+      git(["add", "."], repo);
+      git(["commit", "-qm", "task commit"], repo);
+      const branchSha = git(["rev-parse", `refs/heads/${BRANCH}`], repo).trim();
+      git(["checkout", "-q", "main"], repo);
+      useWrapper(normalDir, {});
+
+      const result = createWorkdir(makeClaim(), undefined, { commandMs: 3000 });
+
+      expect(result).toEqual({ path: worktreePath, branch: BRANCH, worktreePath });
+      expect(git(["rev-parse", "--abbrev-ref", "HEAD"], worktreePath).trim()).toBe(BRANCH);
+      expect(git(["rev-parse", "HEAD"], worktreePath).trim()).toBe(branchSha);
+      expect(git(["rev-parse", `refs/heads/${BRANCH}`], repo).trim()).toBe(branchSha);
+      expectValidRecoveryCommands();
+    });
+
+    it("existing-held recovery throws WorkdirError and leaves holder, registration, and branch untouched", () => {
+      initRepo(repo);
+      writeFileSync(join(repo, "held.txt"), "held work\n");
+      git(["add", "."], repo);
+      git(["commit", "-qm", "held commit"], repo);
+      const priorPath = join(root, "prior-holder");
+      git(["worktree", "add", "-q", priorPath, "-b", BRANCH], repo);
+      const branchSha = git(["rev-parse", `refs/heads/${BRANCH}`], repo).trim();
+      const priorHead = git(["rev-parse", "HEAD"], priorPath).trim();
+      const registrationBefore = git(["worktree", "list", "--porcelain"], repo);
+      useWrapper(normalDir, {});
+
+      let thrown: unknown;
+      try {
+        createWorkdir(makeClaim(), undefined, { commandMs: 3000 });
+      } catch (err) {
+        thrown = err;
+      }
+
+      expect(thrown).toBeInstanceOf(WorkdirError);
+      expect((thrown as Error).message).toMatch(/already used by worktree/);
+      expect((thrown as Error).message).toContain(priorPath);
+      expect(existsSync(worktreePath)).toBe(false);
+      expect(existsSync(priorPath)).toBe(true);
+      expect(readFileSync(join(priorPath, "held.txt"), "utf-8")).toBe("held work\n");
+      expect(git(["rev-parse", "HEAD"], priorPath).trim()).toBe(priorHead);
+      expect(git(["rev-parse", `refs/heads/${BRANCH}`], repo).trim()).toBe(branchSha);
+      expect(git(["worktree", "list", "--porcelain"], repo)).toBe(registrationBefore);
+      expectValidRecoveryCommands();
+    });
   });
 });

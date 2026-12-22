@@ -235,12 +235,7 @@ export function createWorkdir(claim: ClaimResult, _dataDir?: string, bounds?: Wo
   }
 
   try {
-    try {
-      gitExec(["worktree", "add", worktreePath, "-b", branchName], repoPath, bounds);
-    } catch (err) {
-      if (isGitTimeout(err)) throw err;
-      gitExec(["worktree", "add", worktreePath, "-b", branchName, "--detach", "HEAD"], repoPath, bounds);
-    }
+    gitExec(["worktree", "add", worktreePath, "-b", branchName], repoPath, bounds);
   } catch (err) {
     if (isGitTimeout(err)) {
       throw new WorkdirError(`Failed to create git worktree: ${err.message}`);
