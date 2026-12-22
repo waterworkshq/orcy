@@ -33,7 +33,7 @@ program
   .command("doctor")
   .description("Verify installation health")
   .action(async () => {
-    await doctor();
+    process.exitCode = (await doctor()) ? 0 : 1;
   });
 
 /**

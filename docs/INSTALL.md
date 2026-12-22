@@ -113,7 +113,7 @@ Development mode may seed `admin` / `admin123`; production installs do not rely 
 | Command | Purpose |
 |---------|---------|
 | `orcy-install` | Interactive setup wizard |
-| `orcy-install doctor` | Verify PATH, binaries, API reachable and ready, configs |
+| `orcy-install doctor` | Verify PATH, binaries, API reachable and ready, configs; exits `1` on any `FAIL` |
 | `orcy-install update` | Re-download source, rebuild, re-install |
 | `orcy-install uninstall` | Remove components (preserves DB + .env) |
 | `orcy-install list` | Show what's installed and where |
@@ -527,6 +527,8 @@ It checks:
 - API is reachable and ready (a recovery-only API is reported as a failure); each API probe (`GET /health`, `GET /ready`) gives up after 10 seconds
 - `.env` and credentials are present
 - Install manifest is intact
+
+`orcy-install doctor` exits with status `1` when any check reports `FAIL` (including a missing `~/.orcy/`, an unreachable or recovery-only API, a timed-out probe or an inactive service) and `0` when checks are `OK` or only `WARN` (including a readiness `404`).
 
 ### Common Issues
 

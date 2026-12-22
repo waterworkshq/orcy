@@ -2110,7 +2110,7 @@ If the `registerAgent` step reached phase `"credentials"` (remote `POST /api/age
 | Command | What it does |
 |---------|-------------|
 | `orcy-install verify` | Read-only recorded-path consistency audit: missing recorded paths, duplicate `{path, action}` entries, stale journals. It does not hash or compare file contents — a machine whose files were modified in place can still verify `ok` — and a machine with no manifest and no stale journal is `ok` (nothing recorded to check). Footprint dirs (`src`/`cache`/`node_modules`) are informational notes, not drift. Never mutates the filesystem. |
-| `orcy-install doctor` | Liveness probe: `~/.orcy/` layout, binaries present and on `PATH`, API `/health` reachable and `/ready` ready (a recovery-only API fails), service active state. Tells you whether the install *works*; `verify` tells you whether the recorded paths still exist on disk. |
+| `orcy-install doctor` | Liveness probe: `~/.orcy/` layout, binaries present and on `PATH`, API `/health` reachable and `/ready` ready (a recovery-only API fails), service active state. Tells you whether the install *works*; `verify` tells you whether the recorded paths still exist on disk. Exits `1` when any check reports `FAIL` and `0` when checks are `OK` or only `WARN` (including a readiness `404`). |
 
 ## Plugin Invocation Runtime (ADR-0039)
 
