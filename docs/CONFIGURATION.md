@@ -39,7 +39,9 @@ Remote posture requires `JWT_SECRET` (strong, not a known weak value) and `ORCY_
 |----------|---------|-------------|
 | `DB_PATH` | `~/.orcy/orcy.db` (`getDefaultDbPath()`) | SQLite database file path; development scripts set `./orcy-dev.db`. SQLite via `better-sqlite3` is the shipped database; the dialect helper PostgreSQL branch is a seam with no driver and `setDriver('postgres')` is not a supported setup |
 
-`db:reset-password` is the exception: unlike `dev`, `dev:api` and `db:seed`, it sets no `DB_PATH`, so run from a development checkout it opens the installed default, `~/.orcy/orcy.db` (creating it if absent). To reach another database, set `DB_PATH` explicitly for that one command.
+A relative `DB_PATH` is resolved against the working directory of the process that opens the database, and the development scripts run in two: `pnpm dev` and `pnpm dev:api` run the API from `packages/api`, so the development API's database is `packages/api/orcy-dev.db`; `pnpm db:seed` runs from the repository root and writes `orcy-dev.db` there, a different file the development API does not read.
+
+`db:reset-password` is the exception: unlike `dev`, `dev:api` and `db:seed`, it sets no `DB_PATH`, so run from a development checkout it opens the installed default, `~/.orcy/orcy.db` (creating it if absent). To reach another database, set `DB_PATH` explicitly for that one command, for example `DB_PATH=packages/api/orcy-dev.db` for the development API's database.
 
 ### File Storage & Uploads
 
