@@ -775,9 +775,11 @@ Institutional memory for a habitat. Insights are promoted from high-value pulse 
 | `body` | TEXT | NOT NULL DEFAULT '' | Full insight body |
 | `relevance_tags` | TEXT | NOT NULL DEFAULT '[]' (JSON) | JSON array of tag strings for relevance matching |
 | `promoted_by` | TEXT | NOT NULL | Actor who promoted/created the insight |
-| `promoted_at` | TEXT | NOT NULL | Promotion timestamp (also the listing order key) |
+| `promoted_at` | TEXT | NOT NULL | Promotion timestamp (newest-instant listing order key; equal instants tie-break on `id` descending) |
 | `is_active` | INTEGER | NOT NULL DEFAULT 1 (boolean) | Active flag — retired insights are kept with `0` and excluded from reads |
 | `created_at` | TEXT | NOT NULL DEFAULT (datetime('now')) | Creation timestamp |
+
+Plain and tag-filtered reads share one total order: normalized-instant `promoted_at` descending, then `id` descending for equal instants.
 
 **Indexes:** `idx_insights_habitat`, `idx_insights_active`, `idx_insights_type`
 
