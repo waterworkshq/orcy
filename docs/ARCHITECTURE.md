@@ -1096,9 +1096,7 @@ Every minute, `scheduler.ts` checks each enabled Habitat's `evaluateIntervalMinu
 
 ### SSE Events
 
-| Event | Trigger | Payload |
-|-------|---------|---------|
-| `task.priority_changed` | Rule engine adjusts priority | `{ taskId, ruleName, score }` |
+When the rule engine adjusts priority, it broadcasts `task.priority_changed` with the canonical payload defined in [Event Types](API.md#event-types).
 
 ---
 
@@ -1163,11 +1161,7 @@ Scheduled audit export creation (`POST /habitats/:id/audit/schedule` and `auditE
 
 ### SSE Events
 
-| Event | Trigger | Payload |
-|-------|---------|---------|
-| `scheduled_task.executed` | Scheduled task creates mission | `{ scheduleId, missionId? }` (missionId only when a Mission was created) |
-| `scheduled_task.failed` | Execution fails | `{ scheduleId, error }` |
-| `scheduled_task.created` | New schedule configured (declared only; no current publisher) | `{ scheduleId, name }` |
+The scheduled task service publishes `scheduled_task.executed` and `scheduled_task.failed`; `scheduled_task.created` is declared only with no current publisher. All three use the canonical payloads defined in [Event Types](API.md#event-types).
 
 ## External Integrations (v0.12)
 
