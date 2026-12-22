@@ -40,8 +40,9 @@ function mkUser(id: string, displayName: string, email: string): void {
   userRepo.createUser({ id, username: id, passwordHash: "hash", displayName, role: "editor", createdAt: now, updatedAt: now });
   userRepo.updateUserEmail(id, email);
 }
-const participant = (displayName: string) => participantRepo.createRemoteParticipant({
-  remotePodId: podRepo.createRemotePod({ habitatId, name: "Proof Pod" }).id, habitatId, participantType: "remote_orcy", displayName,
+/** A participant of `kind` in this Habitat, unless another is named. */
+const participant = (displayName: string, kind: "remote_human" | "remote_orcy" = "remote_orcy", inHabitat = habitatId) => participantRepo.createRemoteParticipant({
+  remotePodId: podRepo.createRemotePod({ habitatId: inHabitat, name: "Proof Pod" }).id, habitatId: inHabitat, participantType: kind, displayName,
 }).id;
 const ITEMS: Item[] = [
   ["task", "Task", "Mention Task", (t, id, content) => commentService.addComment(taskId, t, id, content), commentRepo.getCommentById],
@@ -51,15 +52,19 @@ const AUTHORS: Author[] = [
   ["human", () => { mkUser("mention-author", "Dana Human", "dana@example.invalid"); return "mention-author"; }, "Dana Human"],
   ["agent", () => agentRepo.createAgent({ name: "Mira Agent", type: "codex", domain: "ops" }).agent.id, "Mira Agent"],
   // A same-id local user must never answer for the author; the markup proves escaping.
-  ["remote_human", () => { const id = participant("Rita <Remote> & Co"); mkUser(id, "Local Decoy", "decoy@example.invalid"); return id; }, "Rita &lt;Remote&gt; &amp; Co"],
+  ["remote_human", () => { const id = participant("Rita <Remote> & Co", "remote_human"); mkUser(id, "Local Decoy", "decoy@example.invalid"); return id; }, "Rita &lt;Remote&gt; &amp; Co"],
   ["remote_orcy", () => participant("Rex Orcy"), "Rex Orcy"],
 ];
-// Each leaves no resolvable participant behind.
-const UNRESOLVED: Array<[why: string, seed: () => string]> = [
-  ["never registered", () => "00000000-0000-4000-8000-000000000000"],
-  ["deleted after registering", () => { const id = participant("Gone Participant"); getDb().delete(remoteParticipants).where(eq(remoteParticipants.id, id)).run(); return id; }],
-  ["with an empty display name", () => participant("")],
-  ["with a blank display name", () => participant(" \t ")],
+// Each leaves the stored author kind with no matching record.
+const UNRESOLVED: Array<[why: string, type: AuthorType, seed: () => string]> = [
+  ["never registered", "remote_orcy", () => "00000000-0000-4000-8000-000000000000"],
+  ["deleted after registering", "remote_orcy", () => { const id = participant("Gone Participant"); getDb().delete(remoteParticipants).where(eq(remoteParticipants.id, id)).run(); return id; }],
+  ["with an empty display name", "remote_orcy", () => participant("")],
+  ["with a blank display name", "remote_orcy", () => participant(" \t ")],
+  ["from another Habitat", "remote_orcy", () => participant("Elsewhere Participant", "remote_orcy", habitatRepo.createHabitat({ name: "Other Habitat" }).id)],
+  ["whose record is of the other remote kind", "remote_human", () => participant("Wrong Kind Participant")],
+  ["human whose id belongs only to an agent", "human", () => agentRepo.createAgent({ name: "Decoy Agent", type: "codex", domain: "ops" }).agent.id],
+  ["agent whose id belongs only to a human", "agent", () => { mkUser("decoy-human", "Local Decoy", "decoy@example.invalid"); return "decoy-human"; }],
 ];
 /** Value cell of the email row with this label; the templates emit escaped text only. */
 const row = (html: string, label: string) => RegExp(`${label}:</td><td[^>]*>([^<]*)</td>`).exec(html)?.[1];
@@ -109,20 +114,33 @@ describe("mention email attribution", () => {
     },
   );
 
-  it.each(ITEMS.flatMap((item) => UNRESOLVED.map(([why, seed]) => [`${item[0]} author ${why}`, item[3], seed] as const)))(
-    "%s: the cell reads Unknown, never a raw id, a local namesake or the recipient",
-    async (_name, publish, seed) => {
+  it.each(ITEMS.flatMap((item) => UNRESOLVED.map(([why, type, seed]) => [`${item[0]} author ${why}`, item[3], type, seed] as const)))(
+    "%s: the cell reads Unknown, naming no raw id, namesake, System or recipient",
+    async (_name, publish, type, seed) => {
       const authorId = seed();
-      mkUser(authorId, "Local Decoy", "decoy@example.invalid");
-      fan(publish, "remote_orcy", authorId, `ping @${RECIPIENT}`);
+      // A same-id local user must never answer for a remote author.
+      if (type.startsWith("remote")) mkUser(authorId, "Local Decoy", "decoy@example.invalid");
+      fan(publish, type, authorId, `ping @${RECIPIENT}`);
       await delivered();
       expect(sent.map((mail) => mail.to)).toEqual([RECIPIENT_EMAIL]);
-      expect(row(sent[0]!.html, "Mentioned by")).toBe("Unknown");
-      for (const leak of [authorId, "Local Decoy", "Gone Participant", "Recipient Display", ">System<"]) {
-        expect(sent[0]!.html).not.toContain(leak);
+      const html = sent[0]!.html;
+      expect(row(html, "Mentioned by")).toBe("Unknown");
+      for (const leak of [authorId, "Local Decoy", "Gone Participant", "Elsewhere Participant", "Wrong Kind Participant", "Decoy Agent", "Recipient Display", ">System<"]) {
+        expect(html).not.toContain(leak);
       }
     },
   );
+
+  it("a human and an agent sharing one id are each named by the stored author kind", async () => {
+    const shared = agentRepo.createAgent({ name: "Mira Agent", type: "codex", domain: "ops" }).agent.id;
+    mkUser(shared, "Dana Human", "dana@example.invalid");
+    for (const [type, shown] of [["human", "Dana Human"], ["agent", "Mira Agent"]] as const) {
+      sent.length = 0;
+      fan(ITEMS[0][3], type, shared, `ping @${RECIPIENT}`);
+      await delivered();
+      expect(row(sent[0]!.html, "Mentioned by")).toBe(shown);
+    }
+  });
 
   it("one comment naming two humans emails each recipient once, both naming the author", async () => {
     mkUser("second-recipient", "Second Display", "second@example.invalid");
@@ -133,17 +151,19 @@ describe("mention email attribution", () => {
     expect(sent.map((mail) => row(mail.html, "Mentioned by"))).toEqual(["Mira Agent", "Mira Agent"]);
   });
 
-  it("an adjacent arm resolves its local actor without reading remote participants", async () => {
-    mkUser("review-author", "Dana Human", "dana@example.invalid");
-    prefRepo.upsertPreferences("review-author", null, { taskReviewAssigned: true, taskMentioned: true });
+  it("an adjacent arm keeps the agent-first lookup and never reads remote participants", async () => {
+    // No authorType here, so the shared id still reads as the agent, unlike the mention above.
+    const shared = agentRepo.createAgent({ name: "Mira Agent", type: "codex", domain: "ops" }).agent.id;
+    mkUser(shared, "Dana Human", "dana@example.invalid");
+    prefRepo.upsertPreferences(shared, null, { taskReviewAssigned: true, taskMentioned: true });
     const remote = vi.spyOn(participantRepo, "getRemoteParticipantById");
-    await processEvent("task.review_assigned", habitatId, { taskId, reviewerId: "review-author", actorId: "review-author" });
+    await processEvent("task.review_assigned", habitatId, { taskId, reviewerId: shared, actorId: shared });
     expect(sent.map((mail) => mail.to)).toEqual(["dana@example.invalid"]);
-    expect(row(sent[0]!.html, "Requested by")).toBe("Dana Human");
+    expect(row(sent[0]!.html, "Requested by")).toBe("Mira Agent");
     expect(remote).not.toHaveBeenCalled();
     // Control: the same spy does see a remote author's lookup.
     sent.length = 0;
-    fan(ITEMS[0][3], "remote_orcy", participant("Rex Orcy"), "ping @review-author");
+    fan(ITEMS[0][3], "remote_orcy", participant("Rex Orcy"), `ping @${shared}`);
     await delivered();
     expect(remote).toHaveBeenCalledTimes(1);
   });
