@@ -535,6 +535,24 @@ describe("task dispatch update — status transitions", () => {
     expectNoClientCalls(client);
   });
 
+  it.each(["true", "false", "", 1, {}])("rejects non-boolean subtaskCompleted %j before any client call", async (subtaskCompleted) => {
+    const client = createMockClient();
+    client.updateTask.mockResolvedValue({ task: { id: "task-1", assignedAgentId: null } });
+    client.updateSubtask.mockResolvedValue({ subtask: { id: "sub-1" } });
+    for (const fields of [{ title: "Renamed" }, { subtaskId: "sub-1" }, { subtaskId: "sub-1", deleteSubtask: true }]) {
+      const raw = await TASK_DISPATCH_HANDLER(client, {
+        action: "update",
+        taskId: "task-1",
+        subtaskCompleted,
+        ...fields,
+      });
+
+      expect(raw.isError).toBe(true);
+      expect(raw.content[0].text).toContain("must be true or false");
+    }
+    expectNoClientCalls(client);
+  });
+
   const artifact = { type: "pr", url: "https://github.com/pr/1", description: "Fix PR" };
   it.each([
     { fields: { artifacts: [] } },

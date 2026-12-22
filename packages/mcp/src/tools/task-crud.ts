@@ -252,11 +252,17 @@ export async function habitatUpdateTask(
     return STATUS_HANDLERS[args.status as (typeof TASK_UPDATE_STATUSES)[number]]();
   }
 
-  // An explicit boolean is a completion request: it must name its Subtask and
-  // cannot share the call with a deletion (same truthiness as the delete branch
-  // below). A status transition alongside it never reaches here — the status
-  // branch above refuses that combination first.
-  if (typeof args.subtaskCompleted === "boolean") {
+  // Any explicit value is a completion request: it must be a boolean, must name
+  // its Subtask and cannot share the call with a deletion (same truthiness as
+  // the delete branch below). A null is absent, like a null status. A status
+  // transition alongside it never reaches here — the status branch above
+  // refuses that combination first.
+  if (args.subtaskCompleted !== undefined && args.subtaskCompleted !== null) {
+    if (typeof args.subtaskCompleted !== "boolean") {
+      throw new Error(
+        "subtaskCompleted must be true or false. Nothing was updated; resend with subtaskCompleted as true or false, or omit it.",
+      );
+    }
     if (typeof args.subtaskId !== "string" || args.subtaskId.trim() === "") {
       throw new Error(
         "Cannot apply subtaskCompleted without a nonblank subtaskId. Nothing was updated; resend with the Subtask's subtaskId, or send Task metadata alone as a separate update call.",
