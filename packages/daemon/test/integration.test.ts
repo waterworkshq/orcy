@@ -3,11 +3,31 @@ import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { execSync } from "node:child_process";
+import { setTimeout as realSetTimeout } from "node:timers/promises";
 
-const { updateSessionMock, heartbeatMock } = vi.hoisted(() => ({
+const { updateSessionMock, heartbeatMock, heldCleanup } = vi.hoisted(() => ({
   updateSessionMock: vi.fn().mockResolvedValue(undefined),
   heartbeatMock: vi.fn().mockResolvedValue({ nextCheckInSeconds: 30 }),
+  heldCleanup: { delayMs: 0, calls: 0 },
 }));
+
+// Partial workdir mock: every actual export stays intact; only
+// cleanupOwnedWorkdir gains an optional real-timer hold (enabled by the two
+// completed-session cases) before delegating to the real cleanup.
+vi.mock("../src/workdir.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/workdir.js")>();
+  const { setTimeout: delay } = await import("node:timers/promises");
+  return {
+    ...actual,
+    cleanupOwnedWorkdir: async (...args: Parameters<typeof actual.cleanupOwnedWorkdir>) => {
+      if (heldCleanup.delayMs > 0) {
+        heldCleanup.calls += 1;
+        await delay(heldCleanup.delayMs);
+      }
+      return actual.cleanupOwnedWorkdir(...args);
+    },
+  };
+});
 
 vi.mock("../src/api-client.js", () => ({
   DaemonApiClient: vi.fn().mockImplementation(() => ({
@@ -27,6 +47,17 @@ let workDir: string;
 let fakeCliPath: string;
 let fakeFailCliPath: string;
 let gitRepo: string;
+
+// Polls on real timers (node:timers/promises), so it observes settlement
+// without advancing any fake clock a test has installed.
+async function waitForSettlement(predicate: () => boolean, description: string): Promise<void> {
+  const pollMs = 10;
+  const timeoutMs = 3000;
+  for (let waited = 0; !predicate(); waited += pollMs) {
+    if (waited >= timeoutMs) throw new Error(`Timed out waiting for ${description}`);
+    await realSetTimeout(pollMs);
+  }
+}
 
 function makeClaim(taskId = "task-00000001-0000-0000-0000-000000000000"): ClaimResult {
   return {
@@ -71,6 +102,8 @@ function makeApiClient() {
 beforeEach(() => {
   updateSessionMock.mockReset().mockResolvedValue(undefined);
   heartbeatMock.mockReset().mockResolvedValue({ nextCheckInSeconds: 30 });
+  heldCleanup.delayMs = 0;
+  heldCleanup.calls = 0;
 
   workDir = mkdtempSync(join(tmpdir(), "orcy-integ-"));
 
@@ -114,6 +147,7 @@ afterEach(() => {
 
 describe("integration: session lifecycle", () => {
   it("spawns fake CLI, captures output, and marks session completed on exit 0", async () => {
+    heldCleanup.delayMs = 350;
     const apiClient = makeApiClient();
     const manager = new SessionManager({
       sessionUpdater: apiClient as any,
@@ -137,10 +171,15 @@ describe("integration: session lifecycle", () => {
     expect(session.pid).toBeDefined();
     expect(manager.activeCount).toBe(1);
 
-    const deadline = Date.now() + 3000;
-    while (session.status === "running" && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
+    await waitForSettlement(
+      () =>
+        updateSessionMock.mock.calls.some(
+          ([id, payload]: unknown[]) =>
+            id === session.id && (payload as { status?: string })?.status === "completed",
+        ),
+      "terminal completed status write for this session",
+    );
+    expect(heldCleanup.calls).toBeGreaterThanOrEqual(1);
 
     expect(session.status).toBe("completed");
     expect(session.lastProgress).toBeTruthy();
@@ -246,6 +285,7 @@ describe("integration: session lifecycle", () => {
   });
 
   it("full flow: claim -> start -> complete -> heartbeat", async () => {
+    heldCleanup.delayMs = 350;
     const apiClient = makeApiClient();
     const claim = makeClaim();
     apiClient.claimNext = vi.fn().mockResolvedValueOnce(claim).mockResolvedValue(null);
@@ -286,10 +326,11 @@ describe("integration: session lifecycle", () => {
 
       expect(manager.activeCount).toBe(1);
 
-      const deadline = Date.now() + 3000;
-      while (manager.activeCount > 0 && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      }
+      await waitForSettlement(
+        () => onSessionComplete.mock.calls.length > 0,
+        "onSessionComplete callback",
+      );
+      expect(heldCleanup.calls).toBeGreaterThanOrEqual(1);
 
       expect(manager.activeCount).toBe(0);
       expect(onSessionComplete).toHaveBeenCalled();
