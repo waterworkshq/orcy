@@ -1,6 +1,6 @@
 import { getDb } from "../db/index.js";
 import { habitatSkills, habitatSkillSignals, tasks, missions } from "../db/schema/index.js";
-import { eq, and, count, desc, gt, gte, lte, inArray, sql } from "drizzle-orm";
+import { eq, and, count, desc, gt, inArray, sql } from "drizzle-orm";
 import { v4 as uuid } from "uuid";
 import type { SkillCategory } from "@orcy/shared";
 import { SKILL_CATEGORIES, parseDurationWindow } from "@orcy/shared";
@@ -542,10 +542,12 @@ export function listByHabitatSince(
 }
 
 /**
- * Returns habitat skill signals with `updated_at` in the inclusive window `[from, to]`, ordered
- * newest-first by `updated_at` then `strength`. Backs the `wikiAugmentationService` chunk mode so
- * old bootstrap chunks return rows actually in the window (SQL-bounded) instead of the newest
- * `limit*4` since 1970 filtered in memory. Rows are projected to the privacy-safe
+ * Returns habitat skill signals with `updated_at` in the inclusive window `[from, to]`
+ * compared as normalized UTC instants (excluding non-timestamp values), ordered newest-first
+ * by the normalized instant, then `strength`, then `id` — the same ordering as
+ * {@link listByHabitatSince}. Backs the `wikiAugmentationService` chunk mode so old bootstrap
+ * chunks return rows actually in the window (SQL-bounded) instead of the newest `limit*4`
+ * since 1970 filtered in memory. Rows are projected to the privacy-safe
  * {@link AuthoringSkillSignal} by the caller. `limit` defaults to 100. No side effects.
  */
 export function listByHabitatBetween(
@@ -561,11 +563,16 @@ export function listByHabitatBetween(
     .where(
       and(
         eq(habitatSkillSignals.habitatId, habitatId),
-        gte(habitatSkillSignals.updatedAt, from),
-        lte(habitatSkillSignals.updatedAt, to),
+        ...buildCoarseTimestampPredicates(habitatSkillSignals.updatedAt, { since: from, until: to }),
+        sql`${normalizedTimestampSql(habitatSkillSignals.updatedAt)} >= ${normalizeTimestampBound(from)}`,
+        sql`${normalizedTimestampSql(habitatSkillSignals.updatedAt)} <= ${normalizeTimestampBound(to)}`,
       ),
     )
-    .orderBy(desc(habitatSkillSignals.updatedAt), desc(habitatSkillSignals.strength))
+    .orderBy(
+      desc(normalizedTimestampSql(habitatSkillSignals.updatedAt)),
+      desc(habitatSkillSignals.strength),
+      desc(habitatSkillSignals.id),
+    )
     .limit(limit)
     .all()
     .map(rowToSignal);

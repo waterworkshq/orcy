@@ -157,6 +157,27 @@ describe("wikiSchedulerService.getCoverageGap", () => {
     expect(scheduler.getCoverageGap(habitat.id).from).toBe("2026-01-01T00:15:00.000Z");
   });
 
+  it("returns the millisecond containing a sub-millisecond earliest pulse, and the window from it includes that pulse", () => {
+    const { habitat } = setupHabitat();
+    getDb().delete(projectInsights).run();
+    insertPulse(habitat.id, "p-subms", "2026-01-01T00:45:00.1234Z");
+    insertInsight(habitat.id, "2026-01-01T01:00:00.000Z");
+    const gap = scheduler.getCoverageGap(habitat.id);
+    expect(gap.from).toBe("2026-01-01T00:45:00.123Z");
+    insertPulse(habitat.id, "p-before", "2026-01-01T00:45:00.1229Z");
+    const inWindow = pulseRepo.getPulsesByHabitat(habitat.id, { since: gap.from, limit: 100 });
+    expect(inWindow.pulses.map((p) => p.id)).toContain("p-subms");
+    expect(inWindow.pulses.map((p) => p.id)).not.toContain("p-before");
+  });
+
+  it("picks a sub-millisecond insight over a later millisecond pulse across tables", () => {
+    const { habitat } = setupHabitat();
+    getDb().delete(projectInsights).run();
+    insertPulse(habitat.id, "p-ms", "2026-01-01T00:45:00.124Z");
+    insertInsight(habitat.id, "2026-01-01T00:45:00.1239Z");
+    expect(scheduler.getCoverageGap(habitat.id).from).toBe("2026-01-01T00:45:00.123Z");
+  });
+
   it("keeps the Z-only gap lower bound (control)", () => {
     const { habitat } = setupHabitat();
     getDb().delete(projectInsights).run();

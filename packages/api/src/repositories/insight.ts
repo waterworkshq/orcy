@@ -1,6 +1,6 @@
 import { getDb } from "../db/index.js";
 import { projectInsights } from "../db/schema/index.js";
-import { eq, and, count, desc, sql, gte, lte } from "drizzle-orm";
+import { eq, and, count, desc, sql } from "drizzle-orm";
 import { v4 as uuid } from "uuid";
 import type { SignalType } from "./pulse.js";
 import {
@@ -184,7 +184,9 @@ export function listActiveByHabitatSince(
 
 /**
  * Returns active project insights in a habitat with `created_at` in the inclusive window
- * `[from, to]`, ordered newest-first by `promoted_at`. Backs the `wikiAugmentationService` chunk
+ * `[from, to]` compared as normalized UTC instants (excluding non-timestamp values), ordered
+ * newest-first by normalized `promoted_at`, then normalized `created_at`, then `id` — the
+ * same ordering as {@link listActiveByHabitatSince}. Backs the `wikiAugmentationService` chunk
  * mode (SQL-bounded window instead of newest-`limit*4`-since-1970 filtered in memory). Only
  * `is_active = 1` rows are returned. `limit` defaults to 100. No side effects.
  */
@@ -202,11 +204,16 @@ export function listActiveByHabitatBetween(
       and(
         eq(projectInsights.habitatId, habitatId),
         eq(projectInsights.isActive, true),
-        gte(projectInsights.createdAt, from),
-        lte(projectInsights.createdAt, to),
+        ...buildCoarseTimestampPredicates(projectInsights.createdAt, { since: from, until: to }),
+        sql`${normalizedTimestampSql(projectInsights.createdAt)} >= ${normalizeTimestampBound(from)}`,
+        sql`${normalizedTimestampSql(projectInsights.createdAt)} <= ${normalizeTimestampBound(to)}`,
       ),
     )
-    .orderBy(desc(projectInsights.promotedAt))
+    .orderBy(
+      desc(normalizedTimestampSql(projectInsights.promotedAt)),
+      desc(normalizedTimestampSql(projectInsights.createdAt)),
+      desc(projectInsights.id),
+    )
     .limit(limit)
     .all();
   return rows.map(rowToInsight);

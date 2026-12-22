@@ -36,7 +36,8 @@ const LITERAL_CASES: ReadonlyArray<readonly [label: string, stored: string, expe
   ["leading space now", " now", null],
   ["trailing space subsecond", "subsecond ", null],
   ["numeric Julian text", "2460000.5", "2023-02-25T00:00:00.000Z"],
-  ["sub-ms fraction", "2026-06-09T12:00:00.0009Z", "2026-06-09T12:00:00.001Z"],
+  ["sub-ms fraction", "2026-06-09T12:00:00.0009Z", "2026-06-09T12:00:00.001190Z"],
+  ["sub-ms carry into next second", "2026-06-09T12:00:00.9999Z", "2026-06-09T12:00:01.000190Z"],
 ];
 
 const expr = normalizedTimestampSql(probe.ts);
