@@ -3,7 +3,7 @@ import { dispatchWebhooks } from "../services/webhookDispatcher.js";
 import { processEvent } from "../services/notificationService.js";
 import type {
   NotificationEventType,
-  NotificationEventData,
+  NotificationEventInput,
 } from "../services/notificationService.js";
 import { processEvent as chatProcessEvent } from "../services/chatService.js";
 import { ingestEvent } from "../services/automationEventService.js";
@@ -103,7 +103,7 @@ class SSEBroadcaster {
   private notifySafe(
     eventType: NotificationEventType,
     habitatId: string,
-    data: NotificationEventData,
+    data: NotificationEventInput,
     label: string,
   ): void {
     processEvent(eventType, habitatId, data).catch((err) => {
@@ -181,7 +181,8 @@ class SSEBroadcaster {
             {
               taskId: event.data.taskId,
               mentionedUserId: event.data.mentionedId,
-              mentionedByName: event.data.mentionedName,
+              actorId: event.data.authorId,
+              authorType: event.data.authorType,
               commentContent: event.data.commentContent,
             },
             "comment.mentioned",
@@ -197,7 +198,8 @@ class SSEBroadcaster {
             {
               missionId: event.data.missionId,
               mentionedUserId: event.data.mentionedId,
-              mentionedByName: event.data.mentionedName,
+              actorId: event.data.authorId,
+              authorType: event.data.authorType,
               commentContent: event.data.commentContent,
             },
             "comment.mentioned",

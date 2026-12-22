@@ -1134,6 +1134,8 @@ describe("POST — REAL human-mention recipient path (production effect proof)",
     expect(mentioned?.data).toMatchObject({
       taskId: owner,
       commentId: createdId,
+      authorType: "agent",
+      authorId: commented?.data.comment.authorId,
       mentionedType: "human",
       mentionedId: "tcw-mention-human",
       mentionedName: "tcw-mention-human",
@@ -1161,6 +1163,8 @@ describe("POST — REAL human-mention recipient path (production effect proof)",
     expect(payload.html).toContain(
       ">ping @tcw-mention-human &lt;b&gt;now&lt;/b&gt;</p>",
     );
+    // The attribution row names the comment author, never the mentioned recipient.
+    expect(payload.html).toMatch(/Mentioned by:<\/td><td[^>]*>tcw-agent-positive<\/td>/);
 
     // Hook fan carries the truthful exact author.
     expect(hookCount()).toBe(hookBefore + 1);

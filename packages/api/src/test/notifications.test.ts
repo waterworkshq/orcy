@@ -120,6 +120,7 @@ vi.mock('../db/schema/index.js', () => ({
   taskComments: { id: 'id' },
   taskWatchers: { taskId: 'taskId', userId: 'userId' },
   taskCommentMentions: { id: 'id' },
+  remoteParticipants: new Proxy({}, { get: (_target, column) => column }), // any column name resolves to itself
 }));
 
 vi.mock('../services/daemonSessionRecovery.js', () => ({
