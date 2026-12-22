@@ -25,9 +25,10 @@ vi.mock("fs", async (importOriginal) => {
       beforeArchiveOpen.run?.(path);
       return fs.openSync(path, flags, mode);
     }) satisfies typeof fs.openSync,
-    readFileSync: ((path, options) => {
-      beforeArchiveOpen.run?.(path);
-      return fs.readFileSync(path, options);
+    // readFileSync is declared as several overloads with different parameters, so the parameters cannot be inferred and come from the last one.
+    readFileSync: ((...args: Parameters<typeof fs.readFileSync>) => {
+      beforeArchiveOpen.run?.(args[0]);
+      return fs.readFileSync(...args);
     }) as typeof fs.readFileSync,
     writeFileSync: ((file, data, options) => {
       if (writeFault.inject && typeof data === "string" && data.startsWith('{\n  "schemaVersion": 2,')) {
