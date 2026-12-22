@@ -1165,25 +1165,55 @@ describe('Documentation validation', () => {
     });
 
     // Reset-procedure guards (#1093 will revise the seed-path sentence and its expectation when script paths converge).
-    const containerStop = /(?:^|\n)[ \t]*(?:docker(?:[ \t]+compose)?|docker-compose|podman(?:[ \t]+compose)?)[ \t]+(?:down|stop|restart|kill)\b/;
+    // Flags may sit between the runtime/compose words and the action (`docker compose -f x down`); the match may be
+    // inline, backticked, or sudo-prefixed — anywhere in the text, not only at a line start.
+    const containerStop = /(?:^|[^\w-])(?:sudo[ \t]+)?(?:docker(?:[ \t]+compose)?|docker-compose|podman(?:[ \t]+compose)?|podman-compose)(?:[ \t]+--?[\w-]+(?:=[^\s`]+|[ \t]+[^\s`]+)?)*[ \t]+(?:down|stop|restart|kill)\b/i;
     const hasContainerStop = (text: string): boolean => containerStop.test(text);
+    const occursBefore = (text: string, first: string, second: string): boolean => {
+      const a = text.indexOf(first);
+      const b = text.indexOf(second);
+      return a > -1 && b > -1 && a < b;
+    };
+    /** Warning must precede the delete within the same heading subsection, so a dev warning cannot serve an installed delete in a later subsection. */
     const warnedBefore = (text: string, target: string): boolean => {
       const rm = text.search(new RegExp(`rm -f[^\\n]*${asRegExp(target)}`));
-      return rm >= 0 && text.slice(Math.max(0, rm - 600), rm).includes('whole-database data loss');
+      if (rm < 0) return false;
+      const boundary = text.lastIndexOf('\n#', rm);
+      return text.slice(boundary < 0 ? 0 : boundary, rm).includes('whole-database data loss');
     };
     const sectionBetween = (doc: string, start: string, end: string): string => {
       const from = doc.indexOf(start);
       const to = end ? doc.indexOf(end, from + start.length) : -1;
       return from < 0 ? '' : doc.slice(from, to < 0 ? undefined : to);
     };
-    const resetFaq = sectionBetween(currentDocs['TROUBLESHOOTING.md'], '### How do I reset everything?', '### How do I create a new agent?');
+    /** One reset procedure: every stop before the delete, warning before the delete in its subsection, exact sidecars on the delete line, every restart after it. */
+    const assertResetProcedure = (label: string, section: string, stops: string[], target: string, restarts: string[]) => {
+      const rm = section.indexOf(`rm -f ${target}`);
+      expect(section, `${label}: section heading present`).not.toBe('');
+      expect(rm, `${label}: delete of ${target}`).toBeGreaterThan(-1);
+      for (const stop of stops) expect(occursBefore(section, stop, `rm -f ${target}`), `${label}: ${stop} before delete`).toBe(true);
+      expect(warnedBefore(section, target), `${label}: warning before delete in its subsection`).toBe(true);
+      for (const sidecar of [`${target}-wal`, `${target}-shm`]) {
+        expect(namesExactly(section, sidecar), `${label}: names ${sidecar}`).toBe(true);
+      }
+      for (const restart of restarts) expect(section.slice(rm), `${label}: ${restart} after delete`).toContain(restart);
+    };
+    const troubleshooting = currentDocs['TROUBLESHOOTING.md'];
+    const resetFaq = sectionBetween(troubleshooting, '### How do I reset everything?', '### How do I create a new agent?');
     const databaseReset = sectionBetween(currentDocs['DATABASE.md'], '### Resetting the Database', '### Monitoring Database Size');
+    const installedStops = ['orcy serve stop', 'systemctl --user stop orcy-api'];
+    const installedRestarts = ['orcy serve start', 'systemctl --user start orcy-api'];
 
     it.each([
       'docker compose down',
       'docker-compose down',
       'podman compose down',
+      'podman-compose down',
       'docker stop orcy',
+      'Run `docker compose down` now.',
+      'sudo docker compose down',
+      'docker compose -f x down',
+      'Please run docker-compose down',
     ])('flags container-runtime stop mutant: %s', (line) => {
       expect(hasContainerStop(line)).toBe(true);
     });
@@ -1193,41 +1223,50 @@ describe('Documentation validation', () => {
       'orcy serve stop',
       'systemctl --user stop orcy-api',
       'Stop the foreground process with Ctrl-C.',
+      'If using Docker networking, ensure the host is reachable.',
     ])('does not flag supported stop wording: %s', (line) => {
       expect(hasContainerStop(line)).toBe(false);
     });
 
-    it('warns before a delete only when the warning precedes it (mutant controls)', () => {
-      expect(warnedBefore(`whole-database data loss\nrm -f ${devApiDb}`, devApiDb)).toBe(true);
+    it('warns before a delete only in its own subsection (mutant controls)', () => {
+      const devOnly = `\n#### Development checkout\nwhole-database data loss\nrm -f ${devApiDb}\n#### Installed instance\nrm -f ${installedDb}`;
+      expect(warnedBefore(devOnly, devApiDb)).toBe(true);
+      // Removing only the installed warning must fail: the dev warning is in an earlier subsection.
+      expect(warnedBefore(devOnly, installedDb)).toBe(false);
+      const bothWarned = devOnly.replace(`\nrm -f ${installedDb}`, `\nwhole-database data loss\nrm -f ${installedDb}`);
+      expect(warnedBefore(bothWarned, installedDb)).toBe(true);
       expect(warnedBefore(`rm -f ${devApiDb}\nwhole-database data loss`, devApiDb)).toBe(false);
       expect(warnedBefore(`rm -f ${devApiDb}`, devApiDb)).toBe(false);
+    });
+
+    it('ordering controls: a stop after the delete does not count as before it', () => {
+      expect(occursBefore(`orcy serve stop\nrm -f ${installedDb}`, 'orcy serve stop', `rm -f ${installedDb}`)).toBe(true);
+      expect(occursBefore(`rm -f ${installedDb}\norcy serve stop`, 'orcy serve stop', `rm -f ${installedDb}`)).toBe(false);
     });
 
     it('reset FAQ states no Compose deployment and uses no container-runtime stop command', () => {
       expect(resetFaq, 'reset FAQ heading').not.toBe('');
       expect(resetFaq).toContain('ships no Compose deployment');
-      expect(hasContainerStop(currentDocs['TROUBLESHOOTING.md'])).toBe(false);
+      expect(hasContainerStop(troubleshooting)).toBe(false);
       expect(hasContainerStop(currentDocs['DATABASE.md'])).toBe(false);
     });
 
     it('reset FAQ separates dev and installed stop, warned delete with sidecars, and restart in order', () => {
-      const devRm = resetFaq.indexOf(`rm -f ${devApiDb}`);
-      const installedRm = resetFaq.indexOf(`rm -f ${installedDb}`);
-      expect(resetFaq.indexOf('Ctrl-C'), 'dev stop').toBeGreaterThan(-1);
-      expect(resetFaq.indexOf('Ctrl-C')).toBeLessThan(devRm);
-      expect(resetFaq.slice(devRm)).toContain('pnpm dev');
-      expect(resetFaq.indexOf('orcy serve stop'), 'installed orcy stop').toBeGreaterThan(-1);
-      expect(resetFaq.indexOf('systemctl --user stop orcy-api'), 'installed systemctl stop').toBeGreaterThan(-1);
-      expect(resetFaq.indexOf('systemctl --user stop orcy-api')).toBeLessThan(installedRm);
-      expect(resetFaq.slice(installedRm)).toContain('orcy serve start');
-      expect(resetFaq.slice(installedRm)).toContain('systemctl --user start orcy-api');
+      assertResetProcedure('FAQ development', sectionBetween(resetFaq, '#### Development checkout', '#### Installed instance'), ['Ctrl-C'], devApiDb, ['pnpm dev']);
+      assertResetProcedure('FAQ installed', sectionBetween(resetFaq, '#### Installed instance', 'For a production deployment'), installedStops, installedDb, installedRestarts);
       expect(resetFaq).toContain('DEPLOYMENT.md');
       expect(resetFaq).toContain('DB_PATH');
-      for (const sidecar of [`${devApiDb}-wal`, `${devApiDb}-shm`, `${installedDb}-wal`, `${installedDb}-shm`]) {
-        expect(namesExactly(resetFaq, sidecar), `reset FAQ names ${sidecar}`).toBe(true);
-      }
-      expect(warnedBefore(resetFaq, devApiDb), 'dev delete warned').toBe(true);
-      expect(warnedBefore(resetFaq, installedDb), 'installed delete warned').toBe(true);
+    });
+
+    it('neighbouring TROUBLESHOOTING reset snippets stop before a warned delete with sidecars, then restart', () => {
+      const dbInit = sectionBetween(troubleshooting, "### API won't start — Database initialization error", '### Request returns 404');
+      const dbStartup = sectionBetween(troubleshooting, '### Database startup issues', '## SSE');
+      assertResetProcedure('Database initialization error', dbInit, ['Ctrl-C'], devApiDb, ['Restart the API']);
+      expect(dbInit).not.toMatch(/re-?seed\s*:/i);
+      assertResetProcedure('Database startup issues (development)', dbStartup, ['Ctrl-C'], devApiDb, ['pnpm dev']);
+      assertResetProcedure('Database startup issues (installed)', dbStartup, installedStops, installedDb, installedRestarts);
+      expect(dbStartup).toContain('DB_PATH');
+      expect(dbStartup).not.toMatch(/re-?seed\s*:/i);
     });
 
     it('reset FAQ describes current seed behaviour truthfully with no false DB_PATH override', () => {
@@ -1239,13 +1278,8 @@ describe('Documentation validation', () => {
     });
 
     it('DATABASE.md reset section stops before a warned delete with sidecars, then restarts', () => {
-      const devRm = databaseReset.indexOf(`rm -f ${devApiDb}`);
-      expect(databaseReset, 'DATABASE.md reset heading').not.toBe('');
-      expect(databaseReset.indexOf('Ctrl-C'), 'dev stop').toBeGreaterThan(-1);
-      expect(databaseReset.indexOf('Ctrl-C')).toBeLessThan(devRm);
-      expect(warnedBefore(databaseReset, devApiDb), 'dev delete warned').toBe(true);
-      expect(databaseReset.slice(devRm)).toContain('corepack pnpm dev');
-      for (const named of [`${devApiDb}-wal`, `${devApiDb}-shm`, installedDb, `${installedDb}-wal`, `${installedDb}-shm`, 'DB_PATH', 'orcy serve stop', 'systemctl --user stop orcy-api']) {
+      assertResetProcedure('DATABASE.md development', databaseReset, ['Ctrl-C'], devApiDb, ['corepack pnpm dev']);
+      for (const named of [installedDb, `${installedDb}-wal`, `${installedDb}-shm`, 'DB_PATH', ...installedStops]) {
         expect(databaseReset, `DATABASE.md reset names ${named}`).toContain(named);
       }
     });
