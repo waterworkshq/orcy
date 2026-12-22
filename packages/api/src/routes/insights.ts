@@ -112,11 +112,17 @@ export async function insightsRoutes(fastify: FastifyInstance): Promise<void> {
         throw badRequest("Validation failed", paging.error.flatten());
       }
 
-      if (paging.data.tags) {
+      if (paging.data.tags !== undefined) {
         const tags = paging.data.tags
           .split(",")
           .map((t) => t.trim())
           .filter(Boolean);
+        if (tags.length === 0) {
+          throw badRequest("Validation failed", {
+            formErrors: [],
+            fieldErrors: { tags: ["At least one non-blank tag is required"] },
+          });
+        }
         if (tags.length > 100) {
           throw badRequest("Validation failed", {
             formErrors: [],

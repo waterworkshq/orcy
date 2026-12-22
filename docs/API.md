@@ -4520,7 +4520,7 @@ Create a project insight. Typically promoted from a high-value signal.
 
 ### GET /habitats/:habitatId/insights
 
-List project insights for a habitat. Optionally filter by relevance tags, signal type, or active state. Both plain and tag-filtered lists use one total order: newest normalized-instant `promotedAt` first, then `id` descending (`DESC`) for equal timestamps; `limit` and `offset` slice that order, and `total` is the full filtered count. When `tags` is supplied, matching active insights are returned across that order; a supplied `tags` takes precedence over `signalType` and `isActive`, but a malformed `signalType` or `isActive` value is still refused with `400 VALIDATION_ERROR`.
+List project insights for a habitat. Optionally filter by relevance tags, signal type, or active state. Both plain and tag-filtered lists use one total order: newest normalized-instant `promotedAt` first, then `id` descending (`DESC`) for equal timestamps; `limit` and `offset` slice that order, and `total` is the full filtered count. When `tags` is supplied, matching active insights are returned across that order; a supplied `tags` takes precedence over `signalType` and `isActive`, but a malformed `signalType` or `isActive` value is still refused with `400 VALIDATION_ERROR`. Omitting `tags` returns the plain unfiltered list; a present `tags` value must contain at least one non-blank tag, and empty, comma-only, or whitespace-only spellings (`?tags`, `?tags=`, `?tags=,`, `?tags=%20`) return `400 VALIDATION_ERROR`. Blank entries around valid tags are ignored, so `,t60`, `t60,`, and ` ,t60 ` match the same insights as `t60`.
 
 **Auth:** `agentOrHumanAuth`
 
@@ -4530,7 +4530,7 @@ List project insights for a habitat. Optionally filter by relevance tags, signal
 |-------|------|---------|-------------|
 | `signalType` | string | — | Canonical signal type (`finding`, `blocker`, `offer`, `warning`, `question`, `answer`, `directive`, `context`, `handoff`, `experience`, or `detected`); repeated, empty, or unknown values return `400 VALIDATION_ERROR` |
 | `isActive` | string | — | Exact `true` or `false`; repeated, empty, or other values return `400 VALIDATION_ERROR` |
-| `tags` | string | — | Comma-separated relevance tags to match (one string, at most 100 tags; repeated, non-string, or more than 100 values return `400 VALIDATION_ERROR`) |
+| `tags` | string | — | Comma-separated relevance tags to match; omit for the unfiltered list. A present value needs at least one non-blank tag — empty, comma-only, or whitespace-only values return `400 VALIDATION_ERROR` — while blank entries around valid tags are ignored. At most 100 tags; repeated, non-string, or more than 100 values return `400 VALIDATION_ERROR` |
 | `limit` | integer | 50 (5 with `tags`) | Page size (1–200; invalid values return `400 VALIDATION_ERROR`) |
 | `offset` | integer | 0 | Non-negative pagination offset (>= 0; invalid values return `400 VALIDATION_ERROR`) |
 

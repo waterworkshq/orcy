@@ -422,6 +422,47 @@ describe("GET /habitats/:habitatId/insights", () => {
     expect([res.statusCode, res.json().code]).toEqual([400, "VALIDATION_ERROR"]);
   });
 
+  it.each([
+    "tags", "tags=", "tags=,", "tags=,%20", "tags=%20,%20", "tags=,,", "tags=%20", "tags=+",
+  ])("rejects tagless %s with 400 VALIDATION_ERROR on both prefixes", async (q) => {
+    for (const prefix of ["/api", "/api/v1"]) {
+      const res = await app.inject({ method: "GET", url: `${prefix}/habitats/h-60/insights?${q}`, headers });
+      const label = `${prefix} ?${q}`;
+      expect(res.statusCode, `${label} ${res.body}`).toBe(400);
+      expect(res.json().code, label).toBe("VALIDATION_ERROR");
+    }
+  });
+
+  it.each([
+    "tags=,t60", "tags=t60,", "tags=%20,t60%20", "tags=,,t60,,", "tags=%20%20t60%20",
+  ])("treats blank-tolerant %s like canonical tags=t60 on both prefixes", async (q) => {
+    for (const prefix of ["/api", "/api/v1"]) {
+      const canonical = await app.inject({ method: "GET", url: `${prefix}/habitats/h-60/insights?tags=t60`, headers });
+      const res = await app.inject({ method: "GET", url: `${prefix}/habitats/h-60/insights?${q}`, headers });
+      const label = `${prefix} ?${q}`;
+      expect(res.statusCode, `${label} ${res.body}`).toBe(200);
+      expect(res.json().items.map((r: { id: string }) => r.id), label).toEqual(canonical.json().items.map((r: { id: string }) => r.id));
+      expect(res.json().total, label).toBe(canonical.json().total);
+    }
+  });
+
+  it("keeps omitted tags unfiltered and the repeated/>100-tag 400 contract on both prefixes", async () => {
+    const tags100 = Array.from({ length: 100 }, (_, i) => `t${i}`).join(",");
+    const tags101 = Array.from({ length: 101 }, (_, i) => `t${i}`).join(",");
+    for (const prefix of ["/api", "/api/v1"]) {
+      const omitted = await app.inject({ method: "GET", url: `${prefix}/habitats/h-60/insights`, headers });
+      expect(omitted.statusCode, `${prefix} omitted`).toBe(200);
+      expect(omitted.json().items.map((r: { id: string }) => r.id), `${prefix} omitted`).toEqual(plainIds.slice(0, 50));
+      expect(omitted.json().total, `${prefix} omitted`).toBe(60);
+      for (const q of [`tags=${tags101}`, "tags=t60&tags=t60"]) {
+        const bad = await app.inject({ method: "GET", url: `${prefix}/habitats/h-60/insights?${q}`, headers });
+        expect([bad.statusCode, bad.json().code], `${prefix} ${q.slice(0, 24)}`).toEqual([400, "VALIDATION_ERROR"]);
+      }
+      const atBound = await app.inject({ method: "GET", url: `${prefix}/habitats/h-60/insights?tags=${tags100}`, headers });
+      expect(atBound.statusCode, `${prefix} 100 tags`).toBe(200);
+    }
+  });
+
   it("serves the stored twelve fields on the create response, plain list and tag list", async () => {
     const column = createColumn({ habitatId: "h-60", name: "Wire" });
     const mission = createMission({ habitatId: "h-60", columnId: column.id, title: "Wire mission", createdBy: "u-paging" });
