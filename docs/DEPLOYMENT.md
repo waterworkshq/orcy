@@ -171,7 +171,7 @@ The app uses **Drizzle ORM with better-sqlite3** for production. Tests use `sql.
 
 ## Backup and Recovery
 
-The database runs in **WAL mode** (`PRAGMA journal_mode = WAL` in `packages/api/src/db/index.ts:283`). Committed transactions may still live in the WAL file beside the database (`~/.orcy/orcy.db-wal` by default) and are merged into the main database only at checkpoint time — so a plain `cp ~/.orcy/orcy.db` of a running API can produce a **torn or stale snapshot** that misses committed writes.
+The database runs in **WAL mode** (`PRAGMA journal_mode = WAL` in `packages/api/src/db/index.ts`). Committed transactions may still live in the WAL file beside the database (`~/.orcy/orcy.db-wal` by default) and are merged into the main database only at checkpoint time — so a plain `cp ~/.orcy/orcy.db` of a running API can produce a **torn or stale snapshot** that misses committed writes.
 
 The commands below name the installed default, `~/.orcy/orcy.db`. If you set `DB_PATH`, pass that path instead.
 
