@@ -437,23 +437,16 @@ describe('Documentation validation', () => {
       return inner ? inner[1].split(',').map((s) => s.trim()).filter(Boolean) : null;
     };
     const documentedFields = new Map(rows.map((row) => [row.type, fieldsOf(row.data)]));
-    const EXPECTED = [
-      'connected', 'mission.created', 'mission.updated', 'mission.moved', 'mission.status_changed', 'mission.deleted', 'mission.progress',
-      'task.created', 'task.updated', 'task.claimed', 'task.submitted', 'task.approved', 'task.rejected', 'task.completed', 'task.failed',
-      'task.released', 'task.moved', 'task.deleted', 'task.delegated', 'task.cloned', 'task.overdue', 'task.retry_scheduled', 'task.retry_executed',
-      'task.escalated', 'task.commented', 'task.comment_deleted', 'task.mentioned', 'task.priority_changed', 'scheduled_task.executed',
-      'scheduled_task.failed', 'scheduled_task.created', 'mission.commented', 'mission.mentioned', 'mission.comment_deleted', 'subtask.created',
-      'subtask.updated', 'subtask.deleted', 'agent.message_received', 'anomaly.detected', 'agent.status_changed', 'agent.heartbeat',
-      'habitat.created', 'habitat.updated', 'habitat.deleted', 'column.created', 'column.updated', 'column.deleted', 'column.wip_limit_reached',
-      'code_evidence.updated', 'effort.updated',
-    ];
+    // Every member of the shared union, read from its source, plus the route-written `connected` frame.
+    const union = readRootFile('packages/shared/src/types/events.ts').split('export type SSEEvent =')[1]?.split('\nexport ')[0] ?? '';
+    const EXPECTED = [...new Set(Array.from(union.matchAll(/type:\s*"([^"]+)"/g), (match) => match[1])), 'connected'];
     // Named-type rows state the public shape name instead of inline fields.
     const NAMED: Record<string, string> = {
       'mission.created': 'Mission', 'mission.updated': 'Mission', 'task.created': 'Task', 'task.updated': 'Task',
       'habitat.created': 'PublicHabitat', 'habitat.updated': 'PublicHabitat', 'column.created': 'Column', 'column.updated': 'Column',
     };
     // Declared in the shared union but published by no production code on the local wire today.
-    const NO_PUBLISHER = ['task.moved', 'column.wip_limit_reached', 'scheduled_task.created'];
+    const NO_PUBLISHER = ['task.moved', 'column.wip_limit_reached', 'scheduled_task.created', 'triage.finding_created'];
     // Events whose wire shape differs from the shared declaration (or is absent
     // from it): the publisher is the source. Each entry pins the exact `data`
     // literal at its publishing call site(s) beside the documented fields, so a
@@ -463,6 +456,7 @@ describe('Documentation validation', () => {
       'anomaly.detected': ['type', 'severity', 'message', 'data', 'habitatId', 'detectedAt'],
       'scheduled_task.executed': ['scheduleId', 'missionId?'],
       'code_evidence.updated': ['targetType', 'targetId', 'evidenceLinkId', 'changeKind'],
+      'webhook.delivery_failed': ['habitatId', 'endpointId', 'endpointUrl', 'error'],
     };
     const PUBLISHER_LITERALS: Array<[string, string, string]> = [
       ['connected', 'packages/api/src/routes/sse.ts', 'data: { habitatId }'],
@@ -473,6 +467,7 @@ describe('Documentation validation', () => {
       ['code_evidence.updated', 'packages/api/src/routes/codeEvidence/taskRoutes.ts', 'data: {\n          targetType: "task",\n          targetId: task.id,\n          evidenceLinkId: "",\n          changeKind: "verified",\n        }'],
       ['code_evidence.updated', 'packages/api/src/routes/codeEvidence/missionRoutes.ts', 'data: {\n          targetType: "mission",\n          targetId: mission.id,\n          evidenceLinkId: "",\n          changeKind: "not_applicable",\n        }'],
       ['code_evidence.updated', 'packages/api/src/routes/codeEvidence/missionRoutes.ts', 'data: {\n          targetType: "mission",\n          targetId: mission.id,\n          evidenceLinkId: "",\n          changeKind: "verified",\n        }'],
+      ['webhook.delivery_failed', 'packages/api/src/services/compactRemoteWebhookDispatcher.ts', 'data: {\n        habitatId,\n        endpointId: endpoint.id,\n        endpointUrl: endpoint.url,\n        error,\n      }'],
     ];
     const EMITTER_ACTIONS = [
       'claimed', 'submitted', 'approved', 'completed', 'rejected', 'released', 'failed', 'delegated', 'deleted',
@@ -532,6 +527,14 @@ describe('Documentation validation', () => {
           if (row.data !== NAMED[row.type]) errors.push(`${row.type}: named-type row must say ${NAMED[row.type]}, found ${row.data}`);
         } else if (row.type in EXPLICIT_FIELDS) {
           if (!sameFields(documentedFields.get(row.type) ?? null, EXPLICIT_FIELDS[row.type])) errors.push(`${row.type}: fields ${JSON.stringify(documentedFields.get(row.type) ?? null)} != publisher fields ${JSON.stringify(EXPLICIT_FIELDS[row.type])}`);
+          // Order- and optionality-blind: the publisher fixes the wire, so the
+          // declaration only has to keep every documented field.
+          const declared = (sharedFields(row.type) ?? []).map((field) => field.replace(/\?$/, ''));
+          if (declared.length) {
+            for (const field of documentedFields.get(row.type) ?? []) {
+              if (!declared.includes(field.replace(/\?$/, ''))) errors.push(`${row.type}: documented field ${field} is absent from the shared declaration`);
+            }
+          }
         } else if (!emitterEvent) {
           const expected = sharedFields(row.type);
           if (!sameFields(documentedFields.get(row.type) ?? null, expected)) errors.push(`${row.type}: fields ${JSON.stringify(documentedFields.get(row.type) ?? null)} != shared declaration ${JSON.stringify(expected)}`);
