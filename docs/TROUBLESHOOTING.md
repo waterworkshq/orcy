@@ -62,9 +62,9 @@ pnpm install
 
 **Fix:**
 
-1. Delete the development API's database, the file `pnpm dev:api` opens: `rm packages/api/orcy-dev.db` (data will be lost; the installed `~/.orcy/orcy.db` is a different file)
-2. Restart the API — it will create a fresh database
-3. Re-seed: `pnpm db:seed` (it writes `orcy-dev.db` at the repository root, which the development API does not read)
+1. Stop the foreground development process with Ctrl-C in the terminal running `pnpm dev:api` (or `pnpm dev`).
+2. **Warning — whole-database data loss.** Deleting the development API's database, the file `pnpm dev:api` opens, destroys the entire database; a new empty database is created on the next start (the installed `~/.orcy/orcy.db` is a different file): `rm -f packages/api/orcy-dev.db packages/api/orcy-dev.db-wal packages/api/orcy-dev.db-shm`
+3. Restart the API — it will create a fresh database. Do not expect `pnpm db:seed` to repopulate it; see the seed note under "How do I reset everything?" below.
 
 ### Request returns 404
 
@@ -142,7 +142,7 @@ pnpm install
 
 1. Check `packages/api/drizzle/` for schema files
 2. Restart the API — database is created automatically
-3. For hard resets, delete the database the API opens, then restart (data will be lost, a fresh database is created): `rm packages/api/orcy-dev.db` in a development checkout (`pnpm dev:api`), `rm ~/.orcy/orcy.db` for an installed instance — or the file at your `DB_PATH` when you set one
+3. For hard resets, stop the API first, then delete the database it opens, then restart. **Warning — whole-database data loss:** deleting the database destroys the entire database and all of its data; a new empty database is created on the next start. In a development checkout, stop the foreground `pnpm dev`/`pnpm dev:api` process with Ctrl-C and delete `rm -f packages/api/orcy-dev.db packages/api/orcy-dev.db-wal packages/api/orcy-dev.db-shm`. For an installed instance, stop it with `orcy serve stop` or `systemctl --user stop orcy-api` and delete `rm -f ~/.orcy/orcy.db ~/.orcy/orcy.db-wal ~/.orcy/orcy.db-shm` — or, when `DB_PATH` is configured, the file at `DB_PATH` together with its exact `-wal` and `-shm` sidecars. Restart from the same terminal or service you stopped (`pnpm dev`, `orcy serve start`, or `systemctl --user start orcy-api`).
 
 ---
 
@@ -755,22 +755,35 @@ When `code` is `VALIDATION_ERROR`, the `details` field contains Zod validation e
 
 ### How do I reset everything?
 
-```bash
-# Stop all services
-docker compose down
+Orcy ships no Compose deployment, so there is no container-runtime stop command to run. Pick the procedure for how your instance is actually run — development checkout or installed instance are different setups with different database files and stop commands.
 
-# Delete the development API's database, the file `pnpm dev:api` opens
-rm packages/api/orcy-dev.db
+#### Development checkout
 
-# Reinstall dependencies
-rm -rf node_modules packages/*/node_modules
-pnpm install
+1. Stop the foreground development process with Ctrl-C in the terminal running `pnpm dev` (or `pnpm dev:api`).
+2. **Warning — whole-database data loss.** Deleting the database destroys the entire database and all of its data. A new empty database is created on the next start.
 
-# Start fresh
-pnpm dev:api    # in one terminal
-pnpm db:seed    # in another terminal; writes orcy-dev.db at the repository root, not the API's database
-pnpm dev:ui     # in another
-```
+   ```bash
+   rm -f packages/api/orcy-dev.db packages/api/orcy-dev.db-wal packages/api/orcy-dev.db-shm
+   ```
+
+3. Optionally reinstall dependencies while stopped (`rm -rf node_modules packages/*/node_modules`, then `pnpm install`), then restart with `pnpm dev`.
+
+#### Installed instance
+
+1. Stop the API with the command that matches how it is running: `orcy serve stop` for an `orcy serve` process, or `systemctl --user stop orcy-api` for the installer-managed service.
+2. **Warning — whole-database data loss.** Deleting the database destroys the entire database and all of its data. A new empty database is created on the next start.
+
+   ```bash
+   rm -f ~/.orcy/orcy.db ~/.orcy/orcy.db-wal ~/.orcy/orcy.db-shm
+   ```
+
+   If `DB_PATH` is configured, delete the file at `DB_PATH` instead of `~/.orcy/orcy.db`, together with its exact `DB_PATH`-wal and `DB_PATH`-shm sidecars (append `-wal` and `-shm` to that configured path).
+
+3. Restart with the corresponding command: `orcy serve start`, or `systemctl --user start orcy-api`.
+
+For a production deployment, follow the backup, recovery, and upgrade procedures in [DEPLOYMENT.md](./DEPLOYMENT.md) rather than deleting the database file directly.
+
+**Seed behaviour (current).** The root `pnpm db:seed` script runs from the repository root and writes `orcy-dev.db` at the repository root, not `packages/api/orcy-dev.db`, the database the development API opens — so it does not repopulate the API after this reset. Do not try to redirect the root seed onto the development API's database by setting `DB_PATH` for it: the root `db:seed` script sets its own relative `DB_PATH` (`./orcy-dev.db`, resolved from the repository root). A second run against an already-seeded file is not repeatable either: it duplicates the habitat, mission, and tasks, then fails on the unique agent name, leaving a partial board. If the script paths later converge, this paragraph must be revised to match.
 
 ### How do I create a new agent?
 

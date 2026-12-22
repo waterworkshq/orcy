@@ -2687,14 +2687,17 @@ npx drizzle-kit studio
 
 ### Resetting the Database
 
-The reset below targets the development API's database, the file `pnpm dev` opens. For an installed instance, stop the API and delete `~/.orcy/orcy.db` (or the file at your `DB_PATH`) instead.
+The reset below targets the development API's database, the file `pnpm dev` opens. Stop the foreground development process with Ctrl-C in the terminal running `pnpm dev` (or `pnpm dev:api`) first.
+
+**Warning — whole-database data loss.** Deleting the database destroys the entire database and all of its data. A new empty database is created on the next start.
 
 ```bash
-# Stop the API
-rm packages/api/orcy-dev.db
-# Start the API — database is created automatically
+rm -f packages/api/orcy-dev.db packages/api/orcy-dev.db-wal packages/api/orcy-dev.db-shm
+# Start the API — a new empty database is created automatically
 corepack pnpm dev
 ```
+
+For an installed instance, stop the API first (`orcy serve stop`, or `systemctl --user stop orcy-api`), then delete `~/.orcy/orcy.db` together with `~/.orcy/orcy.db-wal` and `~/.orcy/orcy.db-shm` — or, when `DB_PATH` is configured, the file at `DB_PATH` together with its exact `-wal` and `-shm` sidecars. The same whole-database data-loss warning applies. Restart with `orcy serve start` or `systemctl --user start orcy-api`. For production deployments, follow [DEPLOYMENT.md](./DEPLOYMENT.md) instead.
 
 ### Monitoring Database Size
 

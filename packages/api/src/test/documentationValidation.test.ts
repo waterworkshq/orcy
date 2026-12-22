@@ -1163,5 +1163,91 @@ describe('Documentation validation', () => {
       const misleading = doc.split(/\r?\n/).flatMap((line, index) => (misleadingDatabasePathLine(line) ? [`${index + 1}: ${line.trim()}`] : []));
       expect(misleading).toEqual([]);
     });
+
+    // Reset-procedure guards (#1093 will revise the seed-path sentence and its expectation when script paths converge).
+    const containerStop = /(?:^|\n)[ \t]*(?:docker(?:[ \t]+compose)?|docker-compose|podman(?:[ \t]+compose)?)[ \t]+(?:down|stop|restart|kill)\b/;
+    const hasContainerStop = (text: string): boolean => containerStop.test(text);
+    const warnedBefore = (text: string, target: string): boolean => {
+      const rm = text.search(new RegExp(`rm -f[^\\n]*${asRegExp(target)}`));
+      return rm >= 0 && text.slice(Math.max(0, rm - 600), rm).includes('whole-database data loss');
+    };
+    const sectionBetween = (doc: string, start: string, end: string): string => {
+      const from = doc.indexOf(start);
+      const to = end ? doc.indexOf(end, from + start.length) : -1;
+      return from < 0 ? '' : doc.slice(from, to < 0 ? undefined : to);
+    };
+    const resetFaq = sectionBetween(currentDocs['TROUBLESHOOTING.md'], '### How do I reset everything?', '### How do I create a new agent?');
+    const databaseReset = sectionBetween(currentDocs['DATABASE.md'], '### Resetting the Database', '### Monitoring Database Size');
+
+    it.each([
+      'docker compose down',
+      'docker-compose down',
+      'podman compose down',
+      'docker stop orcy',
+    ])('flags container-runtime stop mutant: %s', (line) => {
+      expect(hasContainerStop(line)).toBe(true);
+    });
+
+    it.each([
+      'Orcy ships no Compose deployment.',
+      'orcy serve stop',
+      'systemctl --user stop orcy-api',
+      'Stop the foreground process with Ctrl-C.',
+    ])('does not flag supported stop wording: %s', (line) => {
+      expect(hasContainerStop(line)).toBe(false);
+    });
+
+    it('warns before a delete only when the warning precedes it (mutant controls)', () => {
+      expect(warnedBefore(`whole-database data loss\nrm -f ${devApiDb}`, devApiDb)).toBe(true);
+      expect(warnedBefore(`rm -f ${devApiDb}\nwhole-database data loss`, devApiDb)).toBe(false);
+      expect(warnedBefore(`rm -f ${devApiDb}`, devApiDb)).toBe(false);
+    });
+
+    it('reset FAQ states no Compose deployment and uses no container-runtime stop command', () => {
+      expect(resetFaq, 'reset FAQ heading').not.toBe('');
+      expect(resetFaq).toContain('ships no Compose deployment');
+      expect(hasContainerStop(currentDocs['TROUBLESHOOTING.md'])).toBe(false);
+      expect(hasContainerStop(currentDocs['DATABASE.md'])).toBe(false);
+    });
+
+    it('reset FAQ separates dev and installed stop, warned delete with sidecars, and restart in order', () => {
+      const devRm = resetFaq.indexOf(`rm -f ${devApiDb}`);
+      const installedRm = resetFaq.indexOf(`rm -f ${installedDb}`);
+      expect(resetFaq.indexOf('Ctrl-C'), 'dev stop').toBeGreaterThan(-1);
+      expect(resetFaq.indexOf('Ctrl-C')).toBeLessThan(devRm);
+      expect(resetFaq.slice(devRm)).toContain('pnpm dev');
+      expect(resetFaq.indexOf('orcy serve stop'), 'installed orcy stop').toBeGreaterThan(-1);
+      expect(resetFaq.indexOf('systemctl --user stop orcy-api'), 'installed systemctl stop').toBeGreaterThan(-1);
+      expect(resetFaq.indexOf('systemctl --user stop orcy-api')).toBeLessThan(installedRm);
+      expect(resetFaq.slice(installedRm)).toContain('orcy serve start');
+      expect(resetFaq.slice(installedRm)).toContain('systemctl --user start orcy-api');
+      expect(resetFaq).toContain('DEPLOYMENT.md');
+      expect(resetFaq).toContain('DB_PATH');
+      for (const sidecar of [`${devApiDb}-wal`, `${devApiDb}-shm`, `${installedDb}-wal`, `${installedDb}-shm`]) {
+        expect(namesExactly(resetFaq, sidecar), `reset FAQ names ${sidecar}`).toBe(true);
+      }
+      expect(warnedBefore(resetFaq, devApiDb), 'dev delete warned').toBe(true);
+      expect(warnedBefore(resetFaq, installedDb), 'installed delete warned').toBe(true);
+    });
+
+    it('reset FAQ describes current seed behaviour truthfully with no false DB_PATH override', () => {
+      expect(resetFaq).toContain('does not repopulate');
+      expect(resetFaq).toContain('unique agent name');
+      expect(resetFaq).toContain('partial board');
+      expect(resetFaq).not.toMatch(/DB_PATH=\S+\s+(?:corepack\s+)?pnpm db:seed/);
+      expect(/DB_PATH=\S+\s+(?:corepack\s+)?pnpm db:seed/.test(`DB_PATH=${devApiDb} pnpm db:seed`)).toBe(true);
+    });
+
+    it('DATABASE.md reset section stops before a warned delete with sidecars, then restarts', () => {
+      const devRm = databaseReset.indexOf(`rm -f ${devApiDb}`);
+      expect(databaseReset, 'DATABASE.md reset heading').not.toBe('');
+      expect(databaseReset.indexOf('Ctrl-C'), 'dev stop').toBeGreaterThan(-1);
+      expect(databaseReset.indexOf('Ctrl-C')).toBeLessThan(devRm);
+      expect(warnedBefore(databaseReset, devApiDb), 'dev delete warned').toBe(true);
+      expect(databaseReset.slice(devRm)).toContain('corepack pnpm dev');
+      for (const named of [`${devApiDb}-wal`, `${devApiDb}-shm`, installedDb, `${installedDb}-wal`, `${installedDb}-shm`, 'DB_PATH', 'orcy serve stop', 'systemctl --user stop orcy-api']) {
+        expect(databaseReset, `DATABASE.md reset names ${named}`).toContain(named);
+      }
+    });
   });
 });
