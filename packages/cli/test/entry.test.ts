@@ -182,6 +182,7 @@ describe("built CLI entry", () => {
     });
     const healthy = await update("task-1");
     expect(healthy.code, healthy.stderr).toBe(0);
+    expect(JSON.parse(healthy.stdout)).toEqual({ ok: true });
     // Each command sent its PATCH once, and both carried the same payload.
     expect(requests).toEqual([
       { method: "PATCH", url: "/api/tasks/unreadable", body: { title: "renamed" } },

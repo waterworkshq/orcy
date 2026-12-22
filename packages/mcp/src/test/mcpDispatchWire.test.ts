@@ -124,9 +124,9 @@ describe("MCP action admission over stdio", () => {
       content: [{ type: "text", text: "Error: API 0: The Orcy API response body could not be read. The write outcome is uncertain. Check Orcy for the result before retrying." }],
       isError: true,
     });
-    const healthy = await update("healthy");
-    expect(healthy.isError).toBeUndefined();
-    expect(JSON.parse((healthy.content as Array<{ text: string }>)[0].text)).toMatchObject({ task: { id: "healthy", title: "renamed" } });
+    expect(await update("healthy")).toEqual({
+      content: [{ type: "text", text: JSON.stringify({ success: true, task: { id: "healthy", title: "renamed", assignedAgentName: null } }, null, 2) }],
+    });
     expect(requests.slice(before)).toEqual(["PATCH /api/tasks/unreadable", "PATCH /api/tasks/healthy"]);
   });
 });

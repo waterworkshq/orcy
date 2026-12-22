@@ -23,6 +23,7 @@ it.each([undefined, 'safe-methods'] as const)('aborts a slow successful write ac
     const result = await client.post('/write', { synthetic: true }).then(() => 'success', (error: unknown) => error);
     expect(result).toBeInstanceOf(ApiClientError);
     expect((result as ApiClientError).status).toBe(408);
+    expect((result as ApiClientError).outcomeUncertain).toBe(replayPolicy ? true : undefined);
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(attempts).toBe(1);
     expect(closed).toBe(true);

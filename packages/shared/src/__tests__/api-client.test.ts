@@ -303,6 +303,16 @@ describe('createApiClient', () => {
       });
 
       it.each([
+        ['valid JSON', '{"ok":true}', 200, { ok: true }, { 'content-type': 'application/json' }],
+        ['204', null, 204, undefined, {}],
+        ['an explicit zero length', null, 200, undefined, { 'content-length': '0' }],
+      ] as const)('still resolves %s for a non-replayable write', async (_shape, text, status, value, headers) => {
+        const mockFetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(text, { status, headers }));
+        await expect(safe().post('/write', {})).resolves.toEqual(value);
+        expect(mockFetch).toHaveBeenCalledTimes(1);
+      });
+
+      it.each([
         ['a safe read', () => safe().get('/write')],
         ['a no-policy client', () => createApiClient(config).post('/write', {})],
         ['an explicit replay-safe write', () => safe().request('POST', '/write', { body: {}, replayPolicy: 'replay-safe' })],
