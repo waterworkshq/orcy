@@ -1,7 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
 import { readdirSync, readFileSync } from 'fs';
-import { resolve } from 'path';
-import { EVENT_ACTIONS, MISSION_EVENT_ACTIONS } from '@orcy/shared';
+import { homedir } from 'os';
+import { relative, resolve } from 'path';
+import { EVENT_ACTIONS, MISSION_EVENT_ACTIONS, ORCY_PATHS } from '@orcy/shared';
 import { AUTH_POLICY_IDS } from '../authPolicy.js';
 import { taskEvents } from '../db/schema/task.js';
 import { missionEvents } from '../db/schema/habitat.js';
@@ -61,6 +62,19 @@ function actionDrift(entity: string, shared: readonly string[], enumValues: read
 /** First-cell values of every markdown table row: the whole cell is captured and backticks stripped, so a row carrying several code spans surfaces (merged) instead of being dropped. */
 function parseDocumentedRows(markdown: string): string[] {
   return Array.from(markdown.matchAll(/^\|[ \t]*`([^|\n]+)`[ \t]*\|/gm), (match) => match[1].replaceAll('`', ''));
+}
+
+/** A database file named without a real directory (`orcy.db`, `./orcy.db` and their `-wal`/`-shm` sidecars), which reads as a file in the working directory. A directory-qualified name and a suffixed backup name (`orcy.db.backup-…`) are not bare. */
+const BARE_DATABASE_FILE = /(?<![\w-])(?<!\w\/)orcy\.db(?!\.\w)/;
+/** File commands, and their prose forms, that take the database as their operand. */
+const DATABASE_FILE_COMMAND = /\b(?:rm|sqlite3|cp|lsof|ls|delete|copy)\b/i;
+/** Locators that place a bare file name in the working directory. */
+const WORKING_DIRECTORY_CLAIM = /\b(?:working|current) directory\b|\b(?:workspace|project|repo(?:sitory)?) root\b/i;
+
+// ponytail: line-level only; a reset block whose rm targets another file than the scripts after it needs a block-level check.
+/** True when a line points a file command at a bare database name, or places a bare one in the working directory. */
+function misleadingDatabasePathLine(line: string): boolean {
+  return BARE_DATABASE_FILE.test(line) && (DATABASE_FILE_COMMAND.test(line) || WORKING_DIRECTORY_CLAIM.test(line));
 }
 
 describe('Documentation validation', () => {
@@ -962,6 +976,81 @@ describe('Documentation validation', () => {
       expect(contributing).not.toContain('OrcyApiClient');
       const stale = readdirSync(DOCS_DIR).filter((name) => name.endsWith('.md') && readDoc(name).includes('OrcyApiClient'));
       expect(stale, `top-level docs must not name OrcyApiClient: ${stale.join(', ')}`).toEqual([]);
+    });
+  });
+
+  describe('database file paths', () => {
+    const scripts: Record<string, string> = JSON.parse(readRootFile('package.json')).scripts;
+    // ponytail: "~" stands for the home directory; a default outside it needs a real renderer
+    const installedDb = `~/${relative(homedir(), ORCY_PATHS.databaseFile)}`;
+    const devScriptPaths = ['dev', 'dev:api', 'db:seed'].map((name) => /DB_PATH=(\S+)/.exec(scripts[name])?.[1] ?? '');
+    const [devDb] = devScriptPaths;
+    const currentDocs: Record<string, string> = {
+      'CONTRIBUTING.md': readRootFile('CONTRIBUTING.md'),
+      ...Object.fromEntries(['ARCHITECTURE.md', 'CONFIGURATION.md', 'DATABASE.md', 'DEPLOYMENT.md', 'INSTALL.md', 'TROUBLESHOOTING.md'].map((name) => [name, readDoc(name)])),
+    };
+    const DATABASE_LINES: [string, string, boolean][] = [
+      // [label, documentation line, misleading]
+      ['bare rm', 'rm orcy.db', true],
+      ['explicit relative path', 'sqlite3 ./orcy.db ".tables"', true],
+      ['bare sqlite3', 'sqlite3 orcy.db ".tables"', true],
+      ['bare sqlite3 beside a backup destination name', `sqlite3 orcy.db ".backup 'orcy.db.backup-$(date +%Y%m%d)'"`, true],
+      ['bare lsof', 'e.g. `lsof orcy.db` returns nothing', true],
+      ['bare ls', 'ls -lh orcy.db', true],
+      ['bare cp of the wal sidecar', '[ -f orcy.db-wal ] && cp orcy.db-wal "${backup}-wal"', true],
+      ['bare cp in prose', 'a `cp orcy.db` taken while any connection is open', true],
+      ['bare delete in prose', '- Easy to reset (delete `orcy.db`)', true],
+      ['bare copy in prose', '- [ ] Set up automated database backups (copy `orcy.db`)', true],
+      ['working-directory default', 'Data is stored in `orcy.db` in the working directory.', true],
+      ['workspace-root default', '`DB_PATH` (default: `orcy.db` in the workspace root)', true],
+      ['installed default', 'sqlite3 ~/.orcy/orcy.db ".tables" | grep pulse', false],
+      ['installed sidecar', '[ -f ~/.orcy/orcy.db-wal ] && cp ~/.orcy/orcy.db-wal "${backup}-wal"', false],
+      ['development database', 'rm ./orcy-dev.db', false],
+      ['DB_PATH variable', `sqlite3 "$DB_PATH" ".backup '$DB_PATH.bak-$(date +%Y%m%d%H%M%S)'"`, false],
+      ['placeholder path', 'node scripts/audit-zod4-stored-data.mjs /path/to/orcy.db --json', false],
+      ['backup destination name', 'backup="orcy.db.backup-$(date +%Y%m%d)"', false],
+      ['backup destination beside the installed default', `sqlite3 ~/.orcy/orcy.db ".backup 'orcy.db.backup-$(date +%Y%m%d)'"`, false],
+      ['another database file', 'rm test-orcy.db', false],
+      ['install tree entry', '├── orcy.db            # SQLite database (auto-created)', false],
+      ['uninstall shorthand', 'If `uninstall --purge` cannot remove one of `.env`, `orcy.db`, or', false],
+      ['architecture diagram label', '└──────┬──────┘     └──────┬───────┘     │  orcy.db)  │', false],
+      ['working directory beside a real path', 'Data is stored at `~/.orcy/orcy.db`, not in the working directory.', false],
+    ];
+
+    it('keeps the development scripts on one database, the one the recipes name', () => {
+      expect(devDb).not.toBe('');
+      expect(new Set(devScriptPaths).size, `dev, dev:api and db:seed must set one DB_PATH: ${devScriptPaths.join(', ')}`).toBe(1);
+    });
+
+    it.each(Object.entries(currentDocs))('%s names the installed default database and the DB_PATH override', (_name, doc) => {
+      expect(doc).toContain(installedDb);
+      expect(doc).toContain('DB_PATH');
+    });
+
+    it('names the development database everywhere but the production guide', () => {
+      for (const [name, doc] of Object.entries(currentDocs)) {
+        if (name !== 'DEPLOYMENT.md') expect(doc, name).toContain(devDb);
+      }
+    });
+
+    it('documents that db:reset-password opens the installed default', () => {
+      expect(scripts['db:reset-password']).not.toMatch(/DB_PATH=/);
+      const heading = /^### Database[ \t]*\r?$/m.exec(currentDocs['CONFIGURATION.md']);
+      expect(heading).not.toBeNull();
+      const afterHeading = currentDocs['CONFIGURATION.md'].slice(heading!.index + heading![0].length);
+      const [databaseSection] = afterHeading.split(/^#{1,3} /m, 1);
+      expect(databaseSection).toContain(installedDb);
+      expect(databaseSection).toContain(devDb);
+      expect(databaseSection).toMatch(/db:reset-password[\s\S]*\bDB_PATH\b/);
+    });
+
+    it.each(DATABASE_LINES)('%s: %s', (_label, line, misleading) => {
+      expect(misleadingDatabasePathLine(line)).toBe(misleading);
+    });
+
+    it.each(Object.entries(currentDocs))('%s points no command at a bare database name', (_name, doc) => {
+      const misleading = doc.split(/\r?\n/).flatMap((line, index) => (misleadingDatabasePathLine(line) ? [`${index + 1}: ${line.trim()}`] : []));
+      expect(misleading).toEqual([]);
     });
   });
 });

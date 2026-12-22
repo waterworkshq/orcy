@@ -443,7 +443,7 @@ that blocked the original release.
 
 - API logs use pino-pretty — all requests are logged with method, path, status, and duration
 - Set `LOG_LEVEL=debug` for verbose output
-- SQLite database file is `orcy.db` in the working directory — inspect with any SQLite tool
+- The development scripts open `./orcy-dev.db` in the repository root (`DB_PATH=./orcy-dev.db`), not the installed `~/.orcy/orcy.db` — inspect it with any SQLite tool
 - Use `GET /health` to verify the API is running
 - Use `GET /api/habitats/:id` to inspect a habitat's complete active
   mission collection (this is the unpaginated board state).
@@ -467,9 +467,10 @@ that blocked the original release.
 ### Database inspection
 
 ```bash
-# Using sqlite3 CLI (if installed)
-sqlite3 orcy.db ".tables"
-sqlite3 orcy.db "SELECT * FROM tasks LIMIT 5;"
+# Using sqlite3 CLI (if installed) — the development database;
+# an installed instance keeps its database at ~/.orcy/orcy.db
+sqlite3 ./orcy-dev.db ".tables"
+sqlite3 ./orcy-dev.db "SELECT * FROM tasks LIMIT 5;"
 
 # Or use a GUI tool like DB Browser for SQLite
 ```

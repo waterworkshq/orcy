@@ -2,7 +2,7 @@
 
 Schema reference for the Orcy database.
 
-The API uses **Drizzle ORM** with **better-sqlite3** for production. A separate `sql.js` driver is used for test environments only. Data is persisted to a file at the path configured via `DB_PATH` (default: `orcy.db` in the workspace root).
+The API uses **Drizzle ORM** with **better-sqlite3** for production. A separate `sql.js` driver is used for test environments only. Data is persisted to the file named by `DB_PATH` when it is set, otherwise to `~/.orcy/orcy.db` — the installed default, created on first start. The repository's development scripts (`pnpm dev`, `pnpm dev:api`, `pnpm db:seed`) set `DB_PATH=./orcy-dev.db`, so a development checkout uses `orcy-dev.db` in its repository root and leaves the installed database alone.
 
 **Key characteristics:**
 
@@ -2673,10 +2673,11 @@ WHERE actor_type = 'human' AND actor_id <> 'unknown';
 ### Inspecting the Database
 
 ```bash
-# Using sqlite3 CLI
-sqlite3 orcy.db ".tables"
-sqlite3 orcy.db ".schema tasks"
-sqlite3 orcy.db "SELECT id, title, status FROM tasks LIMIT 10;"
+# Using sqlite3 CLI on the development database (what `pnpm dev` opens);
+# an installed instance keeps its database at ~/.orcy/orcy.db, or at $DB_PATH
+sqlite3 ./orcy-dev.db ".tables"
+sqlite3 ./orcy-dev.db ".schema tasks"
+sqlite3 ./orcy-dev.db "SELECT id, title, status FROM tasks LIMIT 10;"
 
 # Using Drizzle Studio (development)
 npx drizzle-kit studio
@@ -2684,9 +2685,11 @@ npx drizzle-kit studio
 
 ### Resetting the Database
 
+The reset below targets the development database, because `pnpm dev` opens `DB_PATH=./orcy-dev.db`. For an installed instance, stop the API and delete `~/.orcy/orcy.db` (or the file at your `DB_PATH`) instead.
+
 ```bash
 # Stop the API
-rm orcy.db
+rm ./orcy-dev.db
 # Start the API — database is created automatically
 corepack pnpm dev
 ```
@@ -2694,8 +2697,9 @@ corepack pnpm dev
 ### Monitoring Database Size
 
 ```bash
-ls -lh orcy.db
-sqlite3 orcy.db "SELECT name, SUM(pgsize) as size FROM dbstat GROUP BY name ORDER BY size DESC;"
+# Installed instance; a development checkout uses ./orcy-dev.db instead
+ls -lh ~/.orcy/orcy.db
+sqlite3 ~/.orcy/orcy.db "SELECT name, SUM(pgsize) as size FROM dbstat GROUP BY name ORDER BY size DESC;"
 ```
 
 ---
