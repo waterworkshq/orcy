@@ -8,9 +8,10 @@
  * item, after the parent and the first item were written in the same
  * transaction. A snapshot whose parent is not written first, or that writes
  * no second item, never reaches it: a proof that expected the fault must
- * also assert {@link ATTACH_FAULT_MESSAGE} on the failure, so a pass cannot
- * come from a fault that never fired. Every template used under this fault
- * therefore needs at least two items.
+ * also assert {@link ATTACH_FAULT_MESSAGE} on the failure — its `cause`
+ * message, or the server log for a served proof, never the HTTP body — so a
+ * pass cannot come from a fault that never fired. Every template used under
+ * this fault therefore needs at least two items.
  *
  * PARENT fault — aborts the snapshot parent INSERT itself, so no snapshot at
  * all is written. This is the case where writing parent and items as one

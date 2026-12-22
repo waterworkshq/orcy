@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import Fastify from "fastify";
 import {
   RepositoryError,
   repositoryCreateError,
@@ -11,6 +12,8 @@ import {
   assertFound,
 } from "../errors/repository.js";
 import { isAppError } from "../errors.js";
+import { registerErrorHandler } from "../errors/plugin.js";
+import { captureServerLog } from "./helpers/serverLog.js";
 
 describe("RepositoryError", () => {
   it("extends AppError", () => {
@@ -37,15 +40,10 @@ describe("RepositoryError", () => {
     expect(err.cause).toBe(cause);
   });
 
-  it("includes entity context in details", () => {
-    const cause = new Error("boom");
-    const err = new RepositoryError("task", "delete", "msg", cause, "task-456");
-    expect(err.details).toEqual({
-      entity: "task",
-      operation: "delete",
-      entityId: "task-456",
-      causeMessage: "boom",
-    });
+  it("keeps entity context in details and the cause text out of it", () => {
+    const err = new RepositoryError("task", "delete", "msg", new Error("boom"), "task-456");
+    expect(err.details).toEqual({ entity: "task", operation: "delete", entityId: "task-456" });
+    expect(err.details).not.toHaveProperty("causeMessage");
   });
 
   it("sets name to RepositoryError", () => {
@@ -69,6 +67,80 @@ describe("RepositoryError", () => {
     const err = new RepositoryError("agent", "create", "msg", plainErr, "agent-1");
     expect((err.details as Record<string, unknown>).causeCode).toBeUndefined();
   });
+});
+
+describe("error handler — storage text stays off the wire", () => {
+  // Raw storage text as SQLite or the file system words it: a table name, SQL and a path.
+  const MARKER =
+    "MARKER no such table: secrets (SELECT secret FROM secrets) /srv/orcy/data/orcy.db";
+  const sqlite = (code: string) =>
+    Object.assign(new Error(MARKER), { name: "SqliteError", code });
+  const cases = [
+    {
+      name: "a RepositoryError with a SQLite cause",
+      fault: () => {
+        throw repositoryCreateError("widget", sqlite("SQLITE_ERROR"), "w-1");
+      },
+      status: 500,
+      body: {
+        error: "Failed to create widget",
+        code: "REPOSITORY_ERROR",
+        details: { entity: "widget", operation: "create", entityId: "w-1", causeCode: "SQLITE_ERROR" },
+      },
+    },
+    {
+      name: "a RepositoryError with a plain cause",
+      fault: () => {
+        throw repositoryUpdateError("widget", new Error(MARKER));
+      },
+      status: 500,
+      body: {
+        error: "Failed to update widget",
+        code: "REPOSITORY_ERROR",
+        details: { entity: "widget", operation: "update" },
+      },
+    },
+    // Preservation: the two branches that never carried storage text keep their fixed messages.
+    {
+      name: "a raw SQLite error",
+      fault: () => {
+        throw sqlite("SQLITE_BUSY");
+      },
+      status: 503,
+      body: {
+        error: "Database is busy, please retry",
+        code: "SERVICE_UNAVAILABLE",
+        details: { sqliteCode: "SQLITE_BUSY" },
+      },
+    },
+    {
+      name: "an unhandled error",
+      fault: () => {
+        throw new Error(MARKER);
+      },
+      status: 500,
+      body: { error: "Internal server error", code: "INTERNAL_ERROR" },
+    },
+  ];
+  it.each(cases)(
+    "$name answers $status without the storage text and logs the cause",
+    async ({ fault, status, body }) => {
+      const serverLog = captureServerLog();
+      const app = Fastify({ logger: serverLog.logger });
+      await registerErrorHandler(app);
+      app.get("/fault", async () => {
+        fault();
+      });
+      await app.ready();
+
+      const res = await app.inject({ method: "GET", url: "/fault" });
+      expect(res.statusCode).toBe(status);
+      expect(res.json()).toEqual(body);
+      expect(res.body).not.toContain(MARKER);
+      expect(serverLog.text()).toContain(MARKER);
+      await app.close();
+    },
+  );
 });
 
 describe("factory functions", () => {
