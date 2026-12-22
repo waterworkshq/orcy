@@ -314,7 +314,8 @@ export async function processEvent(
             emailService.commentMentionedTemplate(
               taskTitle,
               habitatName,
-              data.mentionedByName ?? actorName,
+              // A typed stored author wins; an untyped caller keeps its own name as before.
+              data.authorType !== undefined ? actorName : (data.mentionedByName ?? actorName),
               data.commentContent ?? "",
               task ? "Task" : "Mission",
             ),

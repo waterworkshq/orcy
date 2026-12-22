@@ -173,4 +173,14 @@ describe("mention email attribution", () => {
     await delivered();
     expect(row(sent[0]!.html, "Mentioned by")).toBe("Legacy Author");
   });
+
+  it("a typed stored author wins over a conflicting mentionedByName", async () => {
+    mkUser("dana", "Dana Human", "dana@example.invalid");
+    for (const [author, shown] of [[{ actorId: "dana", authorType: "human" }, "Dana Human"], [{ actorId: "ghost", authorType: "remote_orcy" }, "Unknown"]] as const) {
+      sent.length = 0;
+      await processEvent("comment.mentioned", habitatId, { taskId, mentionedUserId: RECIPIENT, ...author, mentionedByName: "Payload Name" });
+      expect(row(sent[0]!.html, "Mentioned by")).toBe(shown);
+      expect(sent[0]!.html).not.toContain("Payload Name");
+    }
+  });
 });
