@@ -6,7 +6,7 @@ import { serviceStatus } from "./lifecycle.js";
 export const DOCTOR_PROBE_TIMEOUT_MS = 10_000;
 const isProbeTimeout = (err: unknown): boolean => typeof err === "object" && err !== null && "name" in err && (err as { name: unknown }).name === "TimeoutError";
 
-export async function doctor(opts: { probeTimeoutMs?: number } = {}): Promise<void> {
+export async function doctor(opts: { probeTimeoutMs?: number } = {}): Promise<boolean> {
   const ctx = getContext();
   const probeTimeoutMs = opts.probeTimeoutMs ?? DOCTOR_PROBE_TIMEOUT_MS;
   const boundSeconds = probeTimeoutMs / 1000;
@@ -85,4 +85,5 @@ export async function doctor(opts: { probeTimeoutMs?: number } = {}): Promise<vo
   }
 
   console.log(`\n${allGood ? "All checks passed" : "Some checks failed"}`);
+  return allGood;
 }

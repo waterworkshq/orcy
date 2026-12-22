@@ -63,6 +63,66 @@ describe("wiki cadence transaction write lock (issue #997)", () => {
     expect(habitatRepo.getHabitatById(habitatId)?.wikiSettings?.scheduledTaskId).toBe(next!.scheduledTaskId!);
   });
 
+  // One-shot interleave: commit a 120-minute replacement BEFORE the outer transaction opens
+  // (never inside its callback); `fired` is set first so the recursive transaction passes through.
+  function runWithInjectedReplacement(runOuter: () => void) {
+    const db = getDb();
+    const origTx = db.transaction.bind(db);
+    const state = { fired: false, replacementId: null as string | null, replacementName: null as string | null, replacementInterval: null as number | null | undefined, replacementCount: null as number | null };
+    const txSpy = vi.spyOn(db, "transaction").mockImplementation(((cb: never, opts?: { behavior?: string }) => {
+      if (!state.fired) {
+        state.fired = true;
+        scheduler.setCadence(habitatId, { enabled: true, scheduleType: "interval", intervalMinutes: 120, timezone: "UTC" }, "human-1");
+        const live = scheduledTaskRepo.getScheduledTasksByHabitatId(habitatId);
+        state.replacementCount = live.length;
+        state.replacementId = live[0]?.id ?? null;
+        state.replacementName = live[0]?.name ?? null;
+        state.replacementInterval = live[0]?.intervalMinutes;
+      }
+      return (origTx as (c: never, o?: { behavior?: string }) => unknown)(cb, opts);
+    }) as never);
+    try {
+      runOuter();
+    } finally {
+      txSpy.mockRestore();
+    }
+    return state;
+  }
+
+  it("setCadence retires the replacement live when its transaction opens, not the pre-read schedule", () => {
+    let next: ReturnType<typeof scheduler.setCadence> | undefined;
+    const injected = runWithInjectedReplacement(() => {
+      next = scheduler.setCadence(habitatId, { enabled: true, scheduleType: "interval", intervalMinutes: 45, timezone: "UTC" }, "human-1");
+    });
+    expect(injected.fired, "injected replacement must fire before the outer transaction").toBe(true);
+    expect(injected.replacementCount).toBe(1);
+    expect(injected.replacementId).not.toBe(initialScheduleId);
+    expect(injected.replacementName).toBe(`wiki-cadence:${habitatId}`);
+    expect(injected.replacementInterval).toBe(120);
+    const schedules = scheduledTaskRepo.getScheduledTasksByHabitatId(habitatId);
+    expect(schedules).toHaveLength(1);
+    expect(schedules[0]?.intervalMinutes).toBe(45);
+    expect(schedules[0]?.id).toBe(next!.scheduledTaskId);
+    expect(habitatRepo.getHabitatById(habitatId)?.wikiSettings?.scheduledTaskId).toBe(next!.scheduledTaskId!);
+    expect(scheduledTaskRepo.getScheduledTaskById(initialScheduleId)).toBeNull();
+    expect(scheduledTaskRepo.getScheduledTaskById(injected.replacementId!)).toBeNull();
+  });
+
+  it("disableCadence retires the replacement live when its transaction opens, not the pre-read schedule", () => {
+    const injected = runWithInjectedReplacement(() => {
+      scheduler.disableCadence(habitatId);
+    });
+    expect(injected.fired, "injected replacement must fire before the outer transaction").toBe(true);
+    expect(injected.replacementCount).toBe(1);
+    expect(injected.replacementId).not.toBe(initialScheduleId);
+    expect(injected.replacementName).toBe(`wiki-cadence:${habitatId}`);
+    expect(injected.replacementInterval).toBe(120);
+    expect(habitatRepo.getHabitatById(habitatId)?.wikiSettings).toBeNull();
+    expect(scheduledTaskRepo.getScheduledTasksByHabitatId(habitatId)).toHaveLength(0);
+    expect(scheduledTaskRepo.getScheduledTaskById(initialScheduleId)).toBeNull();
+    expect(scheduledTaskRepo.getScheduledTaskById(injected.replacementId!)).toBeNull();
+  });
+
   it("disableCadence opens its turn-off transaction with behavior: immediate", () => {
     const txOptions = captureTransactionOptions(() => {
       scheduler.disableCadence(habitatId);

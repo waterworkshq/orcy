@@ -74,7 +74,7 @@ The UI runs at `http://localhost:5173` and proxies `/api` and `/sse` to the API.
 corepack pnpm db:seed
 ```
 
-This creates a sample board (`Sprint 24`), 10 tasks across domains, and 2 agents.
+This creates a sample board (`Sprint 24`), 10 tasks across domains, and 2 agents. It writes them to `orcy-dev.db` at the repository root, which the development API does not read: `pnpm dev:api` opens `packages/api/orcy-dev.db`.
 
 ---
 
@@ -235,7 +235,7 @@ corepack pnpm lint           # Lint all packages
 
 # Database
 # corepack pnpm db:migrate  # Not needed — migrations run automatically on API startup
-corepack pnpm db:seed        # Seed sample data
+corepack pnpm db:seed        # Write sample data to orcy-dev.db at the repository root (not the API's database)
 ```
 
 ---
@@ -443,7 +443,7 @@ that blocked the original release.
 
 - API logs use pino-pretty — all requests are logged with method, path, status, and duration
 - Set `LOG_LEVEL=debug` for verbose output
-- SQLite database file is `orcy.db` in the working directory — inspect with any SQLite tool
+- The development API's database is `packages/api/orcy-dev.db`: the root scripts set `DB_PATH=./orcy-dev.db` and pnpm runs the API package's script from `packages/api`. It is not the installed `~/.orcy/orcy.db` — inspect it with any SQLite tool
 - Use `GET /health` to verify the API is running
 - Use `GET /api/habitats/:id` to inspect a habitat's complete active
   mission collection (this is the unpaginated board state).
@@ -467,9 +467,10 @@ that blocked the original release.
 ### Database inspection
 
 ```bash
-# Using sqlite3 CLI (if installed)
-sqlite3 orcy.db ".tables"
-sqlite3 orcy.db "SELECT * FROM tasks LIMIT 5;"
+# Using sqlite3 CLI (if installed) — the development API's database;
+# an installed instance keeps its database at ~/.orcy/orcy.db
+sqlite3 packages/api/orcy-dev.db ".tables"
+sqlite3 packages/api/orcy-dev.db "SELECT * FROM tasks LIMIT 5;"
 
 # Or use a GUI tool like DB Browser for SQLite
 ```

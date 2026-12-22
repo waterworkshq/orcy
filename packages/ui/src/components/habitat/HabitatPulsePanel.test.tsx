@@ -7,6 +7,7 @@ import { HabitatPulsePanel } from "./HabitatPulsePanel.js";
 
 const listByHabitat = vi.fn();
 const postHabitat = vi.fn();
+const notifyError = vi.fn();
 
 vi.mock("../../api/index.js", () => ({
   api: {
@@ -14,6 +15,13 @@ vi.mock("../../api/index.js", () => ({
       listByHabitat: (...args: unknown[]) => listByHabitat(...args),
       postHabitat: (...args: unknown[]) => postHabitat(...args),
     },
+  },
+}));
+
+vi.mock("../../lib/toast.js", () => ({
+  notify: {
+    success: vi.fn(), warning: vi.fn(), info: vi.fn(), promise: vi.fn(),
+    error: (...args: unknown[]) => notifyError(...args),
   },
 }));
 
@@ -26,6 +34,15 @@ function deferred<T>() {
   let reject!: (e: unknown) => void;
   const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
   return { promise, resolve, reject };
+}
+
+const EARLIER_TOAST = "An earlier Habitat signal failed to post.";
+
+async function submitPendingPost(subject: string) {
+  fireEvent.click(screen.getByRole("button", { name: "Post" }));
+  fireEvent.change(screen.getByPlaceholderText("Signal subject..."), { target: { value: subject } });
+  fireEvent.click(screen.getByRole("button", { name: "Post Signal" }));
+  await screen.findByText("Posting...");
 }
 
 let client: QueryClient;
@@ -168,6 +185,7 @@ describe("HabitatPulsePanel", () => {
     expect(screen.getByPlaceholderText("Signal subject...")).toHaveValue("New draft");
     expect(screen.queryByText("Posting an earlier signal...")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Post Signal" })).toBeEnabled();
+    expect(notifyError).not.toHaveBeenCalled();
     postHabitat.mockResolvedValue({});
     fireEvent.click(screen.getByRole("button", { name: "Post Signal" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Post Habitat Signal" })).not.toBeInTheDocument());
@@ -191,6 +209,8 @@ describe("HabitatPulsePanel", () => {
     expect(screen.getByRole("dialog", { name: "Post Habitat Signal" })).toBeInTheDocument();
     expect(screen.getByPlaceholderText("Signal subject...")).toHaveValue("New draft");
     expect(screen.queryByText(/boom from earlier post/)).not.toBeInTheDocument();
+    expect(notifyError).toHaveBeenCalledTimes(1);
+    expect(notifyError).toHaveBeenCalledWith(EARLIER_TOAST);
     expect(screen.getByRole("button", { name: "Post Signal" })).toBeEnabled();
   });
 
@@ -204,7 +224,43 @@ describe("HabitatPulsePanel", () => {
     expect(await screen.findByText("could not post")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Post Signal" })).toBeEnabled();
     expect(screen.getByPlaceholderText("Signal subject...")).toHaveValue("Keep me");
+    expect(notifyError).not.toHaveBeenCalled();
     expect(screen.getByRole("dialog", { name: "Post Habitat Signal" })).toBeInTheDocument();
+  });
+
+  it("toasts exactly once when a post fails after the composer closes without reopening", async () => {
+    renderPanel();
+    await waitFor(() => expect(listByHabitat).toHaveBeenCalledTimes(1));
+    const pending = deferred<Record<string, unknown>>();
+    postHabitat.mockReturnValue(pending.promise);
+    await submitPendingPost("Old subject");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    pending.reject(new Error("boom after close"));
+    await waitFor(() => expect(notifyError).toHaveBeenCalledTimes(1));
+    expect(notifyError).toHaveBeenCalledWith(EARLIER_TOAST);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("toasts once per failure across two sequential failures after close", async () => {
+    renderPanel();
+    await waitFor(() => expect(listByHabitat).toHaveBeenCalledTimes(1));
+    const first = deferred<Record<string, unknown>>();
+    postHabitat.mockReturnValueOnce(first.promise);
+    await submitPendingPost("First");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    first.reject(new Error("first failed"));
+    await waitFor(() => expect(notifyError).toHaveBeenCalledTimes(1));
+    const second = deferred<Record<string, unknown>>();
+    postHabitat.mockReturnValueOnce(second.promise);
+    fireEvent.click(screen.getByRole("button", { name: "Post" }));
+    fireEvent.change(screen.getByPlaceholderText("Signal subject..."), { target: { value: "Second" } });
+    fireEvent.click(screen.getByRole("button", { name: "Post Signal" }));
+    await screen.findByText("Posting...");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    second.reject(new Error("second failed"));
+    await waitFor(() => expect(notifyError).toHaveBeenCalledTimes(2));
+    expect(notifyError).toHaveBeenNthCalledWith(1, EARLIER_TOAST);
+    expect(notifyError).toHaveBeenNthCalledWith(2, EARLIER_TOAST);
   });
 
   it("shows an unavailable alert instead of the empty state when the first read fails, and retries", async () => {

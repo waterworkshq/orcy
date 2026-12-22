@@ -174,7 +174,7 @@ const f = {
   }),
   subtaskCompleted: field.boolean({
     description:
-      "Mark a subtask as completed (true) or reopen it (false) (action=update; requires subtaskId)",
+      "Mark a subtask as completed (true) or reopen it (false) (action=update; requires a nonblank subtaskId; rejected before any request together with `status` or `deleteSubtask` — send those as separate update calls)",
   }),
   includeHistory: field.boolean({
     description: "Include historical links and resolved gaps (action=list-code-evidence)",

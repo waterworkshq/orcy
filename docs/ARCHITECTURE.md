@@ -506,7 +506,7 @@ packages/mcp/
 
 - Native SQLite bindings provide better production behavior than sql.js
 - Zero external database dependency — file-based with WAL mode
-- Easy to reset (delete `orcy.db`)
+- Easy to reset (delete the database file: `packages/api/orcy-dev.db` for a development checkout's API, `~/.orcy/orcy.db` — or the file at `DB_PATH` — for an installed instance)
 
 **Trade-offs:**
 
@@ -1096,9 +1096,7 @@ Every minute, `scheduler.ts` checks each enabled Habitat's `evaluateIntervalMinu
 
 ### SSE Events
 
-| Event | Trigger | Payload |
-|-------|---------|---------|
-| `task.priority_changed` | Rule engine adjusts priority | `{ taskId, ruleName, score }` |
+When the rule engine adjusts priority, it broadcasts `task.priority_changed` with the canonical payload defined in [Event Types](API.md#event-types).
 
 ---
 
@@ -1163,11 +1161,7 @@ Scheduled audit export creation (`POST /habitats/:id/audit/schedule` and `auditE
 
 ### SSE Events
 
-| Event | Trigger | Payload |
-|-------|---------|---------|
-| `scheduled_task.executed` | Scheduled task creates mission | `{ scheduleId, missionId? }` (missionId only when a Mission was created) |
-| `scheduled_task.failed` | Execution fails | `{ scheduleId, error }` |
-| `scheduled_task.created` | New schedule configured (declared only; no current publisher) | `{ scheduleId, name }` |
+The scheduled task service publishes `scheduled_task.executed` and `scheduled_task.failed`; `scheduled_task.created` is declared only with no current publisher. All three use the canonical payloads defined in [Event Types](API.md#event-types).
 
 ## External Integrations (v0.12)
 
@@ -2116,7 +2110,7 @@ If the `registerAgent` step reached phase `"credentials"` (remote `POST /api/age
 | Command | What it does |
 |---------|-------------|
 | `orcy-install verify` | Read-only recorded-path consistency audit: missing recorded paths, duplicate `{path, action}` entries, stale journals. It does not hash or compare file contents — a machine whose files were modified in place can still verify `ok` — and a machine with no manifest and no stale journal is `ok` (nothing recorded to check). Footprint dirs (`src`/`cache`/`node_modules`) are informational notes, not drift. Never mutates the filesystem. |
-| `orcy-install doctor` | Liveness probe: `~/.orcy/` layout, binaries present and on `PATH`, API `/health` reachable and `/ready` ready (a recovery-only API fails), service active state. Tells you whether the install *works*; `verify` tells you whether the recorded paths still exist on disk. |
+| `orcy-install doctor` | Liveness probe: `~/.orcy/` layout, binaries present and on `PATH`, API `/health` reachable and `/ready` ready (a recovery-only API fails), service active state. Tells you whether the install *works*; `verify` tells you whether the recorded paths still exist on disk. Exits `1` when any check reports `FAIL` and `0` when checks are `OK` or only `WARN` (including a readiness `404`). |
 
 ## Plugin Invocation Runtime (ADR-0039)
 

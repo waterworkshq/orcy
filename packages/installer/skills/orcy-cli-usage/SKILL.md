@@ -641,6 +641,8 @@ It checks:
 - Required environment variables are set
 - MCP configuration files are correct (if installed)
 
+`orcy-install doctor` exits with status `1` when any check reports `FAIL` (including a missing `~/.orcy/`, an unreachable or recovery-only API, a timed-out probe or an inactive service) and `0` when checks are `OK` or only `WARN` (including a readiness `404`).
+
 ### Common Errors
 
 Commands that fail inside the CLI's error wrapper, and the `pulse` and `skill` commands' own failure reports, write their formatted diagnostic to stderr synchronously and exit with status 1, so a piped stderr receives the full message.

@@ -165,38 +165,40 @@ orcy.example.com {
 
 ## Database
 
-The app uses **Drizzle ORM with better-sqlite3** for production. Tests use `sql.js` (SQLite via WASM). Data is stored in `orcy.db` in the working directory. No external database server needed.
+The app uses **Drizzle ORM with better-sqlite3** for production. Tests use `sql.js` (SQLite via WASM). Data is stored in one SQLite file: `~/.orcy/orcy.db`, or the path set in `DB_PATH`. No external database server needed.
 
 ---
 
 ## Backup and Recovery
 
-The database runs in **WAL mode** (`PRAGMA journal_mode = WAL` in `packages/api/src/db/index.ts:283`). Committed transactions may still live in the `orcy.db-wal` file and are merged into the main database only at checkpoint time — so a plain `cp orcy.db` of a running API can produce a **torn or stale snapshot** that misses committed writes.
+The database runs in **WAL mode** (`PRAGMA journal_mode = WAL` in `packages/api/src/db/index.ts`). Committed transactions may still live in the WAL file beside the database (`~/.orcy/orcy.db-wal` by default) and are merged into the main database only at checkpoint time — so a plain `cp ~/.orcy/orcy.db` of a running API can produce a **torn or stale snapshot** that misses committed writes.
+
+The commands below name the installed default, `~/.orcy/orcy.db`. If you set `DB_PATH`, pass that path instead.
 
 A consistent backup uses one of:
 
 1. **SQLite-consistent backup (works while the database is live).** The SQLite CLI's online backup writes a point-in-time-consistent single file even with connections open. This requires the `sqlite3` CLI on the host — a host-side tool that is **not** an Orcy dependency (Orcy uses better-sqlite3 in-process); no shipped script installs or checks for it:
 
    ```bash
-   sqlite3 orcy.db ".backup 'orcy.db.backup-$(date +%Y%m%d)'"
+   sqlite3 ~/.orcy/orcy.db ".backup 'orcy.db.backup-$(date +%Y%m%d)'"
    ```
 
    (`VACUUM INTO '…'` is equivalent on SQLite ≥ 3.27; neither command is wired into any shipped Orcy script.)
 
-2. **Truly offline copy.** Stop **every** process that uses this database — the API, the daemon, and any other client, however they are named and managed on this host — and **wait for them to exit** (verify nothing still holds the file open, e.g. `lsof orcy.db` returns nothing). Only then copy the WAL-aware database set, and restart afterward:
+2. **Truly offline copy.** Stop **every** process that uses this database — the API, the daemon, and any other client, however they are named and managed on this host — and **wait for them to exit** (verify nothing still holds the file open, e.g. `lsof ~/.orcy/orcy.db` returns nothing). Only then copy the WAL-aware database set, and restart afterward:
 
    ```bash
-   # NOT a runnable recipe: every Orcy process using orcy.db must already be
+   # NOT a runnable recipe: every Orcy process using the database must already be
    # stopped AND fully exited before these copies run. Stopping one service
    # (e.g. `systemctl stop orcy-api`) is NOT enough — daemons and other
    # clients can keep the database open and commit to the WAL after the copy starts.
    backup="orcy.db.backup-$(date +%Y%m%d)"
-   cp orcy.db "$backup"
-   [ -f orcy.db-wal ] && cp orcy.db-wal "${backup}-wal"
-   [ -f orcy.db-shm ] && cp orcy.db-shm "${backup}-shm"
+   cp ~/.orcy/orcy.db "$backup"
+   [ -f ~/.orcy/orcy.db-wal ] && cp ~/.orcy/orcy.db-wal "${backup}-wal"
+   [ -f ~/.orcy/orcy.db-shm ] && cp ~/.orcy/orcy.db-shm "${backup}-shm"
    ```
 
-   If you copy only the main database file, ensure a completed checkpoint or a clean close first — a `cp orcy.db` taken while any connection is open can be torn or miss committed WAL writes.
+   If you copy only the main database file, ensure a completed checkpoint or a clean close first — a `cp ~/.orcy/orcy.db` taken while any connection is open can be torn or miss committed WAL writes.
 
 **Do not** checkpoint-then-copy while the API runs and treat the result as a backup: a `wal_checkpoint(TRUNCATE)` merges the WAL into the main file at checkpoint time, but commits landing between the checkpoint and the end of the copy go to a fresh WAL and can be missing from — or tear across — the copied files. The snapshot is neither point-in-time nor guaranteed consistent. Use one of the consistent methods above; a bare file copy of a live WAL database is equally unsafe.
 
@@ -353,7 +355,7 @@ In remote posture, unsigned inbound requests are **rejected** when secrets are c
 - [ ] Set `JWT_SECRET` to a strong random value (min 32 chars)
 - [ ] Set `ORCY_REGISTRATION_TOKEN` to a random value
 - [ ] Configure `ORCY_API_URL` to public URL
-- [ ] Set up automated database backups (copy `orcy.db`)
+- [ ] Set up automated database backups (copy `~/.orcy/orcy.db`)
 - [ ] Configure log aggregation
 - [ ] Set up health check monitoring
 - [ ] Review and update rate limit thresholds

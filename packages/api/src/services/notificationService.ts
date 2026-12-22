@@ -5,6 +5,8 @@ import * as missionRepo from "../repositories/mission.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as watcherRepo from "../repositories/watcher.js";
 import * as userRepo from "../repositories/user.js";
+import * as participantRepo from "../repositories/remoteParticipant.js";
+import * as agentRepo from "../repositories/agent.js";
 import * as emailService from "./emailService.js";
 import { humansWithHabitatAccess } from "../repositories/teamMember.js";
 import type {
@@ -37,6 +39,15 @@ export type NotificationEventData = {
   oldPriority?: string;
   newPriority?: string;
   reviewerId?: string;
+};
+
+/**
+ * Realtime input to {@link processEvent}: the payload plus the stored kind of a
+ * mentioning comment's author. `authorType` is only read here, never stored or
+ * projected: {@link EVENT_DATA_KEYS} and the agent-visible shape stay as they are.
+ */
+export type NotificationEventInput = NotificationEventData & {
+  authorType?: "human" | "agent" | "remote_human" | "remote_orcy";
 };
 
 type EventType = NotificationEventType;
@@ -165,11 +176,32 @@ function eventTypeToField(eventType: EventType): string | null {
   }
 }
 
+/**
+ * Display name of a mention's author, resolved only through the record of its
+ * stored kind. A remote participant answers only for its own Habitat and kind,
+ * so another Habitat's participant, or a same-id local user or agent, is never
+ * named. An author with no matching record reads `Unknown`.
+ */
+function mentionAuthorName(
+  type: NonNullable<NotificationEventInput["authorType"]>,
+  id: string,
+  habitatId: string,
+): string {
+  if (type === "remote_human" || type === "remote_orcy") {
+    const participant = participantRepo.getRemoteParticipantById(id);
+    if (participant?.habitatId !== habitatId || participant.participantType !== type) return "Unknown";
+    return participant.displayName.trim() || "Unknown";
+  }
+  if (type === "agent") return agentRepo.getAgentById(id)?.name.trim() || "Unknown";
+  const user = userRepo.getUserById(id);
+  return user?.displayName.trim() || user?.username.trim() || "Unknown";
+}
+
 /** Resolves who should be notified for an event and sends preference-gated emails to each eligible recipient. */
 export async function processEvent(
   eventType: NotificationEventType,
   habitatId: string,
-  data: NotificationEventData,
+  data: NotificationEventInput,
 ): Promise<void> {
   if (!emailService.isConfigured()) return;
 
@@ -183,7 +215,13 @@ export async function processEvent(
   const habitat = habitatRepo.getHabitatById(habitatId);
   const habitatName = habitat?.name ?? "Unknown Habitat";
   const taskTitle = task ? task.title : mission?.title ?? "";
-  const actorName = data.actorId ? userRepo.getActorName(data.actorId) : "System";
+  // A mention carries the stored kind of its author and resolves by that kind
+  // alone. Every other event carries no authorType and keeps the agent-first lookup.
+  const actorName = data.authorType
+    ? mentionAuthorName(data.authorType, data.actorId ?? "", habitatId)
+    : data.actorId
+      ? userRepo.getActorName(data.actorId)
+      : "System";
 
   const queue: Array<{
     userId: string;
@@ -276,7 +314,8 @@ export async function processEvent(
             emailService.commentMentionedTemplate(
               taskTitle,
               habitatName,
-              data.mentionedByName ?? actorName,
+              // A typed stored author wins; an untyped caller keeps its own name as before.
+              data.authorType !== undefined ? actorName : (data.mentionedByName ?? actorName),
               data.commentContent ?? "",
               task ? "Task" : "Mission",
             ),

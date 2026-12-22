@@ -1,12 +1,16 @@
 import { resetConfig } from "@orcy/shared";
 import { afterEach, expect, it, vi } from "vitest";
-import { closeDb, initTestDb } from "../../../api/src/db/index.js";
+import { closeDb, getDb, initTestDb } from "../../../api/src/db/index.js";
+import { projectInsights } from "../../../api/src/db/schema/index.js";
 import { createHttpApplication } from "../../../api/src/httpApp.js";
 import { createAgent } from "../../../api/src/repositories/agent.js";
+import { createColumn } from "../../../api/src/repositories/column.js";
 import { createHabitat } from "../../../api/src/repositories/habitat.js";
 import { createInsight } from "../../../api/src/repositories/insight.js";
+import { createMission } from "../../../api/src/repositories/mission.js";
 import { KanbanApiClient } from "../api.js";
 import type { InsightClient } from "../api/interfaces.js";
+import { composeMissionContext } from "../services/mission-context.js";
 
 afterEach(async () => {
   vi.unstubAllGlobals();
@@ -54,6 +58,24 @@ it("gets the Insights items and total from Fastify through the MCP client", asyn
     expect([first.id, second.id]).toContain(page.items[0].id);
     expect(page.items[0]).toMatchObject({ signalType: "finding", isActive: true });
     expect(page.total).toBe(2);
+
+    const column = createColumn({ habitatId: habitat.id, name: "Context" });
+    const mission = createMission({
+      habitatId: habitat.id, columnId: column.id, title: "Insight context", createdBy: agent.id, labels: ["alpha"],
+    });
+    getDb().insert(projectInsights).values([
+      ["m-4", 5], ["m-1", 5], ["m-0", 0], ["m-5", 5], ["m-3", 5], ["m-2", 5],
+    ].map(([id, minute]) => ({
+      id: String(id), habitatId: habitat.id, signalType: "finding" as const, subject: String(id), body: "",
+      relevanceTags: ["label:alpha"], promotedBy: agent.id, isActive: true,
+      promotedAt: new Date(Date.UTC(2026, 1, 1, 0, Number(minute))).toISOString(),
+      createdAt: new Date(Date.UTC(2026, 1, 1, 0, Number(minute))).toISOString(),
+    }))).run();
+    const context = await composeMissionContext(
+      { mission: client, pulse: client, insight: client, skill: client },
+      mission.id,
+    );
+    expect(context.projectInsights.map((insight) => insight.id)).toEqual(["m-5", "m-4", "m-3", "m-2", "m-1"]);
   } finally {
     await app.close();
   }

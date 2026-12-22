@@ -17,7 +17,7 @@ This project has two distinct workflows that share no state — different ports,
 |---|---|---|
 | API port | `3000` | `4000` (configurable) |
 | UI | `5173` (Vite dev server, proxies to API) | Served by API at `/app/` |
-| Database | `./orcy-dev.db` (repo-local) | `~/.orcy/orcy.db` |
+| Database | `packages/api/orcy-dev.db` (repo-local) | `~/.orcy/orcy.db` |
 | Runtime | `tsx watch` (source, hot-reload) | `node dist/` via systemd |
 | Setup | `pnpm setup && pnpm dev` | `orcy-install` (or `install.sh`) |
 
@@ -113,7 +113,7 @@ Development mode may seed `admin` / `admin123`; production installs do not rely 
 | Command | Purpose |
 |---------|---------|
 | `orcy-install` | Interactive setup wizard |
-| `orcy-install doctor` | Verify PATH, binaries, API reachable and ready, configs |
+| `orcy-install doctor` | Verify PATH, binaries, API reachable and ready, configs; exits `1` on any `FAIL` |
 | `orcy-install update` | Re-download source, rebuild, re-install |
 | `orcy-install uninstall` | Remove components (preserves DB + .env) |
 | `orcy-install list` | Show what's installed and where |
@@ -260,7 +260,7 @@ pnpm dev
 
 - API with hot-reload: **<http://127.0.0.1:3000>**
 - UI dev server (proxies `/api` to API): **<http://localhost:5173>**
-- Database: `./orcy-dev.db` (repo-local, separate from production)
+- Database: `packages/api/orcy-dev.db` (repo-local, separate from production; `pnpm db:seed` writes a separate `orcy-dev.db` at the repository root)
 
 ### Individual commands
 
@@ -268,7 +268,7 @@ pnpm dev
 pnpm dev:api            # API only (port 3000, tsx watch)
 pnpm dev:ui             # UI only (port 5173, Vite dev server)
 pnpm dev:cli            # CLI from source
-pnpm db:seed            # Seed sample data into the dev database
+pnpm db:seed            # Write sample data to ./orcy-dev.db at the repository root (not the API's database)
 ```
 
 ---
@@ -510,7 +510,7 @@ orcy admin list-webhooks <habitatId> --as <username>                 # List webh
 pnpm db:seed
 ```
 
-Creates a sample board "Sprint 24" with 10 tasks across domains and 2 agents.
+A repository script, run from the root of a source checkout. It creates a sample board "Sprint 24" with 10 tasks across domains and 2 agents in `orcy-dev.db` at the repository root. That is neither the installed database (`~/.orcy/orcy.db`) nor the one the development API opens (`packages/api/orcy-dev.db`).
 
 ## Troubleshooting
 
@@ -527,6 +527,8 @@ It checks:
 - API is reachable and ready (a recovery-only API is reported as a failure); each API probe (`GET /health`, `GET /ready`) gives up after 10 seconds
 - `.env` and credentials are present
 - Install manifest is intact
+
+`orcy-install doctor` exits with status `1` when any check reports `FAIL` (including a missing `~/.orcy/`, an unreachable or recovery-only API, a timed-out probe or an inactive service) and `0` when checks are `OK` or only `WARN` (including a readiness `404`).
 
 ### Common Issues
 

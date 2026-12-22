@@ -102,6 +102,8 @@ export function addComment(
         data: {
           taskId,
           commentId: comment.id,
+          authorType: comment.authorType,
+          authorId: comment.authorId,
           mentionedType: mention.mentionedType,
           mentionedId: mention.mentionedId,
           mentionedName: mention.mentionedName ?? mention.mentionText.slice(1),

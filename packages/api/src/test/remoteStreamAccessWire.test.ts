@@ -860,7 +860,7 @@ describe("remote stream — minimal wire projection", () => {
         type: "task.cloned",
         data: { sourceTaskId: f.visibleTaskId, clonedTask: { id: f.hiddenTaskId } },
       },
-      { type: "task.mentioned", data: { taskId: f.visibleTaskId, mentionedId: "u-1" } },
+      { type: "task.mentioned", data: { taskId: f.visibleTaskId, commentId: "c-1", authorType: "human", authorId: "u-1", mentionedType: "human", mentionedId: "u-1", mentionedName: "u-1", habitatId: f.habitatId, commentContent: "ping" } },
       {
         type: "task.watcher_notify",
         data: { taskId: f.visibleTaskId, watcherUserIds: ["u-1"] },
