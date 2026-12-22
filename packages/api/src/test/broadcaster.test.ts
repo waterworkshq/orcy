@@ -113,6 +113,8 @@ describe("SSEBroadcaster notifySafe (via triggerNotifications)", () => {
       data: {
         taskId: "t-1",
         commentId: "c-1",
+        authorType: "human",
+        authorId: "author-1",
         mentionedType: "human",
         mentionedId: "u-1",
         mentionedName: "Alice",
@@ -128,7 +130,8 @@ describe("SSEBroadcaster notifySafe (via triggerNotifications)", () => {
         {
           taskId: "t-1",
           mentionedUserId: "u-1",
-          mentionedByName: "Alice",
+          actorId: "author-1",
+          authorType: "human",
           commentContent: "please review this",
         },
       );
@@ -141,6 +144,8 @@ describe("SSEBroadcaster notifySafe (via triggerNotifications)", () => {
       data: {
         taskId: "t-1",
         commentId: "c-1",
+        authorType: "agent",
+        authorId: "author-2",
         mentionedType: "agent",
         mentionedId: "a-1",
         mentionedName: "Bot",
@@ -230,6 +235,8 @@ describe("SSEBroadcaster notifySafe (via triggerNotifications)", () => {
       data: {
         missionId: "m-1",
         commentId: "c-1",
+        authorType: "remote_orcy",
+        authorId: "rp-1",
         mentionedType: "human",
         mentionedId: "u-1",
         mentionedName: "Alice",
@@ -244,7 +251,8 @@ describe("SSEBroadcaster notifySafe (via triggerNotifications)", () => {
         {
           missionId: "m-1",
           mentionedUserId: "u-1",
-          mentionedByName: "Alice",
+          actorId: "rp-1",
+          authorType: "remote_orcy",
           commentContent: "review the mission please",
         },
       );
@@ -257,6 +265,8 @@ describe("SSEBroadcaster notifySafe (via triggerNotifications)", () => {
       data: {
         missionId: "m-1",
         commentId: "c-1",
+        authorType: "remote_human",
+        authorId: "rp-2",
         mentionedType: "agent",
         mentionedId: "a-1",
         mentionedName: "Bot",

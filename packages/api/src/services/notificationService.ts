@@ -5,6 +5,7 @@ import * as missionRepo from "../repositories/mission.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as watcherRepo from "../repositories/watcher.js";
 import * as userRepo from "../repositories/user.js";
+import * as participantRepo from "../repositories/remoteParticipant.js";
 import * as emailService from "./emailService.js";
 import { humansWithHabitatAccess } from "../repositories/teamMember.js";
 import type {
@@ -37,6 +38,15 @@ export type NotificationEventData = {
   oldPriority?: string;
   newPriority?: string;
   reviewerId?: string;
+};
+
+/**
+ * Realtime input to {@link processEvent}: the payload plus the stored kind of a
+ * mentioning comment's author. `authorType` is only read here, never stored or
+ * projected: {@link EVENT_DATA_KEYS} and the agent-visible shape stay as they are.
+ */
+export type NotificationEventInput = NotificationEventData & {
+  authorType?: "human" | "agent" | "remote_human" | "remote_orcy";
 };
 
 type EventType = NotificationEventType;
@@ -169,7 +179,7 @@ function eventTypeToField(eventType: EventType): string | null {
 export async function processEvent(
   eventType: NotificationEventType,
   habitatId: string,
-  data: NotificationEventData,
+  data: NotificationEventInput,
 ): Promise<void> {
   if (!emailService.isConfigured()) return;
 
@@ -183,7 +193,15 @@ export async function processEvent(
   const habitat = habitatRepo.getHabitatById(habitatId);
   const habitatName = habitat?.name ?? "Unknown Habitat";
   const taskTitle = task ? task.title : mission?.title ?? "";
-  const actorName = data.actorId ? userRepo.getActorName(data.actorId) : "System";
+  // A mention names its author by the stored kind: a remote participant only
+  // through its own row, never a same-id local user or agent and never its raw
+  // id. Every other actor keeps the local lookup.
+  const remoteAuthor = data.authorType === "remote_human" || data.authorType === "remote_orcy";
+  const actorName = remoteAuthor
+    ? participantRepo.getRemoteParticipantById(data.actorId ?? "")?.displayName.trim() || "Unknown"
+    : data.actorId
+      ? userRepo.getActorName(data.actorId)
+      : "System";
 
   const queue: Array<{
     userId: string;

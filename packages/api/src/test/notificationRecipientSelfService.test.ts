@@ -322,6 +322,7 @@ describe("agent getDelivery event projection — canonical row fields + exact pa
         historySummary: { note: "internal" },
         secret: "leak-me-not",
         nested: { taskId: "evil" },
+        authorType: "remote_human",
       },
       { title: "Canonical title", body: "Canonical body" },
     );

@@ -675,7 +675,7 @@ it("refreshes both Task comment panels on delivered comment events for the affec
   await waitFor(() => expect(screen.getAllByText("Live agent note")).toHaveLength(2));
   expect(readsFor("t1")).toBe(2);
   // A mention adds no comment read, and another Task's comment leaves both panels alone.
-  act(() => Stream.instances[0].message({ type: "task.mentioned", data: { taskId: "t1", commentId: "c3", mentionedType: "human", mentionedId: "u1", mentionedName: "Ada", habitatId: "h1" } }));
+  act(() => Stream.instances[0].message({ type: "task.mentioned", data: { taskId: "t1", commentId: "c3", authorType: "agent", authorId: "a1", mentionedType: "human", mentionedId: "u1", mentionedName: "Ada", habitatId: "h1", commentContent: "Live agent note" } }));
   act(() => Stream.instances[0].message({ type: "task.commented", data: { taskId: "t9", comment: comment("c9", "t9", "Unrelated task note") } }));
   await settle();
   expect(readsFor("t1")).toBe(2);

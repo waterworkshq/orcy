@@ -100,6 +100,8 @@ export type SSEEvent =
       data: {
         taskId: string;
         commentId: string;
+        authorType: "human" | "agent" | "remote_human" | "remote_orcy";
+        authorId: string;
         mentionedType: "human" | "agent" | "remote_human" | "remote_orcy";
         mentionedId: string;
         mentionedName: string;
@@ -183,6 +185,8 @@ export type SSEEvent =
       data: {
         missionId: string;
         commentId: string;
+        authorType: "human" | "agent" | "remote_human" | "remote_orcy";
+        authorId: string;
         mentionedType: "human" | "agent" | "remote_human" | "remote_orcy";
         mentionedId: string;
         mentionedName: string;
