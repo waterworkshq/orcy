@@ -64,8 +64,8 @@ function parseDocumentedRows(markdown: string): string[] {
   return Array.from(markdown.matchAll(/^\|[ \t]*`([^|\n]+)`[ \t]*\|/gm), (match) => match[1].replaceAll('`', ''));
 }
 
-/** A database file named without a real directory (`orcy.db`, `./orcy.db` and their `-wal`/`-shm` sidecars), which reads as a file in the working directory. A directory-qualified name and a suffixed backup name (`orcy.db.backup-…`) are not bare. */
-const BARE_DATABASE_FILE = /(?<![\w-])(?<!\w\/)orcy\.db(?!\.\w)/;
+/** A database file whose directory is missing or `.`: `orcy.db`, `./orcy.db` and their `-wal`/`-shm` sidecars, which read as files in the working directory. Any other directory (`~/.orcy/orcy.db`, `/path/to/orcy.db`, `../orcy.db`) and a suffixed backup name (`orcy.db.backup-...`) are not bare. */
+const BARE_DATABASE_FILE = /(?:^|[^\w./-])(?:\.\/)?orcy\.db(?!\.\w)/;
 /** File commands, and their prose forms, that take the database as their operand. */
 const DATABASE_FILE_COMMAND = /\b(?:rm|sqlite3|cp|lsof|ls|delete|copy)\b/i;
 /** Locators that place a bare file name in the working directory. */
@@ -76,6 +76,9 @@ const WORKING_DIRECTORY_CLAIM = /\b(?:working|current) directory\b|\b(?:workspac
 function misleadingDatabasePathLine(line: string): boolean {
   return BARE_DATABASE_FILE.test(line) && (DATABASE_FILE_COMMAND.test(line) || WORKING_DIRECTORY_CLAIM.test(line));
 }
+
+/** A path spelled the way the documents spell it, with `/` between directories; `path` uses `\` on Windows. */
+const asDocPath = (value: string): string => value.replaceAll('\\', '/');
 
 describe('Documentation validation', () => {
   describe('SECURITY.md', () => {
@@ -982,7 +985,7 @@ describe('Documentation validation', () => {
   describe('database file paths', () => {
     const scripts: Record<string, string> = JSON.parse(readRootFile('package.json')).scripts;
     // ponytail: "~" stands for the home directory; a default outside it needs a real renderer
-    const installedDb = `~/${relative(homedir(), ORCY_PATHS.databaseFile)}`;
+    const installedDb = `~/${asDocPath(relative(homedir(), ORCY_PATHS.databaseFile))}`;
     const devScriptPaths = ['dev', 'dev:api', 'db:seed'].map((name) => /DB_PATH=(\S+)/.exec(scripts[name])?.[1] ?? '');
     const [devDb] = devScriptPaths;
     const currentDocs: Record<string, string> = {
@@ -993,6 +996,7 @@ describe('Documentation validation', () => {
       // [label, documentation line, misleading]
       ['bare rm', 'rm orcy.db', true],
       ['explicit relative path', 'sqlite3 ./orcy.db ".tables"', true],
+      ['explicit relative sidecar', '[ -f ./orcy.db-wal ] && cp ./orcy.db-wal "${backup}-wal"', true],
       ['bare sqlite3', 'sqlite3 orcy.db ".tables"', true],
       ['bare sqlite3 beside a backup destination name', `sqlite3 orcy.db ".backup 'orcy.db.backup-$(date +%Y%m%d)'"`, true],
       ['bare lsof', 'e.g. `lsof orcy.db` returns nothing', true],
@@ -1011,15 +1015,27 @@ describe('Documentation validation', () => {
       ['backup destination name', 'backup="orcy.db.backup-$(date +%Y%m%d)"', false],
       ['backup destination beside the installed default', `sqlite3 ~/.orcy/orcy.db ".backup 'orcy.db.backup-$(date +%Y%m%d)'"`, false],
       ['another database file', 'rm test-orcy.db', false],
-      ['install tree entry', '├── orcy.db            # SQLite database (auto-created)', false],
+      ['longer file name', 'rm kanbanorcy.db', false],
+      ['file name with a dot', 'rm backup.orcy.db', false],
+      ['home-relative path', 'rm ~/orcy.db', false],
+      ['root-absolute path', 'sqlite3 /orcy.db ".tables"', false],
+      ['parent-relative path', 'cp ../orcy.db backup', false],
+      ['path built from a variable', 'cp "${backup}/orcy.db" "$target"', false],
+      // The line ends of the docs/INSTALL.md tree entry and the docs/DEPLOYMENT.md diagram label; the matcher reads
+      // the name and its neighbours, and the full lines are scanned with the documents below.
+      ['tree entry line', 'orcy.db            # SQLite database (auto-created)', false],
       ['uninstall shorthand', 'If `uninstall --purge` cannot remove one of `.env`, `orcy.db`, or', false],
-      ['architecture diagram label', '└──────┬──────┘     └──────┬───────┘     │  orcy.db)  │', false],
+      ['diagram label line', 'orcy.db)', false],
       ['working directory beside a real path', 'Data is stored at `~/.orcy/orcy.db`, not in the working directory.', false],
     ];
 
     it('keeps the development scripts on one database, the one the recipes name', () => {
       expect(devDb).not.toBe('');
       expect(new Set(devScriptPaths).size, `dev, dev:api and db:seed must set one DB_PATH: ${devScriptPaths.join(', ')}`).toBe(1);
+    });
+
+    it('spells derived paths with "/" on every platform', () => {
+      expect(asDocPath('.orcy\\orcy.db')).toBe('.orcy/orcy.db');
     });
 
     it.each(Object.entries(currentDocs))('%s names the installed default database and the DB_PATH override', (_name, doc) => {
