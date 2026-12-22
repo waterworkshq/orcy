@@ -1,6 +1,11 @@
 import { getDb } from "../db/index.js";
 import { workflows, taskWorkflowGates, failureContexts } from "../db/schema/index.js";
-import { eq, and, count, gt, isNotNull, sql } from "drizzle-orm";
+import { eq, and, count, isNotNull, sql } from "drizzle-orm";
+import {
+  buildCoarseTimestampPredicates,
+  normalizeTimestampBound,
+  normalizedTimestampSql,
+} from "../repositories/events/stats-helpers.js";
 import { daysAgoISO } from "./analyticsDate.js";
 
 /** Recovery attempt count grouped by recovery depth (0 = original failure, 1+ = recovery attempts). */
@@ -32,7 +37,8 @@ export function getWorkflowMetrics(habitatId: string, days = 30): WorkflowMetric
 
   const gateConditions = [eq(taskWorkflowGates.habitatId, habitatId)];
   if (since) {
-    gateConditions.push(gt(taskWorkflowGates.createdAt, since));
+    gateConditions.push(...buildCoarseTimestampPredicates(taskWorkflowGates.createdAt, { since }));
+    gateConditions.push(sql`${normalizedTimestampSql(taskWorkflowGates.createdAt)} > ${normalizeTimestampBound(since)}`);
   }
 
   const totalTasksRows = db
@@ -63,7 +69,8 @@ export function getWorkflowMetrics(habitatId: string, days = 30): WorkflowMetric
 
   const ctxConditions = [eq(failureContexts.habitatId, habitatId)];
   if (since) {
-    ctxConditions.push(gt(failureContexts.failedAt, since));
+    ctxConditions.push(...buildCoarseTimestampPredicates(failureContexts.failedAt, { since }));
+    ctxConditions.push(sql`${normalizedTimestampSql(failureContexts.failedAt)} > ${normalizeTimestampBound(since)}`);
   }
 
   const resolvedRows = db
