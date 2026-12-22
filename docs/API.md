@@ -7675,7 +7675,7 @@ Everything else is suppressed, including **Task and Mission deletion** (`task.de
 
 ### Event Types
 
-> The table below is the **local** contract (human and agent subscribers). A remote participant subscribing with `X-Orcy-Remote-Key` receives only `remote.entity_changed`, as described above.
+> The table below is the **complete local** contract (human and agent subscribers): it has one row for every member of the shared `SSEEvent` union, plus `connected`, which the stream route writes itself and which is not part of that union. A row marked *declared only; no current publisher* is declared in the union but published by no production code today, so a local subscriber does not receive it. A remote participant subscribing with `X-Orcy-Remote-Key` receives only `remote.entity_changed`, as described above.
 
 | Type | Data | Description |
 |------|------|-------------|
@@ -7729,6 +7729,30 @@ Everything else is suppressed, including **Task and Mission deletion** (`task.de
 | `column.wip_limit_reached` | `{ columnId, limit }` | WIP limit exceeded (declared only; no current publisher) |
 | `code_evidence.updated` | `{ targetType, targetId, evidenceLinkId, changeKind }` | Code evidence link changed; `changeKind` is one of `linked`, `corrected`, `gap_reported`, `not_applicable`, or `verified` |
 | `effort.updated` | `{ taskId, entryId, actorType, actorId, source, minutes }` | Effort entry logged or corrected |
+| `task.watcher_notify` | `{ taskId, taskTitle, eventType, watcherUserIds, habitatId }` | A Task event was fanned out to the users watching that Task; `eventType` names the triggering Task event and `watcherUserIds` the watchers at publish time |
+| `task.review_assigned` | `{ taskId, reviewerId, reviewerType, actorId }` | A reviewer was assigned to a submitted Task; `reviewerType` is the reviewer row's type and `actorId` the agent that submitted |
+| `task.review_completed` | `{ taskId, reviewerId, status }` | An approval of a submitted Task was recorded for `reviewerId`, whether or not it completes the review; `status` is `approved` |
+| `pulse.signal_posted` | `{ pulseId, missionId, signalType, fromType, fromId, subject }` | A Pulse was created in the Habitat; `missionId` is `null` when it is not attached to a Mission |
+| `sprint.created` | `{ sprintId, habitatId }` | Sprint created |
+| `sprint.started` | `{ sprintId, habitatId }` | Sprint moved from planning to active |
+| `sprint.completed` | `{ sprintId, habitatId, completedMissions, carriedOver }` | Sprint completed; the two counts are its committed Missions that were done and that were carried over |
+| `wiki_page_created` | `{ pageId, habitatId, title, status, parentId }` | Wiki page created |
+| `wiki_page_updated` | `{ pageId, habitatId, title, versionNumber, status }` | Wiki page metadata changed or a new version was saved; `versionNumber` is the page's current version |
+| `wiki_page_deleted` | `{ pageId, habitatId, parentId }` | Wiki page deleted |
+| `wiki_coverage_changed` | `{ habitatId, watermark, markerType }` | The Habitat's wiki coverage watermark was recalculated; `markerType` is `page` or `no_update_needed` |
+| `plugin.enrollment_toggled` | `{ habitatId, enrollmentId, pluginId, enabled }` | A plugin enrollment in the Habitat was enabled or disabled |
+| `plugin.enrollment_removed` | `{ habitatId, enrollmentId, pluginId }` | A plugin enrollment was removed from the Habitat |
+| `plugin.quarantined` | `{ habitatId, pluginId, contributionKey }` | A plugin contribution was quarantined after repeated faults; published to every Habitat that enrolls the plugin |
+| `triage.finding_created` | `{ habitatId, findingId, clusterKey }` | Finding entered triage (declared only; no current publisher) |
+| `triage.finding_updated` | `{ habitatId, findingId, status, bucket }` | A finding's triage status changed; `bucket` is its suggested bucket or `null` |
+| `extraction.finding_proposed` | `{ habitatId, findingId, findingType }` | A completed extraction run proposed a finding |
+| `extraction.decision_changed` | `{ habitatId, findingId, decision }` | The review decision on an extracted finding changed |
+| `extraction.finding_withdrawn` | `{ habitatId, findingId }` | An extracted finding was withdrawn |
+| `webhook.delivery_failed` | `{ habitatId, endpointId, endpointUrl, error }` | A remote webhook delivery failed; `endpointId` is always present on the wire, although the shared declaration marks it optional. The event reaches every local subscriber of the Habitat, so `endpointUrl` (the registered endpoint's full URL) and the delivery error text are exposed to all of them, not only to operators. This is a known exposure, tracked in #1095 |
+| `presence.joined` | `{ habitatId, presence }` | A human session started viewing the Habitat; `presence` is the joining session's `PresenceEntry` |
+| `presence.left` | `{ habitatId, sessionId }` | A human session left the Habitat or its presence expired |
+| `presence.refresh` | `{ habitatId, presence }` | A viewing session changed the Task it is viewing, or cleared it |
+| `presence.summary` | `{ habitatId, viewers }` | Throttled snapshot of every session viewing the Habitat; `viewers` is a `PresenceEntry[]` |
 
 **`task.overdue` fields.** `taskId` is the overdue Task and `habitatId` is its Habitat, which is also the stream the event is published on. `detectedAt` is an ISO 8601 UTC timestamp (`YYYY-MM-DDTHH:mm:ss.sssZ`) recording when the periodic scan detected the condition for this published occurrence — not the deadline that made the Task overdue. The scan runs about once per minute, so while the process keeps running and the Task remains continuously overdue, `detectedAt` is the tick that first observed it. A process restart, or the Task leaving the overdue set and later re-entering it, republishes the event with a new `detectedAt`; the original detection time is not preserved.
 
