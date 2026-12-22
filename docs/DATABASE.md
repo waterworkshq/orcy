@@ -2,7 +2,7 @@
 
 Schema reference for the Orcy database.
 
-The API uses **Drizzle ORM** with **better-sqlite3** for production. A separate `sql.js` driver is used for test environments only. Data is persisted to a file at the path configured via `DB_PATH` (default: `orcy.db` in the workspace root).
+The API uses **Drizzle ORM** with **better-sqlite3** for production. A separate `sql.js` driver is used for test environments only. Data is persisted to the file named by `DB_PATH` when it is set, otherwise to `~/.orcy/orcy.db` — the installed default, created on first start. A relative `DB_PATH` is resolved against the working directory of the process that opens the database. The repository's development scripts all set `DB_PATH=./orcy-dev.db` and never touch the installed database, but that value lands in two files: `pnpm dev` and `pnpm dev:api` run the API from `packages/api`, so the development API's database is `packages/api/orcy-dev.db`, while `pnpm db:seed` runs from the repository root and writes `orcy-dev.db` there, a different file the development API does not read.
 
 **Key characteristics:**
 
@@ -2675,10 +2675,11 @@ WHERE actor_type = 'human' AND actor_id <> 'unknown';
 ### Inspecting the Database
 
 ```bash
-# Using sqlite3 CLI
-sqlite3 orcy.db ".tables"
-sqlite3 orcy.db ".schema tasks"
-sqlite3 orcy.db "SELECT id, title, status FROM tasks LIMIT 10;"
+# Using sqlite3 CLI on the development API's database (what `pnpm dev` opens);
+# an installed instance keeps its database at ~/.orcy/orcy.db, or at $DB_PATH
+sqlite3 packages/api/orcy-dev.db ".tables"
+sqlite3 packages/api/orcy-dev.db ".schema tasks"
+sqlite3 packages/api/orcy-dev.db "SELECT id, title, status FROM tasks LIMIT 10;"
 
 # Using Drizzle Studio (development)
 npx drizzle-kit studio
@@ -2686,9 +2687,11 @@ npx drizzle-kit studio
 
 ### Resetting the Database
 
+The reset below targets the development API's database, the file `pnpm dev` opens. For an installed instance, stop the API and delete `~/.orcy/orcy.db` (or the file at your `DB_PATH`) instead.
+
 ```bash
 # Stop the API
-rm orcy.db
+rm packages/api/orcy-dev.db
 # Start the API — database is created automatically
 corepack pnpm dev
 ```
@@ -2696,8 +2699,9 @@ corepack pnpm dev
 ### Monitoring Database Size
 
 ```bash
-ls -lh orcy.db
-sqlite3 orcy.db "SELECT name, SUM(pgsize) as size FROM dbstat GROUP BY name ORDER BY size DESC;"
+# Installed instance; a development checkout uses packages/api/orcy-dev.db instead
+ls -lh ~/.orcy/orcy.db
+sqlite3 ~/.orcy/orcy.db "SELECT name, SUM(pgsize) as size FROM dbstat GROUP BY name ORDER BY size DESC;"
 ```
 
 ---

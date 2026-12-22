@@ -62,9 +62,9 @@ pnpm install
 
 **Fix:**
 
-1. Delete the database file: `rm orcy.db` (data will be lost)
+1. Delete the development API's database, the file `pnpm dev:api` opens: `rm packages/api/orcy-dev.db` (data will be lost; the installed `~/.orcy/orcy.db` is a different file)
 2. Restart the API — it will create a fresh database
-3. Re-seed: `pnpm db:seed`
+3. Re-seed: `pnpm db:seed` (it writes `orcy-dev.db` at the repository root, which the development API does not read)
 
 ### Request returns 404
 
@@ -126,7 +126,7 @@ pnpm install
 
 ### Database file growing large
 
-**Symptom:** `orcy.db` is very large
+**Symptom:** `~/.orcy/orcy.db` is very large (`packages/api/orcy-dev.db` in a development checkout)
 
 **Fix:**
 
@@ -142,7 +142,7 @@ pnpm install
 
 1. Check `packages/api/drizzle/` for schema files
 2. Restart the API — database is created automatically
-3. For hard resets: `rm orcy.db` then restart (data will be lost, fresh DB created)
+3. For hard resets, delete the database the API opens, then restart (data will be lost, a fresh database is created): `rm packages/api/orcy-dev.db` in a development checkout (`pnpm dev:api`), `rm ~/.orcy/orcy.db` for an installed instance — or the file at your `DB_PATH` when you set one
 
 ---
 
@@ -560,7 +560,7 @@ All three must be set. If `ORCY_API_KEY` or `ORCY_AGENT_ID` is empty, the server
 
 **Check:**
 
-1. **Column exists.** Verify `workflow_template` column exists on `mission_templates` (migration `0033_add_workflow_template_column.sql`). Check via `sqlite3 orcy.db ".schema mission_templates"`.
+1. **Column exists.** Verify `workflow_template` column exists on `mission_templates` (migration `0033_add_workflow_template_column.sql`). Check via `sqlite3 ~/.orcy/orcy.db ".schema mission_templates"` (`packages/api/orcy-dev.db` in a development checkout).
 2. **`applyTemplate` extension.** The function should call `instantiateWorkflow()` when `template.workflowTemplate` is non-null. Check the API server logs for `TemplateValidationError` — duplicate keys, missing required variables, bad gate references, and bad join-spec references all surface as validation errors (400 response, not 500).
 3. **Variable validation.** Required variables (those with `required: true` in `workflowTemplate.variables`) must be provided in the `variables` argument to `applyTemplate`. Missing required variables throw `TemplateValidationError`.
 4. **Task key references.** Gate `upstreamTaskKey` and `downstreamTaskKey` must match a `key` on a `TaskTemplateEntry` in `tasksTemplate`. If keys are absent, they auto-generate as `task_1`, `task_2`, etc. Check that references match.
@@ -759,8 +759,8 @@ When `code` is `VALIDATION_ERROR`, the `details` field contains Zod validation e
 # Stop all services
 docker compose down
 
-# Delete database
-rm orcy.db
+# Delete the development API's database, the file `pnpm dev:api` opens
+rm packages/api/orcy-dev.db
 
 # Reinstall dependencies
 rm -rf node_modules packages/*/node_modules
@@ -768,7 +768,7 @@ pnpm install
 
 # Start fresh
 pnpm dev:api    # in one terminal
-pnpm db:seed    # in another
+pnpm db:seed    # in another terminal; writes orcy-dev.db at the repository root, not the API's database
 pnpm dev:ui     # in another
 ```
 

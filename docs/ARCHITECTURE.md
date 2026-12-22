@@ -506,7 +506,7 @@ packages/mcp/
 
 - Native SQLite bindings provide better production behavior than sql.js
 - Zero external database dependency — file-based with WAL mode
-- Easy to reset (delete `orcy.db`)
+- Easy to reset (delete the database file: `packages/api/orcy-dev.db` for a development checkout's API, `~/.orcy/orcy.db` — or the file at `DB_PATH` — for an installed instance)
 
 **Trade-offs:**
 

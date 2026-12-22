@@ -1,7 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
 import { readdirSync, readFileSync } from 'fs';
-import { resolve } from 'path';
-import { EVENT_ACTIONS, MISSION_EVENT_ACTIONS } from '@orcy/shared';
+import { homedir } from 'os';
+import { join, relative, resolve } from 'path';
+import { EVENT_ACTIONS, MISSION_EVENT_ACTIONS, ORCY_PATHS } from '@orcy/shared';
 import { AUTH_POLICY_IDS } from '../authPolicy.js';
 import { taskEvents } from '../db/schema/task.js';
 import { missionEvents } from '../db/schema/habitat.js';
@@ -62,6 +63,26 @@ function actionDrift(entity: string, shared: readonly string[], enumValues: read
 function parseDocumentedRows(markdown: string): string[] {
   return Array.from(markdown.matchAll(/^\|[ \t]*`([^|\n]+)`[ \t]*\|/gm), (match) => match[1].replaceAll('`', ''));
 }
+
+/** A database file whose directory is missing or `.`: `orcy.db`, `./orcy.db` and their `-wal`/`-shm` sidecars, which read as files in the working directory. Any other directory (`~/.orcy/orcy.db`, `/path/to/orcy.db`, `../orcy.db`) and a suffixed backup name (`orcy.db.backup-...`) are not bare. */
+const BARE_DATABASE_FILE = /(?:^|[^\w./-])(?:\.\/)?orcy\.db(?!\.\w)/;
+/** File commands, and their prose forms, that take a database as their operand (`better-sqlite3` is not the `sqlite3` command). */
+const DATABASE_FILE_COMMAND = /(?<![\w-])(?:rm|sqlite3|cp|lsof|ls|delete|copy)\b/i;
+/** Locators that place a bare file name in the working directory. */
+const WORKING_DIRECTORY_CLAIM = /\b(?:working|current) directory\b|\b(?:workspace|project|repo(?:sitory)?) root\b/i;
+/** The development database named the way `pnpm db:seed` writes it, at the repository root. The development API itself opens `packages/api/orcy-dev.db`. */
+const ROOT_RELATIVE_DEV_DATABASE = /(?:^|[^\w./-])(?:\.\/)?orcy-dev\.db/;
+
+// ponytail: line-level only; a reset block whose rm targets another file than the scripts after it needs a block-level check.
+/** True when a line points a file command at a database name without a directory, or places the installed one in the working directory. */
+function misleadingDatabasePathLine(line: string): boolean {
+  if (!DATABASE_FILE_COMMAND.test(line)) return BARE_DATABASE_FILE.test(line) && WORKING_DIRECTORY_CLAIM.test(line);
+  // Prose may say that `pnpm db:seed` writes `orcy-dev.db` at the repository root; no command may take it from there.
+  return BARE_DATABASE_FILE.test(line) || ROOT_RELATIVE_DEV_DATABASE.test(line);
+}
+
+/** A path spelled the way the documents spell it, with `/` between directories; `path` uses `\` on Windows. */
+const asDocPath = (value: string): string => value.replaceAll('\\', '/');
 
 describe('Documentation validation', () => {
   describe('SECURITY.md', () => {
@@ -962,6 +983,136 @@ describe('Documentation validation', () => {
       expect(contributing).not.toContain('OrcyApiClient');
       const stale = readdirSync(DOCS_DIR).filter((name) => name.endsWith('.md') && readDoc(name).includes('OrcyApiClient'));
       expect(stale, `top-level docs must not name OrcyApiClient: ${stale.join(', ')}`).toEqual([]);
+    });
+  });
+
+  describe('database file paths', () => {
+    const scripts: Record<string, string> = JSON.parse(readRootFile('package.json')).scripts;
+    // ponytail: "~" stands for the home directory; a default outside it needs a real renderer
+    const installedDb = `~/${asDocPath(relative(homedir(), ORCY_PATHS.databaseFile))}`;
+    const apiDirectory = asDocPath(relative(ROOT_DIR, resolve(import.meta.dirname, '../..')));
+    const apiPackageName: string = JSON.parse(readFileSync(resolve(import.meta.dirname, '../../package.json'), 'utf-8')).name;
+    // pnpm runs a filtered package's script inside that package's directory, and a root script that calls another root
+    // script runs that one, so a relative DB_PATH resolves against the directory each script runs in.
+    const scriptDirectory = (script: string): string => {
+      if (script.includes(`--filter ${apiPackageName}`)) return apiDirectory;
+      const delegated = /\bpnpm (?:run )?([\w:-]+)/.exec(script)?.[1];
+      return delegated ? scriptDirectory(scripts[delegated] ?? '') : '';
+    };
+    /** Where a root script's relative DB_PATH lands, spelled from the repository root. */
+    const scriptDatabase = (name: string): string => {
+      const value = /DB_PATH=(\S+)/.exec(scripts[name] ?? '')?.[1];
+      return value ? asDocPath(join(scriptDirectory(scripts[name] ?? ''), value)) : '';
+    };
+    const devApiDb = scriptDatabase('dev:api');
+    /** `path` as a regular-expression source that matches exactly that text. */
+    const asRegExp = (path: string): string => path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    /** True when `path` appears as a whole name, not as the tail of a longer path or the stem of a dot-suffixed name such as `orcy.db.backup-...` (so a path derived too short does not pass). */
+    const namesExactly = (doc: string, path: string): boolean => new RegExp(`(?<![/\\w.-])${asRegExp(path)}(?![/\\w-]|\\.\\w)`).test(doc);
+    /** True when one paragraph names `pnpm <script>` together with two files: the statement that two scripts do not share a database. */
+    const paragraphNamesBoth = (doc: string, script: string, first: string, second: string): boolean =>
+      doc.split(/\r?\n\s*\r?\n/).some((paragraph) => paragraph.includes(`\`pnpm ${script}\``) && namesExactly(paragraph, first) && namesExactly(paragraph, second));
+    const currentDocs: Record<string, string> = {
+      'CONTRIBUTING.md': readRootFile('CONTRIBUTING.md'),
+      ...Object.fromEntries(['ARCHITECTURE.md', 'CONFIGURATION.md', 'DATABASE.md', 'DEPLOYMENT.md', 'INSTALL.md', 'TROUBLESHOOTING.md'].map((name) => [name, readDoc(name)])),
+    };
+    const DATABASE_LINES: [string, string, boolean][] = [
+      // [label, documentation line, misleading]
+      ['bare rm', 'rm orcy.db', true],
+      ['explicit relative path', 'sqlite3 ./orcy.db ".tables"', true],
+      ['explicit relative sidecar', '[ -f ./orcy.db-wal ] && cp ./orcy.db-wal "${backup}-wal"', true],
+      ['bare sqlite3', 'sqlite3 orcy.db ".tables"', true],
+      ['bare sqlite3 beside a backup destination name', `sqlite3 orcy.db ".backup 'orcy.db.backup-$(date +%Y%m%d)'"`, true],
+      ['bare lsof', 'e.g. `lsof orcy.db` returns nothing', true],
+      ['bare ls', 'ls -lh orcy.db', true],
+      ['bare cp of the wal sidecar', '[ -f orcy.db-wal ] && cp orcy.db-wal "${backup}-wal"', true],
+      ['bare cp in prose', 'a `cp orcy.db` taken while any connection is open', true],
+      ['bare delete in prose', '- Easy to reset (delete `orcy.db`)', true],
+      ['bare copy in prose', '- [ ] Set up automated database backups (copy `orcy.db`)', true],
+      ['working-directory default', 'Data is stored in `orcy.db` in the working directory.', true],
+      ['workspace-root default', '`DB_PATH` (default: `orcy.db` in the workspace root)', true],
+      ['installed default', 'sqlite3 ~/.orcy/orcy.db ".tables" | grep pulse', false],
+      ['installed sidecar', '[ -f ~/.orcy/orcy.db-wal ] && cp ~/.orcy/orcy.db-wal "${backup}-wal"', false],
+      ['seed file at the repository root', 'rm ./orcy-dev.db', true],
+      ['development API database', 'rm packages/api/orcy-dev.db', false],
+      ['seed file located in prose', '`pnpm db:seed` runs from the repository root and writes `orcy-dev.db` there', false],
+      ['driver name beside a bare name in prose', 'SQLite via `better-sqlite3`; `pnpm db:seed` writes `orcy-dev.db`', false],
+      ['DB_PATH variable', `sqlite3 "$DB_PATH" ".backup '$DB_PATH.bak-$(date +%Y%m%d%H%M%S)'"`, false],
+      ['placeholder path', 'node scripts/audit-zod4-stored-data.mjs /path/to/orcy.db --json', false],
+      ['backup destination name', 'backup="orcy.db.backup-$(date +%Y%m%d)"', false],
+      ['backup destination beside the installed default', `sqlite3 ~/.orcy/orcy.db ".backup 'orcy.db.backup-$(date +%Y%m%d)'"`, false],
+      ['another database file', 'rm test-orcy.db', false],
+      ['longer file name', 'rm kanbanorcy.db', false],
+      ['file name with a dot', 'rm backup.orcy.db', false],
+      ['home-relative path', 'rm ~/orcy.db', false],
+      ['root-absolute path', 'sqlite3 /orcy.db ".tables"', false],
+      ['parent-relative path', 'cp ../orcy.db backup', false],
+      ['path built from a variable', 'cp "${backup}/orcy.db" "$target"', false],
+      // The line ends of the docs/INSTALL.md tree entry and the docs/DEPLOYMENT.md diagram label; the matcher reads
+      // the name and its neighbours, and the full lines are scanned with the documents below.
+      ['tree entry line', 'orcy.db            # SQLite database (auto-created)', false],
+      ['uninstall shorthand', 'If `uninstall --purge` cannot remove one of `.env`, `orcy.db`, or', false],
+      ['diagram label line', 'orcy.db)', false],
+      ['working directory beside a real path', 'Data is stored at `~/.orcy/orcy.db`, not in the working directory.', false],
+    ];
+
+    it('derives the development API database from the directory its script runs in', () => {
+      expect(devApiDb).not.toBe('');
+      // `pnpm dev` hands off to `pnpm dev:api`, so it opens the same file.
+      expect(scriptDatabase('dev')).toBe(devApiDb);
+      expect(namesExactly('rm packages/api/orcy-dev.db', 'orcy-dev.db')).toBe(false);
+      // A derived path is matched as text, metacharacters included.
+      expect(namesExactly(`opens ${devApiDb}+old`, `${devApiDb}+old`)).toBe(true);
+      // A dot-suffixed name (a backup such as `orcy.db.backup-…`) is not the path; a sentence-final period is.
+      expect(namesExactly(`backup of ${installedDb}.backup-2026-12-22`, installedDb)).toBe(false);
+      expect(namesExactly(`delete ${installedDb}. Then restart.`, installedDb)).toBe(true);
+    });
+
+    it('spells derived paths with "/" on every platform', () => {
+      expect(asDocPath('.orcy\\orcy.db')).toBe('.orcy/orcy.db');
+    });
+
+    it.each(Object.entries(currentDocs))('%s names the installed default database and the DB_PATH override', (_name, doc) => {
+      expect(namesExactly(doc, installedDb), `${_name}: ${installedDb} as a whole name`).toBe(true);
+      expect(doc).toContain('DB_PATH');
+    });
+
+    it('names the development API database everywhere it shows a development recipe', () => {
+      for (const name of ['DATABASE.md', 'TROUBLESHOOTING.md', 'CONTRIBUTING.md', 'ARCHITECTURE.md', 'CONFIGURATION.md', 'INSTALL.md']) {
+        expect(namesExactly(currentDocs[name], devApiDb), `${name}: ${devApiDb} as a whole name`).toBe(true);
+      }
+    });
+
+    it('says that the seed script writes another file than the development API', () => {
+      const seedDb = scriptDatabase('db:seed');
+      expect(seedDb).not.toBe('');
+      expect(seedDb).not.toBe(devApiDb);
+      for (const name of ['DATABASE.md', 'CONFIGURATION.md', 'INSTALL.md']) {
+        expect(paragraphNamesBoth(currentDocs[name], 'db:seed', devApiDb, seedDb), `${name}: both files beside \`pnpm db:seed\``).toBe(true);
+      }
+      // A paragraph counts only when it names the script and both files.
+      expect(paragraphNamesBoth(`\`pnpm db:seed\` writes ${devApiDb}`, 'db:seed', devApiDb, seedDb)).toBe(false);
+      expect(paragraphNamesBoth(`${devApiDb} and ${seedDb}`, 'db:seed', devApiDb, seedDb)).toBe(false);
+    });
+
+    it('documents that db:reset-password opens the installed default', () => {
+      expect(scripts['db:reset-password']).not.toMatch(/DB_PATH=/);
+      const heading = /^### Database[ \t]*\r?$/m.exec(currentDocs['CONFIGURATION.md']);
+      expect(heading).not.toBeNull();
+      const afterHeading = currentDocs['CONFIGURATION.md'].slice(heading!.index + heading![0].length);
+      const [databaseSection] = afterHeading.split(/^#{1,3} /m, 1);
+      expect(namesExactly(databaseSection, installedDb)).toBe(true);
+      expect(namesExactly(databaseSection, devApiDb)).toBe(true);
+      expect(databaseSection).toMatch(/db:reset-password[\s\S]*\bDB_PATH\b/);
+    });
+
+    it.each(DATABASE_LINES)('%s: %s', (_label, line, misleading) => {
+      expect(misleadingDatabasePathLine(line)).toBe(misleading);
+    });
+
+    it.each(Object.entries(currentDocs))('%s points no command at a bare database name', (_name, doc) => {
+      const misleading = doc.split(/\r?\n/).flatMap((line, index) => (misleadingDatabasePathLine(line) ? [`${index + 1}: ${line.trim()}`] : []));
+      expect(misleading).toEqual([]);
     });
   });
 });
