@@ -239,7 +239,7 @@ export async function habitatUpdateTask(
     const hasSubtaskFields =
       args.subtaskId !== undefined ||
       args.subtaskTitle !== undefined ||
-      args.subtaskCompleted !== undefined ||
+      args.subtaskCompleted != null ||
       args.subtaskOrder !== undefined ||
       args.subtaskAssigneeId !== undefined ||
       (args.deleteSubtask !== undefined && args.deleteSubtask !== false);
@@ -281,7 +281,7 @@ export async function habitatUpdateTask(
     } else {
       await client.updateSubtask(args.taskId, args.subtaskId, {
         title: args.subtaskTitle,
-        completed: args.subtaskCompleted,
+        completed: args.subtaskCompleted ?? undefined,
         order: args.subtaskOrder,
         assigneeId: args.subtaskAssigneeId,
       });

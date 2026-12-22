@@ -466,6 +466,8 @@ describe("task dispatch update — status transitions", () => {
         { requiredCapabilities: [] },
         { subtaskId: "sub-1", subtaskCompleted: true },
         { subtaskId: "sub-1", subtaskCompleted: false },
+        { subtaskId: "sub-1", subtaskCompleted: null },
+        { title: "Renamed", subtaskCompleted: null },
       ].map((fields) => ({ status, fields })),
     ),
   )("rejects status $status with $fields before any client call", async ({ status, fields }) => {
@@ -500,6 +502,22 @@ describe("task dispatch update — status transitions", () => {
 
     expect(raw.isError).toBeUndefined();
     expect(client.completeTask).toHaveBeenCalledWith("task-1", undefined, []);
+  });
+
+  it.each(TASK_UPDATE_STATUSES)("treats a null completion as omitted beside status %s", async (status) => {
+    const outcome = async (fields: Record<string, unknown>) => {
+      const client = createMockClient();
+      for (const name of ["startTask", "submitTask", "approveTask", "completeTask", "failTask"]) {
+        (client[name as keyof typeof client] as vi.Mock).mockResolvedValue({
+          success: true, task: { id: "task-1", assignedAgentId: null },
+        });
+      }
+      const raw = await TASK_DISPATCH_HANDLER(client, { action: "update", taskId: "task-1", status, ...fields });
+      return [raw.isError, raw.content[0].text, Object.values(client).flatMap((fn) => (fn as vi.Mock).mock.calls)];
+    };
+
+    // Same answer and the same client calls as a status transition that omits completion.
+    expect(await outcome({ subtaskCompleted: null })).toEqual(await outcome({}));
   });
 
   it.each(
@@ -768,6 +786,24 @@ describe("task dispatch update — subtask operations", () => {
     subtaskCompleted: false,
     title: "Renamed",
   } as const;
+
+  it("sends no completion for a null value", async () => {
+    const client = createMockClient();
+    client.updateSubtask.mockResolvedValue({ subtask: { id: "sub-1" } });
+
+    const raw = await TASK_DISPATCH_HANDLER(client, {
+      action: "update", taskId: "task-1", subtaskId: "sub-1", subtaskCompleted: null,
+    });
+
+    expect(raw.isError).toBeUndefined();
+    expect(client.updateSubtask).toHaveBeenCalledWith("task-1", "sub-1", {
+      completed: undefined,
+      title: undefined,
+      order: undefined,
+      assigneeId: undefined,
+    });
+    expect(client.updateTask).not.toHaveBeenCalled();
+  });
 
   it("sends completion with Task metadata to the Subtask first, then the Task", async () => {
     const client = createMockClient();
