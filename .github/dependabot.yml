@@ -13,6 +13,11 @@ updates:
           - "minor"
           - "patch"
     # Majors stay ungrouped: one PR per major, they ride the normal review gates.
+    # The Node types follow the lowest supported Node major and move by hand with the floor:
+    # the declarations of a newer major would let interfaces that the floor lacks typecheck.
+    ignore:
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     commit-message:
       prefix: "chore(deps)"
 
