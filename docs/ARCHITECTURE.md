@@ -1161,7 +1161,7 @@ Scheduled audit export creation (`POST /habitats/:id/audit/schedule` and `auditE
 
 ### SSE Events
 
-The scheduled task service publishes `scheduled_task.executed`, `scheduled_task.failed`, and `scheduled_task.created` with the canonical payloads defined in [Event Types](API.md#event-types).
+The scheduled task service publishes `scheduled_task.executed` and `scheduled_task.failed`; `scheduled_task.created` is declared only with no current publisher. All three use the canonical payloads defined in [Event Types](API.md#event-types).
 
 ## External Integrations (v0.12)
 
