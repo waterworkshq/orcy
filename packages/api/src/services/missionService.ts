@@ -305,7 +305,7 @@ function isForeignKeyViolation(err: unknown): boolean {
   return false;
 }
 
-/** Updates editable fields of a mission with optimistic-concurrency version checks; side effects: persists the change, emits an `updated` mission event listing changed fields, and broadcasts a `mission.updated` SSE event. Generic gate edits are additionally guarded: clearing the last gate while linked Findings are non-terminal, or adding/replacing a gate while linked Findings are `in_progress`, reject before write (activation owns gate clearing — see `findingTriageHistoryGuards`). */
+/** Updates editable fields of a mission with optimistic-concurrency version checks; side effects: persists the change, emits an `updated` mission event listing changed fields, and broadcasts a `mission.updated` SSE event. A `status` that differs from the stored one is a transition: it is recorded as one `status_changed` event carrying the editor and the from/to statuses and publishes `mission.status_changed` first, while the other supplied fields keep their `updated` event. A body that only repeats the stored status changes nothing: no write, event or broadcast. Generic gate edits are additionally guarded: clearing the last gate while linked Findings are non-terminal, or adding/replacing a gate while linked Findings are `in_progress`, reject before write (activation owns gate clearing — see `findingTriageHistoryGuards`). */
 export function updateMission(
   missionId: string,
   input: Parameters<typeof missionRepo.updateMission>[1] & { version?: number },
@@ -321,6 +321,11 @@ export function updateMission(
       gateGuard?: "gate_clear_blocked" | "gate_change_blocked";
       gateGuardFindingIds?: string[];
     } {
+  // Filled inside the write reservation below and read once it has committed.
+  const manual: {
+    transition: { fromStatus: MissionStatus; toStatus: MissionStatus } | null;
+    changed: boolean;
+  } = { transition: null, changed: false };
   const result = withImmediateMissionWrite(() => {
     const current = missionRepo.getMissionById(missionId);
     if (!current) return { success: false as const, notFound: true as const };
@@ -339,6 +344,23 @@ export function updateMission(
     }
 
     const { version, ...updateFields } = input;
+    // A supplied `status` is transition history, never a changed field of `updated`.
+    const changedFields = Object.keys(input).filter((field) => field !== "status");
+    // The body carries a status and nothing but the optional CAS version.
+    const statusOnly =
+      updateFields.status !== undefined && changedFields.every((field) => field === "version");
+    const transition =
+      updateFields.status !== undefined && updateFields.status !== current.status
+        ? { fromStatus: current.status, toStatus: updateFields.status }
+        : null;
+    manual.transition = transition;
+    if (statusOnly && !transition) {
+      // The stored status and nothing else: no write, event or broadcast.
+      return version !== undefined && version !== current.version
+        ? { success: false as const, versionMismatch: true as const, currentVersion: current.version }
+        : { success: true as const, mission: current };
+    }
+
     const written = missionRepo.updateMissionWithClient(
       getDb(),
       current.id,
@@ -346,18 +368,25 @@ export function updateMission(
       version,
     );
     if (!written.success) return written;
+    manual.changed = true;
 
-    eventRepo.createMissionEvent({
-      missionId: current.id,
-      actorType: "human",
-      actorId: editorId,
-      action: "updated",
-      metadata: { changedFields: Object.keys(input) },
-    });
+    const actor = { missionId: current.id, actorType: "human" as const, actorId: editorId };
+    if (transition) {
+      eventRepo.createMissionEvent({ ...actor, action: "status_changed", ...transition });
+    }
+    if (!statusOnly) {
+      eventRepo.createMissionEvent({ ...actor, action: "updated", metadata: { changedFields } });
+    }
     return written;
   });
 
-  if (result.success) {
+  if (result.success && manual.changed) {
+    if (manual.transition) {
+      sseBroadcaster.publish(result.mission.habitatId, {
+        type: "mission.status_changed",
+        data: { missionId: result.mission.id, ...manual.transition },
+      });
+    }
     sseBroadcaster.publish(result.mission.habitatId, {
       type: "mission.updated",
       data: result.mission,
