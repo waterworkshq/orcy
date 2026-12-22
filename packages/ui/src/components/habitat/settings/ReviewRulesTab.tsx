@@ -350,7 +350,7 @@ function RuleFormFields({
           type="text"
           value={form.name}
           onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
-          className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+          className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
           placeholder="e.g. Backend tasks require 2 reviews"
         />
       </div>
@@ -365,7 +365,7 @@ function RuleFormFields({
             onChange={(e) =>
               setForm((f) => ({ ...f, assignmentStrategy: e.target.value as ReviewRuleStrategy }))
             }
-            className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+            className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
           >
             {STRATEGY_OPTIONS.map((opt) => (
               <option key={opt.value} value={opt.value}>
@@ -392,7 +392,7 @@ function RuleFormFields({
             id="rule-domain"
             value={form.matchDomain}
             onChange={(e) => setForm((f) => ({ ...f, matchDomain: e.target.value }))}
-            className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+            className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
           >
             <option value="">Any domain</option>
             <option value="frontend">Frontend</option>
@@ -410,7 +410,7 @@ function RuleFormFields({
             id="rule-priority"
             value={form.matchPriority}
             onChange={(e) => setForm((f) => ({ ...f, matchPriority: e.target.value }))}
-            className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+            className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
           >
             <option value="">Any priority</option>
             {PRIORITY_OPTIONS.map((p) => (
@@ -430,7 +430,7 @@ function RuleFormFields({
           type="text"
           value={form.matchLabels}
           onChange={(e) => setForm((f) => ({ ...f, matchLabels: e.target.value }))}
-          className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+          className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
           placeholder="e.g. security, infra"
         />
       </div>

@@ -231,12 +231,12 @@ function HabitatPulseComposeDialog({
     <Dialog
       open={open}
       onClose={onClose}
-      contentClassName="!max-w-md !p-0 border border-[var(--outline-variant)] bg-[var(--surface)]/95 shadow-xl"
+      contentClassName="max-w-md! p-0! border border-[var(--outline-variant)] bg-[var(--surface)]/95 shadow-xl"
     >
       <div className="p-6" style={{ backdropFilter: "blur(12px)" }}>
-        <DialogHeader className="mb-4 !space-y-1 !text-left">
-          <DialogTitle className="!text-sm font-semibold text-[var(--on-surface)]">Post Habitat Signal</DialogTitle>
-          <DialogDescription className="!text-[11px] !text-[var(--on-surface-variant)]">
+        <DialogHeader className="mb-4 space-y-1! text-left!">
+          <DialogTitle className="text-sm! font-semibold text-[var(--on-surface)]">Post Habitat Signal</DialogTitle>
+          <DialogDescription className="text-[11px]! text-[var(--on-surface-variant)]!">
             Broadcast a signal to the entire habitat
           </DialogDescription>
         </DialogHeader>

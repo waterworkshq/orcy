@@ -91,7 +91,7 @@ export function TaskBulkActionBar({ habitatId }: TaskBulkActionBarProps) {
 
   return (
     <>
-      <div className="flex items-center gap-3 rounded-lg border bg-card p-3 shadow-sm">
+      <div className="flex items-center gap-3 rounded-lg border bg-card p-3 shadow-xs">
         <span className="text-sm font-medium">
           {selectedTaskIds.length} task{selectedTaskIds.length !== 1 ? 's' : ''} selected
         </span>

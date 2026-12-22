@@ -216,7 +216,7 @@ export function ColumnSettingsDialog({
                 type="text"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
               />
             </div>
             <div>
@@ -227,7 +227,7 @@ export function ColumnSettingsDialog({
                 value={wipLimit}
                 onChange={(e) => setWipLimit(e.target.value)}
                 placeholder="No limit"
-                className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
               />
               <p className="mt-1 text-xs text-muted-foreground">Leave empty for no limit</p>
             </div>
@@ -241,7 +241,7 @@ export function ColumnSettingsDialog({
               <button
                 type="button"
                 onClick={() => setAutoAdvance(!autoAdvance)}
-                className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2 ${
+                className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors focus:outline-hidden focus:ring-2 focus:ring-primary focus:ring-offset-2 ${
                   autoAdvance ? "bg-primary" : "bg-secondary"
                 }`}
               >
@@ -262,7 +262,7 @@ export function ColumnSettingsDialog({
               <button
                 type="button"
                 onClick={() => setRequiresClaim(!requiresClaim)}
-                className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2 ${
+                className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors focus:outline-hidden focus:ring-2 focus:ring-primary focus:ring-offset-2 ${
                   requiresClaim ? "bg-primary" : "bg-secondary"
                 }`}
               >

@@ -280,7 +280,7 @@ function describeAction(a: PrioritizationRuleAction): string {
 }
 
 const INPUT_CLS =
-  "w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary";
+  "w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary";
 const LABEL_CLS = "mb-1 block text-xs text-muted-foreground";
 
 function renderField<T extends Record<string, unknown>>(
@@ -490,7 +490,7 @@ function SortableRuleCard({
               type="text"
               value={rule.name}
               onChange={(e) => onUpdate({ ...rule, name: e.target.value })}
-              className="flex-1 rounded border border-input bg-background px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+              className="flex-1 rounded border border-input bg-background px-3 py-1.5 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
               placeholder="Rule name"
             />
             <button

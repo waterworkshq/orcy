@@ -37,7 +37,7 @@ function Dialog({ open, onClose, children, contentClassName, "aria-labelledby": 
           aria-labelledby={titleId}
           tabIndex={-1}
           className={clsx(
-            "relative z-50 w-full max-w-lg rounded-lg bg-background p-6 shadow-lg mobile-dialog-full outline-none",
+            "relative z-50 w-full max-w-lg rounded-lg bg-background p-6 shadow-lg mobile-dialog-full outline-hidden",
             contentClassName,
           )}
         >

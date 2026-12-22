@@ -10,7 +10,7 @@ interface JsonImportExportProps {
 }
 
 const textareaClass =
-  "mt-1 block w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-primary";
+  "mt-1 block w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm font-mono focus:outline-hidden focus:ring-2 focus:ring-primary";
 
 /** Provides a textarea for raw JSON editing of the workflow definition, with import and export actions. */
 export function JsonImportExport({ value, onImport }: JsonImportExportProps) {

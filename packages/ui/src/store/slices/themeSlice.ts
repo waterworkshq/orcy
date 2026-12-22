@@ -1,6 +1,6 @@
 import type { StateCreator } from 'zustand';
 
-type Theme = 'light' | 'dark';
+export type Theme = 'light' | 'dark';
 
 export interface ThemeSlice {
   theme: Theme;
@@ -8,21 +8,46 @@ export interface ThemeSlice {
   toggleTheme: () => void;
 }
 
-export const createThemeSlice: StateCreator<ThemeSlice, [], [], ThemeSlice> = (set, get) => ({
-  theme: 'light',
+const THEME_STORAGE_KEY = 'orcy_theme';
 
-  setTheme: (theme) => {
-    set({ theme });
-    localStorage.setItem('orcy_theme', theme);
-    if (theme === 'dark') {
-      document.documentElement.classList.add('dark');
-    } else {
-      document.documentElement.classList.remove('dark');
-    }
-  },
+export function applyThemeToDocument(theme: Theme) {
+  if (typeof document === 'undefined') return;
+  document.documentElement.classList.toggle('dark', theme === 'dark');
+}
 
-  toggleTheme: () => {
-    const newTheme = get().theme === 'light' ? 'dark' : 'light';
-    get().setTheme(newTheme);
-  },
-});
+function readStoredTheme(): Theme {
+  try {
+    const stored = globalThis.localStorage?.getItem(THEME_STORAGE_KEY);
+    return stored === 'light' || stored === 'dark' ? stored : 'dark';
+  } catch {
+    return 'dark';
+  }
+}
+
+function persistTheme(theme: Theme) {
+  try {
+    globalThis.localStorage?.setItem(THEME_STORAGE_KEY, theme);
+  } catch {
+    // Storage can be unavailable or blocked; keep the in-memory theme usable.
+  }
+}
+
+export const createThemeSlice: StateCreator<ThemeSlice, [], [], ThemeSlice> = (set, get) => {
+  const initialTheme = readStoredTheme();
+  applyThemeToDocument(initialTheme);
+
+  return {
+    theme: initialTheme,
+
+    setTheme: (theme) => {
+      set({ theme });
+      persistTheme(theme);
+      applyThemeToDocument(theme);
+    },
+
+    toggleTheme: () => {
+      const newTheme = get().theme === 'light' ? 'dark' : 'light';
+      get().setTheme(newTheme);
+    },
+  };
+};

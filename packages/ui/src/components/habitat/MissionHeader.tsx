@@ -38,7 +38,7 @@ export function MissionHeader({ mission, onEdit }: MissionHeaderProps) {
   const priorityVariant = mission.priority as "critical" | "high" | "medium" | "low";
 
   return (
-    <div className="cool-glow px-6 py-4 border-b border-[var(--outline-variant)] bg-[var(--surface-container)]/40">
+    <div className="cool-glow px-6 py-4 border-b border-[var(--outline-variant)]">
       <div className="relative z-10">
         <div className="flex items-center justify-between">
           <div className="flex-1 min-w-0">

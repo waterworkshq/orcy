@@ -99,6 +99,20 @@ describe('NumberField', () => {
     );
   });
 
+  it('keeps the v3 focus pairing: outline-hidden with ring-2 and the conditional ring color', () => {
+    const { container, rerender } = render(
+      <NumberField label="Max Retries" value="3" onChange={vi.fn()} />
+    );
+    const input = container.querySelector('input')!;
+    expect(input.className).toContain('focus:outline-hidden');
+    expect(input.className).not.toContain('focus:outline-none');
+    expect(input.className).toContain('focus:ring-2');
+    expect(input.className).toContain('focus:ring-primary');
+
+    rerender(<NumberField label="Max Retries" value="3" onChange={vi.fn()} error="Invalid" />);
+    expect(input.className).toContain('focus:ring-destructive');
+  });
+
   it('associates error text with input via fallback id when id prop is omitted', () => {
     const { container } = render(
       <NumberField

@@ -56,7 +56,7 @@ export function CreateColumnDialog({ habitatId, open, onClose, onAdd }: CreateCo
               onChange={(e) => setName(e.target.value)}
               placeholder="Column name"
               maxLength={50}
-              className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+              className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
             />
           </div>
           <div>
@@ -67,7 +67,7 @@ export function CreateColumnDialog({ habitatId, open, onClose, onAdd }: CreateCo
               value={wipLimit}
               onChange={(e) => setWipLimit(e.target.value)}
               placeholder="No limit"
-              className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+              className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
             />
             <p className="mt-1 text-xs text-muted-foreground">Leave empty for no limit</p>
           </div>

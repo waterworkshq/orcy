@@ -45,7 +45,7 @@ export function WorktreeTab({ boardGitWorktreeSettings: settings }: WorktreeTabP
               value={settings.repoPath ?? ""}
               readOnly
               aria-describedby="worktree-settings-unavailable"
-              className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+              className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
             />
             <p className="mt-1 text-xs text-muted-foreground">
               Absolute path to the git repository where worktrees will be created.
@@ -61,7 +61,7 @@ export function WorktreeTab({ boardGitWorktreeSettings: settings }: WorktreeTabP
               value={settings.branchPrefix ?? ""}
               readOnly
               aria-describedby="worktree-settings-unavailable"
-              className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+              className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
             />
             <p className="mt-1 text-xs text-muted-foreground">
               Prefix for branches created by the daemon.

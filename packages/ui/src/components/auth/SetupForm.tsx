@@ -49,7 +49,7 @@ export function SetupForm({ onSubmit, error }: SetupFormProps) {
           type="text"
           value={username}
           onChange={(e) => setUsername(e.target.value)}
-          className="ghost-border w-full rounded-md bg-surface-container-high px-3 py-2 font-body text-on-surface placeholder:text-on-surface-variant focus:border-primary/50 focus:outline-none focus:ring-1 focus:ring-primary/50"
+          className="ghost-border w-full rounded-md bg-surface-container-high px-3 py-2 font-body text-on-surface placeholder:text-on-surface-variant focus:border-primary/50 focus:outline-hidden focus:ring-1 focus:ring-primary/50"
           required
           disabled={submitting}
         />
@@ -61,7 +61,7 @@ export function SetupForm({ onSubmit, error }: SetupFormProps) {
           type="password"
           value={password}
           onChange={(e) => setPassword(e.target.value)}
-          className="ghost-border w-full rounded-md bg-surface-container-high px-3 py-2 font-body text-on-surface placeholder:text-on-surface-variant focus:border-primary/50 focus:outline-none focus:ring-1 focus:ring-primary/50"
+          className="ghost-border w-full rounded-md bg-surface-container-high px-3 py-2 font-body text-on-surface placeholder:text-on-surface-variant focus:border-primary/50 focus:outline-hidden focus:ring-1 focus:ring-primary/50"
           required
           disabled={submitting}
         />
@@ -73,7 +73,7 @@ export function SetupForm({ onSubmit, error }: SetupFormProps) {
           type="password"
           value={confirmPassword}
           onChange={(e) => setConfirmPassword(e.target.value)}
-          className="ghost-border w-full rounded-md bg-surface-container-high px-3 py-2 font-body text-on-surface placeholder:text-on-surface-variant focus:border-primary/50 focus:outline-none focus:ring-1 focus:ring-primary/50"
+          className="ghost-border w-full rounded-md bg-surface-container-high px-3 py-2 font-body text-on-surface placeholder:text-on-surface-variant focus:border-primary/50 focus:outline-hidden focus:ring-1 focus:ring-primary/50"
           required
           disabled={submitting}
         />
@@ -85,7 +85,7 @@ export function SetupForm({ onSubmit, error }: SetupFormProps) {
           type="text"
           value={displayName}
           onChange={(e) => setDisplayName(e.target.value)}
-          className="ghost-border w-full rounded-md bg-surface-container-high px-3 py-2 font-body text-on-surface placeholder:text-on-surface-variant focus:border-primary/50 focus:outline-none focus:ring-1 focus:ring-primary/50"
+          className="ghost-border w-full rounded-md bg-surface-container-high px-3 py-2 font-body text-on-surface placeholder:text-on-surface-variant focus:border-primary/50 focus:outline-hidden focus:ring-1 focus:ring-primary/50"
           disabled={submitting}
         />
       </div>

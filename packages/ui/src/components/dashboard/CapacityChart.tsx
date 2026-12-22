@@ -52,7 +52,7 @@ function UtilizationBar({ data }: { data: AgentCapacity[] }) {
         layout="vertical"
         margin={{ top: 5, right: 30, left: 80, bottom: 5 }}
       >
-        <CartesianGrid strokeDasharray="3 3" className="stroke-outline-variant/30" />
+        <CartesianGrid strokeDasharray="3 3" />
         <XAxis
           type="number"
           domain={[0, 'dataMax']}
@@ -213,7 +213,7 @@ export function CapacityChart({ habitatId }: CapacityChartProps) {
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
                 <thead>
-                  <tr className="border-b border-outline-variant/30">
+                  <tr className="border-b">
                     <th className="text-left py-3 px-3 text-on-surface-variant font-medium">Agent</th>
                     <th className="text-left py-3 px-3 text-on-surface-variant font-medium">Domain</th>
                     <th className="text-left py-3 px-3 text-on-surface-variant font-medium">Status</th>
@@ -226,7 +226,7 @@ export function CapacityChart({ habitatId }: CapacityChartProps) {
                 </thead>
                 <tbody>
                   {report.agents.map(agent => (
-                    <tr key={agent.agentId} className="border-b border-outline-variant/15">
+                    <tr key={agent.agentId} className="border-b">
                       <td className="py-3 px-3 font-medium text-on-surface">
                         {agent.agentName}
                         {agent.overCapacity && (

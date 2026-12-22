@@ -148,7 +148,7 @@ export function AgentRegistrationDialog({
                 </div>
               )}
 
-              <div className="space-y-2">
+              <div>
                 <label htmlFor="agent-name" className="text-sm font-medium">
                   Agent Name
                 </label>
@@ -158,11 +158,11 @@ export function AgentRegistrationDialog({
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="e.g., coding-agent-1"
-                  className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                  className="mt-2 w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
                 />
               </div>
 
-              <div className="space-y-2">
+              <div>
                 <label htmlFor="agent-type" className="text-sm font-medium">
                   Agent Type
                 </label>
@@ -170,7 +170,7 @@ export function AgentRegistrationDialog({
                   id="agent-type"
                   value={type}
                   onChange={(e) => setType(e.target.value as AgentType)}
-                  className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                  className="mt-2 w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
                 >
                   {AGENT_TYPES.map((t) => (
                     <option key={t.value} value={t.value}>
@@ -180,7 +180,7 @@ export function AgentRegistrationDialog({
                 </select>
               </div>
 
-              <div className="space-y-2">
+              <div>
                 <label htmlFor="agent-domain" className="text-sm font-medium">
                   Domain
                 </label>
@@ -188,7 +188,7 @@ export function AgentRegistrationDialog({
                   id="agent-domain"
                   value={domain}
                   onChange={(e) => setDomain(e.target.value)}
-                  className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                  className="mt-2 w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
                 >
                   {DOMAINS.map((d) => (
                     <option key={d.value} value={d.value}>
@@ -198,7 +198,7 @@ export function AgentRegistrationDialog({
                 </select>
               </div>
 
-              <div className="space-y-2">
+              <div>
                 <label htmlFor="agent-capabilities" className="text-sm font-medium">
                   Capabilities <span className="font-normal text-muted-foreground">(optional)</span>
                 </label>
@@ -208,9 +208,9 @@ export function AgentRegistrationDialog({
                   value={capabilities}
                   onChange={(e) => setCapabilities(e.target.value)}
                   placeholder="e.g., typescript, react, node"
-                  className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                  className="mt-2 w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
                 />
-                <p className="text-xs text-muted-foreground">
+                <p className="mt-2 text-xs text-muted-foreground">
                   Comma-separated list of specific skills or technologies.
                 </p>
               </div>

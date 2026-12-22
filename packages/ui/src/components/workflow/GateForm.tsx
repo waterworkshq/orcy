@@ -27,7 +27,7 @@ interface GateFormProps {
 }
 
 const inputClass =
-  "mt-1 block w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary";
+  "mt-1 block w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary";
 const labelClass = "text-sm font-medium";
 
 /** Edits a single workflow gate edge: upstream task, gate type, downstream task, optional match config, and optional condition predicate. */
@@ -177,7 +177,7 @@ export function GateForm({ gate, tasks, index, onChange, onRemove }: GateFormPro
       {signalMatch && (
         <div
           data-testid={`gate-match-config-${index}`}
-          className="space-y-2 rounded-md bg-accent/20 p-2"
+          className="space-y-2 rounded-md p-2"
         >
           <p className="text-xs font-medium text-muted-foreground">Signal Match Configuration</p>
           <div className="grid grid-cols-2 gap-2">
@@ -266,7 +266,7 @@ export function GateForm({ gate, tasks, index, onChange, onRemove }: GateFormPro
       {automationMatch && (
         <div
           data-testid={`gate-automation-config-${index}`}
-          className="space-y-2 rounded-md bg-accent/20 p-2"
+          className="space-y-2 rounded-md p-2"
         >
           <p className="text-xs font-medium text-muted-foreground">
             Automation Match Configuration

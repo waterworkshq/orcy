@@ -220,7 +220,7 @@ export function SprintPlanningPanel({ habitatId, onClose }: SprintPlanningPanelP
                 type="text"
                 value={form.name}
                 onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
-                className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
                 placeholder="Sprint 1"
               />
             </div>
@@ -233,7 +233,7 @@ export function SprintPlanningPanel({ habitatId, onClose }: SprintPlanningPanelP
                 type="text"
                 value={form.goal}
                 onChange={(e) => setForm((f) => ({ ...f, goal: e.target.value }))}
-                className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
                 placeholder="Ship auth module"
               />
             </div>
@@ -247,7 +247,7 @@ export function SprintPlanningPanel({ habitatId, onClose }: SprintPlanningPanelP
                   type="date"
                   value={form.startDate}
                   onChange={(e) => setForm((f) => ({ ...f, startDate: e.target.value }))}
-                  className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                  className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
                 />
               </div>
               <div>
@@ -259,7 +259,7 @@ export function SprintPlanningPanel({ habitatId, onClose }: SprintPlanningPanelP
                   type="date"
                   value={form.endDate}
                   onChange={(e) => setForm((f) => ({ ...f, endDate: e.target.value }))}
-                  className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                  className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
                 />
               </div>
             </div>

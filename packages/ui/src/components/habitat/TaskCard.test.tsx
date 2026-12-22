@@ -219,6 +219,7 @@ describe("TaskCard glass design system", () => {
     );
     const card = container.firstElementChild as HTMLElement;
     expect(card.className).toContain("hover:-translate-y-0.5");
+    expect(card.className).toContain("hover:transform-none");
     expect(card.className).toContain("duration-200");
     expect(card.className).toContain("ease-out");
   });

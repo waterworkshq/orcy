@@ -53,7 +53,7 @@ export const Column = React.memo(function Column({ column, features, onSettingsC
       {/* Header - always visible */}
       <div
         data-testid={`column-header-${column.id}`}
-        className="sticky top-0 z-10 flex items-center justify-between px-3 py-2 bg-surface-container/90"
+        className="sticky top-0 z-10 flex items-center justify-between px-3 py-2"
       >
         <div className="flex items-center gap-2 min-w-0">
           {!isMobile && (

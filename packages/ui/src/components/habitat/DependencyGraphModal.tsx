@@ -34,7 +34,7 @@ export function DependencyGraphModal({ habitatId, onClose, onSelectMission }: De
         aria-modal="true"
         aria-labelledby={titleId}
         tabIndex={-1}
-        className="glass-modal relative z-50 w-full max-w-6xl max-h-[85vh] md:max-h-[90vh] overflow-hidden flex flex-col mobile-dialog-full outline-none"
+        className="glass-modal relative z-50 w-full max-w-6xl max-h-[85vh] md:max-h-[90vh] overflow-hidden flex flex-col mobile-dialog-full outline-hidden"
         data-testid="dependency-graph-modal"
       >
         <div className="cool-glow flex items-center justify-between p-4 ghost-border-b relative">

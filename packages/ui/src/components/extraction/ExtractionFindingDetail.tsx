@@ -239,7 +239,7 @@ export function ExtractionFindingDetail({
               ? "border-green-500/30 bg-green-500/5"
               : finding.status === "rejected"
                 ? "border-red-500/30 bg-red-500/5"
-                : "border-border bg-muted/20"
+                : "border-border"
         }`}
       >
         <p className="text-sm font-medium capitalize">
@@ -417,7 +417,7 @@ export function ExtractionFindingDetail({
             </label>
             <textarea
               id="decision-reason"
-              className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+              className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
               rows={2}
               placeholder="Explain your decision..."
               value={reason}
@@ -455,7 +455,7 @@ export function ExtractionFindingDetail({
               variant="ghost"
               onClick={() => withdrawMutation.mutate()}
               loading={withdrawMutation.isPending}
-              className="text-destructive hover:text-destructive/80"
+              className="text-destructive"
               aria-label="Withdraw finding"
             >
               Withdraw

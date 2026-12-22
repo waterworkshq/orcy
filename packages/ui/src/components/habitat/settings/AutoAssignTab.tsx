@@ -82,7 +82,7 @@ export const AutoAssignTab = forwardRef<AutoAssignTabHandle, AutoAssignTabProps>
               id="auto-assign-strategy"
               value={autoAssignStrategy}
               onChange={e => setAutoAssignStrategy(e.target.value as AutoAssignSettings['strategy'])}
-              className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+              className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
             >
               <option value="best_match">Best Match (score-based)</option>
               <option value="round_robin">Round Robin</option>

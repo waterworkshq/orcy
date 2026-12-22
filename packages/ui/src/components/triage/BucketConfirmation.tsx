@@ -219,8 +219,8 @@ export function BucketConfirmation({ finding, onClose, onConfirmed }: BucketConf
                 key={choice.value}
                 className={`flex cursor-pointer items-start gap-2 rounded-md border p-2.5 text-sm ${
                   selected === choice.value
-                    ? "border-primary bg-primary/5"
-                    : "border-border hover:bg-muted/50"
+                    ? "border-primary"
+                    : "border-border"
                 }`}
               >
                 <input
@@ -258,7 +258,7 @@ export function BucketConfirmation({ finding, onClose, onConfirmed }: BucketConf
                 type="text"
                 value={missionTitle}
                 onChange={(e) => setMissionTitle(e.target.value)}
-                className="w-full rounded border border-input px-3 py-1.5 text-sm focus:outline-none focus:ring-1 focus:ring-primary"
+                className="w-full rounded border border-input px-3 py-1.5 text-sm focus:outline-hidden focus:ring-1 focus:ring-primary"
               />
               <p className="mt-0.5 text-xs text-muted-foreground">
                 One corrective mission is created and linked atomically with the route.
@@ -273,7 +273,7 @@ export function BucketConfirmation({ finding, onClose, onConfirmed }: BucketConf
                 value={missionDescription}
                 onChange={(e) => setMissionDescription(e.target.value)}
                 rows={3}
-                className="w-full rounded border border-input px-3 py-1.5 text-sm focus:outline-none focus:ring-1 focus:ring-primary"
+                className="w-full rounded border border-input px-3 py-1.5 text-sm focus:outline-hidden focus:ring-1 focus:ring-primary"
               />
             </div>
 
@@ -289,8 +289,8 @@ export function BucketConfirmation({ finding, onClose, onConfirmed }: BucketConf
                         key={choice.value}
                         className={`flex cursor-pointer items-center gap-1.5 rounded border px-2.5 py-1 text-xs ${
                           releaseGateType === choice.value
-                            ? "border-primary bg-primary/5"
-                            : "border-border hover:bg-muted/50"
+                            ? "border-primary"
+                            : "border-border"
                         }`}
                       >
                         <input
@@ -318,7 +318,7 @@ export function BucketConfirmation({ finding, onClose, onConfirmed }: BucketConf
                   value={releaseGateVersion}
                   onChange={(e) => setReleaseGateVersion(e.target.value)}
                   placeholder="e.g. v0.40.0"
-                  className="w-full rounded border border-input px-3 py-1.5 text-sm focus:outline-none focus:ring-1 focus:ring-primary"
+                  className="w-full rounded border border-input px-3 py-1.5 text-sm focus:outline-hidden focus:ring-1 focus:ring-primary"
                 />
                 <p className="mt-0.5 text-xs text-muted-foreground">
                   The mission becomes actionable when this gate is satisfied — manual activation
@@ -339,7 +339,7 @@ export function BucketConfirmation({ finding, onClose, onConfirmed }: BucketConf
                 onChange={(e) => setWontfixReason(e.target.value)}
                 rows={2}
                 placeholder="Why won't this be fixed? (required — recorded durably)"
-                className="w-full rounded border border-input px-3 py-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-primary"
+                className="w-full rounded border border-input px-3 py-1.5 text-xs focus:outline-hidden focus:ring-1 focus:ring-primary"
               />
               <button
                 type="button"
@@ -363,7 +363,7 @@ export function BucketConfirmation({ finding, onClose, onConfirmed }: BucketConf
               type="button"
               onClick={handleConfirm}
               disabled={!canConfirm || pending}
-              className="rounded bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+              className="rounded bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground disabled:opacity-50"
             >
               {routeMutation.isPending ? "Routing…" : "Confirm bucket"}
             </button>

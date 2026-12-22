@@ -57,6 +57,17 @@ describe("Dialog — a11y wiring", () => {
     expect(labelledBy).toBe(title.id);
   });
 
+  it("panel uses outline-hidden (v3 invisible-outline semantics) instead of outline-none", () => {
+    render(
+      <Dialog open onClose={vi.fn()}>
+        <DialogTitle>Outline</DialogTitle>
+      </Dialog>,
+    );
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveClass("outline-hidden");
+    expect(dialog.className.split(/\s+/)).not.toContain("outline-none");
+  });
+
   it("panel uses tabIndex=-1 to be programmatically focusable", () => {
     render(
       <Dialog open onClose={vi.fn()}>

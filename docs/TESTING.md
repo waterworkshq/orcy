@@ -103,7 +103,11 @@ corepack pnpm --filter @orcy/ui exec vitest run src/components/ui/Dialog.test.ts
 
 The workspace CI job runs the runtime fixture in Chrome through `corepack pnpm --filter @orcy/ui test:e2e:habitat-controls`. The default application suite excludes this server-free fixture. Use the dedicated directory command below to run the same check in all three Playwright engines.
 
-On Node 24.22.1, Playwright 1.65.2 passed Chromium 159.0.8154.6, Firefox 159.0 and WebKit 27.2. The isolated fixture bundles production CSS, the theme slice and the Add Column dialog. It checks computed background color and the stored theme value after each toggle, focus wrapping in both directions, Escape and focus return. An intercepted column creation POST echoes the submitted name, which the fixture renders through the dialog's `onAdd` callback. The manual checks below cover insertion on the live board, dragging and persistence after reload. Orcy initializes dark mode and has no user-facing theme switch.
+Local evidence on Linux x64, 2026-12-21 (versions exercised only, not a new support floor): Node 24.24.0, Corepack pnpm 10.34.8, Playwright 1.66.0, Chromium 160.0.8195.19, Firefox 162.0 and WebKit 27.2. WebKit on Linux also needs Playwright's host libraries (`playwright install-deps` requires elevated package installation); record missing host libraries as a matrix limitation rather than claiming that engine ran.
+
+The isolated fixture builds through the repository `packages/ui/vite.config.ts` with its real `@tailwindcss/vite` plugin and production source scanning, overridden only to emit one self-contained JS chunk and one CSS asset for in-page injection. It fails before mounting if the CSS is not Tailwind 4 output, still has unresolved directives, or lacks required generated utilities (including light/dark fixture classes, focus ring and font aliases, and utilities from production components the fixture does not import). It then asserts that light and dark computed backgrounds are non-transparent and differ. The same guard is negatively tested against non-Tailwind CSS, a shell missing required utilities, and an unresolved import.
+
+The fixture uses the real `useHabitatStore` theme slice and mounts the real production `App` for boot checks. It covers computed background color, `.dark`, stored `orcy_theme` and the store theme across toggles; focus visibility (computed input/button focus rings) and focus wrapping in both directions; Escape and focus return; keyboard Enter activation of the Add Column control; and an intercepted column creation POST payload echoed through the dialog's `onAdd` callback. Theme boot coverage uses the real production store and `App`: explicit stored `light` and `dark` selections are restored on load and reload without theme storage writes, while absent, invalid or inaccessible storage defaults to dark without rewriting storage. The theme slice hydrates from `orcy_theme` before first paint, `ThemeInitializer` synchronizes `html.dark` with the store instead of forcing or persisting a theme, explicit toggles persist one write, and session state replacement retains the current theme. Orcy still has no user-facing theme switch.
 
 ```sh
 corepack pnpm --filter @orcy/ui exec playwright install chromium firefox webkit
@@ -113,6 +117,85 @@ corepack pnpm --filter @orcy/ui exec playwright test -c e2e/runtime --browser=al
 For each proposed minimum and the preceding release, record browser build and OS. Use real Safari on macOS as WebKit cannot certify Safari. In a disposable Habitat check dark styling and readable contrast, add a column, drag a Mission across columns and reload to check persistence. Open a dialog by keyboard, cycle Tab and Shift+Tab, press Escape and check focus returns. Exact browser boundaries and other OS/architecture combinations remain unverified.
 
 **Proposed review rule.** Maintainers review the matrix on each new Current release, LTS promotion or incompatible dependency. Follow [the Node rollover policy](../CONTRIBUTING.md#supported-nodejs-versions). Require explicit approval before narrowing either floor or browser coverage. Publish upgrade instructions, align manifests, pins, preflight, workflows and install docs together, and repeat the matrix. Roll back incompatible tooling with its lockfile.
+
+### Visual and interaction regression controls
+
+`packages/ui/e2e/visual/` holds deterministic visual controls for the five #729 surface groups: Habitat board and Mission cards; Mission detail and settings; Dashboard and workflow graph; Wiki and rich text; and Agent registration plus mobile navigation. The fixture mounts the real UI components in a Vite browser bundle with disposable synthetic data and intercepted `/api` responses; no API, database, listening port or seeded database is used. Every surface is covered at 1440×900 desktop and 390×844 mobile, in dark (`.dark` on `<html>`) and light (no `.dark` class, matching the existing `themeSlice`) themes.
+
+The fixture bundles through the repository `packages/ui/vite.config.ts` (including the real `@tailwindcss/vite` plugin and the app's production source base), overriding only the output for in-page injection: `base: "/"`, a single self-contained JS chunk and `write: false`. The harness fails the run if the generated CSS is missing Tailwind output, still contains unresolved `@tailwind`/`@import`/`@config`/`@source` directives, or lacks the safelisted font utilities and a production-source utility from a component the fixture does not import; tests also assert that generated utilities apply to computed styles in the DOM.
+
+The harness fixes time with Playwright `page.clock.setFixedTime` at `2026-06-15T12:00:00.000Z`, pins UTC/`en-US`, emulates `prefers-reduced-motion: reduce`, waits for `document.fonts.ready` plus `document.fonts.check` for Manrope and Space Grotesk (the repository `public/fonts/*.woff2` files are served by the route stub), and uses `animations: "disabled"`, `caret: "hide"`, `scale: "css"`, `maxDiffPixels: 0` (threshold `0.2`). Each test pairs screenshots with computed style, focus, layout/overflow and real interaction checks: board horizontal/vertical scroll, truncation, badges, live pointer drag/drop or column switching; Mission task status, edit validation, tab reachability, stacked dialog Escape/focus return; chart contrast, tooltip contrast/content, DAG node geometry/connector alignment and gate panel; wiki headings/lists/links/code blocks and rich-text editor focus/toolbar; Agent registration form validation/success and mobile navigation touch targets/no-clipped-actions checks.
+
+**Prerequisites and commands.** Run from the repository root with a supported Node 24 release and the repository's Corepack pnpm; frozen install and an `@orcy/shared` build are required because the fixture imports the same compiled workspace package as the app:
+
+```sh
+node -v
+corepack pnpm --version
+corepack pnpm install --frozen-lockfile
+corepack pnpm --filter @orcy/shared build
+
+# Compare against a baseline directory. Missing or changed screenshots fail; nothing is written.
+ORCY_VISUAL_BASELINE_DIR="/path/to/tailwind-3-baselines" \
+ORCY_VISUAL_OUTPUT_DIR="$(mktemp -d)" \
+  corepack pnpm --filter @orcy/ui exec playwright test \
+    --config e2e/visual/playwright.visual.config.ts surfaces.visual.ts
+
+# Typecheck the visual test files.
+corepack pnpm --filter @orcy/ui exec tsc --noEmit -p e2e/visual/tsconfig.json
+
+# Demonstrate drift detection without editing production CSS or shared baselines.
+# If ORCY_VISUAL_BASELINE_DIR is set, the demo also verifies its hashes stay unchanged.
+ORCY_VISUAL_BASELINE_DIR="/path/to/tailwind-3-baselines" \
+  node packages/ui/e2e/visual/drift-demo.mjs
+```
+
+Ordinary runs set `updateSnapshots: "none"`, so baselines are never replaced automatically and Playwright's `-u`/`--update-snapshots` flags are rejected unless explicitly enabled. Baselines are not committed: `ORCY_VISUAL_BASELINE_DIR` defaults to the gitignored `packages/ui/e2e/visual/.baselines/tailwind-3` and is usually supplied explicitly per checkout. `ORCY_VISUAL_OUTPUT_DIR` defaults to a fresh unique directory per process; if set explicitly it must be new/empty and separate from the baseline directory so concurrent runs cannot collide. To capture into a fresh directory (after reviewing every expected difference), opt in explicitly; update mode requires an explicit baseline directory and refuses non-empty directories unless `ORCY_VISUAL_REPLACE_BASELINES=1` is also set:
+
+```sh
+ORCY_VISUAL_BASELINE_DIR="$(mktemp -d)" \
+ORCY_VISUAL_OUTPUT_DIR="$(mktemp -d)" \
+ORCY_VISUAL_UPDATE_BASELINES=1 \
+  corepack pnpm --filter @orcy/ui exec playwright test \
+    --config e2e/visual/playwright.visual.config.ts surfaces.visual.ts
+```
+
+**Reproducing the Tailwind 3 baseline.** The canonical v3 baseline was captured from commit `a3a943d4` (the visual-controls commit before the Tailwind 4 tooling merge). Build an isolated worktree at that commit and capture into a disposable baseline directory, then compare the current tree against it:
+
+```sh
+V3_ROOT="$(mktemp -d)"
+V3_TREE="$V3_ROOT/orcy-v3"
+V3_BASELINES="$V3_ROOT/baselines"
+git worktree add --detach "$V3_TREE" a3a943d4
+(
+  cd "$V3_TREE"
+  corepack pnpm install --frozen-lockfile
+  corepack pnpm --filter @orcy/shared build
+  ORCY_VISUAL_BASELINE_DIR="$V3_BASELINES" \
+  ORCY_VISUAL_OUTPUT_DIR="$(mktemp -d "$V3_ROOT/output-XXXXXX")" \
+  ORCY_VISUAL_UPDATE_BASELINES=1 \
+    corepack pnpm --filter @orcy/ui exec playwright test \
+      --config e2e/visual/playwright.visual.config.ts surfaces.visual.ts
+)
+
+# Compare the current branch against that captured v3 baseline (nothing written).
+ORCY_VISUAL_BASELINE_DIR="$V3_BASELINES" \
+ORCY_VISUAL_OUTPUT_DIR="$(mktemp -d)" \
+  corepack pnpm --filter @orcy/ui exec playwright test \
+    --config e2e/visual/playwright.visual.config.ts surfaces.visual.ts
+
+git worktree remove --force "$V3_TREE"
+```
+
+Baseline PNG comparison uses the fixed Chrome/Linux x64/headless environment and bundled font files (`maxDiffPixels: 0`, threshold `0.2`); font rasterization can still vary with browser build, OS and installed fonts, so capture baselines in a matching environment when investigating screenshot pixels and regenerate them from commit `a3a943d4` rather than copying from another platform. Keep the shared v3 baseline read-only. When evaluating Tailwind 4, first run against the v3 baseline to list every screenshot/computed-style difference, then (only after reviewing and accepting each difference) capture a separate fresh v4 baseline directory with `ORCY_VISUAL_BASELINE_DIR=<fresh-dir> ORCY_VISUAL_OUTPUT_DIR=<fresh-dir> ORCY_VISUAL_UPDATE_BASELINES=1 ...`.
+
+The drift demo leaves `packages/ui/src/styles/design-system.css` untouched: it captures a disposable baseline for the Mission desktop dark surface in an OS temporary directory, creates two disposable mutated copies of the stylesheet (`--primary` proves screenshot mismatch; `--on-surface` proves computed-style failure), passes each through `ORCY_VISUAL_DRIFT_CSS_FILE` to the fixture build, verifies that no tracked source or shared baseline (when `ORCY_VISUAL_BASELINE_DIR` is supplied) changed, and reruns the unmodified tree against the disposable baseline expecting pass. It therefore works before v4 parity is complete and never writes the shared read-only baseline; logs stay in its unique temporary scratch directory. No dependency or manifest changes were made for these controls; they use the already-declared `@playwright/test` 1.66.0, Vite 8 and workspace packages.
+
+**Limits and remaining gaps (recorded on Tailwind 3, base `38df4621`):**
+
+- Chromium only through system Chrome (`channel: "chrome"`, Linux x64, headless, device scale 1). Firefox, WebKit and real Safari are not exercised here; there is no touchscreen gesture coverage, and the tests use mounted components with mocked HTTP rather than the production `/app/` server, SSE or a seeded database. `page.clock.setFixedTime` fixes `Date` but not timers; Recharts' requestAnimationFrame animation is waited out before screenshots.
+- Light theme is the absence of `.dark`; the design-system tokens are dark-first, so most surfaces are identical between themes (board release badges and wiki/rich-text links differ and are asserted). Theme persistence across reload is not part of this suite.
+- Pre-existing visual gaps pinned or documented rather than fixed here (production source was out of scope): mobile board uses `ColumnSwiper` with a `flex-1 overflow-y-auto` child inside a non-flex `overflow-hidden` wrapper, so tall mobile columns clip instead of scrolling at 390×844 (desktop horizontal/vertical scrolling works); the 17-tab Habitat Settings strip overflows the 512px dialog horizontally (all tabs remain keyboard-focusable and activatable, pinned by the keyboard test and settings screenshot); legacy `hsl(var(--...))` declarations in `RichTextEditor.css` and workflow DAG SVG colors are invalid against the hex CSS custom properties, leaving rich-text wrapper/background styling and unsatisfied/failed DAG edge/node colors unresolved/unpainted (only satisfied edge/primary chart contrast is asserted); `--badge-*` pie slices sit around a 2:1 contrast floor (asserted ≥2); Agent dialog controls are 36–39px high (asserted ≥36, below the 44px touch guideline); settings tabs mount hidden panels' queries and require the fixture mocks to cover them.
+- These controls start with screenshots only; they are not yet wired into a CI job or the default Playwright config (the dedicated config matches `*.visual.ts` so the shared e2e config does not collect them).
 
 ## Testing Strategy
 

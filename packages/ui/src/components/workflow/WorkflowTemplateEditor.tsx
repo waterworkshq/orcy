@@ -44,7 +44,7 @@ function SectionToggle({
         type="button"
         onClick={() => setOpen(!open)}
         data-testid={testId}
-        className="flex w-full items-center justify-between px-3 py-2 text-sm font-medium hover:bg-accent/30"
+        className="flex w-full items-center justify-between px-3 py-2 text-sm font-medium"
       >
         <span>{title}</span>
         <span className="text-xs text-muted-foreground">{open ? "▼" : "▶"}</span>
@@ -237,7 +237,7 @@ export function WorkflowTemplateEditor({ tasks, value, onChange }: WorkflowTempl
       {/* Dry-run summary */}
       <div
         data-testid="dry-run-summary"
-        className="rounded-md bg-accent/20 p-2 text-xs text-muted-foreground"
+        className="rounded-md p-2 text-xs text-muted-foreground"
       >
         This template will create: {tasks.length} task{tasks.length === 1 ? "" : "s"},{" "}
         {value.gates.length} gate{value.gates.length === 1 ? "" : "s"}

@@ -126,7 +126,7 @@ export function WikiPageViewer({ habitatId, pageId, onBack, onEdit }: WikiPageVi
         <button
           type="button"
           onClick={() => setDeleteOpen(true)}
-          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold text-[var(--error)] hover:bg-[var(--error)]/10 transition-colors"
+          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold text-[var(--error)] transition-colors"
         >
           <Trash2 className="h-3.5 w-3.5" /> Delete
         </button>
@@ -149,7 +149,7 @@ export function WikiPageViewer({ habitatId, pageId, onBack, onEdit }: WikiPageVi
           <span
             className={`text-[10px] px-2 py-0.5 rounded-full shrink-0 ${
               page.status === "published"
-                ? "bg-[var(--tertiary)]/15 text-[var(--tertiary)]"
+                ? "text-[var(--tertiary)]"
                 : "bg-[var(--surface-container-high)] text-[var(--on-surface-variant)]"
             }`}
           >
@@ -262,7 +262,7 @@ function DeletePageDialog({
             Delete
           </button>
         </div>
-        <div className="rounded-md border border-[var(--error)]/40 bg-[var(--error)]/5 p-3 space-y-2">
+        <div className="rounded-md border p-3 space-y-2">
           <p className="text-xs text-[var(--on-surface)]">
             <strong>Delete permanently</strong> — inserts a no-update-needed marker that prevents
             the cadence from re-creating this page.
@@ -272,7 +272,7 @@ function DeletePageDialog({
             value={stayGoneReason}
             onChange={(e) => onReasonChange(e.target.value)}
             placeholder="Optional reason…"
-            className="w-full rounded-md border border-[var(--outline-variant)] bg-[var(--surface)] px-2 py-1.5 text-xs text-[var(--on-surface)] placeholder:text-[var(--on-surface-variant)] focus:outline-none focus:ring-1 focus:ring-[var(--primary)]"
+            className="w-full rounded-md border border-[var(--outline-variant)] bg-[var(--surface)] px-2 py-1.5 text-xs text-[var(--on-surface)] placeholder:text-[var(--on-surface-variant)] focus:outline-hidden focus:ring-1 focus:ring-[var(--primary)]"
           />
           <button
             type="button"
@@ -309,7 +309,7 @@ function CitationRow({ link }: { link: WikiPageLinkWithDangling }) {
     <div
       className={`flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs transition-colors ${
         dangling
-          ? "border-[var(--error)]/40 bg-[var(--error)]/5"
+          ? ""
           : "border-[var(--outline-variant)] bg-[var(--surface-container-low)]"
       }`}
     >

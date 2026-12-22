@@ -36,7 +36,7 @@ function FeatureGraphNodeComponent({ data }: NodeProps<FeatureNode>) {
 
   return (
     <>
-      <Handle type="target" position={Position.Top} className="!w-2 !h-2 !bg-on-surface-variant" />
+      <Handle type="target" position={Position.Top} className="w-2! h-2! bg-on-surface-variant!" />
       <div
         className={`glass-card p-2.5 transition-all duration-200 ${borderColor} ${isDimmed ? 'opacity-30' : 'opacity-100'}`}
         style={{ width: NODE_WIDTH, minHeight: NODE_MIN_HEIGHT }}
@@ -70,7 +70,7 @@ function FeatureGraphNodeComponent({ data }: NodeProps<FeatureNode>) {
           </div>
         )}
       </div>
-      <Handle type="source" position={Position.Bottom} className="!w-2 !h-2 !bg-on-surface-variant" />
+      <Handle type="source" position={Position.Bottom} className="w-2! h-2! bg-on-surface-variant!" />
     </>
   );
 }

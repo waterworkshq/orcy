@@ -75,7 +75,7 @@ export function ResolutionRecorder({
           value={rootCause}
           onChange={(e) => setRootCause(e.target.value)}
           rows={2}
-          className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+          className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
           placeholder="What is the underlying cause of this cluster?"
         />
       </div>
@@ -89,7 +89,7 @@ export function ResolutionRecorder({
           onChange={(e) => setResolution(e.target.value)}
           rows={3}
           required
-          className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+          className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
           placeholder="How was this resolved?"
         />
       </div>
@@ -101,7 +101,7 @@ export function ResolutionRecorder({
           id="resolution-kind"
           value={kind}
           onChange={(e) => setKind(e.target.value as ResolutionKind)}
-          className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+          className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
         >
           {RESOLUTION_KIND_OPTIONS.map((o) => (
             <option key={o.value} value={o.value}>
@@ -113,7 +113,7 @@ export function ResolutionRecorder({
 
       <details className="text-xs text-muted-foreground">
         <summary className="cursor-pointer">Resolution note preview</summary>
-        <pre className="mt-1 whitespace-pre-wrap rounded bg-muted/50 p-2">{note}</pre>
+        <pre className="mt-1 whitespace-pre-wrap rounded p-2">{note}</pre>
       </details>
 
       <div className="flex justify-end gap-2">
@@ -129,7 +129,7 @@ export function ResolutionRecorder({
         <button
           type="submit"
           disabled={!resolution.trim() || mutation.isPending}
-          className="rounded bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+          className="rounded bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground disabled:opacity-50"
         >
           {mutation.isPending ? "Resolving…" : "Record & resolve"}
         </button>

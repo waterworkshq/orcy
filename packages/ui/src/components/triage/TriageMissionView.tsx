@@ -110,7 +110,7 @@ export function TriageMissionView({
 
 function Metric({ label, value }: { label: string; value: React.ReactNode }) {
   return (
-    <div className="rounded-md bg-muted/50 px-2 py-1.5">
+    <div className="rounded-md px-2 py-1.5">
       <p className="text-muted-foreground">{label}</p>
       <p className="truncate font-medium text-foreground">{value}</p>
     </div>

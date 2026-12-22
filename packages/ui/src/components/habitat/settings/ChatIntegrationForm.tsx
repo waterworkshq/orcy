@@ -99,7 +99,7 @@ export function ChatIntegrationForm({ existing, saving, onSave, onCancel }: Chat
           value={state.provider}
           onChange={(e) => dispatch({ type: 'SET_PROVIDER', provider: e.target.value as 'slack' | 'discord' })}
           disabled={!!existing}
-          className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+          className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
         >
           <option value="slack">Slack</option>
           <option value="discord">Discord</option>
@@ -113,7 +113,7 @@ export function ChatIntegrationForm({ existing, saving, onSave, onCancel }: Chat
           value={state.webhookUrl}
           onChange={(e) => dispatch({ type: 'SET_WEBHOOK_URL', webhookUrl: e.target.value })}
           placeholder="https://hooks.slack.com/services/..."
-          className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+          className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
         />
       </div>
       <div>
@@ -124,7 +124,7 @@ export function ChatIntegrationForm({ existing, saving, onSave, onCancel }: Chat
           value={state.channelId}
           onChange={(e) => dispatch({ type: 'SET_CHANNEL_ID', channelId: e.target.value })}
           placeholder="C0123456789"
-          className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+          className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
         />
       </div>
       <div>
@@ -135,7 +135,7 @@ export function ChatIntegrationForm({ existing, saving, onSave, onCancel }: Chat
           value={state.botToken}
           onChange={(e) => dispatch({ type: 'SET_BOT_TOKEN', botToken: e.target.value })}
           placeholder="xoxb-..."
-          className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+          className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
         />
       </div>
       <div>

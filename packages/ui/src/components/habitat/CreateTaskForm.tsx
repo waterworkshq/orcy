@@ -583,7 +583,7 @@ export function CreateTaskForm({ open, onClose, onCloseForNow, habitatId, missio
                   value={selectedMissionId}
                   onChange={(e) => setSelectedMissionId(e.target.value)}
                   disabled={draftLocked}
-                  className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                  className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
                 >
                   <option value="">
                     {selectableMissions.length ? "Choose a Mission" : missions.length ? "No eligible Missions" : "No Missions available"}
@@ -611,7 +611,7 @@ export function CreateTaskForm({ open, onClose, onCloseForNow, habitatId, missio
                   value={selectedTemplateId}
                   disabled={draftLocked}
                   onChange={(e) => handleTemplateChange(e.target.value)}
-                  className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                  className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
                 >
                   <option value="">Pick a template (optional)</option>
                   {templates.map((tmpl) => (
@@ -633,7 +633,7 @@ export function CreateTaskForm({ open, onClose, onCloseForNow, habitatId, missio
                 placeholder="Task title"
                 required
                 maxLength={200}
-                className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
               />
             </div>
 
@@ -655,7 +655,7 @@ export function CreateTaskForm({ open, onClose, onCloseForNow, habitatId, missio
                   value={priority}
                   disabled={draftLocked}
                   onChange={(e) => setPriority(e.target.value as TaskPriority)}
-                  className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                  className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
                 >
                   <option value="low">Low</option>
                   <option value="medium">Medium</option>
@@ -670,7 +670,7 @@ export function CreateTaskForm({ open, onClose, onCloseForNow, habitatId, missio
                   value={requiredDomain}
                   disabled={draftLocked}
                   onChange={(e) => setRequiredDomain(e.target.value)}
-                  className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                  className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
                 >
                   <option value="">Any domain</option>
                   <option value="frontend">Frontend</option>
@@ -712,7 +712,7 @@ export function CreateTaskForm({ open, onClose, onCloseForNow, habitatId, missio
                   if (!draftLocked && !publishingRef.current && capabilityInput.trim()) addCapability(capabilityInput);
                 }}
                 placeholder="e.g., typescript, react, python, node.js"
-                className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
               />
             </div>
 
@@ -725,7 +725,7 @@ export function CreateTaskForm({ open, onClose, onCloseForNow, habitatId, missio
                 value={estimatedMinutes}
                 disabled={draftLocked}
                 onChange={(e) => setEstimatedMinutes(e.target.value)}
-                className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                className="w-full rounded border border-input bg-background px-3 py-2 text-sm focus:outline-hidden focus:ring-2 focus:ring-primary"
               />
             </div>
 

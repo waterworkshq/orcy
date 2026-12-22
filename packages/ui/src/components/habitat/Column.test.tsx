@@ -307,15 +307,17 @@ describe("Column", () => {
     expect(columnEl!.className).not.toContain("flex-1");
   });
 
-  it("renders column with features and visually distinct header", () => {
+  it("renders column with features and a header inheriting the column surface", () => {
     const { container } = render(
       <Column column={mockColumn} features={mockFeatures} onSettingsClick={vi.fn()} />,
     );
     const header = container.querySelector('[data-testid="column-header-col-1"]');
+    const columnEl = container.querySelector('[data-testid="column-col-1"]');
     const featureCards = container.querySelectorAll('[data-testid^="feature-card-"]');
     expect(header).toBeTruthy();
     expect(featureCards.length).toBe(2);
-    expect(header!.className).toContain("bg-surface-container");
+    expect(columnEl!.className).toContain("glass-card");
+    expect(header!.className).not.toContain("bg-surface-container");
     expect(header!.className).toContain("sticky");
     expect(header!.className).not.toContain("backdrop-blur-sm");
   });

@@ -147,7 +147,7 @@ export function SettingsPage() {
                       required
                       value={currentPassword}
                       onChange={(e) => setCurrentPassword(e.target.value)}
-                      className="ghost-border w-full rounded-md bg-surface-container-high px-3 py-2 font-body text-on-surface focus:border-primary/50 focus:outline-none focus:ring-1 focus:ring-primary/50"
+                      className="ghost-border w-full rounded-md bg-surface-container-high px-3 py-2 font-body text-on-surface focus:border-primary/50 focus:outline-hidden focus:ring-1 focus:ring-primary/50"
                       data-testid="current-password-input"
                     />
                   </div>
@@ -162,7 +162,7 @@ export function SettingsPage() {
                       required
                       value={newPassword}
                       onChange={(e) => setNewPassword(e.target.value)}
-                      className="ghost-border w-full rounded-md bg-surface-container-high px-3 py-2 font-body text-on-surface focus:border-primary/50 focus:outline-none focus:ring-1 focus:ring-primary/50"
+                      className="ghost-border w-full rounded-md bg-surface-container-high px-3 py-2 font-body text-on-surface focus:border-primary/50 focus:outline-hidden focus:ring-1 focus:ring-primary/50"
                       data-testid="new-password-input"
                     />
                   </div>
@@ -177,7 +177,7 @@ export function SettingsPage() {
                       required
                       value={confirmPassword}
                       onChange={(e) => setConfirmPassword(e.target.value)}
-                      className="ghost-border w-full rounded-md bg-surface-container-high px-3 py-2 font-body text-on-surface focus:border-primary/50 focus:outline-none focus:ring-1 focus:ring-primary/50"
+                      className="ghost-border w-full rounded-md bg-surface-container-high px-3 py-2 font-body text-on-surface focus:border-primary/50 focus:outline-hidden focus:ring-1 focus:ring-primary/50"
                       data-testid="confirm-password-input"
                     />
                   </div>
@@ -219,7 +219,7 @@ export function SettingsPage() {
                       type="text"
                       value={displayNameInput}
                       onChange={(e) => setDisplayNameInput(e.target.value)}
-                      className="ghost-border w-full rounded-md bg-surface-container-high px-3 py-2 font-body text-on-surface focus:border-primary/50 focus:outline-none focus:ring-1 focus:ring-primary/50"
+                      className="ghost-border w-full rounded-md bg-surface-container-high px-3 py-2 font-body text-on-surface focus:border-primary/50 focus:outline-hidden focus:ring-1 focus:ring-primary/50"
                       data-testid="display-name-input"
                     />
                   </div>

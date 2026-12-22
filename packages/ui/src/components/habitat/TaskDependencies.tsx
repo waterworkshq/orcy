@@ -157,7 +157,7 @@ export function TaskDependencies({
                   </button>
                   <button
                     onClick={() => onRemoveDependency(dep.id)}
-                    className="flex-shrink-0 rounded p-0.5 text-muted-foreground opacity-0 transition-opacity hover:bg-accent hover:text-destructive group-hover/dep:opacity-100"
+                    className="flex-shrink-0 rounded p-0.5 text-muted-foreground opacity-0 transition-opacity hover:bg-accent hover:text-destructive group-hover/dep:opacity-100 [@media(hover:none)]:opacity-100"
                     title="Remove dependency"
                   >
                     <X className="h-3.5 w-3.5" />

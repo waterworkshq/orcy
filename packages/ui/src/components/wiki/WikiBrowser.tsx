@@ -100,7 +100,7 @@ export function WikiBrowser({ habitatId, onCreatePage }: WikiBrowserProps) {
             value={searchInput}
             onChange={(e) => setSearchInput(e.target.value)}
             placeholder="Search pages (min 2 chars)…"
-            className="w-full rounded-md border border-[var(--outline-variant)] bg-[var(--surface-container-low)] pl-8 pr-7 py-1.5 text-sm text-[var(--on-surface)] placeholder:text-[var(--on-surface-variant)] focus:outline-none focus:ring-1 focus:ring-[var(--primary)]"
+            className="w-full rounded-md border border-[var(--outline-variant)] bg-[var(--surface-container-low)] pl-8 pr-7 py-1.5 text-sm text-[var(--on-surface)] placeholder:text-[var(--on-surface-variant)] focus:outline-hidden focus:ring-1 focus:ring-[var(--primary)]"
           />
           {searchInput && (
             <button
@@ -117,7 +117,7 @@ export function WikiBrowser({ habitatId, onCreatePage }: WikiBrowserProps) {
           value={statusFilter}
           disabled={isSearching}
           onChange={(e) => setStatusFilter(e.target.value as "all" | WikiPageStatus)}
-          className="rounded-md border border-[var(--outline-variant)] bg-[var(--surface-container-low)] px-2 py-1.5 text-xs text-[var(--on-surface)] focus:outline-none focus:ring-1 focus:ring-[var(--primary)] disabled:opacity-50 disabled:cursor-not-allowed"
+          className="rounded-md border border-[var(--outline-variant)] bg-[var(--surface-container-low)] px-2 py-1.5 text-xs text-[var(--on-surface)] focus:outline-hidden focus:ring-1 focus:ring-[var(--primary)] disabled:opacity-50 disabled:cursor-not-allowed"
         >
           {STATUS_FILTERS.map((s) => (
             <option key={s} value={s}>
@@ -129,7 +129,7 @@ export function WikiBrowser({ habitatId, onCreatePage }: WikiBrowserProps) {
           value={tagFilter}
           disabled={isSearching}
           onChange={(e) => setTagFilter(e.target.value)}
-          className="rounded-md border border-[var(--outline-variant)] bg-[var(--surface-container-low)] px-2 py-1.5 text-xs text-[var(--on-surface)] focus:outline-none focus:ring-1 focus:ring-[var(--primary)] disabled:opacity-50 disabled:cursor-not-allowed"
+          className="rounded-md border border-[var(--outline-variant)] bg-[var(--surface-container-low)] px-2 py-1.5 text-xs text-[var(--on-surface)] focus:outline-hidden focus:ring-1 focus:ring-[var(--primary)] disabled:opacity-50 disabled:cursor-not-allowed"
         >
           <option value="">All tags</option>
           {tags.map((t) => (
@@ -263,7 +263,7 @@ function PageTreeNode({
         <span
           className={`text-[9px] px-1.5 py-0.5 rounded-full shrink-0 ${
             node.page.status === "published"
-              ? "bg-[var(--tertiary)]/15 text-[var(--tertiary)]"
+              ? "text-[var(--tertiary)]"
               : "bg-[var(--surface-container-high)] text-[var(--on-surface-variant)]"
           }`}
         >

@@ -178,14 +178,14 @@ export function AttachmentSection({ taskId, attachments: initialAttachments }: {
                 <button
                   type="button"
                   onClick={(e) => { e.stopPropagation(); handleDownload(attachment); }}
-                  className="p-1 text-muted-foreground hover:text-primary opacity-0 group-hover:opacity-100 transition-opacity"
+                  className="p-1 text-muted-foreground hover:text-primary opacity-0 group-hover:opacity-100 [@media(hover:none)]:opacity-100 transition-opacity"
                 >
                   <Download className="h-3.5 w-3.5" />
                 </button>
                 <button
                   type="button"
                   onClick={(e) => { e.stopPropagation(); setDeleteTarget(attachment); }}
-                  className="p-1 text-muted-foreground hover:text-destructive opacity-0 group-hover:opacity-100 transition-opacity"
+                  className="p-1 text-muted-foreground hover:text-destructive opacity-0 group-hover:opacity-100 [@media(hover:none)]:opacity-100 transition-opacity"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>

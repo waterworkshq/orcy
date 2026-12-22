@@ -43,7 +43,7 @@ function AssigneeFilter({ value, onChange }: { value?: string; onChange: (value:
       aria-label="Assigned agent"
       value={value ?? ""}
       onChange={(event) => onChange(event.target.value)}
-      className="h-9 rounded-md border border-outline-variant bg-surface-container px-2 py-2 text-sm text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40"
+      className="h-9 rounded-md border border-outline-variant bg-surface-container px-2 py-2 text-sm text-on-surface focus:outline-hidden focus:ring-2 focus:ring-primary/40"
     >
       <option value="">All Agents</option>
       <option value={unassignedAgent}>Unassigned</option>
@@ -218,7 +218,7 @@ export const FilterBar = React.memo(function FilterBar({
             value={editableParams.getAll("search").length === 1 ? editableParams.get("search")! : ""}
             onChange={(e) => updateFilter("search", e.target.value)}
             placeholder={view === "table" ? "Search tasks..." : "Search missions..."}
-            className="h-9 flex-1 min-w-[200px] rounded-md border border-outline-variant bg-surface-container px-3 py-2 text-sm text-on-surface placeholder:text-on-surface-variant focus:outline-none focus:ring-2 focus:ring-primary/40 mobile-full-width"
+            className="h-9 flex-1 min-w-[200px] rounded-md border border-outline-variant bg-surface-container px-3 py-2 text-sm text-on-surface placeholder:text-on-surface-variant focus:outline-hidden focus:ring-2 focus:ring-primary/40 mobile-full-width"
           />
         )}
 
@@ -389,7 +389,7 @@ export const FilterBar = React.memo(function FilterBar({
                           if (e.key === "Enter") handleSave();
                         }}
                         placeholder="View name..."
-                        className="h-7 flex-1 rounded border border-outline-variant bg-surface-container px-2 text-xs text-on-surface focus:outline-none focus:ring-1 focus:ring-primary/40"
+                        className="h-7 flex-1 rounded border border-outline-variant bg-surface-container px-2 text-xs text-on-surface focus:outline-hidden focus:ring-1 focus:ring-primary/40"
                       />
                       <button
                         type="button"

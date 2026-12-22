@@ -297,7 +297,7 @@ export function Habitat({
               <button
                 type="button"
                 onClick={onAddColumnClick}
-                className="flex h-full min-h-0 w-64 flex-shrink-0 flex-col items-center justify-center rounded-lg border-2 border-dashed border-muted-foreground/25 text-muted-foreground hover:border-primary hover:text-primary cursor-pointer transition-colors"
+                className="flex h-full min-h-0 w-64 flex-shrink-0 flex-col items-center justify-center rounded-lg border-2 border-dashed border-outline-variant text-muted-foreground hover:border-primary hover:text-primary cursor-pointer transition-colors"
               >
                 <Plus className="h-6 w-6 mb-1" />
                 <span className="text-sm font-medium">Add Column</span>

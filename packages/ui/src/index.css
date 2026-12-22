@@ -1,22 +1,18 @@
 @import './styles/design-system.css';
+@import 'tailwindcss' source(none);
+@import './styles/tailwind-theme.css';
 
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@layer base {
+  html, body, #root {
+    height: 100%;
+    margin: 0;
+  }
 
-* {
-  border-color: var(--outline-variant);
-}
-
-html, body, #root {
-  height: 100%;
-  margin: 0;
-}
-
-body {
-  font-family: "Manrope", system-ui, -apple-system, sans-serif;
-  background-color: var(--surface);
-  color: var(--on-surface);
+  body {
+    font-family: "Manrope", system-ui, -apple-system, sans-serif;
+    background-color: var(--surface);
+    color: var(--on-surface);
+  }
 }
 
 @keyframes task-flash {
@@ -42,6 +38,14 @@ body {
   to { opacity: 1; transform: translateY(0); }
 }
 
+/*
+ * In v3 these rules were emitted after Tailwind's utilities output, so they
+ * beat plain utilities by specificity/order (e.g. .prose h1 over font-bold)
+ * while higher-specificity variants such as dark:text-blue-400 still won.
+ * Keeping them in the utilities layer after Tailwind's output preserves that
+ * cascade.
+ */
+@layer utilities {
 .animate-task-flash {
   animation: task-flash 600ms ease-out;
 }
@@ -176,7 +180,13 @@ body {
     opacity: 1 !important;
   }
 }
+}
 
+/*
+ * Keep the xyflow overrides unlayered: @xyflow/react/dist/style.css is imported
+ * from DependencyGraph.tsx without a cascade layer, and unlayered author CSS
+ * beats all layered CSS regardless of specificity or order.
+ */
 .react-flow__controls button {
   background-color: var(--surface-container);
   border-color: var(--outline-variant);

@@ -342,7 +342,7 @@ function WikiEditorSession({ habitatId, mode, pageId, onDone, onCancel, onCancel
             value={title}
             onChange={(e) => setField("title", e.target.value)}
             placeholder="Page title…"
-            className="w-full rounded-md border border-[var(--outline-variant)] bg-[var(--surface-container-low)] px-3 py-2 text-base font-semibold text-[var(--on-surface)] placeholder:text-[var(--on-surface-variant)] focus:outline-none focus:ring-1 focus:ring-[var(--primary)]"
+            className="w-full rounded-md border border-[var(--outline-variant)] bg-[var(--surface-container-low)] px-3 py-2 text-base font-semibold text-[var(--on-surface)] placeholder:text-[var(--on-surface-variant)] focus:outline-hidden focus:ring-1 focus:ring-[var(--primary)]"
           />
 
           <div className="flex items-center gap-1.5">
@@ -385,7 +385,7 @@ function WikiEditorSession({ habitatId, mode, pageId, onDone, onCancel, onCancel
               value={content}
               onChange={(e) => setField("content", e.target.value)}
               placeholder="Write page content in markdown…"
-              className="w-full rounded-md border border-[var(--outline-variant)] bg-[var(--surface-container-low)] px-3 py-2 text-sm text-[var(--on-surface)] placeholder:text-[var(--on-surface-variant)] focus:outline-none focus:ring-1 focus:ring-[var(--primary)] min-h-[300px] max-h-[60vh] resize-y font-mono"
+              className="w-full rounded-md border border-[var(--outline-variant)] bg-[var(--surface-container-low)] px-3 py-2 text-sm text-[var(--on-surface)] placeholder:text-[var(--on-surface-variant)] focus:outline-hidden focus:ring-1 focus:ring-[var(--primary)] min-h-[300px] max-h-[60vh] resize-y font-mono"
             />
           )}
 
@@ -397,7 +397,7 @@ function WikiEditorSession({ habitatId, mode, pageId, onDone, onCancel, onCancel
               <select
                 value={parentId}
                 onChange={(e) => setField("parentId", e.target.value)}
-                className="mt-1 w-full rounded-md border border-[var(--outline-variant)] bg-[var(--surface)] px-2 py-1.5 text-xs text-[var(--on-surface)] focus:outline-none focus:ring-1 focus:ring-[var(--primary)]"
+                className="mt-1 w-full rounded-md border border-[var(--outline-variant)] bg-[var(--surface)] px-2 py-1.5 text-xs text-[var(--on-surface)] focus:outline-hidden focus:ring-1 focus:ring-[var(--primary)]"
               >
                 <option value="">— Root page (no parent) —</option>
                 {hasUnlistedParent && (
@@ -426,7 +426,7 @@ function WikiEditorSession({ habitatId, mode, pageId, onDone, onCancel, onCancel
               <select
                 value={status}
                 onChange={(e) => setField("status", e.target.value as WikiPageStatus)}
-                className="mt-1 w-full rounded-md border border-[var(--outline-variant)] bg-[var(--surface)] px-2 py-1.5 text-xs text-[var(--on-surface)] focus:outline-none focus:ring-1 focus:ring-[var(--primary)]"
+                className="mt-1 w-full rounded-md border border-[var(--outline-variant)] bg-[var(--surface)] px-2 py-1.5 text-xs text-[var(--on-surface)] focus:outline-hidden focus:ring-1 focus:ring-[var(--primary)]"
               >
                 <option value="draft">Draft</option>
                 <option value="published">Published</option>
@@ -466,7 +466,7 @@ function WikiEditorSession({ habitatId, mode, pageId, onDone, onCancel, onCancel
                 }}
                 onBlur={addTag}
                 placeholder="Add tag…"
-                className="mt-1 w-full rounded-md border border-[var(--outline-variant)] bg-[var(--surface)] px-2 py-1 text-xs text-[var(--on-surface)] placeholder:text-[var(--on-surface-variant)] focus:outline-none focus:ring-1 focus:ring-[var(--primary)]"
+                className="mt-1 w-full rounded-md border border-[var(--outline-variant)] bg-[var(--surface)] px-2 py-1 text-xs text-[var(--on-surface)] placeholder:text-[var(--on-surface-variant)] focus:outline-hidden focus:ring-1 focus:ring-[var(--primary)]"
               />
             </div>
 
@@ -480,7 +480,7 @@ function WikiEditorSession({ habitatId, mode, pageId, onDone, onCancel, onCancel
                   value={editSummary}
                   onChange={(e) => setEditSummary(e.target.value)}
                   placeholder="Briefly describe this change…"
-                  className="mt-1 w-full rounded-md border border-[var(--outline-variant)] bg-[var(--surface)] px-2 py-1.5 text-xs text-[var(--on-surface)] placeholder:text-[var(--on-surface-variant)] focus:outline-none focus:ring-1 focus:ring-[var(--primary)]"
+                  className="mt-1 w-full rounded-md border border-[var(--outline-variant)] bg-[var(--surface)] px-2 py-1.5 text-xs text-[var(--on-surface)] placeholder:text-[var(--on-surface-variant)] focus:outline-hidden focus:ring-1 focus:ring-[var(--primary)]"
                 />
               </label>
             )}

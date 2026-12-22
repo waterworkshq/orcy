@@ -95,7 +95,7 @@ export function StatsModal({ habitatId, onClose }: StatsModalProps) {
         aria-modal="true"
         aria-labelledby={titleId}
         tabIndex={-1}
-        className="relative z-50 w-full max-w-lg rounded-t-xl md:rounded-xl bg-surface-container/85 backdrop-blur-2xl p-4 md:p-6 shadow-xl animate-fade-in max-h-[85vh] md:max-h-none overflow-y-auto mobile-dialog-full border border-outline-variant/15 outline-none"
+        className="relative z-50 w-full max-w-lg rounded-t-xl md:rounded-xl bg-surface-container/85 backdrop-blur-2xl p-4 md:p-6 shadow-xl animate-fade-in max-h-[85vh] md:max-h-none overflow-y-auto mobile-dialog-full border border-outline-variant/15 outline-hidden"
       >
         <div className="mb-4 flex items-center justify-between">
           <h2 id={titleId} className="text-lg font-semibold">Habitat Statistics</h2>

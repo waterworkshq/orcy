@@ -167,7 +167,7 @@ describe('FeatureMetrics', () => {
     expect(depsCard!.className).not.toContain('border-[var(--error)]');
   });
 
-  it('renders unhealthy dependencies with error border', () => {
+  it('renders unhealthy dependencies with default card border', () => {
     render(
       <FeatureMetrics
         progress={baseProgress}
@@ -176,7 +176,7 @@ describe('FeatureMetrics', () => {
       />
     );
     const depsCard = screen.getByText('1 blocked').closest('.glass-card');
-    expect(depsCard!.className).toContain('border-[var(--error)]');
+    expect(depsCard!.className).not.toContain('border-[var(--error)]');
   });
 
   it('renders task health dots for tasks', () => {

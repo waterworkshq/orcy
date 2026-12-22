@@ -163,7 +163,7 @@ function MissionGateGroup({
                       ? "Could not load the corrective mission read model — retry below"
                       : "Waiting for the corrective mission read model…"
                 }
-                className="shrink-0 rounded bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+                className="shrink-0 rounded bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground disabled:opacity-50"
               >
                 {busy ? "Activating…" : "Activate"}
               </button>
