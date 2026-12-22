@@ -4520,7 +4520,7 @@ Create a project insight. Typically promoted from a high-value signal.
 
 ### GET /habitats/:habitatId/insights
 
-List project insights for a habitat. Optionally filter by relevance tags, signal type, or active state. Both plain and tag-filtered lists use one total order: newest stored `promotedAt` first, then `id` descending (`DESC`) for equal timestamps; `limit` and `offset` slice that order, and `total` is the full filtered count. When `tags` is supplied, matching active insights are returned across that order; a supplied `tags` takes precedence over `signalType` and `isActive`, but a malformed `signalType` or `isActive` value is still refused with `400 VALIDATION_ERROR`.
+List project insights for a habitat. Optionally filter by relevance tags, signal type, or active state. Both plain and tag-filtered lists use one total order: newest normalized-instant `promotedAt` first, then `id` descending (`DESC`) for equal timestamps; `limit` and `offset` slice that order, and `total` is the full filtered count. When `tags` is supplied, matching active insights are returned across that order; a supplied `tags` takes precedence over `signalType` and `isActive`, but a malformed `signalType` or `isActive` value is still refused with `400 VALIDATION_ERROR`.
 
 **Auth:** `agentOrHumanAuth`
 

@@ -284,6 +284,18 @@ describe("GET /habitats/:habitatId/insights", () => {
       orderedRow("e3", "h-tie", "tie", 10), orderedRow("e1", "h-tie", "tie", 10), orderedRow("e5", "h-tie", "tie", 10),
       orderedRow("e2", "h-tie", "tie", 10), orderedRow("e4", "h-tie", "tie", 10),
     ]).run();
+    getDb().insert(habitats).values({ id: "h-instant", name: "HInstant" }).run();
+    const instantRow = (id: string, promotedAt: string) => ({
+      id, habitatId: "h-instant", signalType: "finding", subject: id, body: "", relevanceTags: ["instant"],
+      promotedBy: "u-paging", promotedAt, isActive: true,
+    });
+    getDb().insert(projectInsights).values([
+      instantRow("tie-z", "2026-06-09T13:00:00.000Z"),
+      instantRow("new-offset", "2026-06-09T10:00:00.000-04:00"),
+      instantRow("old-date", "2026-06-08"),
+      instantRow("tie-a", "2026-06-09T18:30:00.000+05:30"),
+      instantRow("sub-ms", "2026-06-09T13:00:00.0009Z"),
+    ]).run();
     tagIds = rows60.map((r) => r.id);
     plainIds = tagIds.toReversed();
     app = await createHttpApplication({ logger: false });
@@ -346,6 +358,15 @@ describe("GET /habitats/:habitatId/insights", () => {
       expect(ids, prefix).toEqual(expected);
       expect(new Set(ids).size, prefix).toBe(5);
     }
+  });
+
+  it("orders canonical, offset, date-only and submillisecond spellings by instant on both branches", async () => {
+    const expected = ["new-offset", "sub-ms", "tie-z", "tie-a", "old-date"];
+    const plain = await get("h-instant/insights?limit=5");
+    const tags = await get("h-instant/insights?tags=instant&limit=5");
+    expect(plain.json().items.map((r: { id: string }) => r.id)).toEqual(expected);
+    expect(tags.json().items).toEqual(plain.json().items);
+    expect([plain.json().total, tags.json().total]).toEqual([5, 5]);
   });
 
   it.each(["tags=a&tags=b", "tags=t60&tags=t60"])("rejects repeated %s on both prefixes", async (q) => {
