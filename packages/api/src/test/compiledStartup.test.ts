@@ -452,6 +452,51 @@ describe("F1 — ESM-safe compiled API startup", () => {
     }, 120_000);
   });
 
+  // The default logger sends every line through pino-pretty outside production
+  // (`productionLogger` in src/httpApp.ts). No other case starts the compiled API
+  // that way, so this pins the transport: a logger whose transport cannot start
+  // prints no such line.
+  describe("development logger", () => {
+    it("prints the application's own lines through pino-pretty outside production", async () => {
+      const tempDir = join(tmpdir(), `orcy-f1-devlog-${process.pid}-${Date.now()}`);
+      mkdirSync(tempDir, { recursive: true });
+
+      try {
+        const dbPath = join(tempDir, "smoke.db");
+        const port = await getFreePort();
+        writeSqliteFixture(dbPath, prepareCurrentSchemaDatabase);
+
+        const { stdout, stderr } = await launchAndWaitForHealth(
+          compiledApi.entrypoint,
+          {
+            ...process.env,
+            NODE_ENV: "development",
+            DB_PATH: dbPath,
+            PORT: String(port),
+            HOST: "127.0.0.1",
+            JWT_SECRET: STRONG_JWT,
+            ORCY_REGISTRATION_TOKEN: "f1-smoke-test-only-token",
+            HOME: tempDir,
+            LOG_LEVEL: "info",
+          },
+          // pino-pretty writes from a worker thread; let it finish before the shutdown.
+          async () => {
+            await new Promise((resolve) => setTimeout(resolve, 500));
+          },
+        );
+        // pino-pretty colourises these lines; the escape sequences are dropped before comparing.
+        const escapeSequences = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g");
+        const plain = (stdout + stderr).replace(escapeSequences, "");
+        expect(plain).toMatch(
+          new RegExp(`\\[\\d{2}:\\d{2}:\\d{2}\\.\\d{3}\\] INFO \\(\\d+\\): Server listening at http://127\\.0\\.0\\.1:${port}`),
+        );
+        expect(plain).not.toContain('"msg":"Server listening');
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    }, 120_000);
+  });
+
   describe("installed-package migration fallback", () => {
     it("launches from a copied package outside the workspace and reaches /health via productionMigrationFolder", async () => {
       const tempRoot = join(tmpdir(), `orcy-f1-inst-${process.pid}-${Date.now()}`);
