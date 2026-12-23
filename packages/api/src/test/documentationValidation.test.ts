@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { readdirSync, readFileSync } from 'fs';
 import { homedir } from 'os';
 import { join, relative, resolve } from 'path';
-import { AUDIT_QUERY_ENTITY_TYPES, AUDIT_SOURCES, EVENT_ACTIONS, MISSION_EVENT_ACTIONS, ORCY_PATHS } from '@orcy/shared';
+import { AUDIT_EXPORT_PRESETS, AUDIT_QUERY_ENTITY_TYPES, AUDIT_SOURCES, EVENT_ACTIONS, MISSION_EVENT_ACTIONS, ORCY_PATHS } from '@orcy/shared';
 import { AUTH_POLICY_IDS } from '../authPolicy.js';
 import { taskEvents } from '../db/schema/task.js';
 import { missionEvents } from '../db/schema/habitat.js';
@@ -230,7 +230,7 @@ describe('Documentation validation', () => {
       }
     });
 
-    it('documents every accepted audit source and entity type with the events and export filters', () => {
+    it('documents every accepted audit source, entity type and preset with the events and export filters', () => {
       // Truth source: the shared vocabularies the audit route schemas validate
       // against, not a copied list.
       const start = doc.indexOf('### GET /habitats/:id/audit/events');
@@ -238,7 +238,7 @@ describe('Documentation validation', () => {
       expect(start, 'API.md must keep its audit events heading').toBeGreaterThan(-1);
       expect(end, 'API.md must keep its audit summary heading after the audit events heading').toBeGreaterThan(start);
       const filters = doc.substring(start, end);
-      for (const value of [...AUDIT_SOURCES, ...AUDIT_QUERY_ENTITY_TYPES]) {
+      for (const value of [...AUDIT_SOURCES, ...AUDIT_QUERY_ENTITY_TYPES, ...AUDIT_EXPORT_PRESETS]) {
         expect(filters, `API.md audit events/export filters must list "${value}"`).toContain('`' + value + '`');
       }
     });

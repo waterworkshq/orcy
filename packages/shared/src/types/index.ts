@@ -13,6 +13,7 @@ export type {
 
 export {
   AUDIT_ENTITY_TYPES,
+  AUDIT_EXPORT_PRESETS,
   AUDIT_QUERY_ENTITY_TYPES,
   AUDIT_SOURCES,
   DEFAULT_AUDIT_QUERY_ENTITY_TYPES,
@@ -25,6 +26,7 @@ export type {
   AuditEntityRef,
   AuditEntityType,
   AuditEvent,
+  AuditExportPreset,
   AuditIntegrity,
   AuditProvenance,
   AuditQueryEntityType,

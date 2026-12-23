@@ -5,11 +5,10 @@ import { getHabitatById } from "../repositories/habitat.js";
 import { isTeamMemberByHabitatId } from "../repositories/teamMember.js";
 import { badRequest, forbidden, notFound, unauthorized } from "../errors.js";
 import { z } from "zod";
-import { AUDIT_QUERY_ENTITY_TYPES, AUDIT_SOURCES } from "@orcy/shared/types";
+import { AUDIT_EXPORT_PRESETS, AUDIT_QUERY_ENTITY_TYPES, AUDIT_SOURCES } from "@orcy/shared/types";
 import { applyDeclaredAuthPolicies } from "../authPolicy.js";
 import { validateUtcCronExpression } from "../services/scheduledTaskConfiguration.js";
 
-const AUDIT_EXPORT_PRESETS = ["effort_corrections", "code_evidence_changes", "failed_pipelines"] as const;
 const entityTypeValue = z.enum(AUDIT_QUERY_ENTITY_TYPES);
 /** Comma-separated entity types. Members are trimmed; one unknown or empty member refuses the whole value. */
 const entityTypesCsv = z.string().refine(
