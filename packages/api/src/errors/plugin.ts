@@ -69,6 +69,28 @@ export async function registerErrorHandler(fastify: FastifyInstance): Promise<vo
       return;
     }
 
+    // Precondition failure from the file-serving layer (a failed If-Match or
+    // If-Unmodified-Since on a UI asset): the client's condition was not met,
+    // not a server fault. Deliberately 412-only — other framework-origin 4xx
+    // errors keep reaching the unhandled branch below.
+    if (error.statusCode === 412) {
+      fastify.log.warn(
+        {
+          requestId,
+          code: ErrorCodes.PRECONDITION_FAILED,
+          path: request.url,
+          method: request.method,
+        },
+        "Precondition failed",
+      );
+
+      reply.status(412).send({
+        error: "Precondition Failed",
+        code: ErrorCodes.PRECONDITION_FAILED,
+      });
+      return;
+    }
+
     // Raw SQLite errors from better-sqlite3 — map to appropriate HTTP status
     if (isSqliteError(error)) {
       const mapped = mapSqliteErrorToHttp(error);

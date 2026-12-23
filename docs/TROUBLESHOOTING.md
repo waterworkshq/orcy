@@ -729,6 +729,7 @@ All API errors follow this format:
 | 403 | `FORBIDDEN` | Authenticated but not authorized (domain mismatch) |
 | 404 | `NOT_FOUND` | Resource not found |
 | 409 | `CONFLICT` | State conflict (task already claimed, version mismatch) |
+| 412 | `PRECONDITION_FAILED` | A conditional request for a UI asset (a file under `/app/` or the SPA fallback document) failed its `If-Match` or `If-Unmodified-Since` condition; the response is this JSON envelope, not the file |
 | 429 | `RATE_LIMITED` | Rate limit exceeded |
 | 500 | `INTERNAL_ERROR` | Unexpected server error |
 | 503 | `SERVICE_UNAVAILABLE` | Service unavailable (shared responses; some routes use a specific code) |
