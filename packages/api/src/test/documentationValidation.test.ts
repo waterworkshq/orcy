@@ -457,6 +457,11 @@ describe('Documentation validation', () => {
         expect(exampleBody, `PATCH example must illustrate ${field}`).toHaveProperty(field);
         expect(updateMissionSchema.shape[field].safeParse(exampleBody[field]).success, `PATCH example ${field} must satisfy the live schema`).toBe(true);
       }
+      // Reverse direction: every example key must be a documented table field,
+      // so the example cannot claim a field the table never defines.
+      for (const key of Object.keys(exampleBody)) {
+        expect(rowOf(key), `PATCH example key "${key}" must have a documented row`).toBeDefined();
+      }
     });
   });
 
