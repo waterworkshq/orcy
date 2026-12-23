@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { inspect } from 'node:util';
 import { createApiClient, ApiClientError, type RequestOptions } from '../api-client.js';
 
 const BASE_URL = 'http://localhost:9999';
@@ -273,6 +274,59 @@ describe('createApiClient', () => {
         body: '{"title":"original"}',
         headers: expect.objectContaining({ 'Idempotency-Key': 'original', 'Content-Type': 'application/json' }),
       }));
+    });
+
+    describe('unreadable successful body', () => {
+      const safe = () => createApiClient({ ...config, replayPolicy: 'safe-methods' });
+      // V8 quotes the first ten body characters in its JSON parse error, so the marker fits.
+      const MARKER = 'BODY-MARK';
+      const uncertain = 'API 0: The Orcy API response body could not be read. The write outcome is uncertain. Check Orcy for the result before retrying.';
+      const shapes = [
+        ['HTML', SyntaxError, () => `${MARKER}<html></html>`],
+        ['invalid JSON', SyntaxError, () => `{"title":"${MARKER}"`],
+        ['empty', SyntaxError, () => ''],
+        ['truncated', TypeError, () => new ReadableStream({
+          start: (controller) => { controller.enqueue(new TextEncoder().encode(`{"title":"${MARKER}`)); controller.error(new TypeError('terminated')); },
+        })],
+      ] as const;
+      const respond = (body: () => string | ReadableStream) => new Response(body(), { status: 200 });
+
+      it.each(shapes)('reports one uncertain write for a non-replayable 2xx body that is %s', async (_shape, _raw, body) => {
+        const mockFetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(respond(body));
+        const result = await safe().post('/write', { title: 'synthetic' }).catch((error: unknown) => error);
+        expect(mockFetch).toHaveBeenCalledTimes(1);
+        expect(result).toMatchObject({ status: 0, message: uncertain, outcomeUncertain: true });
+        // Nothing of the raw error is kept, so no serializer of the error can quote the body.
+        expect([String(result), (result as Error).stack, inspect(result), JSON.stringify(result)].join('\n'))
+          .not.toMatch(/BODY-MARK|Unexpected|JSON at position|terminated/);
+        expect(result).not.toHaveProperty('cause');
+      });
+
+      it.each([
+        ['valid JSON', '{"ok":true}', 200, { ok: true }, { 'content-type': 'application/json' }],
+        ['204', null, 204, undefined, {}],
+        ['an explicit zero length', null, 200, undefined, { 'content-length': '0' }],
+      ] as const)('still resolves %s for a non-replayable write', async (_shape, text, status, value, headers) => {
+        const mockFetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(text, { status, headers }));
+        await expect(safe().post('/write', {})).resolves.toEqual(value);
+        expect(mockFetch).toHaveBeenCalledTimes(1);
+      });
+
+      it.each([
+        ['a safe read', () => safe().get('/write')],
+        ['a no-policy client', () => createApiClient(config).post('/write', {})],
+        ['an explicit replay-safe write', () => safe().request('POST', '/write', { body: {}, replayPolicy: 'replay-safe' })],
+      ] as const)('keeps every raw body error for %s, without a retry', async (_caller, send) => {
+        for (const [shape, raw, body] of shapes) {
+          vi.restoreAllMocks();
+          const mockFetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(respond(body));
+          const result = await send().catch((error: unknown) => error);
+          expect(result, shape).toBeInstanceOf(raw);
+          expect(mockFetch, shape).toHaveBeenCalledTimes(1);
+          // Control: the raw error does quote the body that the uncertain write withholds.
+          if (shape === 'HTML') expect((result as SyntaxError).message).toContain(MARKER);
+        }
+      });
     });
   });
 });

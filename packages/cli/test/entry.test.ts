@@ -23,8 +23,10 @@ describe("built CLI entry", () => {
       req.on("data", (chunk) => { body += chunk; });
       req.on("end", () => {
         requests.push({ method: req.method, url: req.url, body: body ? JSON.parse(body) : undefined });
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ ok: true }));
+        // One Task id answers a write with a body that is not JSON. V8 quotes its first ten characters.
+        const unreadable = req.url === "/api/tasks/unreadable";
+        res.writeHead(200, { "content-type": unreadable ? "text/html" : "application/json" });
+        res.end(unreadable ? "BODY-MARK<html></html>" : JSON.stringify({ ok: true }));
       });
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -168,5 +170,24 @@ describe("built CLI entry", () => {
     expect(result.code).not.toBe(0);
     expect(result.stderr).toContain("unsupported-category");
     expect(requests).toHaveLength(SKILL_CATEGORIES.length + 1);
+  });
+
+  it("reports an uncertain write when a task update succeeds with a body that is not JSON", async () => {
+    requests.length = 0;
+    const update = (taskId: string) => run("task", "update", taskId, "--title", "renamed");
+    expect(await update("unreadable")).toEqual({
+      code: 1,
+      stdout: "",
+      stderr: "The Orcy API response body could not be read.\nThe write outcome is uncertain. Check Orcy for the result before retrying.\n",
+    });
+    const healthy = await update("task-1");
+    expect(healthy.code, healthy.stderr).toBe(0);
+    expect(JSON.parse(healthy.stdout)).toEqual({ ok: true });
+    // Each command sent its PATCH once, and both carried the same payload.
+    expect(requests).toEqual([
+      { method: "PATCH", url: "/api/tasks/unreadable", body: { title: "renamed" } },
+      { method: "PATCH", url: "/api/tasks/task-1", body: { title: "renamed" } },
+    ]);
+    requests.length = 0;
   });
 });

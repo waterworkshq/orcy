@@ -15,8 +15,15 @@ const requests: string[] = [];
 beforeAll(async () => {
   api = createServer((request, response) => {
     requests.push(`${request.method} ${request.url}`);
+    // One Task id answers a write with a body that is not JSON.
+    if (request.url === "/api/tasks/unreadable") {
+      response.writeHead(200, { "content-type": "text/html" }).end("BODY-MARK<html></html>");
+      return;
+    }
     response.setHeader("content-type", "application/json");
-    response.end(JSON.stringify({ habitats: [{ id: "wire-habitat", name: "Wire", description: "Dispatch control" }] }));
+    response.end(JSON.stringify(request.method === "PATCH"
+      ? { task: { id: "healthy", title: "renamed" } }
+      : { habitats: [{ id: "wire-habitat", name: "Wire", description: "Dispatch control" }] }));
   });
   await new Promise<void>((resolve) => api.listen(0, "127.0.0.1", resolve));
   const address = api.address();
@@ -107,5 +114,19 @@ describe("MCP action admission over stdio", () => {
     expect(result.content).toEqual([{ type: "text", text: expect.any(String) }]);
     expect((result.content as Array<{ text: string }>)[0].text.length).toBeGreaterThan(100);
     expect(requests).toHaveLength(before);
+  });
+
+  it("reports an update whose success body is not JSON as a failure, once, without quoting the body", async () => {
+    const before = requests.length;
+    const update = (taskId: string) =>
+      client.callTool({ name: "orcy_habitat_task", arguments: { action: "update", taskId, title: "renamed" } });
+    expect(await update("unreadable")).toEqual({
+      content: [{ type: "text", text: "Error: API 0: The Orcy API response body could not be read. The write outcome is uncertain. Check Orcy for the result before retrying." }],
+      isError: true,
+    });
+    expect(await update("healthy")).toEqual({
+      content: [{ type: "text", text: JSON.stringify({ success: true, task: { id: "healthy", title: "renamed", assignedAgentName: null } }, null, 2) }],
+    });
+    expect(requests.slice(before)).toEqual(["PATCH /api/tasks/unreadable", "PATCH /api/tasks/healthy"]);
   });
 });
