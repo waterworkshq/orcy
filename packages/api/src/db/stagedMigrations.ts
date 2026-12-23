@@ -80,6 +80,9 @@ export const ENUM_CHECK_SUCCESSOR_COMPATIBILITY: Readonly<Record<string, "compat
   "0094_audit_export_artifact_identity": "requires-schema",
   // Human token issuance and admission require the persisted account version.
   "0095_human_session_version": "requires-schema",
+  // Only backfills clear_after on failed deliveries that predate the anchor;
+  // deferred rows stay unanchored and unswept, as before the backfill existed.
+  "0096_notification_failed_retention_backfill": "compatible",
 };
 
 const ENUM_CHECK_SCHEMA_VERSION = "0089";

@@ -1581,7 +1581,7 @@ Per-recipient trackable delivery of a notification event with lifecycle status.
 | `snoozed_until` | TEXT | DEFAULT NULL | Snooze expiry |
 | `muted_at` | TEXT | DEFAULT NULL | When muted |
 | `cleared_at` | TEXT | DEFAULT NULL | When cleared from inbox |
-| `clear_after` | TEXT | DEFAULT NULL | Retention age anchor, not a deadline; newly acknowledged deliveries record their acknowledgement time here, and a delivery that ends failed records the terminal failure time here, so `failed_clear_after_days` ages from that moment; failed rows from before this anchor existed have NULL here, are never selected by the scheduled sweep, and stay available for admin clearance and recipient actions |
+| `clear_after` | TEXT | DEFAULT NULL | Retention age anchor, not a deadline; newly acknowledged deliveries record their acknowledgement time here, and a delivery that ends failed records the terminal failure time here, so `failed_clear_after_days` ages from that moment. Migration 0096 set the same anchor on earlier failed rows whose `updated_at` has the canonical `toISOString()` spelling; a failed row with any other `updated_at` spelling still has NULL here, is never selected by the scheduled sweep, and stays available for admin clearance and recipient actions |
 | `push_epoch` | TEXT | NOT NULL DEFAULT 'restored' | Migration 0077 upgrade marker: rows existing before the epoch backfill carry `legacy` (never pushed); every later insert defaults to `restored` |
 | `cadence` | TEXT | NOT NULL DEFAULT 'immediate' | Migration 0087: resolved cadence at enqueue; downstream digest grouping authority for the required-default path |
 | `created_at` | TEXT | NOT NULL DEFAULT (datetime('now')) | Creation timestamp |
@@ -3137,6 +3137,7 @@ entries are:
 | `0093` | `0093_automation_event_approval.sql` | Adds nullable `automation_rules.approved_event` for the current affected trigger. Existing rows start with `NULL` and need explicit approval before newly forwarded events can run their actions. |
 | `0094` | `0094_audit_export_artifact_identity.sql` | Adds nullable `audit_export_schedules.last_scheduled_for` and `audit_export_schedules.last_export_path` to record the executed due occurrence and relative artifact path of the latest scheduled export run without rewriting existing rows. |
 | `0095` | `0095_human_session_version.sql` | Adds `human_session_versions` and the password-update and account-deletion triggers. Tokens issued by earlier releases continue working for accounts at version zero until the token expires or the account changes its password. |
+| `0096` | `0096_notification_failed_retention_backfill.sql` | One-time data backfill, no schema change: every `notification_deliveries` row that is `failed` with a NULL `clear_after` and whose `updated_at` is exactly the `toISOString()` spelling `YYYY-MM-DDTHH:MM:SS.sssZ` gets `clear_after = updated_at`, which on a row that is still failed is its terminal-failure time. The match requires both that fixed shape and length and a `strftime` round trip, so impossible dates that SQLite's date parser rolls forward (such as `2023-02-29` or `24:00:00`) are excluded. No other column, status, anchor or row is written, and no instant is taken from `created_at` or events. **Operator note:** a failed row whose `updated_at` has another spelling — the space-separated `datetime('now')` form, a malformed value, or literal default text — keeps its NULL anchor, is never selected by the scheduled sweep, and still leaves admin clearance as its removal path. A newly anchored row clears at the first daily sweep that falls `failed_clear_after_days` or later after its failure time, so a Habitat holding more than 100 eligible failed deliveries drains at the sweep's existing bound of 100 per Habitat per daily run. A Habitat with no retention policy or with `failed_clear_after_days` set to 0 sweeps nothing, exactly as before. |
 
 The gap `0003`–`0026` is **intentional**. Those migrations were consolidated
 into `0000_schema.sql` at the boundary commit and are deliberately NOT in the
@@ -3190,7 +3191,10 @@ review of each successor against the schema available while `0090` is withheld.
 and durable Stop returns a targeted `503` without the intent column. `0092`
 supplies mission-only template receipts, `0093` supplies Automation event approval,
 `0094` supplies audit export artifact identity, and `0095` supplies human session
-version storage. The running API requires these schemas. If any required or unreviewed successor stays pending, the API
+version storage. The running API requires these schemas. `0096` only backfills
+failed-delivery retention anchors and needs none: while it stays pending those
+rows keep behaving as before, so it never requires recovery-only service. If any
+required or unreviewed successor stays pending, the API
 boots recovery-only with `ENUM_CHECK_ENFORCEMENT_DIRTY`. A restart after repair
 finishes `0090` first, then applies the pending successors in order.
 
