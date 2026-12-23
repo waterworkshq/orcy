@@ -1221,6 +1221,7 @@ Update mission fields. Supports optimistic locking via `version`.
 | `description` | string | no | max 10000 chars |
 | `acceptanceCriteria` | string | no | max 10000 chars |
 | `priority` | enum | no | `low`, `medium`, `high`, `critical` |
+| `status` | enum | no | `not_started`, `in_progress`, `review`, `done`, `failed`; see Status changes below |
 | `labels` | string[] | no | Mission labels |
 | `dueAt` | datetime/null | no | Due date |
 | `slaMinutes` | integer/null | no | SLA in minutes |
@@ -1231,6 +1232,8 @@ Update mission fields. Supports optimistic locking via `version`.
 Fields left out of the body keep their stored values — an omitted `dueAt` leaves the deadline exactly as stored, down to its precision. The nullable fields (`dueAt`, `slaMinutes`, `releaseGateType`, `releaseGateVersion`, `releaseDeadlineType`, `releaseDeadlineVersion`) take an explicit `null` to clear them; the rest reject `null` — send `""` for `description`, `[]` for `labels`, and a non-empty `title`.
 
 If `version` is provided and doesn't match the current version, returns `409` with version conflict details.
+
+**Status changes.** A `status` that differs from the stored one is recorded as one `status_changed` Mission event with `metadata.reason` `manual_edit`. It carries the requesting actor (`actorType` `human` for a JWT, `agent` for an agent API key) and the `fromStatus`/`toStatus` pair, and publishes `mission.status_changed` before `mission.updated`. It is the same event the Task-driven recalculation and the external issue close publish, so automation rules on `mission.status_changed` observe a manual transition too, and a transition to `done` from any other status counts once in the `missionsCompleted` metric of the Habitat summary's activity periods. Any other fields in the same body keep their `updated` event with the same actor, and its `changedFields` never lists `status`. A body whose only field is the stored `status` (with or without `version`) changes nothing: no write, no version bump, no event and no SSE; a mismatched `version` still returns `409`. A manual status does not move the board column, set `completedAt` or change the Mission's Tasks, and a later Task-driven recalculation can replace it.
 
 **Response `200`:**
 
@@ -3474,8 +3477,8 @@ Mission events (`mission_events` table) use a separate set of actions:
 | `created` | Mission created |
 | `updated` | Mission updated |
 | `moved` | Mission moved between columns |
-| `status_changed` | Mission status derived from tasks |
-| `completed` | Mission completed (legacy rows only; no current write path records it; task-driven completion is recorded as status_changed to done, manual status updates as updated) |
+| `status_changed` | Mission status changed; carries `fromStatus` and `toStatus`. Written by the Task-driven recalculation (actor `status-engine`, `metadata.reason` `task_state_change`), by the external issue close sync (actor `system:integration-sync`) and by a manual `PATCH /missions/:id` status change (the requesting actor, `metadata.reason` `manual_edit`) |
+| `completed` | Mission completed (legacy rows only; no current write path records it; every current completion — Task-driven, external-close or manual — is recorded as status_changed to done) |
 | `deleted` | Mission deleted |
 | `dependency_resolved` | Mission dependency resolved (declared only; no current write path records it) |
 | `code_evidence_linked` | Code evidence linked to the Mission |
@@ -7683,7 +7686,7 @@ Everything else is suppressed, including **Task and Mission deletion** (`task.de
 | `mission.created` | `Mission` | New mission created |
 | `mission.updated` | `Mission` | Mission modified |
 | `mission.moved` | `{ missionId, fromColumnId, toColumnId }` | Mission moved between columns |
-| `mission.status_changed` | `{ missionId, fromStatus, toStatus }` | Mission status derived |
+| `mission.status_changed` | `{ missionId, fromStatus, toStatus }` | Mission status changed by the Task-driven recalculation, the external issue close sync or a manual `PATCH /missions/:id` status change; not published when a PATCH repeats the stored status |
 | `mission.deleted` | `{ missionId }` | Mission deleted |
 | `mission.progress` | `{ missionId, completed, total }` | Mission progress updated |
 | `task.created` | `Task` | New task created |
