@@ -66,6 +66,40 @@ describe("classifyReleaseType", () => {
       "Cannot classify equal versions",
     );
   });
+
+  it.each([
+    ["1.0.0-rc.1", "1.0.0-rc.2"],
+    ["1.0.0-rc.1", "1.0.0"],
+    ["1.0.0", "1.0.0-rc.1"],
+  ])("refuses prerelease-only %s -> %s, naming both remedies", (prior, incoming) => {
+    let message = "";
+    try {
+      classifyReleaseType(parseVersion(prior), parseVersion(incoming));
+    } catch (e) {
+      message = e instanceof Error ? e.message : "";
+    }
+    expect(message).toContain("differ only in their prerelease part");
+    expect(message).toContain("no release type can be derived from that difference");
+    expect(message).toContain("pass an explicit release type");
+    expect(message).toContain("compare against a version whose major, minor, or patch differs");
+    expect(message).not.toBe("Cannot classify equal versions");
+  });
+
+  it.each([
+    ["1.0.0", "1.0.0"],
+    ["1.0.0-rc.1", "1.0.0-rc.1"],
+  ])("throws for truly identical %s -> %s", (prior, incoming) => {
+    expect(() => classifyReleaseType(parseVersion(prior), parseVersion(incoming))).toThrow(
+      "Cannot classify equal versions",
+    );
+  });
+
+  it.each([
+    ["1.0.0-rc.1", "1.1.0-rc.1"],
+    ["1.0.0-rc.1", "1.1.0"],
+  ])("classifies %s -> %s as minor despite a prerelease part", (prior, incoming) => {
+    expect(classifyReleaseType(parseVersion(prior), parseVersion(incoming))).toBe("minor");
+  });
 });
 
 describe("matchesReleaseType", () => {

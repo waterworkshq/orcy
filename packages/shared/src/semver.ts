@@ -67,9 +67,16 @@ export function isPreRelease(v: SemverVersion): boolean {
  * (any major change) → `"major"`; else a minor bump → `"minor"`; else →
  * `"patch"`.
  *
- * Throws `Error("Cannot classify equal versions")` when `prior` deep-equals
- * `incoming` — equal versions are a bug condition (same version shipped
- * twice); the engine fails loud rather than silently returning `"patch"`.
+ * Throws when `prior` and `incoming` share the same major, minor and patch:
+ * truly identical versions (same `preRelease` too) throw
+ * `Error("Cannot classify equal versions")` — equal versions are a bug
+ * condition (same version shipped twice); the engine fails loud rather than
+ * silently returning `"patch"`. Versions that differ only in their
+ * `preRelease` part also throw, with a distinct error: no release type can
+ * be derived from that difference, so the caller must pass an explicit
+ * release type or compare against a version whose major, minor or patch
+ * differs. Ordinary major/minor/patch classification is unchanged, including
+ * when either side carries a prerelease suffix.
  */
 export function classifyReleaseType(prior: SemverVersion, incoming: SemverVersion): ReleaseType {
   if (
@@ -77,7 +84,14 @@ export function classifyReleaseType(prior: SemverVersion, incoming: SemverVersio
     prior.minor === incoming.minor &&
     prior.patch === incoming.patch
   ) {
-    throw new Error("Cannot classify equal versions");
+    if (prior.preRelease === incoming.preRelease) {
+      throw new Error("Cannot classify equal versions");
+    }
+    throw new Error(
+      "Cannot classify versions that differ only in their prerelease part: " +
+        "no release type can be derived from that difference — " +
+        "pass an explicit release type, or compare against a version whose major, minor, or patch differs",
+    );
   }
   if (prior.major !== incoming.major) return "major";
   if (prior.minor !== incoming.minor) return "minor";
