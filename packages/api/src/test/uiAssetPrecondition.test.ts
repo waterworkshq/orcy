@@ -86,8 +86,22 @@ describe.each(SURFACES)("conditional request for %s", (_label, url, bytes) => {
     expect(res.statusCode).toBe(412);
     expect(res.headers["content-type"]).toContain("application/json");
     expect(res.json()).toEqual({ error: "Precondition Failed", code: "PRECONDITION_FAILED" });
-    expect(res.headers["content-range"]).toBeUndefined();
-    expect(res.headers["x-api-version"]).toBe("1");
+    // Nothing from the file answer describes this one: its length is the JSON
+    // body's, and no range, caching or entity header survives onto it.
+    expect(res.headers).toMatchObject({
+      "content-length": String(Buffer.byteLength(res.body)),
+      "x-api-version": "1",
+    });
+    for (const header of [
+      "content-range",
+      "accept-ranges",
+      "etag",
+      "last-modified",
+      "cache-control",
+      "content-encoding",
+    ]) {
+      expect(res.headers[header], header).toBeUndefined();
+    }
     expect(records.filter((r) => r.level === 40)).toMatchObject([
       { code: "PRECONDITION_FAILED", path: url },
     ]);
