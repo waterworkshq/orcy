@@ -1163,5 +1163,159 @@ describe('Documentation validation', () => {
       const misleading = doc.split(/\r?\n/).flatMap((line, index) => (misleadingDatabasePathLine(line) ? [`${index + 1}: ${line.trim()}`] : []));
       expect(misleading).toEqual([]);
     });
+
+    // Reset-procedure guards (#1093 will revise the seed-path sentence and its expectation when script paths converge).
+    // Flags may sit between the runtime/compose words and the action (`docker compose -f x down`); the match may be
+    // inline, backticked, or sudo-prefixed — anywhere in the text, not only at a line start.
+    // Space-separated flag values may not start with `-` (attached `--flag=value` values may), so each dash token parses one way and cannot backtrack combinatorially.
+    const containerStop = /(?:^|[^\w-])(?:sudo[ \t]+)?(?:docker(?:[ \t]+compose)?|docker-compose|podman(?:[ \t]+compose)?|podman-compose)(?:[ \t]+--?[\w-]+(?:=[^\s`]+|[ \t]+(?![-\s`])[^\s`]+)?)*[ \t]+(?:down|stop|restart|kill)\b/i;
+    const hasContainerStop = (text: string): boolean => containerStop.test(text);
+    const occursBefore = (text: string, first: string, second: string): boolean => {
+      const a = text.indexOf(first);
+      const b = text.indexOf(second);
+      return a > -1 && b > -1 && a < b;
+    };
+    /** Warning must precede the delete within the same heading subsection, so a dev warning cannot serve an installed delete in a later subsection. Fenced lines are not headings: a `#` comment inside a code fence does not reset the subsection. */
+    const warnedBefore = (text: string, target: string): boolean => {
+      const lines = text.split(/\r?\n/);
+      const rmLine = lines.findIndex((line) => line.includes(`rm -f ${target}`));
+      if (rmLine < 0) return false;
+      let inFence = false;
+      let boundary = 0;
+      for (let i = 0; i < rmLine; i++) {
+        if (lines[i].trimStart().startsWith('```')) inFence = !inFence;
+        else if (!inFence && /^#{1,6}\s/.test(lines[i])) boundary = i + 1;
+      }
+      const beforeOnDeleteLine = lines[rmLine].slice(0, lines[rmLine].indexOf('rm -f'));
+      return [...lines.slice(boundary, rmLine), beforeOnDeleteLine].join('\n').includes('whole-database data loss');
+    };
+    const sectionBetween = (doc: string, start: string, end: string): string => {
+      const from = doc.indexOf(start);
+      const to = end ? doc.indexOf(end, from + start.length) : -1;
+      return from < 0 || (end !== '' && to < 0) ? '' : doc.slice(from, to < 0 ? undefined : to);
+    };
+    /** One reset procedure: every stop before the delete, warning before the delete in its subsection, exact sidecars on the delete line, every restart after it. */
+    const assertResetProcedure = (label: string, section: string, stops: string[], target: string, restarts: string[]) => {
+      const rm = section.indexOf(`rm -f ${target}`);
+      expect(section, `${label}: section heading present`).not.toBe('');
+      expect(rm, `${label}: delete of ${target}`).toBeGreaterThan(-1);
+      for (const stop of stops) expect(occursBefore(section, stop, `rm -f ${target}`), `${label}: ${stop} before delete`).toBe(true);
+      expect(warnedBefore(section, target), `${label}: warning before delete in its subsection`).toBe(true);
+      const rmLine = section.split(/\r?\n/).find((line) => line.includes(`rm -f ${target}`)) ?? '';
+      const rmTokens = rmLine.split(/[\s`]+/);
+      for (const token of [target, `${target}-wal`, `${target}-shm`]) {
+        expect(rmTokens.includes(token), `${label}: delete line includes whole token ${token}`).toBe(true);
+      }
+      for (const restart of restarts) expect(section.slice(rm), `${label}: ${restart} after delete`).toContain(restart);
+    };
+    const troubleshooting = currentDocs['TROUBLESHOOTING.md'];
+    const resetFaq = sectionBetween(troubleshooting, '### How do I reset everything?', '### How do I create a new agent?');
+    const databaseReset = sectionBetween(currentDocs['DATABASE.md'], '### Resetting the Database', '### Monitoring Database Size');
+    const installedStops = ['orcy serve stop', 'systemctl --user stop orcy-api'];
+    const installedRestarts = ['orcy serve start', 'systemctl --user start orcy-api'];
+
+    it('installed reset procedures distinguish detached and foreground serve', () => {
+      const qualification = '`orcy serve stop` for a detached `orcy serve` process (Ctrl-C in its terminal for a foreground one)';
+      const dbStartup = sectionBetween(troubleshooting, '### Database startup issues', '## SSE');
+      for (const section of [resetFaq, dbStartup, databaseReset]) expect(section).toContain(qualification);
+    });
+
+    it.each([
+      'docker compose down',
+      'docker-compose down',
+      'podman compose down',
+      'podman-compose down',
+      'docker stop orcy',
+      'Run `docker compose down` now.',
+      'sudo docker compose down',
+      'docker compose -f x down',
+      'Please run docker-compose down',
+    ])('flags container-runtime stop mutant: %s', (line) => {
+      expect(hasContainerStop(line)).toBe(true);
+    });
+
+    it.each([
+      'Orcy ships no Compose deployment.',
+      'orcy serve stop',
+      'systemctl --user stop orcy-api',
+      'Stop the foreground process with Ctrl-C.',
+      'If using Docker networking, ensure the host is reachable.',
+      'docker compose --alpha --bravo --charlie --delta --echo --foxtrot',
+    ])('does not flag supported stop wording: %s', (line) => {
+      expect(hasContainerStop(line)).toBe(false);
+    });
+
+    it('warns before a delete only in its own subsection (mutant controls)', () => {
+      const devOnly = `\n#### Development checkout\nwhole-database data loss\nrm -f ${devApiDb}\n#### Installed instance\nrm -f ${installedDb}`;
+      expect(warnedBefore(devOnly, devApiDb)).toBe(true);
+      // Removing only the installed warning must fail: the dev warning is in an earlier subsection.
+      expect(warnedBefore(devOnly, installedDb)).toBe(false);
+      const bothWarned = devOnly.replace(`\nrm -f ${installedDb}`, `\nwhole-database data loss\nrm -f ${installedDb}`);
+      expect(warnedBefore(bothWarned, installedDb)).toBe(true);
+      expect(warnedBefore(`rm -f ${devApiDb}\nwhole-database data loss`, devApiDb)).toBe(false);
+      expect(warnedBefore(`rm -f ${devApiDb}`, devApiDb)).toBe(false);
+      // A `#` comment inside a code fence is not a heading boundary and must not hide the warning above it.
+      const fenced = `\n#### Development checkout\nwhole-database data loss\n\`\`\`bash\n# Start the API afterwards\nrm -f ${devApiDb}\n\`\`\``;
+      expect(warnedBefore(fenced, devApiDb)).toBe(true);
+    });
+
+    it('ordering controls: a stop after the delete does not count as before it', () => {
+      expect(occursBefore(`orcy serve stop\nrm -f ${installedDb}`, 'orcy serve stop', `rm -f ${installedDb}`)).toBe(true);
+      expect(occursBefore(`rm -f ${installedDb}\norcy serve stop`, 'orcy serve stop', `rm -f ${installedDb}`)).toBe(false);
+    });
+
+    it('sidecars must be on the delete line, not merely mentioned in prose (mutant control)', () => {
+      const onDeleteLine = `Ctrl-C\nwhole-database data loss\nrm -f ${devApiDb} ${devApiDb}-wal ${devApiDb}-shm\npnpm dev`;
+      expect(() => assertResetProcedure('mutant-control', onDeleteLine, ['Ctrl-C'], devApiDb, ['pnpm dev'])).not.toThrow();
+      const proseOnly = `Ctrl-C\nwhole-database data loss\nrm -f ${devApiDb}\nalso mentions ${devApiDb}-wal and ${devApiDb}-shm\npnpm dev`;
+      expect(() => assertResetProcedure('mutant-control', proseOnly, ['Ctrl-C'], devApiDb, ['pnpm dev'])).toThrow();
+      // A sidecar-only delete line must not pass by prefix: the main file token itself is required.
+      const sidecarOnly = `Ctrl-C\nwhole-database data loss\nrm -f ${devApiDb}-wal ${devApiDb}-shm\npnpm dev`;
+      expect(() => assertResetProcedure('mutant-control', sidecarOnly, ['Ctrl-C'], devApiDb, ['pnpm dev'])).toThrow();
+    });
+
+    it('reset FAQ states no Compose deployment and uses no container-runtime stop command', () => {
+      expect(resetFaq, 'reset FAQ heading').not.toBe('');
+      expect(resetFaq).toContain('ships no Compose deployment');
+      expect(hasContainerStop(troubleshooting)).toBe(false);
+      expect(hasContainerStop(currentDocs['DATABASE.md'])).toBe(false);
+    });
+
+    it('reset FAQ separates dev and installed stop, warned delete with sidecars, and restart in order', () => {
+      assertResetProcedure('FAQ development', sectionBetween(resetFaq, '#### Development checkout', '#### Installed instance'), ['Ctrl-C'], devApiDb, ['pnpm dev']);
+      assertResetProcedure('FAQ installed', sectionBetween(resetFaq, '#### Installed instance', 'For a production deployment'), installedStops, installedDb, installedRestarts);
+      expect(resetFaq).toContain('DEPLOYMENT.md');
+      expect(resetFaq).toContain('DB_PATH');
+    });
+
+    it('neighbouring TROUBLESHOOTING reset snippets stop before a warned delete with sidecars, then restart', () => {
+      const dbInit = sectionBetween(troubleshooting, "### API won't start — Database initialization error", '### Request returns 404');
+      const dbStartup = sectionBetween(troubleshooting, '### Database startup issues', '## SSE');
+      assertResetProcedure('Database initialization error', dbInit, ['Ctrl-C'], devApiDb, ['Restart the API']);
+      expect(dbInit).not.toMatch(/re-?seed\s*:/i);
+      assertResetProcedure('Database startup issues (development)', dbStartup, ['Ctrl-C'], devApiDb, ['pnpm dev']);
+      assertResetProcedure('Database startup issues (installed)', dbStartup, installedStops, installedDb, installedRestarts);
+      expect(dbStartup).toContain('DB_PATH');
+      expect(dbStartup).not.toMatch(/re-?seed\s*:/i);
+    });
+
+    it('reset FAQ describes current seed behaviour truthfully with no false DB_PATH override', () => {
+      expect(resetFaq).toContain('does not repopulate');
+      expect(resetFaq).toContain('unique agent name');
+      expect(resetFaq).toContain('partial board');
+      expect(resetFaq).not.toMatch(/DB_PATH=\S+\s+(?:corepack\s+)?pnpm db:seed/);
+      expect(/DB_PATH=\S+\s+(?:corepack\s+)?pnpm db:seed/.test(`DB_PATH=${devApiDb} pnpm db:seed`)).toBe(true);
+    });
+
+    it('DATABASE.md reset section stops before a warned delete with sidecars, then restarts', () => {
+      assertResetProcedure('DATABASE.md development', databaseReset, ['Ctrl-C'], devApiDb, ['corepack pnpm dev']);
+      for (const named of [installedDb, `${installedDb}-wal`, `${installedDb}-shm`, 'DB_PATH', ...installedStops]) {
+        expect(databaseReset, `DATABASE.md reset names ${named}`).toContain(named);
+      }
+      // Installed procedure is prose (no `rm` block): both stops before the delete wording, restarts after it.
+      for (const stop of installedStops) expect(occursBefore(databaseReset, stop, `delete \`${installedDb}\``), `DATABASE.md installed: ${stop} before delete`).toBe(true);
+      const installedAt = databaseReset.indexOf(`delete \`${installedDb}\``);
+      for (const restart of installedRestarts) expect(databaseReset.slice(installedAt), `DATABASE.md installed: ${restart} after delete`).toContain(restart);
+    });
   });
 });
