@@ -6,7 +6,7 @@ import { EVENT_ACTIONS, MISSION_EVENT_ACTIONS, ORCY_PATHS } from '@orcy/shared';
 import { AUTH_POLICY_IDS } from '../authPolicy.js';
 import { taskEvents } from '../db/schema/task.js';
 import { missionEvents } from '../db/schema/habitat.js';
-import { createMissionSchema } from '../models/schemas.js';
+import { createMissionSchema, updateMissionSchema } from '../models/schemas.js';
 import {
   BOARD_REQUEST_COLLECTION_CAP,
   CODE_EVIDENCE_REQUEST_COLLECTION_CAP,
@@ -378,6 +378,84 @@ describe('Documentation validation', () => {
         expect(row, `POST missions section must document a ${field} row`).toBeDefined();
         expect(row).toContain('| no |');
         expect(row).toContain(`max ${fieldMax} chars`);
+      }
+    });
+
+    it('PATCH /missions/:id documents the dependency and release-deadline fields the live updateMissionSchema accepts', () => {
+      // Truth source: updateMissionSchema itself (schemas.ts) — the shape the
+      // rows must describe is probed from the served schema, not copied, so a
+      // schema drift or a docs drift both fail. #1108.
+      const heading = /^### PATCH \/missions\/:id\s*$/m.exec(doc);
+      expect(heading, 'PATCH /missions/:id heading present in API.md').not.toBeNull();
+      const from = heading!.index;
+      const next = /^### /m.exec(doc.slice(from + heading![0].length));
+      expect(next, 'PATCH missions section must be bounded by a following heading').not.toBeNull();
+      const section = doc.slice(from, from + heading![0].length + next!.index);
+      const rowOf = (field: string) => section.split('\n').find((line) => line.startsWith(`| \`${field}\` |`));
+      const uuid = '123e4567-e89b-12d3-a456-426614174000';
+
+      for (const field of ['dependsOn', 'blocks'] as const) {
+        const schema = updateMissionSchema.shape[field];
+        // Live contract: optional UUID array — empty accepted, null/scalar/non-UUID rejected.
+        expect(schema.safeParse([]).success, `${field} must accept an empty array`).toBe(true);
+        expect(schema.safeParse([uuid]).success, `${field} must accept a Mission UUID array`).toBe(true);
+        expect(schema.safeParse(null).success, `${field} must reject null`).toBe(false);
+        expect(schema.safeParse(uuid).success, `${field} must reject a scalar`).toBe(false);
+        expect(schema.safeParse(['not-a-uuid']).success, `${field} must reject non-UUIDs`).toBe(false);
+        expect(updateMissionSchema.safeParse({}).success, `${field} must be optional (omitted leaves unchanged)`).toBe(true);
+        const element = (schema as unknown as { unwrap(): { element?: { format?: string } } }).unwrap().element;
+        expect(element?.format, `${field} element must be a UUID string`).toBe('uuid');
+
+        const row = rowOf(field);
+        expect(row, `PATCH missions table must document a ${field} row`).toBeDefined();
+        expect(row).toContain('| no |');
+        expect(row).toMatch(/UUID\[\]/);
+        expect(row).toMatch(/empty array/i);
+        expect(row).toMatch(/omitted leaves unchanged/i);
+        expect(row).toMatch(/`null`.*rejected/i);
+      }
+
+      // Live contract: optional nullable enum.
+      const deadlineType = updateMissionSchema.shape.releaseDeadlineType;
+      const enumValues = (deadlineType as unknown as { unwrap(): { unwrap(): { options: readonly string[] } } })
+        .unwrap().unwrap().options;
+      for (const value of enumValues) {
+        expect(deadlineType.safeParse(value).success, `releaseDeadlineType must accept "${value}"`).toBe(true);
+      }
+      expect(deadlineType.safeParse(null).success, 'releaseDeadlineType must accept explicit null to clear').toBe(true);
+      expect(deadlineType.safeParse('bogus').success, 'releaseDeadlineType must reject non-enum values').toBe(false);
+      expect(updateMissionSchema.safeParse({}).success, 'releaseDeadlineType must be optional').toBe(true);
+
+      const typeRow = rowOf('releaseDeadlineType');
+      expect(typeRow, 'PATCH missions table must document a releaseDeadlineType row').toBeDefined();
+      expect(typeRow).toContain('| no |');
+      expect(typeRow).toMatch(/enum\/null/);
+      for (const value of enumValues) expect(typeRow).toContain(`\`${value}\``);
+      expect(typeRow).toMatch(/`null` to clear/);
+
+      // Live contract: optional nullable string.
+      const deadlineVersion = updateMissionSchema.shape.releaseDeadlineVersion;
+      expect(deadlineVersion.safeParse('1.2.3').success, 'releaseDeadlineVersion must accept a string pin').toBe(true);
+      expect(deadlineVersion.safeParse(null).success, 'releaseDeadlineVersion must accept explicit null to clear').toBe(true);
+      expect(deadlineVersion.safeParse(42).success, 'releaseDeadlineVersion must reject non-strings').toBe(false);
+      expect(updateMissionSchema.safeParse({}).success, 'releaseDeadlineVersion must be optional').toBe(true);
+
+      const versionRow = rowOf('releaseDeadlineVersion');
+      expect(versionRow, 'PATCH missions table must document a releaseDeadlineVersion row').toBeDefined();
+      expect(versionRow).toContain('| no |');
+      expect(versionRow).toMatch(/string\/null/);
+      expect(versionRow).toMatch(/`null` to clear/);
+
+      // Prose and request example must agree with the rows: the null-clearing
+      // sentence names both deadline fields as clearable, and the example
+      // only carries fields (with schema-valid shapes) the table documents.
+      expect(section).toMatch(/nullable fields \([^)]*`releaseDeadlineType`[^)]*`releaseDeadlineVersion`[^)]*\) take an explicit `null` to clear/);
+      const example = /```json\n([\s\S]*?)\n```/.exec(section)?.[1];
+      expect(example, 'PATCH missions request example must exist').toBeDefined();
+      const exampleBody = JSON.parse(example!) as Record<string, unknown>;
+      for (const field of ['dependsOn', 'blocks', 'releaseDeadlineType', 'releaseDeadlineVersion'] as const) {
+        expect(exampleBody, `PATCH example must illustrate ${field}`).toHaveProperty(field);
+        expect(updateMissionSchema.shape[field].safeParse(exampleBody[field]).success, `PATCH example ${field} must satisfy the live schema`).toBe(true);
       }
     });
   });
