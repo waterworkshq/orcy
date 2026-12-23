@@ -241,6 +241,31 @@ describe("HabitatPulsePanel", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
+  it("toasts exactly once when a post fails after unmounting with the composer open", async () => {
+    const { unmount } = renderPanel();
+    await waitFor(() => expect(listByHabitat).toHaveBeenCalledTimes(1));
+    const pending = deferred<Record<string, unknown>>();
+    postHabitat.mockReturnValue(pending.promise);
+    await submitPendingPost("Old subject");
+    unmount();
+    pending.reject(new Error("boom after unmount"));
+    await waitFor(() => expect(notifyError).toHaveBeenCalledTimes(1));
+    expect(notifyError).toHaveBeenCalledWith(EARLIER_TOAST);
+  });
+
+  it("toasts exactly once when a post fails after unmounting with the composer closed", async () => {
+    const { unmount } = renderPanel();
+    await waitFor(() => expect(listByHabitat).toHaveBeenCalledTimes(1));
+    const pending = deferred<Record<string, unknown>>();
+    postHabitat.mockReturnValue(pending.promise);
+    await submitPendingPost("Old subject");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    unmount();
+    pending.reject(new Error("boom after unmount"));
+    await waitFor(() => expect(notifyError).toHaveBeenCalledTimes(1));
+    expect(notifyError).toHaveBeenCalledWith(EARLIER_TOAST);
+  });
+
   it("toasts once per failure across two sequential failures after close", async () => {
     renderPanel();
     await waitFor(() => expect(listByHabitat).toHaveBeenCalledTimes(1));
