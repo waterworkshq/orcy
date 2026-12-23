@@ -147,8 +147,23 @@ All errors follow this JSON structure:
 | 409 | `SCHEDULE_IN_USE_BY_CADENCE` | The schedule is the one a Habitat's wiki cadence runs on; turn the cadence off first (`DELETE /habitats/:habitatId/wiki/cadence`) |
 | 429 | `RATE_LIMITED` | Rate limit exceeded |
 | 500 | `INTERNAL_ERROR` | Unexpected server error |
+| 500 | `REPOSITORY_ERROR` | A storage read or write failed; `details` names the entity and operation and never quotes the storage error |
 | 500 | `CHECKLIST_ATTACHMENT_FAILED` | Required checklist snapshot could not be attached during local Task start; retry the start |
 | 503 | `SERVICE_UNAVAILABLE` | Service temporarily unavailable; retry. The code of shared 503 responses; some routes answer 503 with a route-specific code. |
+
+### Repository Errors
+
+A `500 REPOSITORY_ERROR` response says what failed and never quotes the storage error. Its `details` holds `entity`, `operation` (`create`, `update`, `delete`, `upsert`, `read` or `transaction`) and, when known, `entityId` and `causeCode` (the SQLite result code, such as `SQLITE_BUSY`):
+
+```json
+{
+  "error": "Failed to update task",
+  "code": "REPOSITORY_ERROR",
+  "details": { "entity": "task", "operation": "update", "entityId": "task-uuid", "causeCode": "SQLITE_BUSY" }
+}
+```
+
+The storage error's own text (table and column names, SQL, file paths, trigger text) stays in the server log; no setting returns it to a response. A refused local Task start answers `500 CHECKLIST_ATTACHMENT_FAILED` with the same `details`.
 
 ### Validation Error Example
 

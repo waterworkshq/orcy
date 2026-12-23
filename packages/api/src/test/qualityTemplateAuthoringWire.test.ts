@@ -29,6 +29,7 @@ import * as pluginManager from "../plugins/pluginManager.js";
 import { qualityChecklistTemplates, qualityChecklistItems } from "../db/schema/index.js";
 import { getJwtSecret } from "../middleware/jwt-verification.js";
 import { DEFAULT_REQUEST_COLLECTION_CAP } from "../middleware/requestCollectionCap.js";
+import { captureServerLog } from "./helpers/serverLog.js";
 
 const PREFIXES = ["/api/v1", "/api"] as const;
 type Prefix = (typeof PREFIXES)[number];
@@ -54,6 +55,7 @@ let baseUrl: string;
 let habitatId: string;
 let columnId: string;
 let serial = 0;
+const serverLog = captureServerLog();
 
 async function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -182,7 +184,7 @@ const INVALID_INPUTS: [string, Record<string, unknown>, string, string][] = [
 
 beforeAll(async () => {
   await initTestDb();
-  app = await createHttpApplication({ logger: false });
+  app = await createHttpApplication({ logger: serverLog.logger });
   await app.installPluginRoutes(pluginManager.getPluginRouteCatalog());
   await app.finalize();
   const port = await freePort();
@@ -252,6 +254,7 @@ describe.each(PREFIXES)("POST %s/quality/templates", (prefix) => {
   it("leaves no template or items when a later item write fails after earlier writes", async () => {
     const before = savedTemplates();
     const name = `qta-fault ${++serial}`;
+    serverLog.lines.length = 0;
     getDb().run(sql.raw(ITEM_FAULT_SQL));
     try {
       const res = await createTemplate(prefix, {
@@ -263,8 +266,12 @@ describe.each(PREFIXES)("POST %s/quality/templates", (prefix) => {
       expect(res.status).toBe(500);
       expect(res.body.code).toBe("REPOSITORY_ERROR");
       expect(res.body.details).toMatchObject({ entity: "qualityChecklistItem", operation: "create" });
+      expect(Object.keys(res.body.details).sort()).toEqual(["entity", "entityId", "operation"]);
       // The fault fired at its stage: after the template and the first item.
-      expect(JSON.stringify(res.body.details)).toContain("item storage unavailable");
+      // The wire carries no storage text; the stage is read from the server log.
+      expect(JSON.stringify(res.body.details)).not.toContain("item storage unavailable");
+      expect(serverLog.text()).toContain("item storage unavailable");
+      expect(serverLog.text()).not.toContain("incorrect fault stage");
     } finally {
       getDb().run(sql.raw(`DROP TRIGGER ${ITEM_FAULT}`));
     }

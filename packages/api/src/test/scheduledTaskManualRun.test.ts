@@ -30,6 +30,7 @@ import { badRequest, conflict } from "../errors.js";
 import { registerErrorHandler } from "../errors/plugin.js";
 import { setJwtSecret } from "../middleware/jwt-verification.js";
 import { scheduledTaskRoutes } from "../routes/scheduledTasks.js";
+import { captureServerLog } from "./helpers/serverLog.js";
 
 const secret = "manual-scheduled-run-test-secret";
 const now = "2026-10-18T12:00:00.000Z";
@@ -37,6 +38,7 @@ const scheduledFor = "2026-10-18T13:00:00.000Z";
 let app: FastifyInstance;
 let habitatId: string;
 let pluginDirectory: string | undefined;
+const serverLog = captureServerLog();
 
 beforeEach(async () => {
   // Real SQL.js persistence, JWT authority and publication; only Date is controlled.
@@ -47,7 +49,8 @@ beforeEach(async () => {
   setJwtSecret(secret);
   habitatId = habitatRepo.createHabitat({ name: "Manual scheduled run" }).id;
   columnRepo.createColumn({ habitatId, name: "Backlog", order: 0, requiresClaim: false });
-  app = Fastify({ logger: false });
+  serverLog.lines.length = 0;
+  app = Fastify({ logger: serverLog.logger });
   await registerErrorHandler(app);
   await app.register(scheduledTaskRoutes, { prefix: "/api/v1" });
   await app.register(scheduledTaskRoutes, { prefix: "/api" });
@@ -658,7 +661,12 @@ describe("manual governance, recovery, repair and transaction rollback", () => {
         ELSE RAISE(ABORT, 'incorrect fault stage') END; END`);
     const failed = await run(saved.id, scheduledFor);
     expect(failed.statusCode, failed.body).toBe(500);
-    expect(failed.json().details.causeMessage).toContain("injected after occurrence and coordination insertion");
+    // The wire keeps only stable fields; the trigger's text names the fault stage in the server log.
+    expect(failed.json()).toMatchObject({ code: "REPOSITORY_ERROR", details: { entity: "scheduledTask", operation: "update" } });
+    expect(Object.keys(failed.json().details).sort()).toEqual(["entity", "entityId", "operation"]);
+    expect(failed.body).not.toContain("injected after occurrence and coordination insertion");
+    expect(serverLog.text()).toContain("injected after occurrence and coordination insertion");
+    expect(serverLog.text()).not.toContain("incorrect fault stage");
     expect(durableState()).toEqual(before);
     getDb().run(sql`DROP TRIGGER manual_advance_fault`);
     const retry = await run(saved.id, scheduledFor);

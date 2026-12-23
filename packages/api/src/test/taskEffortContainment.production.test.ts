@@ -500,7 +500,7 @@ describe("PRODUCTION DRIVER — contained creation primitives", () => {
       getDb().run(sql.raw(ddl));
       // SERVICE SEAM exact-cause proof: the RAISE tag is visible in the
       // propagated error's own message (raw driver fault, Task stage) or in
-      // the RepositoryError's causeMessage (audit/Mission stages).
+      // the RepositoryError's cause message (audit/Mission stages).
       const expectCause = (err: unknown) => {
         const anyErr = err as { message?: string; cause?: { message?: string } };
         const texts = `${anyErr?.message ?? ""} ${anyErr?.cause?.message ?? ""}`;

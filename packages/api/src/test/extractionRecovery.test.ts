@@ -212,12 +212,18 @@ describe("Learning Loop boot recovery", () => {
         };
         db.run(sql`CREATE TRIGGER interrupt_first_attempt BEFORE INSERT ON extraction_attempts
           BEGIN SELECT RAISE(ABORT, 'first attempt interrupted'); END`);
-        expect(() => runExtraction(input)).toThrow(expect.objectContaining({
-          details: expect.objectContaining({
-            causeCode: "SQLITE_CONSTRAINT_TRIGGER",
-            causeMessage: "first attempt interrupted",
-          }),
-        }));
+        let failed: unknown;
+        try {
+          runExtraction(input);
+        } catch (err) {
+          failed = err;
+        }
+        // The trigger's text stays on the cause; the details keep only stable fields.
+        expect(failed).toMatchObject({
+          cause: { message: "first attempt interrupted" },
+          details: { causeCode: "SQLITE_CONSTRAINT_TRIGGER" },
+        });
+        expect(failed).not.toHaveProperty("details.causeMessage");
         closeDb();
 
         await initDb(path);

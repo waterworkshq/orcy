@@ -60,6 +60,7 @@ import {
   disarmAttachFault,
   disarmParentFault,
 } from "./helpers/checklistAttachFault.js";
+import { captureServerLog } from "./helpers/serverLog.js";
 
 const PREFIXES = ["/api/v1", "/api"] as const;
 
@@ -67,6 +68,7 @@ let app: HttpRuntimeHandle;
 let baseUrl: string;
 let missionId: string;
 let serial = 0;
+const serverLog = captureServerLog();
 
 async function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -224,7 +226,7 @@ const submit = (prefix: string, taskId: string, agentKey: string, token: string)
 
 beforeAll(async () => {
   await initTestDb();
-  app = await createHttpApplication({ logger: false });
+  app = await createHttpApplication({ logger: serverLog.logger });
   await app.installPluginRoutes(pluginManager.getPluginRouteCatalog());
   await app.finalize();
   const port = await freePort();
@@ -280,6 +282,7 @@ describe.each(PREFIXES)("required checklist attachment on %s", (prefix) => {
     const reportBefore = (await wire(prefix, "GET", qualityPath(taskId), { agentKey })).body;
     expect(reportBefore.checklists).toEqual([]);
 
+    serverLog.lines.length = 0;
     armAttachFault();
     let refused: Awaited<ReturnType<typeof wire>>;
     try {
@@ -296,8 +299,11 @@ describe.each(PREFIXES)("required checklist attachment on %s", (prefix) => {
     expect(refused.body.code).toBe("CHECKLIST_ATTACHMENT_FAILED");
     expect(refused.body.error).toBe("Failed to create taskQualityChecklistItem");
     expect(refused.body.details).toMatchObject({ entity: "taskQualityChecklistItem", operation: "create" });
+    expect(Object.keys(refused.body.details).sort()).toEqual(["entity", "entityId", "operation"]);
     // The fault fired at its stage: after a snapshot parent and its first item.
-    expect(JSON.stringify(refused.body.details)).toContain(ATTACH_FAULT_MESSAGE);
+    // The wire carries no storage text; the stage is read from the server log.
+    expect(JSON.stringify(refused.body.details)).not.toContain(ATTACH_FAULT_MESSAGE);
+    expect(serverLog.text()).toContain(ATTACH_FAULT_MESSAGE);
 
     // The lifecycle did not proceed, and the gate does not pass on the absent
     // required snapshots: report, validate and approval-status all answer
@@ -384,6 +390,7 @@ describe.each(PREFIXES)("required checklist attachment on %s", (prefix) => {
     const required = requiredTemplates();
     const reportBefore = (await wire(prefix, "GET", qualityPath(taskId), { agentKey })).body;
 
+    serverLog.lines.length = 0;
     armParentFault();
     let refused: Awaited<ReturnType<typeof wire>>;
     try {
@@ -400,7 +407,10 @@ describe.each(PREFIXES)("required checklist attachment on %s", (prefix) => {
     expect(refused.body.code).toBe("CHECKLIST_ATTACHMENT_FAILED");
     expect(refused.body.error).toBe("Failed to create taskQualityChecklist");
     expect(refused.body.details).toMatchObject({ entity: "taskQualityChecklist", operation: "create" });
-    expect(JSON.stringify(refused.body.details)).toContain(PARENT_FAULT_MESSAGE);
+    expect(Object.keys(refused.body.details).sort()).toEqual(["entity", "entityId", "operation"]);
+    // The wire carries no storage text; the parent fault is named in the server log.
+    expect(JSON.stringify(refused.body.details)).not.toContain(PARENT_FAULT_MESSAGE);
+    expect(serverLog.text()).toContain(PARENT_FAULT_MESSAGE);
     // No snapshot at all: the gate reads blocked on every required template,
     // the report is the one the claimed Task had before the attempt, and a
     // claimed Task cannot be submitted.
@@ -432,6 +442,7 @@ describe.each(PREFIXES)("required checklist attachment on %s", (prefix) => {
     const claimed = taskState(taskId);
     const startedBefore = startedEvents(taskId);
 
+    serverLog.lines.length = 0;
     armAttachFault();
     let reached: Awaited<ReturnType<typeof wire>>;
     try {
@@ -458,7 +469,11 @@ describe.each(PREFIXES)("required checklist attachment on %s", (prefix) => {
     }
     expect(reached.status).toBe(500);
     expect(reached.body.code).toBe("CHECKLIST_ATTACHMENT_FAILED");
-    expect(JSON.stringify(reached.body.details)).toContain(ATTACH_FAULT_MESSAGE);
+    // The fault is what refused: its text is in the server log, not on the wire.
+    expect(reached.body.details).toMatchObject({ entity: "taskQualityChecklistItem", operation: "create" });
+    expect(Object.keys(reached.body.details).sort()).toEqual(["entity", "entityId", "operation"]);
+    expect(JSON.stringify(reached.body.details)).not.toContain(ATTACH_FAULT_MESSAGE);
+    expect(serverLog.text()).toContain(ATTACH_FAULT_MESSAGE);
     expect(snapshots(taskId)).toEqual([]);
     expect(taskState(taskId)).toEqual(claimed);
   });

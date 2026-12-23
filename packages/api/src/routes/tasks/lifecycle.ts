@@ -155,12 +155,15 @@ export async function taskLifecycleRoutes(fastify: FastifyInstance): Promise<voi
             err instanceof RepositoryError &&
             (err.entity === "taskQualityChecklist" || err.entity === "taskQualityChecklistItem")
           ) {
-            throw new AppError(
+            // The body carries only details; the storage cause reaches the server log.
+            const failure = new AppError(
               500,
               ErrorCodes.CHECKLIST_ATTACHMENT_FAILED,
               err.message,
               err.details,
             );
+            failure.cause = err;
+            throw failure;
           }
           throw err;
         }

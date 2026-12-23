@@ -8,6 +8,10 @@ import { isSqliteError } from "./sqlite.js";
  * Extends AppError so it integrates with the global error handler.
  * Distinct from raw SqliteError: it wraps the original error and adds semantic context
  * so logs and error responses can identify which entity/operation failed.
+ *
+ * `details` is served to the client as it stands, so it holds only stable
+ * fields. The storage error's own text (schema names, SQL, file paths, trigger
+ * text) stays on `cause`, which the error handler writes to the server log.
  */
 export class RepositoryError extends AppError {
   constructor(
@@ -21,7 +25,6 @@ export class RepositoryError extends AppError {
       entity,
       operation,
       entityId,
-      causeMessage: cause?.message,
       causeCode: isSqliteError(cause) ? cause.code : undefined,
     });
     this.name = "RepositoryError";
