@@ -65,29 +65,53 @@ export async function subtaskRoutes(fastify: FastifyInstance): Promise<void> {
     },
   );
 
-  /** PATCH /tasks/:taskId/subtasks/:subtaskId - Update a subtask. Auth: agentAuth. Returns { subtask } or 404 */
-  fastify.patch<{
-    Params: { taskId: string; subtaskId: string };
-    Body: { title?: string; completed?: boolean; order?: number; assigneeId?: string | null };
-  }>(
-    "/tasks/:taskId/subtasks/:subtaskId",
-    { config: { authPolicy: "agent" } },
-    async (request, _reply) => {
-      await authorizeTaskAccess(request, request.params.taskId);
+  // PATCH validates its whole-body shape only after authentication, Task
+  // ancestry, and child containment. Keep empty or undecodable JSON bodies on
+  // that same path instead of failing in Fastify's parser before preHandler
+  // authentication; the service shape guard rejects them as 400
+  // VALIDATION_ERROR once precedence has run. Encapsulated so sibling Subtask
+  // operations keep the framework JSON parser unchanged.
+  await fastify.register(async (patchScope) => {
+    patchScope.addContentTypeParser(
+      "application/json",
+      { parseAs: "string" },
+      (_request, body, done) => {
+        if (typeof body !== "string" || body.trim().length === 0) {
+          done(null, undefined);
+          return;
+        }
+        try {
+          done(null, JSON.parse(body));
+        } catch {
+          done(null, undefined);
+        }
+      },
+    );
 
-      const subtask = subtaskService.updateSubtask(
-        request.params.taskId,
-        request.params.subtaskId,
-        request.body,
-      );
+    /** PATCH /tasks/:taskId/subtasks/:subtaskId - Update a subtask. Auth: agentAuth. Returns { subtask } or 404 */
+    patchScope.patch<{
+      Params: { taskId: string; subtaskId: string };
+      Body: unknown;
+    }>(
+      "/tasks/:taskId/subtasks/:subtaskId",
+      { config: { authPolicy: "agent" } },
+      async (request, _reply) => {
+        await authorizeTaskAccess(request, request.params.taskId);
 
-      if (!subtask) {
-        throw notFound("Subtask not found");
-      }
+        const subtask = subtaskService.updateSubtask(
+          request.params.taskId,
+          request.params.subtaskId,
+          request.body,
+        );
 
-      return { subtask };
-    },
-  );
+        if (!subtask) {
+          throw notFound("Subtask not found");
+        }
+
+        return { subtask };
+      },
+    );
+  });
 
   /** DELETE /tasks/:taskId/subtasks/:subtaskId - Delete a subtask. Auth: agentAuth. Returns 204 or 404 */
   fastify.delete<{ Params: { taskId: string; subtaskId: string } }>(

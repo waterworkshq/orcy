@@ -128,6 +128,7 @@ interface WireOpts {
   remoteKey?: string;
   body?: unknown;
   rawBody?: string;
+  contentType?: string;
 }
 async function wire(
   prefix: string,
@@ -139,7 +140,8 @@ async function wire(
   if (opts.token) headers.Authorization = `Bearer ${opts.token}`;
   if (opts.agentKey) headers["x-agent-api-key"] = opts.agentKey;
   if (opts.remoteKey) headers["x-orcy-remote-key"] = opts.remoteKey;
-  if (opts.body !== undefined || opts.rawBody !== undefined)
+  if (opts.contentType) headers["Content-Type"] = opts.contentType;
+  else if (opts.body !== undefined || opts.rawBody !== undefined)
     headers["Content-Type"] = "application/json";
   const res = await fetch(`${baseUrl}${prefix}${path}`, {
     method,
@@ -1260,9 +1262,20 @@ describe("PATCH subtask — completed-only boolean trust boundary (both prefixes
         });
         expect(res.status, tag).toBe(200);
         expect(res.body.subtask, tag).toMatchObject(expected);
-        expect(row(child.id), tag).toMatchObject({ ...before, ...expected, updatedAt: expect.any(String) });
-        expect(row(child.id).updatedAt, tag).not.toBe(OLD_UPDATED_AT);
-        expect(sseTotal(), tag).toBe(sseBefore + 1);
+        const after = row(child.id);
+        expect(after, tag).toMatchObject({ ...before, ...expected, updatedAt: expect.any(String) });
+        expect(after.updatedAt, tag).not.toBe(OLD_UPDATED_AT);
+        if (Object.keys(expected).length === 0) {
+          // Empty object and unknown keys: ONLY updatedAt changes.
+          expect({ ...after, updatedAt: OLD_UPDATED_AT }, tag).toEqual(before);
+        }
+        const pubs = pubsSince(sseBefore);
+        expect(pubs, tag).toHaveLength(1);
+        expect(pubs[0][0], tag).toBe(teamAHabitatId);
+        expect(pubs[0][1], tag).toMatchObject({
+          type: "subtask.updated",
+          data: { taskId: owner, subtask: { id: child.id, taskId: owner, ...expected } },
+        });
       }
 
       const { owner, child } = seedChild(false);
@@ -1299,6 +1312,193 @@ describe("PATCH subtask — completed-only boolean trust boundary (both prefixes
       ).toBe(401);
       expect(row(bChild.id)).toEqual(beforeB);
       expect(sseTotal()).toBe(sseBefore404);
+    }
+  }, 60_000);
+});
+
+describe("PATCH subtask — whole-body shape validation (both prefixes)", () => {
+  let shapeKey: string;
+  let containmentKey: string;
+  let seq = 0;
+  const OLD_UPDATED_AT = "2020-01-01T00:00:00.000Z";
+  const row = (id: string) =>
+    getDb().select().from(taskSubtasks).where(eq(taskSubtasks.id, id)).get()!;
+
+  beforeAll(() => {
+    shapeKey = agentRepo.createAgent({ name: "tsw-agent-body-shape", type: "claude-code", domain: "fullstack", capabilities: [] }).plainApiKey;
+    containmentKey = agentRepo.createAgent({ name: "tsw-agent-body-containment", type: "claude-code", domain: "fullstack", capabilities: [] }).plainApiKey;
+  });
+
+  function seedChild(completed = false) {
+    const owner = makeTask(teamAHabitatId, `tsw-body-${++seq}`, "tsw-seed");
+    const child = makeChild(owner, `tsw-body-child-${seq}`);
+    getDb()
+      .update(taskSubtasks)
+      .set({ completed, updatedAt: OLD_UPDATED_AT })
+      .where(eq(taskSubtasks.id, child.id))
+      .run();
+    return { owner, child };
+  }
+
+  const malformedBodies = [
+    ["absent body (no Content-Type)", {}],
+    ["absent body (JSON Content-Type)", { contentType: "application/json" }],
+    ["whole-body null", { rawBody: "null" }],
+    ["string scalar", { rawBody: '"not-an-object"' }],
+    ["number scalar", { rawBody: "42" }],
+    ["boolean scalar", { rawBody: "true" }],
+    ["empty array", { rawBody: "[]" }],
+    ["array with object", { rawBody: '[{"completed":true}]' }],
+  ] as Array<[string, WireOpts]>;
+
+  it("rejects absent, null, scalar and array bodies with 400 VALIDATION_ERROR before any row/list/event change", async () => {
+    for (const prefix of PREFIXES) {
+      for (const [label, opts] of malformedBodies) {
+        const tag = `${prefix} ${label}`;
+        const { owner, child } = seedChild(false);
+        const other = makeTask(teamAHabitatId, `tsw-body-other-${++seq}`, "tsw-seed");
+        makeChild(other, `tsw-body-other-child-${seq}`);
+        const beforeChild = JSON.stringify(snapshotChild(child.id));
+        const beforeOwner = JSON.stringify(childRowsFor(owner));
+        const beforeOther = JSON.stringify(childRowsFor(other));
+        const sseBefore = sseTotal();
+
+        const res = await wire(prefix, "PATCH", `/tasks/${owner}/subtasks/${child.id}`, {
+          ...opts,
+          agentKey: shapeKey,
+        });
+
+        expect.soft(
+          {
+            status: res.status,
+            code: res.body.code,
+            childRowUnchanged: JSON.stringify(snapshotChild(child.id)) === beforeChild,
+            updatedAtUnchanged: row(child.id).updatedAt === OLD_UPDATED_AT,
+            ownerListUnchanged: JSON.stringify(childRowsFor(owner)) === beforeOwner,
+            otherListUnchanged: JSON.stringify(childRowsFor(other)) === beforeOther,
+            events: sseTotal() - sseBefore,
+          },
+          tag,
+        ).toEqual({
+          status: 400,
+          code: "VALIDATION_ERROR",
+          childRowUnchanged: true,
+          updatedAtUnchanged: true,
+          ownerListUnchanged: true,
+          otherListUnchanged: true,
+          events: 0,
+        });
+      }
+    }
+  }, 60_000);
+
+  it("keeps {} and unknown-key objects as 200: only updatedAt changes and one event is attributed to the matched parent", async () => {
+    const acceptedBodies: Array<[string, Record<string, unknown>]> = [
+      ["empty object", {}],
+      ["unknown keys", { unknownKey: "ignored", nested: { completed: false } }],
+    ];
+    for (const prefix of PREFIXES) {
+      for (const [label, body] of acceptedBodies) {
+        const tag = `${prefix} ${label}`;
+        const { owner, child } = seedChild(false);
+        const other = makeTask(teamAHabitatId, `tsw-body-pos-other-${++seq}`, "tsw-seed");
+        makeChild(other, `tsw-body-pos-other-child-${seq}`);
+        const before = JSON.parse(JSON.stringify(row(child.id)));
+        const beforeOther = JSON.parse(JSON.stringify(childRowsFor(other)));
+        const sseBefore = sseTotal();
+
+        const res = await wire(prefix, "PATCH", `/tasks/${owner}/subtasks/${child.id}`, {
+          agentKey: shapeKey,
+          body,
+        });
+
+        expect(res.status, tag).toBe(200);
+        expect(res.body.subtask, tag).toMatchObject({ ...before, updatedAt: expect.any(String) });
+        const after = row(child.id);
+        expect({ ...after, updatedAt: OLD_UPDATED_AT }, tag).toEqual(before);
+        expect(JSON.parse(JSON.stringify(childRowsFor(other))), tag).toEqual(beforeOther);
+        const pubs = pubsSince(sseBefore);
+        expect(pubs, tag).toHaveLength(1);
+        expect(pubs[0][0], tag).toBe(teamAHabitatId);
+        expect(pubs[0][1], tag).toMatchObject({
+          type: "subtask.updated",
+          data: { taskId: owner, subtask: { id: child.id, taskId: owner } },
+        });
+      }
+    }
+  }, 60_000);
+
+  it("keeps anonymous and invalid-key malformed-body callers at 401 before shape validation with zero effects", async () => {
+    const { owner, child } = seedChild(false);
+    const before = snapshotChild(child.id);
+    const sseBefore = sseTotal();
+    const authBodies = [
+      ["absent body (JSON Content-Type)", { contentType: "application/json" }],
+      ["whole-body null", { rawBody: "null" }],
+      ["string scalar", { rawBody: '"not-an-object"' }],
+      ["empty array", { rawBody: "[]" }],
+    ] as Array<[string, WireOpts]>;
+    for (const prefix of PREFIXES) {
+      for (const [label, opts] of authBodies) {
+        for (const [kind, creds] of [
+          ["anonymous", {}],
+          ["invalid-key", { agentKey: "not-a-key" }],
+        ] as Array<[string, WireOpts]>) {
+          const tag = `${prefix} ${kind} ${label}`;
+          const res = await wire(prefix, "PATCH", `/tasks/${owner}/subtasks/${child.id}`, {
+            ...opts,
+            ...creds,
+          });
+          expect(res.status, tag).toBe(401);
+        }
+      }
+    }
+    expect(snapshotChild(child.id)).toEqual(before);
+    expect(sseTotal()).toBe(sseBefore);
+  }, 60_000);
+
+  it("keeps missing-Task, wrong-parent and unknown-child at 404 before shape validation even with malformed bodies", async () => {
+    const a = makeTask(teamAHabitatId, `tsw-body-cont-a-${++seq}`, "tsw-seed");
+    const b = makeTask(teamAHabitatId, `tsw-body-cont-b-${++seq}`, "tsw-seed");
+    makeChild(a, `tsw-body-cont-a-child-${seq}`);
+    const bChild = makeChild(b, `tsw-body-cont-b-child-${seq}`);
+    const missingTask = "00000000-0000-4000-8000-0000000000d1";
+    const unknownChild = "00000000-0000-4000-8000-0000000000d2";
+    const beforeA = JSON.parse(JSON.stringify(childRowsFor(a)));
+    const beforeB = JSON.parse(JSON.stringify(childRowsFor(b)));
+    const beforeBChild = snapshotChild(bChild.id);
+    const sseBefore = sseTotal();
+
+    for (const prefix of PREFIXES) {
+      for (const [label, opts] of malformedBodies) {
+        const tag = `${prefix} ${label}`;
+        const missing = await wire(
+          prefix,
+          "PATCH",
+          `/tasks/${missingTask}/subtasks/${bChild.id}`,
+          { ...opts, agentKey: containmentKey },
+        );
+        expect(missing.status, `${tag} missing Task`).toBe(404);
+        expect(missing.body.error, `${tag} missing Task`).toBe("Task not found");
+
+        const wrongParent = await wire(prefix, "PATCH", `/tasks/${a}/subtasks/${bChild.id}`, {
+          ...opts,
+          agentKey: containmentKey,
+        });
+        const unknown = await wire(prefix, "PATCH", `/tasks/${a}/subtasks/${unknownChild}`, {
+          ...opts,
+          agentKey: containmentKey,
+        });
+        expect(wrongParent.status, `${tag} wrong-parent`).toBe(404);
+        expect(unknown.status, `${tag} unknown-child`).toBe(404);
+        expect(wrongParent.body, `${tag} indistinguishable`).toEqual(unknown.body);
+        expect(wrongParent.body.error, `${tag} wrong-parent message`).toBe("Subtask not found");
+
+        expect(snapshotChild(bChild.id), tag).toEqual(beforeBChild);
+        expect(JSON.parse(JSON.stringify(childRowsFor(a))), tag).toEqual(beforeA);
+        expect(JSON.parse(JSON.stringify(childRowsFor(b))), tag).toEqual(beforeB);
+        expect(sseTotal(), tag).toBe(sseBefore);
+      }
     }
   }, 60_000);
 });
