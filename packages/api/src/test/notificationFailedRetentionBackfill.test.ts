@@ -74,11 +74,13 @@ beforeAll(async () => {
   await initDb(previous);
   // Leave the ledger the previous release wrote: nothing at or after 0096.
   getDb().run(sql`DELETE FROM __drizzle_migrations WHERE created_at >= ${WHEN}`);
-  // Drop additive indexes added by 0097 so upgrading replays 0097 cleanly.
+  // Drop additive indexes added by 0097 and 0098 so upgrading replays them cleanly.
   for (const name of [
     "idx_workflow_gates_habitat_created",
     "idx_failure_contexts_habitat_failed",
     "idx_workflow_gates_habitat_type_satisfied",
+    "idx_workflow_gates_upstream_type_satisfied",
+    "idx_workflow_gates_downstream_satisfied",
   ]) {
     getDb().run(sql.raw(`DROP INDEX IF EXISTS ${name}`));
   }

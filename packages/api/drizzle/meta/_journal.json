@@ -519,6 +519,13 @@
       "when": 1789021200018,
       "tag": "0097_habitat_gate_failure_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 74,
+      "version": "6",
+      "when": 1789021200019,
+      "tag": "0098_task_gate_indexes",
+      "breakpoints": true
     }
   ]
 }
