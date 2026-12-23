@@ -6011,7 +6011,7 @@ Get a scoped audit evidence bundle for a mission.
 Get audit summary statistics.
 
 **Auth:** JWT required (human)
-**Query:** `since?`, `until?` — read as on the events route
+**Query:** `since?`, `until?` — read as on the events route. Repeated or otherwise non-string `since`/`until` values (for example `?since=A&since=B`) fail schema validation and return `400` `VALIDATION_ERROR` for the whole request, including when the sibling bound is valid. Empty, malformed, date-only, offsetless and impossible-date string values stay `200` with the events route's text-order behavior.
 **Response `200`:** `{ "totalEvents": 150, "byAction": {...}, "byActorType": {...}, "byDay": [...], "topMissions": [...], "warnings": [...], "completenessSummary": {...} }`
 
 Aggregates all default-selected canonical audit events (lifecycle, code evidence, operational sources). `warnings` and `completenessSummary` are additive fields (v0.29) that surface degraded-collector caveats. `byDay` counts each event under the date written in its stored `occurredAt`, whatever zone the bounds were sent in.

@@ -256,6 +256,56 @@ describe("auditExportRoutes auth", () => {
     });
   });
 
+  it("rejects schema-invalid summary bounds before calling getAuditSummary", async () => {
+    const routes = await captureAuditExportRoutes();
+    const route = routes.find(
+      (r) => r.method === "GET" && r.path === "/habitats/:habitatId/audit/summary",
+    );
+    expect(route).toBeDefined();
+
+    const cases: Array<[string, Record<string, unknown>]> = [
+      ["repeated since", { since: ["2020-01-01T00:05:00.000Z", "2020-01-01T00:07:00.000Z"] }],
+      ["repeated until", { until: ["2020-01-01T00:05:00.000Z", "2020-01-01T00:07:00.000Z"] }],
+      ["mixed valid since + repeated until", { since: "2020-01-01T00:05:00.000Z", until: ["a", "b"] }],
+      ["mixed repeated since + valid until", { since: ["a", "b"], until: "2020-01-01T00:05:00.000Z" }],
+      ["object since", { since: { nested: "value" } }],
+      ["number until", { until: 42 }],
+      ["null since", { since: null }],
+    ];
+    for (const [label, query] of cases) {
+      try {
+        await route!.handler({ params: { habitatId: "habitat-1" }, query }, {} as any);
+        throw new Error(`Expected handler to reject ${label}`);
+      } catch (err) {
+        expect(isAppError(err), label).toBe(true);
+        if (isAppError(err)) {
+          expect(err.statusCode, label).toBe(400);
+          expect(err.code, label).toBe("VALIDATION_ERROR");
+        }
+      }
+    }
+    expect(mockGetAuditSummary).not.toHaveBeenCalled();
+  });
+
+  it("forwards valid summary bounds to getAuditSummary", async () => {
+    const routes = await captureAuditExportRoutes();
+    const route = routes.find(
+      (r) => r.method === "GET" && r.path === "/habitats/:habitatId/audit/summary",
+    );
+    await route!.handler(
+      {
+        params: { habitatId: "habitat-1" },
+        query: { since: "2020-01-01T00:05:00.000Z", until: "" },
+      },
+      {} as any,
+    );
+    expect(mockGetAuditSummary).toHaveBeenCalledWith(
+      "habitat-1",
+      "2020-01-01T00:05:00.000Z",
+      "",
+    );
+  });
+
   it("rejects invalid cron expressions on POST /habitats/:habitatId/audit/schedule before calling createSchedule", async () => {
     const routes = await captureAuditExportRoutes();
     const route = routes.find(

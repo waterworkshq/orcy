@@ -118,7 +118,10 @@ export async function auditExportRoutes(fastify: FastifyInstance): Promise<void>
       _reply: FastifyReply,
     ) => {
       const parsed = summaryQuerySchema.safeParse(request.query);
-      const { since, until } = parsed.success ? parsed.data : {};
+      if (!parsed.success) {
+        throw badRequest("Invalid query", parsed.error.flatten());
+      }
+      const { since, until } = parsed.data;
 
       const summary = auditExportService.getAuditSummary(request.params.habitatId, since, until);
       return summary;
