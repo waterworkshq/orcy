@@ -54,6 +54,10 @@ const habitatPulseQuerySchema = z.object({
   isAuto: z.enum(["true", "false"]).transform((v) => v === "true").optional(),
 });
 
+const inboxPulseQuerySchema = z.object({
+  signalType: z.enum(SIGNAL_TYPES).optional(),
+});
+
 function validateIso8601(value: string | undefined): string | undefined {
   if (!value) return undefined;
   const parsed = Date.parse(value);
@@ -151,17 +155,22 @@ export async function pulseRoutes(fastify: FastifyInstance): Promise<void> {
   );
 
   fastify.get("/pulse/inbox", { config: { authPolicy: "local_actor" } }, async (request, _reply) => {
-    const query = request.query as { signalType?: string; limit?: string; offset?: string };
+    const query = request.query as { limit?: string; offset?: string };
 
     const caller = getCallerInfo(request);
     if (!caller) {
       throw unauthorized("Authentication required");
     }
 
+    const parsed = inboxPulseQuerySchema.safeParse(request.query ?? {});
+    if (!parsed.success) {
+      throw badRequest("Validation failed", parsed.error.flatten());
+    }
+
     const { limit, offset } = parsePagination(query);
 
     const result = pulseRepo.getPulsesByTarget(caller.type, caller.id, {
-      signalType: query.signalType as pulseRepo.SignalType | undefined,
+      signalType: parsed.data.signalType,
       limit,
       offset,
     });

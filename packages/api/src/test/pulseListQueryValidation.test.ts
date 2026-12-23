@@ -16,6 +16,7 @@ describe("Pulse list query validation", () => {
   let headers: Record<string, string>;
   let missionPath: string;
   let habitatPath: string;
+  let inboxPath: string;
   let taskId: string;
 
   const get = (prefix: string, path: string, query = "") =>
@@ -50,6 +51,7 @@ describe("Pulse list query validation", () => {
     taskId = createTask({ missionId: mission.id, title: "pulse-query-task", description: "", createdBy: "system" }).id;
     missionPath = `/missions/${mission.id}/pulse`;
     habitatPath = `/habitats/${habitat.id}/pulse`;
+    inboxPath = "/pulse/inbox";
     type PulseInsert = typeof pulses.$inferInsert;
     const row = (id: string, minute: number, over: Partial<PulseInsert>): PulseInsert => ({
       id, habitatId: habitat.id, fromType: "human", fromId: "u-pulse-query", subject: id, body: "",
@@ -57,8 +59,8 @@ describe("Pulse list query validation", () => {
       createdAt: new Date(Date.UTC(2026, 0, 1, 0, minute)).toISOString(), ...over,
     });
     getDb().insert(pulses).values([
-      row("p-finding", 1, { missionId: mission.id, scope: "mission", signalType: "finding", taskId }),
-      row("p-blocker-auto", 2, { missionId: mission.id, scope: "mission", signalType: "blocker", isAuto: true }),
+      row("p-finding", 1, { missionId: mission.id, scope: "mission", signalType: "finding", taskId, toType: "human", toId: "u-pulse-query" }),
+      row("p-blocker-auto", 2, { missionId: mission.id, scope: "mission", signalType: "blocker", isAuto: true, toType: "human", toId: "u-pulse-query" }),
       row("p-habitat-finding", 3, { missionId: null, scope: "habitat", signalType: "finding" }),
     ]).run();
     app = await createHttpApplication({ logger: false });
@@ -111,6 +113,21 @@ describe("Pulse list query validation", () => {
     await expectPage(missionPath, `taskId=${taskId}`, ["p-finding"], 1);
     await expectPage(missionPath, "limit=1", ["p-blocker-auto"], 2);
     await expectPage(missionPath, "limit=1&offset=1", ["p-finding"], 2);
+  });
+
+  it.each(["signalType=nope", "signalType=", "signalType=finding&signalType=blocker"])(
+    "refuses malformed signalType (%s) on the inbox and sibling list routes on both prefixes",
+    async (query) => {
+      for (const path of [missionPath, habitatPath, inboxPath]) await expectRefused(path, query);
+    },
+  );
+
+  it("returns the caller inbox for valid or omitted signalType on both prefixes, preserving target and pagination", async () => {
+    await expectPage(inboxPath, "", ["p-blocker-auto", "p-finding"], 2);
+    await expectPage(inboxPath, "signalType=finding", ["p-finding"], 1);
+    await expectPage(inboxPath, "signalType=blocker", ["p-blocker-auto"], 1);
+    await expectPage(inboxPath, "limit=1", ["p-blocker-auto"], 2);
+    await expectPage(inboxPath, "limit=1&offset=1", ["p-finding"], 2);
   });
 
   it("returns the same Habitat rows for valid filters", async () => {
