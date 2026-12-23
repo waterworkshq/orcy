@@ -88,6 +88,12 @@ export const taskWorkflowGates = sqliteTable(
     index("idx_workflow_gates_upstream").on(table.upstreamTaskId),
     index("idx_workflow_gates_satisfied").on(table.satisfied),
     index("idx_workflow_gates_type").on(table.gateType),
+    index("idx_workflow_gates_habitat_created").on(table.habitatId, table.createdAt),
+    index("idx_workflow_gates_habitat_type_satisfied").on(
+      table.habitatId,
+      table.gateType,
+      table.satisfied,
+    ),
   ],
 );
 
@@ -164,5 +170,6 @@ export const failureContexts = sqliteTable(
     index("idx_failure_contexts_task").on(table.failedTaskId),
     index("idx_failure_contexts_workflow").on(table.workflowId),
     index("idx_failure_contexts_unresolved").on(table.resolvedAt),
+    index("idx_failure_contexts_habitat_failed").on(table.habitatId, table.failedAt),
   ],
 );
