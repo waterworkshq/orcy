@@ -1173,3 +1173,132 @@ describe("subtask operations — served MCP compatibility (real agent key over s
     expect(sseTotal()).toBe(crossBefore);
   }, 60_000);
 });
+
+describe("PATCH subtask — completed-only boolean trust boundary (both prefixes)", () => {
+  let guardKey: string;
+  let guardSeq = 0;
+  const OLD_UPDATED_AT = "2020-01-01T00:00:00.000Z";
+  const row = (id: string) =>
+    getDb().select().from(taskSubtasks).where(eq(taskSubtasks.id, id)).get()!;
+
+  beforeAll(() => {
+    guardKey = agentRepo.createAgent({ name: "tsw-agent-completed-guard", type: "claude-code", domain: "fullstack", capabilities: [] }).plainApiKey;
+  });
+
+  function seedChild(completed: boolean) {
+    const owner = makeTask(teamAHabitatId, `tsw-guard-${++guardSeq}`, "tsw-seed");
+    const child = makeChild(owner, `tsw-guard-child-${guardSeq}`);
+    getDb().update(taskSubtasks).set({ completed, updatedAt: OLD_UPDATED_AT }).where(eq(taskSubtasks.id, child.id)).run();
+    return { owner, child };
+  }
+
+  const malformedCompleted: Array<[string, unknown]> = [
+    ["truthy string true", "true"], ["truthy string false", "false"], ["empty string", ""],
+    ["number zero", 0], ["number one", 1], ["number two", 2], ["null", null],
+    ["empty array", []], ["array with false", [false]], ["empty object", {}], ["object with false", { value: false }],
+  ];
+
+  it("rejects every non-boolean completed with 400 VALIDATION_ERROR before any row mutation or event", async () => {
+    for (const [label, value] of malformedCompleted) {
+      for (const prefix of PREFIXES) {
+        const tag = `${prefix} ${label}`;
+        const { owner, child } = seedChild(false);
+        const before = snapshotChild(child.id);
+        expect(row(child.id).updatedAt).toBe(OLD_UPDATED_AT);
+        const sseBefore = sseTotal();
+        const res = await wire(prefix, "PATCH", `/tasks/${owner}/subtasks/${child.id}`, {
+          agentKey: guardKey,
+          body: { completed: value, title: "should-not-write", order: 99 },
+        });
+        expect(res.status, tag).toBe(400);
+        expect(res.body.code, tag).toBe("VALIDATION_ERROR");
+        expect(snapshotChild(child.id), tag).toEqual(before);
+        expect(sseTotal(), tag).toBe(sseBefore);
+      }
+    }
+  }, 60_000);
+
+  it("keeps explicit true/false, reopen and same-value completion response and single-event behavior", async () => {
+    const transitions: Array<[string, boolean, boolean]> = [
+      ["complete", false, true], ["reopen", true, false],
+      ["same-true", true, true], ["same-false", false, false],
+    ];
+    for (const prefix of PREFIXES) {
+      for (const [label, start, value] of transitions) {
+        const tag = `${prefix} ${label}`;
+        const { owner, child } = seedChild(start);
+        const sseBefore = sseTotal();
+        const res = await wire(prefix, "PATCH", `/tasks/${owner}/subtasks/${child.id}`, {
+          agentKey: guardKey,
+          body: { completed: value },
+        });
+        expect(res.status, tag).toBe(200);
+        expect(res.body.subtask.completed, tag).toBe(value);
+        expect(row(child.id).completed, tag).toBe(value);
+        const pubs = pubsSince(sseBefore);
+        expect(pubs, tag).toHaveLength(1);
+        expect(pubs[0][0]).toBe(teamAHabitatId);
+        expect(pubs[0][1]).toMatchObject({ type: "subtask.updated", data: { taskId: owner, subtask: { id: child.id, completed: value } } });
+      }
+    }
+  }, 60_000);
+
+  it("preserves sibling coercions, unknown keys, empty bodies, ignored taskId and containment/access controls", async () => {
+    const siblingCases: Array<[string, Record<string, unknown>, Record<string, unknown>]> = [
+      ["title", { title: 123 }, { title: "123" }], ["order", { order: "7" }, { order: 7 }],
+      ["assignee", { assigneeId: assignedAgentId }, { assigneeId: assignedAgentId }], ["unknown key", { unknownKey: "ignored" }, {}], ["empty body", {}, {}],
+    ];
+    for (const prefix of PREFIXES) {
+      for (const [label, body, expected] of siblingCases) {
+        const tag = `${prefix} ${label}`;
+        const { owner, child } = seedChild(false);
+        const before = row(child.id);
+        const sseBefore = sseTotal();
+        const res = await wire(prefix, "PATCH", `/tasks/${owner}/subtasks/${child.id}`, {
+          agentKey: guardKey,
+          body,
+        });
+        expect(res.status, tag).toBe(200);
+        expect(res.body.subtask, tag).toMatchObject(expected);
+        expect(row(child.id), tag).toMatchObject({ ...before, ...expected, updatedAt: expect.any(String) });
+        expect(row(child.id).updatedAt, tag).not.toBe(OLD_UPDATED_AT);
+        expect(sseTotal(), tag).toBe(sseBefore + 1);
+      }
+
+      const { owner, child } = seedChild(false);
+      const other = makeTask(teamAHabitatId, `tsw-guard-other-${guardSeq}`, "tsw-seed");
+      const sseBefore = sseTotal();
+      const moved = await wire(prefix, "PATCH", `/tasks/${owner}/subtasks/${child.id}`, {
+        agentKey: guardKey,
+        body: { taskId: other, completed: true },
+      });
+      expect(moved.status).toBe(200);
+      expect(moved.body.subtask.taskId).toBe(owner);
+      expect(row(child.id).taskId).toBe(owner);
+      expect(childRowsFor(other)).toHaveLength(0);
+      expect(sseTotal()).toBe(sseBefore + 1);
+
+      const a = makeTask(teamAHabitatId, `tsw-guard-a-${guardSeq}`, "tsw-seed");
+      const b = makeTask(teamAHabitatId, `tsw-guard-b-${guardSeq}`, "tsw-seed");
+      const bChild = makeChild(b, `tsw-guard-b-child-${guardSeq}`);
+      const beforeB = row(bChild.id);
+      const sseBefore404 = sseTotal();
+      for (const [path, opts] of [
+        [`/tasks/${a}/subtasks/${bChild.id}`, { agentKey: guardKey, body: { completed: true } }],
+        [`/tasks/${a}/subtasks/${bChild.id}`, { agentKey: guardKey, body: { completed: "false" } }],
+        [`/tasks/${a}/subtasks/00000000-0000-4000-8000-0000000000c9`, { agentKey: guardKey, body: { completed: true } }],
+        [`/tasks/00000000-0000-4000-8000-0000000000ca/subtasks/${bChild.id}`, { agentKey: guardKey, body: { completed: true } }],
+      ] as const) {
+        expect((await wire(prefix, "PATCH", path, opts)).status).toBe(404);
+      }
+      expect(
+        (await wire(prefix, "PATCH", `/tasks/${a}/subtasks/${bChild.id}`, {
+          token: memberAdminJwt,
+          body: { completed: true },
+        })).status,
+      ).toBe(401);
+      expect(row(bChild.id)).toEqual(beforeB);
+      expect(sseTotal()).toBe(sseBefore404);
+    }
+  }, 60_000);
+});
