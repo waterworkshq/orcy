@@ -512,6 +512,13 @@
       "when": 1789021200017,
       "tag": "0096_notification_failed_retention_backfill",
       "breakpoints": true
+    },
+    {
+      "idx": 73,
+      "version": "6",
+      "when": 1789021200018,
+      "tag": "0097_habitat_gate_failure_indexes",
+      "breakpoints": true
     }
   ]
 }

@@ -35,7 +35,7 @@ const LEGACY: [string, boolean][] = [
 type Row = typeof notificationDeliveries.$inferSelect;
 const expected: Record<string, Row> = {}, eventOf: Record<string, string> = {};
 const rowsById = () => Object.fromEntries(getDb().select().from(notificationDeliveries).all().map((row) => [row.id, row] as const));
-const ledger = () => getDb().all(sql<{ hash: string; created_at: number }>`SELECT hash, created_at FROM __drizzle_migrations WHERE created_at >= ${WHEN}`);
+const ledger = () => getDb().all(sql<{ hash: string; created_at: number }>`SELECT hash, created_at FROM __drizzle_migrations WHERE created_at = ${WHEN}`);
 
 const TEMP = mkdtempSync(join(tmpdir(), "orcy-0096-"));
 let previous: string, backfilled: string;
@@ -74,6 +74,14 @@ beforeAll(async () => {
   await initDb(previous);
   // Leave the ledger the previous release wrote: nothing at or after 0096.
   getDb().run(sql`DELETE FROM __drizzle_migrations WHERE created_at >= ${WHEN}`);
+  // Drop additive indexes added by 0097 so upgrading replays 0097 cleanly.
+  for (const name of [
+    "idx_workflow_gates_habitat_created",
+    "idx_failure_contexts_habitat_failed",
+    "idx_workflow_gates_habitat_type_satisfied",
+  ]) {
+    getDb().run(sql.raw(`DROP INDEX IF EXISTS ${name}`));
+  }
   const noPolicy = habitatRepo.createHabitat({ name: "no retention policy" }).id;
   for (const [updatedAt, anchored] of LEGACY) seed(noPolicy, "failed", null, updatedAt, anchored);
   seed(noPolicy, "failed", A0, T); // an existing anchor

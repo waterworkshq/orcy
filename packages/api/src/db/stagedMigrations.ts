@@ -83,6 +83,10 @@ export const ENUM_CHECK_SUCCESSOR_COMPATIBILITY: Readonly<Record<string, "compat
   // Only backfills clear_after on failed deliveries that predate the anchor;
   // deferred rows stay unanchored and unswept, as before the backfill existed.
   "0096_notification_failed_retention_backfill": "compatible",
+  // Index-only additive migration on existing task_workflow_gates and
+  // failure_contexts columns; if deferred behind 0090, reads keep their prior
+  // plans and results and no runtime consumer requires the indexes.
+  "0097_habitat_gate_failure_indexes": "compatible",
 };
 
 const ENUM_CHECK_SCHEMA_VERSION = "0089";
