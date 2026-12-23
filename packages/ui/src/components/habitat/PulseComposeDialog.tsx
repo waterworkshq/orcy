@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Dialog,
@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { api } from '../../api/index.js';
 import { queryKeys } from '../../lib/queryKeys.js';
+import { notify } from '../../lib/toast.js';
 import type { SignalType, PostPulseInput } from '../../types/index.js';
 
 const SIGNAL_OPTIONS: Array<{ type: SignalType; label: string; icon: LucideIcon; color: string }> = [
@@ -51,26 +52,42 @@ export function PulseComposeDialog({ missionId, open, onClose }: PulseComposeDia
   const [signalType, setSignalType] = useState<SignalType>('finding');
   const [subject, setSubject] = useState('');
   const [body, setBody] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  // Each open starts a session. A settlement only touches the composer when the
+  // request came from the session still on screen; otherwise a failure is toasted.
+  const sessionRef = React.useRef(0);
+  const openRef = React.useRef(open);
+  const [, countSession] = React.useReducer((n: number) => n + 1, 0);
 
-  useEffect(() => {
+  React.useLayoutEffect(() => {
+    openRef.current = open;
     if (open) {
+      sessionRef.current += 1;
+      countSession();
       setSignalType('finding');
       setSubject('');
       setBody('');
+      setError(null);
     }
+    return () => {
+      openRef.current = false;
+    };
   }, [open]);
 
-  const [error, setError] = useState<string | null>(null);
+  const isOnScreen = (session: number) => session === sessionRef.current && openRef.current;
 
   const mutation = useMutation({
-    mutationFn: (input: PostPulseInput) => api.pulse.post(missionId, input),
-    onSuccess: () => {
-      setError(null);
+    mutationFn: ({ input }: { input: PostPulseInput; session: number }) => api.pulse.post(missionId, input),
+    onSuccess: (_data, { session }) => {
       queryClient.invalidateQueries({ queryKey: queryKeys.pulse.byMission(missionId) });
-      onClose();
+      if (isOnScreen(session)) {
+        setError(null);
+        onClose();
+      }
     },
-    onError: (err: Error) => {
-      setError(err.message || 'Failed to post signal');
+    onError: (err: Error, { session }) => {
+      if (isOnScreen(session)) setError(err.message || 'Failed to post signal');
+      else notify.error('An earlier Mission signal failed to post.');
     },
   });
 
@@ -78,14 +95,18 @@ export function PulseComposeDialog({ missionId, open, onClose }: PulseComposeDia
     e.preventDefault();
     if (!subject.trim()) return;
     mutation.mutate({
-      signalType,
-      subject: subject.trim(),
-      body: body.trim() || undefined,
+      input: {
+        signalType,
+        subject: subject.trim(),
+        body: body.trim() || undefined,
+      },
+      session: sessionRef.current,
     });
   }
 
   const selectedOption = SIGNAL_OPTIONS.find((o) => o.type === signalType)!;
   const SelectedIcon = selectedOption.icon;
+  const ownPending = mutation.isPending && mutation.variables?.session === sessionRef.current;
 
   return (
     <Dialog open={open} onClose={onClose}>
@@ -167,11 +188,16 @@ export function PulseComposeDialog({ missionId, open, onClose }: PulseComposeDia
           </DialogContent>
 
           <DialogFooter className="mt-4">
+            {mutation.isPending && !ownPending && (
+              <span className="mr-auto self-center text-[11px] text-[var(--on-surface-variant)]">
+                Posting an earlier signal...
+              </span>
+            )}
             <Button
               type="button"
               variant="ghost"
               onClick={onClose}
-              disabled={mutation.isPending}
+              disabled={ownPending}
             >
               Cancel
             </Button>
@@ -179,7 +205,7 @@ export function PulseComposeDialog({ missionId, open, onClose }: PulseComposeDia
               type="submit"
               disabled={!subject.trim() || mutation.isPending}
             >
-              {mutation.isPending ? (
+              {ownPending ? (
                 <>
                   <Loader2 className="h-4 w-4 mr-2 animate-spin" />
                   Posting...

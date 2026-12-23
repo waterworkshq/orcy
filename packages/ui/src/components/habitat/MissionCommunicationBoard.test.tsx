@@ -1,20 +1,25 @@
 import React from "react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, cleanup, waitFor, fireEvent } from "@testing-library/react";
+import { render, screen, cleanup, waitFor, fireEvent, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import "@testing-library/jest-dom/vitest";
 import { MissionCommunicationBoard } from "./MissionCommunicationBoard.js";
 import type { MissionComment, Pulse } from "../../types/index.js";
 
 const listByMission = vi.fn();
+const postPulse = vi.fn();
 const listComments = vi.fn();
 const createComment = vi.fn();
 const me = vi.fn();
+const notifyError = vi.fn();
 
 vi.mock("../../api/index.js", () => ({
   api: {
     auth: { me: (...args: unknown[]) => me(...args) },
-    pulse: { listByMission: (...args: unknown[]) => listByMission(...args) },
+    pulse: {
+      listByMission: (...args: unknown[]) => listByMission(...args),
+      post: (...args: unknown[]) => postPulse(...args),
+    },
     missionComments: {
       list: (...args: unknown[]) => listComments(...args),
       create: (...args: unknown[]) => createComment(...args),
@@ -24,9 +29,11 @@ vi.mock("../../api/index.js", () => ({
   },
 }));
 
-vi.mock("./PulseComposeDialog.js", () => ({
-  PulseComposeDialog: ({ open }: { open: boolean }) =>
-    open ? <div data-testid="pulse-compose-dialog" /> : null,
+vi.mock("../../lib/toast.js", () => ({
+  notify: {
+    success: vi.fn(), warning: vi.fn(), info: vi.fn(), promise: vi.fn(),
+    error: (...args: unknown[]) => notifyError(...args),
+  },
 }));
 
 vi.mock("./PulseSignalCard.js", () => ({
@@ -94,6 +101,7 @@ describe("MissionCommunicationBoard", () => {
     createComment.mockResolvedValue({
       comment: comment({ id: "c2", createdAt: "2026-08-13T13:00:00.000Z", content: "new note" }),
     });
+    postPulse.mockReset().mockResolvedValue({});
   });
 
   afterEach(() => {
@@ -195,6 +203,185 @@ describe("MissionCommunicationBoard", () => {
 
     fireEvent.click(retryBtn);
     expect(await screen.findByText("retry succeeded")).toBeInTheDocument();
+  });
+
+  describe("Pulse composer session attribution", () => {
+    function deferred<T>() {
+      let resolve!: (v: T) => void;
+      let reject!: (e: unknown) => void;
+      const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+      return { promise, resolve, reject };
+    }
+
+    const EARLIER_TOAST = "An earlier Mission signal failed to post.";
+    const EARLIER_NOTICE = "Posting an earlier signal...";
+    const subjectInput = () => screen.getByPlaceholderText("Signal subject...");
+    const submitButton = () => screen.getByRole("button", { name: "Post Finding" });
+    const openComposer = () => fireEvent.click(screen.getByRole("button", { name: "Post Signal" }));
+    const closeComposer = () => fireEvent.keyDown(document, { key: "Escape" });
+    const reopenWithDraft = (draft: string) => {
+      openComposer();
+      fireEvent.change(subjectInput(), { target: { value: draft } });
+    };
+
+    async function submitWhilePending(subject: string) {
+      await screen.findByText("retry failed");
+      openComposer();
+      fireEvent.change(subjectInput(), { target: { value: subject } });
+      fireEvent.click(submitButton());
+      await screen.findByText("Posting...");
+      expect(screen.queryByText(EARLIER_NOTICE)).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
+      expect(postPulse).toHaveBeenLastCalledWith("m1", { signalType: "finding", subject, body: undefined });
+    }
+
+    async function startEarlierPost() {
+      const view = renderBoard();
+      const earlier = deferred<unknown>();
+      postPulse.mockReturnValue(earlier.promise);
+      await submitWhilePending("Old subject");
+      return { ...view, earlier };
+    }
+
+    it.each([
+      ["without reopening", false],
+      ["after reopening with a new draft", true],
+    ])("toasts once and shows no inline error when an earlier post fails after the composer closes %s", async (_, reopen) => {
+      const { earlier } = await startEarlierPost();
+      closeComposer();
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      const commentBox = screen.getByPlaceholderText(/comment/i);
+      fireEvent.change(commentBox, { target: { value: "unrelated note" } });
+      if (reopen) reopenWithDraft("New draft");
+      earlier.reject(new Error("boom from earlier post"));
+      await waitFor(() => expect(notifyError).toHaveBeenCalledTimes(1));
+      if (!reopen) {
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+        reopenWithDraft("Later draft");
+      }
+      expect(notifyError.mock.calls).toEqual([[EARLIER_TOAST]]);
+      expect(screen.queryByText("boom from earlier post")).not.toBeInTheDocument();
+      expect(screen.queryByText(EARLIER_NOTICE)).not.toBeInTheDocument();
+      expect(subjectInput()).toHaveValue(reopen ? "New draft" : "Later draft");
+      expect(submitButton()).toBeEnabled();
+      expect(commentBox).toHaveValue("unrelated note");
+      expect(screen.getByText("retry failed")).toBeInTheDocument();
+    });
+
+    it.each([
+      ["without reopening", false],
+      ["after reopening with a new draft", true],
+    ])("refreshes the Pulse list and raises no toast when an earlier post succeeds after the composer closes %s", async (_, reopen) => {
+      const { earlier } = await startEarlierPost();
+      closeComposer();
+      if (reopen) reopenWithDraft("New draft");
+      earlier.resolve({});
+      await waitFor(() => expect(listByMission).toHaveBeenCalledTimes(2));
+      expect(notifyError).not.toHaveBeenCalled();
+      expect(screen.getByText("retry failed")).toBeInTheDocument();
+      if (!reopen) {
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+        return;
+      }
+      expect(subjectInput()).toHaveValue("New draft");
+      expect(screen.queryByText(EARLIER_NOTICE)).not.toBeInTheDocument();
+      expect(submitButton()).toBeEnabled();
+    });
+
+    it("tells a reopened composer that an earlier signal is still posting without presenting it as its own, and sends no second request", async () => {
+      await startEarlierPost();
+      fireEvent.change(subjectInput(), { target: { value: "" } });
+      closeComposer();
+      openComposer();
+      expect(screen.queryByText("Posting...")).not.toBeInTheDocument();
+      expect(screen.getByText(EARLIER_NOTICE)).toBeInTheDocument();
+      expect(subjectInput()).toHaveValue("");
+      fireEvent.change(subjectInput(), { target: { value: "New draft" } });
+      expect(submitButton()).toBeDisabled();
+      fireEvent.click(submitButton());
+      expect(postPulse).toHaveBeenCalledTimes(1);
+      expect(subjectInput()).toHaveValue("New draft");
+    });
+
+    it.each([
+      ["Cancel", () => fireEvent.click(screen.getByRole("button", { name: "Cancel" }))],
+      ["Escape", closeComposer],
+    ])("closes a reopened composer by %s while an earlier request is pending, without sending a second request", async (_, dismiss) => {
+      await startEarlierPost();
+      closeComposer();
+      reopenWithDraft("New draft");
+      expect(subjectInput()).toHaveValue("New draft");
+      dismiss();
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(postPulse).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps its own failed post inline with the draft and no toast, then closes on a successful second post", async () => {
+      renderBoard();
+      const first = deferred<unknown>();
+      postPulse.mockReturnValueOnce(first.promise);
+      await submitWhilePending("Keep me");
+      first.reject(new Error("could not post"));
+      expect(await screen.findByText("could not post")).toBeInTheDocument();
+      expect(subjectInput()).toHaveValue("Keep me");
+      expect(submitButton()).toBeEnabled();
+      fireEvent.click(submitButton());
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      await waitFor(() => expect(listByMission).toHaveBeenCalledTimes(2));
+      expect(notifyError).not.toHaveBeenCalled();
+    });
+
+    it("starts the next session with the default signal, an empty draft and no error from the closed session", async () => {
+      renderBoard();
+      postPulse.mockRejectedValueOnce(new Error("stale failure"));
+      openComposer();
+      fireEvent.click(within(screen.getByRole("dialog", { name: "Post Signal" })).getByRole("button", { name: "Blocker" }));
+      fireEvent.change(subjectInput(), { target: { value: "Sent and failed" } });
+      fireEvent.click(screen.getByRole("button", { name: "Post Blocker" }));
+      expect(await screen.findByText("stale failure")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      openComposer();
+      expect(screen.queryByText("stale failure")).not.toBeInTheDocument();
+      expect(subjectInput()).toHaveValue("");
+      expect(submitButton()).toBeDisabled();
+    });
+
+    it.each([
+      [false, 2],
+      [true, 1],
+    ])("attributes each of two sequential failures to its own request (second composer left open: %s)", async (secondOpen, toasts) => {
+      renderBoard();
+      const first = deferred<unknown>();
+      postPulse.mockReturnValueOnce(first.promise);
+      await submitWhilePending("First");
+      closeComposer();
+      first.reject(new Error("first failed"));
+      await waitFor(() => expect(notifyError).toHaveBeenCalledTimes(1));
+      const second = deferred<unknown>();
+      postPulse.mockReturnValueOnce(second.promise);
+      await submitWhilePending("Second");
+      if (!secondOpen) closeComposer();
+      second.reject(new Error("second failed"));
+      if (secondOpen) {
+        expect(await screen.findByText("second failed")).toBeInTheDocument();
+        expect(subjectInput()).toHaveValue("Second");
+      }
+      await waitFor(() => expect(notifyError).toHaveBeenCalledTimes(toasts));
+      expect(notifyError.mock.calls).toEqual(Array.from({ length: toasts }, () => [EARLIER_TOAST]));
+      expect(screen.queryByText("first failed")).not.toBeInTheDocument();
+    });
+
+    it.each([
+      ["closed", false],
+      ["open", true],
+    ])("toasts once and does not crash when a post fails after the board unmounts with its composer %s", async (_, composerOpen) => {
+      const { earlier, unmount } = await startEarlierPost();
+      if (!composerOpen) closeComposer();
+      unmount();
+      earlier.reject(new Error("boom after unmount"));
+      await waitFor(() => expect(notifyError).toHaveBeenCalledTimes(1));
+      expect(notifyError.mock.calls).toEqual([[EARLIER_TOAST]]);
+    });
   });
 });
 
