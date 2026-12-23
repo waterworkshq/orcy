@@ -2697,7 +2697,7 @@ rm -f packages/api/orcy-dev.db packages/api/orcy-dev.db-wal packages/api/orcy-de
 corepack pnpm dev
 ```
 
-For an installed instance, stop the API first (`orcy serve stop`, or `systemctl --user stop orcy-api`), then delete `~/.orcy/orcy.db` together with `~/.orcy/orcy.db-wal` and `~/.orcy/orcy.db-shm` — or, when `DB_PATH` is configured, the file at `DB_PATH` together with its exact `-wal` and `-shm` sidecars. The same whole-database data-loss warning applies. Restart with `orcy serve start` or `systemctl --user start orcy-api`. For production deployments, follow [DEPLOYMENT.md](./DEPLOYMENT.md) instead.
+For an installed instance, stop the API first (`orcy serve stop` for a detached `orcy serve` process (Ctrl-C in its terminal for a foreground one), or `systemctl --user stop orcy-api`), then delete `~/.orcy/orcy.db` together with `~/.orcy/orcy.db-wal` and `~/.orcy/orcy.db-shm` — or, when `DB_PATH` is configured, the file at `DB_PATH` together with its exact `-wal` and `-shm` sidecars. The same whole-database data-loss warning applies. Restart with `orcy serve start` or `systemctl --user start orcy-api`. For production deployments, follow [DEPLOYMENT.md](./DEPLOYMENT.md) instead.
 
 ### Monitoring Database Size
 

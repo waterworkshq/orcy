@@ -1214,6 +1214,12 @@ describe('Documentation validation', () => {
     const installedStops = ['orcy serve stop', 'systemctl --user stop orcy-api'];
     const installedRestarts = ['orcy serve start', 'systemctl --user start orcy-api'];
 
+    it('installed reset procedures distinguish detached and foreground serve', () => {
+      const qualification = '`orcy serve stop` for a detached `orcy serve` process (Ctrl-C in its terminal for a foreground one)';
+      const dbStartup = sectionBetween(troubleshooting, '### Database startup issues', '## SSE');
+      for (const section of [resetFaq, dbStartup, databaseReset]) expect(section).toContain(qualification);
+    });
+
     it.each([
       'docker compose down',
       'docker-compose down',
