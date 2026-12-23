@@ -107,10 +107,13 @@ export async function registerErrorHandler(fastify: FastifyInstance): Promise<vo
         "Range not satisfiable",
       );
 
-      // Copied as written, never built here: a 416 that lacks it still gets
-      // the JSON envelope.
+      // Copied as written, never built here. A 416 that lacks it still gets
+      // the JSON envelope, and so does one whose value could not legally be
+      // a header: copying it would throw and lose the envelope.
       const contentRange = (error as { headers?: Record<string, unknown> }).headers?.["Content-Range"];
-      if (typeof contentRange === "string") reply.header("Content-Range", contentRange);
+      if (typeof contentRange === "string" && !/[\r\n\0]/.test(contentRange)) {
+        reply.header("Content-Range", contentRange);
+      }
       reply.status(416).send({
         error: "Range Not Satisfiable",
         code: ErrorCodes.RANGE_NOT_SATISFIABLE,

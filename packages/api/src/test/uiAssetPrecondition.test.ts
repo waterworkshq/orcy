@@ -30,15 +30,9 @@ let records: LogRecord[];
 let uiDir: string;
 let priorUiPath: string | undefined;
 
-beforeAll(async () => {
-  uiDir = await mkdtemp(path.join(tmpdir(), "ui-asset-precondition-"));
-  await writeFile(path.join(uiDir, "index.html"), INDEX, "utf8");
-  await writeFile(path.join(uiDir, "asset.txt"), ASSET, "utf8");
-  await mkdir(path.join(uiDir, "assets"));
-  await writeFile(path.join(uiDir, "assets", "app.js"), NESTED, "utf8");
-
-  records = [];
-  const stream = new Writable({
+/** A pino stream whose lines land in `records`. */
+const capturingStream = () =>
+  new Writable({
     write(chunk, _encoding, done) {
       records.push(
         ...String(chunk)
@@ -50,9 +44,17 @@ beforeAll(async () => {
     },
   });
 
+beforeAll(async () => {
+  uiDir = await mkdtemp(path.join(tmpdir(), "ui-asset-precondition-"));
+  await writeFile(path.join(uiDir, "index.html"), INDEX, "utf8");
+  await writeFile(path.join(uiDir, "asset.txt"), ASSET, "utf8");
+  await mkdir(path.join(uiDir, "assets"));
+  await writeFile(path.join(uiDir, "assets", "app.js"), NESTED, "utf8");
+
+  records = [];
   priorUiPath = process.env.ORCY_UI_PATH;
   process.env.ORCY_UI_PATH = uiDir;
-  app = await createHttpApplication({ logger: { level: "info", stream } });
+  app = await createHttpApplication({ logger: { level: "info", stream: capturingStream() } });
   await app.installPluginRoutes([]);
   await app.finalize();
 });
@@ -179,8 +181,8 @@ describe("answers beside the handled precondition", () => {
   });
 
   it("leaves other framework-origin errors on the unhandled path (no general 4xx policy)", async () => {
-    // A body that is not valid JSON is the framework's own 400. Only the
-    // file-serving layer's 412 and 416 are handled above; every other
+    // A body that is not valid JSON is the framework's own 400 (#1165). Only
+    // the file-serving layer's 412 and 416 are handled above; every other
     // framework-origin 4xx keeps the generic 500.
     const res = await app.inject({
       method: "POST",
@@ -196,25 +198,37 @@ describe("answers beside the handled precondition", () => {
 
 /** What a 416 from anywhere but the file-serving layer might carry. */
 const OTHER_416S = [
-  ["a string Content-Range", { "Content-Range": "bytes */9" }, "bytes */9"],
+  ["a well-formed string Content-Range", { "Content-Range": "bytes */9" }, "bytes */9"],
+  // HTTP tolerates whitespace around a field value, so only the three
+  // characters below stop the copy; no stricter shape is required.
+  ["a Content-Range with surrounding whitespace", { "Content-Range": " bytes */9 " }, " bytes */9 "],
   ["no headers", undefined, undefined],
   ["null headers", null, undefined],
   ["a numeric Content-Range", { "Content-Range": 9 }, undefined],
   ["a string where the headers go", "bytes */9", undefined],
+  // No code in the workspace produces these; each would make Fastify throw
+  // on the copy, and the answer would fall back to its default envelope.
+  ["a Content-Range with a carriage return", { "Content-Range": "bytes */9\rX-Injected: 1" }, undefined],
+  ["a Content-Range with a line feed", { "Content-Range": "bytes */9\nX-Injected: 1" }, undefined],
+  ["a Content-Range with a NUL", { "Content-Range": "bytes */9\u0000" }, undefined],
 ] as const;
 
 describe("a 416 the file-serving layer did not produce", () => {
-  it.each(OTHER_416S)("answers it with the envelope, copying the Content-Range only for %s", async (_case, headers, expected) => {
-    const bare = Fastify({ logger: false });
+  it.each(OTHER_416S)("answers it with the envelope and one warn record, copying the Content-Range only for %s", async (_case, headers, expected) => {
+    const bare = Fastify({ logger: { level: "info", stream: capturingStream() } });
     await registerErrorHandler(bare);
     bare.get("/elsewhere", async () => {
       throw Object.assign(new Error("Range Not Satisfiable"), { statusCode: 416, headers });
     });
+    records.length = 0;
 
     const res = await bare.inject({ method: "GET", url: "/elsewhere" });
     expect(res.statusCode).toBe(416);
     expect(res.json()).toEqual({ error: "Range Not Satisfiable", code: "RANGE_NOT_SATISFIABLE" });
     expect(res.headers["content-range"]).toBe(expected);
+    expect(res.headers["x-injected"]).toBeUndefined();
+    expect(records.filter((r) => r.level === 40)).toMatchObject([{ code: "RANGE_NOT_SATISFIABLE", path: "/elsewhere" }]);
+    expect(records.filter((r) => r.level >= 50)).toEqual([]);
     await bare.close();
   });
 });
