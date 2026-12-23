@@ -1129,7 +1129,7 @@ dependency graph) must read `GET /habitats/:id` instead.
 |-------|------|---------|-------------|
 | `status` | enum | — | Filter by mission status: `not_started`, `in_progress`, `review`, `done`, `failed` |
 | `priority` | enum | — | Filter: `low`, `medium`, `high`, `critical` |
-| `isArchived` | boolean | false | Filter to return either only active (false) or archived (true) missions. By default this is false on habitat views but can be overridden. |
+| `isArchived` | enum (`"true"` / `"false"`) | false | Filter to return either only active (`"false"`) or archived (`"true"`) missions. Only the canonical strings `"true"` and `"false"` are accepted; any other value returns `400 VALIDATION_ERROR`. Omitted defaults to `"false"`. |
 | `limit` | integer | 20 | Results per page (1-100) |
 | `offset` | integer | 0 | Skip results |
 
