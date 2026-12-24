@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useState } from 'react';
 import { Activity, TrendingUp, TrendingDown, AlertTriangle, CheckCircle, Clock, Users, Shield } from 'lucide-react';
 import { useHabitatHealth } from '../../lib/useHabitatData.js';
 
@@ -39,9 +39,8 @@ export function HealthScoreWidget({ habitatId }: HealthScoreWidgetProps) {
   // Click-scoped: keeps the unavailable Retry mounted (disabled) during a retry fetch, when TanStack clears `error`.
   const [retryingFirst, setRetryingFirst] = useState(false);
   const [prevHabitatId, setPrevHabitatId] = useState(habitatId);
-  const retryGenerationRef = useRef(0);
-  if (prevHabitatId !== habitatId) { setPrevHabitatId(habitatId); setRetryingFirst(false); retryGenerationRef.current += 1; }
-  const retryFirst = () => { if (retryingFirst) return; const generation = ++retryGenerationRef.current; setRetryingFirst(true); void refetch().finally(() => { if (retryGenerationRef.current === generation) setRetryingFirst(false); }); };
+  if (prevHabitatId !== habitatId) { setPrevHabitatId(habitatId); setRetryingFirst(false); }
+  const retryFirst = () => { if (retryingFirst) return; setRetryingFirst(true); void refetch().finally(() => setRetryingFirst(false)); };
 
   if (loading && !retryingFirst) {
     return (

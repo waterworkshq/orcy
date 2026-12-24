@@ -58,9 +58,8 @@ export function HabitatPulsePanel({ habitatId }: HabitatPulsePanelProps) {
 
   const queryIdentity = `${habitatId}|${activeTypes.join(",")}|${hideAuto}|${showExperience}`;
   const [prevQueryIdentity, setPrevQueryIdentity] = useState(queryIdentity);
-  const retryGenerationRef = React.useRef(0);
-  if (prevQueryIdentity !== queryIdentity) { setPrevQueryIdentity(queryIdentity); setRetryingFirst(false); retryGenerationRef.current += 1; }
-  const retryFirst = () => { if (retryingFirst) return; const generation = ++retryGenerationRef.current; setRetryingFirst(true); void refetch().finally(() => { if (retryGenerationRef.current === generation) setRetryingFirst(false); }); };
+  if (prevQueryIdentity !== queryIdentity) { setPrevQueryIdentity(queryIdentity); setRetryingFirst(false); }
+  const retryFirst = () => { if (retryingFirst) return; setRetryingFirst(true); void refetch().finally(() => setRetryingFirst(false)); };
 
   const toggleType = useCallback((type: SignalType) => {
     setActiveTypes((prev) =>
