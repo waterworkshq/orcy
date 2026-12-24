@@ -369,6 +369,19 @@ async function handleManifestImportRequest(
           existingHabitatSnapshot: pipelineResult.existingHabitatSnapshot,
         };
         prepareResult = { outcome: "prepared", prepared };
+      } else if (pipelineResult.outcome === "rejected") {
+        // No lease is held here (the publication kernel claims it), so the
+        // reservation is left as it is: answered with the refusal, a later
+        // retry can still complete it once preflight passes again.
+        prepareResult = {
+          outcome: "rejected_preflight",
+          errors: pipelineResult.errors.map((err) => ({
+            field: err.fieldPath && err.fieldPath.length > 0 ? err.fieldPath.join(".") : err.domain,
+            code: err.kind,
+            message: err.message,
+          })),
+          importAttemptId: attempt.id,
+        };
       }
     }
   }

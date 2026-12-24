@@ -708,6 +708,33 @@ describe("legacy retry of an expired publication lease through the registered ro
     expect(storedAttempt(id)).toEqual(stuck);
   });
 
+  it("answers a refused resumed preflight with its errors and leaves the reservation as it is", async () => {
+    const raw = await exportV2(taskSourceHabitat("Refused source"));
+    const target = sourceHabitat("Refused target");
+    // A replacement of a full export fails the linked-domain preflight guard. The
+    // reservation stands for one that an earlier build admitted before its publisher stalled.
+    const id = seedBaseAttempt(raw, { identity: "content", mode: "replacement", targetHabitatId: target, state: "publishing" });
+    const stuck = storedAttempt(id);
+    const before = durableCounts();
+    vi.setSystemTime(new Date(Date.now() + LEASE_EXPIRY_MS));
+
+    const refused = await importLegacy(raw, { target });
+
+    expect(refused.statusCode, refused.body).toBe(422);
+    expect(refused.json()).toEqual({
+      outcome: "rejected_preflight",
+      importAttemptId: id,
+      errors: [
+        { field: "domains.subtasks.disposition", code: "incompatible_disposition", message: expect.any(String) },
+        { field: "domains.dependencies.disposition", code: "incompatible_disposition", message: expect.any(String) },
+      ],
+    });
+    expect(refused.json()).not.toHaveProperty("attempt");
+    // No lease is held while preflight re-runs, so nothing is written.
+    expect(storedAttempt(id)).toEqual(stuck);
+    expect(durableCounts()).toEqual(before);
+  });
+
   it("fences the stalled publisher before and after a retry takes over its lease", async () => {
     const sourceId = taskSourceHabitat("Fenced source");
     const raw = await exportV2(sourceId);
