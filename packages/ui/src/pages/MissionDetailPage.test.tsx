@@ -1,7 +1,8 @@
 import React from "react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, cleanup, waitFor, fireEvent, within } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
+import { queryKeys } from "../lib/queryKeys.js";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MissionDetailPage } from "./MissionDetailPage.js";
 import { ApiError } from "../api/transport.js";
@@ -1237,5 +1238,91 @@ describe("MissionDetailPage Add Task", () => {
     const dialog = await openForm();
     expect(dialog).toBeTruthy();
     await waitFor(() => expect(mockListTemplates).toHaveBeenCalled());
+  });
+
+  it.each(["done", "failed"] as const)(
+    "hides Add Task for a non-archived %s Mission",
+    async (status) => {
+      // Positive control: button shows on an in-progress Mission, so the
+      // terminal absence below cannot pass vacuously (RED on base).
+      const { unmount } = renderWithProviders();
+      expect(await screen.findByRole("button", { name: "Add Task" })).toBeTruthy();
+      unmount();
+
+      mockFeatureDetails.mockResolvedValue({
+        mission: makeMission({ id: "feat-123", status, isArchived: false }),
+        tasks: [],
+        events: [],
+        progress: { completed: 0, total: 0, percentage: 0, byStatus: {} },
+        dependencies: { dependsOn: [], blocks: [] },
+      });
+      renderWithProviders();
+      await waitFor(() => expect(screen.getByText("Test Feature")).toBeTruthy());
+      expect(screen.queryByRole("button", { name: "Add Task" })).toBeNull();
+      // Edit button accessible name carries the pencil icon glyph.
+      expect(screen.getByRole("button", { name: /Edit/ })).toBeTruthy();
+      expect(mockPublishTask).not.toHaveBeenCalled();
+    },
+  );
+
+  it("closes the open form when the route Mission id changes", async () => {
+    function RouteJump() {
+      const nav = useNavigate();
+      return <button onClick={() => nav("/missions/feat-456")}>jump</button>;
+    }
+    mockFeatureDetails.mockImplementation((mid: string) =>
+      Promise.resolve({
+        mission: makeMission({ id: mid }),
+        tasks: [],
+        events: [],
+        progress: { completed: 0, total: 0, percentage: 0, byStatus: {} },
+        dependencies: { dependsOn: [], blocks: [] },
+      }),
+    );
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/missions/feat-123"]}>
+          <Routes>
+            <Route
+              path="/missions/:id"
+              element={
+                <>
+                  <RouteJump />
+                  <MissionDetailPage />
+                </>
+              }
+            />
+            <Route path="/habitats/:habitatId" element={<div>Board Page</div>} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    await openForm();
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "jump" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(mockPublishTask).not.toHaveBeenCalled();
+    await waitFor(() => expect(mockFeatureDetails).toHaveBeenCalledWith("feat-456", expect.any(AbortSignal)));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("unmounts the open form when the Mission becomes archived", async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderWithProviders("/missions/feat-123", { queryClient: qc });
+    await openForm();
+    expect(screen.getByRole("dialog")).toBeTruthy();
+
+    mockFeatureDetails.mockResolvedValue({
+      mission: makeMission({ id: "feat-123", isArchived: true }),
+      tasks: [],
+      events: [],
+      progress: { completed: 0, total: 0, percentage: 0, byStatus: {} },
+      dependencies: { dependsOn: [], blocks: [] },
+    });
+    await qc.invalidateQueries({ queryKey: queryKeys.missions.details("feat-123") });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(mockPublishTask).not.toHaveBeenCalled();
   });
 });
