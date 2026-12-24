@@ -168,4 +168,26 @@ describe("SSE event registry", () => {
       }),
     );
   });
+
+  it("webhook.delivery_failed toasts the bounded reason and endpoint id, never the URL", () => {
+    const bounded: SSEEvent = {
+      type: "webhook.delivery_failed",
+      data: { habitatId: "h1", endpointId: "ep-1", error: "HTTP 401" },
+    };
+    expect(getSSENotification(bounded, makeState(), "u1")).toEqual({
+      toast: { level: "warning", message: "Webhook delivery failed: HTTP 401 (endpoint ep-1)" },
+    });
+
+    // A frame that still carried the URL (a pre-minimization server) must not
+    // put any part of it on screen.
+    const leaked = {
+      ...bounded,
+      data: { ...bounded.data, endpointUrl: "https://user:pw@secret-host.invalid/hook?token=SECRETQUERY" },
+    } as unknown as SSEEvent;
+    const message = getSSENotification(leaked, makeState(), "u1")?.toast?.message ?? "";
+    expect(message).toBe("Webhook delivery failed: HTTP 401 (endpoint ep-1)");
+    for (const part of ["secret-host.invalid", "SECRETQUERY", "https://", "user:pw", "endpointUrl"]) {
+      expect(message).not.toContain(part);
+    }
+  });
 });

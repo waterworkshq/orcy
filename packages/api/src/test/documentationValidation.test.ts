@@ -581,7 +581,7 @@ describe('Documentation validation', () => {
       'anomaly.detected': ['type', 'severity', 'message', 'data', 'habitatId', 'detectedAt'],
       'scheduled_task.executed': ['scheduleId', 'missionId?'],
       'code_evidence.updated': ['targetType', 'targetId', 'evidenceLinkId', 'changeKind'],
-      'webhook.delivery_failed': ['habitatId', 'endpointId', 'endpointUrl', 'error'],
+      'webhook.delivery_failed': ['habitatId', 'endpointId', 'error'],
       // The wiki and presence publishers cast to `SSEEvent`, so the compiler
       // cannot tie their payloads to the declaration; their call sites are pinned.
       'wiki_page_created': ['pageId', 'habitatId', 'title', 'status', 'parentId'],
@@ -606,7 +606,7 @@ describe('Documentation validation', () => {
       ['code_evidence.updated', 'packages/api/src/routes/codeEvidence/taskRoutes.ts', 'data: {\n          targetType: "task",\n          targetId: task.id,\n          evidenceLinkId: "",\n          changeKind: "verified",\n        }'],
       ['code_evidence.updated', 'packages/api/src/routes/codeEvidence/missionRoutes.ts', 'data: {\n          targetType: "mission",\n          targetId: mission.id,\n          evidenceLinkId: "",\n          changeKind: "not_applicable",\n        }'],
       ['code_evidence.updated', 'packages/api/src/routes/codeEvidence/missionRoutes.ts', 'data: {\n          targetType: "mission",\n          targetId: mission.id,\n          evidenceLinkId: "",\n          changeKind: "verified",\n        }'],
-      ['webhook.delivery_failed', 'packages/api/src/services/compactRemoteWebhookDispatcher.ts', 'data: {\n        habitatId,\n        endpointId: endpoint.id,\n        endpointUrl: endpoint.url,\n        error,\n      }'],
+      ['webhook.delivery_failed', 'packages/api/src/services/compactRemoteWebhookDispatcher.ts', 'data: {\n        habitatId,\n        endpointId,\n        error,\n      }'],
       ['wiki_page_created', WIKI, '"wiki_page_created", {\n    pageId: page.id,\n    habitatId: page.habitatId,\n    title: page.title,\n    status: page.status,\n    parentId: page.parentId,\n  }'],
       ['wiki_page_updated', WIKI, '"wiki_page_updated", {\n    pageId: updated.id,\n    habitatId: updated.habitatId,\n    title: updated.title,\n    versionNumber: updated.currentVersionNumber,\n    status: updated.status,\n  }', 2],
       ['wiki_page_deleted', WIKI, '"wiki_page_deleted", {\n    pageId: page.id,\n    habitatId: page.habitatId,\n    parentId: page.parentId,\n  }'],
