@@ -275,6 +275,7 @@ test('rejects non-TTY use without the flag, empty stdin, unknown flags, and miss
     { args: ['--password-stdin', 'admin'], input: '', stderr: [/New password is required\./] },
     { args: ['--password-stdin', 'admin'], input: '\n', stderr: [/New password is required\./] },
     { args: ['--password-stdin', 'admin'], input: '\r\n', stderr: [/New password is required\./] },
+    { args: ['--password-stdin', 'admin'], input: `${'x'.repeat(1025)}\n`, stderr: [/too long/i] },
     { args: ['--bogus', 'admin'], input: '', stderr: [/Unknown option/i] },
     { args: ['admin', '--unknown'], input: '', stderr: [/Unknown option/i] },
     { args: ['--', 'admin'], input: '', stderr: [/interactive terminal/i, /--password-stdin/] },
@@ -363,6 +364,24 @@ test('interactive TTY ignores escape sequences and control keys instead of appen
   }
 });
 
+test('interactive TTY backspace removes a whole astral character', { timeout: 30000 }, () => {
+  const c = makeCase();
+  try {
+    const secret = 'ttyAstral6';
+    const before = readState(c.dbPath);
+    const result = runPty({ args: ['admin'], input: `😀\x7f${secret}\n` }, c.env);
+    assert.equal(result.timed_out, false, result.master);
+    assert.equal(result.exit, 0, result.master);
+    assert.match(result.master, /New password:/);
+    assert.equal(result.master.includes(secret), false);
+    const after = readState(c.dbPath);
+    assert.notEqual(after.user.passwordHash, before.user.passwordHash);
+    assert.equal(bcrypt.compareSync(secret, after.user.passwordHash), true);
+  } finally {
+    c.cleanup();
+  }
+});
+
 test('interactive TTY empty, short, and interrupted input fail safely without creating a database', { timeout: 60000 }, () => {
   const freshRows = [
     { args: ['admin'], input: '\n', error: /New password is required\./ },
@@ -370,6 +389,7 @@ test('interactive TTY empty, short, and interrupted input fail safely without cr
     { args: ['admin'], input: 'partialSecret12\x03', error: /New password is required\./, secret: 'partialSecret12' },
     { args: ['admin'], signal: true, error: /New password is required\./ },
     { args: ['admin'], signal: 'SIGTERM', error: /New password is required\./ },
+    { args: ['admin'], input: `${'y'.repeat(1025)}\n`, error: /too long/i },
   ];
   for (const row of freshRows) {
     const c = makeCase({ seeded: false });

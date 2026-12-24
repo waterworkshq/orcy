@@ -55,7 +55,7 @@ For a noninteractive session, pass `--password-stdin` (before or after the usern
 printf '%s\n' "$NEW_PASSWORD" | DB_PATH=packages/api/orcy-dev.db pnpm db:reset-password -- --password-stdin alice
 ```
 
-Passing the new password as a second command argument is no longer accepted: it exits non-zero and creates no database. Empty, cancelled, or interrupted input fails with `New password is required.` and also leaves the database untouched.
+Passing the new password as a second command argument is no longer accepted: it exits non-zero and creates no database. Empty, cancelled, or interrupted input fails with `New password is required.` and also leaves the database untouched. The new password must be between 4 and 1024 characters.
 
 ### File Storage & Uploads
 

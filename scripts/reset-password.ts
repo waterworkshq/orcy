@@ -1,9 +1,11 @@
-import { createInterface, emitKeypressEvents } from 'node:readline';
+import { emitKeypressEvents } from 'node:readline';
 import { initDb, getDb } from '../packages/api/src/db/index.js';
 import { resetPassword } from '../packages/api/src/lib/reset-password.js';
 
+const MAX_PASSWORD_LENGTH = 1024;
 const PASSWORD_REQUIRED = 'New password is required.';
 const PASSWORD_TOO_SHORT = 'New password must be at least 4 characters.';
+const PASSWORD_TOO_LONG = `New password is too long (maximum ${MAX_PASSWORD_LENGTH} characters).`;
 const POSITIONAL_REFUSAL =
   'Passwords must not be passed as command arguments. Pass only the username and supply the password via the interactive prompt or --password-stdin.';
 const NO_TTY =
@@ -41,26 +43,85 @@ function parseArgs(args: string[]): ParsedArgs {
 
 function readLineFromStdin(): Promise<string> {
   return new Promise((resolve, reject) => {
-    const rl = createInterface({ input: process.stdin, terminal: false });
+    let buffer = '';
     let settled = false;
 
-    rl.once('line', (line) => {
-      if (settled) return;
-      settled = true;
-      rl.close();
-      process.stdin.pause();
-      process.stdin.destroy();
-      resolve(line.replace(/\r$/, ''));
-    });
+    const cleanup = (): void => {
+      process.stdin.removeListener('data', onData);
+      process.stdin.removeListener('end', onEnd);
+      process.stdin.removeListener('error', onError);
+      try {
+        process.stdin.pause();
+      } catch {
+        // Ignore cleanup errors so settlement still runs.
+      }
+      try {
+        process.stdin.destroy();
+      } catch {
+        // Ignore cleanup errors so settlement still runs.
+      }
+    };
 
-    rl.once('close', () => {
+    const settle = (error: Error | null, line?: string): void => {
       if (settled) return;
       settled = true;
-      rl.close();
-      process.stdin.pause();
-      reject(new Error(PASSWORD_REQUIRED));
-    });
+      cleanup();
+      if (error) reject(error);
+      else resolve(line ?? '');
+    };
+
+    const onData = (chunk: string): void => {
+      if (settled) return;
+      const newlineIndex = chunk.indexOf('\n');
+      if (newlineIndex === -1) {
+        if (buffer.length + chunk.length > MAX_PASSWORD_LENGTH) {
+          settle(new Error(PASSWORD_TOO_LONG));
+          return;
+        }
+        buffer += chunk;
+        return;
+      }
+      if (buffer.length + newlineIndex > MAX_PASSWORD_LENGTH) {
+        settle(new Error(PASSWORD_TOO_LONG));
+        return;
+      }
+      settle(null, (buffer + chunk.slice(0, newlineIndex)).replace(/\r$/, ''));
+    };
+
+    const onEnd = (): void => {
+      if (settled) return;
+      if (buffer.length > MAX_PASSWORD_LENGTH) {
+        settle(new Error(PASSWORD_TOO_LONG));
+      } else if (buffer.length > 0) {
+        settle(null, buffer.replace(/\r$/, ''));
+      } else {
+        settle(new Error(PASSWORD_REQUIRED));
+      }
+    };
+
+    const onError = (): void => settle(new Error(PASSWORD_REQUIRED));
+
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data', onData);
+    process.stdin.once('end', onEnd);
+    process.stdin.once('error', onError);
+    process.stdin.resume();
   });
+}
+
+function isPrintableKeyText(str: string): boolean {
+  return [...str].every((ch) => {
+    const code = ch.codePointAt(0) ?? 0;
+    return code >= 0x20 && (code < 0x7f || code > 0x9f);
+  });
+}
+
+function safely(action: () => void): void {
+  try {
+    action();
+  } catch {
+    // Ignore cleanup errors so settlement still runs.
+  }
 }
 
 function promptHiddenPassword(): Promise<string> {
@@ -79,18 +140,18 @@ function promptHiddenPassword(): Promise<string> {
     const finish = (error: Error | null, secret?: string): void => {
       if (settled) return;
       settled = true;
-      input.removeListener('keypress', onKeypress);
-      input.removeListener('end', onEnd);
-      process.removeListener('SIGINT', onSignal);
-      process.removeListener('SIGTERM', onSignal);
-      output.write('\n');
       try {
-        input.setRawMode(wasRaw);
+        safely(() => input.removeListener('keypress', onKeypress));
+        safely(() => input.removeListener('end', onEnd));
+        safely(() => process.removeListener('SIGINT', onSignal));
+        safely(() => process.removeListener('SIGTERM', onSignal));
+        safely(() => output.write('\n'));
+        safely(() => input.setRawMode(wasRaw));
+        safely(() => input.pause());
       } finally {
-        input.pause();
+        if (error) reject(error);
+        else resolve(secret ?? '');
       }
-      if (error) reject(error);
-      else resolve(secret ?? '');
     };
 
     const onKeypress = (str: string, key?: { name?: string; ctrl?: boolean; meta?: boolean }): void => {
@@ -108,10 +169,14 @@ function promptHiddenPassword(): Promise<string> {
         return;
       }
       if (name === 'backspace') {
-        value = value.slice(0, -1);
+        value = Array.from(value).slice(0, -1).join('');
         return;
       }
-      if (str && !key?.ctrl && !key?.meta && !str.startsWith('\x1b') && ![...str].some((ch) => ch < ' ' || ch === '\x7f')) {
+      if (str && !key?.ctrl && !key?.meta && !str.startsWith('\x1b') && isPrintableKeyText(str)) {
+        if (value.length + str.length > MAX_PASSWORD_LENGTH) {
+          finish(new Error(PASSWORD_TOO_LONG));
+          return;
+        }
         value += str;
       }
     };
