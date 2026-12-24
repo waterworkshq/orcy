@@ -431,8 +431,9 @@ interface CanonicalLookup {
  * - `ingestSignal` rows (`pulse`/`task_event`/`comment`) keyed `cluster_key` on
  *   `subject`, which is stored verbatim (`subject` is the comment's truncated
  *   source subject — its exact grouping text).
- * - `manual` contribution rows retain the full insight in `summary`; without
- *   `summary`, only an untruncated (no trailing `"..."`) `subject` proves it.
+ * - `manual` contribution rows retain the full insight in `summary` whenever
+ *   `summary` is non-NULL (proving identity even when `cleanSkillText` is `""`);
+ *   without `summary`, only an untruncated (no trailing `"..."`) `subject` proves it.
  */
 function retainedCanonicalIdentity(row: {
   sourceType: string;
@@ -440,8 +441,9 @@ function retainedCanonicalIdentity(row: {
   summary: string | null;
 }): string | null {
   if (row.sourceType === "manual") {
-    if (row.summary != null && row.summary !== "") return cleanSkillText(row.summary) || null;
+    if (row.summary != null) return cleanSkillText(row.summary);
     if (row.subject.endsWith("...")) return null;
+    return cleanSkillText(row.subject);
   }
   return cleanSkillText(row.subject) || null;
 }
@@ -469,11 +471,7 @@ function findCanonicalMatch(
     .get();
   if (exact) return exact;
 
-  const keys = [
-    ...new Set(
-      [lookup.clusterKey, ...(lookup.legacyClusterKeys ?? [])].filter((k) => k.length > 0),
-    ),
-  ];
+  const keys = [...new Set([lookup.clusterKey, ...(lookup.legacyClusterKeys ?? [])])];
   if (keys.length === 0) return null;
   const candidates = tx
     .select()
@@ -643,6 +641,7 @@ export function incrementCanonicalTaskSuccess(
   return getDb().transaction(
     (tx) => {
       for (const candidate of candidates) {
+        if (!candidate.canonicalIdentity) continue;
         const existing = findCanonicalMatch(tx, { habitatId, ...candidate });
         if (!existing) continue;
         const now = new Date().toISOString();

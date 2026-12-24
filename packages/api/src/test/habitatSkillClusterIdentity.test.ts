@@ -386,6 +386,30 @@ describe.each(["sql.js", "better-sqlite3"] as const)("Skill canonical identity o
     expect(allRows(habitatId)).toHaveLength(2);
   });
 
+  it("never credits a punctuation-only canonical row on task success", () => {
+    const manual = contributeSignal(habitatId, { insight: "!!!" })!;
+    ingestFromTaskSuccess({ habitatId, taskTitle: "!!!", taskId: "task-punct-1" });
+    expect(skillRepo.getSignalById(manual.id)!.successfulTasks).toBe(0);
+    expect(allRows(habitatId)).toHaveLength(1);
+  });
+
+  it("reinforces a legacy punctuation-only row whose retained summary proves canonical identity", () => {
+    const legacy = seedLegacy(habitatId, {
+      clusterKey: "",
+      subject: "!!!",
+      summary: "!!!",
+      sourceType: "manual",
+    });
+    const repeated = contributeSignal(habitatId, { insight: "!!!" })!;
+    expect(repeated.id).toBe(legacy.id);
+    const stored = getDb().all(
+      sql`SELECT canonical_identity FROM habitat_skill_signals WHERE id = ${legacy.id}`,
+    ) as { canonical_identity: string | null }[];
+    expect(stored[0]?.canonical_identity).toBe("");
+    expect(skillRepo.getSignalById(legacy.id)!.frequency).toBe(2);
+    expect(allRows(habitatId)).toHaveLength(1);
+  });
+
   it("AC2 merges cross-source submissions with identical canonical identity into one row", () => {
     contributeSignal(habitatId, { insight: TEXT_A, skillCategory: "convention" });
     ingestFromPulse({
