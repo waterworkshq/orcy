@@ -889,6 +889,15 @@ describe("webhook delivery failure signal — minimized contract", () => {
     ["cause ENETUNREACH", "transport_error", () => networkError("ENETUNREACH"), "fetch failed"],
     // The request deadline: a top-level TimeoutError with no cause at all.
     ["top-level TimeoutError", "timeout", () => new DOMException("The operation was aborted due to timeout", "TimeoutError"), "The operation was aborted due to timeout"],
+    // A recognized value at one level must not be masked by a generic one at
+    // the other: both levels are tested, in either direction.
+    ["generic cause masking a top-level TimeoutError", "timeout", () => Object.assign(
+      new DOMException("The operation was aborted due to timeout", "TimeoutError"), { cause: { name: "Error", code: "EUNKNOWN" } },
+    ), "The operation was aborted due to timeout"],
+    ["generic wrapper masking a top-level ECONNREFUSED", "connection_refused", () => Object.assign(
+      new TypeError("fetch failed"), { name: "Error", code: "ECONNREFUSED", cause: { name: "Error", code: "EUNKNOWN" } },
+    ), "fetch failed"],
+    ["cause ERR_CERT_AUTHORITY_INVALID", "tls_error", () => networkError("ERR_CERT_AUTHORITY_INVALID"), "fetch failed"],
   ] as const)("case 3 — transport failure %s publishes %s", async (_label, token, rejection, ledgerMessage) => {
     const { habitat, endpoint, input, received } = setupDispatch();
     fetchMock.mockRejectedValue(rejection());

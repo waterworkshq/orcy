@@ -230,6 +230,7 @@ const DNS_CODES = new Set(["ENOTFOUND", "EAI_AGAIN", "EAI_NONAME"]);
 const TLS_CODES = new Set([
   "UNABLE_TO_VERIFY_LEAF_SIGNATURE", "CERT_HAS_EXPIRED", "DEPTH_ZERO_SELF_SIGNED_CERT", "SELF_SIGNED_CERT_IN_CHAIN",
   "UNABLE_TO_GET_ISSUER_CERT", "UNABLE_TO_GET_ISSUER_CERT_LOCALLY", "CERT_UNTRUSTED", "CERT_SIGNATURE_FAILURE",
+  "ERR_CERT_AUTHORITY_INVALID",
 ]);
 
 /**
@@ -240,6 +241,9 @@ const TLS_CODES = new Set([
  * Reads only the error's cause CODE and name — never its message, which can
  * repeat the endpoint's full URL, credentials included. Anything unrecognized
  * collapses to `transport_error`, so no unclassified text can be published.
+ *
+ * Both the wrapped cause and the error itself are tested: a generic value at
+ * one level must not mask a recognized one at the other.
  */
 function classifyWebhookFailureToken(err: unknown): string {
   if (err instanceof UrlRejectedError) return "url_rejected";
@@ -247,13 +251,14 @@ function classifyWebhookFailureToken(err: unknown): string {
   const cause = record && record.cause !== null && typeof record.cause === "object"
     ? (record.cause as Record<string, unknown>)
     : null;
-  const code = [cause?.code, record?.code].find((value): value is string => typeof value === "string") ?? "";
-  const name = [cause?.name, record?.name].find((value): value is string => typeof value === "string") ?? "";
-  if (TIMEOUT_CODES.has(code) || name === "TimeoutError") return "timeout";
-  if (DNS_CODES.has(code)) return "dns_error";
-  if (code === "ECONNREFUSED") return "connection_refused";
-  if (code === "ECONNRESET") return "connection_reset";
-  if (code.startsWith("ERR_TLS_") || code.startsWith("ERR_SSL_") || TLS_CODES.has(code)) return "tls_error";
+  const strings = (...values: unknown[]): string[] => values.filter((value): value is string => typeof value === "string");
+  const codes = strings(cause?.code, record?.code);
+  const names = strings(cause?.name, record?.name);
+  if (codes.some((code) => TIMEOUT_CODES.has(code)) || names.includes("TimeoutError")) return "timeout";
+  if (codes.some((code) => DNS_CODES.has(code))) return "dns_error";
+  if (codes.includes("ECONNREFUSED")) return "connection_refused";
+  if (codes.includes("ECONNRESET")) return "connection_reset";
+  if (codes.some((code) => code.startsWith("ERR_TLS_") || code.startsWith("ERR_SSL_") || TLS_CODES.has(code))) return "tls_error";
   return "transport_error";
 }
 
