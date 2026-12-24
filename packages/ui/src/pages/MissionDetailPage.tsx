@@ -312,9 +312,9 @@ export function MissionDetailPage() {
           <MissionHeader mission={feature} onEdit={() => { setEditPresentation((p) => p + 1); setEditOpen(true); }} />
 
           {/* ponytail: criteria/link display lives here, not in MissionHeader, so the shared header stays unchanged; move it there if a second caller needs it. */}
-          {(feature.acceptanceCriteria.trim() || (externalLinksData?.externalLinks?.length ?? 0) > 0) && (
+          {((feature.acceptanceCriteria ?? "").trim() || (externalLinksData?.externalLinks?.length ?? 0) > 0) && (
             <div className="px-6 py-4 border-b border-[var(--outline-variant)] space-y-3">
-              {!!feature.acceptanceCriteria.trim() && (
+              {!!(feature.acceptanceCriteria ?? "").trim() && (
                 <div>
                   <h2 className="text-xs font-semibold text-[var(--on-surface-variant)] uppercase tracking-wider">
                     Acceptance Criteria

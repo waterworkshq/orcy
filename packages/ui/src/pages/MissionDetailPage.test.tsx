@@ -726,6 +726,24 @@ describe("MissionDetailPage", () => {
     expect(screen.queryByText("Mission Context")).toBeNull();
   });
 
+  it("does not crash or show criteria when acceptanceCriteria is null", async () => {
+    const feature = makeMission({ id: "feat-123", acceptanceCriteria: null as unknown as string });
+    mockFeatureDetails.mockResolvedValue({
+      mission: feature,
+      tasks: [],
+      events: [],
+      progress: { completed: 0, total: 0, percentage: 0, byStatus: {} },
+      dependencies: { dependsOn: [], blocks: [] },
+    });
+
+    renderWithProviders();
+
+    await waitFor(() => {
+      expect(screen.getByText("Test Feature")).toBeTruthy();
+    });
+    expect(screen.queryByText("Acceptance Criteria")).toBeNull();
+  });
+
   it("hides acceptance criteria when empty", async () => {
     const feature = makeMission({ id: "feat-123", acceptanceCriteria: "" });
     mockFeatureDetails.mockResolvedValue({
