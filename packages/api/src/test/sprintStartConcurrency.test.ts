@@ -44,8 +44,7 @@ describe('concurrent sprint starts', () => {
       children.forEach(child => child.send('probe'));
       const blocked = await Promise.all(probes);
       for (const [index, result] of blocked.entries()) {
-        expect(result).toMatchObject({ outcome: 'error', code: 'REPOSITORY_ERROR', operation: 'transaction',
-          entityId: [one.id, two.id][index], causeCode: 'SQLITE_BUSY', reads: 0, starts: 0 });
+        expect(result).toMatchObject({ outcome: 'error', status: 503, code: 'SERVICE_UNAVAILABLE', reads: 0, starts: 0 });
       }
       lock.exec('COMMIT');
       const results = children.map(child => next(child, 'result'));

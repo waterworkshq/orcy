@@ -26,8 +26,9 @@ process.on('message', command => {
       startSprint(process.argv[3]);
       process.send({ type: 'probe', outcome: 'started', reads, starts });
     } catch (error) {
-      process.send({ type: 'probe', outcome: 'error', code: error.code, operation: error.operation,
-        entityId: error.entityId, causeCode: error.cause?.code, reads, starts });
+      process.send({ type: 'probe', outcome: 'error', status: error.statusCode, message: error.message,
+        code: error.code, operation: error.operation, entityId: error.entityId,
+        causeCode: error.cause?.code, reads, starts });
     }
     db.run(sql`PRAGMA busy_timeout = 5000`);
     return;
