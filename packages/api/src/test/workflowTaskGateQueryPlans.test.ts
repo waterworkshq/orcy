@@ -167,4 +167,17 @@ describe.each(["sql.js", "better-sqlite3"] as const)("task-scoped workflow gate 
       expect.soft(plan.details.some((d) => d.includes("EXISTS USING COVERING INDEX idx_workflow_gates_downstream_satisfied (downstream_task_id=? AND satisfied=?)")), plan.details.join(" | ")).toBe(true);
     }
   });
+
+  it("uses the recovery task-led composite index for handleRedemptionIfNeeded", () => {
+    const plans = capturePlans(() => {
+      emitTransition(fixture.recoveryId, "completed", fixture.habitatId, { actorType: "system", actorId: "plan-check" });
+    }).filter((p) => p.text.includes('"failure_contexts"') && p.text.includes('"recovery_task_id"') && p.text.trimStart().startsWith("select"));
+    expect(plans).toHaveLength(1);
+    expect(
+      plans[0].details.some((d) =>
+        d.includes("idx_failure_contexts_recovery_resolved (recovery_task_id=? AND resolved_at=?)"),
+      ),
+      plans[0].details.join(" | "),
+    ).toBe(true);
+  });
 });

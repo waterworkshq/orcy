@@ -177,5 +177,6 @@ export const failureContexts = sqliteTable(
     index("idx_failure_contexts_workflow").on(table.workflowId),
     index("idx_failure_contexts_unresolved").on(table.resolvedAt),
     index("idx_failure_contexts_habitat_failed").on(table.habitatId, table.failedAt),
+    index("idx_failure_contexts_recovery_resolved").on(table.recoveryTaskId, table.resolvedAt),
   ],
 );
