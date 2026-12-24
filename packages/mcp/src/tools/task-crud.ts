@@ -151,11 +151,15 @@ const TASK_INPUTS = {
     is: (v: unknown) =>
       Array.isArray(v) && v.every((capability) => typeof capability === "string"),
   },
-  version: { null: "invalid", accepted: "a number", is: (v: unknown) => typeof v === "number" },
+  version: {
+    null: "invalid",
+    accepted: "an integer",
+    is: (v: unknown) => typeof v === "number" && Number.isInteger(v),
+  },
   estimatedMinutes: {
     null: "clear",
-    accepted: "a number or null (null clears it)",
-    is: (v: unknown) => typeof v === "number",
+    accepted: "a positive integer or null (null clears it)",
+    is: (v: unknown) => typeof v === "number" && Number.isInteger(v) && v >= 1,
   },
   result: { null: "invalid", accepted: "a string", is: (v: unknown) => typeof v === "string" },
   reviewNote: { null: "omitted", accepted: "a string", is: (v: unknown) => typeof v === "string" },

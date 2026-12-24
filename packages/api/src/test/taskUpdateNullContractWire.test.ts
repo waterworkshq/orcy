@@ -181,11 +181,25 @@ describe("task update null contract — real wire no-mutation controls", () => {
     { field: "description", accepted: "a string" },
     { field: "priority", accepted: "one of low, medium, high, critical" },
     { field: "requiredCapabilities", accepted: "an array of strings (use [] to clear)" },
-    { field: "version", accepted: "a number" },
+    { field: "version", accepted: "an integer" },
     { field: "result", accepted: "a string" },
   ])("$field: null is refused before any request, no row/version/event", async ({ field, accepted }) => {
     const result = await refused(`invalid-${field}`, { [field]: null }, `${field} must be ${accepted}`, "Nothing was updated");
     expect(toolText(result)).not.toContain("Cannot read properties of null");
+  });
+
+  it.each([
+    { field: "version", value: 1.5, accepted: "an integer" },
+    { field: "estimatedMinutes", value: 0, accepted: "a positive integer or null (null clears it)" },
+    { field: "estimatedMinutes", value: -5, accepted: "a positive integer or null (null clears it)" },
+    { field: "estimatedMinutes", value: 1.5, accepted: "a positive integer or null (null clears it)" },
+  ])("$field: $value beside a Subtask operation is refused before any request, child and task untouched", async ({ field, value, accepted }) => {
+    await refused(
+      `invalid-numeric-${field}-${value}`,
+      ({ kid }) => ({ subtaskId: kid, subtaskTitle: "Renamed", [field]: value }),
+      `${field} must be ${accepted}`,
+      "Nothing was updated",
+    );
   });
 
   it.each([

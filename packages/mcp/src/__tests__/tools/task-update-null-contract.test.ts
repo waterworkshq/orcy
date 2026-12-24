@@ -59,12 +59,24 @@ describe("task update null contract — registered dispatch", () => {
     { field: "description", accepted: "a string" },
     { field: "priority", accepted: "one of low, medium, high, critical" },
     { field: "requiredCapabilities", accepted: "an array of strings (use [] to clear)" },
-    { field: "version", accepted: "a number" },
+    { field: "version", accepted: "an integer" },
     { field: "result", accepted: "a string" },
   ] as const;
 
   it.each(INVALID)("$field: null is invalid before any client call with a field-specific message", async ({ field, accepted }) => {
     const { client, raw, text } = await update({ [field]: null });
+    expect(raw.isError).toBe(true);
+    expect(text).toContain(`${field} must be ${accepted}. Nothing was updated`);
+    expectNoClientCalls(client);
+  });
+
+  it.each([
+    { field: "version", value: 1.5, accepted: "an integer" },
+    { field: "estimatedMinutes", value: 0, accepted: "a positive integer or null (null clears it)" },
+    { field: "estimatedMinutes", value: -5, accepted: "a positive integer or null (null clears it)" },
+    { field: "estimatedMinutes", value: 1.5, accepted: "a positive integer or null (null clears it)" },
+  ])("$field: $value is invalid even beside a Subtask operation before any client call", async ({ field, value, accepted }) => {
+    const { client, raw, text } = await update({ subtaskId: "sub-1", subtaskTitle: "Renamed", [field]: value });
     expect(raw.isError).toBe(true);
     expect(text).toContain(`${field} must be ${accepted}. Nothing was updated`);
     expectNoClientCalls(client);
@@ -240,7 +252,7 @@ describe("task update null contract — composition and no-change precedence", (
 
   it.each([
     { label: "title: null", fields: { status: "done", title: null }, error: "title must be a string" },
-    { label: "version: null", fields: { status: "done", version: null }, error: "version must be a number" },
+    { label: "version: null", fields: { status: "done", version: null }, error: "version must be an integer" },
     { label: "result: null", fields: { status: "submitted", result: null }, error: "result must be a string" },
     { label: "requiredCapabilities: null", fields: { status: "done", requiredCapabilities: null }, error: "requiredCapabilities must be an array of strings" },
   ])("field-specific invalid refusal precedes status composition: $label", async ({ fields, error }) => {
