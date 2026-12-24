@@ -17,7 +17,7 @@ This project has two distinct workflows that share no state — different ports,
 |---|---|---|
 | API port | `3000` | `4000` (configurable) |
 | UI | `5173` (Vite dev server, proxies to API) | Served by API at `/app/` |
-| Database | `packages/api/orcy-dev.db` (repo-local) | `~/.orcy/orcy.db` |
+| Database | `packages/api/orcy-dev.db` (repo-local, shared by dev API and `pnpm db:seed`) | `~/.orcy/orcy.db` |
 | Runtime | `tsx watch` (source, hot-reload) | `node dist/` via systemd |
 | Setup | `pnpm setup && pnpm dev` | `orcy-install` (or `install.sh`) |
 
@@ -260,7 +260,7 @@ pnpm dev
 
 - API with hot-reload: **<http://127.0.0.1:3000>**
 - UI dev server (proxies `/api` to API): **<http://localhost:5173>**
-- Database: `packages/api/orcy-dev.db` (repo-local, separate from production; `pnpm db:seed` writes a separate `orcy-dev.db` at the repository root)
+- Database: `packages/api/orcy-dev.db` (repo-local, canonical for the development API and `pnpm db:seed`, separate from production)
 
 ### Individual commands
 
@@ -268,7 +268,7 @@ pnpm dev
 pnpm dev:api            # API only (port 3000, tsx watch)
 pnpm dev:ui             # UI only (port 5173, Vite dev server)
 pnpm dev:cli            # CLI from source
-pnpm db:seed            # Write sample data to ./orcy-dev.db at the repository root (not the API's database)
+pnpm db:seed            # Write sample data to canonical packages/api/orcy-dev.db (the same file the dev API reads)
 ```
 
 ---
@@ -281,7 +281,7 @@ pnpm db:seed            # Write sample data to ./orcy-dev.db at the repository r
 |----------|-------------|--------------|-------------|
 | `PORT` | `3000` | `4000` | HTTP server port |
 | `HOST` | `127.0.0.1` | `127.0.0.1` | Bind address |
-| `DB_PATH` | `./orcy-dev.db` | `~/.orcy/orcy.db` | SQLite database path |
+| `DB_PATH` | `packages/api/orcy-dev.db` (absolute via `scripts/dev-db-path.mjs`) | `~/.orcy/orcy.db` | SQLite database path |
 | `JWT_SECRET` | — | — | JWT signing key (required in production) |
 | `ORCY_REGISTRATION_TOKEN` | — | — | Token for agent registration (required in production) |
 | `ORCY_API_URL` | `http://localhost:3000` | `http://localhost:4000` | Public URL for webhooks |
@@ -510,7 +510,7 @@ orcy admin list-webhooks <habitatId> --as <username>                 # List webh
 pnpm db:seed
 ```
 
-A repository script, run from the root of a source checkout. It creates a sample board "Sprint 24" with 10 tasks across domains and 2 agents in `orcy-dev.db` at the repository root. That is neither the installed database (`~/.orcy/orcy.db`) nor the one the development API opens (`packages/api/orcy-dev.db`).
+A repository script, run from the root of a source checkout with `pnpm db:seed` (or from `packages/api` with `pnpm db:seed`). It creates a sample board "Sprint 24" with 10 tasks across domains and 2 agents in `packages/api/orcy-dev.db`, the same canonical development database the development API opens (resolved via `scripts/dev-db-path.mjs`, never `~/.orcy/orcy.db`). Existing legacy data at the repository root `orcy-dev.db` is migrated when the canonical main file is absent: the legacy database is written with SQLite `VACUUM INTO` to a temporary sibling file and atomically linked into a fresh standalone canonical file only after completion (folding committed WAL data in; stale orphan canonical `-wal`/`-shm` sidecars are removed first; an existing canonical file is never overwritten), and legacy files are removed only after the snapshot succeeds; when both main files exist, the canonical file is kept untouched and the legacy root files are left in place with a notice naming the legacy file as an unused leftover. A second run against an already-seeded database fails closed before writing because it already contains seeded agents, leaving every table unchanged; concurrent seed runs are serialized by a SQLite file lock (`<db>.lock.db`) so the second run refuses after the first commits; reset the development database first for a fresh seed.
 
 ## Troubleshooting
 
