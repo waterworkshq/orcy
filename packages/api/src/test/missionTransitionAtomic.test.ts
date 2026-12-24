@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fork, type ChildProcess } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { eq, sql } from "drizzle-orm";
 import { closeDb, getDb, initDb, initTestDb } from "../db/index.js";
@@ -12,14 +13,17 @@ import * as missionRepo from "../repositories/mission.js";
 import * as taskRepo from "../repositories/task.js";
 import * as agentRepo from "../repositories/agent.js";
 import { sseBroadcaster } from "../sse/broadcaster.js";
-import { autoAdvanceMissionColumn, recalculateMissionStatus } from "../services/missionService.js";
+import {
+  autoAdvanceMissionColumn,
+  recalculateMissionStatus,
+  reconcileCommittedMissionTransition,
+} from "../services/missionService.js";
 import { claimTask, startTask } from "../services/tasks/task-lifecycle.js";
 import { cloneTask } from "../services/tasks/task-crud.js";
 import { emitTransition } from "../services/tasks/transition-emitter.js";
 import { batchOperateTasks } from "../services/tasks/task-batch.js";
 import { updateTaskFixtureForTests } from "./helpers/taskFixtures.js";
 
-const SCRATCH_TMP = "/home/vikas/.cache/orcy-round-20/lane-901/tmp";
 const TIMEOUT = 60_000;
 const MISSION_SSE = new Set(["mission.status_changed", "mission.moved", "mission.progress"]);
 const realPublish = sseBroadcaster.publish.bind(sseBroadcaster);
@@ -203,13 +207,12 @@ for (const driver of ["sql.js", "better-sqlite3"] as const) {
     };
 
     beforeEach(async () => {
-      mkdirSync(SCRATCH_TMP, { recursive: true });
       stops = [];
       installPublishSpy();
       if (driver === "sql.js") {
         await initTestDb();
       } else {
-        tempDir = mkdtempSync(join(SCRATCH_TMP, "901-native-"));
+        tempDir = mkdtempSync(join(tmpdir(), "orcy-901-native-"));
         await initDb(join(tempDir, "test.sqlite"));
       }
     }, TIMEOUT);
@@ -382,6 +385,18 @@ for (const driver of ["sql.js", "better-sqlite3"] as const) {
       expect(wNoop.published).toEqual(["mission.progress"]);
       expect(wNoop.delivered.map((e) => e.type)).toEqual(["mission.progress"]);
 
+      // Non-null caller hint never fabricates history when committed status already matches derived status.
+      wNoop.reset();
+      const rHint = reconcileCommittedMissionTransition(
+        m2.id,
+        { fromStatus: "done", toStatus: "in_progress" },
+        { actorType: "agent", actorId: fx.agentId },
+      );
+      expect(rHint).toMatchObject({ statusChanged: false, columnChanged: false });
+      expect(snapshotMission(m2.id)).toEqual(beforeNoop);
+      expect(wNoop.published).toEqual(["mission.progress"]);
+      expect(snapshotMission(m2.id).events.filter((e) => e.action === "status_changed")).toEqual([]);
+
       const m3 = seedMission(fx, fx.colIds[0], "StaleMove");
       const staleSnap = missionRepo.getMissionById(m3.id)!;
       missionRepo.moveMission(m3.id, fx.colIds[2], staleSnap.version);
@@ -426,8 +441,7 @@ describe("Mission transition cross-process write lock (better-sqlite3, child_pro
   });
 
   it("serializes BEGIN IMMEDIATE behind a concurrent process writer and commits on the child's fresh version", async () => {
-    mkdirSync(SCRATCH_TMP, { recursive: true });
-    tempDir = mkdtempSync(join(SCRATCH_TMP, "901-fork-"));
+    tempDir = mkdtempSync(join(tmpdir(), "orcy-901-fork-"));
     const dbPath = join(tempDir, "lock.sqlite");
     await initDb(dbPath);
 
