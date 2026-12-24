@@ -91,6 +91,10 @@ export const ENUM_CHECK_SUCCESSOR_COMPATIBILITY: Readonly<Record<string, "compat
   // deferred behind 0090, reads keep their prior plans and results and no
   // runtime consumer requires the indexes.
   "0098_task_gate_indexes": "compatible",
+  // Index-only additive migration on existing failure_contexts columns; if
+  // deferred behind 0090, handleRedemptionIfNeeded keeps its prior plan and
+  // results and no runtime consumer requires the index.
+  "0099_failure_context_recovery_index": "compatible",
 };
 
 const ENUM_CHECK_SCHEMA_VERSION = "0089";

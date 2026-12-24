@@ -2078,7 +2078,7 @@ Structured failure bundle captured when a task fails (`failed`, `rejected`, or `
 | `resolution_kind` | TEXT | | How the failure was resolved. `redeemed` = recovery task succeeded, downstream gates fired. (Drizzle enum + application validation, no SQL CHECK) |
 | `source_event_id` | TEXT | DEFAULT NULL | Per-event capture key (migration 0079): the causal failed Task Event row id. Capture is conditional (only when the frozen on-fail gate set carries the durable satisfied-stamp — a distinct failure event does not unconditionally produce a context row); the partial unique (`WHERE source_event_id IS NOT NULL`) makes capture at-most-once per event — same-event replay hits the unique. NULL on pre-0079 contexts. |
 
-**Indexes:** `idx_failure_contexts_task(failed_task_id)`, `idx_failure_contexts_workflow(workflow_id)`, `idx_failure_contexts_unresolved(resolved_at)`, `idx_failure_contexts_habitat_failed(habitat_id, failed_at)`, `idx_failure_contexts_source_event(source_event_id) WHERE source_event_id IS NOT NULL` (partial unique)
+**Indexes:** `idx_failure_contexts_task(failed_task_id)`, `idx_failure_contexts_workflow(workflow_id)`, `idx_failure_contexts_unresolved(resolved_at)`, `idx_failure_contexts_habitat_failed(habitat_id, failed_at)`, `idx_failure_contexts_recovery_resolved(recovery_task_id, resolved_at)`, `idx_failure_contexts_source_event(source_event_id) WHERE source_event_id IS NOT NULL` (partial unique)
 
 #### `task_recovery_handoffs`
 
@@ -3143,6 +3143,7 @@ entries are:
 | `0096` | `0096_notification_failed_retention_backfill.sql` | One-time data backfill, no schema change: every `notification_deliveries` row that is `failed` with a NULL `clear_after` and whose `updated_at` is exactly the `toISOString()` spelling `YYYY-MM-DDTHH:MM:SS.sssZ` gets `clear_after = updated_at`, which on a row that is still failed is its terminal-failure time. The match requires both that fixed shape and length and a `strftime` round trip, so impossible dates that SQLite's date parser rolls forward (such as `2023-02-29` or `24:00:00`) are excluded. No other column, status, anchor or row is written, and no instant is taken from `created_at` or events. **Operator note:** a failed row whose `updated_at` has another spelling — the space-separated `datetime('now')` form, a malformed value, or literal default text — keeps its NULL anchor, is never selected by the scheduled sweep, and still leaves admin clearance as its removal path. A newly anchored row clears at the first daily sweep that falls `failed_clear_after_days` or later after its failure time, so a Habitat holding more than 100 eligible failed deliveries drains at the sweep's existing bound of 100 per Habitat per daily run. A Habitat with no retention policy or with `failed_clear_after_days` set to 0 sweeps nothing, exactly as before. |
 | `0097` | `0097_habitat_gate_failure_indexes.sql` | Habitat-led composite indexes on raw columns, index-only (no table, column, writer, or stored timestamp change): adds `idx_workflow_gates_habitat_created(habitat_id, created_at)` and `idx_workflow_gates_habitat_type_satisfied(habitat_id, gate_type, satisfied)` on `task_workflow_gates`, and `idx_failure_contexts_habitat_failed(habitat_id, failed_at)` on `failure_contexts`, so `getWorkflowMetrics`'s windowed statements and `workflowGateStore.findActiveSignalGates` / `findActiveAutomationGates` narrow by Habitat on both drivers. Query plans pinned by `workflowMetricsQueryPlans.test.ts`. |
 | `0098` | `0098_task_gate_indexes.sql` | Task-led composite indexes on raw columns, index-only (no table, column, writer, or stored timestamp change): adds `idx_workflow_gates_upstream_type_satisfied(upstream_task_id, gate_type, satisfied)` and `idx_workflow_gates_downstream_satisfied(downstream_task_id, satisfied)` on `task_workflow_gates`, so `workflowGateStore.findActiveLifecycleGates`, `failureEffects.freezeOnFailGateIds` / `releaseEffects.freezeOnFailGateIds`, `workflowService.redeemOneContext`'s gate read, and `taskQueries.getTasksByHabitatId`'s `hasUnmetWorkflowGates` filter narrow by Task on both drivers. Query plans pinned by `workflowTaskGateQueryPlans.test.ts`. |
+| `0099` | `0099_failure_context_recovery_index.sql` | Recovery-task-led composite index on raw columns, index-only (no table, column, writer, or stored timestamp change): adds `idx_failure_contexts_recovery_resolved(recovery_task_id, resolved_at)` on `failure_contexts`, so `workflowService.handleRedemptionIfNeeded` narrows by recovery Task on both drivers. Query plan pinned by `workflowTaskGateQueryPlans.test.ts`. |
 
 The gap `0003`–`0026` is **intentional**. Those migrations were consolidated
 into `0000_schema.sql` at the boundary commit and are deliberately NOT in the
@@ -3204,7 +3205,9 @@ only adds indexes on existing columns of `task_workflow_gates` and
 and results, so it never requires recovery-only service. `0098` only adds
 indexes on existing columns of `task_workflow_gates`: while it stays pending
 those reads keep their prior plans and results, so it never requires
-recovery-only service. If any
+recovery-only service. `0099` only adds an index on existing columns of
+`failure_contexts`: while it stays pending `handleRedemptionIfNeeded` keeps its
+prior plan and results, so it never requires recovery-only service. If any
 required or unreviewed successor stays pending, the API
 boots recovery-only with `ENUM_CHECK_ENFORCEMENT_DIRTY`. A restart after repair
 finishes `0090` first, then applies the pending successors in order.
