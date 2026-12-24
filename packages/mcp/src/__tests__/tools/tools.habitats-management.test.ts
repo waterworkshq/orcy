@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import type { PublicHabitat } from '@orcy/shared';
 import {
   ADMIN_DISPATCH_HANDLER,
   HABITAT_DISPATCH_HANDLER,
@@ -261,14 +262,29 @@ describe('admin dispatch delete-template', () => {
 describe('board dispatch get-settings', () => {
   it('returns board settings', async () => {
     const client = createMockClient();
-    const mockSettings = {
+    // The API's masked Habitat shape: columns are served beside a Habitat, never inside it.
+    const mockSettings: PublicHabitat = {
       id: 'board-1',
       name: 'Sprint 24',
       description: 'Current sprint board',
-      columns: [
-        { id: 'col-1', boardId: 'board-1', name: 'Todo', order: 0, wipLimit: null, autoAdvance: false, requiresClaim: false, nextColumnId: 'col-2', isTerminal: false },
-        { id: 'col-2', boardId: 'board-1', name: 'Done', order: 1, wipLimit: null, autoAdvance: false, requiresClaim: false, nextColumnId: null, isTerminal: true },
-      ],
+      teamId: null,
+      ownerUserId: null,
+      carryOverPolicy: 'backlog',
+      retrySettings: null,
+      anomalySettings: null,
+      autoAssignSettings: null,
+      codeReviewSettings: null,
+      ciCdSettings: null,
+      gitWorktreeSettings: null,
+      prioritizationSettings: null,
+      automationSettings: null,
+      remoteGovernanceSettings: null,
+      wikiSettings: null,
+      triageSettings: null,
+      releaseSettings: null,
+      roadmapSettings: null,
+      lifecycleSettings: null,
+      eventRetentionDays: null,
       createdAt: '2026-04-01T00:00:00Z',
       updatedAt: '2026-04-10T00:00:00Z',
     };
@@ -277,8 +293,8 @@ describe('board dispatch get-settings', () => {
     const raw = await HABITAT_DISPATCH_HANDLER(client, { action: 'get-settings', habitatId: 'board-1' });
     const result = JSON.parse(raw.content[0].text);
 
-    expect(result.habitat.name).toBe('Sprint 24');
-    expect(result.habitat.columns).toHaveLength(2);
+    expect(result.habitat).toEqual(mockSettings);
+    expect(result.habitat).not.toHaveProperty('columns');
     expect(client.getHabitat).toHaveBeenCalledWith('board-1');
   });
 });

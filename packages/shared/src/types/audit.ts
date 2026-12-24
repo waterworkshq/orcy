@@ -103,6 +103,15 @@ export const DEFAULT_AUDIT_QUERY_ENTITY_TYPES = [
   "plugin_run",
 ] as const;
 
+/**
+ * Closed set of audit export presets: fixed selections of canonical events that
+ * the audit export applies on top of its other filters.
+ */
+export const AUDIT_EXPORT_PRESETS = ["effort_corrections", "code_evidence_changes", "failed_pipelines"] as const;
+
+/** An audit export preset. */
+export type AuditExportPreset = (typeof AUDIT_EXPORT_PRESETS)[number];
+
 import type { AutomationRunStatus, AutomationSkipReason } from "./automation.js";
 import type {
   NotificationEventType,

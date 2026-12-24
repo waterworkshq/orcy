@@ -2,6 +2,7 @@ import type {
   Task,
   Agent,
   PublicHabitat,
+  Column,
   TaskStatus,
   TaskEvent,
   TaskComment,
@@ -1101,11 +1102,11 @@ export class KanbanApiClient
     name: string;
     description?: string;
     defaultColumns?: boolean;
-  }): Promise<{ success: true; habitat: PublicHabitat; columns: PublicHabitat["columns"] }> {
+  }): Promise<{ success: true; habitat: PublicHabitat; columns: Column[] }> {
     return this.request<{
       success: true;
       habitat: PublicHabitat;
-      columns: PublicHabitat["columns"];
+      columns: Column[];
     }>("POST", "/api/habitats/agent", input);
   }
 

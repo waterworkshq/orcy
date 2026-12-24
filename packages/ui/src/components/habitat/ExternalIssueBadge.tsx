@@ -15,12 +15,23 @@ function providerLabel(provider: string): string {
   }
 }
 
+function isSafeExternalUrl(url: string): boolean {
+  try {
+    const { protocol } = new URL(url);
+    return protocol === "http:" || protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 export function ExternalIssueBadge({ links }: ExternalIssueBadgeProps) {
-  if (links.length === 0) return null;
+  // Defense-in-depth: stored externalUrls must never become javascript:/data: hrefs.
+  const safeLinks = links.filter((link) => isSafeExternalUrl(link.externalUrl));
+  if (safeLinks.length === 0) return null;
 
   return (
     <div className="flex flex-wrap gap-1.5">
-      {links.map((link) => (
+      {safeLinks.map((link) => (
         <a
           key={link.id}
           href={link.externalUrl}

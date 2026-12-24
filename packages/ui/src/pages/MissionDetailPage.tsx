@@ -28,6 +28,11 @@ import { RiskAnalysisSidebar } from "../components/habitat/RiskAnalysisSidebar.j
 import { CodeReviewSection } from "../components/habitat/CodeReviewSection.js";
 import { AgentReasoningTrace } from "../components/habitat/AgentReasoningTrace.js";
 import { MissionCommunicationBoard } from "../components/habitat/MissionCommunicationBoard.js";
+import { ExternalIssueBadge } from "../components/habitat/ExternalIssueBadge.js";
+import { MarkdownContent } from "../components/ui/MarkdownContent.js";
+import { RichTextViewer, isHtmlContent } from "../components/ui/RichTextEditor.js";
+import { useMissionExternalLinks } from "../lib/useHabitatData.js";
+import DOMPurify from "dompurify";
 import { WorkflowDagView } from "../components/workflow/WorkflowDagView.js";
 import type { MissionEvent } from "../types/index.js";
 
@@ -178,6 +183,19 @@ function FeatureActivity({ events }: { events: MissionEvent[] }) {
   );
 }
 
+// Stored criteria may be Tiptap HTML written via direct API calls, so it is
+// DOMPurified before RichTextViewer renders it — never raw dangerouslySetInnerHTML.
+function SanitizedRichTextViewer({ html }: { html: string }) {
+  const sanitized = DOMPurify.sanitize(html, {
+    FORBID_TAGS: ["form", "input", "button", "select", "textarea", "style", "svg", "math", "iframe", "object", "embed"],
+    FORBID_ATTR: ["formaction", "xlink:href", "style"],
+  });
+  // RichTextViewer drops content not starting with "<"; sanitization can leave bare text.
+  const trimmed = sanitized.trimStart();
+  const content = trimmed.startsWith("<") ? trimmed : `<p>${sanitized}</p>`;
+  return <RichTextViewer content={content} />;
+}
+
 function LoadingSkeleton() {
   return (
     <div className="h-full animate-pulse flex">
@@ -250,6 +268,8 @@ export function MissionDetailPage() {
   });
   const isAdmin = userData?.user?.role === "admin";
 
+  const { data: externalLinksData } = useMissionExternalLinks(id);
+
   if (isLoading) {
     return <LoadingSkeleton />;
   }
@@ -290,6 +310,27 @@ export function MissionDetailPage() {
 
         <section className="flex-1 flex flex-col min-w-0">
           <MissionHeader mission={feature} onEdit={() => { setEditPresentation((p) => p + 1); setEditOpen(true); }} />
+
+          {/* ponytail: criteria/link display lives here, not in MissionHeader, so the shared header stays unchanged; move it there if a second caller needs it. */}
+          {((feature.acceptanceCriteria ?? "").trim() || (externalLinksData?.externalLinks?.length ?? 0) > 0) && (
+            <div className="px-6 py-4 border-b border-[var(--outline-variant)] space-y-3">
+              {!!(feature.acceptanceCriteria ?? "").trim() && (
+                <div>
+                  <h2 className="text-xs font-semibold text-[var(--on-surface-variant)] uppercase tracking-wider">
+                    Acceptance Criteria
+                  </h2>
+                  <div className="mt-1 text-sm text-[var(--on-surface-variant)]">
+                    {isHtmlContent(feature.acceptanceCriteria) ? (
+                      <SanitizedRichTextViewer html={feature.acceptanceCriteria} />
+                    ) : (
+                      <MarkdownContent content={feature.acceptanceCriteria} />
+                    )}
+                  </div>
+                </div>
+              )}
+              <ExternalIssueBadge links={externalLinksData?.externalLinks ?? []} />
+            </div>
+          )}
 
           <div className="flex border-b border-[var(--outline-variant)] bg-[var(--surface-container)]/50">
             {tabs.map(({ key, label, icon: Icon }) => (

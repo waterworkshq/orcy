@@ -1,8 +1,20 @@
 import { describe, it, expect, vi } from "vitest";
 import { TASK_DISPATCH_HANDLER } from "../../tools/index.js";
+import { TASK_DISPATCH_TOOL } from "../../tools/task-dispatch.js";
 import { TASK_UPDATE_STATUSES } from "../../tools/constants.js";
 import { createMockClient } from "../__fixtures__/mock-client.js";
 import { ApiClientError } from "@orcy/shared";
+
+/** Every mock on the client except `except` is uncalled: a refusal sent nothing. */
+const expectNoClientCalls = (
+  client: ReturnType<typeof createMockClient>,
+  except: string[] = [],
+) => {
+  for (const name of Object.getOwnPropertyNames(client)) {
+    const fn = client[name as keyof typeof client];
+    if (vi.isMockFunction(fn) && !except.includes(name)) expect(fn, `client.${name}`).not.toHaveBeenCalled();
+  }
+};
 
 describe("task dispatch delete-subtask", () => {
   it("propagates API errors", async () => {
@@ -437,13 +449,6 @@ describe("task dispatch update — status transitions", () => {
     expect(client.completeTask).toHaveBeenCalledWith("task-1", undefined, []);
   });
 
-  const expectNoClientCalls = (client: ReturnType<typeof createMockClient>) => {
-    for (const name of Object.getOwnPropertyNames(client)) {
-      const fn = client[name as keyof typeof client];
-      if (vi.isMockFunction(fn)) expect(fn).not.toHaveBeenCalled();
-    }
-  };
-
   it.each(
     ["bogus", "pending", "claimed", "rejected", "", "constructor", "toString", "hasOwnProperty", ["in_progress"]].map(
       (status) => ({ status }),
@@ -493,15 +498,28 @@ describe("task dispatch update — status transitions", () => {
     expectNoClientCalls(client);
   });
 
-  it("allows deleteSubtask: false alongside a supported status", async () => {
+  it.each([false, null].map((deleteSubtask) => ({ deleteSubtask })))("treats a $deleteSubtask delete flag as absent alongside a supported status", async ({ deleteSubtask }) => {
     const client = createMockClient();
     client.completeTask.mockResolvedValue({ success: true });
     const raw = await TASK_DISPATCH_HANDLER(client, {
-      action: "update", taskId: "task-1", status: "done", deleteSubtask: false,
+      action: "update", taskId: "task-1", status: "done", deleteSubtask,
     });
 
     expect(raw.isError).toBeUndefined();
     expect(client.completeTask).toHaveBeenCalledWith("task-1", undefined, []);
+    expectNoClientCalls(client, ["completeTask"]);
+  });
+
+  it.each([
+    { fields: { status: "done", deleteSubtask: "false" }, error: "deleteSubtask must be true or false" },
+    { fields: { status: "done", subtaskId: "sub-1", deleteSubtask: true }, error: "Cannot combine status with Task metadata" },
+  ])("refuses $fields before any client call, naming: $error", async ({ fields, error }) => {
+    const client = createMockClient();
+    const raw = await TASK_DISPATCH_HANDLER(client, { action: "update", taskId: "task-1", ...fields });
+
+    expect(raw.isError).toBe(true);
+    expect(raw.content[0].text).toContain(error);
+    expectNoClientCalls(client);
   });
 
   it.each(TASK_UPDATE_STATUSES)("treats a null completion as omitted beside status %s", async (status) => {
@@ -520,35 +538,23 @@ describe("task dispatch update — status transitions", () => {
     expect(await outcome({ subtaskCompleted: null })).toEqual(await outcome({}));
   });
 
-  it.each(
-    [true, false].flatMap((subtaskCompleted) => [
-      ...[undefined, "", "   "].map((subtaskId) => ({
-        subtaskCompleted,
-        fields: { subtaskId },
-        error: "without a nonblank subtaskId",
-      })),
-      { subtaskCompleted, fields: { subtaskId: "sub-1", deleteSubtask: true }, error: "with deleteSubtask" },
-      { subtaskCompleted, fields: { subtaskId: "sub-1", deleteSubtask: "yes" }, error: "with deleteSubtask" },
-    ]),
-  )("rejects subtaskCompleted=$subtaskCompleted with $fields before any client call, metadata present", async ({
-    subtaskCompleted,
-    fields,
-    error,
-  }) => {
+  it.each([true, false])("refuses subtaskCompleted=%s together with deleteSubtask=true before any client call, metadata present", async (subtaskCompleted) => {
     const client = createMockClient();
-    // A resolving Task PATCH: on the base tree these requests report success.
+    // A resolving Task PATCH: on the base tree a string flag reported success.
     client.updateTask.mockResolvedValue({ task: { id: "task-1", assignedAgentId: null } });
+    client.updateSubtask.mockResolvedValue({ subtask: { id: "sub-1" } });
     const raw = await TASK_DISPATCH_HANDLER(client, {
       action: "update",
       taskId: "task-1",
       subtaskCompleted,
       title: "Renamed",
       version: 3,
-      ...fields,
+      subtaskId: "sub-1",
+      deleteSubtask: true,
     });
 
     expect(raw.isError).toBe(true);
-    expect(raw.content[0].text).toContain(error);
+    expect(raw.content[0].text).toContain("Cannot combine subtaskCompleted with deleteSubtask");
     expect(raw.content[0].text).toContain("separate update call");
     expectNoClientCalls(client);
   });
@@ -590,6 +596,21 @@ describe("task dispatch update — status transitions", () => {
     for (const name of ["submitTask", "completeTask", "updateTask", "updateSubtask"] as const) {
       expect(client[name]).not.toHaveBeenCalled();
     }
+    expectNoClientCalls(client);
+  });
+
+  // A malformed Subtask input is refused for what it is before the empty
+  // capabilities clear beside it is weighed as a combination.
+  it.each([
+    { fields: { requiredCapabilities: [], subtaskId: "sub-1", deleteSubtask: "false" }, error: "deleteSubtask must be true or false" },
+    { fields: { requiredCapabilities: [], subtaskId: "sub-1", subtaskTitle: null }, error: "subtaskTitle must be a string." },
+  ])("refuses $fields for the malformed Subtask input before the capabilities-clear combination", async ({ fields, error }) => {
+    const client = createMockClient();
+    const raw = await TASK_DISPATCH_HANDLER(client, { action: "update", taskId: "task-1", ...fields });
+
+    expect(raw.isError).toBe(true);
+    expect(raw.content[0].text).toContain(error);
+    expect(raw.content[0].text).not.toContain("requiredCapabilities");
     expectNoClientCalls(client);
   });
 
@@ -701,149 +722,344 @@ describe("task dispatch update — status transitions", () => {
 });
 
 describe("task dispatch update — subtask operations", () => {
-  it("renames a subtask", async () => {
+  /** One refused update: an error naming every fragment, and no client call at all. */
+  const refusal = async (fields: Record<string, unknown>, ...fragments: string[]) => {
     const client = createMockClient();
-    const mockSubtask = {
-      id: "sub-1",
-      taskId: "task-1",
-      title: "Updated title",
-      completed: false,
-      order: 0,
-      assigneeId: null,
-      createdAt: "2026-04-10T10:00:00Z",
-      updatedAt: "2026-04-10T10:05:00Z",
-    };
-    client.updateSubtask.mockResolvedValue({ subtask: mockSubtask });
+    // Resolving writes: on the base tree these requests reported success.
+    client.updateTask.mockResolvedValue({ task: { id: "task-1", assignedAgentId: null } });
+    client.updateSubtask.mockResolvedValue({ subtask: { id: "sub-1" } });
+    const raw = await TASK_DISPATCH_HANDLER(client, { action: "update", taskId: "task-1", ...fields });
+    expect(raw.isError).toBe(true);
+    for (const fragment of fragments) expect(raw.content[0].text, fragment).toContain(fragment);
+    expectNoClientCalls(client);
+  };
 
-    const raw = await TASK_DISPATCH_HANDLER(client, {
-      action: "update",
-      taskId: "task-1",
-      subtaskId: "sub-1",
-      subtaskTitle: "Updated title",
-    });
-    const result = JSON.parse(raw.content[0].text);
+  // Every Subtask operation the update action honors, with the one request a
+  // valid target makes. Only `subtaskId` and `subtaskCompleted` are advertised;
+  // rename, reorder, reassign and delete are raw inputs the served descriptor omits.
+  const OPERATIONS: Array<[string, Record<string, unknown>, Record<string, unknown> | "delete"]> = [
+    ["subtaskTitle", { subtaskTitle: "Renamed" }, { title: "Renamed" }],
+    ["subtaskOrder", { subtaskOrder: 2 }, { order: 2 }],
+    ["subtaskAssigneeId", { subtaskAssigneeId: "agent-2" }, { assigneeId: "agent-2" }],
+    ["subtaskAssigneeId", { subtaskAssigneeId: null }, { assigneeId: null }], // the explicit clear
+    ["subtaskCompleted", { subtaskCompleted: true }, { completed: true }],
+    ["subtaskCompleted", { subtaskCompleted: false }, { completed: false }],
+    ["deleteSubtask", { deleteSubtask: true }, "delete"],
+  ];
+  const NO_TARGET = [
+    ["missing", {}],
+    ["empty", { subtaskId: "" }],
+    ["whitespace", { subtaskId: "  " }],
+    ["null", { subtaskId: null }],
+    ["non-string", { subtaskId: 42 }],
+  ] as const;
 
-    expect(result.success).toBe(true);
-    expect(client.updateSubtask).toHaveBeenCalledWith("task-1", "sub-1", {
-      title: "Updated title",
-      completed: undefined,
-      order: undefined,
-      assigneeId: undefined,
-    });
+  it.each(
+    OPERATIONS.flatMap(([name, operation]) =>
+      NO_TARGET.map(([target, id]) => ({ name, operation, target, fields: { ...id, ...operation } })),
+    ),
+  )("refuses $name $operation with a subtaskId that is $target, before any client call: Task metadata not applied", async ({ name, operation, target, fields }) => {
+    await refusal(
+      { ...fields, title: "Renamed", version: 3 },
+      `${name} without a nonblank subtaskId`,
+      "Nothing was updated",
+      "separate update call",
+    );
   });
 
-  it("reassigns a subtask", async () => {
-    const client = createMockClient();
-    const mockSubtask = {
-      id: "sub-1",
-      taskId: "task-1",
-      title: "Write tests",
-      completed: false,
-      order: 0,
-      assigneeId: "agent-2",
-      createdAt: "2026-04-10T10:00:00Z",
-      updatedAt: "2026-04-10T10:05:00Z",
-    };
-    client.updateSubtask.mockResolvedValue({ subtask: mockSubtask });
-
-    const raw = await TASK_DISPATCH_HANDLER(client, {
-      action: "update",
-      taskId: "task-1",
-      subtaskId: "sub-1",
-      subtaskAssigneeId: "agent-2",
-    });
-    const result = JSON.parse(raw.content[0].text);
-
-    expect(result.success).toBe(true);
-    expect(client.updateSubtask).toHaveBeenCalledWith("task-1", "sub-1", {
-      assigneeId: "agent-2",
-      completed: undefined,
-      title: undefined,
-      order: undefined,
-    });
-  });
-
-  it("deletes a subtask", async () => {
-    const client = createMockClient();
-    client.deleteSubtask.mockResolvedValue(undefined);
-
-    const raw = await TASK_DISPATCH_HANDLER(client, {
-      action: "update",
-      taskId: "task-1",
-      subtaskId: "sub-1",
-      deleteSubtask: true,
-    });
-    const result = JSON.parse(raw.content[0].text);
-
-    expect(result.success).toBe(true);
-    expect(client.deleteSubtask).toHaveBeenCalledWith("task-1", "sub-1");
-  });
-
-  const completionWithMetadata = {
-    action: "update",
-    taskId: "task-1",
-    subtaskId: "sub-1",
-    subtaskCompleted: false,
-    title: "Renamed",
-  } as const;
-
-  it("sends no completion for a null value", async () => {
+  it.each(OPERATIONS.map(([name, operation, request]) => ({ name, operation, request })))("applies $name $operation with a valid target as one request carrying only that operation", async ({ operation, request }) => {
     const client = createMockClient();
     client.updateSubtask.mockResolvedValue({ subtask: { id: "sub-1" } });
+    const raw = await TASK_DISPATCH_HANDLER(client, { action: "update", taskId: "task-1", subtaskId: "sub-1", ...operation });
 
+    expect(raw.isError).toBeUndefined();
+    expect(JSON.parse(raw.content[0].text)).toEqual({ success: true });
+    const method = request === "delete" ? "deleteSubtask" : "updateSubtask";
+    expectNoClientCalls(client, [method]);
+    expect(client[method].mock.calls).toStrictEqual([
+      request === "delete" ? ["task-1", "sub-1"] : ["task-1", "sub-1", request],
+    ]);
+  });
+
+  // A delete flag that is not the boolean `true` or `false` may never delete.
+  const NOT_BOOLEAN = [
+    ["string false", "false"],
+    ["string true", "true"],
+    ["string no", "no"],
+    ["empty string", ""],
+    ["number one", 1],
+    ["number zero", 0],
+    ["array", [false]],
+    ["object", {}],
+  ] as const;
+  const beside = (deleteSubtask: unknown): Array<[string, Record<string, unknown>]> => [
+    ["no target", { deleteSubtask }],
+    ["a target", { subtaskId: "sub-1", deleteSubtask }],
+    ["a target and Task metadata", { subtaskId: "sub-1", deleteSubtask, title: "Renamed" }],
+    ["a target and a completion", { subtaskId: "sub-1", deleteSubtask, subtaskCompleted: true }],
+    ["a status", { status: "done", deleteSubtask }],
+  ];
+  it.each(
+    NOT_BOOLEAN.flatMap(([label, deleteSubtask]) =>
+      beside(deleteSubtask).map(([shares, fields]) => ({ label, deleteSubtask, shares, fields })),
+    ),
+  )("refuses the $label delete flag $deleteSubtask with $shares before any client call", async ({ fields }) => {
+    await refusal(fields, "deleteSubtask must be true or false", "Nothing was updated");
+  });
+
+  it.each([
+    ["false", { deleteSubtask: false }],
+    ["null", { deleteSubtask: null }],
+  ])("treats a %s delete flag as absent: beside a bare target nothing is updated and nothing is deleted", async (_label, fields) => {
+    await refusal({ subtaskId: "sub-1", ...fields }, "Nothing was updated");
+  });
+
+  it.each([false, null].map((deleteSubtask) => ({ deleteSubtask })))("applies a completion beside a $deleteSubtask delete flag without deleting", async ({ deleteSubtask }) => {
+    const client = createMockClient();
+    client.updateSubtask.mockResolvedValue({ subtask: { id: "sub-1" } });
+    const raw = await TASK_DISPATCH_HANDLER(client, { action: "update", taskId: "task-1", subtaskId: "sub-1", subtaskCompleted: true, deleteSubtask });
+
+    expect(raw.isError).toBeUndefined();
+    expectNoClientCalls(client, ["updateSubtask"]);
+    expect(client.updateSubtask.mock.calls).toStrictEqual([["task-1", "sub-1", { completed: true }]]);
+  });
+
+  // A null rename or order cannot be stored; every other off-type value is refused alike.
+  // A raw value whose type the operation cannot carry, with the values its refusal names.
+  const OFF_TYPE = [
+    { name: "subtaskTitle", value: null, accepted: "a string" },
+    { name: "subtaskTitle", value: ["Renamed"], accepted: "a string" },
+    { name: "subtaskOrder", value: null, accepted: "a number" },
+    { name: "subtaskOrder", value: "2", accepted: "a number" },
+    { name: "subtaskAssigneeId", value: 7, accepted: "a string or null" },
+    { name: "subtaskCompleted", value: 1, accepted: "true or false" },
+  ] as const;
+  it.each(OFF_TYPE)("refuses $name $value before any client call", async ({ name, value, accepted }) => {
+    await refusal({ subtaskId: "sub-1", [name]: value, title: "Renamed" }, `${name} must be ${accepted}.`, "Nothing was updated");
+  });
+
+  const NOTHING = [
+    ["all-absent request", {}],
+    ["bare subtaskId", { subtaskId: "sub-1" }],
+    ["whitespace subtaskId", { subtaskId: "  " }],
+    ["null subtaskId", { subtaskId: null }],
+    ["null completion beside a bare subtaskId", { subtaskId: "sub-1", subtaskCompleted: null }],
+    ["false delete flag alone", { deleteSubtask: false }],
+    ["false delete flag beside a bare subtaskId", { subtaskId: "sub-1", deleteSubtask: false }],
+  ] as const;
+  it.each(NOTHING.map(([label, fields]) => ({ label, fields })))("refuses a $label with nothing updated and no client call", async ({ fields }) => {
+    await refusal(fields, "Nothing was updated", "Task metadata", "subtaskId");
+  });
+
+  // An advertised update input alone keeps main's answer, whatever its value:
+  // whether it counts as a change is #1097's. The refusal above is
+  // for requests made only of the Subtask target and its raw inputs.
+  it.each([
+    { label: "a version alone", fields: { version: 3 } },
+    { label: "a version beside a bare subtaskId", fields: { subtaskId: "sub-1", version: 3 } },
+    { label: "a null completion alone", fields: { subtaskCompleted: null } },
+    { label: "a null status alone", fields: { status: null } },
+  ])("keeps main's answer for $label: one Task request, no Subtask request", async ({ fields }) => {
+    const client = createMockClient();
+    client.updateTask.mockResolvedValue({ task: { id: "task-1", assignedAgentId: null } });
+    const raw = await TASK_DISPATCH_HANDLER(client, { action: "update", taskId: "task-1", ...fields });
+
+    expect(raw.isError).toBeUndefined();
+    expect(client.updateTask).toHaveBeenCalledTimes(1);
+    expect(client.updateSubtask).not.toHaveBeenCalled();
+    expect(client.deleteSubtask).not.toHaveBeenCalled();
+  });
+
+  // The advertised update inputs the handler reads. Sent alone, each keeps
+  // main's answer: this contract's refusal is for requests made only of the
+  // Subtask target and its raw inputs, so it never reaches an advertised field.
+  const ADVERTISED_UPDATE_INPUTS = [
+    "title", "description", "priority", "requiredDomain", "requiredCapabilities", "estimatedMinutes",
+    "version", "status", "failureReason", "result", "reviewNote", "executionToken", "subtaskCompleted",
+  ].map((name) => ({ name }));
+
+  it.each(ADVERTISED_UPDATE_INPUTS)("$name is a served input of orcy_habitat_task", ({ name }) => {
+    expect(Object.keys(TASK_DISPATCH_TOOL.inputSchema.properties ?? {})).toContain(name);
+  });
+
+  it.each(ADVERTISED_UPDATE_INPUTS)("keeps main's answer for a null $name alone: never this contract's refusal", async ({ name }) => {
+    const client = createMockClient();
+    client.updateTask.mockResolvedValue({ task: { id: "task-1", assignedAgentId: null } });
+    const raw = await TASK_DISPATCH_HANDLER(client, { action: "update", taskId: "task-1", [name]: null });
+
+    expect(raw.content[0].text).not.toContain("Nothing was updated");
+    expect(client.updateSubtask).not.toHaveBeenCalled();
+    expect(client.deleteSubtask).not.toHaveBeenCalled();
+  });
+
+  it.each([["sub-1"], ["  "], [null]])("sends no Subtask request beside Task metadata when subtaskId is %j", async (subtaskId) => {
+    const client = createMockClient();
+    client.updateTask.mockResolvedValue({ task: { id: "task-1", assignedAgentId: null } });
+    const raw = await TASK_DISPATCH_HANDLER(client, { action: "update", taskId: "task-1", subtaskId, title: "Renamed" });
+
+    expect(raw.isError).toBeUndefined();
+    expect(client.updateTask).toHaveBeenCalledTimes(1);
+    expect(client.updateSubtask).not.toHaveBeenCalled();
+    expect(client.deleteSubtask).not.toHaveBeenCalled();
+  });
+
+  // A null on an advertised input stays main's "absent" and never reaches the wire.
+  it.each([
+    ["subtaskCompleted", { subtaskCompleted: null }, { title: "Renamed" }],
+    ["deleteSubtask", { deleteSubtask: null }, { title: "Renamed" }],
+  ] as const)("never forwards a null $name beside a rename", async (_name, fields, body) => {
+    const client = createMockClient();
+    client.updateSubtask.mockResolvedValue({ subtask: { id: "sub-1" } });
+    const raw = await TASK_DISPATCH_HANDLER(client, { action: "update", taskId: "task-1", subtaskId: "sub-1", subtaskTitle: "Renamed", ...fields });
+
+    expect(raw.isError).toBeUndefined();
+    expectNoClientCalls(client, ["updateSubtask"]);
+    expect(client.updateSubtask.mock.calls).toStrictEqual([["task-1", "sub-1", body]]);
+  });
+
+  // Inputs that never reach the Task request. Alone they keep main's answer;
+  // beside a Subtask ID they add no request, as on main.
+  const OFF_WIRE = [
+    ["a null status", { status: null }],
+    ["an execution token", { executionToken: "token" }],
+    ["a null result", { result: null }],
+    ["a null review note", { reviewNote: null }],
+    ["a null failure reason", { failureReason: null }],
+    ["a null completion", { subtaskCompleted: null }],
+  ] as const;
+
+  it.each(OFF_WIRE.map(([label, fields]) => ({ label, fields })))("sends no Task request beside an applied operation for $label", async ({ fields }) => {
+    const client = createMockClient();
+    client.updateSubtask.mockResolvedValue({ subtask: { id: "sub-1" } });
+    const raw = await TASK_DISPATCH_HANDLER(client, { action: "update", taskId: "task-1", subtaskId: "sub-1", subtaskTitle: "Renamed", ...fields });
+
+    expect(raw.isError).toBeUndefined();
+    expect(JSON.parse(raw.content[0].text)).toEqual({ success: true });
+    expectNoClientCalls(client, ["updateSubtask"]);
+    expect(client.updateSubtask.mock.calls).toStrictEqual([["task-1", "sub-1", { title: "Renamed" }]]);
+  });
+
+  it.each(OFF_WIRE.map(([label, fields]) => ({ label, fields })))("refuses a bare subtaskId beside $label: nothing is sent", async ({ fields }) => {
+    await refusal({ subtaskId: "sub-1", ...fields }, "Nothing was updated");
+  });
+
+  // A Subtask ID that is no target (null, empty, whitespace, not a string)
+  // counts as omitted for the Task request, as it does for the target check.
+  // Beside an input that never reaches the Task wire the request is that input
+  // alone and keeps main's answer; only a well-formed bare ID is refused (the
+  // rows above).
+  const NO_TARGET_ID = [
+    ["null", null],
+    ["empty", ""],
+    ["whitespace", "  "],
+    ["non-string", 42],
+  ] as const;
+
+  it.each(
+    NO_TARGET_ID.flatMap(([id, subtaskId]) => OFF_WIRE.map(([label, fields]) => ({ id, subtaskId, label, fields }))),
+  )("keeps main's answer for $label beside a $id subtaskId: one Task request, no Subtask request", async ({ subtaskId, fields }) => {
+    const client = createMockClient();
+    client.updateTask.mockResolvedValue({ task: { id: "task-1", assignedAgentId: null } });
+    const raw = await TASK_DISPATCH_HANDLER(client, { action: "update", taskId: "task-1", subtaskId, ...fields });
+
+    expect(raw.isError).toBeUndefined();
+    expect(client.updateTask).toHaveBeenCalledTimes(1);
+    expect(client.updateSubtask).not.toHaveBeenCalled();
+    expect(client.deleteSubtask).not.toHaveBeenCalled();
+  });
+
+  // A deletion shares its call with no other Subtask operation: the delete
+  // request cannot carry one, and success would report a change that never
+  // happened.
+  it.each([
+    { operation: { subtaskTitle: "Renamed" }, error: "Cannot combine subtaskTitle with deleteSubtask" },
+    { operation: { subtaskOrder: 2 }, error: "Cannot combine subtaskOrder with deleteSubtask" },
+    { operation: { subtaskAssigneeId: "agent-2" }, error: "Cannot combine subtaskAssigneeId with deleteSubtask" },
+    { operation: { subtaskAssigneeId: null }, error: "Cannot combine subtaskAssigneeId with deleteSubtask" },
+    { operation: { subtaskTitle: "Renamed", subtaskOrder: 2 }, error: "Cannot combine subtaskTitle, subtaskOrder with deleteSubtask" },
+    { operation: { subtaskCompleted: true }, error: "Cannot combine subtaskCompleted with deleteSubtask" },
+  ])("refuses deleteSubtask together with $operation before any client call", async ({ operation, error }) => {
+    await refusal({ subtaskId: "sub-1", ...operation, deleteSubtask: true, title: "Renamed" }, error, "Nothing was updated", "separate update calls");
+  });
+
+  it("names the missing target before the deletion combination", async () => {
+    await refusal({ subtaskTitle: "Renamed", deleteSubtask: true }, "Cannot apply subtaskTitle, deleteSubtask without a nonblank subtaskId. Nothing was updated");
+  });
+
+  it("names every operation refused for a missing target: the specific refusal before the generic one", async () => {
+    await refusal(
+      { subtaskTitle: "Renamed", subtaskOrder: 2, deleteSubtask: true },
+      "Cannot apply subtaskTitle, subtaskOrder, deleteSubtask without a nonblank subtaskId. Nothing was updated",
+    );
+  });
+
+  it("sends one Subtask request carrying exactly the operations present", async () => {
+    const client = createMockClient();
+    client.updateSubtask.mockResolvedValue({ subtask: { id: "sub-1" } });
     const raw = await TASK_DISPATCH_HANDLER(client, {
-      action: "update", taskId: "task-1", subtaskId: "sub-1", subtaskCompleted: null,
+      action: "update", taskId: "task-1", subtaskId: "sub-1",
+      subtaskTitle: "Renamed", subtaskOrder: 2, subtaskAssigneeId: null, subtaskCompleted: true, deleteSubtask: false,
     });
 
     expect(raw.isError).toBeUndefined();
-    expect(client.updateSubtask).toHaveBeenCalledWith("task-1", "sub-1", {
-      completed: undefined,
-      title: undefined,
-      order: undefined,
-      assigneeId: undefined,
-    });
-    expect(client.updateTask).not.toHaveBeenCalled();
+    expect(JSON.parse(raw.content[0].text)).toEqual({ success: true });
+    expectNoClientCalls(client, ["updateSubtask"]);
+    expect(client.updateSubtask.mock.calls).toStrictEqual([
+      ["task-1", "sub-1", { title: "Renamed", order: 2, assigneeId: null, completed: true }],
+    ]);
   });
 
-  it("sends completion with Task metadata to the Subtask first, then the Task", async () => {
+  it("sends Task metadata beside that combined Subtask request, to the Subtask first", async () => {
+    const client = createMockClient();
+    client.updateSubtask.mockResolvedValue({ subtask: { id: "sub-1" } });
+    client.updateTask.mockResolvedValue({ task: { id: "task-1", assignedAgentId: null } });
+    const raw = await TASK_DISPATCH_HANDLER(client, {
+      action: "update", taskId: "task-1", subtaskId: "sub-1",
+      subtaskTitle: "Renamed", subtaskOrder: 2, subtaskAssigneeId: null, subtaskCompleted: true, deleteSubtask: false, title: "Task renamed",
+    });
+
+    expect(raw.isError).toBeUndefined();
+    expect(client.updateSubtask.mock.calls).toStrictEqual([
+      ["task-1", "sub-1", { title: "Renamed", order: 2, assigneeId: null, completed: true }],
+    ]);
+    expect(client.updateTask).toHaveBeenCalledTimes(1);
+    expect(client.updateSubtask.mock.invocationCallOrder[0]).toBeLessThan(client.updateTask.mock.invocationCallOrder[0]!);
+  });
+
+  // A Subtask operation and Task metadata share one call: Subtask first, Task second.
+  const WITH_METADATA = [
+    ["subtaskCompleted", { subtaskCompleted: false }, { completed: false }],
+    ["subtaskTitle", { subtaskTitle: "Step" }, { title: "Step" }],
+  ] as const;
+  const sharedCall = (operation: Record<string, unknown>) => ({ action: "update", taskId: "task-1", subtaskId: "sub-1", title: "Renamed", ...operation });
+
+  it.each(WITH_METADATA.map(([name, operation, request]) => ({ name, operation, request })))("sends $name with Task metadata to the Subtask first, then the Task", async ({ operation, request }) => {
     const client = createMockClient();
     client.updateSubtask.mockResolvedValue({ subtask: { id: "sub-1" } });
     client.updateTask.mockResolvedValue({ task: { id: "task-1", assignedAgentId: null } });
 
-    const raw = await TASK_DISPATCH_HANDLER(client, completionWithMetadata);
+    const raw = await TASK_DISPATCH_HANDLER(client, sharedCall(operation));
 
     expect(raw.isError).toBeUndefined();
-    expect(client.updateSubtask).toHaveBeenCalledWith("task-1", "sub-1", {
-      completed: false,
-      title: undefined,
-      order: undefined,
-      assigneeId: undefined,
-    });
-    expect(client.updateTask).toHaveBeenCalledWith("task-1", expect.objectContaining({ title: "Renamed" }));
-    expect(client.updateSubtask.mock.invocationCallOrder[0]).toBeLessThan(
-      client.updateTask.mock.invocationCallOrder[0]!,
-    );
+    expect(client.updateSubtask.mock.calls).toStrictEqual([["task-1", "sub-1", request]]);
+    expect(client.updateTask.mock.calls).toStrictEqual([
+      ["task-1", { title: "Renamed", description: undefined, priority: undefined, requiredDomain: undefined, requiredCapabilities: undefined, version: undefined, estimatedMinutes: undefined }],
+    ]);
+    expect(client.updateSubtask.mock.invocationCallOrder[0]).toBeLessThan(client.updateTask.mock.invocationCallOrder[0]!);
   });
 
-  it("keeps the Task update error visible and the applied completion when the Task update fails", async () => {
+  it.each(WITH_METADATA.map(([name, operation, request]) => ({ name, operation, request })))("keeps the Task update error visible and the applied $name when the Task update fails: no rollback", async ({ operation, request }) => {
     const client = createMockClient();
-    const applied: unknown[][] = [];
-    client.updateSubtask.mockImplementation(async (...args: unknown[]) => {
-      applied.push(args);
-      return { subtask: { id: "sub-1" } };
-    });
+    client.updateSubtask.mockResolvedValue({ subtask: { id: "sub-1" } });
     client.updateTask.mockRejectedValue(new Error("409 VERSION_CONFLICT"));
 
-    const raw = await TASK_DISPATCH_HANDLER(client, completionWithMetadata);
+    const raw = await TASK_DISPATCH_HANDLER(client, sharedCall(operation));
 
     expect(raw.isError).toBe(true);
     expect(raw.content[0].text).toContain("409 VERSION_CONFLICT");
-    expect(applied).toEqual([
-      ["task-1", "sub-1", { completed: false, title: undefined, order: undefined, assigneeId: undefined }],
-    ]);
-    for (const [name, fn] of Object.entries(client)) {
-      if (name !== "updateSubtask" && name !== "updateTask") expect(fn, name).not.toHaveBeenCalled();
-    }
+    expectNoClientCalls(client, ["updateSubtask", "updateTask"]);
+    expect(client.updateSubtask.mock.calls).toStrictEqual([["task-1", "sub-1", request]]);
+    expect(client.updateTask).toHaveBeenCalledTimes(1);
   });
 });
 

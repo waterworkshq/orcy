@@ -34,7 +34,7 @@ function AccountControls() {
   }}>Sign in as Bob</button></>;
 }
 const habitat: PublicHabitat = {
-  id: "h", name: "Alice habitat", description: "", columns: [], teamId: null,
+  id: "h", name: "Alice habitat", description: "", teamId: null, ownerUserId: null, carryOverPolicy: "backlog",
   retrySettings: null, anomalySettings: null, autoAssignSettings: null,
   prioritizationSettings: null, remoteGovernanceSettings: null, automationSettings: null,
   codeReviewSettings: null, ciCdSettings: null, gitWorktreeSettings: null,

@@ -145,6 +145,8 @@ All errors follow this JSON structure:
 | 404 | `NOT_FOUND` | Resource not found |
 | 409 | `CONFLICT` | State conflict (already claimed, version mismatch) |
 | 409 | `SCHEDULE_IN_USE_BY_CADENCE` | The schedule is the one a Habitat's wiki cadence runs on; turn the cadence off first (`DELETE /habitats/:habitatId/wiki/cadence`) |
+| 412 | `PRECONDITION_FAILED` | A conditional request for a UI asset (a file under `/app/` or the SPA fallback document) failed its `If-Match` or `If-Unmodified-Since` condition; the response is this JSON envelope, not the file |
+| 416 | `RANGE_NOT_SATISFIABLE` | A `Range` request for a UI asset (a file under `/app/` or the SPA fallback document) asked for a byte range the file cannot satisfy; the response is this JSON envelope with `Content-Range: bytes */<file size>`, not the file |
 | 429 | `RATE_LIMITED` | Rate limit exceeded |
 | 500 | `INTERNAL_ERROR` | Unexpected server error |
 | 500 | `REPOSITORY_ERROR` | A storage read or write failed; `details` names the entity and operation and never quotes the storage error |
@@ -316,6 +318,8 @@ The refusal carries a stable deferral code and migration tags. The anomaly repor
 ---
 
 ## Habitats
+
+Every `habitat` object in this section's responses, and the `habitat.created` / `habitat.updated` event payloads, carries two read-only response fields: `ownerUserId` (the personal owner of a personal Habitat, or `null`) and `carryOverPolicy` (`backlog`, `next_sprint` or `none`: how Missions still open at the end of a Sprint are handled). `POST /habitats` and `PATCH /habitats/:id` accept neither: a request carrying either key has it dropped, and the stored value is unchanged. Columns are never part of a `habitat` object; they are returned beside it as `columns`.
 
 ### GET /habitats
 
@@ -1129,7 +1133,7 @@ dependency graph) must read `GET /habitats/:id` instead.
 |-------|------|---------|-------------|
 | `status` | enum | — | Filter by mission status: `not_started`, `in_progress`, `review`, `done`, `failed` |
 | `priority` | enum | — | Filter: `low`, `medium`, `high`, `critical` |
-| `isArchived` | boolean | false | Filter to return either only active (false) or archived (true) missions. By default this is false on habitat views but can be overridden. |
+| `isArchived` | enum (`"true"` / `"false"`) | false | Filter to return either only active (`"false"`) or archived (`"true"`) missions. Only the canonical strings `"true"` and `"false"` are accepted; any other value returns `400 VALIDATION_ERROR`. Omitted defaults to `"false"`. |
 | `limit` | integer | 20 | Results per page (1-100) |
 | `offset` | integer | 0 | Skip results |
 
@@ -1224,8 +1228,12 @@ Update mission fields. Supports optimistic locking via `version`.
   "title": "Updated title",
   "description": "Updated description",
   "priority": "critical",
+  "dependsOn": ["123e4567-e89b-12d3-a456-426614174000"],
+  "blocks": [],
   "releaseGateType": "patch",
   "releaseGateVersion": null,
+  "releaseDeadlineType": "minor",
+  "releaseDeadlineVersion": null,
   "version": 3
 }
 ```
@@ -1238,13 +1246,17 @@ Update mission fields. Supports optimistic locking via `version`.
 | `priority` | enum | no | `low`, `medium`, `high`, `critical` |
 | `status` | enum | no | `not_started`, `in_progress`, `review`, `done`, `failed`; see Status changes below |
 | `labels` | string[] | no | Mission labels |
+| `dependsOn` | UUID[] | no | Array of Mission UUIDs; empty array accepted; omitted leaves unchanged; `null`, scalars and non-UUIDs rejected |
+| `blocks` | UUID[] | no | Array of Mission UUIDs; empty array accepted; omitted leaves unchanged; `null`, scalars and non-UUIDs rejected |
 | `dueAt` | datetime/null | no | Due date |
 | `slaMinutes` | integer/null | no | SLA in minutes |
 | `releaseGateType` | enum/null | no | `patch`, `minor`, `major`, or `null` to clear the gate |
 | `releaseGateVersion` | string/null | no | Version pin, or `null` to clear |
+| `releaseDeadlineType` | enum/null | no | `patch`, `minor`, `major`, or `null` to clear |
+| `releaseDeadlineVersion` | string/null | no | Version pin, or `null` to clear |
 | `version` | integer | no | Optimistic lock version |
 
-Fields left out of the body keep their stored values — an omitted `dueAt` leaves the deadline exactly as stored, down to its precision. The nullable fields (`dueAt`, `slaMinutes`, `releaseGateType`, `releaseGateVersion`, `releaseDeadlineType`, `releaseDeadlineVersion`) take an explicit `null` to clear them; the rest reject `null` — send `""` for `description`, `[]` for `labels`, and a non-empty `title`.
+Fields left out of the body keep their stored values — an omitted `dueAt` leaves the deadline exactly as stored, down to its precision. The nullable fields (`dueAt`, `slaMinutes`, `releaseGateType`, `releaseGateVersion`, `releaseDeadlineType`, `releaseDeadlineVersion`) take an explicit `null` to clear them; the rest reject `null` — send `""` for `description`, `[]` for `labels`, `dependsOn` or `blocks`, and a non-empty `title`.
 
 If `version` is provided and doesn't match the current version, returns `409` with version conflict details.
 
@@ -2510,7 +2522,7 @@ Create a subtask (agent API key only). `title` is required: an absent body, a mi
 
 ### PATCH /tasks/:taskId/subtasks/:subtaskId
 
-Update a subtask's `title`, `completed`, `order` or `assigneeId` (agent API key only; supplied-field semantics — `false`/`0`/`null` values are applied, a `taskId` field in the body is ignored and can never move the child). Only JSON literal booleans (`true` or `false`) are accepted for `completed`: any string (including `"true"` or `"false"`), number (including `0` or `1`), `null`, array or object is rejected with `400` `VALIDATION_ERROR` before any stored row is written (including its `updatedAt` timestamp) and before any `subtask.updated` event is published. Explicit `true` completes, explicit `false` reopens (including an already-completed Subtask), and same-value updates keep their existing success and event behavior; `title`, `order`, `assigneeId`, unknown body keys and an empty object body keep their existing acceptance and coercions. The subtask must belong to the URL Task: an unknown or wrong-parent child is `404` `Subtask not found` even when both Tasks are accessible to the caller (previously a wrong-parent PATCH returned `200` and mutated the other Task's child). A same-values update remains a success.
+Update a subtask's `title`, `completed`, `order` or `assigneeId` (agent API key only; supplied-field semantics — `false`/`0`/`null` values are applied, a `taskId` field in the body is ignored and can never move the child). The request body must be a parsed, non-null, non-array JSON object: an absent body (with or without `Content-Type: application/json`), a whole-body JSON `null`, a scalar, or an array is rejected with `400` `VALIDATION_ERROR` before any stored row is written (including its `updatedAt` timestamp) and before any `subtask.updated` event is published. This whole-body shape failure is distinct from `{ "completed": null }`: that object passes the body-shape check and is rejected by the `completed` field guard below. Precedence is authentication (`401`), URL Task/Mission/Habitat ancestry (`404`), wrong-parent/unknown-child containment (`404` `Subtask not found`, indistinguishable even for malformed bodies or invalid `completed`), whole-body shape validation (`400`), the `completed` field guard (`400`), then writes and events. Only JSON literal booleans (`true` or `false`) are accepted for `completed`: any string (including `"true"` or `"false"`), number (including `0` or `1`), `null`, array or object is rejected with `400` `VALIDATION_ERROR` before any stored row is written and before any `subtask.updated` event is published. Explicit `true` completes, explicit `false` reopens (including an already-completed Subtask), and same-value updates keep their existing success and event behavior. An empty object body `{}` remains accepted (`200`, no field is required: only `updatedAt` changes and exactly one `subtask.updated` event is published, attributed to the matched parent), unknown body keys are ignored, body `taskId` stays inert and cannot move the child, and `title`, `order` and `assigneeId` keep their existing acceptance and coercions (including supplied `null`). The subtask must belong to the URL Task: an unknown or wrong-parent child is `404` `Subtask not found` even when both Tasks are accessible to the caller (previously a wrong-parent PATCH returned `200` and mutated the other Task's child). A same-values update remains a success.
 
 **Request:**
 
@@ -4320,7 +4332,7 @@ GET /api/pulse/inbox?signalType=blocker&limit=20
 
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
-| `signalType` | string | — | Filter by type |
+| `signalType` | string | — | Filter by signal type (one of `finding`, `blocker`, `offer`, `warning`, `question`, `answer`, `directive`, `context`, `handoff`, `experience`, `detected`); repeated, empty, or unknown values return `400 VALIDATION_ERROR` |
 | `limit` | number | 50 | Max results |
 | `offset` | number | 0 | Pagination offset |
 
@@ -5968,6 +5980,8 @@ Query canonical audit events for a habitat.
 **Query:** `since?`, `until?`, `actions?`, `actorType?`, `actorId?`, `entityTypes?`, `entityType?`, `entityId?`, `taskId?`, `missionId?`, `source?`, `provider?`, `preset?`, `includeHealthSnapshots?`, `limit?`, `offset?`, `order?`
 `limit` is an integer from 1 to 10000 (default 1000); `offset` is a non-negative safe integer (default 0); `order` is `asc` (default) or `desc`. Events are ordered by timestamp, then by ID ascending for ties.
 
+`source` is one of `rest_api`, `mcp_tool`, `webhook`, `daemon`, `system`, `integration_sync`, `scheduler`, `migration`, `automation`, `notification`, `workflow`, `plugin`, `learning_loop`, `unknown`. `entityType` is one of `task`, `mission`, `effort_entry`, `time_record`, `code_evidence_link`, `code_evidence_gap`, `commit`, `changed_file`, `pull_request`, `code_review`, `pipeline_event`, `integration_sync_run`, `webhook_delivery`, `health_snapshot`, `automation_run`, `notification_event`, `notification_delivery`, `plugin_run`; `entityTypes` is a comma-separated list of the same values, with each member trimmed. `preset` is one of `effort_corrections`, `code_evidence_changes`, `failed_pipelines`. Any other value for these four parameters, an empty value, or an empty `entityTypes` member returns `400` `VALIDATION_ERROR`.
+
 All supported filters apply before pagination. The completeness summary describes all matching events, not just the returned page.
 
 `since` and `until` are inclusive; an empty one is ignored. A bound written as an ISO timestamp with an explicit zone (`Z` or `±HH:MM`) selects by the instant it denotes, so `2019-12-31T19:10:00.000-05:00` and `2020-01-01T00:10:00.000Z` return the same events; a stored timestamp without a zone is read as UTC. Any other non-empty bound — date-only, without a zone, or invalid — is compared as text, as before.
@@ -5986,7 +6000,7 @@ The `X-Audit-Result-Truncated` response header is `true` when more than 1,000 ma
 
 CSV includes stable canonical columns by default. JSON exports an array of canonical `AuditEvent` objects. JSONL emits one canonical event per line.
 
-`since` and `until` are read as on the events route. Ad hoc downloads keep the `audit-<habitatPrefix>-<YYYY-MM-DD>.<format>` attachment filename. Scheduled exports read their rolling window and any stored explicit ISO `until` bound by instant, like the events route; a stored `since` filter is ignored, and all other stored filters are unchanged.
+The export request's `since`, `until`, `source`, `entityType`, `entityTypes` and `preset` are read as on the events route. Ad hoc downloads keep the `audit-<habitatPrefix>-<YYYY-MM-DD>.<format>` attachment filename. Scheduled exports read their rolling window and any stored explicit ISO `until` bound by instant, like the events route; a stored `since` filter is ignored, and all other stored filters are unchanged.
 
 CSV quotes fields containing carriage returns and prefixes an apostrophe to fields whose first non-whitespace or control character is `=`, `+`, `-`, or `@`, to reduce spreadsheet formula interpretation. Use JSON or JSONL when exact raw field values are required.
 
@@ -6011,7 +6025,7 @@ Get a scoped audit evidence bundle for a mission.
 Get audit summary statistics.
 
 **Auth:** JWT required (human)
-**Query:** `since?`, `until?` — read as on the events route
+**Query:** `since?`, `until?` — read as on the events route. Repeated or otherwise non-string `since`/`until` values (for example `?since=A&since=B`) fail schema validation and return `400` `VALIDATION_ERROR` for the whole request, including when the sibling bound is valid. Empty, malformed, date-only, offsetless and impossible-date string values stay `200` with the events route's text-order behavior.
 **Response `200`:** `{ "totalEvents": 150, "byAction": {...}, "byActorType": {...}, "byDay": [...], "topMissions": [...], "warnings": [...], "completenessSummary": {...} }`
 
 Aggregates all default-selected canonical audit events (lifecycle, code evidence, operational sources). `warnings` and `completenessSummary` are additive fields (v0.29) that surface degraded-collector caveats. `byDay` counts each event under the date written in its stored `occurredAt`, whatever zone the bounds were sent in.

@@ -4,11 +4,13 @@ import type {
   AuditCompletenessSummary,
   AuditEntityType,
   AuditEvent,
+  AuditExportPreset,
   AuditQueryEntityType,
   AuditSource,
   AuditWarning,
 } from "@orcy/shared/types";
 import {
+  AUDIT_EXPORT_PRESETS,
   AUDIT_QUERY_ENTITY_TYPES,
   AUDIT_SOURCES,
 } from "@orcy/shared/types";
@@ -156,20 +158,20 @@ function eventMatchesExportFilters(
     if (provider !== query.provider) return false;
   }
 
-  switch (query.preset) {
+  const preset = AUDIT_EXPORT_PRESETS.find((candidate) => candidate === query.preset);
+  // No preset, or one an older stored schedule holds that this version does not know.
+  return preset === undefined || presetMatches(preset, event);
+}
+
+/** Whether `event` is selected by `preset`. Every preset is a case, so a listed preset without one fails to typecheck. */
+function presetMatches(preset: AuditExportPreset, event: AuditEvent): boolean {
+  switch (preset) {
     case "effort_corrections":
       return event.entity.type === "effort_entry" && event.action === "corrected";
     case "code_evidence_changes":
-      return (
-        event.entity.type === "code_evidence_link" || event.entity.type === "code_evidence_gap"
-      );
+      return event.entity.type === "code_evidence_link" || event.entity.type === "code_evidence_gap";
     case "failed_pipelines":
       return event.entity.type === "pipeline_event" && event.action === "failure";
-    case undefined:
-    case "":
-      return true;
-    default:
-      return true;
   }
 }
 

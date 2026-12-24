@@ -17,6 +17,7 @@ import type {
 import type { TaskPriority } from "./task.js";
 import type { MissionStatus } from "./mission.js";
 import type { Artifact } from "./task.js";
+import type { CarryOverPolicy } from "./sprint.js";
 
 /** A single kanban-style column belonging to a {@link Habitat}, with WIP controls and optional auto-advance/claim semantics. */
 export interface Column {
@@ -31,13 +32,16 @@ export interface Column {
   isTerminal: boolean;
 }
 
-/** A team-scoped board that owns ordered {@link Column}s and bundles per-board automation, retention, and review policies. */
+/** A team-scoped board that owns ordered {@link Column}s (served beside it, never inside it) and bundles per-board automation, retention, and review policies. */
 export interface Habitat {
   id: string;
   name: string;
   description: string;
-  columns?: Column[];
   teamId: string | null;
+  /** Personal owner of a personal (team-less) Habitat, or null. Read-only response field: no create or update input accepts it. */
+  ownerUserId: string | null;
+  /** How Missions still open at the end of a Sprint are handled. Read-only response field: no create or update input accepts it. */
+  carryOverPolicy: CarryOverPolicy;
   retrySettings: RetryPolicy | null;
   anomalySettings: AnomalySettings | null;
   autoAssignSettings: AutoAssignSettings | null;
@@ -57,7 +61,7 @@ export interface Habitat {
   updatedAt: string;
 }
 
-/** Public (masked) view of {@link Habitat} where `codeReviewSettings` / `ciCdSettings` have their webhook secret fields stripped and replaced with presence booleans. This is the shape of every habitat API response and SSE event — the raw `githubSecret` / `gitlabSecret` never leaves the server. */
+/** Public (masked) view of {@link Habitat} where `codeReviewSettings` / `ciCdSettings` have their webhook secret fields stripped and replaced with presence booleans. This is the shape of every habitat API response and SSE event — the raw `githubSecret` / `gitlabSecret` never leaves the server. Every field is served in every Habitat response; `ownerUserId` and `carryOverPolicy` are read-only response fields. */
 export type PublicHabitat = Omit<Habitat, "codeReviewSettings" | "ciCdSettings"> & {
   codeReviewSettings: import("./settings.js").PublicCodeReviewSettings | null;
   ciCdSettings: import("./settings.js").PublicCiCdSettings | null;
