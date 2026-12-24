@@ -199,6 +199,9 @@ function HabitatPulseComposeDialog({
       setBody("");
       setError(null);
     }
+    return () => {
+      openRef.current = false;
+    };
   }, [open]);
 
   const mutation = useMutation({
