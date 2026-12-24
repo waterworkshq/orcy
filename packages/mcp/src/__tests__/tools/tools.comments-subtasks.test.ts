@@ -925,6 +925,7 @@ describe("task dispatch update — subtask operations", () => {
     ["a null result", { result: null }],
     ["a null review note", { reviewNote: null }],
     ["a null failure reason", { failureReason: null }],
+    ["a null completion", { subtaskCompleted: null }],
   ] as const;
 
   it.each(OFF_WIRE.map(([label, fields]) => ({ label, fields })))("sends no Task request beside an applied operation for $label", async ({ fields }) => {
@@ -940,6 +941,31 @@ describe("task dispatch update — subtask operations", () => {
 
   it.each(OFF_WIRE.map(([label, fields]) => ({ label, fields })))("refuses a bare subtaskId beside $label: nothing is sent", async ({ fields }) => {
     await refusal({ subtaskId: "sub-1", ...fields }, "Nothing was updated");
+  });
+
+  // A Subtask ID that is no target (null, empty, whitespace, not a string)
+  // counts as omitted for the Task request, as it does for the target check.
+  // Beside an input that never reaches the Task wire the request is that input
+  // alone and keeps main's answer; only a well-formed bare ID is refused (the
+  // rows above).
+  const NO_TARGET_ID = [
+    ["null", null],
+    ["empty", ""],
+    ["whitespace", "  "],
+    ["non-string", 42],
+  ] as const;
+
+  it.each(
+    NO_TARGET_ID.flatMap(([id, subtaskId]) => OFF_WIRE.map(([label, fields]) => ({ id, subtaskId, label, fields }))),
+  )("keeps main's answer for $label beside a $id subtaskId: one Task request, no Subtask request", async ({ subtaskId, fields }) => {
+    const client = createMockClient();
+    client.updateTask.mockResolvedValue({ task: { id: "task-1", assignedAgentId: null } });
+    const raw = await TASK_DISPATCH_HANDLER(client, { action: "update", taskId: "task-1", subtaskId, ...fields });
+
+    expect(raw.isError).toBeUndefined();
+    expect(client.updateTask).toHaveBeenCalledTimes(1);
+    expect(client.updateSubtask).not.toHaveBeenCalled();
+    expect(client.deleteSubtask).not.toHaveBeenCalled();
   });
 
   // A deletion shares its call with no other Subtask operation: the delete

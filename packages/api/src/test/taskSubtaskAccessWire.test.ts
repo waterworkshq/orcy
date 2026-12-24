@@ -1363,6 +1363,26 @@ describe("served MCP update — raw Subtask operation contract (real stdio, real
     await refused("off-wire-bare", ({ kid }) => ({ subtaskId: kid, ...fields() }), "Nothing was updated");
   });
 
+  // A Subtask ID that is no target counts as omitted here as it does for the
+  // target check: the request is that input alone and keeps main's answer,
+  // whether that empty Task request is a change being #1097's to rule.
+  it.each([
+    ["null", null],
+    ["empty", ""],
+    ["whitespace", "  "],
+  ] as const)("keeps main's answer for a null status beside a %s subtaskId: one Task request, no Subtask request", async (_label, subtaskId) => {
+    const { owner, kid } = seed("off-wire-no-target");
+    const version = taskRow(owner).version;
+    const eventsBefore = sseTotal();
+
+    const result = await update(owner, { subtaskId, status: null });
+
+    expect(result.isError, toolText(result)).toBeFalsy();
+    expect(taskRow(owner).version).toBe(version + 1);
+    expect(childRow(kid.id)?.updatedAt).toBe(STAMP);
+    expect(pubsSince(eventsBefore).map(([, event]) => event.type)).toEqual(["task.updated"]);
+  });
+
   // A deletion shares its call with no other Subtask operation. Each operation
   // alone is the positive control above; `true` alone still deletes.
   it.each(OPERATIONS.filter((operation) => operation.name !== "deleteSubtask"))("never deletes beside $name: refused before any request, the Subtask row and events untouched", async (operation) => {

@@ -310,15 +310,20 @@ export async function habitatUpdateTask(
     (args.requiredCapabilities !== undefined && args.requiredCapabilities.length > 0) ||
     args.estimatedMinutes !== undefined ||
     args.version !== undefined;
+  // A Subtask ID names a target only as a nonblank string. Any other value —
+  // missing, null, blank, not a string — is no target: it never causes a
+  // Subtask request and counts as omitted for the Task request.
+  const target =
+    typeof args.subtaskId === "string" && args.subtaskId.trim() !== "" ? args.subtaskId : undefined;
   // The inputs whose values reach the Task request.
   const updatesTask = hasTaskLevelFields || args.requiredCapabilities !== undefined;
   // The other advertised update inputs never reach it: a status and the
   // status-bound fields go to their own endpoints, and a null is absent. As
-  // the whole request, with no Subtask ID, they keep main's answer — an empty
-  // Task request whose fate is #1097's. Beside a Subtask ID they add no
-  // request, as on main, whether an operation was applied or the ID is bare.
+  // the whole request, with no target, they keep main's answer — an empty
+  // Task request whose fate is #1097's. Beside a target they add no request,
+  // as on main, whether an operation was applied or the target is bare.
   const looseInputs =
-    args.subtaskId === undefined &&
+    target === undefined &&
     (args.status !== undefined ||
       args.executionToken !== undefined ||
       args.result !== undefined ||
@@ -342,8 +347,7 @@ export async function habitatUpdateTask(
   if (applied.length > 0) {
     // An operation needs a nonblank target. This refusal is specific, so it
     // comes before the generic one below.
-    const subtaskId = args.subtaskId;
-    if (typeof subtaskId !== "string" || subtaskId.trim() === "") {
+    if (target === undefined) {
       throw new Error(
         `Cannot apply ${applied.join(", ")} without a nonblank subtaskId. Nothing was updated; resend with the Subtask's subtaskId, or send Task metadata alone as a separate update call.`,
       );
@@ -359,8 +363,8 @@ export async function habitatUpdateTask(
           : `Cannot combine ${besideDelete.join(", ")} with deleteSubtask. Nothing was updated; send the Subtask changes and the Subtask deletion as separate update calls.`,
       );
     }
-    if (applied.includes("deleteSubtask")) await client.deleteSubtask(args.taskId, subtaskId);
-    else await client.updateSubtask(args.taskId, subtaskId, subtaskPatch(args));
+    if (applied.includes("deleteSubtask")) await client.deleteSubtask(args.taskId, target);
+    else await client.updateSubtask(args.taskId, target, subtaskPatch(args));
   }
 
   // This contract refuses only a request that would send nothing: a bare
