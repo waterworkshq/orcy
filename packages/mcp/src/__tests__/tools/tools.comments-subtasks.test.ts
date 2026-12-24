@@ -917,6 +917,49 @@ describe("task dispatch update — subtask operations", () => {
     expect(client.updateSubtask.mock.calls).toStrictEqual([["task-1", "sub-1", body]]);
   });
 
+  // Inputs that never reach the Task request. Alone they keep main's answer;
+  // beside a Subtask ID they add no request, as on main.
+  const OFF_WIRE = [
+    ["a null status", { status: null }],
+    ["an execution token", { executionToken: "token" }],
+    ["a null result", { result: null }],
+    ["a null review note", { reviewNote: null }],
+    ["a null failure reason", { failureReason: null }],
+  ] as const;
+
+  it.each(OFF_WIRE.map(([label, fields]) => ({ label, fields })))("sends no Task request beside an applied operation for $label", async ({ fields }) => {
+    const client = createMockClient();
+    client.updateSubtask.mockResolvedValue({ subtask: { id: "sub-1" } });
+    const raw = await TASK_DISPATCH_HANDLER(client, { action: "update", taskId: "task-1", subtaskId: "sub-1", subtaskTitle: "Renamed", ...fields });
+
+    expect(raw.isError).toBeUndefined();
+    expect(JSON.parse(raw.content[0].text)).toEqual({ success: true });
+    expectNoClientCalls(client, ["updateSubtask"]);
+    expect(client.updateSubtask.mock.calls).toStrictEqual([["task-1", "sub-1", { title: "Renamed" }]]);
+  });
+
+  it.each(OFF_WIRE.map(([label, fields]) => ({ label, fields })))("refuses a bare subtaskId beside $label: nothing is sent", async ({ fields }) => {
+    await refusal({ subtaskId: "sub-1", ...fields }, "Nothing was updated");
+  });
+
+  // A deletion shares its call with no other Subtask operation: the delete
+  // request cannot carry one, and success would report a change that never
+  // happened.
+  it.each([
+    { operation: { subtaskTitle: "Renamed" }, error: "Cannot combine subtaskTitle with deleteSubtask" },
+    { operation: { subtaskOrder: 2 }, error: "Cannot combine subtaskOrder with deleteSubtask" },
+    { operation: { subtaskAssigneeId: "agent-2" }, error: "Cannot combine subtaskAssigneeId with deleteSubtask" },
+    { operation: { subtaskAssigneeId: null }, error: "Cannot combine subtaskAssigneeId with deleteSubtask" },
+    { operation: { subtaskTitle: "Renamed", subtaskOrder: 2 }, error: "Cannot combine subtaskTitle, subtaskOrder with deleteSubtask" },
+    { operation: { subtaskCompleted: true }, error: "Cannot combine subtaskCompleted with deleteSubtask" },
+  ])("refuses deleteSubtask together with $operation before any client call", async ({ operation, error }) => {
+    await refusal({ subtaskId: "sub-1", ...operation, deleteSubtask: true, title: "Renamed" }, error, "Nothing was updated", "separate update calls");
+  });
+
+  it("names the missing target before the deletion combination", async () => {
+    await refusal({ subtaskTitle: "Renamed", deleteSubtask: true }, "Cannot apply subtaskTitle, deleteSubtask without a nonblank subtaskId. Nothing was updated");
+  });
+
   it("names every operation refused for a missing target: the specific refusal before the generic one", async () => {
     await refusal(
       { subtaskTitle: "Renamed", subtaskOrder: 2, deleteSubtask: true },

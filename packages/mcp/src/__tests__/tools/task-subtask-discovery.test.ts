@@ -251,7 +251,9 @@ describe("documented update-subtask examples match the served descriptor", () =>
 function updateSubtaskSection(markdown: string): string {
   const start = markdown.search(/^#{3,4} Update Subtask Completion$/m);
   expect(start, "the skill copy must keep its Update Subtask Completion section").toBeGreaterThan(-1);
-  return markdown.slice(start, markdown.indexOf("\n---", start));
+  const end = markdown.indexOf("\n---", start);
+  expect(end, "the skill copy must close its Update Subtask Completion section").toBeGreaterThan(-1);
+  return markdown.slice(start, end);
 }
 
 // The raw Subtask inputs `action=update` honors without advertising them (#1096).
@@ -263,6 +265,11 @@ const RAW_EXAMPLES: Array<[string, Record<string, unknown>, "updateSubtask" | "d
 ];
 
 describe("usage guidance teaches the raw Subtask operation contract (#1096)", () => {
+  it("discriminates: a section that is missing or never closed fails instead of reading the rest of the file", () => {
+    expect(() => updateSubtaskSection("no such section")).toThrow(/must keep its Update Subtask Completion section/);
+    expect(() => updateSubtaskSection("### Update Subtask Completion\nnever closed")).toThrow(/must close its Update Subtask Completion section/);
+  });
+
   it.each(DOC_SURFACES)("%s states the contract the handler enforces", (name, markdown) => {
     const section = updateSubtaskSection(markdown);
     // Which raw inputs the update action accepts ...
@@ -273,6 +280,7 @@ describe("usage guidance teaches the raw Subtask operation contract (#1096)", ()
     // boolean-only, and that a request with no effective change is refused.
     expect(section).toContain("nonblank `subtaskId`");
     expect(section).toContain("boolean-only");
+    expect(section).toContain("cannot share its call with any other Subtask operation");
     expect(section).toContain("`Nothing was updated`");
   });
 

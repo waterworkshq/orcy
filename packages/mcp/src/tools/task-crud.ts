@@ -310,24 +310,27 @@ export async function habitatUpdateTask(
     (args.requiredCapabilities !== undefined && args.requiredCapabilities.length > 0) ||
     args.estimatedMinutes !== undefined ||
     args.version !== undefined;
-  // What the Task request answers to, each counting as present whatever its
-  // value. Whether a null or a lone version is a change is #1097's, not this
-  // contract's. A null completion counts only without a target: a target with
-  // no operation is a bare Subtask ID.
-  const hasTaskInput =
-    hasTaskLevelFields ||
-    args.requiredCapabilities !== undefined ||
-    args.status !== undefined ||
-    args.executionToken !== undefined ||
-    args.result !== undefined ||
-    args.reviewNote !== undefined ||
-    args.failureReason !== undefined ||
-    (args.subtaskCompleted !== undefined && args.subtaskId === undefined);
+  // The inputs whose values reach the Task request.
+  const updatesTask = hasTaskLevelFields || args.requiredCapabilities !== undefined;
+  // The other advertised update inputs never reach it: a status and the
+  // status-bound fields go to their own endpoints, and a null is absent. As
+  // the whole request, with no Subtask ID, they keep main's answer — an empty
+  // Task request whose fate is #1097's. Beside a Subtask ID they add no
+  // request, as on main, whether an operation was applied or the ID is bare.
+  const looseInputs =
+    args.subtaskId === undefined &&
+    (args.status !== undefined ||
+      args.executionToken !== undefined ||
+      args.result !== undefined ||
+      args.reviewNote !== undefined ||
+      args.failureReason !== undefined ||
+      args.subtaskCompleted !== undefined);
+  const sendsTask = updatesTask || looseInputs;
 
   if (args.status !== undefined && args.status !== null) {
     // A Subtask input shares no call with a status — a target, or an
     // operation, with or without one. The refusal names the combination.
-    if (hasTaskLevelFields || args.requiredCapabilities !== undefined || args.subtaskId !== undefined || applied.length > 0) {
+    if (updatesTask || args.subtaskId !== undefined || applied.length > 0) {
       throw new Error(
         "Cannot combine status with Task metadata, version, or Subtask fields; send the status transition and the other changes as separate update calls.",
       );
@@ -345,26 +348,31 @@ export async function habitatUpdateTask(
         `Cannot apply ${applied.join(", ")} without a nonblank subtaskId. Nothing was updated; resend with the Subtask's subtaskId, or send Task metadata alone as a separate update call.`,
       );
     }
-    // Only the boolean `true` flag deletes, so only it is weighed against a completion.
-    if (applied.includes("deleteSubtask") && applied.includes("subtaskCompleted")) {
+    // A deletion shares its call with no other Subtask operation: the delete
+    // request cannot carry one, and answering success would report a change
+    // that never happened.
+    const besideDelete = applied.filter((name) => name !== "deleteSubtask");
+    if (applied.includes("deleteSubtask") && besideDelete.length > 0) {
       throw new Error(
-        "Cannot combine subtaskCompleted with deleteSubtask. Nothing was updated; send the Subtask completion and the Subtask deletion as separate update calls.",
+        besideDelete.length === 1 && besideDelete[0] === "subtaskCompleted"
+          ? "Cannot combine subtaskCompleted with deleteSubtask. Nothing was updated; send the Subtask completion and the Subtask deletion as separate update calls."
+          : `Cannot combine ${besideDelete.join(", ")} with deleteSubtask. Nothing was updated; send the Subtask changes and the Subtask deletion as separate update calls.`,
       );
     }
     if (applied.includes("deleteSubtask")) await client.deleteSubtask(args.taskId, subtaskId);
     else await client.updateSubtask(args.taskId, subtaskId, subtaskPatch(args));
   }
 
-  // This contract refuses only a request made of nothing it or the Task
-  // request answers to: a bare Subtask ID, a false or null delete flag alone,
-  // or an all-absent request. On main each sent an empty Task update that
-  // churned the version and published an empty event.
-  if (applied.length === 0 && !hasTaskInput) {
+  // This contract refuses only a request that would send nothing: a bare
+  // Subtask ID, a false or null delete flag alone, or an all-absent request.
+  // On main each sent an empty update that churned a version and published an
+  // empty event.
+  if (applied.length === 0 && !sendsTask) {
     throw new Error(
       "Nothing was updated: send Task metadata, a status transition, or a Subtask operation with its subtaskId.",
     );
   }
-  if (!hasTaskInput) return { success: true };
+  if (!sendsTask) return { success: true };
 
   const result = await client.updateTask(args.taskId, {
     title: args.title,

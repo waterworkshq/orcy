@@ -1338,6 +1338,37 @@ describe("served MCP update — raw Subtask operation contract (real stdio, real
     expect(pubsSince(eventsBefore).map(([, event]) => event.type)).toEqual(["task.updated"]);
   });
 
+  // Inputs that never reach the Task request. Alone they keep main's answer;
+  // beside a Subtask ID they add no request, as on main.
+  const OFF_WIRE = [
+    ["null status", () => ({ status: null })],
+    ["execution token", () => ({ executionToken: "token" })],
+    ["null result", () => ({ result: null })],
+  ] as const;
+
+  it.each(OFF_WIRE.map(([label, fields]) => ({ label, fields })))("sends no Task request beside an applied operation for a $label: the Task version does not move", async ({ fields }) => {
+    const { owner, kid } = seed("off-wire-operation");
+    const version = taskRow(owner).version;
+    const eventsBefore = sseTotal();
+
+    const result = await update(owner, { subtaskId: kid.id, subtaskTitle: "Renamed", ...fields() });
+
+    expect(result.isError, toolText(result)).toBeFalsy();
+    expect(childRow(kid.id)?.title).toBe("Renamed");
+    expect(taskRow(owner).version, "Task version").toBe(version);
+    expect(pubsSince(eventsBefore).map(([, event]) => event.type)).toEqual(["subtask.updated"]);
+  });
+
+  it.each(OFF_WIRE.map(([label, fields]) => ({ label, fields })))("refuses a bare subtaskId beside a $label: nothing is sent", async ({ fields }) => {
+    await refused("off-wire-bare", ({ kid }) => ({ subtaskId: kid, ...fields() }), "Nothing was updated");
+  });
+
+  // A deletion shares its call with no other Subtask operation. Each operation
+  // alone is the positive control above; `true` alone still deletes.
+  it.each(OPERATIONS.filter((operation) => operation.name !== "deleteSubtask"))("never deletes beside $name: refused before any request, the Subtask row and events untouched", async (operation) => {
+    await refused(`delete-beside-${operation.name}`, ({ kid }) => ({ subtaskId: kid, ...operation.fields(), deleteSubtask: true }), "Cannot combine ", "with deleteSubtask. Nothing was updated");
+  });
+
   it("refuses an all-absent update: no empty Task update, no version movement, no event", async () => {
     await refused("absent", () => ({}), "Nothing was updated");
   });
