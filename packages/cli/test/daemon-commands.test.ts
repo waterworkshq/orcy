@@ -71,14 +71,12 @@ vi.mock("@orcy/shared", async (importOriginal) => {
   return { ...actual, ORCY_PATHS: { ...actual.ORCY_PATHS, run: join(fixture.root, "run"), logs: join(fixture.root, "logs") } };
 });
 
-import { Command } from "commander";
-import { registerDaemonCommands } from "../src/commands/daemon.js";
+import { createProgram as createRootProgram } from "../src/program.js";
 import { ORCY_PATHS } from "@orcy/shared";
 
 function createProgram() {
-  const program = new Command();
+  const program = createRootProgram();
   program.exitOverride();
-  registerDaemonCommands(program);
   return program;
 }
 

@@ -11,7 +11,6 @@
  *   - no other body fields are disturbed
  */
 import { afterEach, describe, it, expect, vi, beforeEach } from "vitest";
-import { Command } from "commander";
 import { ApiClientError } from "@orcy/shared";
 
 const mockPost = vi.hoisted(() => vi.fn());
@@ -36,12 +35,11 @@ vi.mock("../src/client.js", () => ({
   },
 }));
 
-import { registerTaskCommands } from "../src/commands/task.js";
+import { createProgram as createRootProgram } from "../src/program.js";
 
 function createProgram() {
-  const program = new Command();
+  const program = createRootProgram();
   program.exitOverride();
-  registerTaskCommands(program);
   return program;
 }
 
@@ -192,6 +190,35 @@ describe("orcy task fail — execution token payload", () => {
     ]);
     const [, body] = mockPost.mock.calls[0];
     expect(body).toEqual({ reason: "stuck", executionToken: "" });
+  });
+});
+
+describe("orcy task update — positional --version is the task version", () => {
+  it("sends --version 3 as the optimistic locking version, not the CLI version", () => {
+    createProgram().parse([
+      "node",
+      "orcy",
+      "task",
+      "update",
+      "task-1",
+      "--description",
+      "d",
+      "--version",
+      "3",
+    ]);
+    expect(mockPatch).toHaveBeenCalledTimes(1);
+    const [path, body] = mockPatch.mock.calls[0];
+    expect(path).toBe("/api/tasks/task-1");
+    expect(body).toEqual({ description: "d", version: 3 });
+  });
+
+  it("handles the root --version when no subcommand claims it", () => {
+    const program = createProgram();
+    let version = "";
+    program.exitOverride();
+    program.configureOutput({ writeOut: (str) => { version += str; } });
+    expect(() => program.parse(["node", "orcy", "--version"])).toThrow();
+    expect(version.trim()).toBe("1.0.0");
   });
 });
 
