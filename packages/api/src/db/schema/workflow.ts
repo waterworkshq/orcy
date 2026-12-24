@@ -94,6 +94,12 @@ export const taskWorkflowGates = sqliteTable(
       table.gateType,
       table.satisfied,
     ),
+    index("idx_workflow_gates_upstream_type_satisfied").on(
+      table.upstreamTaskId,
+      table.gateType,
+      table.satisfied,
+    ),
+    index("idx_workflow_gates_downstream_satisfied").on(table.downstreamTaskId, table.satisfied),
   ],
 );
 
