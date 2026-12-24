@@ -7,6 +7,7 @@ import { createServer } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { ensureWorkspaceBuild } from './ensure-workspace-build.mjs';
 
 const REPO_ROOT = resolve(import.meta.dirname, '..');
 const Database = createRequire(resolve(REPO_ROOT, 'packages/api/package.json'))('better-sqlite3');
@@ -57,16 +58,20 @@ function makeTree() {
   return { root, home, env: (port) => makeEnv(home, port), canonical: join(root, 'packages/api/orcy-dev.db'), legacy: join(root, 'orcy-dev.db') };
 }
 
-async function waitHealthy(port, timeoutMs = 60000) {
+async function waitHealthy(child, port, output, timeoutMs = 90000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
+    if (child.spawnError) throw new Error(`API spawn failed: ${child.spawnError.message}\n${output()}`);
+    if (child.exitCode !== null || child.signalCode !== null) {
+      throw new Error(`API exited before health (code ${child.exitCode}, signal ${child.signalCode})\n${output()}`);
+    }
     try {
       const response = await fetch(`http://127.0.0.1:${port}/health`);
       if (response.status === 200) return;
     } catch {}
     await delay(250);
   }
-  throw new Error(`API on port ${port} did not become healthy in ${timeoutMs}ms`);
+  throw new Error(`API on port ${port} did not become healthy in ${timeoutMs}ms\n${output()}`);
 }
 
 /** FDs of every process in the detached process group that point at a dev database file. */
@@ -89,7 +94,7 @@ function groupDbFds(pgid) {
 }
 
 async function stopGroup(child) {
-  if (child.exitCode !== null) return;
+  if (!child.pid || child.exitCode !== null) return;
   const exited = new Promise((done) => child.once('exit', done));
   try { process.kill(-child.pid, 'SIGTERM'); } catch {}
   await Promise.race([exited, delay(5000)]);
@@ -143,6 +148,8 @@ test('root script wiring routes dev, dev:api and db:seed through the canonical r
   const scripts = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8')).scripts;
   assert.doesNotMatch(JSON.stringify(scripts), /DB_PATH=\.\/orcy-dev\.db/);
   assert.match(scripts['dev:api'], /node scripts\/dev-db-path\.mjs/);
+  assert.match(scripts['dev:api'], /test -n "\$DB_PATH"/);
+  assert.match(scripts['dev:api'], /export DB_PATH/);
   assert.doesNotMatch(scripts['dev'], /DB_PATH=/);
   assert.match(scripts['dev'], /dev:api/);
   assert.match(scripts['dev'], /dev:ui/);
@@ -185,6 +192,77 @@ test('migration disposition keeps or moves existing developer data without clobb
         assert.equal(readFileSync(`${tree.canonical}-wal`, 'utf8'), 'legacy-wal');
         assert.equal(readFileSync(`${tree.canonical}-shm`, 'utf8'), 'legacy-shm');
         for (const suffix of ['', '-wal', '-shm']) assert.equal(existsSync(`${tree.legacy}${suffix}`), false);
+        assert.equal(existsSync(`${tree.canonical}.migrating`), false);
+      },
+    },
+    {
+      name: 'canonical main present resumes stranded legacy sidecars',
+      setup(tree) {
+        mkdirSync(join(tree.root, 'packages/api'), { recursive: true });
+        makeDb(tree.canonical, 'canonical-marker');
+        writeFileSync(`${tree.legacy}-wal`, 'stranded-wal');
+        writeFileSync(`${tree.legacy}-shm`, 'stranded-shm');
+      },
+      run(tree) {
+        const result = run(tree, process.execPath, [join(tree.root, 'scripts/dev-db-path.mjs')]);
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(readFileSync(`${tree.canonical}-wal`, 'utf8'), 'stranded-wal');
+        assert.equal(readFileSync(`${tree.canonical}-shm`, 'utf8'), 'stranded-shm');
+        assert.equal(existsSync(`${tree.legacy}-wal`), false);
+        assert.equal(existsSync(`${tree.legacy}-shm`), false);
+      },
+    },
+    {
+      name: 'orphan canonical sidecars are quarantined instead of pairing with moved main',
+      setup(tree) {
+        mkdirSync(join(tree.root, 'packages/api'), { recursive: true });
+        makeDb(tree.legacy, 'legacy-marker');
+        writeFileSync(`${tree.canonical}-wal`, 'stale-canonical-wal');
+        writeFileSync(`${tree.canonical}-shm`, 'stale-canonical-shm');
+      },
+      run(tree) {
+        const result = run(tree, process.execPath, [join(tree.root, 'scripts/dev-db-path.mjs')]);
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(existsSync(`${tree.canonical}-wal`), false);
+        assert.equal(existsSync(`${tree.canonical}-shm`), false);
+        assert.equal(readFileSync(`${tree.canonical}-wal.orphaned`, 'utf8'), 'stale-canonical-wal');
+        assert.equal(readFileSync(`${tree.canonical}-shm.orphaned`, 'utf8'), 'stale-canonical-shm');
+        const db = new Database(tree.canonical, { readonly: true });
+        assert.equal(db.prepare('SELECT value FROM marker').get().value, 'legacy-marker');
+        db.close();
+      },
+    },
+    {
+      name: 'orphan legacy sidecars without legacy main are quarantined, not moved onto a new DB',
+      setup(tree) {
+        mkdirSync(join(tree.root, 'packages/api'), { recursive: true });
+        writeFileSync(`${tree.legacy}-wal`, 'orphan-legacy-wal');
+        writeFileSync(`${tree.legacy}-shm`, 'orphan-legacy-shm');
+      },
+      run(tree) {
+        const result = run(tree, process.execPath, [join(tree.root, 'scripts/dev-db-path.mjs')]);
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(existsSync(tree.canonical), false);
+        assert.equal(existsSync(`${tree.canonical}-wal`), false);
+        assert.equal(existsSync(`${tree.canonical}-shm`), false);
+        assert.equal(readFileSync(`${tree.legacy}-wal.orphaned`, 'utf8'), 'orphan-legacy-wal');
+        assert.equal(readFileSync(`${tree.legacy}-shm.orphaned`, 'utf8'), 'orphan-legacy-shm');
+      },
+    },
+    {
+      name: 'in-progress migration marker resumes sidecars without quarantining them',
+      setup(tree) {
+        mkdirSync(join(tree.root, 'packages/api'), { recursive: true });
+        makeDb(tree.legacy, 'legacy-marker');
+        writeFileSync(`${tree.canonical}.migrating`, 'in-progress');
+        writeFileSync(`${tree.canonical}-wal`, 'resumed-wal');
+      },
+      run(tree) {
+        const result = run(tree, process.execPath, [join(tree.root, 'scripts/dev-db-path.mjs')]);
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(readFileSync(`${tree.canonical}-wal`, 'utf8'), 'resumed-wal');
+        assert.equal(existsSync(`${tree.canonical}.migrating`), false);
+        assert.equal(existsSync(tree.legacy), false);
       },
     },
     {
@@ -240,10 +318,11 @@ test('migration disposition keeps or moves existing developer data without clobb
   }
 });
 
-test('real dev:api and db:seed share the canonical database, refuse re-seed, and serve seeded records', { skip: process.platform !== 'linux', timeout: 120000 }, async () => {
+test('real dev:api and db:seed share the canonical database, refuse re-seed, and serve seeded records', { skip: process.platform !== 'linux', timeout: 150000 }, async () => {
   const tree = makeTree();
   let child;
   try {
+    ensureWorkspaceBuild(REPO_ROOT, 'shared', 'daemon');
     const port = await freePort();
     child = spawn('corepack', ['pnpm', 'dev:api'], {
       cwd: tree.root, env: tree.env(port), detached: true, stdio: ['ignore', 'pipe', 'pipe'],
@@ -251,7 +330,8 @@ test('real dev:api and db:seed share the canonical database, refuse re-seed, and
     let output = '';
     child.stdout.on('data', (chunk) => { output += chunk; });
     child.stderr.on('data', (chunk) => { output += chunk; });
-    await waitHealthy(port);
+    child.once('error', (error) => { child.spawnError = error; });
+    await waitHealthy(child, port, () => output);
 
     const fds = groupDbFds(child.pid);
     assert.ok(fds.some((entry) => entry.target === tree.canonical), `API must hold ${tree.canonical} open; saw ${JSON.stringify(fds)}\n${output}`);
@@ -298,6 +378,33 @@ test('real dev:api and db:seed share the canonical database, refuse re-seed, and
   } finally {
     if (child) await stopGroup(child);
     rmSync(tree.root, { recursive: true, force: true });
+  }
+});
+
+test('dev:api fails closed before starting the API when resolver fails or prints nothing', { timeout: 60000 }, async (t) => {
+  const cases = [
+    ['resolver exits non-zero', "console.error('resolver boom'); process.exit(1);"],
+    ['resolver prints empty stdout', 'process.exit(0);'],
+  ];
+  for (const [name, source] of cases) {
+    await t.test(name, () => {
+      const tree = makeTree();
+      try {
+        writeFileSync(join(tree.root, 'scripts/dev-db-path.mjs'), source);
+        writeFileSync(join(tree.root, 'packages/api/package.json'), JSON.stringify({
+          name: '@orcy/api', version: '1.0.0', private: true,
+          scripts: { dev: 'node dev-started.cjs' },
+        }));
+        writeFileSync(join(tree.root, 'packages/api/dev-started.cjs'), "require('fs').writeFileSync('api-started', 'yes')\n");
+        const result = run(tree, 'corepack', ['pnpm', 'dev:api'], { timeout: 15000 });
+        assert.equal(result.error, undefined, result.error?.message);
+        assert.notEqual(result.status, 0, result.stdout + result.stderr);
+        assert.equal(existsSync(join(tree.root, 'packages/api/api-started')), false);
+        assert.equal(existsSync(join(tree.home, '.orcy')), false);
+      } finally {
+        rmSync(tree.root, { recursive: true, force: true });
+      }
+    });
   }
 });
 

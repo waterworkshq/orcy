@@ -10,7 +10,7 @@
   "scripts": {
     "build:installer": "corepack pnpm --filter @orcy/installer build",
     "dev:installer": "corepack pnpm --filter @orcy/installer dev",
-    "dev:api": "DB_PATH=\"$(node scripts/dev-db-path.mjs)\" corepack pnpm --filter @orcy/api dev",
+    "dev:api": "DB_PATH=\"$(node scripts/dev-db-path.mjs)\" && test -n \"$DB_PATH\" && export DB_PATH && corepack pnpm --filter @orcy/api dev",
     "dev:ui": "corepack pnpm --filter @orcy/ui dev",
     "dev:mcp": "corepack pnpm --filter @orcy/mcp dev",
     "dev": "corepack pnpm dev:api & corepack pnpm dev:ui & wait",
