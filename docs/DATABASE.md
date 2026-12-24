@@ -1087,16 +1087,17 @@ Living skill document for each habitat. Auto-generated from high-strength signal
 
 #### `habitat_skill_signals`
 
-Individual knowledge signals clustered by topic. Signals are ingested from pulse signals, task outcomes, and comments. Each signal is scored for strength and classified into a skill category.
+Individual knowledge signals clustered by topic. Signals are ingested from pulse signals, task outcomes, and comments. Each signal is scored for strength and classified into a skill category. Repeat/merge identity is exact canonical normalized text (`canonical_identity` when known, or proven from retained text for legacy rows), never the compact `cluster_key` alone: distinct canonical texts that collide on the 32-bit hash in `cluster_key` are separate rows.
 
 **Source:** `packages/api/src/db/schema/habitat-skill.ts`
-**Migration:** `0015_habitat_skill.sql`, `0016_habitat_skill_unique.sql`
+**Migration:** `0015_habitat_skill.sql`, `0016_habitat_skill_unique.sql`, `0100_skill_signal_canonical_identity.sql`
 
 | Column | Type | Constraints | Description |
 |--------|------|-------------|-------------|
 | `id` | TEXT | PK | Signal identifier (UUID) |
 | `habitat_id` | TEXT | NOT NULL FK → habitats(id) ON DELETE CASCADE | Parent habitat |
-| `cluster_key` | TEXT | NOT NULL | Normalized topic key for clustering (e.g., "auth-jwt-signing") |
+| `cluster_key` | TEXT | NOT NULL | Compact lookup/display key: first 80 normalized characters + `#` + 32-bit hash (`normalize` output, e.g., `jwt tokens use rs256 signing with jsonwebtoken v9#1n0zj8r`); NOT unique per habitat and NOT proof of identity |
+| `canonical_identity` | TEXT | DEFAULT NULL | Full canonical normalized identity text (lowercased, punctuation stripped, whitespace collapsed, no 80-char truncation or hash) for new rows; `NULL` on pre-`0100` legacy rows until a runtime-verified repeat binds it, and permanently `NULL` on legacy rows whose retained text cannot prove identity |
 | `skill_category` | TEXT | NOT NULL | Category: `convention`, `pattern`, `pitfall`, `domain_knowledge`, `agent_insight`, `anti_patterns`, or `detected_patterns` |
 | `source_signal_type` | TEXT | NOT NULL | Origin: `pulse`, `task_event`, `task_comment` |
 | `source_type` | TEXT | NOT NULL DEFAULT 'pulse' | Signal type from pulse (finding, blocker, etc.) |
@@ -1118,8 +1119,10 @@ Individual knowledge signals clustered by topic. Signals are ingested from pulse
 | `created_at` | TEXT | NOT NULL DEFAULT (datetime('now')) | Creation timestamp |
 | `updated_at` | TEXT | NOT NULL DEFAULT (datetime('now')) | Last update timestamp |
 
-**Unique index:** `idx_hskill_signals_habitat_cluster_unique(habitat_id, cluster_key)` — one signal per habitat per cluster
-**Indexes:** `idx_hskill_signals_habitat(habitat_id)`, `idx_hskill_signals_cluster(cluster_key)`, `idx_hskill_signals_category(skill_category)`, `idx_hskill_signals_strength(strength)`, `idx_hskill_signals_promoted(promoted_to_skill)`, `idx_hskill_signals_habitat_cluster(habitat_id, cluster_key)`, `idx_hskill_signals_habitat_cat_promoted(habitat_id, skill_category, promoted_to_skill)`
+**Unique index:** `idx_hskill_signals_habitat_canonical_unique(habitat_id, canonical_identity) WHERE canonical_identity IS NOT NULL` — at most one bound row per habitat per exact canonical identity (`NULL` legacy rows are exempt; `idx_hskill_signals_habitat_cluster_unique` was dropped in `0100`)
+**Indexes:** `idx_hskill_signals_habitat(habitat_id)`, `idx_hskill_signals_cluster(cluster_key)`, `idx_hskill_signals_category(skill_category)`, `idx_hskill_signals_strength(strength)`, `idx_hskill_signals_promoted(promoted_to_skill)`, `idx_hskill_signals_habitat_cluster(habitat_id, cluster_key)` (non-unique; candidate lookup only), `idx_hskill_signals_habitat_cat_promoted(habitat_id, skill_category, promoted_to_skill)`
+
+**Legacy compatibility:** `0100` does not backfill or rewrite any pre-existing row column (every pre-existing column is preserved byte-for-byte and `canonical_identity` starts `NULL`). Legacy rows with verifiable retained text (`subject` for pulse/task_event/comment ingestion rows, where `cluster_key` was derived from `subject`; `summary` for manual contribution rows, falling back to an untruncated non-`...` `subject` when `summary` is NULL) are reinforced only when that retained text's canonical form exactly equals the incoming canonical identity, and bind `canonical_identity` inside the same `BEGIN IMMEDIATE` transaction. Legacy rows without verifiable retained text (e.g. `summary IS NULL` and a 120-character `...`-truncated `subject` on a manual row) stay readable in listings and the skill document and are never reinforced or merged by `cluster_key` equality alone. Task success accounting matches canonical identity in the order title → `Rejection: <title>` → `Failure: <title>` and increments `successful_tasks` only on a canonical match.
 
 | Column | Type | Description |
 |--------|------|-------------|
@@ -2282,7 +2285,7 @@ Every table declared in the Drizzle schema files under `packages/api/src/db/sche
 | Table | Purpose | Detailed section |
 |-------|---------|------------------|
 | `habitat_skills` | Skill definitions attached to habitats | ✓ |
-| `habitat_skill_signals` | Signal records emitted per habitat skill | ✓ |
+| `habitat_skill_signals` | Skill signals per habitat, merged by exact canonical identity (`cluster_key` is a non-unique compact lookup key) | ✓ |
 
 #### `habitat.ts`
 
@@ -3144,6 +3147,7 @@ entries are:
 | `0097` | `0097_habitat_gate_failure_indexes.sql` | Habitat-led composite indexes on raw columns, index-only (no table, column, writer, or stored timestamp change): adds `idx_workflow_gates_habitat_created(habitat_id, created_at)` and `idx_workflow_gates_habitat_type_satisfied(habitat_id, gate_type, satisfied)` on `task_workflow_gates`, and `idx_failure_contexts_habitat_failed(habitat_id, failed_at)` on `failure_contexts`, so `getWorkflowMetrics`'s windowed statements and `workflowGateStore.findActiveSignalGates` / `findActiveAutomationGates` narrow by Habitat on both drivers. Query plans pinned by `workflowMetricsQueryPlans.test.ts`. |
 | `0098` | `0098_task_gate_indexes.sql` | Task-led composite indexes on raw columns, index-only (no table, column, writer, or stored timestamp change): adds `idx_workflow_gates_upstream_type_satisfied(upstream_task_id, gate_type, satisfied)` and `idx_workflow_gates_downstream_satisfied(downstream_task_id, satisfied)` on `task_workflow_gates`, so `workflowGateStore.findActiveLifecycleGates`, `failureEffects.freezeOnFailGateIds` / `releaseEffects.freezeOnFailGateIds`, `workflowService.redeemOneContext`'s gate read, and `taskQueries.getTasksByHabitatId`'s `hasUnmetWorkflowGates` filter narrow by Task on both drivers. Query plans pinned by `workflowTaskGateQueryPlans.test.ts`. |
 | `0099` | `0099_failure_context_recovery_index.sql` | Recovery-task-led composite index on raw columns, index-only (no table, column, writer, or stored timestamp change): adds `idx_failure_contexts_recovery_resolved(recovery_task_id, resolved_at)` on `failure_contexts`, so `workflowService.handleRedemptionIfNeeded` narrows by recovery Task on both drivers. Query plan pinned by `workflowTaskGateQueryPlans.test.ts`. |
+| `0100` | `0100_skill_signal_canonical_identity.sql` | Skill canonical identity over compact hash key: adds nullable `habitat_skill_signals.canonical_identity` with **no backfill and no legacy row rewrite**, drops `idx_hskill_signals_habitat_cluster_unique(habitat_id, cluster_key)`, and creates partial unique `idx_hskill_signals_habitat_canonical_unique(habitat_id, canonical_identity) WHERE canonical_identity IS NOT NULL`. Distinct canonical identities whose 32-bit `cluster_key` hashes collide coexist as separate rows; legacy rows start with `canonical_identity = NULL` and are matched at runtime only by proven retained text (verifiable repeats bind `canonical_identity`), never by `cluster_key` alone. Marked `"requires-schema"` in `ENUM_CHECK_SUCCESSOR_COMPATIBILITY` so deferred `0090` enforcement withholds normal boot until applied. Hand-written `.sql` + journal entry per post-`0053` convention (no per-migration snapshot). |
 
 The gap `0003`–`0026` is **intentional**. Those migrations were consolidated
 into `0000_schema.sql` at the boundary commit and are deliberately NOT in the

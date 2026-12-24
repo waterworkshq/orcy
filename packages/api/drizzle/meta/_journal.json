@@ -533,6 +533,13 @@
       "when": 1789021200020,
       "tag": "0099_failure_context_recovery_index",
       "breakpoints": true
+    },
+    {
+      "idx": 76,
+      "version": "6",
+      "when": 1789021200021,
+      "tag": "0100_skill_signal_canonical_identity",
+      "breakpoints": true
     }
   ]
 }
