@@ -830,6 +830,28 @@ describe("MissionDetailPage", () => {
     expect(container.innerHTML).not.toContain("alert(2)");
   });
 
+  it("still shows criteria text when sanitization leaves bare text", async () => {
+    const feature = makeMission({
+      id: "feat-123",
+      acceptanceCriteria: '<script>alert(1)</script>Only the safe text remains',
+    });
+    mockFeatureDetails.mockResolvedValue({
+      mission: feature,
+      tasks: [],
+      events: [],
+      progress: { completed: 0, total: 0, percentage: 0, byStatus: {} },
+      dependencies: { dependsOn: [], blocks: [] },
+    });
+
+    const { container } = renderWithProviders();
+
+    await waitFor(() => {
+      expect(screen.getByText("Only the safe text remains")).toBeTruthy();
+    });
+    expect(container.querySelector("script")).toBeNull();
+    expect(container.innerHTML).not.toContain("alert(1)");
+  });
+
   it("renders legitimate HTML criteria formatting after sanitization", async () => {
     const feature = makeMission({
       id: "feat-123",

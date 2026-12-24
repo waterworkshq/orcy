@@ -186,14 +186,14 @@ function FeatureActivity({ events }: { events: MissionEvent[] }) {
 // Stored criteria may be Tiptap HTML written via direct API calls, so it is
 // DOMPurified before RichTextViewer renders it — never raw dangerouslySetInnerHTML.
 function SanitizedRichTextViewer({ html }: { html: string }) {
-  return (
-    <RichTextViewer
-      content={DOMPurify.sanitize(html, {
-        FORBID_TAGS: ["form", "input", "button", "select", "textarea", "style", "svg", "math", "iframe", "object", "embed"],
-        FORBID_ATTR: ["formaction", "xlink:href", "style"],
-      })}
-    />
-  );
+  const sanitized = DOMPurify.sanitize(html, {
+    FORBID_TAGS: ["form", "input", "button", "select", "textarea", "style", "svg", "math", "iframe", "object", "embed"],
+    FORBID_ATTR: ["formaction", "xlink:href", "style"],
+  });
+  // RichTextViewer drops content not starting with "<"; sanitization can leave bare text.
+  const trimmed = sanitized.trimStart();
+  const content = trimmed.startsWith("<") ? trimmed : `<p>${sanitized}</p>`;
+  return <RichTextViewer content={content} />;
 }
 
 function LoadingSkeleton() {
