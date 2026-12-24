@@ -20,6 +20,7 @@ import { useModalStore } from "../store/modalStore.js";
  * #786 unsent input is discarded and not restored after sign-in → "discards unsent input on the protected page and does not restore it after re-sign-in"
  * #786 natural expiry and revocation take the same recovery → "automatically retires session and navigates to /login on %s without a prompt"
  * #786 a 401 with another code, or a non-401, does not retire the session → "does not retire session on non-qualifying 401 or non-401 responses"
+ * #818 a 401 UNAUTHORIZED/INVALID_TOKEN leaves token, session and page in place (manual Logout recovers) → "does not retire session on 401 with code %s"
  * #786 a qualifying response sent under an earlier session does not retire a newer session → "ignores a stale 401 TOKEN_EXPIRED response that arrives after a newer sign-in"
  * #786 a missing token still redirects directly to /login → "redirects directly to /login when token is missing"
  */
@@ -212,6 +213,34 @@ describe("Expired and revoked session recovery (#786)", () => {
     expect(localStorage.getItem("orcy_token")).toBe("valid-jwt");
     expect(window.location.pathname).toBe("/");
     expect(screen.getByRole("button", { name: "New Habitat" })).toBeInTheDocument();
+  });
+
+  it.each([
+    ["UNAUTHORIZED", { error: "Unauthorized", code: "UNAUTHORIZED" }],
+    ["INVALID_TOKEN", { error: "Invalid token", code: "INVALID_TOKEN" }],
+  ])("does not retire session on 401 with code %s", async (code, errorBody) => {
+    localStorage.setItem("orcy_token", "stored-jwt-token");
+    stubAppFetch({ "/api/other-401": () => jsonResponse(errorBody, 401) });
+
+    render(<App />);
+    await screen.findByRole("button", { name: "New Habitat" });
+
+    await expect(request("/other-401")).rejects.toMatchObject({ status: 401, body: { code } });
+    // Session stays active: a later request still sends the stored token.
+    await request("/other-401").catch(() => {});
+    const other401Calls = vi
+      .mocked(fetch)
+      .mock.calls.filter(([url]) => url === "/api/other-401");
+    const followUpInit = other401Calls[other401Calls.length - 1]?.[1] as RequestInit;
+    expect(other401Calls.length).toBeGreaterThanOrEqual(2);
+    expect((followUpInit.headers as Record<string, string>)["Authorization"]).toBe(
+      "Bearer stored-jwt-token",
+    );
+
+    expect(localStorage.getItem("orcy_token")).toBe("stored-jwt-token");
+    expect(window.location.pathname).toBe("/");
+    expect(screen.getByRole("button", { name: "New Habitat" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Sign In" })).toBeNull();
   });
 
   it("ignores a stale 401 TOKEN_EXPIRED response that arrives after a newer sign-in", async () => {
