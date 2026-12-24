@@ -2,6 +2,7 @@ import * as missionRepo from "../repositories/mission.js";
 import * as taskRepo from "../repositories/task.js";
 import * as columnRepo from "../repositories/column.js";
 import * as eventRepo from "../repositories/event.js";
+import { createMissionEventWithClient } from "../repositories/events/event-feature.js";
 import { sseBroadcaster } from "../sse/broadcaster.js";
 import { emitMissionAuditEvent } from "./auditEventEmitter.js";
 import {
@@ -171,26 +172,102 @@ export function autoAdvanceMissionColumn(
   return outcome;
 }
 
-function applyMissionTransitionEffects(
-  mission: Mission,
-  newStatus: MissionStatus,
-  statusTransition: { fromStatus: MissionStatus; toStatus: MissionStatus } | null,
-  eventMetadata?: Record<string, unknown>,
-): { mission: Mission; statusChanged: boolean; columnChanged: boolean } {
-  const statusChanged = statusTransition !== null;
-  let columnChanged = false;
+/**
+ * Commits one automatic Mission transition (derived status, column, version,
+ * and `status_changed`/`moved` history) as ONE IMMEDIATE-reserved unit on the
+ * singleton connection, reading the current Mission and tasks inside that
+ * reservation. Only supplied-client/non-BEGIN primitives run inside the unit
+ * so `moved` history failure rolls back status and column together. Publishes
+ * `mission.status_changed` → `mission.moved` → `mission.progress` only after
+ * the unit commits; a failed unit publishes none of them.
+ */
+function runAtomicMissionUnit(
+  missionId: string,
+  claimant?: { actorType: ActorType; actorId: string },
+): { mission: Mission; statusChanged: boolean; columnChanged: boolean } | null {
+  const initial = missionRepo.getMissionById(missionId);
+  if (!initial) return null;
 
+  const eventMetadata = claimant
+    ? { claimantType: claimant.actorType, claimantId: claimant.actorId }
+    : undefined;
+
+  const outcome = withImmediateMissionWrite(() => {
+    const client = getDb();
+    const current = missionRepo.getMissionByIdWithClient(client, initial.id);
+    if (!current) return null;
+
+    const newStatus = deriveMissionStatus(current.id);
+    const statusTransition =
+      current.status !== newStatus ? { fromStatus: current.status, toStatus: newStatus } : null;
+
+    let working = current;
+    if (statusTransition) {
+      const written = missionRepo.updateMissionWithClient(
+        client,
+        current.id,
+        { status: newStatus },
+        current.version,
+      );
+      if (!written.success) {
+        throw new Error(`Automatic Mission status update failed for ${current.id}`);
+      }
+      working = written.mission;
+      createMissionEventWithClient(client, {
+        missionId: current.id,
+        actorType: "system",
+        actorId: "status-engine",
+        action: "status_changed",
+        fromStatus: statusTransition.fromStatus,
+        toStatus: statusTransition.toStatus,
+        metadata: { reason: "task_state_change", ...eventMetadata },
+      });
+    }
+
+    let move: { fromColumnId: string; toColumnId: string } | null = null;
+    if (newStatus !== "failed") {
+      const targetColumnId = resolveTargetColumn(current.habitatId, newStatus);
+      if (targetColumnId && targetColumnId !== working.columnId) {
+        const fromColumnId = working.columnId;
+        const moved = missionRepo.updateMissionWithClient(
+          client,
+          current.id,
+          { columnId: targetColumnId },
+          working.version,
+        );
+        if (!moved.success) {
+          throw new Error(`Automatic Mission column move failed for ${current.id}`);
+        }
+        working = moved.mission;
+        createMissionEventWithClient(client, {
+          missionId: current.id,
+          actorType: "system",
+          actorId: "status-engine",
+          action: "moved",
+          fromColumnId,
+          toColumnId: targetColumnId,
+          metadata: { reason: "auto_advance", derivedStatus: newStatus, ...eventMetadata },
+        });
+        move = { fromColumnId, toColumnId: targetColumnId };
+      }
+    }
+
+    const tasks = taskRepo.getTasksByMissionId(current.id);
+    const doneCount = tasks.filter((t) => ["done", "approved"].includes(t.status)).length;
+    return {
+      mission: working,
+      statusChanged: statusTransition !== null,
+      columnChanged: move !== null,
+      statusTransition,
+      move,
+      progress: { completed: doneCount, total: tasks.length },
+    };
+  });
+
+  if (!outcome) return null;
+
+  const { mission, statusTransition, move, progress } = outcome;
   if (statusTransition) {
-    eventRepo.createMissionEvent({
-      missionId: mission.id,
-      actorType: "system",
-      actorId: "status-engine",
-      action: "status_changed",
-      fromStatus: statusTransition.fromStatus,
-      toStatus: statusTransition.toStatus,
-      metadata: { reason: "task_state_change", ...eventMetadata },
-    });
-
     sseBroadcaster.publish(mission.habitatId, {
       type: "mission.status_changed",
       data: {
@@ -200,67 +277,44 @@ function applyMissionTransitionEffects(
       },
     });
   }
-
-  const advanceResult = autoAdvanceMissionColumn(mission, newStatus, eventMetadata);
-  if (advanceResult && "columnChanged" in advanceResult && advanceResult.columnChanged) {
-    columnChanged = true;
+  if (move) {
+    sseBroadcaster.publish(mission.habitatId, {
+      type: "mission.moved",
+      data: {
+        missionId: mission.id,
+        fromColumnId: move.fromColumnId,
+        toColumnId: move.toColumnId,
+      },
+    });
   }
-
-  const finalMission = missionRepo.getMissionById(mission.id)!;
-
-  const tasks = taskRepo.getTasksByMissionId(mission.id);
-  const doneCount = tasks.filter((t) => ["done", "approved"].includes(t.status)).length;
   sseBroadcaster.publish(mission.habitatId, {
     type: "mission.progress",
-    data: { missionId: mission.id, completed: doneCount, total: tasks.length },
+    data: { missionId: mission.id, completed: progress.completed, total: progress.total },
   });
 
-  return { mission: finalMission, statusChanged, columnChanged };
+  return { mission, statusChanged: outcome.statusChanged, columnChanged: outcome.columnChanged };
 }
 
 /**
- * Publishes post-commit Mission effects for the persisted Mission. Records the
- * optional status transition, applies automatic column advancement via
- * {@link autoAdvanceMissionColumn}, and broadcasts one `mission.progress`
- * update for the affected Mission.
+ * Re-derives and commits one Mission's final automatic transition after Task
+ * claims commit, attributing status history metadata to `claimant`. Runs the
+ * same atomic Mission unit as {@link recalculateMissionStatus}; the optional
+ * pre-computed `statusTransition` hint is unused because status is derived
+ * inside the Mission unit reservation.
  */
 export function reconcileCommittedMissionTransition(
   missionId: string,
-  statusTransition?: { fromStatus: MissionStatus; toStatus: MissionStatus } | null,
+  _statusTransition?: { fromStatus: MissionStatus; toStatus: MissionStatus } | null,
   claimant?: { actorType: ActorType; actorId: string },
 ): { mission: Mission; statusChanged: boolean; columnChanged: boolean } | null {
-  const mission = missionRepo.getMissionById(missionId);
-  if (!mission) return null;
-
-  const eventMetadata = claimant
-    ? { claimantType: claimant.actorType, claimantId: claimant.actorId }
-    : undefined;
-  return applyMissionTransitionEffects(
-    mission,
-    mission.status,
-    statusTransition ?? null,
-    eventMetadata,
-  );
+  return runAtomicMissionUnit(missionId, claimant);
 }
 
-/** Recalculates a mission's {@link MissionStatus} from its tasks and auto-advances its column when the derived status changes; side effects: persists status updates, emits `status_changed` and SSE `mission.status_changed` / `mission.progress` broadcasts, and may move the column via {@link autoAdvanceMissionColumn}. */
+/** Recalculates a mission's {@link MissionStatus} from its tasks and auto-advances its column when the derived status changes as one atomic Mission unit; side effects (only after the unit commits): persists status and column updates with `status_changed`/`moved` history events, broadcasts `mission.status_changed` → `mission.moved` (when applicable) → `mission.progress`, and publishes none of them when the unit rolls back. */
 export function recalculateMissionStatus(
   missionId: string,
 ): { mission: Mission; statusChanged: boolean; columnChanged: boolean } | null {
-  const mission = missionRepo.getMissionById(missionId);
-  if (!mission) return null;
-
-  const oldStatus = mission.status;
-  const newStatus = deriveMissionStatus(missionId);
-  let statusTransition: { fromStatus: MissionStatus; toStatus: MissionStatus } | null = null;
-
-  if (oldStatus !== newStatus) {
-    missionRepo.updateMission(missionId, { status: newStatus });
-    statusTransition = { fromStatus: oldStatus, toStatus: newStatus };
-  }
-
-  const updatedMission = missionRepo.getMissionById(missionId)!;
-  return applyMissionTransitionEffects(updatedMission, newStatus, statusTransition);
+  return runAtomicMissionUnit(missionId);
 }
 
 /** Creates a mission from a {@link CreateMissionInput} and persists it; side effects: emits a `created` mission event and broadcasts a `mission.created` SSE event to the habitat. */

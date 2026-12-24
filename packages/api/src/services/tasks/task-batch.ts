@@ -1,15 +1,12 @@
 import * as taskRepo from "../../repositories/task.js";
 import * as agentRepo from "../../repositories/agent.js";
 import * as missionRepo from "../../repositories/mission.js";
-import {
-  deriveMissionStatus,
-  reconcileCommittedMissionTransition,
-} from "../missionService.js";
+import { reconcileCommittedMissionTransition } from "../missionService.js";
 import { runWithFallbackAuditActor } from "../auditProvenanceContext.js";
 import { logger } from "../../lib/logger.js";
 import { checkClaimability } from "../../repositories/taskQueries.js";
 import { claimTask } from "../../repositories/taskStateMachine.js";
-import type { Task, TaskStatus, TaskPriority, MissionStatus } from "../../models/index.js";
+import type { Task, TaskStatus, TaskPriority } from "../../models/index.js";
 import { updateTask, deleteTask } from "./task-crud.js";
 
 /**
@@ -72,7 +69,6 @@ export function batchOperateTasks(
     string,
     {
       missionId: string;
-      statusTransition: { fromStatus: MissionStatus; toStatus: MissionStatus } | null;
       triggeringClaimantId: string;
     }
   >();
@@ -121,25 +117,15 @@ export function batchOperateTasks(
       }
 
       let committedMissionId: string | null = null;
-      let pendingTransition: { fromStatus: MissionStatus; toStatus: MissionStatus } | null = null;
 
-      // Keep the claim and its stored Mission status atomic inside the tx;
-      // post-commit Mission history, auto-advance, and SSE refresh run once per
-      // affected Mission after the batch loop completes.
-      const claimed = claimTask(task.id, assignPayload.assignedAgentId, (tx, claimedTask) => {
+      // Commit ONLY the Task claim inside its transaction; Mission status,
+      // column, history, and SSE derive in ONE atomic unit per affected
+      // Mission after the batch loop completes. Never write Mission status
+      // inside a Task claim transaction.
+      const claimed = claimTask(task.id, assignPayload.assignedAgentId, (_tx, claimedTask) => {
         const mission = missionRepo.getMissionById(claimedTask.missionId);
         if (!mission) throw new Error("Claimed task's mission not found");
         committedMissionId = mission.id;
-        // A claimed child makes the derived status in_progress. Only skip the
-        // scan when the derivation's exact Mission ID includes this child;
-        // legacy lookup aliases must still use the canonical derivation.
-        if (mission.status === "in_progress" && claimedTask.missionId === mission.id) return;
-        const status = deriveMissionStatus(mission.id);
-        if (status !== mission.status) {
-          const updated = missionRepo.updateMissionWithClient(tx, mission.id, { status });
-          if (!updated.success) throw new Error("Claimed task's mission could not be updated");
-          pendingTransition = { fromStatus: mission.status, toStatus: status };
-        }
       });
       if (!claimed.success) {
         results.push({ taskId: task.id, success: false, error: claimed.reason });
@@ -147,16 +133,11 @@ export function batchOperateTasks(
       } else {
         const missionId = committedMissionId ?? claimed.task.missionId;
         if (missionId) {
-          const existing = affectedMissions.get(missionId);
-          if (!existing) {
+          if (!affectedMissions.has(missionId)) {
             affectedMissions.set(missionId, {
               missionId,
-              statusTransition: pendingTransition,
               triggeringClaimantId: assignPayload.assignedAgentId,
             });
-          } else if (!existing.statusTransition && pendingTransition) {
-            existing.statusTransition = pendingTransition;
-            existing.triggeringClaimantId = assignPayload.assignedAgentId;
           }
         }
         results.push({ taskId: task.id, success: true, task: claimed.task });
@@ -194,7 +175,7 @@ export function batchOperateTasks(
   for (const effect of affectedMissions.values()) {
     try {
       runWithFallbackAuditActor(actorType, actorId, () => {
-        reconcileCommittedMissionTransition(effect.missionId, effect.statusTransition, {
+        reconcileCommittedMissionTransition(effect.missionId, null, {
           actorType: "agent",
           actorId: effect.triggeringClaimantId,
         });
