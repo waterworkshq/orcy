@@ -880,7 +880,7 @@ describe("task dispatch update — subtask operations", () => {
   it.each([
     ...["title", "description", "priority", "requiredCapabilities", "version", "result"].map((name) => ({ name, kind: "invalid" as const })),
     ...["requiredDomain", "estimatedMinutes"].map((name) => ({ name, kind: "clear" as const })),
-    ...["status", "failureReason", "reviewNote", "executionToken", "subtaskCompleted"].map((name) => ({ name, kind: "omitted" as const })),
+    ...["status", "failureReason", "reviewNote", "executionToken", "subtaskId", "subtaskCompleted"].map((name) => ({ name, kind: "omitted" as const })),
   ])("classifies a null $name alone as $kind", async ({ name, kind }) => {
     if (kind === "invalid") {
       await refusal({ [name]: null }, `${name} must be`, "Nothing was updated");

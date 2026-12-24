@@ -129,50 +129,20 @@ type TaskPatch = Parameters<KanbanApiClient["updateTask"]>[1];
  * Task-level update inputs: one null policy per field, applied once before
  * any client call. `omitted` ignores null like undefined, `clear` forwards an
  * explicit null as a change, and `invalid` refuses null before any request.
- * `is` validates a non-null value against what the field can store.
+ * Non-null values keep the base pass-through to API validation.
  */
 const TASK_INPUTS = {
-  title: { null: "invalid", accepted: "a string", is: (v: unknown) => typeof v === "string" },
-  description: { null: "invalid", accepted: "a string", is: (v: unknown) => typeof v === "string" },
-  priority: {
-    null: "invalid",
-    accepted: `one of ${PRIORITY_LEVELS.join(", ")}`,
-    is: (v: unknown) =>
-      typeof v === "string" && (PRIORITY_LEVELS as readonly string[]).includes(v),
-  },
-  requiredDomain: {
-    null: "clear",
-    accepted: "a string or null (null clears it)",
-    is: (v: unknown) => typeof v === "string",
-  },
-  requiredCapabilities: {
-    null: "invalid",
-    accepted: "an array of strings (use [] to clear)",
-    is: (v: unknown) =>
-      Array.isArray(v) && v.every((capability) => typeof capability === "string"),
-  },
-  version: {
-    null: "invalid",
-    accepted: "an integer",
-    is: (v: unknown) => typeof v === "number" && Number.isInteger(v),
-  },
-  estimatedMinutes: {
-    null: "clear",
-    accepted: "a positive integer or null (null clears it)",
-    is: (v: unknown) => typeof v === "number" && Number.isInteger(v) && v >= 1,
-  },
-  result: { null: "invalid", accepted: "a string", is: (v: unknown) => typeof v === "string" },
-  reviewNote: { null: "omitted", accepted: "a string", is: (v: unknown) => typeof v === "string" },
-  failureReason: {
-    null: "omitted",
-    accepted: "a string",
-    is: (v: unknown) => typeof v === "string",
-  },
-  executionToken: {
-    null: "omitted",
-    accepted: "a string",
-    is: (v: unknown) => typeof v === "string",
-  },
+  title: { null: "invalid", accepted: "a string" },
+  description: { null: "invalid", accepted: "a string" },
+  priority: { null: "invalid", accepted: `one of ${PRIORITY_LEVELS.join(", ")}` },
+  requiredDomain: { null: "clear", accepted: "a string or null (null clears it)" },
+  requiredCapabilities: { null: "invalid", accepted: "an array of strings (use [] to clear)" },
+  version: { null: "invalid", accepted: "a number" },
+  estimatedMinutes: { null: "clear", accepted: "a number or null (null clears it)" },
+  result: { null: "invalid", accepted: "a string" },
+  reviewNote: { null: "omitted", accepted: "a string" },
+  failureReason: { null: "omitted", accepted: "a string" },
+  executionToken: { null: "omitted", accepted: "a string" },
 } as const;
 type TaskInput = keyof typeof TASK_INPUTS;
 const TASK_INPUT_NAMES = Object.keys(TASK_INPUTS) as TaskInput[];
@@ -203,8 +173,6 @@ function classifyTaskInputs(args: Record<string, unknown>): {
     if (value === null) {
       if (policy.null === "omitted") continue;
       if (policy.null === "invalid") return { invalid: { field: name, accepted: policy.accepted }, patch: {}, version: undefined, statusBound: {}, executionToken: undefined };
-    } else if (!policy.is(value)) {
-      return { invalid: { field: name, accepted: policy.accepted }, patch: {}, version: undefined, statusBound: {}, executionToken: undefined };
     }
     if (name === "version") version = value as number;
     else if (name === "executionToken") executionToken = value as string;

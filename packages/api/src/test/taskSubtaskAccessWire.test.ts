@@ -83,7 +83,7 @@ import * as agentRepo from "../repositories/agent.js";
 import * as organizationRepo from "../repositories/organization.js";
 import * as teamRepo from "../repositories/team.js";
 import * as teamMemberRepo from "../repositories/teamMember.js";
-import { missions, habitats, tasks, taskSubtasks } from "../db/schema/index.js";
+import { missions, habitats, tasks, taskSubtasks, taskEvents } from "../db/schema/index.js";
 import { getJwtSecret } from "../middleware/jwt-verification.js";
 import * as pluginManager from "../plugins/pluginManager.js";
 import { sseBroadcaster } from "../sse/broadcaster.js";
@@ -1213,6 +1213,9 @@ describe("served MCP update — raw Subtask operation contract (real stdio, real
    * unchanged Task row proves no Task request was sent — no metadata
    * substitution and no empty update — and the publication list proves no event.
    */
+  const eventRows = (id: string) =>
+    getDb().select().from(taskEvents).where(eq(taskEvents.taskId, id)).all();
+
   async function refused(
     label: string,
     fields: (seeded: { owner: string; kid: string; version: number }) => Record<string, unknown>,
@@ -1222,12 +1225,14 @@ describe("served MCP update — raw Subtask operation contract (real stdio, real
     const taskBefore = taskRow(owner);
     const childBefore = snapshotChild(kid.id);
     const eventsBefore = sseTotal();
+    const taskEventsBefore = eventRows(owner).length;
     const result = await update(owner, fields({ owner, kid: kid.id, version: taskBefore.version }));
 
     expect(result.isError, `${label}: answered ${toolText(result)}`).toBeTruthy();
     for (const fragment of fragments) expect(toolText(result), `${label}: refusal`).toContain(fragment);
     expect(taskRow(owner), `${label}: Task row, version included`).toEqual(taskBefore);
     expect(snapshotChild(kid.id), `${label}: Subtask row`).toEqual(childBefore);
+    expect(eventRows(owner).length, `${label}: task_events`).toBe(taskEventsBefore);
     expect(pubsSince(eventsBefore), `${label}: events`).toEqual([]);
   }
 
@@ -1412,6 +1417,124 @@ describe("served MCP update — raw Subtask operation contract (real stdio, real
     expect(childRow(kid.id)?.title).toBe("Renamed");
     expect(taskRow(owner)).toMatchObject({ title: "tsw-raw-no-rollback", version });
     expect(pubsSince(eventsBefore).map(([, event]) => event.type)).toEqual(["subtask.updated"]);
+  });
+
+  describe("Task-field null contract", () => {
+    const slug = (text: string) => text.replace(/[^a-z0-9]+/gi, "-");
+    const claimToken = async (id: string) => {
+      const res = await fetch(`${baseUrl}/api/tasks/${id}/claim`, {
+        method: "POST", headers: { "Content-Type": "application/json", "X-Agent-API-Key": assignedAgentKey }, body: "{}",
+      });
+      expect(res.status).toBe(200);
+      return ((await res.json()) as { task: { executionToken: string } }).task.executionToken;
+    };
+    const taskUpdated = (owner: string, pubs: ReturnType<typeof pubsSince>) => pubs.some(([, e]) => e.type === "task.updated" && e.data?.id === owner);
+    it.each([
+      ["title", "a string"], ["description", "a string"], ["priority", "one of low, medium, high, critical"],
+      ["requiredCapabilities", "an array of strings (use [] to clear)"], ["version", "a number"], ["result", "a string"],
+    ] as const)("%s: null is refused before any request, no row/version/event", async (field, accepted) => {
+      await refused(`null-invalid-${field}`, () => ({ [field]: null }), `${field} must be ${accepted}`, "Nothing was updated");
+    });
+    it.each([
+      ["all absent", () => ({})], ["version alone", () => ({ version: 5 })],
+      ["bare subtaskId", ({ kid }: { kid: string }) => ({ subtaskId: kid })],
+      ["version beside bare subtaskId", ({ kid }: { kid: string }) => ({ subtaskId: kid, version: 5 })],
+      ["null status", () => ({ status: null })], ["null completion", () => ({ subtaskCompleted: null })],
+      ["false delete flag", () => ({ deleteSubtask: false })], ["null status with null subtaskId", () => ({ status: null, subtaskId: null })],
+      ["executionToken alone", () => ({ executionToken: "token" })],
+      ["all omitted or null fields", () => ({ status: null, executionToken: null, reviewNote: null, failureReason: null, artifacts: null, subtaskId: null, subtaskCompleted: null })],
+    ] as const)("refuses %s with Nothing was updated, no row/version/event", async (label, fields) => {
+      await refused(`no-change-${slug(label)}`, fields as never, "Nothing was updated", "Task metadata", "subtaskId");
+    });
+    it.each([
+      ["title", () => ({ title: "Combined" })], ["requiredDomain clear", () => ({ requiredDomain: null })],
+      ["version", () => ({ version: 5 })], ["bare subtaskId", ({ kid }: { kid: string }) => ({ subtaskId: kid })],
+    ] as const)("status with %s refuses the combination before any request", async (label, fields) => {
+      await refused(`status-combo-${slug(label)}`, (seeded) => ({ status: "done", ...(fields as (s: { kid: string }) => Record<string, unknown>)(seeded) }), "Cannot combine status with Task metadata, version, or Subtask fields");
+    });
+    it.each([
+      ["title", "Renamed"], ["description", "New description"], ["priority", "high"],
+      ["requiredDomain", "backend"], ["requiredCapabilities", ["typescript"]], ["estimatedMinutes", 45],
+    ] as const)("%s: a real value mutates the row/version and emits one task.updated", async (field, value) => {
+      const { owner, kid } = seed(`meta-${field}`);
+      const before = taskRow(owner), childBefore = snapshotChild(kid.id), eventsBefore = sseTotal(), taskEventsBefore = eventRows(owner).length;
+      const result = await update(owner, { [field]: value });
+      expect(result.isError, toolText(result)).toBeFalsy(); expect(taskRow(owner)).toMatchObject({ [field]: value, version: before.version + 1 });
+      expect(snapshotChild(kid.id)).toEqual(childBefore); expect(eventRows(owner).length).toBe(taskEventsBefore + 1); expect(eventRows(owner).at(-1)?.action).toBe("updated");
+      const pubs = pubsSince(eventsBefore); expect(pubs).toHaveLength(1); expect(pubs[0]![1]).toMatchObject({ type: "task.updated", data: { id: owner } });
+    });
+    it.each([{ field: "requiredDomain", seeded: "backend" }, { field: "estimatedMinutes", seeded: 30 }] as const)("$field: null explicitly clears and counts as one change", async ({ field, seeded }) => {
+      const { owner, kid } = seed(`clear-${field}`);
+      if (field === "requiredDomain") getDb().update(tasks).set({ requiredDomain: "backend" }).where(eq(tasks.id, owner)).run();
+      else getDb().update(tasks).set({ estimatedMinutes: 30 }).where(eq(tasks.id, owner)).run();
+      expect(taskRow(owner)[field]).toBe(seeded);
+      const before = taskRow(owner), eventsBefore = sseTotal(), taskEventsBefore = eventRows(owner).length;
+      const result = await update(owner, { [field]: null });
+      expect(result.isError, toolText(result)).toBeFalsy(); expect(taskRow(owner)).toMatchObject({ [field]: null, version: before.version + 1 });
+      expect(childRow(kid.id)?.updatedAt).toBe(STAMP); expect(eventRows(owner).length).toBe(taskEventsBefore + 1);
+      const pubs = pubsSince(eventsBefore); expect(pubs).toHaveLength(1); expect(pubs[0]![1]).toMatchObject({ type: "task.updated", data: { id: owner } });
+    });
+    it("succeeds with requiredCapabilities clear when subtaskId is null, omitted or blank", async () => {
+      for (const subtaskId of [null, undefined, "  "]) {
+        const { owner, kid } = seed(`caps-${String(subtaskId)}`);
+        const before = taskRow(owner), eventsBefore = sseTotal();
+        const result = await update(owner, { subtaskId, requiredCapabilities: [] });
+        expect(result.isError, toolText(result)).toBeFalsy(); expect(taskRow(owner)).toMatchObject({ requiredCapabilities: [], version: before.version + 1 });
+        expect(childRow(kid.id)?.updatedAt).toBe(STAMP); expect(pubsSince(eventsBefore).map(([, e]) => e.type)).toEqual(["task.updated"]);
+      }
+      await refused("caps-clear-target", ({ kid }) => ({ subtaskId: kid, requiredCapabilities: [] }), "Cannot combine an empty requiredCapabilities clear with a Subtask operation");
+    });
+    it("version is not a change alone, while version with metadata locks and forwards", async () => {
+      await refused("version-lock-alone", ({ version }) => ({ version }), "Nothing was updated");
+      const { owner, kid } = seed("version-lock");
+      const before = taskRow(owner), eventsBefore = sseTotal();
+      const result = await update(owner, { title: "Locked", version: before.version });
+      expect(result.isError, toolText(result)).toBeFalsy(); expect(taskRow(owner)).toMatchObject({ title: "Locked", version: before.version + 1 });
+      expect(childRow(kid.id)?.updatedAt).toBe(STAMP); expect(pubsSince(eventsBefore).map(([, e]) => e.type)).toEqual(["task.updated"]);
+    });
+    it("status, executionToken, result and failureReason real values reach lifecycle endpoints and emit", async () => {
+      const { owner } = seed("status-result");
+      const token = await claimToken(owner);
+      for (const [fields, check] of [
+        [{ status: "in_progress", executionToken: token }, (row: ReturnType<typeof taskRow>) => expect(row.status).toBe("in_progress")],
+        [{ status: "submitted", result: "Work done", executionToken: token }, (row: ReturnType<typeof taskRow>) => expect(row).toMatchObject({ status: "submitted", result: "Work done" })],
+      ] as const) {
+        const eventsBefore = eventRows(owner).length, pubsBefore = sseTotal();
+        const result = await update(owner, fields);
+        expect(result.isError, toolText(result)).toBeFalsy(); check(taskRow(owner));
+        expect(eventRows(owner).length).toBe(eventsBefore + 1); expect(taskUpdated(owner, pubsSince(pubsBefore))).toBe(true);
+      }
+      const second = seed("fail-reason");
+      const token2 = await claimToken(second.owner);
+      await update(second.owner, { status: "in_progress", executionToken: token2 });
+      const eventsBefore = eventRows(second.owner).length, pubsBefore = sseTotal();
+      const failed = await update(second.owner, { status: "failed", failureReason: "Blocked by outage", executionToken: token2 });
+      expect(failed.isError, toolText(failed)).toBeFalsy(); expect(taskRow(second.owner).status).toBe("failed");
+      expect(eventRows(second.owner).length).toBe(eventsBefore + 1); expect(taskUpdated(second.owner, pubsSince(pubsBefore))).toBe(true);
+    });
+    it("status with only omitted/null fields is a plain transition", async () => {
+      const { owner } = seed("status-null-omitted");
+      const token = await claimToken(owner);
+      const result = await update(owner, { status: "in_progress", executionToken: token, reviewNote: null, failureReason: null, artifacts: null, subtaskId: null, subtaskCompleted: null });
+      expect(result.isError, toolText(result)).toBeFalsy(); expect(taskRow(owner).status).toBe("in_progress");
+    });
+    it("subtaskCompleted real value mutates the child and emits one subtask.updated without Task version/events", async () => {
+      const { owner, kid } = seed("subtask-real");
+      const before = taskRow(owner), eventsBefore = sseTotal(), taskEventsBefore = eventRows(owner).length;
+      const result = await update(owner, { subtaskId: kid.id, subtaskCompleted: false });
+      expect(result.isError, toolText(result)).toBeFalsy(); expect(childRow(kid.id)).toMatchObject({ completed: false });
+      expect(taskRow(owner).version).toBe(before.version); expect(eventRows(owner).length).toBe(taskEventsBefore);
+      const pubs = pubsSince(eventsBefore); expect(pubs).toHaveLength(1);
+      expect(pubs[0]![1]).toMatchObject({ type: "subtask.updated", data: { taskId: owner, subtask: { id: kid.id, completed: false } } });
+    });
+    it("a Subtask operation with all Task fields omitted/null sends no empty Task PATCH", async () => {
+      const { owner, kid } = seed("subtask-only");
+      const before = taskRow(owner), eventsBefore = sseTotal(), taskEventsBefore = eventRows(owner).length;
+      const result = await update(owner, { subtaskId: kid.id, subtaskCompleted: false, status: null, executionToken: null, reviewNote: null, failureReason: null, artifacts: null, version: 9 });
+      expect(result.isError, toolText(result)).toBeFalsy(); expect(childRow(kid.id)).toMatchObject({ completed: false });
+      expect(taskRow(owner).version).toBe(before.version); expect(eventRows(owner).length).toBe(taskEventsBefore);
+      expect(pubsSince(eventsBefore).map(([, e]) => e.type)).toEqual(["subtask.updated"]);
+    });
   });
 });
 

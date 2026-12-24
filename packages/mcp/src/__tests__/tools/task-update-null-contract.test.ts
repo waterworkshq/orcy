@@ -1,12 +1,9 @@
 import { describe, it, expect, vi } from "vitest";
-import { TASK_DISPATCH_HANDLER, TASK_DISPATCH_TOOL } from "../../tools/index.js";
+import { TASK_DISPATCH_HANDLER } from "../../tools/index.js";
 import { createMockClient } from "../__fixtures__/mock-client.js";
 
 /** Every mock on the client except `except` is uncalled: a refusal sent nothing. */
-const expectNoClientCalls = (
-  client: ReturnType<typeof createMockClient>,
-  except: string[] = [],
-) => {
+const expectNoClientCalls = (client: ReturnType<typeof createMockClient>, except: string[] = []) => {
   for (const name of Object.getOwnPropertyNames(client)) {
     const fn = client[name as keyof typeof client];
     if (vi.isMockFunction(fn) && !except.includes(name)) expect(fn, `client.${name}`).not.toHaveBeenCalled();
@@ -14,17 +11,11 @@ const expectNoClientCalls = (
 };
 
 const idleMocks = ["updateTask", "updateSubtask", "deleteSubtask", "startTask", "submitTask", "approveTask", "completeTask", "failTask"] as const;
-
 function makeClient() {
   const client = createMockClient();
-  for (const name of idleMocks) {
-    client[name].mockResolvedValue({ success: true } as never);
-  }
+  for (const name of idleMocks) client[name].mockResolvedValue({ success: true } as never);
   const task = { task: { id: "task-1", assignedAgentId: null } };
-  client.updateTask.mockResolvedValue(task as never);
-  client.startTask.mockResolvedValue(task as never);
-  client.approveTask.mockResolvedValue(task as never);
-  client.failTask.mockResolvedValue(task as never);
+  for (const name of ["updateTask", "startTask", "approveTask", "failTask"] as const) client[name].mockResolvedValue(task as never);
   client.updateSubtask.mockResolvedValue({ subtask: { id: "sub-1" } } as never);
   client.getAgentById.mockResolvedValue(null);
   return client;
@@ -36,86 +27,15 @@ async function update(fields: Record<string, unknown>, client = makeClient()) {
   return { client, raw, text };
 }
 
-const ADVERTISED_UPDATE_FIELDS = [
-  "title", "description", "priority", "requiredDomain", "requiredCapabilities", "estimatedMinutes",
-  "version", "status", "failureReason", "result", "reviewNote", "executionToken", "artifacts",
-  "subtaskId", "subtaskCompleted",
-] as const;
-
 describe("task update null contract — registered dispatch", () => {
-  it("classifies every advertised update field in the matrix", () => {
-    const served = Object.keys(TASK_DISPATCH_TOOL.inputSchema.properties ?? {});
-    const classified = [
-      ...INVALID.map(({ field }) => field),
-      ...CLEAR.map(({ field }) => field),
-      ...OMITTED.map(({ field }) => field),
-    ].sort();
-    expect(classified).toEqual([...ADVERTISED_UPDATE_FIELDS].sort());
-    expect(served).toEqual(expect.arrayContaining([...ADVERTISED_UPDATE_FIELDS]));
-  });
-
-  const INVALID = [
-    { field: "title", accepted: "a string" },
-    { field: "description", accepted: "a string" },
-    { field: "priority", accepted: "one of low, medium, high, critical" },
-    { field: "requiredCapabilities", accepted: "an array of strings (use [] to clear)" },
-    { field: "version", accepted: "an integer" },
-    { field: "result", accepted: "a string" },
-  ] as const;
-
-  it.each(INVALID)("$field: null is invalid before any client call with a field-specific message", async ({ field, accepted }) => {
-    const { client, raw, text } = await update({ [field]: null });
-    expect(raw.isError).toBe(true);
-    expect(text).toContain(`${field} must be ${accepted}. Nothing was updated`);
-    expectNoClientCalls(client);
-  });
-
-  it.each([
-    { field: "version", value: 1.5, accepted: "an integer" },
-    { field: "estimatedMinutes", value: 0, accepted: "a positive integer or null (null clears it)" },
-    { field: "estimatedMinutes", value: -5, accepted: "a positive integer or null (null clears it)" },
-    { field: "estimatedMinutes", value: 1.5, accepted: "a positive integer or null (null clears it)" },
-  ])("$field: $value is invalid even beside a Subtask operation before any client call", async ({ field, value, accepted }) => {
-    const { client, raw, text } = await update({ subtaskId: "sub-1", subtaskTitle: "Renamed", [field]: value });
-    expect(raw.isError).toBe(true);
-    expect(text).toContain(`${field} must be ${accepted}. Nothing was updated`);
-    expectNoClientCalls(client);
-  });
-
-  const CLEAR = [
-    { field: "requiredDomain" },
-    { field: "estimatedMinutes" },
-  ] as const;
-
-  it.each(CLEAR)("$field: null is an explicit clear forwarded as null and counts as a change", async ({ field }) => {
-    const { client, raw, text } = await update({ [field]: null });
-    expect(raw.isError).toBeUndefined();
-    expect(text).toContain('"success": true');
-    expect(client.updateTask.mock.calls).toStrictEqual([["task-1", { [field]: null }]]);
-    expectNoClientCalls(client, ["updateTask", "getAgentById"]);
-  });
-
   const OMITTED = [
-    { field: "status" },
-    { field: "executionToken" },
-    { field: "reviewNote" },
-    { field: "failureReason" },
-    { field: "artifacts" },
-    { field: "subtaskId" },
-    { field: "subtaskCompleted" },
+    "status", "executionToken", "reviewNote", "failureReason", "artifacts", "subtaskId", "subtaskCompleted",
   ] as const;
 
-  it.each(OMITTED)("$field: null alone counts as no change and refuses before any client call", async ({ field }) => {
-    const { client, raw, text } = await update({ [field]: null });
-    expect(raw.isError).toBe(true);
-    expect(text).toContain("Nothing was updated");
-    expectNoClientCalls(client);
-  });
-
-  it.each(OMITTED.map(({ field }) => ({ field, fields: { [field]: null } })))(
+  it.each(OMITTED.map((field) => ({ field })))(
     "$field: null beside Task metadata is omitted from the forwarded body",
-    async ({ fields }) => {
-      const { client, raw, text } = await update({ title: "Renamed", ...fields });
+    async ({ field }) => {
+      const { client, raw, text } = await update({ title: "Renamed", [field]: null });
       expect(raw.isError).toBeUndefined();
       expect(text).toContain('"success": true');
       expect(client.updateTask.mock.calls).toStrictEqual([["task-1", { title: "Renamed" }]]);
@@ -123,39 +43,21 @@ describe("task update null contract — registered dispatch", () => {
     },
   );
 
-  it("forwards exactly the effective Task fields, including explicit clears, and never undefined keys", async () => {
+  it("forwards only effective Task fields plus explicit clears and version", async () => {
     const { client, raw } = await update({
-      title: "Renamed",
-      description: "Desc",
-      priority: "high",
-      requiredDomain: null,
-      requiredCapabilities: [],
-      estimatedMinutes: null,
-      version: 4,
+      title: "Renamed", description: "Desc", priority: "high", requiredDomain: null,
+      requiredCapabilities: [], estimatedMinutes: null, version: 4,
     });
     expect(raw.isError).toBeUndefined();
-    expect(client.updateTask.mock.calls).toStrictEqual([[
-      "task-1",
-      {
-        title: "Renamed",
-        description: "Desc",
-        priority: "high",
-        requiredDomain: null,
-        requiredCapabilities: [],
-        estimatedMinutes: null,
-        version: 4,
-      },
-    ]]);
-    expect(Object.keys(client.updateTask.mock.calls[0]![1])).toHaveLength(7);
+    expect(client.updateTask.mock.calls).toStrictEqual([["task-1", {
+      title: "Renamed", description: "Desc", priority: "high", requiredDomain: null,
+      requiredCapabilities: [], estimatedMinutes: null, version: 4,
+    }]]);
   });
 
   const REAL_METADATA = [
-    { field: "title", value: "Renamed" },
-    { field: "description", value: "New description" },
-    { field: "priority", value: "high" },
-    { field: "requiredDomain", value: "backend" },
-    { field: "requiredCapabilities", value: ["typescript"] },
-    { field: "estimatedMinutes", value: 45 },
+    { field: "title", value: "Renamed" }, { field: "description", value: "New description" }, { field: "priority", value: "high" },
+    { field: "requiredDomain", value: "backend" }, { field: "requiredCapabilities", value: ["typescript"] }, { field: "estimatedMinutes", value: 45 },
   ] as const;
 
   it.each(REAL_METADATA)("$field: a real value mutates and is forwarded once", async ({ field, value }) => {
@@ -195,6 +97,11 @@ describe("task update null contract — registered dispatch", () => {
     expect(refused.text).toContain("Cannot supply artifacts with action=update");
     expectNoClientCalls(refused.client);
 
+    const alone = await update({ artifacts: null });
+    expect(alone.raw.isError).toBe(true);
+    expect(alone.text).toContain("Nothing was updated");
+    expectNoClientCalls(alone.client);
+
     const omitted = await update({ artifacts: null, title: "Renamed" });
     expect(omitted.raw.isError).toBeUndefined();
     expect(omitted.client.updateTask.mock.calls).toStrictEqual([["task-1", { title: "Renamed" }]]);
@@ -221,21 +128,12 @@ describe("task update null contract — registered dispatch", () => {
 
 describe("task update null contract — composition and no-change precedence", () => {
   const NO_CHANGE = [
-    ["all-absent request", {}],
-    ["version alone", { version: 5 }],
-    ["bare subtaskId", { subtaskId: "sub-1" }],
-    ["version beside bare subtaskId", { subtaskId: "sub-1", version: 5 }],
-    ["null status", { status: null }],
-    ["null completion", { subtaskCompleted: null }],
-    ["null subtaskId", { subtaskId: null }],
-    ["false delete flag", { deleteSubtask: false }],
-    ["null delete flag", { deleteSubtask: null }],
-    ["all omitted/null fields", {
-      status: null, executionToken: null, reviewNote: null, failureReason: null,
-      artifacts: null, subtaskId: null, subtaskCompleted: null,
-    }],
-    ["version with null status", { version: 5, status: null }],
-    ["executionToken alone", { executionToken: "token" }],
+    ["all-absent request", {}], ["version alone", { version: 5 }], ["bare subtaskId", { subtaskId: "sub-1" }],
+    ["version beside bare subtaskId", { subtaskId: "sub-1", version: 5 }], ["null status", { status: null }],
+    ["null completion", { subtaskCompleted: null }], ["null subtaskId", { subtaskId: null }],
+    ["false delete flag", { deleteSubtask: false }], ["null delete flag", { deleteSubtask: null }],
+    ["all omitted/null fields", { status: null, executionToken: null, reviewNote: null, failureReason: null, artifacts: null, subtaskId: null, subtaskCompleted: null }],
+    ["version with null status", { version: 5, status: null }], ["executionToken alone", { executionToken: "token" }],
   ] as const;
 
   it.each(NO_CHANGE.map(([label, fields]) => ({ label, fields })))(
@@ -252,7 +150,7 @@ describe("task update null contract — composition and no-change precedence", (
 
   it.each([
     { label: "title: null", fields: { status: "done", title: null }, error: "title must be a string" },
-    { label: "version: null", fields: { status: "done", version: null }, error: "version must be an integer" },
+    { label: "version: null", fields: { status: "done", version: null }, error: "version must be a number" },
     { label: "result: null", fields: { status: "submitted", result: null }, error: "result must be a string" },
     { label: "requiredCapabilities: null", fields: { status: "done", requiredCapabilities: null }, error: "requiredCapabilities must be an array of strings" },
   ])("field-specific invalid refusal precedes status composition: $label", async ({ fields, error }) => {
