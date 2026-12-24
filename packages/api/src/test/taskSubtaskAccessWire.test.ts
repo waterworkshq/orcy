@@ -47,6 +47,18 @@
  * `taskSubtaskContainment.test.ts` — single-threaded synchronous request
  * handling cannot interleave them on the wire.
  *
+ * Served-MCP `update` raw Subtask inputs (#1096), real stdio → real API →
+ * real database: every operation (rename, reorder, reassign and its explicit
+ * clear, completion, delete) is refused before any request without a
+ * nonblank Subtask ID — no Subtask row change, no Task row change (the
+ * version included, so Task metadata is never applied as a substitute), no
+ * publication — and each applies with a valid target as one event. A delete
+ * flag that is not a boolean never deletes. A bare Subtask ID sends no
+ * Subtask request. Subtask-before-Task order and the absence of rollback are
+ * read from the publication order and the stored rows.
+ *  - Not claimed here: the request bodies (the spy sees publications, not
+ * HTTP); `packages/mcp` dispatch tests pin what each request carries.
+ *
  * No authorization/repository mocks: every request crosses a real TCP
  * socket into the real application; MCP checks drive the spawned server
  * over stdio with a real agent key. The real preHandler per-agent rate
@@ -1174,6 +1186,253 @@ describe("subtask operations — served MCP compatibility (real agent key over s
     expect(childRowsFor(b)).toHaveLength(1);
     expect(sseTotal()).toBe(crossBefore);
   }, 60_000);
+});
+
+describe("served MCP update — raw Subtask operation contract (real stdio, real API, real database)", () => {
+  const STAMP = "2020-01-01T00:00:00.000Z";
+  let otherAgentId: string;
+  beforeAll(() => {
+    otherAgentId = agentRepo.createAgent({ name: "tsw-raw-assignee", type: "claude-code", domain: "fullstack", capabilities: [] }).agent.id;
+  });
+
+  const taskRow = (id: string) => getDb().select().from(tasks).where(eq(tasks.id, id)).get()!;
+  const childRow = (id: string) => getDb().select().from(taskSubtasks).where(eq(taskSubtasks.id, id)).get();
+  /** A Task and one Subtask, frozen at a known stamp so any write shows. */
+  function seed(label: string) {
+    const owner = makeTask(teamAHabitatId, `tsw-raw-${label}`, "tsw-seed");
+    const kid = makeChild(owner, `tsw-raw-child-${label}`);
+    getDb().update(taskSubtasks).set({ completed: true, order: 5, assigneeId: assignedAgentId, updatedAt: STAMP }).where(eq(taskSubtasks.id, kid.id)).run();
+    getDb().update(tasks).set({ updatedAt: STAMP }).where(eq(tasks.id, owner)).run();
+    return { owner, kid };
+  }
+  const update = (taskId: string, fields: Record<string, unknown>) =>
+    callTool("orcy_habitat_task", { action: "update", taskId, ...fields });
+
+  /**
+   * One refused update. The Task PATCH always adds one to `version`, so an
+   * unchanged Task row proves no Task request was sent — no metadata
+   * substitution and no empty update — and the publication list proves no event.
+   */
+  async function refused(
+    label: string,
+    fields: (seeded: { owner: string; kid: string; version: number }) => Record<string, unknown>,
+    ...fragments: string[]
+  ) {
+    const { owner, kid } = seed(label);
+    const taskBefore = taskRow(owner);
+    const childBefore = snapshotChild(kid.id);
+    const eventsBefore = sseTotal();
+    const result = await update(owner, fields({ owner, kid: kid.id, version: taskBefore.version }));
+
+    expect(result.isError, `${label}: answered ${toolText(result)}`).toBeTruthy();
+    for (const fragment of fragments) expect(toolText(result), `${label}: refusal`).toContain(fragment);
+    expect(taskRow(owner), `${label}: Task row, version included`).toEqual(taskBefore);
+    expect(snapshotChild(kid.id), `${label}: Subtask row`).toEqual(childBefore);
+    expect(pubsSince(eventsBefore), `${label}: events`).toEqual([]);
+  }
+
+  // Every Subtask operation the update action honors. Only the target and
+  // `subtaskCompleted` are advertised; rename, reorder, reassign and delete are
+  // raw inputs with the same contract. Seeded state: completed, order 5, assigned.
+  type Child = subtaskRepo.Subtask | undefined;
+  const OPERATIONS: Array<{ name: string; fields: () => Record<string, unknown>; event: string; applied: (child: Child) => void }> = [
+    { name: "subtaskTitle", fields: () => ({ subtaskTitle: "Renamed" }), event: "subtask.updated", applied: (child) => expect(child?.title).toBe("Renamed") },
+    { name: "subtaskOrder", fields: () => ({ subtaskOrder: 2 }), event: "subtask.updated", applied: (child) => expect(child?.order).toBe(2) },
+    { name: "subtaskAssigneeId", fields: () => ({ subtaskAssigneeId: otherAgentId }), event: "subtask.updated", applied: (child) => expect(child?.assigneeId).toBe(otherAgentId) },
+    { name: "subtaskAssigneeId", fields: () => ({ subtaskAssigneeId: null }), event: "subtask.updated", applied: (child) => expect(child?.assigneeId).toBeNull() }, // the explicit clear
+    { name: "subtaskCompleted", fields: () => ({ subtaskCompleted: false }), event: "subtask.updated", applied: (child) => expect(child?.completed).toBe(false) },
+    { name: "deleteSubtask", fields: () => ({ deleteSubtask: true }), event: "subtask.deleted", applied: (child) => expect(child).toBeUndefined() },
+  ];
+  const NO_TARGET = [
+    ["missing", () => ({})],
+    ["empty", () => ({ subtaskId: "" })],
+    ["whitespace", () => ({ subtaskId: "  " })],
+    ["null", () => ({ subtaskId: null })],
+    ["non-string", () => ({ subtaskId: 42 })],
+  ] as const;
+
+  it.each(
+    OPERATIONS.flatMap((operation) => NO_TARGET.map(([target, id]) => ({ operation, target, id }))),
+  )("refuses $operation.name with a subtaskId that is $target, before any request: Task metadata in the call is not applied as a substitute", async ({ operation, target, id }) => {
+    await refused(
+      `nt-${operation.name}-${target}`,
+      ({ version }) => ({ ...id(), ...operation.fields(), title: "Task renamed", version }),
+      `${operation.name} without a nonblank subtaskId`,
+      "Nothing was updated",
+    );
+  });
+
+  it.each(OPERATIONS)("applies $name with a valid target: the row changes and exactly one event is published", async (operation) => {
+    const { owner, kid } = seed(`ok-${operation.name}`);
+    const version = taskRow(owner).version;
+    const eventsBefore = sseTotal();
+
+    const result = await update(owner, { subtaskId: kid.id, ...operation.fields() });
+
+    expect(result.isError, toolText(result)).toBeFalsy();
+    expect(toolText(result)).toBe(JSON.stringify({ success: true }, null, 2));
+    operation.applied(childRow(kid.id));
+    expect(taskRow(owner).version, "Task version").toBe(version);
+    const events = pubsSince(eventsBefore);
+    expect(events).toHaveLength(1);
+    expect(events[0][0]).toBe(teamAHabitatId);
+    expect(events[0][1]).toMatchObject({ type: operation.event, data: { taskId: owner } });
+  });
+
+  // The flag beside a valid target. `true` is the delete control above.
+  it.each([
+    { label: "string false", flag: "false", error: "deleteSubtask must be true or false" },
+    { label: "string true", flag: "true", error: "deleteSubtask must be true or false" },
+    { label: "string no", flag: "no", error: "deleteSubtask must be true or false" },
+    { label: "number 1", flag: 1, error: "deleteSubtask must be true or false" },
+    { label: "number 0", flag: 0, error: "deleteSubtask must be true or false" },
+    { label: "boolean false", flag: false, error: "Nothing was updated" },
+    { label: "null", flag: null, error: "Nothing was updated" },
+    { label: "absent", flag: undefined, error: "Nothing was updated" },
+  ])("never deletes beside a $label delete flag: refused, Subtask row and events untouched", async ({ label, flag, error }) => {
+    await refused(`flag-${label}`, ({ kid }) => (flag === undefined ? { subtaskId: kid } : { subtaskId: kid, deleteSubtask: flag }), error);
+  });
+
+  // A null rename or order cannot be stored: refused here, never a server error.
+  it.each([
+    { name: "subtaskTitle", error: "subtaskTitle must be a string." },
+    { name: "subtaskOrder", error: "subtaskOrder must be a number." },
+  ])("refuses a null $name before any request: no server or repository error", async ({ name, error }) => {
+    await refused(`null-${name}`, ({ kid }) => ({ subtaskId: kid, [name]: null }), error, "Nothing was updated");
+  });
+
+  const NO_OPERATION = [
+    ["well-formed", (kid: string) => kid],
+    ["empty", () => ""],
+    ["whitespace", () => "  "],
+    ["null", () => null],
+  ] as const;
+
+  it.each(NO_OPERATION)("sends no Subtask request for a subtaskId that is %s on its own: refused with nothing updated", async (_label, subtaskId) => {
+    await refused("bare", ({ kid }) => ({ subtaskId: subtaskId(kid) }), "Nothing was updated");
+  });
+
+  it.each(NO_OPERATION)("sends no Subtask request for a subtaskId that is %s beside Task metadata: the Task alone changes", async (_label, subtaskId) => {
+    const { owner, kid } = seed("bare-metadata");
+    const version = taskRow(owner).version;
+    const eventsBefore = sseTotal();
+
+    const result = await update(owner, { subtaskId: subtaskId(kid.id), title: "Task renamed" });
+
+    expect(result.isError, toolText(result)).toBeFalsy();
+    expect(taskRow(owner)).toMatchObject({ title: "Task renamed", version: version + 1 });
+    expect(childRow(kid.id)?.updatedAt).toBe(STAMP);
+    expect(pubsSince(eventsBefore).map(([, event]) => event.type)).toEqual(["task.updated"]);
+  });
+
+  // An advertised input alone keeps main's answer: whether this
+  // empty Task update is a change is #1097's to rule, not this contract's.
+  it("keeps main's answer for a null completion alone: one Task request, no Subtask request", async () => {
+    const { owner, kid } = seed("null-completed-alone");
+    const version = taskRow(owner).version;
+    const eventsBefore = sseTotal();
+
+    const result = await update(owner, { subtaskCompleted: null });
+
+    expect(result.isError, toolText(result)).toBeFalsy();
+    expect(taskRow(owner).version).toBe(version + 1);
+    expect(childRow(kid.id)?.updatedAt).toBe(STAMP);
+    expect(pubsSince(eventsBefore).map(([, event]) => event.type)).toEqual(["task.updated"]);
+  });
+
+  // Inputs that never reach the Task request. Alone they keep main's answer;
+  // beside a Subtask ID they add no request, as on main.
+  const OFF_WIRE = [
+    ["null status", () => ({ status: null })],
+    ["execution token", () => ({ executionToken: "token" })],
+    ["null result", () => ({ result: null })],
+  ] as const;
+
+  it.each(OFF_WIRE.map(([label, fields]) => ({ label, fields })))("sends no Task request beside an applied operation for a $label: the Task version does not move", async ({ fields }) => {
+    const { owner, kid } = seed("off-wire-operation");
+    const version = taskRow(owner).version;
+    const eventsBefore = sseTotal();
+
+    const result = await update(owner, { subtaskId: kid.id, subtaskTitle: "Renamed", ...fields() });
+
+    expect(result.isError, toolText(result)).toBeFalsy();
+    expect(childRow(kid.id)?.title).toBe("Renamed");
+    expect(taskRow(owner).version, "Task version").toBe(version);
+    expect(pubsSince(eventsBefore).map(([, event]) => event.type)).toEqual(["subtask.updated"]);
+  });
+
+  it.each(OFF_WIRE.map(([label, fields]) => ({ label, fields })))("refuses a bare subtaskId beside a $label: nothing is sent", async ({ fields }) => {
+    await refused("off-wire-bare", ({ kid }) => ({ subtaskId: kid, ...fields() }), "Nothing was updated");
+  });
+
+  // A Subtask ID that is no target counts as omitted here as it does for the
+  // target check: the request is that input alone and keeps main's answer,
+  // whether that empty Task request is a change being #1097's to rule.
+  it.each([
+    ["null", null],
+    ["empty", ""],
+    ["whitespace", "  "],
+  ] as const)("keeps main's answer for a null status beside a %s subtaskId: one Task request, no Subtask request", async (_label, subtaskId) => {
+    const { owner, kid } = seed("off-wire-no-target");
+    const version = taskRow(owner).version;
+    const eventsBefore = sseTotal();
+
+    const result = await update(owner, { subtaskId, status: null });
+
+    expect(result.isError, toolText(result)).toBeFalsy();
+    expect(taskRow(owner).version).toBe(version + 1);
+    expect(childRow(kid.id)?.updatedAt).toBe(STAMP);
+    expect(pubsSince(eventsBefore).map(([, event]) => event.type)).toEqual(["task.updated"]);
+  });
+
+  // A deletion shares its call with no other Subtask operation. Each operation
+  // alone is the positive control above; `true` alone still deletes.
+  it.each(OPERATIONS.filter((operation) => operation.name !== "deleteSubtask"))("never deletes beside $name: refused before any request, the Subtask row and events untouched", async (operation) => {
+    await refused(`delete-beside-${operation.name}`, ({ kid }) => ({ subtaskId: kid, ...operation.fields(), deleteSubtask: true }), "Cannot combine ", "with deleteSubtask. Nothing was updated");
+  });
+
+  it("refuses an all-absent update: no empty Task update, no version movement, no event", async () => {
+    await refused("absent", () => ({}), "Nothing was updated");
+  });
+
+  it("never forwards a null completion: a rename beside it applies and leaves completion untouched", async () => {
+    const { owner, kid } = seed("null-completed");
+    const eventsBefore = sseTotal();
+
+    const result = await update(owner, { subtaskId: kid.id, subtaskTitle: "Renamed", subtaskCompleted: null });
+
+    expect(result.isError, toolText(result)).toBeFalsy();
+    expect(childRow(kid.id)).toMatchObject({ title: "Renamed", completed: true });
+    expect(pubsSince(eventsBefore).map(([, event]) => event.type)).toEqual(["subtask.updated"]);
+  });
+
+  it("sends the Subtask operation before the Task metadata of the same call", async () => {
+    const { owner, kid } = seed("order");
+    const version = taskRow(owner).version;
+    const eventsBefore = sseTotal();
+
+    const result = await update(owner, { subtaskId: kid.id, subtaskTitle: "Renamed", title: "Task renamed", version });
+
+    expect(result.isError, toolText(result)).toBeFalsy();
+    expect(childRow(kid.id)?.title).toBe("Renamed");
+    expect(taskRow(owner)).toMatchObject({ title: "Task renamed", version: version + 1 });
+    expect(pubsSince(eventsBefore).map(([, event]) => event.type)).toEqual(["subtask.updated", "task.updated"]);
+  });
+
+  it("keeps the applied Subtask operation when the Task request of the same call then fails: no rollback", async () => {
+    const { owner, kid } = seed("no-rollback");
+    const version = taskRow(owner).version;
+    const eventsBefore = sseTotal();
+
+    // A stale version fails the Task request after the Subtask request landed.
+    const result = await update(owner, { subtaskId: kid.id, subtaskTitle: "Renamed", title: "Never applied", version: version + 1 });
+
+    expect(result.isError, toolText(result)).toBeTruthy();
+    expect(toolText(result)).toContain("409");
+    expect(childRow(kid.id)?.title).toBe("Renamed");
+    expect(taskRow(owner)).toMatchObject({ title: "tsw-raw-no-rollback", version });
+    expect(pubsSince(eventsBefore).map(([, event]) => event.type)).toEqual(["subtask.updated"]);
+  });
 });
 
 describe("PATCH subtask — completed-only boolean trust boundary (both prefixes)", () => {

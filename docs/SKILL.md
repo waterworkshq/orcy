@@ -1075,6 +1075,15 @@ Input: { "action": "update", "taskId": "uuid", "subtaskId": "sub-uuid", "subtask
 
 `subtaskCompleted: true` and `subtaskCompleted: false` are both explicit requests (`false` reopens the Subtask). Either one is a tool error before any request, with nothing updated — Task metadata in the same call included — when `subtaskId` is missing or blank (resend with the Subtask's `subtaskId`, or send Task metadata alone), or when `deleteSubtask: true` is also set (send the completion and the deletion as separate `update` calls). A Task `status` transition cannot share the call either. Any other non-null value is a tool error before any request: send `true` or `false`. `deleteSubtask: false` changes nothing, and omitting `subtaskCompleted` or sending `null` leaves completion untouched. Task metadata may share the call: the Subtask update is sent first and the Task metadata update second, so when that second request fails the tool returns its error and the Subtask change stays applied — there is no rollback.
 
+`action: "update"` also honors four raw Subtask inputs that `tools/list` does not advertise: `subtaskTitle` (rename), `subtaskOrder` (reorder), `subtaskAssigneeId` (reassign to an agent UUID; `null` clears the assignee) and the `deleteSubtask` flag. They are supported inputs with the contract here, not unknown fields to drop. Each Subtask operation — rename, reorder, reassign, assignee clear, completion and deletion alike — needs a nonblank `subtaskId`: without one it is a tool error before any request, with nothing updated and Task metadata in the same call left unapplied. `deleteSubtask` is boolean-only: `true` deletes the Subtask, while `false` and `null` are ignored. Any other value, such as the string `"false"` or the number `1`, is a tool error before any request that names `true` and `false` as the accepted values — it never deletes. `deleteSubtask: true` cannot share its call with any other Subtask operation: a rename, reorder, reassign or completion beside it is a tool error before any request (send the changes and the deletion as separate `update` calls). A `null` `subtaskTitle` or `subtaskOrder` is refused the same way. A `subtaskId` on its own names a target but is no operation: it sends no Subtask request. A request that would change nothing — a bare `subtaskId`, a `deleteSubtask: false` on its own, or no field at all — is refused with a `Nothing was updated` error naming what counts as a change: Task metadata, a status transition, or a Subtask operation with its `subtaskId`. Task metadata may share the call with any of these operations under the ordering and no-rollback rule above.
+
+```
+orcy_habitat_task({ action: "update", taskId: "uuid", subtaskId: "sub-uuid", subtaskTitle: "Renamed step" })
+orcy_habitat_task({ action: "update", taskId: "uuid", subtaskId: "sub-uuid", subtaskOrder: 2 })
+orcy_habitat_task({ action: "update", taskId: "uuid", subtaskId: "sub-uuid", subtaskAssigneeId: "agent-uuid" })
+orcy_habitat_task({ action: "update", taskId: "uuid", subtaskId: "sub-uuid", deleteSubtask: true })
+```
+
 ---
 
 ### Agent Communication — `orcy_habitat_message`
