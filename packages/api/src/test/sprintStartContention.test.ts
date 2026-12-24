@@ -15,6 +15,7 @@ import { sseBroadcaster } from "../sse/broadcaster.js";
 import { sprintRoutes } from "../routes/sprints.js";
 import { registerErrorHandler } from "../errors/plugin.js";
 import { RepositoryError } from "../errors/repository.js";
+import { logger } from "../lib/logger.js";
 
 const secret = "dev-secret-change-in-production";
 const BUSY_MESSAGE =
@@ -254,10 +255,15 @@ describe("Sprint start writer-contention classification", () => {
       cause: inner,
     });
     const txSpy = vi.spyOn(getDb(), "transaction");
+    const warnSpy = vi.spyOn(logger, "warn");
     txSpy.mockImplementationOnce((() => {
       throw wrapped;
     }) as never);
     expect(sprintRepo.start("sprint-1")).toEqual({ outcome: "busy" });
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ err: wrapped, sprintId: "sprint-1" }),
+      "Sprint start aborted by SQLite writer contention; returning retryable busy",
+    );
 
     txSpy.mockImplementationOnce((() => {
       throw wrapped;

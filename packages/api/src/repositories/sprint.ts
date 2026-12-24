@@ -1,4 +1,5 @@
 import { storedSprintEpochMs } from "../lib/storedSprint.js";
+import { logger } from "../lib/logger.js";
 import { getDb } from "../db/index.js";
 import { sprints, missions } from "../db/schema/index.js";
 import { eq, and, sql } from "drizzle-orm";
@@ -143,7 +144,13 @@ export function start(id: string):
       return { outcome: "started", sprint: updated as Sprint } as const;
     }, { behavior: "immediate" });
   } catch (err) {
-    if (isWriterContention(err)) return { outcome: "busy" as const };
+    if (isWriterContention(err)) {
+      logger.warn(
+        { err, sprintId: id },
+        "Sprint start aborted by SQLite writer contention; returning retryable busy",
+      );
+      return { outcome: "busy" as const };
+    }
     throw repositoryTransactionError("sprint", err as Error, id);
   }
 }
