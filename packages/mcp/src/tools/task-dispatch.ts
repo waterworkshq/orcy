@@ -69,34 +69,46 @@ const f = {
   }),
   executionToken: field.string({
     description:
-      "executionToken from your claim response, or from your successful rework start response after rejection (task.executionToken); never a fresh task GET (action=start, action=submit, action=release, action=fail, and status transitions via action=update). Required on tokened tasks; omitted or wrong token returns 409 EPOCH_MISMATCH. The claim action never uses it.",
+      "executionToken from your claim response, or from your successful rework start response after rejection (task.executionToken); never a fresh task GET (action=start, action=submit, action=release, action=fail, and status transitions via action=update). Required on tokened tasks; omitted or wrong token returns 409 EPOCH_MISMATCH. The claim action never uses it. On action=update, null is treated as omitted.",
   }),
-  title: field.string({ description: "Task title (action=create-in-mission, action=update)" }),
+  title: field.string({
+    description:
+      "Task title (action=create-in-mission, action=update). On action=update, null is invalid and is refused before any request; omit to leave it unchanged.",
+  }),
   description: field.string({
-    description: "Task description (action=create-in-mission, action=update)",
+    description:
+      "Task description (action=create-in-mission, action=update). On action=update, null is invalid and is refused before any request; omit to leave it unchanged.",
   }),
   priority: field.enum([...PRIORITY_LEVELS], {
     description:
-      "Task priority (action=create-in-mission, action=update, action=batch-set-priority)",
+      "Task priority (action=create-in-mission, action=update, action=batch-set-priority). On action=update, null is invalid and is refused before any request; omit to leave it unchanged.",
   }),
   requiredDomain: field.string({
-    description: "Required agent domain (action=create-in-mission, action=update)",
+    description:
+      "Required agent domain (action=create-in-mission, action=update). On action=update, null explicitly clears it; omit to leave it unchanged.",
   }),
   requiredCapabilities: field.array(
     { type: "string" },
     {
-      description: "Required capabilities (action=create-in-mission, action=update)",
+      description:
+        "Required capabilities (action=create-in-mission, action=update). On action=update, [] explicitly clears them, null is invalid and is refused before any request, and omitting leaves them unchanged.",
     },
   ),
   estimatedMinutes: field.number({
-    description: "Estimated time in minutes (action=create-in-mission, action=update)",
+    description:
+      "Estimated time in minutes (action=create-in-mission, action=update). On action=update, null explicitly clears it; omit to leave it unchanged.",
   }),
   version: field.number({
-    description: "Expected version for optimistic locking (action=update)",
+    description:
+      "Expected version for optimistic locking (action=update). On action=update, null is invalid and is refused before any request; a version alone counts as no change.",
   }),
-  result: field.string({ description: "Summary of what was accomplished (action=submit)" }),
+  result: field.string({
+    description:
+      'Summary of what was accomplished (action=submit). On action=update, result is accepted only with status="submitted" and null is invalid (refused before any request).',
+  }),
   reviewNote: field.string({
-    description: "Review note describing what was verified (action=complete)",
+    description:
+      'Review note describing what was verified (action=complete). On action=update, reviewNote is accepted only with status="done" and null is treated as omitted.',
   }),
   reason: field.string({
     description:
@@ -104,7 +116,7 @@ const f = {
   }),
   failureReason: field.string({
     description:
-      "Why the task could not be completed (action=fail; mapped to the HTTP fail body's `reason` field, 1–500 chars)",
+      "Why the task could not be completed (action=fail; mapped to the HTTP fail body's `reason` field, 1–500 chars). On action=update, failureReason is accepted only with status=\"failed\" and null is treated as omitted.",
   }),
   artifacts: field.array(
     {
@@ -115,7 +127,10 @@ const f = {
         description: { type: "string" },
       },
     },
-    { description: "Artifact links (action=submit, action=complete)" },
+    {
+      description:
+        "Artifact links (action=submit, action=complete). On action=update, null is treated as omitted and any non-null value is refused before any request.",
+    },
   ),
   limit: field.number({
     description: "Max items to return (action=get-events, action=get-comments)",
@@ -129,7 +144,7 @@ const f = {
   }),
   status: field.string({
     description:
-      "Task status transition (in_progress, submitted, approved, done, failed; action=update)",
+      "Task status transition (in_progress, submitted, approved, done, failed; action=update; null is treated as omitted)",
   }),
   dependsOnTaskId: field.string({
     description: "The UUID of the task that must be completed first (action=add-dependency)",
@@ -257,7 +272,7 @@ const f = {
 const TASK = defineActions({
   name: "orcy_habitat_task",
   description:
-    "Task operations: lifecycle (claim, start, submit, complete, approve, reject, release, retry, fail), CRUD (list-in-mission, create-in-mission, update, delete), detail (get-context, get-events, get-comments, add-comment, query (get-time-report, get-blocked-status, get-approval-status)), effort (log-effort, list-effort, get-effort-report, correct-effort-entry), code evidence (link-code, list-code-evidence, correct-code-evidence-link, mark-not-applicable, clear-not-applicable, report-gap, resolve-gap), audit evidence bundle (get-audit-bundle), batch (batch-assign, batch-set-priority, batch-delete)",
+    "Task operations: lifecycle (claim, start, submit, complete, approve, reject, release, retry, fail), CRUD (list-in-mission, create-in-mission, update, delete), detail (get-context, get-events, get-comments, add-comment, query (get-time-report, get-blocked-status, get-approval-status)), effort (log-effort, list-effort, get-effort-report, correct-effort-entry), code evidence (link-code, list-code-evidence, correct-code-evidence-link, mark-not-applicable, clear-not-applicable, report-gap, resolve-gap), audit evidence bundle (get-audit-bundle), batch (batch-assign, batch-set-priority, batch-delete). On action=update, each field has one null rule: null is treated as omitted for status, executionToken, reviewNote, failureReason, artifacts, subtaskId and subtaskCompleted; null explicitly clears requiredDomain and estimatedMinutes ([], not null, clears requiredCapabilities); null is invalid for title, description, priority, version, requiredCapabilities and result, refused before any request. A request that would change nothing (including a version alone, a bare subtaskId, or only omitted/null fields) is refused with Nothing was updated.",
   fields: f,
   actions: {
     "list-in-mission": { args: {}, execute: missionListTasks },

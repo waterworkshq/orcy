@@ -28,7 +28,7 @@ describe("TASK_DISPATCH_TOOL", () => {
     const props = TASK_DISPATCH_TOOL.inputSchema.properties as Record<string, { description?: string }>;
     expect(props.limit.description).toMatch(/\(action=get-events, action=get-comments\)$/);
     expect(props.habitatId.description).toMatch(/\(action=batch-assign, action=batch-set-priority, action=batch-delete\)$/);
-    expect(props.status.description).toMatch(/; action=update\)$/);
+    expect(props.status.description).toMatch(/action=update[;)]/);
     for (const key of ["limit", "habitatId", "status", "offset"] as const) {
       expect(props[key].description).not.toContain("list-in-mission");
     }
