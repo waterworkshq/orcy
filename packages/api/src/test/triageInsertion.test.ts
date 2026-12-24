@@ -91,21 +91,9 @@ function fetchRoadmapContext() {
     .where(eq(missions.habitatId, habitatId))
     .all();
 
-  const recentReleases = releaseRepo.findRecentByHabitat(habitatId, 10);
-  const habitatReleaseTypes = new Set(
-    db
-      .select({ releaseType: releasesTable.releaseType })
-      .from(releasesTable)
-      .where(eq(releasesTable.habitatId, habitatId))
-      .all()
-      .map((r) => r.releaseType as ReleaseType),
-  );
-  const habitatReleaseVersions = db
-    .select({ version: releasesTable.version })
-    .from(releasesTable)
-    .where(eq(releasesTable.habitatId, habitatId))
-    .all()
-    .map((r) => r.version);
+  const recentReleases = releaseRepo.findRecentWithPrereleasesByHabitat(habitatId);
+  const { habitatReleaseTypes, habitatReleaseVersions } =
+    releaseRepo.shippedReleaseTypesAndVersions(habitatId);
 
   const missionById = new Map(missionRows.map((m) => [m.id, m]));
   const blockingByMission = new Map<string, Set<string>>();
@@ -156,6 +144,7 @@ function fetchRoadmapContext() {
       version: r.version,
       releaseType: r.releaseType,
       detectedAt: r.detectedAt,
+      prerelease: r.prerelease,
     })),
   };
 }
@@ -294,6 +283,32 @@ describe("AC-INSERT-1: roadmap context surfaces DAG + gate fields", () => {
     const roadmap = fetchRoadmapContext();
 
     expect(roadmap.nextInLine).toContain(gated.id);
+  });
+
+  it("mirror: nextInLine ignores record-only prereleases and recentReleases marks prerelease beside final", () => {
+    releaseRepo.create({ habitatId, version: "0.1.0", releaseType: "patch", detectedBy: "api" });
+    releaseRepo.create({ habitatId, version: "1.1.0-rc.1", releaseType: "minor", detectedBy: "api" });
+    const mType = missionRepo.createMission({
+      habitatId, columnId, title: "minor-gate", createdBy: "user-1", releaseGateType: "minor",
+    });
+    const mPin = missionRepo.createMission({
+      habitatId, columnId, title: "rc-pin", createdBy: "user-1", releaseGateVersion: "1.1.0-rc.1",
+    });
+
+    const before = fetchRoadmapContext();
+    expect(before.nextInLine).not.toContain(mType.id);
+    expect(before.nextInLine).not.toContain(mPin.id);
+    expect(before.recentReleases).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ version: "1.1.0-rc.1", prerelease: true }),
+        expect.objectContaining({ version: "0.1.0", prerelease: false }),
+      ]),
+    );
+
+    releaseRepo.create({ habitatId, version: "1.1.0", releaseType: "minor", detectedBy: "api" });
+    const after = fetchRoadmapContext();
+    expect(after.nextInLine).toContain(mType.id);
+    expect(after.nextInLine).not.toContain(mPin.id);
   });
 });
 

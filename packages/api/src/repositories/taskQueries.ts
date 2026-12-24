@@ -5,7 +5,6 @@ import {
   missions,
   missionDependencies,
   taskWorkflowGates,
-  releases as releasesTable,
 } from "../db/schema/index.js";
 import {
   eq,
@@ -26,7 +25,8 @@ import {
 import { alias } from "drizzle-orm/sqlite-core";
 import { priorityOrderExpr } from "../db/sql-helpers.js";
 import type { Task, TaskStatus, TaskPriority } from "../models/index.js";
-import { isReleaseGateSatisfied, normalizeTaskId, type ReleaseType } from "@orcy/shared";
+import { isReleaseGateSatisfied, normalizeTaskId } from "@orcy/shared";
+import { shippedReleaseTypesAndVersions } from "./release.js";
 import { areAllWorkflowGatesSatisfied } from "./workflow.js";
 
 export type TaskSortField =
@@ -161,20 +161,8 @@ export function getAvailableTasksForAgent(
       ),
     );
 
-  const habitatReleaseTypes = new Set(
-    db
-      .select({ releaseType: releasesTable.releaseType })
-      .from(releasesTable)
-      .where(eq(releasesTable.habitatId, habitatId))
-      .all()
-      .map((r) => r.releaseType as ReleaseType),
-  );
-  const habitatReleaseVersions = db
-    .select({ version: releasesTable.version })
-    .from(releasesTable)
-    .where(eq(releasesTable.habitatId, habitatId))
-    .all()
-    .map((r) => r.version);
+  const { habitatReleaseTypes, habitatReleaseVersions } =
+    shippedReleaseTypesAndVersions(habitatId);
   const missionGateMap = new Map(habitatMissions.map((m) => [m.id, m]));
 
   // Bounded mission-eligibility read: ONE habitat-keyed query collects every
@@ -303,20 +291,8 @@ export function isReleaseGateSatisfiedForTask(taskId: string): boolean {
   if (!task?.missionId) return true;
   const mission = db.select().from(missions).where(eq(missions.id, task.missionId)).get();
   if (!mission) return true;
-  const habitatReleaseTypes = new Set(
-    db
-      .select({ releaseType: releasesTable.releaseType })
-      .from(releasesTable)
-      .where(eq(releasesTable.habitatId, mission.habitatId))
-      .all()
-      .map((r) => r.releaseType as ReleaseType),
-  );
-  const habitatReleaseVersions = db
-    .select({ version: releasesTable.version })
-    .from(releasesTable)
-    .where(eq(releasesTable.habitatId, mission.habitatId))
-    .all()
-    .map((r) => r.version);
+  const { habitatReleaseTypes, habitatReleaseVersions } =
+    shippedReleaseTypesAndVersions(mission.habitatId);
   return isReleaseGateSatisfied(mission, habitatReleaseTypes, habitatReleaseVersions);
 }
 

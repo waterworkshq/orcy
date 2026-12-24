@@ -244,6 +244,31 @@ describe("AC-GATE-5: compound blocking — deps AND gate must both resolve", () 
   });
 });
 
+describe("AC-GATE prerelease shipped filtering (#808)", () => {
+  it("record-only minor 1.1.0-rc.1 satisfies no type/prefix/exact-rc/final gate; after final 1.1.0 exact-rc stays blocked", () => {
+    seedRelease("1.1.0-rc.1", "minor");
+    const tType = seedGatedMission({ title: "gate-minor-type", releaseGateType: "minor" }).task;
+    const tPrefix = seedGatedMission({ title: "gate-prefix-1.1", releaseGateVersion: "1.1" }).task;
+    const tRc = seedGatedMission({ title: "gate-rc", releaseGateVersion: "1.1.0-rc.1" }).task;
+    const tFinal = seedGatedMission({ title: "gate-final", releaseGateVersion: "1.1.0" }).task;
+    const tPlain = seedGatedMission({ title: "gate-none" }).task;
+
+    expect(availableTaskIds()).toContain(tPlain.id);
+    for (const id of [tType.id, tPrefix.id, tRc.id, tFinal.id]) {
+      expect(availableTaskIds()).not.toContain(id);
+    }
+
+    seedRelease("1.1.0", "minor");
+
+    const after = availableTaskIds();
+    expect(after).toContain(tType.id);
+    expect(after).toContain(tPrefix.id);
+    expect(after).toContain(tFinal.id);
+    expect(after).toContain(tPlain.id);
+    expect(after).not.toContain(tRc.id);
+  });
+});
+
 // Unused ACTOR retained for clarity / future seed helpers.
 void ACTOR;
 void dependencyRepo;

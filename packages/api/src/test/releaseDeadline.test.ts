@@ -11,6 +11,7 @@ import * as habitatRepo from "../repositories/habitat.js";
 import * as columnRepo from "../repositories/column.js";
 import * as missionRepo from "../repositories/mission.js";
 import * as releaseTriggerService from "../services/releaseTriggerService.js";
+import * as releaseRepo from "../repositories/release.js";
 
 let habitatId: string;
 let columnId: string;
@@ -165,5 +166,30 @@ describe("RM-2: compound release window (after-gate + before-deadline compose)",
     expect(deadlineMissedNotifications()).toHaveLength(1);
     // The two mechanisms are independent: the mission was never hard-locked by the deadline.
     expect(missionRepo.getMissionById(m.id)!.status).toBe("not_started");
+  });
+});
+
+describe("RM-1 prerelease record-only deadlines (#808 AC3)", () => {
+  it("record-only 1.1.0-rc.1 misses no deadline a final misses; final 1.1.0 control escalates both", async () => {
+    releaseRepo.create({ habitatId, version: "1.0.0", releaseType: "minor", detectedBy: "api" });
+    seedDeadlineMission({ title: "deadline-type-minor", releaseDeadlineType: "minor" });
+    seedDeadlineMission({ title: "deadline-pin-1.1", releaseDeadlineType: "patch", releaseDeadlineVersion: "1.1" });
+
+    const pre = await releaseTriggerService.detectAndActivate(habitatId, "1.1.0-rc.1", {
+      releaseType: "minor",
+      detectedBy: "api",
+    });
+    expect(pre.release.version).toBe("1.1.0-rc.1");
+    expect(pre.release.prerelease).toBe(true);
+    expect(pre.missedDeadlineCount).toBe(0);
+    expect(deadlineMissedNotifications()).toHaveLength(0);
+    expect(retrospectiveFor("1.1.0-rc.1")).toHaveLength(0);
+    expect(retrospectiveFor("1.1.0")).toHaveLength(0);
+
+    const fin = await releaseTriggerService.detectAndActivate(habitatId, "1.1.0", {
+      detectedBy: "api",
+    });
+    expect(fin.missedDeadlineCount).toBe(2);
+    expect(deadlineMissedNotifications()).toHaveLength(1);
   });
 });

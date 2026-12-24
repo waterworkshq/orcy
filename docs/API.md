@@ -782,7 +782,6 @@ Get the mission roadmap DAG for a habitat — the dependency graph of missions a
 
 ```json
 {
-  "habitatId": "habitat-uuid",
   "missions": [
     {
       "id": "mission-uuid",
@@ -790,9 +789,8 @@ Get the mission roadmap DAG for a habitat — the dependency graph of missions a
       "status": "in_progress",
       "releaseGateType": null,
       "releaseGateVersion": null,
-      "releaseGateSatisfied": true,
-      "dependsOn": [],
-      "blocks": ["mission-uuid-2"]
+      "priority": "medium",
+      "displayOrder": 0
     },
     {
       "id": "mission-uuid-2",
@@ -800,22 +798,22 @@ Get the mission roadmap DAG for a habitat — the dependency graph of missions a
       "status": "not_started",
       "releaseGateType": "minor",
       "releaseGateVersion": null,
-      "releaseGateSatisfied": true,
-      "dependsOn": ["mission-uuid"],
-      "blocks": []
+      "priority": "medium",
+      "displayOrder": 1
     }
   ],
-  "edges": [
-    { "from": "mission-uuid", "to": "mission-uuid-2" }
+  "dependencies": [
+    { "missionId": "mission-uuid-2", "dependsOnId": "mission-uuid" }
   ],
-  "nextInLine": ["mission-uuid-2"],
+  "nextInLine": [],
   "recentReleases": [
-    { "version": "v0.25.0", "releaseType": "minor", "shippedAt": "2026-07-04T12:00:00.000Z" }
+    { "version": "0.25.0-rc.1", "releaseType": "minor", "detectedAt": "2026-07-04T12:00:00.000Z", "prerelease": true },
+    { "version": "0.25.0", "releaseType": "minor", "detectedAt": "2026-07-04T11:00:00.000Z", "prerelease": false }
   ]
 }
 ```
 
-Gated missions include `releaseGateType` (`patch`/`minor`/`major`) and/or `releaseGateVersion` (version pin). `releaseGateSatisfied` is derived at read-time from the `releases` table under either-match semantics (type cascade OR version pin).
+Full mode also accepts `?summary=true`, which returns `{ summary: true, missionCount, dependencyCount, nextInLine, recentReleases }` (omitting `missions` and `dependencies`). Gated missions include `releaseGateType` (`patch`/`minor`/`major`) and/or `releaseGateVersion` (version pin). Gate satisfaction (used by `nextInLine`, alongside mission dependency satisfaction and non-`done`/`failed` status) is derived at read-time from **shipped** rows in the `releases` table under either-match semantics (type cascade OR version pin): final rows always count (including pre-cutover epoch-less finals); a prerelease counts only when it has an activation epoch. In Step 1 ([ADR-0054](adr/0054-prereleases-recorded-inertly-typed-doors-step-1.md)) prereleases create no epochs, so a record-only prerelease never satisfies a gate (`mission-uuid-2` above is also held by its dependency on the in-progress `mission-uuid`). `recentReleases` is recorded history, not shipped proof: the 10 most recent final rows plus the 10 most recent prerelease rows, merged newest-first (`detectedAt` desc, `id` desc tie-break) and capped at 20 entries, computed before any summary/limit. Each entry is `{ version, releaseType, detectedAt, prerelease }` — `detectedAt` is the stored detection timestamp and `prerelease` is `true` for a suffixed prerelease row (`false` for finals).
 
 ---
 
@@ -8447,32 +8445,38 @@ Top unresolved clusters for the UI/MCP summary. Aggregated from open/triaged fin
 
 #### POST /triage/release-trigger
 
-Provider-agnostic release-detection seam (ADR-0030). Converges the GitHub `release` webhook, the `workflow_run` release-workflow convention, the CLI, and external callers into a single detect + classify + record + reconcile flow. Each Release freezes ONE immutable activation epoch (configured `maxPromotionsPerRelease` cap, deterministic eligible corrective-Mission groups, exact linked Finding ids, eligibility digest) when the Release and its projection rows are created. Activation is a resumable per-Mission projection over that epoch — locked per-group capacity reservation under `BEGIN IMMEDIATE` plus a final locked completeness pass; the hard cumulative Finding-count cap is never exceeded and completed epochs never reopen. Deferred groups are reconsidered by a later Release; oversized groups surface `oversized_for_release_cap` and need manual activation or a higher future-Release cap.
+Provider-agnostic release-detection seam (ADR-0030, amended for prereleases by [ADR-0054](adr/0054-prereleases-recorded-inertly-typed-doors-step-1.md)). The CLI `orcy triage release-trigger`, external callers of this HTTP route, and (for final releases today) the GitHub `release` webhook and `workflow_run` release-workflow convention converge on one trigger seam (`detectAndActivate`). **Each final Release** freezes ONE immutable activation epoch (configured `maxPromotionsPerRelease` cap, deterministic eligible corrective-Mission groups, exact linked Finding ids, eligibility digest) when the Release and its projection rows are created. Activation is a resumable per-Mission projection over that epoch — locked per-group capacity reservation under `BEGIN IMMEDIATE` plus a final locked completeness pass; the hard cumulative Finding-count cap is never exceeded and completed epochs never reopen. Deferred groups are reconsidered by a later Release; oversized groups surface `oversized_for_release_cap` and need manual activation or a higher future-Release cap.
 
-Projection ordering: activation reconciliation → deadline notification → activation notification → retrospective Pulse → `release.shipped` Automation handoff (immutable rule revisions through the durable fenced inbox). **Pre-cutover Release rows** (created before Release epochs existed, no frozen epoch) replay as a documented no-op.
+Projection ordering (finals): activation reconciliation → deadline notification → activation notification → retrospective Pulse → `release.shipped` Automation handoff (immutable rule revisions through the durable fenced inbox). **Pre-cutover final Release rows** (created before Release epochs existed, no frozen epoch) replay as a documented zero-effect `legacy` no-op (`prerelease: false`).
 
-**Idempotent** on `(habitatId, version)`: a duplicate webhook re-delivery hits the existing `releases` row and no-ops before any side effect. The **first** release on a habitat requires an explicit `releaseType` (no prior baseline to diff against); subsequent releases classify themselves from the semver diff unless `releaseType` is supplied.
+**Idempotent** on the exact `(habitatId, version)` string: re-sending a version already recorded returns the existing `releases` row without reclassifying or re-running effects, preserving its original id, `releaseType`, `detectedBy`, `releaseNotes`, and `metadata` even when the retry supplies different values. Classification baselines are always **final** rows (never prerelease rows). Caller-supplied `releaseType` wins (`metadata.classificationMethod: "caller"`). Otherwise a prerelease inherits the baseline final's stored `releaseType` when its `MAJOR.MINOR.PATCH` triple equals that final's, or semver-diffs against that final (`patch`/`minor`/`major`) when the triple differs (`classificationMethod: "self"`). An untyped **new final** semver-diffs against the most recent final. Any release (prerelease or final) with **no final baseline** in the habitat requires an explicit `releaseType` — HTTP 400 `First detected release requires an explicit type` and no row written — even if prerelease rows already exist.
 
-The two-layer kill switch (global `ORCY_RELEASE_AUTO_PROMOTE` env var AND habitat `releaseSettings.autoPromote`) gates **only** the activation projection — detection, recording, the retrospective pulse, and the `release.shipped` event always run. See [CONFIGURATION.md](CONFIGURATION.md).
+**Prereleases through the typed doors (Step 1a, #808 — record-only):** `POST /triage/release-trigger` and the CLI accept a semver prerelease (any dot-separated alphanumeric suffix such as `-alpha.1`, `-beta`, `-rc.1`, `-RC1`, `-hotfix.1`; no kind allowlist). Storage preserves the exact suffix (including case) while stripping one leading `v`/`V` and dropping build metadata: `v1.1.0-RC1+build.5` records as `1.1.0-RC1` and `1.0.0+build.5` records as final `1.0.0`. Invalid forms (`1.0.0-alpha_1`, missing parts, leading-zero numerics) answer HTTP 400 `Invalid version` and write nothing. A new prerelease writes **exactly one `releases` row** in the same immediate transaction and nothing else: no activation epoch, epoch-group rows, projection rows, Finding or Mission activation/mutation, `triage.finding_updated` activation broadcasts, deadline-missed or activation notification events/deliveries, Retrospective Pulse, or `release.shipped` Automation inbox row/delivery/drain/rule run (and `release.shipped` payloads are unchanged in Step 1). The response returns `release` with `prerelease: true` (finals always report `prerelease: false`; `prerelease` is derived from the stored version, never a database column), **all six numeric counts `0`** (`promotedCount`, `createdMissionCount`, `skippedCount`, `erroredCount`, `missedDeadlineCount`, `cappedCount`), and `incompleteProjections: []`. `releaseType` remains closed to `patch | minor | major`. `recentReleases` on `GET /habitats/:id/roadmap` includes these rows marked `prerelease: true`, but record-only prereleases never satisfy release gates or release-proximity scoring. The Habitat switch `treatPrereleasesAsReleases` belongs to Step 2 (#801) and does not exist here.
+
+**The two automatic doors still skip prereleases until #812:** in the tree this step leaves behind, the GitHub `release` webhook (still proceeding only for `published`/`released`, non-draft, non-`prerelease` events) ignores a tag with a suffix or a GitHub prerelease flag, and the `workflow_run` release-workflow detector ignores a suffixed branch — both answer `status: "ignored"` and write nothing. Their separate webhook door sections and handlers are unchanged by this issue (#812 opens them on the same record-only rule and updates their docs).
+
+The two-layer kill switch (global `ORCY_RELEASE_AUTO_PROMOTE` env var AND habitat `releaseSettings.autoPromote`) gates **only** the activation projection of final releases — for finals, detection, recording, the retrospective pulse, and the `release.shipped` event still run (a disabled switch freezes an empty final epoch that completes and posts its Pulse). Record-only prereleases run no projections regardless of this switch. See [CONFIGURATION.md](CONFIGURATION.md).
 
 | Body Field | Required | Description |
 |------------|----------|-------------|
 | `habitatId` | Yes | Habitat UUID |
-| `version` | Yes | Released version, e.g. `v0.24.0` or `0.24.0` (normalised to strict `MAJOR.MINOR.PATCH`, leading `v` stripped; max 64 chars) |
-| `releaseType` | Conditional | `patch`, `minor`, or `major`. Required for the first release on a habitat; otherwise an optional caller override (defaults to server-side semver-diff classification) |
-| `releaseNotes` | No | Free-text release notes (max 10000 chars) |
+| `version` | Yes | Version string, e.g. `v0.24.0`, `0.24.0`, or `v1.1.0-rc.1` (one leading `v`/`V` stripped and `+build` metadata dropped; prerelease suffix preserved exactly; max 64 chars) |
+| `releaseType` | Conditional | `patch`, `minor`, or `major` (no fourth type). Required when the habitat has no final baseline yet (even if prerelease rows exist); otherwise an optional caller override. Without it, classification uses the most recent final baseline (same-triple inheritance for prereleases, semver-diff otherwise) |
+| `releaseNotes` | No | Free-text release notes (max 10000 chars). Stored on a new row; ignored on an existing-row replay |
 
-**Provenance:** the route records `detectedBy` as `api` for every HTTP caller, the CLI included, and ignores any `detectedBy` field in the request body because a caller cannot assert where a release came from. The GitHub `release` webhook records `github_release_webhook` and the CI/CD pipeline detector records `cicd_pipeline`.
+**Provenance:** the route records `detectedBy` as `api` for every HTTP caller, the CLI included, and ignores any `detectedBy` field in the request body because a caller cannot assert where a release came from. For final releases they record, the GitHub `release` webhook records `github_release_webhook` and the CI/CD pipeline detector records `cicd_pipeline`.
 
-**Response:** `{ release: ReleaseView, promotedCount: number, createdMissionCount: number, skippedCount: number, erroredCount: number, incompleteProjections: string[] }`
+**Response:** `{ release: ReleaseView, promotedCount: number, createdMissionCount: number, skippedCount: number, erroredCount: number, missedDeadlineCount: number, cappedCount: number, incompleteProjections: string[] }` (`ReleaseView` includes `version`, `releaseType`, `detectedBy`, `releaseNotes`, `detectedAt`, `metadata`, and derived `prerelease: boolean`)
 
-- `promotedCount` — findings activated through the frozen epoch
-- `createdMissionCount` — corrective missions created from each activated finding's pulse
-- `skippedCount` — matched findings already `in_progress` (CONFLICT)
-- `erroredCount` — activated findings whose mission creation failed (per-finding isolation; the batch still completes)
-- `incompleteProjections` — additive list of projection kinds (`activation`, `deadline_notification`, `activation_notification`, `retrospective_pulse`, `automation_handoff`) still pending/retrying after this call; an empty array means the Release fully reconciled
+- `promotedCount` — legacy promotion count (0; activations run through epoch groups)
+- `createdMissionCount` — corrective missions created by the retired one-shot loop (0; existing Missions are activated)
+- `skippedCount` — matched findings already `in_progress` in the legacy counter (0)
+- `erroredCount` — legacy per-finding error counter (0)
+- `missedDeadlineCount` — missions matching this final release's deadline whose work is not `done` (0 for record-only prereleases and `legacy` replays)
+- `cappedCount` — findings in frozen groups deferred by the epoch Finding-count cap (0 for record-only prereleases)
+- `incompleteProjections` — additive list of projection kinds (`activation`, `deadline_notification`, `activation_notification`, `retrospective_pulse`, `automation_handoff`) still pending after this call; an empty array means the Release fully reconciled (always `[]` for record-only prereleases and `legacy` replays)
 
-**CLI:** `orcy triage release-trigger <habitat-id> --version <version> [--type <type>] [--notes <notes>]` (recorded as `api`, like every HTTP caller).
+**CLI:** `orcy triage release-trigger <habitat-id> --version <version> [--type <type>] [--notes <notes>]` (calls this HTTP route, so recorded as `api` like every HTTP caller). The CLI forwards `--version` verbatim (the server strips a leading `v`), forwards `--type` and `--notes` as `releaseType` and `releaseNotes`, prints the trigger result JSON on success, and exits `0` for a record-only prerelease as for a final release; a server 400 (such as missing explicit `releaseType` with no final baseline) is surfaced as a CLI error with exit `1`. No client-side prerelease refusal exists.
 
 ## Learning Loop Extraction
 

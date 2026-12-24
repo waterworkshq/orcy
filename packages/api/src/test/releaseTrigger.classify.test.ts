@@ -3,6 +3,9 @@ import { closeDb, getDb, initTestDb } from "../db/index.js";
 import {
   releases as releasesTable,
   findingTriage as findingTriageTable,
+  releaseActivationEpochs,
+  releaseProjectionDeliveries,
+  pulses,
 } from "../db/schema/index.js";
 import { eq } from "drizzle-orm";
 import * as habitatRepo from "../repositories/habitat.js";
@@ -121,16 +124,29 @@ describe("AC-DETECT — classification + idempotency", () => {
     ).rejects.toMatchObject({ statusCode: 400 });
   });
 
-  it("parses pre-release versions without throwing (entry points skip them)", async () => {
-    // detectAndActivate normalizes to base version (1.0.0). Pre-release skip
-    // is enforced at the entry points (webhook, CI/CD, CLI), not here. This
-    // test verifies parseVersion accepts them — the normalization is expected.
+  it("records a pre-release as itself (1.0.0-rc.1, prerelease: true) without epoch, projections, or effects", async () => {
     const result = await releaseTriggerService.detectAndActivate(habitatId, "v1.0.0-rc.1", {
       releaseType: "patch",
       detectedBy: "cli",
     });
-    // Normalized to base version — pre-release suffix stripped.
-    expect(result.release.version).toBe("1.0.0");
+
+    expect(result.release.version).toBe("1.0.0-rc.1");
+    expect(result.release.prerelease).toBe(true);
+    expect(result.release.releaseType).toBe("patch");
+    expect(result.release.detectedBy).toBe("cli");
+    expect(releaseRepo.findByHabitatAndVersion(habitatId, "1.0.0")).toBeNull();
+    expect(result.promotedCount).toBe(0);
+    expect(result.createdMissionCount).toBe(0);
+    expect(result.skippedCount).toBe(0);
+    expect(result.erroredCount).toBe(0);
+    expect(result.missedDeadlineCount).toBe(0);
+    expect(result.cappedCount).toBe(0);
+    expect(result.incompleteProjections).toEqual([]);
+
+    const db = getDb();
+    expect(db.select().from(releaseActivationEpochs).all()).toHaveLength(0);
+    expect(db.select().from(releaseProjectionDeliveries).all()).toHaveLength(0);
+    expect(db.select().from(pulses).all()).toHaveLength(0);
   });
 
   it("AC-DETECT-1: releases unique index guarantees (habitatId, version) idempotency", async () => {

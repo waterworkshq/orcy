@@ -2,7 +2,7 @@ import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
 import { eq, and, asc } from "drizzle-orm";
-import { missions, missionDependencies, releases as releasesTable } from "../db/schema/index.js";
+import { missions, missionDependencies } from "../db/schema/index.js";
 import { getDb } from "../db/index.js";
 import { priorityOrderExpr } from "../db/sql-helpers.js";
 import { getHabitatById } from "../repositories/habitat.js";
@@ -10,7 +10,7 @@ import * as habitatService from "../services/habitatService.js";
 import { isTeamMemberByHabitatId } from "../repositories/teamMember.js";
 import { forbidden, unauthorized, notFound } from "../errors.js";
 import * as releaseRepo from "../repositories/release.js";
-import { isReleaseGateSatisfied, type ReleaseType } from "@orcy/shared";
+import { isReleaseGateSatisfied } from "@orcy/shared";
 import { applyDeclaredAuthPolicies } from "../authPolicy.js";
 
 const habitatIdParamsSchema = z.object({ habitatId: z.string() });
@@ -73,21 +73,9 @@ export async function roadmapRoutes(fastify: FastifyInstance): Promise<void> {
         .where(eq(missions.habitatId, habitatId))
         .all();
 
-      const recentReleases = releaseRepo.findRecentByHabitat(habitatId, 10);
-      const habitatReleaseTypes = new Set(
-        db
-          .select({ releaseType: releasesTable.releaseType })
-          .from(releasesTable)
-          .where(eq(releasesTable.habitatId, habitatId))
-          .all()
-          .map((r) => r.releaseType as ReleaseType),
-      );
-      const habitatReleaseVersions = db
-        .select({ version: releasesTable.version })
-        .from(releasesTable)
-        .where(eq(releasesTable.habitatId, habitatId))
-        .all()
-        .map((r) => r.version);
+      const recentReleases = releaseRepo.findRecentWithPrereleasesByHabitat(habitatId);
+      const { habitatReleaseTypes, habitatReleaseVersions } =
+        releaseRepo.shippedReleaseTypesAndVersions(habitatId);
 
       const missionById = new Map(missionRows.map((m) => [m.id, m]));
       const blockingMissionsByMission = new Map<string, Set<string>>();
@@ -131,6 +119,7 @@ export async function roadmapRoutes(fastify: FastifyInstance): Promise<void> {
             version: r.version,
             releaseType: r.releaseType,
             detectedAt: r.detectedAt,
+            prerelease: r.prerelease,
           })),
         };
       }
@@ -151,6 +140,7 @@ export async function roadmapRoutes(fastify: FastifyInstance): Promise<void> {
           version: r.version,
           releaseType: r.releaseType,
           detectedAt: r.detectedAt,
+          prerelease: r.prerelease,
         })),
       };
     },

@@ -138,7 +138,7 @@ const releaseProximityStrategy: RoadmapScoringStrategy = {
   buildBonusMap({ habitatId, candidateTasks, missionsById }) {
     const map = new Map<string, StrategyBonusEntry>();
     if (candidateTasks.length === 0) return map;
-    const recent = releaseRepo.findRecentByHabitat(habitatId, 5);
+    const recent = releaseRepo.findRecentByHabitat(habitatId, 5, { shippedOnly: true });
     if (recent.length === 0) return map;
     const now = Date.now();
     const windowMs = PROXIMITY_WINDOW_DAYS * 86_400_000;

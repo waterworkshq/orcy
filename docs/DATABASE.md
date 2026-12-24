@@ -2803,13 +2803,13 @@ Lightweight junction table linking cluster triage missions to their `cluster_key
 
 ### Release-Aware Automation (v0.24.0)
 
-The v0.24.0 "Cadence" release makes release shipping a first-class automation trigger. A new `releases` table records every detected release per habitat (single source of truth for classification, idempotency, and retrospective history), and two columns extend existing tables for release-type targeting and per-habitat activation control.
+The v0.24.0 "Cadence" release makes release shipping a first-class automation trigger. A new `releases` table records every detected release per habitat (single source of truth for classification, idempotency, and recorded release history), and two columns extend existing tables for release-type targeting and per-habitat activation control. Suffix-bearing prerelease rows introduced by #808 reuse this exact table without any schema change.
 
 **Migrations:** `0047_finding_triage_target_release_type.sql`, `0048_releases.sql`, `0049_release_settings.sql`
 
 #### `releases`
 
-Durable record of every detected release per habitat (ADR-0030). Single source of truth for (a) release-type classification — the most recent prior row is the semver-diff baseline, (b) idempotency — an existing row for `(habitat_id, version)` means a duplicate trigger and is a no-op, and (c) retrospective history — the release-log pulse cites real rows. `version` is normalised at ingestion to strict `MAJOR.MINOR.PATCH` (leading `v` stripped).
+Durable record of every detected release per habitat (ADR-0030, amended by [ADR-0054](adr/0054-prereleases-recorded-inertly-typed-doors-step-1.md)). Single source of truth for (a) release-type classification — only a **final** row (`version` without `-`), the most recent prior final, is the classification baseline; prerelease rows never are, (b) idempotency — the exact `(habitat_id, version)` string keys uniqueness and idempotency, so `1.0.0-rc.1`, `1.0.0-rc.2`, and `1.0.0` are three distinct rows and replaying an existing prerelease string returns its first-writer row without reclassifying or overwriting it, and (c) history — `recentReleases` reads recorded rows of both kinds and the release-log pulse cites final rows. `version` is normalised at ingestion by stripping one leading `v`/`V` and dropping build metadata (`+...`) while **preserving any prerelease suffix exactly** (including case and dot-separated parts). The projected `Release.prerelease` boolean is derived from the stored `version` at read time (`isPreRelease(parseVersion(version))`) — **there is no `prerelease` column, no migration, and the schema index below is unchanged**. Record-only prereleases (typed doors in Step 1) have no activation epoch and run no release effects; final rows (including pre-cutover epoch-less finals) always count as shipped while a prerelease counts as shipped only with an activation epoch.
 
 **Source:** `packages/api/src/db/schema/release.ts`
 **Migration:** `0048_releases.sql`
@@ -2818,8 +2818,8 @@ Durable record of every detected release per habitat (ADR-0030). Single source o
 |--------|------|-------------|-------------|
 | `id` | TEXT | PK | Release identifier (UUID) |
 | `habitat_id` | TEXT | NOT NULL FK → habitats(id) ON DELETE CASCADE | Parent habitat |
-| `version` | TEXT | NOT NULL | Released version, normalised to strict `MAJOR.MINOR.PATCH` |
-| `release_type` | TEXT | NOT NULL | `patch`, `minor`, or `major` |
+| `version` | TEXT | NOT NULL | Version normalised with one leading `v`/`V` stripped and `+build` metadata dropped, keeping the exact prerelease suffix when present (e.g. `1.0.0-rc.1`, distinct from `1.0.0`) |
+| `release_type` | TEXT | NOT NULL | Closed to `patch`, `minor`, or `major` (no fourth prerelease type; prerelease rows carry one of the three from caller type or final-only baseline) |
 | `detected_by` | TEXT | NOT NULL | Provenance: `github_release_webhook`, `cicd_pipeline`, `cli`, `external`, or `api` |
 | `release_notes` | TEXT | | Free-text release notes |
 | `detected_at` | TEXT | NOT NULL DEFAULT datetime('now') | Detection timestamp |

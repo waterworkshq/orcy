@@ -12,6 +12,7 @@ import * as taskRepo from "../repositories/task.js";
 import * as agentRepo from "../repositories/agent.js";
 import * as dependencyRepo from "../repositories/dependency.js";
 import * as releaseRepo from "../repositories/release.js";
+import { eq } from "drizzle-orm";
 import { getSuggestionsForAgent } from "../services/taskSuggestion.js";
 
 let habitatId: string;
@@ -262,5 +263,56 @@ describe("algorithm selection (RM-5)", () => {
     setAlgorithm("critical_path");
     expect(() => suggest()).not.toThrow();
     expect(suggest().suggestions.every((s) => s.factors.dependencyBonus >= 0)).toBe(true);
+  });
+});
+
+describe("release_proximity prerelease pre-limit window (#808 AC19)", () => {
+  it("6 newer prereleases do not evict 5 finals or shift resolver; prerelease-only habitat gets no bonus", () => {
+    setAlgorithm("release_proximity");
+    const now = Date.now();
+    const setAt = (id: string, ms: number) =>
+      getDb().update(releasesTable).set({ detectedAt: new Date(ms).toISOString() }).where(eq(releasesTable.id, id)).run();
+
+    // Resolver final 2.0.0 at now - 2d; four other finals newer so 2.0.0 is rank 5 of finals.
+    const f0 = releaseRepo.create({ habitatId, version: "2.0.0", releaseType: "minor", detectedBy: "api" });
+    setAt(f0.id, now - 2 * 86_400_000);
+    for (let i = 1; i <= 4; i++) {
+      const f = releaseRepo.create({ habitatId, version: `2.${i}.0`, releaseType: "patch", detectedBy: "api" });
+      setAt(f.id, now - (2 - i * 0.3) * 86_400_000);
+    }
+    // Six newer prereleases (all newer than every final).
+    for (let i = 1; i <= 6; i++) {
+      const rc = releaseRepo.create({ habitatId, version: `2.5.0-rc.${i}`, releaseType: "minor", detectedBy: "api" });
+      setAt(rc.id, now - (7 - i) * 60_000);
+    }
+
+    const mExact = missionRepo.createMission({
+      habitatId, columnId, title: "exact 2.0.0", createdBy: "user-1", releaseGateVersion: "2.0.0",
+    });
+    const tExact = seedTask(mExact.id, "exact-task");
+    const entry = new Map(suggest().suggestions.map((s) => [s.taskId, s])).get(tExact.id);
+    expect(entry).toBeDefined();
+    expect(entry!.factors.dependencyBonus).toBeGreaterThan(0);
+    const expectedBonus = Math.min(
+      Math.round(25 * (1 - (Date.now() - (now - 2 * 86_400_000)) / (7 * 86_400_000))),
+      25,
+    );
+    expect(Math.abs(entry!.factors.dependencyBonus - expectedBonus)).toBeLessThanOrEqual(1);
+    expect(entry!.reasons).toContain("Gate just resolved by recent release");
+
+    // Second Habitat with ONLY prereleases and a gate the prerelease would satisfy if unfiltered.
+    const h2 = habitatRepo.createHabitat({ name: "Prerelease-only Habitat" });
+    habitatRepo.updateHabitat(h2.id, {
+      roadmapSettings: { scoringAlgorithm: "release_proximity", mode: "release", focusMissionId: null },
+    });
+    const col2 = columnRepo.createColumn({ habitatId: h2.id, name: "Todo", order: 0, requiresClaim: false }).id;
+    releaseRepo.create({ habitatId: h2.id, version: "3.0.0-rc.1", releaseType: "minor", detectedBy: "api" });
+    const m2 = missionRepo.createMission({
+      habitatId: h2.id, columnId: col2, title: "prefix 3.0", createdBy: "user-1", releaseGateVersion: "3.0",
+    });
+    const t2 = taskRepo.createTask({ missionId: m2.id, title: "h2-task", createdBy: "user-1" });
+    const entry2 = new Map(getSuggestionsForAgent(h2.id, agentId, 50).suggestions.map((s) => [s.taskId, s])).get(t2.id);
+    expect(entry2?.factors.dependencyBonus ?? 0).toBe(0);
+    expect(entry2?.reasons ?? []).not.toContain("Gate just resolved by recent release");
   });
 });

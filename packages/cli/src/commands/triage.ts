@@ -8,7 +8,7 @@ export function registerTriageCommands(program: any) {
 
   triage
     .command("release-trigger")
-    .description("Record a detected release and (when activation ships) trigger auto-promotion")
+    .description("Record a release (final versions activate; prereleases record without release effects)")
     .argument("<habitat-id>", "Habitat UUID")
     .requiredOption("--version <version>", "Released version (e.g. v0.24.0 or 0.24.0)")
     .option(

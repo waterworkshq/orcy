@@ -314,6 +314,53 @@ describe("orcy_triage dispatch", () => {
     expect(summaryArg).toBeFalsy();
   });
 
+  it("#808 recentReleases passthrough preserves prerelease booleans in summary and full modes", async () => {
+    const recent = [
+      { version: "1.1.0-rc.1", releaseType: "minor", detectedAt: "2026-12-20T00:00:00.000Z", prerelease: true },
+      { version: "1.0.0", releaseType: "minor", detectedAt: "2026-12-19T00:00:00.000Z", prerelease: false },
+    ];
+    const summaryClient = createMockClient({
+      getRoadmapContext: async () => ({
+        summary: true,
+        missionCount: 1,
+        dependencyCount: 0,
+        nextInLine: [],
+        recentReleases: recent,
+      }) as never,
+    });
+    const summaryRes = await triageInvestigate(summaryClient, {
+      habitatId: "hab-1",
+      clusterKey: "some-cluster",
+    });
+    expect((summaryRes.roadmap as { recentReleases: unknown }).recentReleases).toEqual(recent);
+
+    const fullClient = createMockClient({
+      getRoadmapContext: async () => ({
+        missions: [
+          {
+            id: "m-orphan-1",
+            title: "Orphan",
+            status: "not_started",
+            releaseGateType: null,
+            releaseGateVersion: null,
+            priority: "medium",
+            displayOrder: 0,
+          },
+        ],
+        dependencies: [],
+        nextInLine: [],
+        recentReleases: recent,
+      }) as never,
+    });
+    const fullRes = await triageInvestigate(fullClient, {
+      habitatId: "hab-1",
+      clusterKey: "orphan-mission:m-orphan-1",
+    });
+    expect((fullRes.roadmap as { recentReleases: unknown }).recentReleases).toEqual(recent);
+    const items = (fullRes.roadmap as { recentReleases: Array<{ prerelease: boolean }> }).recentReleases;
+    expect(items.map((r) => r.prerelease)).toEqual([true, false]);
+  });
+
   it("RM-7: investigate branches on orphan-mission:{id} and returns VERIFIED orphan + roadmap context", async () => {
     const client = createMockClient({
       getRoadmapContext: async () => ({

@@ -257,3 +257,38 @@ describe("claimTask backward compatibility (no gate, no deps)", () => {
     expect(result.success).toBe(true);
   });
 });
+
+describe("claimTask prerelease shipped filter (#808 AC16)", () => {
+  it("canonical claimTask fails release_gate_unmet with only 1.1.0-rc.1 and succeeds after final 1.1.0", () => {
+    seedRelease("1.1.0-rc.1", "minor");
+    const { task: prefixTask } = seedMission({
+      title: "prefix-1.1",
+      releaseGateVersion: "1.1",
+    });
+    const { task: rcTask } = seedMission({
+      title: "exact-rc",
+      releaseGateVersion: "1.1.0-rc.1",
+    });
+
+    expect(isReleaseGateSatisfiedForTask(prefixTask.id)).toBe(false);
+    expect(claimTask(prefixTask.id, agentId)).toEqual({
+      success: false,
+      reason: "release_gate_unmet",
+    });
+    expect(claimTask(rcTask.id, agentId)).toEqual({
+      success: false,
+      reason: "release_gate_unmet",
+    });
+
+    seedRelease("1.1.0", "minor");
+
+    const afterPrefix = claimTask(prefixTask.id, agentId);
+    expect(afterPrefix.success).toBe(true);
+    expect(isReleaseGateSatisfiedForTask(prefixTask.id)).toBe(true);
+    // Exact prerelease pin is still not satisfied by final 1.1.0 alone.
+    expect(claimTask(rcTask.id, agentId)).toEqual({
+      success: false,
+      reason: "release_gate_unmet",
+    });
+  });
+});
