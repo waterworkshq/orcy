@@ -11,5 +11,5 @@ const config = defineConfig({
   ],
   use: { browserName: "chromium", channel: "chrome" },
 });
-config.testMatch = [config.testMatch as string[], "audit-export-download.spec.ts"].flat();
+config.testMatch = [config.testMatch as string[], "audit-export-download.spec.ts", "mobile-column-scroll.spec.ts"].flat();
 export default config;

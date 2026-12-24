@@ -268,7 +268,7 @@ export function Habitat({
             activeIndex={mobileColumnIndex}
             onIndexChange={setMobileColumnIndex}
           >
-            <div className="flex-1 overflow-y-auto px-2 pb-2">
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-2 pb-2">
               {activeMobileColumn && (
                 <Column
                   key={activeMobileColumn.id}

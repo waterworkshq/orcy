@@ -82,7 +82,7 @@ export function ColumnSwiper({ columns, activeIndex, onIndexChange, children }: 
 
       <div
         ref={containerRef}
-        className="flex-1 min-h-0 overflow-hidden"
+        className="flex flex-1 min-h-0 flex-col overflow-hidden"
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
