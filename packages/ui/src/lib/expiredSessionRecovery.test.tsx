@@ -228,9 +228,12 @@ describe("Expired and revoked session recovery (#786)", () => {
     await expect(request("/other-401")).rejects.toMatchObject({ status: 401, body: { code } });
     // Session stays active: a later request still sends the stored token.
     await request("/other-401").catch(() => {});
-    const calls = vi.mocked(fetch).mock.calls;
-    const lastInit = calls[calls.length - 1]?.[1] as RequestInit;
-    expect((lastInit.headers as Record<string, string>)["Authorization"]).toBe(
+    const other401Calls = vi
+      .mocked(fetch)
+      .mock.calls.filter(([url]) => url === "/api/other-401");
+    const followUpInit = other401Calls[other401Calls.length - 1]?.[1] as RequestInit;
+    expect(other401Calls.length).toBeGreaterThanOrEqual(2);
+    expect((followUpInit.headers as Record<string, string>)["Authorization"]).toBe(
       "Bearer stored-jwt-token",
     );
 
