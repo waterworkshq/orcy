@@ -849,6 +849,151 @@ for (const driver of ["sql.js", "better-sqlite3"] as const) {
       expect(svc.pruneDeliveredMissionOutbox(now)).toBe(0);
       expect(outboxRows()).toHaveLength(5);
     }, TIMEOUT);
+
+    it("R1 isolation: a Mission commit's post-commit kick drains ONLY that committed Mission synchronously and never touches another Mission's pending or failing rows (empty items never kicks); all-Mission drainMissionOutboxOnce still attempts B", async () => {
+      const { svc } = await outboxModules();
+      const fx = await seedBoard();
+      const mA = seedMission(fx, fx.colIds[0], "CommitA");
+      const mB = seedMission(fx, fx.colIds[0], "BacklogB");
+
+      insertRawRow({ id: "b-pending-head", habitatId: mB.habitatId, missionId: mB.id, eventType: "mission.progress", data: { missionId: mB.id, completed: 0, total: 2 } });
+      insertRawRow({ id: "b-pending-tail", habitatId: mB.habitatId, missionId: mB.id, eventType: "mission.moved", data: { missionId: mB.id, fromColumnId: fx.colIds[0], toColumnId: fx.colIds[1] } });
+
+      const aTypes: string[] = [];
+      const bSeen: string[] = [];
+      let failB = true;
+      unsubscribers.push(sseBroadcaster.subscribe(fx.habitatId, (event) => {
+        const data = event.data as Record<string, unknown>;
+        if (!event.type.startsWith("mission.")) return;
+        if (data.missionId === mA.id || data.id === mA.id) aTypes.push(event.type);
+        if (data.missionId === mB.id) {
+          bSeen.push(event.type);
+          if (failB) throw new Error("B failing head must not be retried on A commit");
+        }
+      }));
+
+      // Direct empty items call never kicks any backlog and never throws on items[0].
+      expect(() => svc.fanOutCommittedMissionEvents(fx.habitatId, [])).not.toThrow();
+      expect(bSeen).toEqual([]);
+      expect(outboxRows(mB.id).map((r) => r.attempts)).toEqual([0, 0]);
+
+      // Real committed transition on Mission A (status edit path).
+      expect(updateMission(mA.id, { status: "in_progress" }, "user-1", "human").success).toBe(true);
+
+      // A's covered frame drained synchronously and before mission.updated; B never touched.
+      expect(aTypes).toEqual(["mission.status_changed", "mission.updated"]);
+      expect(outboxRows(mA.id).map((r) => r.acknowledgedAt !== null)).toEqual([true]);
+      expect(bSeen).toEqual([]);
+      expect(outboxRows(mB.id).map((r) => r.attempts)).toEqual([0, 0]);
+      expect(outboxRows(mB.id).every((r) => r.acknowledgedAt === null)).toBe(true);
+
+      // Explicit all-Missions pass still attempts B's head (and only its head on failure).
+      vi.spyOn(logger, "warn").mockImplementation(() => {});
+      await svc.drainMissionOutboxOnce();
+      expect(bSeen).toEqual(["mission.progress"]);
+      expect(outboxRows(mB.id).map((r) => r.attempts)).toEqual([1, 0]);
+      expect(outboxRows(mB.id).map((r) => r.acknowledgedAt !== null)).toEqual([false, false]);
+      expect(aTypes).toEqual(["mission.status_changed", "mission.updated"]); // A not redelivered
+    }, TIMEOUT);
+
+    const PARITY_SCENARIOS: Array<{ label: string; event: SSEEvent; options?: { forwardPulseToAutomation: boolean }; counts: { webhooks: number; chat: number; ingest: number; notify: number } }> = [
+      { label: "mission.status_changed", event: { type: "mission.status_changed", data: { missionId: "m-parity", fromStatus: "not_started", toStatus: "done", eventId: "ev-p1" } }, counts: { webhooks: 1, chat: 1, ingest: 1, notify: 0 } },
+      { label: "mission.moved", event: { type: "mission.moved", data: { missionId: "m-parity", fromColumnId: "c1", toColumnId: "c2", eventId: "ev-p2" } }, counts: { webhooks: 1, chat: 1, ingest: 1, notify: 0 } },
+      { label: "mission.progress", event: { type: "mission.progress", data: { missionId: "m-parity", completed: 1, total: 2, eventId: "ev-p3" } }, counts: { webhooks: 1, chat: 1, ingest: 1, notify: 0 } },
+      { label: "task.claimed (notifications branch)", event: { type: "task.claimed", data: { taskId: "t-parity", agentId: "a-parity" } }, counts: { webhooks: 1, chat: 1, ingest: 1, notify: 1 } },
+      { label: "scheduled_task.failed (non-legacy automation ingest)", event: { type: "scheduled_task.failed", data: { scheduleId: "s-parity", error: "boom" } }, counts: { webhooks: 0, chat: 0, ingest: 1, notify: 0 } },
+      { label: "pulse.signal_posted forward=true (options branch)", event: { type: "pulse.signal_posted", data: { pulseId: "p-1", missionId: null, signalType: "detected", fromType: "task", fromId: "t-1", subject: "subj" } }, options: { forwardPulseToAutomation: true }, counts: { webhooks: 0, chat: 0, ingest: 1, notify: 0 } },
+      { label: "pulse.signal_posted forward=false (options negative)", event: { type: "pulse.signal_posted", data: { pulseId: "p-2", missionId: null, signalType: "detected", fromType: "task", fromId: "t-1", subject: "subj2" } }, options: { forwardPulseToAutomation: false }, counts: { webhooks: 0, chat: 0, ingest: 0, notify: 0 } },
+    ];
+
+    it.each(PARITY_SCENARIOS)(
+      "R2 fanout parity: publishFanout and publish produce identical external fanout for $label while publishFanout invokes zero handlers and publish invokes handlers once",
+      async ({ event, options, counts, label }) => {
+        await outboxModules();
+        const habitat = habitatRepo.createHabitat({ name: `Parity ${label}` });
+
+        const capture = async (call: () => void) => {
+          vi.mocked(dispatchWebhooks).mockClear();
+          vi.mocked(chatProcessEvent).mockClear();
+          vi.mocked(ingestEvent).mockClear();
+          vi.mocked(notificationProcessEvent).mockClear();
+          const handled: SSEEvent[] = [];
+          const stop = sseBroadcaster.subscribe(habitat.id, (ev) => {
+            handled.push(ev);
+          });
+          try {
+            call();
+            await flushFanout();
+            return {
+              webhooks: [...vi.mocked(dispatchWebhooks).mock.calls],
+              chat: [...vi.mocked(chatProcessEvent).mock.calls],
+              ingest: [...vi.mocked(ingestEvent).mock.calls],
+              notify: [...vi.mocked(notificationProcessEvent).mock.calls],
+              handled: [...handled],
+            };
+          } finally {
+            stop();
+          }
+        };
+
+        const fanoutOnly = await capture(() => sseBroadcaster.publishFanout(habitat.id, event, options));
+        const viaPublish = await capture(() => sseBroadcaster.publish(habitat.id, event, options));
+
+        // Client handler loop separation.
+        expect(fanoutOnly.handled, `${label} publishFanout must not loop handlers`).toEqual([]);
+        expect(viaPublish.handled, `${label} publish handler loop`).toEqual([event]);
+
+        // Exact fanout parity between the two entry points (zero drift by construction + pinned).
+        const strip = ({ webhooks, chat, ingest, notify }: typeof fanoutOnly) => ({ webhooks, chat, ingest, notify });
+        expect(strip(fanoutOnly), `${label} fanout parity`).toEqual(strip(viaPublish));
+        expect(
+          {
+            webhooks: fanoutOnly.webhooks.length,
+            chat: fanoutOnly.chat.length,
+            ingest: fanoutOnly.ingest.length,
+            notify: fanoutOnly.notify.length,
+          },
+          `${label} expected fanout counts`,
+        ).toEqual(counts);
+      },
+      TIMEOUT,
+    );
+
+    it("R3 isolation: retention sweep logs habitat-tagged warning and continues past one Habitat's prune fault so later Habitats' delivered rows still prune", async () => {
+      const { svc } = await outboxModules();
+      const h1 = habitatRepo.createHabitat({ name: "PruneFaultFirst1" });
+      const h2 = habitatRepo.createHabitat({ name: "PruneFaultFirst2" });
+      // Put failing Habitat first under BOTH lexicographic habitat_id index order and rowid order.
+      const habFail = h1.id < h2.id ? h1 : h2;
+      const habOk = h1.id < h2.id ? h2 : h1;
+
+      const now = new Date("2026-12-24T12:00:00.000Z");
+      const daysAgo = (d: number) => new Date(now.getTime() - d * 86_400_000).toISOString();
+      insertRawRow({ id: "pf-fail-old-acked", habitatId: habFail.id, missionId: "m-pf-1", eventType: "mission.progress", data: { missionId: "m-pf-1", completed: 1, total: 1 }, acknowledgedAt: daysAgo(100), createdAt: daysAgo(100) });
+      insertRawRow({ id: "pf-ok-old-acked", habitatId: habOk.id, missionId: "m-pf-2", eventType: "mission.progress", data: { missionId: "m-pf-2", completed: 1, total: 1 }, acknowledgedAt: daysAgo(100), createdAt: daysAgo(100) });
+      insertRawRow({ id: "pf-ok-unacked", habitatId: habOk.id, missionId: "m-pf-3", eventType: "mission.progress", data: { missionId: "m-pf-3", completed: 0, total: 1 }, acknowledgedAt: null, createdAt: daysAgo(100) });
+
+      const triggerName = `fail_ret_${Math.random().toString(36).slice(2, 10)}`;
+      getDb().run(
+        sql.raw(
+          `CREATE TRIGGER ${triggerName} BEFORE DELETE ON mission_transition_outbox WHEN OLD.habitat_id = '${habFail.id}' BEGIN SELECT RAISE(ABORT, 'injected habitat prune fault'); END`,
+        ),
+      );
+      const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {});
+      let removed = -1;
+      try {
+        removed = svc.pruneDeliveredMissionOutbox(now);
+      } finally {
+        getDb().run(sql.raw(`DROP TRIGGER IF EXISTS ${triggerName}`));
+      }
+
+      expect(removed).toBe(1);
+      expect(outboxRows().map((r) => r.id).toSorted()).toEqual(["pf-ok-unacked", "pf-fail-old-acked"].toSorted());
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ habitatId: habFail.id }),
+        expect.any(String),
+      );
+    }, TIMEOUT);
   });
 }
 

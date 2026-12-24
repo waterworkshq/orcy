@@ -139,8 +139,11 @@ export function kickMissionOutboxDrain(missionId?: string): Promise<void> {
 
 /**
  * Post-commit external fanout ONCE per committed outbox item on the existing
- * best-effort non-handler bus (`publishFanout`), then an immediate kick of the
- * direct-SSE outbox drain. External fanout errors never block the kick.
+ * best-effort non-handler bus (`publishFanout`), then an immediate drain kick
+ * scoped to the committed Mission (`items` all belong to one Mission unit's
+ * `missionId`; empty `items` does not kick). External fanout errors never block
+ * the kick. The 1s worker tick and boot recovery pass drain ALL pending
+ * Missions; a commit's synchronous kick never touches other Missions' rows.
  */
 export function fanOutCommittedMissionEvents(
   habitatId: string,
@@ -156,7 +159,9 @@ export function fanOutCommittedMissionEvents(
       );
     }
   }
-  void kickMissionOutboxDrain();
+  if (items.length > 0) {
+    void kickMissionOutboxDrain(items[0].event.data.missionId);
+  }
 }
 
 /**
@@ -168,14 +173,21 @@ export function fanOutCommittedMissionEvents(
 export function pruneDeliveredMissionOutbox(now: Date = new Date()): number {
   if (!isDatabaseInitialized()) return 0;
   let pruned = 0;
+  let habitatIds: string[];
   try {
-    for (const habitatId of listDeliveredOutboxHabitatIds()) {
+    habitatIds = listDeliveredOutboxHabitatIds();
+  } catch (err) {
+    logger.warn({ err }, "Mission outbox delivered-row habitat listing failed");
+    return 0;
+  }
+  for (const habitatId of habitatIds) {
+    try {
       const days = getHabitatEventRetention(habitatId)?.eventRetentionDays ?? 90;
       const cutoff = daysAgoISO(days, now);
       pruned += pruneDeliveredMissionOutboxBefore(habitatId, cutoff);
+    } catch (err) {
+      logger.warn({ err, habitatId }, "Mission outbox retention sweep failed for habitat");
     }
-  } catch (err) {
-    logger.warn({ err }, "Mission outbox delivered-row retention sweep failed");
   }
   return pruned;
 }
