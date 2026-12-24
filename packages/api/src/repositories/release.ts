@@ -29,6 +29,19 @@ export interface CreateReleaseInput {
   metadata?: Record<string, unknown>;
 }
 
+/**
+ * Total prerelease check on a stored `version` (unconstrained text column).
+ * Never throws: unparseable legacy/junk values fall back to `-` presence so
+ * the boolean agrees with SQL `version NOT LIKE '%-%'` and reads stay total.
+ */
+export function isPrereleaseVersion(version: string): boolean {
+  try {
+    return isPreRelease(parseVersion(version));
+  } catch {
+    return version.includes("-");
+  }
+}
+
 /** Maps a raw `releases` row to the projected {@link Release} (shared with the T7 projection repo). */
 export function rowToRelease(row: Record<string, unknown>): Release {
   return {
@@ -40,7 +53,7 @@ export function rowToRelease(row: Record<string, unknown>): Release {
     releaseNotes: (row.releaseNotes as string | null) ?? null,
     detectedAt: row.detectedAt as string,
     metadata: (row.metadata as Record<string, unknown>) ?? {},
-    prerelease: isPreRelease(parseVersion(row.version as string)),
+    prerelease: isPrereleaseVersion(row.version as string),
   };
 }
 

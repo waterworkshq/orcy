@@ -38,6 +38,7 @@ import * as findingTriageRepo from "../repositories/findingTriage.js";
 import * as releaseRepo from "../repositories/release.js";
 import * as ruleRepo from "../repositories/automationRule.js";
 import * as releaseTriggerService from "../services/releaseTriggerService.js";
+import { bootstrapReleaseWithEpoch } from "../services/releaseReconciliationService.js";
 import { rebuildCache } from "../services/habitatSecretCache.js";
 import { sseBroadcaster } from "../sse/broadcaster.js";
 import { triageRoutes } from "../routes/triage.js";
@@ -996,4 +997,61 @@ describe("cross-driver prerelease record-only matrix (sql.js and better-sqlite3)
       ).toContain(t.id);
     },
   );
+});
+
+describe("Stored version robustness and epoch-bearing prerelease replay (review findings)", () => {
+  it("Non-semver stored versions never crash rowToRelease, roadmap route, or bootstrap replay", async () => {
+    const a = releaseRepo.create({ habitatId, version: "0.24", releaseType: "minor", detectedBy: "api" });
+    const b = releaseRepo.create({ habitatId, version: "custom-rc-tag", releaseType: "minor", detectedBy: "api" });
+    const c = releaseRepo.create({ habitatId, version: "01.2.3", releaseType: "patch", detectedBy: "api" });
+
+    expect(releaseRepo.getById(a.id)!.prerelease).toBe(false);
+    expect(releaseRepo.getById(b.id)!.prerelease).toBe(true);
+    expect(releaseRepo.getById(c.id)!.prerelease).toBe(false);
+    expect(releaseRepo.isPrereleaseVersion("not semver")).toBe(false);
+    expect(releaseRepo.isPrereleaseVersion("weird-tag!")).toBe(true);
+
+    app = await buildApp();
+    const body = await fetchRoadmap();
+    const versions = body.recentReleases.map((r) => r.version);
+    expect(versions).toEqual(expect.arrayContaining(["0.24", "custom-rc-tag", "01.2.3"]));
+    expect(body.recentReleases.find((r) => r.version === "custom-rc-tag")!.prerelease).toBe(true);
+
+    // Bootstrap replay on malformed stored rows inside the immediate tx must not throw.
+    const leg = bootstrapReleaseWithEpoch(habitatId, "0.24", { releaseType: "patch", detectedBy: "api" });
+    expect(leg.status).toBe("legacy");
+    const rec = bootstrapReleaseWithEpoch(habitatId, "custom-rc-tag", { releaseType: "patch", detectedBy: "api" });
+    expect(rec.status).toBe("recorded");
+    expect(rec.release.prerelease).toBe(true);
+    expect(epochFor(rec.release.id)).toBeUndefined();
+    expect(projectionsFor(rec.release.id)).toHaveLength(0);
+  });
+
+  it("Epoch-less prerelease replays recorded; epoch-bearing prerelease replays loaded and gets projections", () => {
+    const pre = releaseRepo.create({
+      habitatId, version: "4.0.0-rc.1", releaseType: "minor", detectedBy: "api",
+    });
+    const b1 = bootstrapReleaseWithEpoch(habitatId, "4.0.0-rc.1", { detectedBy: "api" });
+    expect(b1.status).toBe("recorded");
+    expect(projectionsFor(pre.id)).toHaveLength(0);
+
+    getDb()
+      .insert(releaseActivationEpochs)
+      .values({
+        id: "epoch-4-rc1",
+        releaseId: pre.id,
+        habitatId,
+        frozenCap: null,
+        autoPromoteEnabled: 1,
+        eligibilityDigest: "digest-4-rc1",
+        createdAt: new Date().toISOString(),
+      })
+      .run();
+
+    const b2 = bootstrapReleaseWithEpoch(habitatId, "4.0.0-rc.1", { detectedBy: "api" });
+    expect(b2.status).toBe("loaded");
+    expect("epoch" in b2 && b2.epoch.id).toBe("epoch-4-rc1");
+    expect(projectionsFor(pre.id)).toHaveLength(5);
+    expect(projectionsFor(pre.id).every((p) => p.state === "pending")).toBe(true);
+  });
 });

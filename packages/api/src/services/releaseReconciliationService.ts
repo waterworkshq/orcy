@@ -58,6 +58,7 @@ import type {
   EpochGroupRow,
 } from "../repositories/releaseProjection.js";
 import type { Release } from "../repositories/release.js";
+import { isPrereleaseVersion } from "../repositories/release.js";
 import * as findingTriageRepo from "../repositories/findingTriage.js";
 import { getMissionByIdWithClient } from "../repositories/mission.js";
 import * as pulseRepo from "../repositories/pulse.js";
@@ -75,7 +76,6 @@ import {
   classifyReleaseType,
   parseVersion,
   type ReleaseType,
-  isPreRelease,
   type DetectorSource,
 } from "@orcy/shared";
 
@@ -274,9 +274,10 @@ function deriveEligibleGroups(
  * Atomically create-or-load the Release + epoch + pending projections.
  *
  * The immediate transaction insert-or-reads the `(habitatId, version)` row
- * FIRST (a replay never re-classifies). An existing prerelease or a NEW
- * prerelease returns `recorded` right after its row read/insert — before
- * epoch, group, and projection creation. A NEW final classifies against the
+ * FIRST (a replay never re-classifies). An existing epoch-less prerelease
+ * or a NEW prerelease returns `recorded` before group and projection
+ * creation (an epoch-bearing prerelease follows `loaded` so its
+ * projections reconcile). A NEW final classifies against the
  * most recent FINAL row (a prerelease inherits its final's type on an equal
  * triple, else semver-diff) and freezes the epoch + five projections.
  */
@@ -295,14 +296,16 @@ export function bootstrapReleaseWithEpoch(
       normalizedVersion,
     );
     if (existing) {
-      if (isPreRelease(parseVersion(existing.version))) {
-        // Existing prerelease: never reclassify, never backfill epoch/projections.
+      const epoch = projRepo.getEpochByReleaseIdWithClient(client, existing.id);
+      if (isPrereleaseVersion(existing.version) && !epoch) {
+        // Record-only (epoch-less) prerelease: never reclassify or backfill
+        // epoch/projections. An epoch-bearing prerelease falls through to
+        // `loaded` below so its projections reconcile (never a false [] report).
         return {
           outcome: "applied" as const,
           value: { status: "recorded" as const, release: existing },
         };
       }
-      const epoch = projRepo.getEpochByReleaseIdWithClient(client, existing.id);
       if (!epoch) {
         // Pre-cutover row: the retired one-shot chain already processed it.
         return {
@@ -319,7 +322,7 @@ export function bootstrapReleaseWithEpoch(
 
     // Classification for a NEW release only (caller-override or comparison
     // against the most recent FINAL row, read on the same client).
-    const isPre = isPreRelease(parseVersion(normalizedVersion));
+    const isPre = isPrereleaseVersion(normalizedVersion);
     let releaseType: ReleaseType;
     let classificationMethod: "caller" | "self";
     if (opts.releaseType) {
