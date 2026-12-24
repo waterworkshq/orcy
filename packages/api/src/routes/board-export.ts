@@ -13,16 +13,17 @@ import { getHabitatById } from "../repositories/habitat.js";
 import type { ImportAttemptRow } from "../repositories/importAttempts.js";
 import { humanCanAccessHabitat } from "../repositories/teamMember.js";
 import {
+  adaptImportInput,
   prepareImport,
   runPreflightPipeline,
   LegacyImportAttemptConflictError,
   V3ImportAttemptConflictError,
+  type PrepareImportInput,
   type PrepareImportOutcome,
   type PreparedImport,
 } from "../services/importManifest/preflightImport.js";
 import { AmbiguousLegacyTitleError, InvalidLegacyColumnPolicyError } from "../services/importManifest/legacyAdapter.js";
 import { publishImportAggregateWithClient } from "../services/importManifest/importPublication.js";
-import type { HabitatImportManifest } from "../services/importManifest/types.js";
 import {
   ambiguousLegacyTitleErrorToAppError,
   prepareImportOutcomeToHttpResponse,
@@ -289,15 +290,16 @@ async function handleManifestImportRequest(
   // Kernel composition: prepare (PURE 6-step pipeline) → publish (atomic
   // BEGIN IMMEDIATE tx). The route forwards the outcomes to HTTP verbatim.
   // Pre-reservation legacy title ambiguity is mapped to a bounded 400 error.
+  const prepareInput: PrepareImportInput = {
+    rawManifest: request.body,
+    habitatId: targetHabitatId,
+    mode: modeOverride,
+    actor,
+    auditSource,
+  };
   let prepareResult: PrepareImportOutcome;
   try {
-    prepareResult = prepareImport({
-      rawManifest: request.body,
-      habitatId: targetHabitatId,
-      mode: modeOverride,
-      actor,
-      auditSource,
-    });
+    prepareResult = prepareImport(prepareInput);
   } catch (err) {
     if (err instanceof InvalidLegacyColumnPolicyError) {
       throw unprocessableEntity(err.message, "INVALID_LEGACY_COLUMN_POLICY");
@@ -318,17 +320,26 @@ async function handleManifestImportRequest(
     throw err;
   }
 
-  if (version === 3 && prepareResult.outcome === "already_exists") {
+  if (prepareResult.outcome === "already_exists") {
     const { attempt } = prepareResult;
-    requireV3ReceiptAccess(actor, attempt);
+    // Native v3 routes check current access before receipt reuse. A legacy
+    // retry needs no separate check: preparation answers only for the stored
+    // reservation's own actor, mode, target and manifest digest, and the
+    // replacement route already checked access to that target.
+    if (version === 3) requireV3ReceiptAccess(actor, attempt);
     if (
       attempt.state === "publishing" &&
       attempt.attemptId !== null &&
       attempt.leaseExpiresAt !== null &&
       attempt.leaseExpiresAt < new Date().toISOString()
     ) {
-      // Preparation checked the manifest digest and original request identity.
-      const manifest = request.body as HabitatImportManifest;
+      // Preparation checked the stored evidence against this request. The
+      // kernel addresses the reservation by `prepared.manifest.manifestId`, so
+      // a legacy retry is adapted again, exactly as preparation adapted it,
+      // under the reserved id.
+      const adapted = adaptImportInput(prepareInput);
+      const manifest =
+        version === 3 ? adapted.manifest : { ...adapted.manifest, manifestId: attempt.id };
       const pipelineResult = runPreflightPipeline(
         manifest,
         attempt.habitatId || null,
@@ -336,8 +347,8 @@ async function handleManifestImportRequest(
         actor,
         auditSource,
         attempt.attemptId,
-        [],
-        false,
+        adapted.warnings,
+        adapted.wasLegacyInput,
       );
 
       if (pipelineResult.outcome === "prepared") {
@@ -346,7 +357,7 @@ async function handleManifestImportRequest(
           manifestDigest: attempt.manifestDigest,
           identityMap: pipelineResult.identityMap,
           preparedDomains: pipelineResult.preparedDomains,
-          nativeCommentParents: true,
+          nativeCommentParents: !adapted.wasLegacyInput,
           guard: pipelineResult.guard,
           governanceDecisions: pipelineResult.governanceDecisions,
           authority: {
