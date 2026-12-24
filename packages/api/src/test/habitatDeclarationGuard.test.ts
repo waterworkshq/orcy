@@ -153,8 +153,15 @@ describe("PublicHabitat declaration against served Habitat payloads", () => {
       closeDb();
     });
 
-    /** Labels of the two read paths, for one actor. */
-    const reads = (actor: string): string[] => [`${actor} GET /api/habitats/:id`, `${actor} GET /api/habitats`];
+    // One route group serves both the current and the deprecated prefix.
+    const prefixes = ["/api", "/api/v1"] as const;
+
+    /** The read paths, for one actor: `[label, url]` for the single-board read (url ends in "/") and the list. */
+    const reads = (actor: string): Array<[string, string]> =>
+      prefixes.flatMap((prefix) => [
+        [`${actor} GET ${prefix}/habitats/:id`, `${prefix}/habitats/`],
+        [`${actor} GET ${prefix}/habitats`, `${prefix}/habitats`],
+      ]);
 
     /** Every Habitat object the application serves, labelled by where it was served. */
     async function servedHabitats(): Promise<Array<[string, Wire]>> {
@@ -174,22 +181,25 @@ describe("PublicHabitat declaration against served Habitat payloads", () => {
         served.push(["PATCH /api/habitats/:id", await board("PATCH", `/api/habitats/${idOrSeeded}`, human, { description: "patched" })]);
       }
       for (const [actor, headers] of [["human", human], ["agent", agent]] as const) {
-        for (const idOrSeeded of [id, seededId]) {
-          served.push([`${actor} GET /api/habitats/:id`, await board("GET", `/api/habitats/${idOrSeeded}`, headers)]);
-        }
-        for (const habitat of (await call<{ habitats: Wire[] }>("GET", "/api/habitats", headers)).habitats) {
-          served.push([`${actor} GET /api/habitats`, habitat]);
+        for (const [label, url] of reads(actor)) {
+          // The single-board read is observed for the created board and the seeded one; the list covers both at once.
+          for (const boardId of url.endsWith("/") ? [id, seededId] : [""]) {
+            const body = await call<{ habitat: Wire } | { habitats: Wire[] }>("GET", `${url}${boardId}`, headers);
+            for (const habitat of "habitats" in body ? body.habitats : [body.habitat]) served.push([label, habitat]);
+          }
         }
       }
       for (const { type, data } of lifecycle) served.push([`SSE ${type}`, data]);
       return served;
     }
 
+    const readLabels = (actors: readonly string[]): string[] => actors.flatMap((actor) => reads(actor).map(([label]) => label));
+
     it("declares exactly the fields the application serves, on every Habitat path", async () => {
       const served = await servedHabitats();
       // The paths really ran: a label gone from this set means a path went unobserved.
       const paths = ["POST /api/habitats", "POST /api/habitats/agent", "PATCH /api/habitats/:id", "SSE habitat.created", "SSE habitat.updated"];
-      expect(new Set(served.map(([label]) => label))).toEqual(new Set([...paths, ...reads("human"), ...reads("agent")]));
+      expect(new Set(served.map(([label]) => label))).toEqual(new Set([...paths, ...readLabels(["human", "agent"])]));
       for (const [label, habitat] of served) expect(divergence(declared, Object.keys(habitat)), label).toEqual([]);
       expect(
         declared.filter((name) => !served.some(([, habitat]) => bare(name) in habitat)),
@@ -202,7 +212,7 @@ describe("PublicHabitat declaration against served Habitat payloads", () => {
       // seeded board carries all three, and must be seen on every path that
       // can return it: an empty loop here would prove nothing.
       const seeded = (await servedHabitats()).filter(([, { id }]) => id === seededId);
-      expect(new Set(seeded.map(([label]) => label))).toEqual(new Set(["PATCH /api/habitats/:id", "SSE habitat.updated", ...reads("human"), ...reads("agent")]));
+      expect(new Set(seeded.map(([label]) => label))).toEqual(new Set(["PATCH /api/habitats/:id", "SSE habitat.updated", ...readLabels(["human", "agent"])]));
       for (const [label, habitat] of seeded) {
         expect([habitat.ownerUserId, habitat.carryOverPolicy], label).toEqual(["owner", "next_sprint"]);
         for (const [settings, keys] of Object.entries(MASKED)) {
