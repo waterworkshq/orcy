@@ -4,6 +4,7 @@ import { render, screen, cleanup, waitFor, fireEvent, within } from "@testing-li
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MissionDetailPage } from "./MissionDetailPage.js";
+import { ApiError } from "../api/transport.js";
 import type { MissionWithProgress, Task, MissionEvent } from "../types/index.js";
 
 function makeMission(
@@ -116,6 +117,44 @@ const { mockFeatureDetails, mockOpenModal, mockCommentsList, mockCommentsCreate,
   mockMissionLinks: vi.fn(),
 }));
 
+const { mockListTemplates, mockRecordUsage, mockListAgents, mockPublishTask, mockGetTaskCreationAttempt, mockRetryAssignment } = vi.hoisted(() => ({
+  mockListTemplates: vi.fn(),
+  mockRecordUsage: vi.fn(),
+  mockListAgents: vi.fn(),
+  mockPublishTask: vi.fn(),
+  mockGetTaskCreationAttempt: vi.fn(),
+  mockRetryAssignment: vi.fn(),
+}));
+
+// Keep the real parser so the form's outcome/refusal handling runs for real.
+vi.mock("../api/domains/taskPublications.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../api/domains/taskPublications.js")>();
+  return {
+    ...actual,
+    taskPublicationsApi: {
+      ...actual.taskPublicationsApi,
+      publishTask: (...args: any[]) => mockPublishTask(...args),
+      getTaskCreationAttempt: (...args: any[]) => mockGetTaskCreationAttempt(...args),
+      retryAssignment: (...args: any[]) => mockRetryAssignment(...args),
+    },
+  };
+});
+
+vi.mock("../lib/toast.js", () => ({
+  notify: { success: vi.fn(), error: vi.fn() },
+}));
+
+// RichTextViewer/isHtmlContent stay real for the sanitized-criteria tests; only the editor is stubbed.
+vi.mock("../components/ui/RichTextEditor.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../components/ui/RichTextEditor.js")>();
+  return {
+    ...actual,
+    RichTextEditor: ({ placeholder }: { placeholder?: string }) => (
+      <textarea placeholder={placeholder} data-testid="rich-text-editor" />
+    ),
+  };
+});
+
 vi.mock("../api/index.js", () => ({
   api: {
     missions: {
@@ -133,6 +172,13 @@ vi.mock("../api/index.js", () => ({
     },
     pulse: {
       digest: vi.fn().mockResolvedValue({ pulses: [], total: 0 }),
+    },
+    templates: {
+      list: (...args: any[]) => mockListTemplates(...args),
+      recordUsage: (...args: any[]) => mockRecordUsage(...args),
+    },
+    agents: {
+      list: (...args: any[]) => mockListAgents(...args),
     },
   },
 }));
@@ -1075,5 +1121,121 @@ describe("MissionDetailPage integration", () => {
       const backLink = screen.getByText("Back to Habitat").closest("a");
       expect(backLink?.getAttribute("href")).toBe("/habitats/habitat-1");
     });
+  });
+});
+
+describe("MissionDetailPage Add Task", () => {
+  beforeEach(() => {
+    vi.useRealTimers();
+    mockListTemplates.mockResolvedValue({ templates: [] });
+    mockListAgents.mockResolvedValue([]);
+    mockRecordUsage.mockResolvedValue(undefined);
+    mockFeatureDetails.mockResolvedValue({
+      mission: makeMission({ id: "feat-123" }),
+      tasks: [],
+      events: [],
+      progress: { completed: 0, total: 0, percentage: 0, byStatus: {} },
+      dependencies: { dependsOn: [], blocks: [] },
+    });
+    mockCommentsList.mockResolvedValue({ comments: [], total: 0 });
+    mockMissionLinks.mockResolvedValue({ externalLinks: [] });
+  });
+
+  afterEach(() => {
+    cleanup();
+    for (const fn of [mockListTemplates, mockRecordUsage, mockListAgents, mockPublishTask, mockGetTaskCreationAttempt, mockRetryAssignment]) {
+      fn.mockReset();
+    }
+  });
+
+  const openForm = async () => {
+    fireEvent.click(await screen.findByRole("button", { name: "Add Task" }));
+    return screen.findByRole("dialog");
+  };
+
+  it("opens the live Create Task form with no Mission picker", async () => {
+    const { container } = renderWithProviders();
+    const dialog = await openForm();
+    expect(dialog).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Create Task" })).toBeTruthy();
+    expect(container.querySelector("#task-mission")).toBeNull();
+    expect(screen.queryByText("Choose a Mission")).toBeNull();
+    expect(screen.getByRole("button", { name: /Edit/ })).toBeTruthy();
+    for (const tab of ["Tasks", "Workflow", "Communication", "Activity"]) {
+      expect(screen.getByText(tab)).toBeTruthy();
+    }
+  });
+
+  it("closes the form on Cancel and sends no publication request", async () => {
+    renderWithProviders();
+    await openForm();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(mockPublishTask).not.toHaveBeenCalled();
+  });
+
+  it("publishes one task bound to this Mission, refreshes Mission detail, and closes", async () => {
+    mockPublishTask.mockResolvedValue({ outcome: "created", attemptId: "attempt-1", taskId: "task-1" });
+    renderWithProviders();
+    await waitFor(() => expect(mockFeatureDetails).toHaveBeenCalled());
+    const callsBefore = mockFeatureDetails.mock.calls.length;
+    await openForm();
+    fireEvent.change(screen.getByPlaceholderText("Task title"), { target: { value: "Mission-scoped task" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create Task" }));
+    await waitFor(() => {
+      expect(mockPublishTask).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(mockPublishTask.mock.calls[0][0]).toBe("feat-123");
+    expect(mockPublishTask.mock.calls[0][1]).toMatchObject({ title: "Mission-scoped task" });
+    await waitFor(() => expect(mockFeatureDetails.mock.calls.length).toBeGreaterThan(callsBefore));
+  });
+
+  it("hides Add Task for an archived Mission", async () => {
+    // Positive control first: an unarchived Mission shows the action, so the
+    // archived absence below cannot pass vacuously (RED on base).
+    const { unmount } = renderWithProviders();
+    expect(await screen.findByRole("button", { name: "Add Task" })).toBeTruthy();
+    unmount();
+
+    mockFeatureDetails.mockResolvedValue({
+      mission: makeMission({ id: "feat-123", isArchived: true }),
+      tasks: [],
+      events: [],
+      progress: { completed: 0, total: 0, percentage: 0, byStatus: {} },
+      dependencies: { dependsOn: [], blocks: [] },
+    });
+    renderWithProviders();
+    await waitFor(() => expect(screen.getByText("Test Feature")).toBeTruthy());
+    expect(screen.queryByRole("button", { name: "Add Task" })).toBeNull();
+    expect(screen.getByRole("button", { name: /Edit/ })).toBeTruthy();
+    expect(mockPublishTask).not.toHaveBeenCalled();
+  });
+
+  it("surfaces the server refusal message and stays on the Mission page", async () => {
+    mockPublishTask.mockRejectedValue(
+      new ApiError("Mission is archived and cannot accept tasks", 403, {
+        code: "FORBIDDEN",
+        error: "Mission is archived and cannot accept tasks",
+      }),
+    );
+    renderWithProviders();
+    await openForm();
+    fireEvent.change(screen.getByPlaceholderText("Task title"), { target: { value: "Refused task" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create Task" }));
+    expect(await screen.findByText("Mission is archived and cannot accept tasks")).toBeTruthy();
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(screen.queryByText("Board Page")).toBeNull();
+    expect(mockPublishTask).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the create form unmounted until Add Task is clicked", async () => {
+    renderWithProviders();
+    await waitFor(() => expect(screen.getByText("Test Feature")).toBeTruthy());
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(mockListTemplates).not.toHaveBeenCalled();
+    const dialog = await openForm();
+    expect(dialog).toBeTruthy();
+    await waitFor(() => expect(mockListTemplates).toHaveBeenCalled());
   });
 });

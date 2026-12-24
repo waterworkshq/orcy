@@ -32,9 +32,10 @@ function statusBadgeVariant(status: string) {
 interface MissionHeaderProps {
   mission: MissionWithProgress;
   onEdit?: () => void;
+  onAddTask?: () => void;
 }
 
-export function MissionHeader({ mission, onEdit }: MissionHeaderProps) {
+export function MissionHeader({ mission, onEdit, onAddTask }: MissionHeaderProps) {
   const priorityVariant = mission.priority as "critical" | "high" | "medium" | "low";
 
   return (
@@ -91,6 +92,11 @@ export function MissionHeader({ mission, onEdit }: MissionHeaderProps) {
             )}
           </div>
           <div className="flex gap-2 ml-4 shrink-0">
+            {onAddTask && (
+              <Button variant="ghost" size="sm" onClick={onAddTask}>
+                Add Task
+              </Button>
+            )}
             {onEdit && (
               <Button variant="ghost" size="sm" onClick={onEdit}>
                 <Pencil className="h-4 w-4 mr-2" />

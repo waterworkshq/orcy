@@ -24,6 +24,7 @@ import { FeatureMetrics } from "../components/habitat/MissionMetrics.js";
 import { FeatureTaskKanban } from "../components/habitat/MissionTaskKanban.js";
 import { PipelineContextSidebar } from "../components/habitat/PipelineContextSidebar.js";
 import { EditMissionForm } from "../components/habitat/EditMissionForm.js";
+import { CreateTaskForm } from "../components/habitat/CreateTaskForm.js";
 import { RiskAnalysisSidebar } from "../components/habitat/RiskAnalysisSidebar.js";
 import { CodeReviewSection } from "../components/habitat/CodeReviewSection.js";
 import { AgentReasoningTrace } from "../components/habitat/AgentReasoningTrace.js";
@@ -252,6 +253,7 @@ export function MissionDetailPage() {
   // Each Edit opening is a distinct presentation: a save started by an
   // earlier one must not close or report into the current one.
   const [editPresentation, setEditPresentation] = useState(0);
+  const [createOpen, setCreateOpen] = useState(false);
 
   const { data, isLoading, error } = useQuery({
     queryKey: queryKeys.missions.details(id ?? ""),
@@ -309,7 +311,7 @@ export function MissionDetailPage() {
         <PipelineContextSidebar mission={feature} tasks={tasks} />
 
         <section className="flex-1 flex flex-col min-w-0">
-          <MissionHeader mission={feature} onEdit={() => { setEditPresentation((p) => p + 1); setEditOpen(true); }} />
+          <MissionHeader mission={feature} onEdit={() => { setEditPresentation((p) => p + 1); setEditOpen(true); }} onAddTask={feature.isArchived ? undefined : () => setCreateOpen(true)} />
 
           {/* ponytail: criteria/link display lives here, not in MissionHeader, so the shared header stays unchanged; move it there if a second caller needs it. */}
           {((feature.acceptanceCriteria ?? "").trim() || (externalLinksData?.externalLinks?.length ?? 0) > 0) && (
@@ -409,6 +411,7 @@ export function MissionDetailPage() {
       </div>
 
       <EditMissionForm presentationId={editPresentation} open={editOpen} onClose={() => setEditOpen(false)} mission={feature} />
+      {createOpen && (<CreateTaskForm key={feature.id} open={createOpen} onClose={() => setCreateOpen(false)} habitatId={feature.habitatId} missionId={feature.id} />)}
     </div>
   );
 }
