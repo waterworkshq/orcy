@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import { dirname } from "node:path";
 import { initDb, getDb } from "../packages/api/src/db/index.js";
 import { agents } from "../packages/api/src/db/schema/agent.js";
 import { habitats } from "../packages/api/src/db/schema/habitat.js";
@@ -5,51 +7,53 @@ import { createHabitat } from "../packages/api/src/services/habitatService.js";
 import { createMission } from "../packages/api/src/services/missionService.js";
 import { createTask } from "../packages/api/src/services/taskService.js";
 import { createAgent } from "../packages/api/src/services/agentService.js";
-import { applyDevDbMigrationDisposition, canonicalDevDbPath } from "./dev-db-path.mjs";
+import { canonicalDevDbPath, migrateLegacyDevDb, withDevDbLock } from "./dev-db-path.mjs";
 
 async function seed() {
   // Explicit DB_PATH always wins (tests and one-off databases); unset defaults to
   // the repository-local development database, never the installed ~/.orcy/orcy.db.
   const explicitDbPath = process.env.DB_PATH;
   if (explicitDbPath === "") {
-    console.error("ERROR: DB_PATH must not be empty (unset it to seed the canonical development database).");
-    process.exit(1);
+    throw new Error("DB_PATH must not be empty (unset it to seed the canonical development database).");
   }
   const dbPath = explicitDbPath ?? canonicalDevDbPath;
-  if (dbPath === canonicalDevDbPath) applyDevDbMigrationDisposition();
-  await initDb(dbPath);
-  const db = getDb();
-  console.log(`Using database: ${dbPath}`);
-
-  // Fail-closed preflight before any seed write: a second run against seeded rows
-  // (or a partial interrupted seed) must leave habitat/mission/task/agent counts unchanged.
-  const seededAgents = db
-    .select({ name: agents.name })
-    .from(agents)
-    .all()
-    .map((row) => row.name)
-    .filter((name) => name === "claude-dev" || name === "codex-dev");
-  const seededHabitat = db
-    .select({ name: habitats.name })
-    .from(habitats)
-    .all()
-    .some((row) => row.name === "Sprint 24");
-  const seededData: string[] = [];
-  if (seededAgents.length > 0) seededData.push(`seeded agents (${[...new Set(seededAgents)].join(", ")})`);
-  if (seededHabitat) seededData.push('seeded habitat "Sprint 24"');
-  if (seededData.length > 0) {
-    console.error(
-      `ERROR: ${dbPath} already contains seeded agents or sample data (${seededData.join(" and ")}); ` +
-        "leaving database unchanged. Reset the development database first for a fresh seed.",
-    );
-    process.exit(1);
+  if (explicitDbPath && !existsSync(dirname(dbPath))) {
+    throw new Error(`database directory does not exist: ${dirname(dbPath)}`);
   }
+  await withDevDbLock(dbPath, async () => {
+    if (dbPath === canonicalDevDbPath && !explicitDbPath) migrateLegacyDevDb();
+    await initDb(dbPath);
+    const db = getDb();
+    console.log(`Using database: ${dbPath}`);
 
-  const { habitat, columns } = createHabitat({
-    name: "Sprint 24",
-    description: "Q2 2026 Sprint - Agent Kanban development",
-    defaultColumns: true,
-  });
+    // Fail-closed preflight before any seed write: a second or concurrent run against
+    // seeded rows must leave habitat/mission/task/agent counts unchanged.
+    const seededAgents = db
+      .select({ name: agents.name })
+      .from(agents)
+      .all()
+      .map((row) => row.name)
+      .filter((name) => name === "claude-dev" || name === "codex-dev");
+    const seededHabitat = db
+      .select({ name: habitats.name })
+      .from(habitats)
+      .all()
+      .some((row) => row.name === "Sprint 24");
+    const seededData: string[] = [];
+    if (seededAgents.length > 0) seededData.push(`seeded agents (${[...new Set(seededAgents)].join(", ")})`);
+    if (seededHabitat) seededData.push('seeded habitat "Sprint 24"');
+    if (seededData.length > 0) {
+      throw new Error(
+        `${dbPath} already contains seeded agents or sample data (${seededData.join(" and ")}); ` +
+          "leaving database unchanged. Reset the development database first for a fresh seed.",
+      );
+    }
+
+    const { habitat, columns } = createHabitat({
+      name: "Sprint 24",
+      description: "Q2 2026 Sprint - Agent Kanban development",
+      defaultColumns: true,
+    });
 
   console.log(`Created habitat: ${habitat.name} (${habitat.id})`);
   console.log(`Created ${columns.length} columns:`);
@@ -193,6 +197,7 @@ async function seed() {
   console.log("\nSeed complete!");
   console.log(`Habitat ID: ${habitat.id}`);
   console.log(`API running at: http://127.0.0.1:${process.env.PORT ?? "3000"}`);
+  });
 }
 
 seed().catch((err) => {
