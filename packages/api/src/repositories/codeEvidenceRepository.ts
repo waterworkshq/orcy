@@ -3,6 +3,7 @@ import { habitatCodeRepositories, codeEvidenceLinks, tasks, missions } from "../
 import { eq, and, desc, sql } from "drizzle-orm";
 import {
   buildCoarseTimestampPredicates,
+  compareInstantAndIdDesc,
   normalizedTimestampSql,
   normalizeTimestampBound,
 } from "./events/stats-helpers.js";
@@ -198,18 +199,6 @@ export function deleteById(id: string): boolean {
   return true;
 }
 
-function compareByInstantDesc(
-  a: { instant: string | null; id: string },
-  b: { instant: string | null; id: string },
-): number {
-  if (a.instant !== b.instant) {
-    if (a.instant === null) return 1;
-    if (b.instant === null) return -1;
-    return a.instant < b.instant ? 1 : -1;
-  }
-  return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
-}
-
 /**
  * Returns active `code_evidence_links` rows in a habitat with `linked_at > since` compared as
  * normalized UTC instants (excluding non-timestamp values), scoped via
@@ -271,7 +260,7 @@ export function listByHabitatSince(
     instant: r.instant,
     id: r.row.id,
   }));
-  combined.sort(compareByInstantDesc);
+  combined.sort(compareInstantAndIdDesc);
   return combined.slice(0, limit).map((item) => item.row);
 }
 
@@ -339,6 +328,6 @@ export function listByHabitatBetween(
     instant: r.instant,
     id: r.row.id,
   }));
-  combined.sort(compareByInstantDesc);
+  combined.sort(compareInstantAndIdDesc);
   return combined.slice(0, limit).map((item) => item.row);
 }

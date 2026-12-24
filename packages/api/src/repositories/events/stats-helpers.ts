@@ -119,6 +119,19 @@ export function normalizeTimestampBound(value: string): string {
   return `${seconds}.${String(Number(milliseconds) + 1).padStart(3, "0")}${encoded}0Z`;
 }
 
+/** Compare already-normalized instants descending as text (absent `null` last), then `id` descending with plain string `<`/`>` tie-break (no collation change). */
+export function compareInstantAndIdDesc(
+  a: { instant: string | null; id: string },
+  b: { instant: string | null; id: string },
+): number {
+  if (a.instant !== b.instant) {
+    if (a.instant === null) return 1;
+    if (b.instant === null) return -1;
+    return a.instant < b.instant ? 1 : -1;
+  }
+  return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
+}
+
 /**
  * Builds sargable coarse raw-column bounds (±1 day around the UTC instant so
  * `idx_*_timestamp` remains usable for ISO, space-separated `datetime('now')`,

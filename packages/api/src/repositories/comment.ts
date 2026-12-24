@@ -3,6 +3,7 @@ import { taskComments, missionComments, tasks, missions } from "../db/schema/ind
 import { eq, and, desc, count, sql, inArray } from "drizzle-orm";
 import {
   buildCoarseTimestampPredicates,
+  compareInstantAndIdDesc,
   normalizedTimestampSql,
   normalizeTimestampBound,
 } from "./events/stats-helpers.js";
@@ -293,18 +294,6 @@ export function isCommentAuthor(commentId: string, authorType: string, authorId:
   return row.authorType === authorType && row.authorId === authorId;
 }
 
-function compareByInstantDesc(
-  a: { instant: string | null; row: ScopedComment },
-  b: { instant: string | null; row: ScopedComment },
-): number {
-  if (a.instant !== b.instant) {
-    if (a.instant === null) return 1;
-    if (b.instant === null) return -1;
-    return a.instant < b.instant ? 1 : -1;
-  }
-  return a.row.id < b.row.id ? 1 : a.row.id > b.row.id ? -1 : 0;
-}
-
 /**
  * Returns recent comments in a habitat (both task comments and mission comments) with
  * `created_at > since` compared as normalized UTC instants (excluding non-timestamp values).
@@ -370,6 +359,7 @@ export function listByHabitatSince(habitatId: string, since: string, limit = 100
   const combined = [
     ...taskRows.map((r) => ({
       instant: r.instant,
+      id: r.id,
       row: {
         id: r.id,
         scope: "task" as const,
@@ -383,6 +373,7 @@ export function listByHabitatSince(habitatId: string, since: string, limit = 100
     })),
     ...missionRows.map((r) => ({
       instant: r.instant,
+      id: r.id,
       row: {
         id: r.id,
         scope: "mission" as const,
@@ -396,7 +387,7 @@ export function listByHabitatSince(habitatId: string, since: string, limit = 100
     })),
   ];
 
-  combined.sort(compareByInstantDesc);
+  combined.sort(compareInstantAndIdDesc);
   return combined.slice(0, limit).map((entry) => entry.row);
 }
 
@@ -472,6 +463,7 @@ export function listByHabitatBetween(
   const combined = [
     ...taskRows.map((r) => ({
       instant: r.instant,
+      id: r.id,
       row: {
         id: r.id,
         scope: "task" as const,
@@ -485,6 +477,7 @@ export function listByHabitatBetween(
     })),
     ...missionRows.map((r) => ({
       instant: r.instant,
+      id: r.id,
       row: {
         id: r.id,
         scope: "mission" as const,
@@ -498,6 +491,6 @@ export function listByHabitatBetween(
     })),
   ];
 
-  combined.sort(compareByInstantDesc);
+  combined.sort(compareInstantAndIdDesc);
   return combined.slice(0, limit).map((entry) => entry.row);
 }
