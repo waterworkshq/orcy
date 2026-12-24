@@ -199,18 +199,25 @@ describe("answers beside the handled precondition", () => {
 /** What a 416 from anywhere but the file-serving layer might carry. */
 const OTHER_416S = [
   ["a well-formed string Content-Range", { "Content-Range": "bytes */9" }, "bytes */9"],
-  // HTTP tolerates whitespace around a field value, so only the three
-  // characters below stop the copy; no stricter shape is required.
+  // Node refuses a header value holding anything but tab, printable ASCII and
+  // U+0080 to U+00FF. Only what it refuses stops the copy: whitespace around
+  // the value and a Latin-1 character are copied as written.
   ["a Content-Range with surrounding whitespace", { "Content-Range": " bytes */9 " }, " bytes */9 "],
+  ["a Content-Range with a Latin-1 character", { "Content-Range": "bytes */9\u00e9" }, "bytes */9\u00e9"],
   ["no headers", undefined, undefined],
   ["null headers", null, undefined],
   ["a numeric Content-Range", { "Content-Range": 9 }, undefined],
   ["a string where the headers go", "bytes */9", undefined],
-  // No code in the workspace produces these; each would make Fastify throw
-  // on the copy, and the answer would fall back to its default envelope.
+  // No code in the workspace produces these. Each is a value Node refuses, so
+  // the copy would throw and the answer fall back to its default envelope:
+  // one row each for carriage return, line feed and NUL, then one for each
+  // further region (the other control characters, DEL, everything above U+00FF).
   ["a Content-Range with a carriage return", { "Content-Range": "bytes */9\rX-Injected: 1" }, undefined],
   ["a Content-Range with a line feed", { "Content-Range": "bytes */9\nX-Injected: 1" }, undefined],
   ["a Content-Range with a NUL", { "Content-Range": "bytes */9\u0000" }, undefined],
+  ["a Content-Range with another control character", { "Content-Range": "bytes */9\u0001" }, undefined],
+  ["a Content-Range with DEL", { "Content-Range": "bytes */9\u007f" }, undefined],
+  ["a Content-Range with a character above U+00FF", { "Content-Range": "bytes */9\u20ac" }, undefined],
 ] as const;
 
 describe("a 416 the file-serving layer did not produce", () => {

@@ -108,10 +108,11 @@ export async function registerErrorHandler(fastify: FastifyInstance): Promise<vo
       );
 
       // Copied as written, never built here. A 416 that lacks it still gets
-      // the JSON envelope, and so does one whose value could not legally be
-      // a header: copying it would throw and lose the envelope.
+      // the JSON envelope, and so does one whose value is not a legal header
+      // value (anything but tab, printable ASCII and U+0080 to U+00FF): the
+      // copy would throw and lose the envelope.
       const contentRange = (error as { headers?: Record<string, unknown> }).headers?.["Content-Range"];
-      if (typeof contentRange === "string" && !/[\r\n\0]/.test(contentRange)) {
+      if (typeof contentRange === "string" && !/[^\t\x20-\x7e\x80-\xff]/.test(contentRange)) {
         reply.header("Content-Range", contentRange);
       }
       reply.status(416).send({
