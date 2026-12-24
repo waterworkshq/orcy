@@ -1,14 +1,16 @@
 /**
  * Migration 0096 — retention anchors for failed deliveries that predate them.
  *
- * Production path throughout: a file database whose migration ledger stops
- * before 0096 and that already holds legacy rows is opened with `initDb()`,
- * which applies 0096 through the staged runner exactly as an upgrade does.
+ * Production path throughout: a file database built by `initDb()` from a
+ * private copy of `drizzle/` whose journal stops strictly before 0096 (leaving
+ * the repository's folder untouched) and seeded with legacy rows through the
+ * repositories is copied and opened with `initDb()`, which applies 0096 and
+ * later migrations through the staged runner exactly as an upgrade does.
  * Legacy rows carry what the pre-fix terminal-failure writer stamped: `failed`,
  * an `updated_at`, and no `clear_after`.
  */
 import { afterEach, afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
@@ -39,6 +41,19 @@ const ledger = () => getDb().all(sql<{ hash: string; created_at: number }>`SELEC
 
 const TEMP = mkdtempSync(join(tmpdir(), "orcy-0096-"));
 let previous: string, backfilled: string;
+const PREVIOUS_DIR = join(TEMP, "drizzle");
+let previousFolder: string | undefined;
+// Point only the initial `initDb()` at the pre-0096 folder copy; upgrades use the repository's folder.
+vi.mock("../db/stagedMigrations.js", async (load) => {
+  const actual = await load<typeof import("../db/stagedMigrations.js")>();
+  return {
+    ...actual,
+    runStagedProductionMigrations: (
+      sqlite: Parameters<typeof actual.runStagedProductionMigrations>[0],
+      folder: string,
+    ) => actual.runStagedProductionMigrations(sqlite, previousFolder ?? folder),
+  };
+});
 
 /** Store one row as its writer left it, and what 0096 must leave. */
 function seed(habitatId: string, status: string, clearAfter: string | null, updatedAt: string, anchored = false): string {
@@ -70,19 +85,19 @@ function captureSweep() {
 
 beforeAll(async () => {
   vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime("2026-05-05T00:00:00.000Z"); // every delivery is created before it fails
+  cpSync(DRIZZLE_DIR, PREVIOUS_DIR, { recursive: true });
+  const journalPath = join(PREVIOUS_DIR, "meta", "_journal.json");
+  const journal = JSON.parse(readFileSync(journalPath, "utf-8")) as { entries: Array<{ tag: string }> };
+  const cutover = journal.entries.findIndex((entry) => entry.tag === TAG);
+  expect(cutover).toBeGreaterThan(0);
+  journal.entries = journal.entries.slice(0, cutover);
+  writeFileSync(journalPath, JSON.stringify(journal));
   previous = join(TEMP, "previous.db");
-  await initDb(previous);
-  // Leave the ledger the previous release wrote: nothing at or after 0096.
-  getDb().run(sql`DELETE FROM __drizzle_migrations WHERE created_at >= ${WHEN}`);
-  // Drop additive indexes added by 0097 and 0098 so upgrading replays them cleanly.
-  for (const name of [
-    "idx_workflow_gates_habitat_created",
-    "idx_failure_contexts_habitat_failed",
-    "idx_workflow_gates_habitat_type_satisfied",
-    "idx_workflow_gates_upstream_type_satisfied",
-    "idx_workflow_gates_downstream_satisfied",
-  ]) {
-    getDb().run(sql.raw(`DROP INDEX IF EXISTS ${name}`));
+  previousFolder = PREVIOUS_DIR;
+  try {
+    await initDb(previous);
+  } finally {
+    previousFolder = undefined;
   }
   const noPolicy = habitatRepo.createHabitat({ name: "no retention policy" }).id;
   for (const [updatedAt, anchored] of LEGACY) seed(noPolicy, "failed", null, updatedAt, anchored);
