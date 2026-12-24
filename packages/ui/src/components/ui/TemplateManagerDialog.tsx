@@ -5,7 +5,7 @@ import { ConfirmDialog } from "../ui/ConfirmDialog.js";
 import { api } from "../../api/index.js";
 import { notify } from "../../lib/toast.js";
 import { useTemplates, useUserProfile } from "../../lib/useHabitatData.js";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useMutationState, useQueryClient } from "@tanstack/react-query";
 import { queryKeys } from "../../lib/queryKeys.js";
 import type {
   MissionTemplate,
@@ -47,6 +47,9 @@ const emptyEditState: EditTemplateState = {
 
 const EMPTY_WORKFLOW: WorkflowTemplateDefinition = { gates: [] };
 
+/** Identifies this dialog's delete mutations in the client's mutation cache. */
+const DELETE_TEMPLATE_MUTATION_KEY = ["templates", "delete"] as const;
+
 /** Mirrors the server: only a global admin deletes, and never a default or a global template. */
 function canShowDelete(tmpl: MissionTemplate, isAdmin: boolean): boolean {
   return isAdmin && Boolean(tmpl.habitatId) && !tmpl.isDefault;
@@ -63,10 +66,15 @@ export function TemplateManagerDialog({ habitatId, open, onClose }: TemplateMana
   const [pendingDelete, setPendingDelete] = useState<MissionTemplate | null>(null);
   // The last create, update or delete the server refused, with the server's message.
   const [actionError, setActionError] = useState<string | null>(null);
-  // Confirmed deletes that have not settled yet. Set in the click itself, so a second click on
-  // the same prompt sends nothing more; their rows offer no second Delete, and the list names
-  // them, so a prompt left mid-flight never looks like an aborted delete.
-  const [deletesInFlight, setDeletesInFlight] = useState<ReadonlySet<string>>(() => new Set());
+  // Template ids whose confirmed delete has not settled yet. They come from the client's mutation
+  // cache, not from this component, so they survive closing and reopening the manager while the
+  // request keeps running. Their rows offer no Edit and no Delete, and the list names them, so a
+  // prompt left mid-flight never looks like an aborted delete.
+  const deletingIds = useMutationState({
+    filters: { mutationKey: DELETE_TEMPLATE_MUTATION_KEY, status: "pending" },
+    select: (mutation) => mutation.state.variables as string,
+  });
+  const deletesInFlight: ReadonlySet<string> = new Set(deletingIds);
 
   const saveMutation = useMutation({
     mutationFn: async (edit: EditTemplateState) => {
@@ -106,6 +114,7 @@ export function TemplateManagerDialog({ habitatId, open, onClose }: TemplateMana
   });
 
   const deleteMutation = useMutation({
+    mutationKey: DELETE_TEMPLATE_MUTATION_KEY,
     mutationFn: (id: string) => api.templates.delete(id),
     onMutate: () => setActionError(null),
     onSuccess: () => {
@@ -117,11 +126,6 @@ export function TemplateManagerDialog({ habitatId, open, onClose }: TemplateMana
       notify.error(err.message);
     },
     onSettled: (_data, _error, id) => {
-      setDeletesInFlight((running) => {
-        const next = new Set(running);
-        next.delete(id);
-        return next;
-      });
       // The prompt may have been dismissed and another opened meanwhile: close only this request's.
       setPendingDelete((current) => (current?.id === id ? null : current));
     },
@@ -252,9 +256,12 @@ export function TemplateManagerDialog({ habitatId, open, onClose }: TemplateMana
                             </p>
                           </div>
                           <div className="flex gap-2">
-                            <Button variant="ghost" size="sm" onClick={() => startEdit(tmpl)}>
-                              Edit
-                            </Button>
+                            {/* An edit saved during a delete would race it. */}
+                            {!deletesInFlight.has(tmpl.id) && (
+                              <Button variant="ghost" size="sm" onClick={() => startEdit(tmpl)}>
+                                Edit
+                              </Button>
+                            )}
                             {canShowDelete(tmpl, isAdmin) && !deletesInFlight.has(tmpl.id) && (
                               <Button
                                 variant="ghost"
@@ -544,11 +551,16 @@ export function TemplateManagerDialog({ habitatId, open, onClose }: TemplateMana
       <ConfirmDialog
         open={pendingDelete !== null}
         onConfirm={() => {
-          // One request per template while its delete runs, so a double click on this prompt
-          // sends nothing more.
+          // At most one request per template while its delete runs. Read from the mutation cache
+          // itself, not from the rendered set: `mutate` marks the request pending before it
+          // returns, so a second click in the same tick, or after closing and reopening this
+          // dialog, finds it and sends nothing.
           const id = pendingDelete!.id;
-          if (deletesInFlight.has(id)) return;
-          setDeletesInFlight((running) => new Set(running).add(id));
+          const alreadyRunning = qc
+            .getMutationCache()
+            .findAll({ mutationKey: DELETE_TEMPLATE_MUTATION_KEY, status: "pending" })
+            .some((mutation) => mutation.state.variables === id);
+          if (alreadyRunning) return;
           deleteMutation.mutate(id);
         }}
         onCancel={() => setPendingDelete(null)}

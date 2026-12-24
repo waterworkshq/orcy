@@ -91,11 +91,15 @@ const T9 = template({ id: "t9", name: "Habitat Chore", habitatId: "h1" });
 /** What the server stores, per Habitat. The write mocks keep it in step, like the real routes. */
 let store: Record<string, MissionTemplate[]>;
 const stored = (id: string) => Object.values(store).flat().find((t) => t.id === id);
+/** Deletes the server is still working on, by template id. Cleared for every test in `serve`. */
+let heldDeletes: Record<string, { outcome: Promise<void> }> = {};
+
 
 function serve(byHabitat: Record<string, MissionTemplate[]>) {
   // Copies: a write in one test must not rename the fixtures of the next.
   const fresh = Object.fromEntries(Object.entries(byHabitat).map(([id, list]) => [id, list.map((t) => ({ ...t }))]));
   store = { "h-other": [template({ id: "o1", name: "Other Habitat Task", habitatId: "h-other" })], ...fresh };
+  heldDeletes = {};
   mockList.mockImplementation((habitatId: string) => Promise.resolve({ templates: store[habitatId] ?? [] }));
   mockCreate.mockImplementation((habitatId: string, data: Partial<MissionTemplate>) => {
     const created = template({ ...data, id: `created-${store[habitatId].length + 1}`, habitatId });
@@ -107,9 +111,37 @@ function serve(byHabitat: Record<string, MissionTemplate[]>) {
     return Promise.resolve({ template: stored(id) });
   });
   mockDelete.mockImplementation((id: string) => {
-    for (const [habitatId, list] of Object.entries(store)) store[habitatId] = list.filter((t) => t.id !== id);
-    return Promise.resolve(undefined);
+    const held = heldDeletes[id];
+    if (!held) return Promise.resolve(removeFromStore(id));
+    // The server is still working on it: the row goes only if the delete succeeds.
+    return held.outcome.then(
+      () => removeFromStore(id),
+      (reason: Error) => {
+        throw reason;
+      },
+    );
   });
+}
+
+function removeFromStore(id: string): void {
+  for (const [habitatId, list] of Object.entries(store)) store[habitatId] = list.filter((t) => t.id !== id);
+}
+
+/** Make the server hold the delete of `id` until the test ends it. */
+function holdDelete(id: string) {
+  let succeed!: () => void;
+  let fail!: (reason: Error) => void;
+  const outcome = new Promise<void>((resolve, reject) => {
+    succeed = resolve;
+    fail = reject;
+  });
+  heldDeletes[id] = { outcome };
+  return {
+    /** The server applies the delete. */
+    finish: succeed,
+    /** The server refuses the delete; the row stays. */
+    refuse: fail,
+  };
 }
 
 const signIn = (role: string) => mockMe.mockResolvedValue({ user: { id: "u1", username: "u1", role } });
@@ -173,6 +205,23 @@ function startCreate(name: string) {
 function askToDelete(name: string) {
   fireEvent.click(deleteButton(name));
   return deletePrompt();
+}
+/** Ask and confirm in one step; the request is left to the caller to hold or settle. */
+function confirmDelete(name: string) {
+  click(askToDelete(name), "Delete");
+}
+/** Resolves when the delete mutation for `id` has reached `status` in the client's mutation cache. */
+function deleteSettled(id: string, status: "success" | "error") {
+  return waitFor(() =>
+    expect(queryClient.getMutationCache().getAll().find((m) => m.state.variables === id)?.state.status).toBe(status),
+  );
+}
+
+/** The click handler React currently holds for `element`, to invoke directly without a new event. */
+function clickHandlerOf(element: HTMLElement): () => void {
+  const propsKey = Object.keys(element).find((key) => key.startsWith("__reactProps"))!;
+  const props = (element as unknown as Record<string, { onClick?: () => void }>)[propsKey];
+  return props.onClick!;
 }
 
 type Op = "create" | "update" | "delete";
@@ -308,15 +357,20 @@ describe("Habitat settings → Templates", () => {
 
   it("sends one delete when the prompt's Delete is clicked twice", async () => {
     const { m } = await openManagerAs("admin");
-    let finish!: () => void;
-    mockDelete.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+    const held = holdDelete("t1");
 
     const prompt = askToDelete(T1.name);
+    // Taken before the first click, so it keeps the props React had before any confirmation.
+    const confirm = clickHandlerOf(within(prompt).getByRole("button", { name: "Delete" }));
     click(prompt, "Delete");
     click(prompt, "Delete");
     await waitFor(() => expect(mockDelete).toHaveBeenCalledTimes(1)); // the request starts after a tick
 
-    finish(); // the one request settles and the prompt closes
+    // Confirming twice more without a render in between must not use what this handler knew.
+    confirm();
+    confirm();
+
+    held.finish(); // the one request settles and the prompt closes
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Delete Template" })).toBeNull());
     expect(mockDelete).toHaveBeenCalledTimes(1);
   });
@@ -324,8 +378,7 @@ describe("Habitat settings → Templates", () => {
   it("keeps a prompt up only until its own request settles", async () => {
     serve({ h1: [G1, D1, T1, T9], h2: [T2] });
     await openManagerAs("admin");
-    const held: Record<string, () => void> = {};
-    mockDelete.mockImplementation((id: string) => new Promise<void>((resolve) => { held[id] = resolve; }));
+    const held = { t1: holdDelete("t1"), t9: holdDelete("t9") };
     const settled = (id: string) =>
       waitFor(() =>
         expect(queryClient.getMutationCache().getAll().find((m) => m.state.variables === id)?.state.status).toBe("success"),
@@ -340,12 +393,12 @@ describe("Habitat settings → Templates", () => {
     await waitFor(() => expect(mockDelete).toHaveBeenCalledTimes(2));
     expect(screen.getByRole("status").textContent).toBe('Deleting "Habitat Task", "Habitat Chore"…');
 
-    held.t1();
+    held.t1.finish();
     await settled("t1");
     expect(within(deletePrompt()).getByText(/"Habitat Chore"/)).toBeTruthy(); // the other prompt is untouched
     expect(screen.getByRole("status").textContent).toBe('Deleting "Habitat Chore"…');
 
-    held.t9();
+    held.t9.finish();
     await settled("t9");
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Delete Template" })).toBeNull());
     expect(screen.queryByRole("status")).toBeNull();
@@ -355,18 +408,68 @@ describe("Habitat settings → Templates", () => {
   it("names a running delete and offers no second one for that template", async () => {
     serve({ h1: [G1, D1, T1, T9], h2: [T2] });
     await openManagerAs("admin");
-    let finish!: () => void;
-    mockDelete.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+    const held = holdDelete("t1");
     click(askToDelete(T1.name), "Delete");
     fireEvent.keyDown(document, { key: "Escape" });
 
     await waitFor(() => expect(screen.getByRole("status").textContent).toBe('Deleting "Habitat Task"…'));
     expect(within(row(T1.name)).queryByRole("button", { name: "Delete" })).toBeNull();
+    expect(within(row(T1.name)).queryByRole("button", { name: "Edit" })).toBeNull();
     expect(deleteButton(T9.name)).toBeTruthy(); // other templates are not held up
 
-    finish();
-    await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
-    expect(deleteButton(T1.name)).toBeTruthy(); // this request did not delete it, so it can be asked again
+    held.finish();
+    await waitFor(() => expect(within(manager()).queryByText(T1.name)).toBeNull()); // the delete landed
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("keeps tracking a running delete across closing and reopening the manager", async () => {
+    serve({ h1: [G1, D1, T1, T9], h2: [T2] });
+    await openManagerAs("admin");
+    const held = holdDelete("t1");
+    confirmDelete(T1.name);
+    await waitFor(() => expect(mockDelete).toHaveBeenCalledTimes(1));
+    fireEvent.keyDown(document, { key: "Escape" }); // the prompt is the topmost dialog; leaving it keeps the request
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Delete Template" })).toBeNull());
+
+    click(manager(), "Done"); // closes the manager while its delete request is still running
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Mission Templates" })).toBeNull());
+    await openManager();
+    await within(manager()).findByText(T1.name); // the list still has the row until the request settles
+    expect(screen.getByRole("status").textContent).toBe('Deleting "Habitat Task"…');
+    // The reopened manager knows the delete is running, so the row offers no way to ask again or edit it.
+    expect(within(row(T1.name)).queryByRole("button", { name: "Delete" })).toBeNull();
+    expect(within(row(T1.name)).queryByRole("button", { name: "Edit" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "Delete Template" })).toBeNull();
+    expect(mockDelete).toHaveBeenCalledTimes(1);
+
+    held.finish();
+    await deleteSettled("t1", "success");
+    await waitFor(() => expect(within(manager()).queryByText(T1.name)).toBeNull()); // the list refreshed
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(within(manager()).queryByRole("alert")).toBeNull();
+    expect(mockDelete).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers neither Edit nor Delete on a row whose delete is running, until the request settles", async () => {
+    serve({ h1: [G1, D1, T1, T9], h2: [T2] });
+    await openManagerAs("admin");
+    const held = holdDelete("t1");
+    confirmDelete(T1.name);
+    await waitFor(() => expect(mockDelete).toHaveBeenCalledTimes(1));
+
+    // An edit saved now would race the delete; other rows are not held up.
+    expect(within(row(T1.name)).queryByRole("button", { name: "Edit" })).toBeNull();
+    expect(within(row(T1.name)).queryByRole("button", { name: "Delete" })).toBeNull();
+    expect(within(row(T9.name)).getByRole("button", { name: "Edit" })).toBeTruthy();
+    expect(deleteButton(T9.name)).toBeTruthy();
+
+    held.refuse(new Error("Cannot delete default template"));
+    await deleteSettled("t1", "error");
+    expect((await within(manager()).findByRole("alert")).textContent).toBe("Cannot delete default template");
+    expect(within(row(T1.name)).getByRole("button", { name: "Edit" })).toBeTruthy(); // still there, so editable again
+    expect(deleteButton(T1.name)).toBeTruthy();
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(mockDelete).toHaveBeenCalledTimes(1);
   });
 
   it("renders no Templates action on a General tab that cannot open the manager", () => {
