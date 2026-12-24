@@ -5978,6 +5978,8 @@ Query canonical audit events for a habitat.
 **Query:** `since?`, `until?`, `actions?`, `actorType?`, `actorId?`, `entityTypes?`, `entityType?`, `entityId?`, `taskId?`, `missionId?`, `source?`, `provider?`, `preset?`, `includeHealthSnapshots?`, `limit?`, `offset?`, `order?`
 `limit` is an integer from 1 to 10000 (default 1000); `offset` is a non-negative safe integer (default 0); `order` is `asc` (default) or `desc`. Events are ordered by timestamp, then by ID ascending for ties.
 
+`source` is one of `rest_api`, `mcp_tool`, `webhook`, `daemon`, `system`, `integration_sync`, `scheduler`, `migration`, `automation`, `notification`, `workflow`, `plugin`, `learning_loop`, `unknown`. `entityType` is one of `task`, `mission`, `effort_entry`, `time_record`, `code_evidence_link`, `code_evidence_gap`, `commit`, `changed_file`, `pull_request`, `code_review`, `pipeline_event`, `integration_sync_run`, `webhook_delivery`, `health_snapshot`, `automation_run`, `notification_event`, `notification_delivery`, `plugin_run`; `entityTypes` is a comma-separated list of the same values, with each member trimmed. `preset` is one of `effort_corrections`, `code_evidence_changes`, `failed_pipelines`. Any other value for these four parameters, an empty value, or an empty `entityTypes` member returns `400` `VALIDATION_ERROR`.
+
 All supported filters apply before pagination. The completeness summary describes all matching events, not just the returned page.
 
 `since` and `until` are inclusive; an empty one is ignored. A bound written as an ISO timestamp with an explicit zone (`Z` or `±HH:MM`) selects by the instant it denotes, so `2019-12-31T19:10:00.000-05:00` and `2020-01-01T00:10:00.000Z` return the same events; a stored timestamp without a zone is read as UTC. Any other non-empty bound — date-only, without a zone, or invalid — is compared as text, as before.
@@ -5996,7 +5998,7 @@ The `X-Audit-Result-Truncated` response header is `true` when more than 1,000 ma
 
 CSV includes stable canonical columns by default. JSON exports an array of canonical `AuditEvent` objects. JSONL emits one canonical event per line.
 
-`since` and `until` are read as on the events route. Ad hoc downloads keep the `audit-<habitatPrefix>-<YYYY-MM-DD>.<format>` attachment filename. Scheduled exports read their rolling window and any stored explicit ISO `until` bound by instant, like the events route; a stored `since` filter is ignored, and all other stored filters are unchanged.
+The export request's `since`, `until`, `source`, `entityType`, `entityTypes` and `preset` are read as on the events route. Ad hoc downloads keep the `audit-<habitatPrefix>-<YYYY-MM-DD>.<format>` attachment filename. Scheduled exports read their rolling window and any stored explicit ISO `until` bound by instant, like the events route; a stored `since` filter is ignored, and all other stored filters are unchanged.
 
 CSV quotes fields containing carriage returns and prefixes an apostrophe to fields whose first non-whitespace or control character is `=`, `+`, `-`, or `@`, to reduce spreadsheet formula interpretation. Use JSON or JSONL when exact raw field values are required.
 

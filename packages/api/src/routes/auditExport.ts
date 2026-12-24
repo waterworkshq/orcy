@@ -5,8 +5,16 @@ import { getHabitatById } from "../repositories/habitat.js";
 import { isTeamMemberByHabitatId } from "../repositories/teamMember.js";
 import { badRequest, forbidden, notFound, unauthorized } from "../errors.js";
 import { z } from "zod";
+import { AUDIT_EXPORT_PRESETS, AUDIT_QUERY_ENTITY_TYPES, AUDIT_SOURCES } from "@orcy/shared/types";
 import { applyDeclaredAuthPolicies } from "../authPolicy.js";
 import { validateUtcCronExpression } from "../services/scheduledTaskConfiguration.js";
+
+const entityTypeValue = z.enum(AUDIT_QUERY_ENTITY_TYPES);
+/** Comma-separated entity types. Members are trimmed; one unknown or empty member refuses the whole value. */
+const entityTypesCsv = z.string().refine(
+  (csv) => csv.split(",").every((member) => entityTypeValue.safeParse(member.trim()).success),
+  { message: `entityTypes must be a comma-separated list of: ${AUDIT_QUERY_ENTITY_TYPES.join(", ")}` },
+);
 
 const exportQuerySchema = z.object({
   format: z.enum(["csv", "json", "jsonl"]),
@@ -17,14 +25,14 @@ const exportQuerySchema = z.object({
     .enum(["human", "agent", "system", "remote_human", "remote_orcy", "remote_pod"])
     .optional(),
   actorId: z.string().optional(),
-  entityTypes: z.string().optional(),
-  entityType: z.string().optional(),
+  entityTypes: entityTypesCsv.optional(),
+  entityType: entityTypeValue.optional(),
   entityId: z.string().optional(),
   taskId: z.string().optional(),
   missionId: z.string().optional(),
-  source: z.string().optional(),
+  source: z.enum(AUDIT_SOURCES).optional(),
   provider: z.string().optional(),
-  preset: z.string().optional(),
+  preset: z.enum(AUDIT_EXPORT_PRESETS).optional(),
   includeMetadata: z.string().optional(),
   includeProvenance: z.string().optional(),
   includeIntegrity: z.string().optional(),
