@@ -95,6 +95,10 @@ export const ENUM_CHECK_SUCCESSOR_COMPATIBILITY: Readonly<Record<string, "compat
   // deferred behind 0090, handleRedemptionIfNeeded keeps its prior plan and
   // results and no runtime consumer requires the index.
   "0099_failure_context_recovery_index": "compatible",
+  // Adds habitat_skill_signals.canonical_identity and replaces cluster-key
+  // uniqueness with partial canonical uniqueness. Repeat/task-success matching
+  // queries canonical_identity on normal service, so normal boot requires it.
+  "0100_skill_signal_canonical_identity": "requires-schema",
 };
 
 const ENUM_CHECK_SCHEMA_VERSION = "0089";

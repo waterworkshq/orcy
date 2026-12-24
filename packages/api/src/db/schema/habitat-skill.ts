@@ -35,6 +35,7 @@ export const habitatSkillSignals = sqliteTable(
       .notNull()
       .references(() => habitats.id, { onDelete: "cascade" }),
     clusterKey: text("cluster_key").notNull(),
+    canonicalIdentity: text("canonical_identity"),
     skillCategory: text("skill_category").notNull(),
     sourceSignalType: text("source_signal_type").notNull(),
     sourceType: text("source_type").notNull().default("pulse"),
@@ -67,7 +68,9 @@ export const habitatSkillSignals = sqliteTable(
     index("idx_hskill_signals_strength").on(table.strength),
     index("idx_hskill_signals_promoted").on(table.promotedToSkill),
     index("idx_hskill_signals_habitat_cluster").on(table.habitatId, table.clusterKey),
-    uniqueIndex("idx_hskill_signals_habitat_cluster_unique").on(table.habitatId, table.clusterKey),
+    uniqueIndex("idx_hskill_signals_habitat_canonical_unique")
+      .on(table.habitatId, table.canonicalIdentity)
+      .where(sql`canonical_identity IS NOT NULL`),
     index("idx_hskill_signals_habitat_cat_promoted").on(
       table.habitatId,
       table.skillCategory,

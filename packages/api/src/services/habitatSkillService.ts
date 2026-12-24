@@ -1,9 +1,5 @@
 import * as repo from "../repositories/habitatSkill.js";
-import type {
-  HabitatSkillSignal,
-  SkillCategory,
-  CreateSignalInput,
-} from "../repositories/habitatSkill.js";
+import type { HabitatSkillSignal, SkillCategory } from "../repositories/habitatSkill.js";
 import type { ExperienceCategory } from "@orcy/shared";
 import * as taskRepo from "../repositories/task.js";
 import * as habitatRepo from "../repositories/habitat.js";
@@ -120,63 +116,27 @@ function ingestSignal(signal: {
   sourceId: string;
   agentId?: string;
 }): void {
-  const normalized = normalize(signal.subject);
-  if (!normalized) return;
+  const canonicalIdentity = repo.cleanSkillText(signal.subject);
+  if (!canonicalIdentity) return;
 
-  const existing = repo.findSignalByClusterKey(signal.habitatId, normalized);
-
-  if (existing) {
-    const sourceIdField =
-      signal.sourceType === "pulse"
-        ? "sourcePulseIds"
-        : signal.sourceType === "task_event"
-          ? "sourceTaskIds"
-          : "sourceCommentIds";
-    const sourceIds = parseJsonArray(existing[sourceIdField]);
-
-    if (sourceIds.includes(signal.sourceId)) return;
-
-    sourceIds.push(signal.sourceId);
-
-    const existingAgentIds = parseJsonArray(existing.corroboratingAgentIds);
-    const agentSet = new Set([...existingAgentIds, signal.agentId].filter(Boolean) as string[]);
-
-    const updates: Partial<HabitatSkillSignal> = {
-      frequency: existing.frequency + 1,
-      lastSeenAt: new Date().toISOString(),
-      corroboratingAgents: agentSet.size,
-      corroboratingAgentIds: JSON.stringify([...agentSet]),
-    };
-
-    if (sourceIdField === "sourcePulseIds") updates.sourcePulseIds = JSON.stringify(sourceIds);
-    else if (sourceIdField === "sourceTaskIds") {
-      updates.sourceTaskIds = JSON.stringify(sourceIds);
-      // failedTasks = count of distinct task events corroborating this signal pattern
-      updates.failedTasks = existing.failedTasks + 1;
-    } else if (sourceIdField === "sourceCommentIds")
-      updates.sourceCommentIds = JSON.stringify(sourceIds);
-
-    repo.updateSignal(existing.id, updates);
-  } else {
-    const input: CreateSignalInput = {
-      habitatId: signal.habitatId,
-      clusterKey: normalized,
-      skillCategory: signal.skillCategory,
-      sourceSignalType: signal.sourceSignalType,
-      sourceType: signal.sourceType,
-      subject: signal.subject,
-      summary: signal.content || undefined,
-      agentId: signal.agentId,
-    };
-
-    if (signal.sourceType === "pulse") input.sourcePulseId = signal.sourceId;
-    else if (signal.sourceType === "task_event") {
-      input.sourceTaskId = signal.sourceId;
-      input.initialFailedTasks = 1;
-    } else if (signal.sourceType === "comment") input.sourceCommentId = signal.sourceId;
-
-    repo.createSignal(input);
-  }
+  const truncatedSubject =
+    signal.subject.length > 120
+      ? signal.subject.slice(0, 120).trimEnd() + "..."
+      : signal.subject;
+  repo.reinforceOrCreateCanonicalSignal({
+    habitatId: signal.habitatId,
+    canonicalIdentity,
+    clusterKey: normalize(signal.subject),
+    legacyClusterKeys: [normalize(truncatedSubject)],
+    skillCategory: signal.skillCategory,
+    sourceSignalType: signal.sourceSignalType,
+    sourceType: signal.sourceType,
+    subject: signal.subject,
+    summary: signal.content || undefined,
+    sourceId: signal.sourceId,
+    agentId: signal.agentId,
+    initialFailedTasks: signal.sourceType === "task_event" ? 1 : undefined,
+  });
 }
 
 /** Upserts a {@link HabitatSkillSignal} for a pulse event keyed by the normalized subject (skipping system pulses and Q/A signal types); side effect: persists via the repository and logs but swallows errors. */
@@ -277,7 +237,7 @@ export function ingestFromTaskEvent(opts: {
   }
 }
 
-/** Increments the `successfulTasks` counter of the matching {@link HabitatSkillSignal} (looked up by the normalized title or its `Rejection:`/`Failure:` variant); side effect: persists the update and logs but swallows errors. */
+/** Increments the `successfulTasks` counter of the signal whose canonical identity matches the normalized title or its `Rejection:`/`Failure:` variant (never by compact `cluster_key` alone); side effect: persists the update and logs but swallows errors. */
 export function ingestFromTaskSuccess(opts: {
   habitatId: string;
   taskTitle: string;
@@ -285,25 +245,12 @@ export function ingestFromTaskSuccess(opts: {
   associatedAgentId?: string;
 }): void {
   try {
-    const normalized = normalize(opts.taskTitle);
-    if (!normalized) return;
-
-    let existing = repo.findSignalByClusterKey(opts.habitatId, normalized);
-    if (!existing) {
-      const rejectionKey = normalize(`Rejection: ${opts.taskTitle}`);
-      existing = rejectionKey ? repo.findSignalByClusterKey(opts.habitatId, rejectionKey) : null;
-    }
-    if (!existing) {
-      const failureKey = normalize(`Failure: ${opts.taskTitle}`);
-      existing = failureKey ? repo.findSignalByClusterKey(opts.habitatId, failureKey) : null;
-    }
-
-    if (existing) {
-      repo.updateSignal(existing.id, {
-        successfulTasks: existing.successfulTasks + 1,
-        lastSeenAt: new Date().toISOString(),
-      });
-    }
+    const candidates = [
+      opts.taskTitle,
+      `Rejection: ${opts.taskTitle}`,
+      `Failure: ${opts.taskTitle}`,
+    ].map((text) => ({ canonicalIdentity: repo.cleanSkillText(text), clusterKey: normalize(text) }));
+    repo.incrementCanonicalTaskSuccess(opts.habitatId, candidates);
   } catch (err) {
     logger.error({ err }, "Habitat skill signal ingestion failed (task success)");
   }
@@ -406,7 +353,7 @@ export function scoreAllSignals(habitatId: string): void {
   }
 }
 
-/** Creates or increments a manually-contributed {@link HabitatSkillSignal} for a habitat, returning the resulting row (or `null` on failure); side effect: persists via the repository and logs but swallows errors. */
+/** Creates or reinforces a manually-contributed {@link HabitatSkillSignal} by exact canonical insight identity (legacy rows only when retained text proves identity), returning the resulting row (or `null` on failure); side effect: persists via the repository and logs but swallows errors. */
 export function contributeSignal(
   habitatId: string,
   opts: {
@@ -419,36 +366,19 @@ export function contributeSignal(
     const subject =
       opts.insight.length > 120 ? opts.insight.slice(0, 120).trimEnd() + "..." : opts.insight;
 
-    const clusterKey = normalize(opts.insight);
-    let existing = repo.findSignalByClusterKey(habitatId, clusterKey);
-    if (!existing) {
-      const legacyKey = normalize(subject);
-      if (legacyKey !== clusterKey) {
-        const legacy = repo.findSignalByClusterKey(habitatId, legacyKey);
-        if (legacy?.summary != null && normalize(legacy.summary) === clusterKey) {
-          existing = legacy;
-        }
-      }
-    }
-
-    if (existing) {
-      repo.updateSignal(existing.id, {
-        frequency: existing.frequency + 1,
-        lastSeenAt: new Date().toISOString(),
-      });
-      return repo.getSignalById(existing.id);
-    }
-
-    return repo.createSignal({
+    const canonicalIdentity = repo.cleanSkillText(opts.insight);
+    return repo.reinforceOrCreateCanonicalSignal({
       habitatId,
-      clusterKey,
+      canonicalIdentity,
+      clusterKey: normalize(opts.insight),
+      legacyClusterKeys: [normalize(subject)],
       skillCategory: category,
       sourceSignalType: "manual_contribution",
       sourceType: "manual",
       subject,
       summary: opts.insight,
       strength: 0.3,
-    });
+    }).signal;
   } catch (err) {
     logger.error({ err }, "Habitat skill contribute failed");
     return null;

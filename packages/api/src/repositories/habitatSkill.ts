@@ -1,6 +1,6 @@
 import { getDb } from "../db/index.js";
 import { habitatSkills, habitatSkillSignals, tasks, missions } from "../db/schema/index.js";
-import { eq, and, count, desc, gt, inArray, sql } from "drizzle-orm";
+import { eq, and, count, desc, gt, inArray, isNull, sql } from "drizzle-orm";
 import { v4 as uuid } from "uuid";
 import type { SkillCategory } from "@orcy/shared";
 import { SKILL_CATEGORIES, parseDurationWindow } from "@orcy/shared";
@@ -400,6 +400,266 @@ export function findSignalByClusterKey(
     )
     .get();
   return row ? rowToSignal(row) : null;
+}
+
+/**
+ * Exact canonical normalized text used for Skill identity: identical cleaning to
+ * `habitatSkillService.normalize` (lowercase, strip non-word/non-space, collapse
+ * whitespace, trim) WITHOUT its 80-character slice or 32-bit hash suffix.
+ * Pure; two texts share an identity iff `cleanSkillText(a) === cleanSkillText(b)`.
+ */
+export function cleanSkillText(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^\w\s]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+type SignalTx = Pick<ReturnType<typeof getDb>, "select" | "insert" | "update">;
+
+interface CanonicalLookup {
+  habitatId: string;
+  canonicalIdentity: string;
+  clusterKey: string;
+  legacyClusterKeys?: string[];
+}
+
+/**
+ * Retained text that proves a legacy row's (`canonical_identity` NULL) canonical
+ * identity, or `null` ONLY when insufficient text survives to prove it (AC 4/AC 5):
+ * - `ingestSignal` rows (`pulse`/`task_event`/`comment`) keyed `cluster_key` on
+ *   `subject`, which is stored verbatim (`subject` is the comment's truncated
+ *   source subject — its exact grouping text).
+ * - `manual` contribution rows prove identity from `summary` whenever `summary`
+ *   is non-empty; without a non-empty `summary`, an untruncated (no trailing
+ *   `"..."`) `subject` proves it, while a truncated `...` subject returns `null`.
+ *   A proven text that cleans to `""` returns `""` (a real canonical identity).
+ */
+function retainedCanonicalIdentity(row: {
+  sourceType: string;
+  subject: string;
+  summary: string | null;
+}): string | null {
+  if (row.sourceType === "manual") {
+    if (row.summary != null && row.summary !== "") return cleanSkillText(row.summary);
+    if (row.subject.endsWith("...")) return null;
+  }
+  return cleanSkillText(row.subject);
+}
+
+/**
+ * Finds a verified match inside an already-open IMMEDIATE write transaction:
+ * 1. exact `canonical_identity` row (new rows and previously bound legacy rows);
+ * 2. otherwise a legacy row (`canonical_identity IS NULL`) whose compact key is a
+ *    candidate AND whose retained text proves exact canonical identity.
+ * Compact `cluster_key` equality alone is never treated as proof.
+ */
+function findCanonicalMatch(
+  tx: SignalTx,
+  lookup: CanonicalLookup,
+): typeof habitatSkillSignals.$inferSelect | null {
+  const exact = tx
+    .select()
+    .from(habitatSkillSignals)
+    .where(
+      and(
+        eq(habitatSkillSignals.habitatId, lookup.habitatId),
+        eq(habitatSkillSignals.canonicalIdentity, lookup.canonicalIdentity),
+      ),
+    )
+    .get();
+  if (exact) return exact;
+
+  const keys = [...new Set([lookup.clusterKey, ...(lookup.legacyClusterKeys ?? [])])];
+  if (keys.length === 0) return null;
+  const candidates = tx
+    .select()
+    .from(habitatSkillSignals)
+    .where(
+      and(
+        eq(habitatSkillSignals.habitatId, lookup.habitatId),
+        isNull(habitatSkillSignals.canonicalIdentity),
+        inArray(habitatSkillSignals.clusterKey, keys),
+      ),
+    )
+    .all()
+    .filter((row) => retainedCanonicalIdentity(row) === lookup.canonicalIdentity)
+    .sort(
+      (a, b) =>
+        Number(b.clusterKey === lookup.clusterKey) - Number(a.clusterKey === lookup.clusterKey) ||
+        a.id.localeCompare(b.id),
+    );
+  return candidates[0] ?? null;
+}
+
+function parseSignalJsonArray(val: string | null): string[] {
+  if (!val) return [];
+  try {
+    return JSON.parse(val);
+  } catch {
+    return [];
+  }
+}
+
+function getSignalInTx(tx: SignalTx, id: string): HabitatSkillSignal {
+  const row = tx
+    .select()
+    .from(habitatSkillSignals)
+    .where(eq(habitatSkillSignals.id, id))
+    .get();
+  return rowToSignal(row!);
+}
+
+export interface ReinforceOrCreateSignalOptions extends CanonicalLookup {
+  skillCategory: SkillCategory;
+  sourceSignalType: string;
+  sourceType: string;
+  subject: string;
+  summary?: string;
+  strength?: number;
+  sourceId?: string;
+  agentId?: string;
+  initialFailedTasks?: number;
+}
+
+/**
+ * Atomically reinforces the exact canonical-identity row (or a legacy row proven
+ * by retained text, binding its `canonical_identity` on first verified repeat) or
+ * inserts a new row, inside `BEGIN IMMEDIATE` so concurrent writers serialize and
+ * never lose counter increments to a swallowed unique-constraint error.
+ * Preserves both caller shapes: `ingestSignal` passes `sourceId` (source-array
+ * dedup/append, agent corroboration, `failedTasks` for `task_event`; a redelivered
+ * `sourceId` never bumps counters but still persists a proven legacy
+ * `canonicalIdentity` binding); manual contributions omit `sourceId`
+ * (`frequency` + `lastSeenAt` only). Empty canonical text (`""`) is stored as a
+ * non-NULL canonical identity so canonical-equal all-punctuation insights dedup
+ * under the partial unique index.
+ */
+export function reinforceOrCreateCanonicalSignal(
+  opts: ReinforceOrCreateSignalOptions,
+): { signal: HabitatSkillSignal; created: boolean } {
+  return getDb().transaction(
+    (tx) => {
+      const existing = findCanonicalMatch(tx, opts);
+      const now = new Date().toISOString();
+      if (existing) {
+        const set: Partial<typeof habitatSkillSignals.$inferInsert> = { updatedAt: now };
+        if (existing.canonicalIdentity == null) {
+          set.canonicalIdentity = opts.canonicalIdentity;
+        }
+
+        if (opts.sourceId && opts.sourceType !== "manual") {
+          const sourceIdField =
+            opts.sourceType === "pulse"
+              ? "sourcePulseIds"
+              : opts.sourceType === "task_event"
+                ? "sourceTaskIds"
+                : "sourceCommentIds";
+          const sourceIds = parseSignalJsonArray(existing[sourceIdField]);
+          if (sourceIds.includes(opts.sourceId)) {
+            if (set.canonicalIdentity !== undefined) {
+              tx.update(habitatSkillSignals)
+                .set({ canonicalIdentity: set.canonicalIdentity })
+                .where(eq(habitatSkillSignals.id, existing.id))
+                .run();
+              return { signal: getSignalInTx(tx, existing.id), created: false };
+            }
+            return { signal: rowToSignal(existing), created: false };
+          }
+          sourceIds.push(opts.sourceId);
+
+          const existingAgentIds = parseSignalJsonArray(existing.corroboratingAgentIds);
+          const agentSet = new Set([...existingAgentIds, opts.agentId].filter(Boolean) as string[]);
+
+          set.frequency = existing.frequency + 1;
+          set.lastSeenAt = now;
+          set.corroboratingAgents = agentSet.size;
+          set.corroboratingAgentIds = JSON.stringify([...agentSet]);
+          if (sourceIdField === "sourcePulseIds") set.sourcePulseIds = JSON.stringify(sourceIds);
+          else if (sourceIdField === "sourceTaskIds") {
+            set.sourceTaskIds = JSON.stringify(sourceIds);
+            set.failedTasks = existing.failedTasks + 1;
+          } else set.sourceCommentIds = JSON.stringify(sourceIds);
+        } else {
+          set.frequency = existing.frequency + 1;
+          set.lastSeenAt = now;
+        }
+
+        tx.update(habitatSkillSignals).set(set).where(eq(habitatSkillSignals.id, existing.id)).run();
+        return { signal: getSignalInTx(tx, existing.id), created: false };
+      }
+
+      const id = uuid();
+      tx.insert(habitatSkillSignals)
+        .values({
+          id,
+          habitatId: opts.habitatId,
+          clusterKey: opts.clusterKey,
+          canonicalIdentity: opts.canonicalIdentity,
+          skillCategory: opts.skillCategory,
+          sourceSignalType: opts.sourceSignalType,
+          sourceType: opts.sourceType,
+          subject: opts.subject,
+          summary: opts.summary ?? null,
+          strength: opts.strength ?? 0.1,
+          frequency: 1,
+          corroboratingAgents: 1,
+          crossMissionCount: 0,
+          successfulTasks: 0,
+          failedTasks: opts.initialFailedTasks ?? 0,
+          lastSeenAt: now,
+          firstSeenAt: now,
+          sourcePulseIds:
+            opts.sourceId && opts.sourceType === "pulse" ? JSON.stringify([opts.sourceId]) : null,
+          sourceTaskIds:
+            opts.sourceId && opts.sourceType === "task_event" ? JSON.stringify([opts.sourceId]) : null,
+          sourceCommentIds:
+            opts.sourceId && opts.sourceType === "comment" ? JSON.stringify([opts.sourceId]) : null,
+          corroboratingAgentIds: opts.agentId ? JSON.stringify([opts.agentId]) : null,
+          promotedToSkill: 0,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .run();
+      return { signal: getSignalInTx(tx, id), created: true };
+    },
+    { behavior: "immediate" },
+  );
+}
+
+/**
+ * Increments `successfulTasks` on the first candidate (exact title, then
+ * `Rejection:` then `Failure:` canonical forms) with a verified canonical match,
+ * inside `BEGIN IMMEDIATE`. Never inserts a row and never matches by compact
+ * `cluster_key` alone. Binds `canonical_identity` on matched legacy rows.
+ */
+export function incrementCanonicalTaskSuccess(
+  habitatId: string,
+  candidates: { canonicalIdentity: string; clusterKey: string }[],
+): HabitatSkillSignal | null {
+  return getDb().transaction(
+    (tx) => {
+      for (const candidate of candidates) {
+        if (!candidate.canonicalIdentity) continue;
+        const existing = findCanonicalMatch(tx, { habitatId, ...candidate });
+        if (!existing) continue;
+        const now = new Date().toISOString();
+        const set: Partial<typeof habitatSkillSignals.$inferInsert> = {
+          successfulTasks: existing.successfulTasks + 1,
+          lastSeenAt: now,
+          updatedAt: now,
+        };
+        if (existing.canonicalIdentity == null) {
+          set.canonicalIdentity = candidate.canonicalIdentity;
+        }
+        tx.update(habitatSkillSignals).set(set).where(eq(habitatSkillSignals.id, existing.id)).run();
+        return getSignalInTx(tx, existing.id);
+      }
+      return null;
+    },
+    { behavior: "immediate" },
+  );
 }
 
 export function updateSignal(
