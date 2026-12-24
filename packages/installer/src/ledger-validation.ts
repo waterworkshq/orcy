@@ -125,6 +125,29 @@ export function describeManifestIssue(data: unknown): string | null {
         (Array.isArray(entry.keys) && entry.keys.every((k) => typeof k === "string"))),
   );
   if (!validEntries) return "has invalid entries in files";
+  if (data.intent !== undefined && data.intent !== null) {
+    const intent = data.intent;
+    if (!isPlainObject(intent)) return "has a non-object intent field";
+    for (const key of ["mcpClients", "patchFiles", "skillRoots"] as const) {
+      const v = intent[key];
+      if (!Array.isArray(v) || !v.every((item) => typeof item === "string")) {
+        return `has an invalid intent.${key} field (expected an array of strings)`;
+      }
+    }
+    if (intent.apiConfig !== undefined) {
+      const api = intent.apiConfig;
+      if (!isPlainObject(api)) return "has an invalid intent.apiConfig field (expected an object)";
+      if (typeof api.port !== "number" || !Number.isFinite(api.port)) {
+        return "has an invalid intent.apiConfig.port field (expected a number)";
+      }
+      if (typeof api.host !== "string") {
+        return "has an invalid intent.apiConfig.host field (expected a string)";
+      }
+      if (typeof api.autostart !== "boolean") {
+        return "has an invalid intent.apiConfig.autostart field (expected a boolean)";
+      }
+    }
+  }
   return null;
 }
 

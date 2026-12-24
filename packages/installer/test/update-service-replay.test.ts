@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import "./helpers/setup.js";
-import { createAgentConfigDir, createPatchFile, defaultSkillRoot, execLog, orcyHome, setExecHook, tempHome } from "./helpers/setup.js";
+import { createAgentConfigDir, createPatchFile, defaultSkillRoot, execLog, manifestPath, orcyHome, setExecHook, tempHome } from "./helpers/setup.js";
 import { wizard } from "../src/wizard.js";
 
 const saved = { argv: process.argv, exitCode: process.exitCode };
@@ -64,6 +64,56 @@ describe("orcy-install update service-replay outcome", () => {
     expect(execLog().slice(before).map((e) => e.cmd)).toEqual(
       expect.arrayContaining(["systemctl --user daemon-reload", "systemctl --user enable --now orcy-api"]),
     );
+  });
+
+  const brokenIntents: Array<[string, unknown, RegExp]> = [
+    ["empty object", {}, /intent\.mcpClients/],
+    ["mcpClients string", { mcpClients: "claude-code", patchFiles: [], skillRoots: [] }, /intent\.mcpClients/],
+    ["apiConfig.port string", { mcpClients: [], patchFiles: [], skillRoots: [], apiConfig: { port: "4000", host: "127.0.0.1", autostart: true } }, /intent\.apiConfig\.port/],
+    ["non-object", "not-an-object", /non-object intent/],
+    ["missing patchFiles", { mcpClients: [], skillRoots: [] }, /intent\.patchFiles/],
+  ];
+
+  it.each(brokenIntents)("refuses malformed intent (%s) before package install or any replay side effect", async (_label, badIntent, reason) => {
+    createAgentConfigDir();
+    const patch = createPatchFile("AGENTS.md");
+    await wizard({ components: ["api", "mcp"], mcpClients: ["claude-code"], patchFiles: [patch], skillRoots: [defaultSkillRoot()], interactive: false });
+    lines.length = 0;
+    fs.writeFileSync(patch, "# user-edited-sentinel\n");
+    const mcpPath = `${tempHome()}/.claude/settings.json`;
+    const skillDir = `${defaultSkillRoot()}/orcy-overview`;
+    fs.rmSync(mcpPath, { force: true });
+    fs.rmSync(skillDir, { recursive: true, force: true });
+    const manifest = JSON.parse(fs.readFileSync(manifestPath(), "utf-8"));
+    manifest.intent = badIntent;
+    const badText = JSON.stringify(manifest, null, 2);
+    fs.writeFileSync(manifestPath(), badText);
+    const beforeExec = execLog().length;
+    await runUpdateCli();
+    await vi.waitFor(() => expect(process.exitCode).toBe(1));
+    const out = lines.join("\n");
+    expect(out).toContain(manifestPath());
+    expect(out).toMatch(reason);
+    expect(out).toMatch(/repair it and run the command again/i);
+    expect(out).not.toContain("TypeError");
+    expect(lines.some((l) => l.includes("Re-installing components"))).toBe(false);
+    expect(execLog().slice(beforeExec)).toEqual([]);
+    expect(fs.existsSync(mcpPath)).toBe(false);
+    expect(fs.existsSync(skillDir)).toBe(false);
+    expect(fs.readFileSync(patch, "utf-8")).toBe("# user-edited-sentinel\n");
+    expect(fs.readFileSync(manifestPath(), "utf-8")).toBe(badText);
+  });
+
+  it("treats a recorded null intent as legacy through update", async () => {
+    await wizard({ components: ["api"], mcpClients: [], patchFiles: [], skillRoots: [], interactive: false });
+    lines.length = 0;
+    const manifest = JSON.parse(fs.readFileSync(manifestPath(), "utf-8"));
+    manifest.intent = null;
+    fs.writeFileSync(manifestPath(), JSON.stringify(manifest, null, 2));
+    await runUpdateCli();
+    await vi.waitFor(() => expect(lines).toContain("    Update complete"));
+    expect(process.exitCode).toBe(0);
+    expect(lines.join("\n")).toContain("Install intent not recorded (older install); replaying packages + markdown only.");
   });
 });
 
