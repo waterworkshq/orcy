@@ -115,7 +115,7 @@ describe("batch assignment Mission status", () => {
       title: "Same Mission",
       createdBy: "test",
     });
-    const derivations = vi.spyOn(missionService, "deriveMissionStatus");
+    const reconciliations = vi.spyOn(missionService, "reconcileCommittedMissionTransition");
     const failed = seed("Failed");
     const control = seed("Normal claim");
     const noop = seed("Already claimed");
@@ -152,9 +152,10 @@ describe("batch assignment Mission status", () => {
       },
     });
     expect(response.statusCode).toBe(200);
+    // A Mission-unit fault post-claim rolls back only that Mission's unit; the Task claim stays committed.
     expect(response.json()).toMatchObject({
-      successCount: 3,
-      failureCount: 4,
+      successCount: 4,
+      failureCount: 3,
       results: [
         { success: true },
         { success: false, error: "Agent domain does not match task requirement" },
@@ -162,10 +163,14 @@ describe("batch assignment Mission status", () => {
         { success: true },
         { success: false, error: "already_claimed" },
         { success: false, error: "already_claimed" },
-        { success: false, error: "claim_failed" },
+        { success: true },
       ],
     });
-    expect(derivations.mock.calls.filter(([id]) => id === first.mission.id)).toHaveLength(1);
+    const body1 = response.json() as { successCount: number; failureCount: number; results: Array<{ success: boolean }> };
+    expect(body1.results).toHaveLength(body1.successCount + body1.failureCount);
+    expect(body1.results.filter((r) => r.success)).toHaveLength(body1.successCount);
+    expect(body1.results.filter((r) => !r.success)).toHaveLength(body1.failureCount);
+    expect(reconciliations.mock.calls.filter(([id]) => id === first.mission.id)).toHaveLength(1);
     expect(taskRepo.getTaskById(sameMissionTask.id)?.status).toBe("claimed");
     expect(taskRepo.getTaskById(first.task.id)?.status).toBe("claimed");
     expect(taskRepo.getTaskById(second.task.id)?.status).toBe("claimed");
@@ -188,8 +193,11 @@ describe("batch assignment Mission status", () => {
     expect(missionRepo.getMissionById(failed.mission.id)?.status).toBe("not_started");
     expect(taskRepo.getTaskById(failed.task.id)?.status).toBe("pending");
     expect(missionRepo.getMissionById(noop.mission.id)).toEqual(noop.mission);
-    expect(taskRepo.getTaskById(rollback.task.id)?.status).toBe("pending");
-    expect(missionRepo.getMissionById(rollback.mission.id)?.status).toBe("not_started");
+    expect(taskRepo.getTaskById(rollback.task.id)).toMatchObject({
+      status: "claimed",
+      assignedAgentId: agent.id,
+    });
+    expect(missionRepo.getMissionById(rollback.mission.id)).toEqual(rollback.mission);
     const normal = await app.inject({
       method: "POST",
       url: `/api/v1/tasks/${control.task.id}/claim`,
@@ -327,19 +335,22 @@ describe("batch assignment Mission status", () => {
       results: Array<{ taskId: string; success: boolean; error?: string }>;
     };
     expect(batchBody).toMatchObject({
-      successCount: 3,
-      failureCount: 5,
+      successCount: 4,
+      failureCount: 4,
       results: [
         { taskId: failedDomain.tasks[0].id, success: false, error: "Agent domain does not match task requirement" },
         { taskId: batchMulti.tasks[0].id, success: true },
         { taskId: rejectedGate.tasks[0].id, success: false, error: "release_gate_unmet" },
         { taskId: batchSecond.tasks[0].id, success: true },
         { taskId: noopMission.tasks[0].id, success: false, error: "already_claimed" },
-        { taskId: rollbackMission.tasks[0].id, success: false, error: "claim_failed" },
+        { taskId: rollbackMission.tasks[0].id, success: true },
         { taskId: batchMulti.tasks[1].id, success: true },
         { taskId: batchMulti.tasks[0].id, success: false, error: "already_claimed" },
       ],
     });
+    expect(batchBody.results).toHaveLength(batchBody.successCount + batchBody.failureCount);
+    expect(batchBody.results.filter((r) => r.success)).toHaveLength(batchBody.successCount);
+    expect(batchBody.results.filter((r) => !r.success)).toHaveLength(batchBody.failureCount);
 
     // Wait for connected SSE consumer to receive progress for both affected Missions
     await vi.waitFor(
@@ -452,10 +463,15 @@ describe("batch assignment Mission status", () => {
       columnId: noopBaseline.columnId,
       progress: { claimed: 1, total: 1 },
     });
+    // Mission row/status/column untouched by the rolled-back unit, while the committed Task claim shows in counts.
     expect(boardMission(rollbackMission.mission.id)).toMatchObject({
       status: "not_started",
       columnId: todoCol.id,
-      progress: { claimed: 0, total: 1 },
+      progress: { claimed: 1, total: 1 },
+    });
+    expect(taskRepo.getTaskById(rollbackMission.tasks[0].id)).toMatchObject({
+      status: "claimed",
+      assignedAgentId: agent.id,
     });
 
     // 4. Compare Mission history readback (ordinary vs batch)
