@@ -1291,17 +1291,15 @@ describe('Documentation validation', () => {
             const closingBacktick = rest.indexOf('`');
             if (closingBacktick !== -1) rest = rest.slice(0, closingBacktick);
             const tokens = rest.trim().split(/\s+/).filter(Boolean);
-            if (!tokens.includes('--password-stdin')) {
-              const positionals = tokens.filter((token) => token !== '--' && !token.startsWith('-'));
-              if (positionals.length >= 2) return true;
-            }
+            const positionals = tokens.filter((token) => token !== '--' && !token.startsWith('-'));
+            if (positionals.length >= 2) return true;
             index = line.indexOf(marker, index + marker.length);
           }
           return false;
         });
       const cases: [string, string, boolean][] = [
         ['positional username and password', 'pnpm db:reset-password admin secret123', true],
-        ['stdin flag beside a positional-looking extra', 'DB_PATH=... pnpm db:reset-password admin hunter2 --password-stdin', false],
+        ['stdin flag beside an extra positional password', 'DB_PATH=... pnpm db:reset-password admin hunter2 --password-stdin', true],
         ['stdin flag before username', 'pnpm db:reset-password -- --password-stdin alice', false],
         ['stdin flag after username', 'pnpm db:reset-password alice --password-stdin', false],
         ['interactive username only', 'pnpm db:reset-password alice', false],

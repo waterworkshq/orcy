@@ -18,6 +18,7 @@ import { pathToFileURL } from 'node:url';
 const repoRoot = resolve('.');
 const scriptPath = join(repoRoot, 'scripts/reset-password.ts');
 const tsxCli = join(repoRoot, 'node_modules/tsx/dist/cli.mjs');
+const tsxLoader = join(repoRoot, 'node_modules/tsx/dist/loader.mjs');
 const requireFromApi = createRequire(join(repoRoot, 'packages/api/package.json'));
 const Database = requireFromApi('better-sqlite3');
 const bcrypt = requireFromApi('bcryptjs');
@@ -38,7 +39,7 @@ function sha256File(path) {
 }
 
 function runCli(args, { env, input, cwd = repoRoot, timeout = 20000 }) {
-  const result = spawnSync(process.execPath, [tsxCli, scriptPath, ...args], {
+  const result = spawnSync(process.execPath, ['--import', tsxLoader, scriptPath, ...args], {
     cwd,
     env,
     input,
@@ -155,8 +156,10 @@ while time.monotonic() < deadline:
     if not acted and wait_for and wait_for in out:
         acted = True
         if cfg.get('signal'):
+            sig = cfg.get('signal')
+            signum = getattr(signal, sig) if isinstance(sig, str) else signal.SIGINT
             try:
-                proc.send_signal(signal.SIGINT)
+                proc.send_signal(signum)
             except ProcessLookupError:
                 pass
         else:
@@ -186,7 +189,7 @@ print(json.dumps({
 
 function runPty({ args, input = '', signal = false, waitFor = 'New password:', timeoutMs = 15000 }, env) {
   const payload = JSON.stringify({
-    argv: [process.execPath, tsxCli, scriptPath, ...args],
+    argv: [process.execPath, '--import', tsxLoader, scriptPath, ...args],
     input,
     signal,
     wait_for: waitFor,
@@ -322,12 +325,51 @@ test('interactive TTY prompt is hidden, on stderr, and resets the password', { t
   }
 });
 
+test('interactive TTY --password-stdin uses the hidden prompt and never echoes the password', { timeout: 30000 }, () => {
+  const c = makeCase();
+  try {
+    const secret = 'ttyStdinFlagSecret1';
+    const before = readState(c.dbPath);
+    const result = runPty({ args: ['--password-stdin', 'admin'], input: `${secret}\n` }, c.env);
+    assert.equal(result.timed_out, false, result.master);
+    assert.equal(result.exit, 0, result.master);
+    assert.match(result.master, /New password:/);
+    assert.equal(result.master.includes(secret), false);
+    assert.equal(result.stdout.includes(secret), false);
+    assert.match(result.stdout, /Password reset for user 'admin'\./);
+    const after = readState(c.dbPath);
+    assert.notEqual(after.user.passwordHash, before.user.passwordHash);
+    assert.equal(bcrypt.compareSync(secret, after.user.passwordHash), true);
+  } finally {
+    c.cleanup();
+  }
+});
+
+test('interactive TTY ignores escape sequences and control keys instead of appending them', { timeout: 30000 }, () => {
+  const c = makeCase();
+  try {
+    const secret = 'ttySafeSecret5';
+    const before = readState(c.dbPath);
+    const result = runPty({ args: ['admin'], input: `\x1b[3~\x1c\x1b[99~${secret}\n` }, c.env);
+    assert.equal(result.timed_out, false, result.master);
+    assert.equal(result.exit, 0, result.master);
+    assert.match(result.master, /New password:/);
+    assert.equal(result.master.includes(secret), false);
+    const after = readState(c.dbPath);
+    assert.notEqual(after.user.passwordHash, before.user.passwordHash);
+    assert.equal(bcrypt.compareSync(secret, after.user.passwordHash), true);
+  } finally {
+    c.cleanup();
+  }
+});
+
 test('interactive TTY empty, short, and interrupted input fail safely without creating a database', { timeout: 60000 }, () => {
   const freshRows = [
     { args: ['admin'], input: '\n', error: /New password is required\./ },
     { args: ['admin'], input: 'ab\n', error: /at least 4 characters/ },
     { args: ['admin'], input: 'partialSecret12\x03', error: /New password is required\./, secret: 'partialSecret12' },
     { args: ['admin'], signal: true, error: /New password is required\./ },
+    { args: ['admin'], signal: 'SIGTERM', error: /New password is required\./ },
   ];
   for (const row of freshRows) {
     const c = makeCase({ seeded: false });
@@ -343,7 +385,6 @@ test('interactive TTY empty, short, and interrupted input fail safely without cr
       c.cleanup();
     }
   }
-
 });
 
 test('interactive TTY empty line leaves an existing account byte-identical', { timeout: 30000 }, () => {
@@ -507,7 +548,7 @@ test('keeps the password out of /proc/<pid>/cmdline and finishes after one line 
   const c = makeCase();
   const secret = 'pipeSecret88';
   try {
-    const child = spawn(process.execPath, [tsxCli, scriptPath, '--password-stdin', 'admin'], {
+    const child = spawn(process.execPath, ['--import', tsxLoader, scriptPath, '--password-stdin', 'admin'], {
       cwd: repoRoot,
       env: c.env,
       stdio: ['pipe', 'pipe', 'pipe'],

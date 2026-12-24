@@ -82,6 +82,7 @@ function promptHiddenPassword(): Promise<string> {
       input.removeListener('keypress', onKeypress);
       input.removeListener('end', onEnd);
       process.removeListener('SIGINT', onSignal);
+      process.removeListener('SIGTERM', onSignal);
       output.write('\n');
       try {
         input.setRawMode(wasRaw);
@@ -110,7 +111,7 @@ function promptHiddenPassword(): Promise<string> {
         value = value.slice(0, -1);
         return;
       }
-      if (str && !key?.ctrl && !key?.meta && !['up', 'down', 'left', 'right', 'tab'].includes(name ?? '')) {
+      if (str && !key?.ctrl && !key?.meta && !str.startsWith('\x1b') && ![...str].some((ch) => ch < ' ' || ch === '\x7f')) {
         value += str;
       }
     };
@@ -121,6 +122,7 @@ function promptHiddenPassword(): Promise<string> {
     input.on('keypress', onKeypress);
     input.once('end', onEnd);
     process.once('SIGINT', onSignal);
+    process.once('SIGTERM', onSignal);
     input.setRawMode(true);
     output.write('New password: ');
     input.resume();
@@ -129,7 +131,7 @@ function promptHiddenPassword(): Promise<string> {
 
 async function admitPassword(parsed: ParsedArgs): Promise<string> {
   let password: string;
-  if (parsed.passwordStdin) {
+  if (parsed.passwordStdin && !process.stdin.isTTY) {
     password = await readLineFromStdin();
   } else if (process.stdin.isTTY) {
     password = await promptHiddenPassword();
