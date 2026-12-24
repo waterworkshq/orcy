@@ -388,9 +388,11 @@ describe.each(["sql.js", "better-sqlite3"] as const)("Skill canonical identity o
 
   it("never credits a punctuation-only canonical row on task success", () => {
     const manual = contributeSignal(habitatId, { insight: "!!!" })!;
+    const pitfall = contributeSignal(habitatId, { insight: "Rejection", skillCategory: "pitfall" })!;
     ingestFromTaskSuccess({ habitatId, taskTitle: "!!!", taskId: "task-punct-1" });
     expect(skillRepo.getSignalById(manual.id)!.successfulTasks).toBe(0);
-    expect(allRows(habitatId)).toHaveLength(1);
+    expect(skillRepo.getSignalById(pitfall.id)!.successfulTasks).toBe(1);
+    expect(allRows(habitatId)).toHaveLength(2);
   });
 
   it("reinforces a legacy punctuation-only row whose retained summary proves canonical identity", () => {
@@ -400,14 +402,22 @@ describe.each(["sql.js", "better-sqlite3"] as const)("Skill canonical identity o
       summary: "!!!",
       sourceType: "manual",
     });
+    const unprovable = seedLegacy(habitatId, {
+      clusterKey: "",
+      subject: `${"z".repeat(120)}...`,
+      summary: undefined,
+      sourceType: "manual",
+    });
     const repeated = contributeSignal(habitatId, { insight: "!!!" })!;
     expect(repeated.id).toBe(legacy.id);
     const stored = getDb().all(
-      sql`SELECT canonical_identity FROM habitat_skill_signals WHERE id = ${legacy.id}`,
-    ) as { canonical_identity: string | null }[];
-    expect(stored[0]?.canonical_identity).toBe("");
+      sql`SELECT id, canonical_identity FROM habitat_skill_signals WHERE id IN (${legacy.id}, ${unprovable.id})`,
+    ) as { id: string; canonical_identity: string | null }[];
+    expect(stored.find((r) => r.id === legacy.id)?.canonical_identity).toBe("");
+    expect(stored.find((r) => r.id === unprovable.id)?.canonical_identity).toBeNull();
     expect(skillRepo.getSignalById(legacy.id)!.frequency).toBe(2);
-    expect(allRows(habitatId)).toHaveLength(1);
+    expect(skillRepo.getSignalById(unprovable.id)!.frequency).toBe(1);
+    expect(allRows(habitatId)).toHaveLength(2);
   });
 
   it("AC2 merges cross-source submissions with identical canonical identity into one row", () => {

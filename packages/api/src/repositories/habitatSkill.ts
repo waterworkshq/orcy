@@ -427,13 +427,14 @@ interface CanonicalLookup {
 
 /**
  * Retained text that proves a legacy row's (`canonical_identity` NULL) canonical
- * identity, or `null` when insufficient text survives to prove it (AC 4/AC 5):
+ * identity, or `null` ONLY when insufficient text survives to prove it (AC 4/AC 5):
  * - `ingestSignal` rows (`pulse`/`task_event`/`comment`) keyed `cluster_key` on
  *   `subject`, which is stored verbatim (`subject` is the comment's truncated
  *   source subject — its exact grouping text).
- * - `manual` contribution rows retain the full insight in `summary` whenever
- *   `summary` is non-NULL (proving identity even when `cleanSkillText` is `""`);
- *   without `summary`, only an untruncated (no trailing `"..."`) `subject` proves it.
+ * - `manual` contribution rows prove identity from `summary` whenever `summary`
+ *   is non-empty; without a non-empty `summary`, an untruncated (no trailing
+ *   `"..."`) `subject` proves it, while a truncated `...` subject returns `null`.
+ *   A proven text that cleans to `""` returns `""` (a real canonical identity).
  */
 function retainedCanonicalIdentity(row: {
   sourceType: string;
@@ -441,11 +442,10 @@ function retainedCanonicalIdentity(row: {
   summary: string | null;
 }): string | null {
   if (row.sourceType === "manual") {
-    if (row.summary != null) return cleanSkillText(row.summary);
+    if (row.summary != null && row.summary !== "") return cleanSkillText(row.summary);
     if (row.subject.endsWith("...")) return null;
-    return cleanSkillText(row.subject);
   }
-  return cleanSkillText(row.subject) || null;
+  return cleanSkillText(row.subject);
 }
 
 /**
