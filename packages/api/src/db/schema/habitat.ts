@@ -198,6 +198,42 @@ export const missionEvents = sqliteTable(
   ],
 );
 
+/**
+ * Durable post-commit direct-SSE outbox for the three Mission transition
+ * broadcasts (`mission.status_changed`, `mission.moved`, `mission.progress`).
+ * One row per broadcast enqueued in the same atomic Mission write unit; `id`
+ * is the stable `data.eventId`; `payload` holds base `data` fields without
+ * `eventId`; insertion (`rowid`) order is the per-Mission FIFO order (never
+ * `created_at` text). No FK on `mission_id`/`habitat_id` mirrors
+ * `mission_events` convention; no historical backfill.
+ */
+export const missionTransitionOutbox = sqliteTable(
+  "mission_transition_outbox",
+  {
+    id: text("id").primaryKey(),
+    habitatId: text("habitat_id").notNull(),
+    missionId: text("mission_id").notNull(),
+    eventType: text("event_type", {
+      enum: ["mission.status_changed", "mission.moved", "mission.progress"],
+    }).notNull(),
+    payload: text("payload").notNull(),
+    attempts: integer("attempts").notNull().default(0),
+    lastError: text("last_error"),
+    acknowledgedAt: text("acknowledged_at"),
+    createdAt: text("created_at").notNull(),
+  },
+  (table) => [
+    index("idx_mission_transition_outbox_mission_pending").on(
+      table.missionId,
+      table.acknowledgedAt,
+    ),
+    index("idx_mission_transition_outbox_habitat_ack").on(
+      table.habitatId,
+      table.acknowledgedAt,
+    ),
+  ],
+);
+
 export const missionWatchers = sqliteTable(
   "mission_watchers",
   {

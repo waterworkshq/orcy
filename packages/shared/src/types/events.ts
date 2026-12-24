@@ -171,13 +171,24 @@ export type SSEEvent =
   | { type: "anomaly.detected"; data: Anomaly & { habitatId: string; detectedAt: string } }
   | { type: "mission.created"; data: Mission }
   | { type: "mission.updated"; data: Mission }
-  | { type: "mission.moved"; data: { missionId: string; fromColumnId: string; toColumnId: string } }
+  | {
+      type: "mission.moved";
+      data: { missionId: string; fromColumnId: string; toColumnId: string; eventId: string };
+    }
   | {
       type: "mission.status_changed";
-      data: { missionId: string; fromStatus: MissionStatus; toStatus: MissionStatus };
+      data: {
+        missionId: string;
+        fromStatus: MissionStatus;
+        toStatus: MissionStatus;
+        eventId: string;
+      };
     }
   | { type: "mission.deleted"; data: { missionId: string } }
-  | { type: "mission.progress"; data: { missionId: string; completed: number; total: number } }
+  | {
+      type: "mission.progress";
+      data: { missionId: string; completed: number; total: number; eventId: string };
+    }
   | { type: "mission.commented"; data: { missionId: string; comment: MissionComment } }
   | { type: "mission.comment_deleted"; data: { missionId: string; commentId: string } }
   | {

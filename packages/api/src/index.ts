@@ -21,6 +21,10 @@ import {
 import { rebuildCache as rebuildHabitatSecretCache } from "./services/habitatSecretCache.js";
 import { seedDefaultTemplates as seedQualityTemplates } from "./services/qualityGateService.js";
 import { startAllSchedulers } from "./services/scheduler.js";
+import {
+  startMissionOutboxDrain,
+  stopMissionOutboxDrain,
+} from "./services/missionOutboxService.js";
 import { initSkillHooks } from "./services/habitatSkillService.js";
 import { initWorkflowService } from "./services/workflowService.js";
 import { runRecoveryReconciliationPass } from "./services/workflow/recoveryCoordinator.js";
@@ -140,6 +144,7 @@ if (recovery) {
   }
 
   const schedulers = startAllSchedulers(app.log);
+  startMissionOutboxDrain();
 
   try {
     initSkillHooks();
@@ -177,6 +182,7 @@ if (recovery) {
   app.onClose(async () => {
     stopDeferredExtractionRecovery?.();
     schedulers.stop();
+    stopMissionOutboxDrain();
     clearInterval(healthSnapshotInterval);
     creationDispatchHandle?.stop();
     if (occurrenceRecoveryHandle) clearInterval(occurrenceRecoveryHandle);

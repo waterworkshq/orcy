@@ -99,6 +99,10 @@ export const ENUM_CHECK_SUCCESSOR_COMPATIBILITY: Readonly<Record<string, "compat
   // uniqueness with partial canonical uniqueness. Repeat/task-success matching
   // queries canonical_identity on normal service, so normal boot requires it.
   "0100_skill_signal_canonical_identity": "requires-schema",
+  // Every post-0101 Mission transition write enqueues mission_transition_outbox
+  // inside its atomic Mission unit and normal boot starts its drain worker, so
+  // withheld behind a deferred 0090 the table is absent and normal boot requires it.
+  "0101_mission_transition_outbox": "requires-schema",
 };
 
 const ENUM_CHECK_SCHEMA_VERSION = "0089";

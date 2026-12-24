@@ -27,6 +27,7 @@ import { updateTaskFixtureForTests } from "./helpers/taskFixtures.js";
 const TIMEOUT = 60_000;
 const MISSION_SSE = new Set(["mission.status_changed", "mission.moved", "mission.progress"]);
 const realPublish = sseBroadcaster.publish.bind(sseBroadcaster);
+const realPublishToClients = sseBroadcaster.publishToClients.bind(sseBroadcaster);
 
 interface Fixture {
   habitatId: string;
@@ -71,9 +72,16 @@ const publishLog: Array<{ habitatId: string; type: string; data: Record<string, 
 
 function installPublishSpy() {
   publishLog.length = 0;
-  vi.spyOn(sseBroadcaster, "publish").mockImplementation((habitatId, event) => {
+  const record = (habitatId: string, event: { type: string; data: unknown }) => {
     publishLog.push({ habitatId, type: event.type, data: event.data as Record<string, unknown> });
+  };
+  vi.spyOn(sseBroadcaster, "publish").mockImplementation((habitatId, event) => {
+    record(habitatId, event);
     return realPublish(habitatId, event);
+  });
+  vi.spyOn(sseBroadcaster, "publishToClients").mockImplementation((habitatId, event) => {
+    record(habitatId, event);
+    return realPublishToClients(habitatId, event);
   });
 }
 
@@ -142,13 +150,14 @@ function expectCommittedUnit(
   expect(added[1].metadata).toMatchObject({ reason: "auto_advance", derivedStatus: "in_progress", ...eventMetaExtra });
   expect(w.published).toEqual(["mission.status_changed", "mission.moved", "mission.progress"]);
   expect(w.delivered.map((e) => e.type)).toEqual(["mission.status_changed", "mission.moved", "mission.progress"]);
-  expect(w.delivered[0].data).toEqual({ missionId: m.id, fromStatus, toStatus: "in_progress" });
-  expect(w.delivered[1].data).toEqual({ missionId: m.id, fromColumnId: fromCol, toColumnId: toCol });
+  expect(w.delivered[0].data).toEqual({ missionId: m.id, fromStatus, toStatus: "in_progress", eventId: expect.any(String) });
+  expect(w.delivered[1].data).toEqual({ missionId: m.id, fromColumnId: fromCol, toColumnId: toCol, eventId: expect.any(String) });
   const tasks = taskRepo.getTasksByMissionId(m.id);
   expect(w.delivered[2].data).toEqual({
     missionId: m.id,
     completed: tasks.filter((t) => ["done", "approved"].includes(t.status)).length,
     total: tasks.length,
+    eventId: expect.any(String),
   });
   for (const item of w.delivered) {
     expect(item.seenCol).toBe(toCol);
@@ -373,8 +382,8 @@ for (const driver of ["sql.js", "better-sqlite3"] as const) {
       expect(ev1[0]).toMatchObject({ fromStatus: "not_started", toStatus: "failed", actorType: "system", actorId: "status-engine" });
       expect(ev1[0].metadata).toMatchObject({ reason: "task_state_change" });
       expect(w1.published).toEqual(["mission.status_changed", "mission.progress"]);
-      expect(w1.delivered[0].data).toEqual({ missionId: m1.id, fromStatus: "not_started", toStatus: "failed" });
-      expect(w1.delivered[1].data).toEqual({ missionId: m1.id, completed: 0, total: 1 });
+      expect(w1.delivered[0].data).toEqual({ missionId: m1.id, fromStatus: "not_started", toStatus: "failed", eventId: expect.any(String) });
+      expect(w1.delivered[1].data).toEqual({ missionId: m1.id, completed: 0, total: 1, eventId: expect.any(String) });
 
       const m2 = seedMission(fx, fx.colIds[1], "InProg", "in_progress");
       seedTask(m2.id, "claimed", "c1");

@@ -6,8 +6,9 @@ import type { Column } from "../models/index.js";
 // Stale expectedVersion produces NO write, NO SSE event, and surfaces a
 // staleVersion result the route translates to 409 VERSION_CONFLICT.
 
-const publisherMock = vi.hoisted(() => ({ publish: vi.fn() }));
+const publisherMock = vi.hoisted(() => ({ publish: vi.fn(), publishFanout: vi.fn(), publishToClients: vi.fn() }));
 const createMissionEventMock = vi.hoisted(() => vi.fn());
+const enqueueOutboxMock = vi.hoisted(() => vi.fn());
 
 vi.mock("../db/index.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../db/index.js")>(),
@@ -36,9 +37,19 @@ vi.mock("../sse/broadcaster.js", () => ({
   sseBroadcaster: publisherMock,
 }));
 
+vi.mock("../repositories/missionOutbox.js", () => ({
+  enqueueMissionOutboxWithClient: enqueueOutboxMock,
+}));
+
 import * as missionRepo from "../repositories/mission.js";
 import * as columnRepo from "../repositories/column.js";
 import { moveMissionToColumn, autoAdvanceMissionColumn } from "../services/missionService.js";
+import type { EnqueueMissionOutboxItem, EnqueuedMissionOutbox } from "../repositories/missionOutbox.js";
+
+enqueueOutboxMock.mockImplementation(
+  (_client: unknown, items: readonly EnqueueMissionOutboxItem[]): EnqueuedMissionOutbox[] =>
+    items.map((item, i) => ({ id: `test-outbox-${i}`, event: item.event })),
+);
 
 const mockMoveMission = vi.mocked(missionRepo.moveMission);
 const mockGetMissionById = vi.mocked(missionRepo.getMissionById);
@@ -98,6 +109,9 @@ describe("missionService.moveMissionToColumn — versioned move contract", () =>
 
     expect(result).toEqual({ staleVersion: true, currentVersion: 9 });
     expect(publisherMock.publish).not.toHaveBeenCalled();
+    expect(publisherMock.publishFanout).not.toHaveBeenCalled();
+    expect(publisherMock.publishToClients).not.toHaveBeenCalled();
+    expect(enqueueOutboxMock).not.toHaveBeenCalled();
     expect(createMissionEventMock).not.toHaveBeenCalled();
   });
 
@@ -105,6 +119,10 @@ describe("missionService.moveMissionToColumn — versioned move contract", () =>
     mockGetMissionById.mockReturnValue(null);
     const result = moveMissionToColumn("m1", "to-col", "user-1", "human", 5);
     expect(result).toEqual({ notFound: true });
+    expect(publisherMock.publish).not.toHaveBeenCalled();
+    expect(publisherMock.publishFanout).not.toHaveBeenCalled();
+    expect(publisherMock.publishToClients).not.toHaveBeenCalled();
+    expect(enqueueOutboxMock).not.toHaveBeenCalled();
   });
 
   it("propagates the supplied expectedVersion to the repo", () => {
@@ -140,10 +158,17 @@ describe("missionService.autoAdvanceMissionColumn — repo OCC contract", () => 
 
     expect(result).toEqual({ mission: advanced, columnChanged: true });
     expect(mockMoveMission).toHaveBeenCalledWith("m1", "to-col", 4);
-    expect(publisherMock.publish).toHaveBeenCalledWith("h1", {
+    expect(enqueueOutboxMock).toHaveBeenCalledWith(expect.anything(), [
+      {
+        habitatId: "h1",
+        event: { type: "mission.moved", data: { missionId: "m1", fromColumnId: "from-col", toColumnId: "to-col" } },
+      },
+    ]);
+    expect(publisherMock.publishFanout).toHaveBeenCalledWith("h1", {
       type: "mission.moved",
-      data: { missionId: "m1", fromColumnId: "from-col", toColumnId: "to-col" },
+      data: { missionId: "m1", fromColumnId: "from-col", toColumnId: "to-col", eventId: "test-outbox-0" },
     });
+    expect(publisherMock.publish).not.toHaveBeenCalled();
   });
 
   it("returns { staleVersion, currentVersion } when a concurrent manual move committed first, with NO write and NO mission.moved/updated event", () => {
@@ -163,6 +188,9 @@ describe("missionService.autoAdvanceMissionColumn — repo OCC contract", () => 
 
     expect(result).toEqual({ staleVersion: true, currentVersion: 8 });
     expect(publisherMock.publish).not.toHaveBeenCalled();
+    expect(publisherMock.publishFanout).not.toHaveBeenCalled();
+    expect(publisherMock.publishToClients).not.toHaveBeenCalled();
+    expect(enqueueOutboxMock).not.toHaveBeenCalled();
     expect(createMissionEventMock).not.toHaveBeenCalled();
   });
 });

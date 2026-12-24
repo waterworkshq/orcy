@@ -100,6 +100,55 @@ class SSEBroadcaster {
     }
   }
 
+  /**
+   * Runs ONLY `publish`'s non-handler external fan-out (webhooks, chat,
+   * automation ingestion, notifications) with NO direct-client handler loop.
+   * Mirrors `publish`'s fan-out block intentionally so `publish` and
+   * `publishToClients` stay byte-identical: Mission transition outbox events
+   * fan out externally once here post-commit while direct client delivery
+   * goes exclusively through `publishToClients` in the outbox drain.
+   */
+  publishFanout(habitatId: string, event: SSEEvent, options?: { forwardPulseToAutomation: boolean }): void {
+    const legacyFanOut =
+      event.type.startsWith("task.") ||
+      event.type.startsWith("column.") ||
+      event.type.startsWith("agent.") ||
+      event.type.startsWith("anomaly.") ||
+      event.type.startsWith("mission.") ||
+      event.type.startsWith("sprint.");
+    if (legacyFanOut) {
+      dispatchWebhooks(habitatId, event).catch((err) => {
+        logger.error({ err }, "Webhook dispatch error");
+      });
+      chatProcessEvent(event.type, habitatId, event.data as Record<string, unknown>).catch(
+        (err) => {
+          logger.error({ err }, "Chat push error");
+        },
+      );
+    }
+
+    if (
+      legacyFanOut ||
+      event.type === "scheduled_task.failed" ||
+      event.type === "code_evidence.updated" ||
+      (event.type === "pulse.signal_posted" && options?.forwardPulseToAutomation)
+    ) {
+      // Non-blocking automation event ingestion — decoupled from SSE delivery latency
+      Promise.resolve()
+        .then(() =>
+          ingestEvent(habitatId, {
+            type: event.type,
+            data: event.data as Record<string, unknown>,
+          }),
+        )
+        .catch((err) => {
+          logger.error({ err }, "Automation event ingestion error");
+        });
+    }
+
+    this.triggerNotifications(habitatId, event);
+  }
+
   private notifySafe(
     eventType: NotificationEventType,
     habitatId: string,

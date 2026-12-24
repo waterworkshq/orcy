@@ -154,7 +154,7 @@ it.each([...MATRIX, ...SEQUENCES])("PATCH status %s", async (_name, seededStatus
       "mission.updated", expect.objectContaining({ id: mission.id, status, version: step.version }),
     ];
     return step.to
-      ? [["mission.status_changed", { missionId: mission.id, fromStatus: step.to[0], toStatus: step.to[1] }], updated]
+      ? [["mission.status_changed", { missionId: mission.id, fromStatus: step.to[0], toStatus: step.to[1], eventId: expect.any(String) }], updated]
       : step.fields ? [updated] : [];
   });
   const actor = caller === "agent" ? { actorType: "agent", actorId: agentId } : { actorType: "human", actorId: humanId };
@@ -197,7 +197,7 @@ it("an automation rule on mission.status_changed runs for a manual completion, o
     actionResults: [expect.objectContaining({ actionType: "notify", status: "succeeded" })],
   })]);
   expect.soft(out.automated.filter(([type]) => type === "mission.status_changed")).toEqual([
-    ["mission.status_changed", { missionId: mission.id, fromStatus: "not_started", toStatus: "done" }],
+    ["mission.status_changed", { missionId: mission.id, fromStatus: "not_started", toStatus: "done", eventId: expect.any(String) }],
   ]);
   expect.soft(out.completed).toBe(1);
 });

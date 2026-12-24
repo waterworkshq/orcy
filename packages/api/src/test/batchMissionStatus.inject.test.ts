@@ -384,6 +384,7 @@ describe("batch assignment Mission status", () => {
             missionId: affected.mission.id,
             fromStatus: "not_started",
             toStatus: "in_progress",
+            eventId: expect.any(String),
           },
         },
       ]);
@@ -398,6 +399,7 @@ describe("batch assignment Mission status", () => {
             missionId: affected.mission.id,
             fromColumnId: todoCol.id,
             toColumnId: inProgressCol.id,
+            eventId: expect.any(String),
           },
         },
       ]);
@@ -412,6 +414,7 @@ describe("batch assignment Mission status", () => {
             missionId: affected.mission.id,
             completed: 0,
             total: affected.tasks.length,
+            eventId: expect.any(String),
           },
         },
       ]);
@@ -707,7 +710,7 @@ describe("batch assignment Mission status", () => {
     ).toEqual([
       {
         type: "mission.progress",
-        data: { missionId: aligned.id, completed: 1, total: 3 },
+        data: { missionId: aligned.id, completed: 1, total: 3, eventId: expect.any(String) },
       },
     ]);
 
@@ -734,11 +737,11 @@ describe("batch assignment Mission status", () => {
     ).toEqual([
       {
         type: "mission.moved",
-        data: { missionId: misplaced.id, fromColumnId: todoCol.id, toColumnId: inProgressCol.id },
+        data: { missionId: misplaced.id, fromColumnId: todoCol.id, toColumnId: inProgressCol.id, eventId: expect.any(String) },
       },
       {
         type: "mission.progress",
-        data: { missionId: misplaced.id, completed: 0, total: 2 },
+        data: { missionId: misplaced.id, completed: 0, total: 2, eventId: expect.any(String) },
       },
     ]);
   });

@@ -347,6 +347,26 @@ Mission-level audit trail for column movements and status changes.
 
 **Indexes:** `idx_mission_events_mission`, `idx_mission_events_timestamp`
 
+#### `mission_transition_outbox`
+
+Durable direct-SSE outbox for the three Mission transition broadcasts (`mission.status_changed`, `mission.moved`, `mission.progress`). Rows are enqueued in the **same `BEGIN IMMEDIATE` Mission write unit** as the Mission status/column/version/`mission_events` writes (automatic unit, auto-advance move, manual status edit, explicit column move), so a Mission rollback creates neither Mission effects nor outbox rows and a committed unit always carries its complete ordered broadcast set. Never backfilled from pre-outbox `mission_events` (migration `0101` creates the table empty).
+
+| Column | Type | Constraints | Description |
+|--------|------|-------------|-------------|
+| `id` | TEXT | PK | Stable outbox UUID (`crypto.randomUUID()` at insert), surfaced verbatim as `data.eventId` on every delivery attempt |
+| `habitat_id` | TEXT | NOT NULL | Owning Habitat (join key to habitats(id); no declared FK — mirrors `mission_events` convention) |
+| `mission_id` | TEXT | NOT NULL | Owning Mission (join key to missions(id); no declared FK — mirrors `mission_events` convention; FIFO is per `mission_id`) |
+| `event_type` | TEXT | NOT NULL (one of 'mission.status_changed','mission.moved','mission.progress') | Broadcast SSE type |
+| `payload` | TEXT | NOT NULL (JSON) | Base `data` fields **without** `eventId`; delivery always emits `{ ...payload, eventId: id }` |
+| `attempts` | INTEGER | NOT NULL DEFAULT 0 | Failed delivery attempts (incremented on each publish/ack failure; 0 before first failure) |
+| `last_error` | TEXT | DEFAULT NULL | Bounded failure message (`<= 500` characters) of the most recent failure |
+| `acknowledged_at` | TEXT | DEFAULT NULL | ISO 8601 UTC timestamp set by guarded `UPDATE ... WHERE id = ? AND acknowledged_at IS NULL` when direct client handler invocation returns without throw (never browser receipt); NULL = undelivered |
+| `created_at` | TEXT | NOT NULL | ISO 8601 UTC enqueue timestamp (informational only — never used for drain ordering) |
+
+**Indexes:** `idx_mission_transition_outbox_mission_pending` (`mission_id`, `acknowledged_at`), `idx_mission_transition_outbox_habitat_ack` (`habitat_id`, `acknowledged_at`)
+
+**Ordering & retention:** Drain selects the oldest unacknowledged row per `mission_id` with `ORDER BY rowid ASC LIMIT 1` — SQLite insertion (`rowid`) order, never `created_at` text (identical or non-monotonic timestamps cannot reorder a unit) and never UUID lexical order. Only rows with `acknowledged_at IS NOT NULL` **and** `acknowledged_at` strictly older than that Habitat's `eventRetentionDays` window (default `90` when NULL — same `getHabitatEventRetention` + `daysAgoISO` cutoff computation as `archiveOldEvents`) are pruned on the outbox worker's periodic retention sweep. Undelivered (`acknowledged_at IS NULL`) and failed/attention rows (`attempts > 0`, `last_error` set, still unacknowledged) are **never** deleted by retention, regardless of age or attempt count. Unresolved failed rows remain inspectable directly in this table (`attempts`, `last_error`, `acknowledged_at`). See [ADR-0055](adr/0055-mission-transition-broadcast-outbox.md).
+
 #### `mission_watchers`
 
 Mission-level watch notifications.
@@ -2295,6 +2315,7 @@ Every table declared in the Drizzle schema files under `packages/api/src/db/sche
 | `missions` | Habitat-level work cards flowing through columns; contain tasks | ✓ |
 | `mission_dependencies` | Cross-mission dependency edges | ✓ |
 | `mission_events` | Mission audit trail (moves, status changes, evidence/workflow actions) | ✓ |
+| `mission_transition_outbox` | Durable post-commit direct-SSE outbox for Mission transition broadcasts | ✓ |
 | `mission_watchers` | Users watching a mission | ✓ |
 | `mission_comments` | Threaded comments on missions | ✗ |
 | `mission_comment_mentions` | Mention records inside mission comments | ✗ |
@@ -3150,6 +3171,7 @@ entries are:
 | `0098` | `0098_task_gate_indexes.sql` | Task-led composite indexes on raw columns, index-only (no table, column, writer, or stored timestamp change): adds `idx_workflow_gates_upstream_type_satisfied(upstream_task_id, gate_type, satisfied)` and `idx_workflow_gates_downstream_satisfied(downstream_task_id, satisfied)` on `task_workflow_gates`, so `workflowGateStore.findActiveLifecycleGates`, `failureEffects.freezeOnFailGateIds` / `releaseEffects.freezeOnFailGateIds`, `workflowService.redeemOneContext`'s gate read, and `taskQueries.getTasksByHabitatId`'s `hasUnmetWorkflowGates` filter narrow by Task on both drivers. Query plans pinned by `workflowTaskGateQueryPlans.test.ts`. |
 | `0099` | `0099_failure_context_recovery_index.sql` | Recovery-task-led composite index on raw columns, index-only (no table, column, writer, or stored timestamp change): adds `idx_failure_contexts_recovery_resolved(recovery_task_id, resolved_at)` on `failure_contexts`, so `workflowService.handleRedemptionIfNeeded` narrows by recovery Task on both drivers. Query plan pinned by `workflowTaskGateQueryPlans.test.ts`. |
 | `0100` | `0100_skill_signal_canonical_identity.sql` | Skill canonical identity over compact hash key: adds nullable `habitat_skill_signals.canonical_identity` with **no backfill and no legacy row rewrite**, drops `idx_hskill_signals_habitat_cluster_unique(habitat_id, cluster_key)`, and creates partial unique `idx_hskill_signals_habitat_canonical_unique(habitat_id, canonical_identity) WHERE canonical_identity IS NOT NULL`. Distinct canonical identities whose 32-bit `cluster_key` hashes collide coexist as separate rows; legacy rows start with `canonical_identity = NULL` and are matched at runtime only by proven retained text (verifiable repeats bind `canonical_identity`), never by `cluster_key` alone. Marked `"requires-schema"` in `ENUM_CHECK_SUCCESSOR_COMPATIBILITY` so deferred `0090` enforcement withholds normal boot until applied. Hand-written `.sql` + journal entry per post-`0053` convention (no per-migration snapshot). |
+| `0101` | `0101_mission_transition_outbox.sql` | Durable Mission transition direct-SSE outbox: creates `mission_transition_outbox` (stable UUID `id` surfaced as `data.eventId`, `habitat_id`/`mission_id` plain NOT NULL TEXT without declared FKs per `mission_events` convention, `event_type` restricted in Drizzle enum to `mission.status_changed`/`mission.moved`/`mission.progress`, JSON `payload` holding base `data` without `eventId`, `attempts` DEFAULT 0 NOT NULL, nullable `last_error` and `acknowledged_at`, ISO `created_at`) plus non-unique indexes `idx_mission_transition_outbox_mission_pending(mission_id, acknowledged_at)` and `idx_mission_transition_outbox_habitat_ack(habitat_id, acknowledged_at)`. FIFO is insertion (`rowid`) order. **No historical backfill** — pre-existing `mission_events` rows are never read or copied. Marked `"requires-schema"` in `ENUM_CHECK_SUCCESSOR_COMPATIBILITY` because post-`0101` Mission writes enqueue outbox rows inside their atomic unit and normal boot starts the drain worker (mirrors `0100` precedent). Hand-written `.sql` + journal entry (no per-migration snapshot); Drizzle parity via `missionTransitionOutbox` in `db/schema/habitat.ts`; semantics in [ADR-0055](adr/0055-mission-transition-broadcast-outbox.md). |
 
 The gap `0003`–`0026` is **intentional**. Those migrations were consolidated
 into `0000_schema.sql` at the boundary commit and are deliberately NOT in the

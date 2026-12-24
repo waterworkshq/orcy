@@ -530,7 +530,7 @@ const taskEvent = (taskId: string): SSEEvent => ({
 });
 const missionEvent = (missionId: string): SSEEvent => ({
   type: "mission.progress",
-  data: { missionId, completed: 1, total: 2 },
+  data: { missionId, completed: 1, total: 2, eventId: "evt-remote-fixture" },
 });
 
 /**
