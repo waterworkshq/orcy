@@ -255,8 +255,10 @@ async function assertBoard(
         return count;
       });
     expect(mobileScrollerCount).toBe(1);
-    // Real wheel input must do the reaching: start at the top, wheel in
-    // bounded steps until scrollTop stops increasing, then measure.
+    // Real wheel input must do the reaching: start at the top, then wheel
+    // in bounded steps, polling until each step actually reduces the
+    // remaining scroll distance (a no-op wheel fails the poll instead of
+    // silently passing).
     await mobileScroller.evaluate((element) => {
       element.scrollTop = 0;
     });
@@ -264,44 +266,22 @@ async function assertBoard(
     expect(top0).toBe(0);
     const mobileBox = await mobileScroller.boundingBox();
     expect(mobileBox).not.toBeNull();
-    let finalScrollTop = top0;
     if (mobileBox) {
-      await page.mouse.move(mobileBox.x + mobileBox.width / 2, mobileBox.y + mobileBox.height / 2);
-      for (let step = 0; step < 10; step++) {
+      // Hover the list's top padding corner, not a card: MissionCards expand
+      // a hover region that grows scrollHeight and would jitter distanceLeft.
+      await page.mouse.move(mobileBox.x + 4, mobileBox.y + 4);
+      const distanceLeft = () =>
+        mobileScroller.evaluate((el) => Math.max(0, el.scrollHeight - el.clientHeight - el.scrollTop));
+      for (let step = 0; step < 12; step++) {
+        const before = await distanceLeft();
+        if (before <= 2) break;
         await page.mouse.wheel(0, 400);
-        // Wheel input can resolve before the scroll applies (CI load): poll
-        // until scrollTop reaches the bottom or is stable for several polls
-        // after at least one increase, rather than breaking on a flat read.
-        let next = finalScrollTop;
-        let reachedBottom = false;
-        let sawIncrease = false;
-        let stablePolls = 0;
-        for (let poll = 0; poll < 100; poll++) {
-          await page.waitForTimeout(50);
-          const metrics = await mobileScroller.evaluate((element) => ({
-            scrollTop: element.scrollTop,
-            maxScrollTop: element.scrollHeight - element.clientHeight,
-          }));
-          next = metrics.scrollTop;
-          if (next >= metrics.maxScrollTop) {
-            reachedBottom = true;
-            break;
-          }
-          if (next > finalScrollTop) {
-            sawIncrease = true;
-            stablePolls = 0;
-          } else if (sawIncrease) {
-            stablePolls++;
-            if (stablePolls >= 4) break;
-          }
-        }
-        if (next <= finalScrollTop) break;
-        finalScrollTop = next;
-        if (reachedBottom) break;
+        await expect.poll(() => distanceLeft(), { timeout: 1000, intervals: [50] }).toBeLessThan(before);
       }
+      await expect
+        .poll(() => distanceLeft(), { timeout: 2000, intervals: [50, 100] })
+        .toBeLessThanOrEqual(2);
     }
-    expect(finalScrollTop).toBeGreaterThan(top0);
-    expect(finalScrollTop).toBeGreaterThan(0);
     const mobileReached = await mobileScroller.evaluate((element) => {
       const cards = element.querySelectorAll('[data-testid^="feature-card-m-backlog-"]');
       const last = cards[cards.length - 1];
@@ -321,6 +301,10 @@ async function assertBoard(
     await expect
       .poll(() => mobileScroller.evaluate((element) => element.scrollTop))
       .toBe(0);
+    // Park the pointer off the cards so no hover-expanded card (or its
+    // collapsed transition) leaks into the screenshot below.
+    await page.mouse.move(0, 0);
+    await page.waitForTimeout(300);
     await expectNoHorizontalOverflow(page, "mobile board");
   }
 
