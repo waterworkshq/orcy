@@ -54,20 +54,35 @@ export function createSubtask(
 export function updateSubtask(
   taskId: string,
   subtaskId: string,
-  data: { title?: string; completed?: boolean; order?: number; assigneeId?: string | null },
+  data: unknown,
 ) {
   const existing = subtaskRepo.getSubtaskById(subtaskId);
   if (!existing || existing.taskId !== taskId) return null;
 
+  // Whole-body trust boundary runs AFTER containment (wrong-parent/unknown
+  // child stays an indistinguishable 404) and BEFORE the completed guard:
+  // only a parsed, non-null, non-array JSON object can reach field reads.
+  // This is a shape guard, not a strict field schema — unknown keys and
+  // sibling coercions keep their existing behavior.
+  if (data === null || typeof data !== "object" || Array.isArray(data)) {
+    throw badRequest("Request body must be a JSON object");
+  }
+  const body = data as {
+    title?: string;
+    completed?: boolean;
+    order?: number;
+    assigneeId?: string | null;
+  };
+
   // Boolean-only completion at the trust boundary: any other supplied
   // `completed` type would be truthiness-coerced or fault the NOT NULL
   // column. Sibling fields keep their existing mapping unchanged.
-  const rawCompleted = (data as { completed?: unknown } | null | undefined)?.completed;
+  const rawCompleted = (body as { completed?: unknown }).completed;
   if (rawCompleted !== undefined && typeof rawCompleted !== "boolean") {
     throw badRequest("completed must be a boolean");
   }
 
-  const updated = subtaskRepo.updateSubtask(taskId, subtaskId, data);
+  const updated = subtaskRepo.updateSubtask(taskId, subtaskId, body);
   if (!updated) return null;
 
   // The event's parent derives from the matched row's actual taskId — never
