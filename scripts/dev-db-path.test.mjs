@@ -118,7 +118,7 @@ function makeDb(path, marker) {
 
 function assertNoMigrationArtifacts(root) {
   for (const dir of [root, join(root, 'packages/api')]) {
-    assert.deepEqual(readdirSync(dir).filter((name) => /\.(?:migrating|orphaned)/.test(name)), [], dir);
+    assert.deepEqual(readdirSync(dir).filter((name) => /\.(?:migrating|orphaned|vacuuming)/.test(name)), [], dir);
   }
 }
 
@@ -152,6 +152,30 @@ test('resolver anchors the canonical development database to the repository root
     assert.equal(lstatSync(join(tree.root, 'packages/api/package.json')).isFile(), true);
   } finally {
     rmSync(tree.root, { recursive: true, force: true });
+  }
+});
+
+test('path-only resolver import stays free of native addon resolution', () => {
+  const root = mkdtempSync(join(tmpdir(), 'orcy-1093-lazy-'));
+  try {
+    mkdirSync(join(root, 'scripts'), { recursive: true });
+    copyFileSync(RESOLVER, join(root, 'scripts/dev-db-path.mjs'));
+    // Shadow better-sqlite3 with a throwing package: a path-only import must not touch it
+    // (an ancestor /tmp/node_modules may exist in some environments, so local shadow wins resolution).
+    const shadow = join(root, 'packages/api/node_modules/better-sqlite3');
+    mkdirSync(shadow, { recursive: true });
+    writeFileSync(join(shadow, 'package.json'), JSON.stringify({ name: 'better-sqlite3', version: '0.0.0', main: 'index.js' }));
+    writeFileSync(join(shadow, 'index.js'), "throw new Error('path-only import must not load better-sqlite3');\n");
+    const moduleUrl = pathToFileURL(join(root, 'scripts/dev-db-path.mjs')).href;
+    const result = spawnSync(
+      process.execPath,
+      ['--input-type=module', '-e', 'const m = await import(process.argv[1]); process.stdout.write(m.canonicalDevDbPath)', moduleUrl],
+      { encoding: 'utf8' },
+    );
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, join(root, 'packages', 'api', 'orcy-dev.db'));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
 
@@ -221,6 +245,44 @@ test('migration disposition keeps or moves existing developer data without clobb
         } finally {
           tree.writer?.close();
         }
+      },
+    },
+    {
+      name: 'stale crashed VACUUM temp file is cleaned before migration',
+      setup(tree) {
+        makeDb(tree.legacy, 'legacy-marker');
+        writeFileSync(`${tree.canonical}.migrating.db`, 'garbage-partial-staging');
+      },
+      run(tree) {
+        const result = run(tree, process.execPath, [join(tree.root, 'scripts/dev-db-path.mjs')]);
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(existsSync(`${tree.canonical}.migrating.db`), false);
+        const db = new Database(tree.canonical, { readonly: true });
+        assert.equal(db.prepare('SELECT value FROM marker').get().value, 'legacy-marker');
+        assert.equal(db.pragma('integrity_check', { simple: true }), 'ok');
+        db.close();
+        for (const suffix of ['', '-wal', '-shm']) assert.equal(existsSync(`${tree.legacy}${suffix}`), false);
+        assertNoMigrationArtifacts(tree.root);
+      },
+    },
+    {
+      name: 'hot WAL left by a killed writer is recovered into canonical',
+      setup(tree) {
+        const script = `import { createRequire } from 'node:module'; const Database = createRequire(${JSON.stringify(join(tree.root, 'packages/api/package.json'))})('better-sqlite3'); const db = new Database(${JSON.stringify(tree.legacy)}); db.pragma('journal_mode = WAL'); db.pragma('wal_autocheckpoint = 0'); db.exec('CREATE TABLE marker (value TEXT)'); db.prepare('INSERT INTO marker VALUES (?)').run('sigkill-hot-wal'); process.kill(process.pid, 'SIGKILL');`;
+        spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8' });
+        assert.equal(existsSync(tree.legacy), true);
+        assert.equal(existsSync(`${tree.legacy}-wal`), true, 'child SIGKILL must leave hot -wal');
+      },
+      run(tree) {
+        const result = run(tree, process.execPath, [join(tree.root, 'scripts/dev-db-path.mjs')]);
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(result.stdout.trim(), tree.canonical);
+        const db = new Database(tree.canonical, { readonly: true });
+        assert.equal(db.prepare('SELECT value FROM marker').get().value, 'sigkill-hot-wal');
+        assert.equal(db.pragma('integrity_check', { simple: true }), 'ok');
+        db.close();
+        for (const suffix of ['', '-wal', '-shm']) assert.equal(existsSync(`${tree.legacy}${suffix}`), false);
+        assertNoMigrationArtifacts(tree.root);
       },
     },
     {
@@ -402,6 +464,22 @@ test('packages/api db:seed succeeds against canonical and direct tsx respects ca
   }
 });
 
+test('seed with relative canonical DB_PATH migrates legacy root data', { timeout: 60000 }, async () => {
+  const tree = makeTree();
+  try {
+    makeDb(tree.legacy, 'legacy-marker');
+    const env = { ...tree.env(), DB_PATH: 'packages/api/orcy-dev.db' };
+    const result = spawnSync('corepack', ['pnpm', 'db:seed'], { cwd: tree.root, env, encoding: 'utf8', timeout: 30000 });
+    assert.equal(result.status, 0, result.stderr + result.stdout);
+    assert.ok(result.stdout.includes('Using database: packages/api/orcy-dev.db'), result.stdout);
+    assert.equal(existsSync(tree.legacy), false);
+    assert.equal(existsSync(`${tree.canonical}.lock.db`), true);
+    assert.deepEqual(rowCounts(tree.canonical), { habitats: 1, missions: 1, tasks: 10, agents: 2 });
+  } finally {
+    rmSync(tree.root, { recursive: true, force: true });
+  }
+});
+
 test('resolver CLI exits non-zero without printing a path when disposition throws', () => {
   const root = mkdtempSync(join(tmpdir(), 'orcy-1093-'));
   try {
@@ -416,6 +494,8 @@ test('resolver CLI exits non-zero without printing a path when disposition throw
     assert.notEqual(result.status, 0, result.stdout + result.stderr);
     assert.equal(result.stdout, '');
     assert.match(result.stderr, /not a database|file is not a database|SQLITE/i);
+    assert.equal(readFileSync(join(root, 'orcy-dev.db'), 'utf8'), 'not a sqlite database');
+    assert.equal(existsSync(join(root, 'packages/api/orcy-dev.db.migrating.db')), false);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

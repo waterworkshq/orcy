@@ -74,7 +74,7 @@ The UI runs at `http://localhost:5173` and proxies `/api` and `/sse` to the API.
 corepack pnpm db:seed
 ```
 
-This creates a sample board (`Sprint 24`), 10 tasks across domains, and 2 agents. It writes them to `packages/api/orcy-dev.db`, the same canonical development database `pnpm dev` / `pnpm dev:api` opens (resolved as an absolute repo-anchored path via `scripts/dev-db-path.mjs`; a legacy root `orcy-dev.db` is copied atomically with `VACUUM INTO` when canonical is absent). A second run against an already-seeded database fails closed before writing and leaves every table unchanged; concurrent seed runs are serialized by a SQLite file lock (`<db>.lock.db`).
+This creates a sample board (`Sprint 24`), 10 tasks across domains, and 2 agents. It writes them to `packages/api/orcy-dev.db`, the same canonical development database `pnpm dev` / `pnpm dev:api` opens (resolved as an absolute repo-anchored path via `scripts/dev-db-path.mjs`; a legacy root `orcy-dev.db` is written with `VACUUM INTO` to a temporary sibling file and atomically linked into canonical only after completion when canonical is absent). A second run against an already-seeded database fails closed before writing and leaves every table unchanged; concurrent seed runs are serialized by a SQLite file lock (`<db>.lock.db`).
 
 ---
 

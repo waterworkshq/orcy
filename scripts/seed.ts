@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
 import { initDb, getDb } from "../packages/api/src/db/index.js";
 import { agents } from "../packages/api/src/db/schema/agent.js";
 import { habitats } from "../packages/api/src/db/schema/habitat.js";
@@ -17,11 +17,12 @@ async function seed() {
     throw new Error("DB_PATH must not be empty (unset it to seed the canonical development database).");
   }
   const dbPath = explicitDbPath ?? canonicalDevDbPath;
+  const absDbPath = resolve(dbPath);
   if (explicitDbPath && !existsSync(dirname(dbPath))) {
     throw new Error(`database directory does not exist: ${dirname(dbPath)}`);
   }
-  await withDevDbLock(dbPath, async () => {
-    if (dbPath === canonicalDevDbPath && !explicitDbPath) migrateLegacyDevDb();
+  await withDevDbLock(absDbPath, async () => {
+    if (absDbPath === canonicalDevDbPath) migrateLegacyDevDb();
     await initDb(dbPath);
     const db = getDb();
     console.log(`Using database: ${dbPath}`);
