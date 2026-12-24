@@ -37,11 +37,11 @@ Remote posture requires `JWT_SECRET` (strong, not a known weak value) and `ORCY_
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `DB_PATH` | `~/.orcy/orcy.db` (`getDefaultDbPath()`) | SQLite database file path; development scripts set `./orcy-dev.db`. SQLite via `better-sqlite3` is the shipped database; the dialect helper PostgreSQL branch is a seam with no driver and `setDriver('postgres')` is not a supported setup |
+| `DB_PATH` | `~/.orcy/orcy.db` (`getDefaultDbPath()`) | SQLite database file path; development scripts resolve the repo-anchored canonical path `packages/api/orcy-dev.db` via `scripts/dev-db-path.mjs`. SQLite via `better-sqlite3` is the shipped database; the dialect helper PostgreSQL branch is a seam with no driver and `setDriver('postgres')` is not a supported setup |
 
-A relative `DB_PATH` is resolved against the working directory of the process that opens the database, and the development scripts run in two: `pnpm dev` and `pnpm dev:api` run the API from `packages/api`, so the development API's database is `packages/api/orcy-dev.db`; `pnpm db:seed` runs from the repository root and writes `orcy-dev.db` there, a different file the development API does not read.
+A relative `DB_PATH` is resolved against the working directory of the process that opens the database. All development scripts share one canonical absolute path anchored to the repository root: `packages/api/orcy-dev.db`, computed by `scripts/dev-db-path.mjs` from its own location, so `pnpm dev`, `pnpm dev:api`, `pnpm db:seed` and the `@orcy/api` `db:seed` script agree regardless of the caller's working directory. An explicit `DB_PATH` still overrides the default and is resolved against the opening process's working directory. Existing legacy data at the repository root `orcy-dev.db` is moved to the canonical path only when the canonical file is absent; if both files exist, the canonical file is kept untouched and the legacy root file is left in place with a notice naming it as an unused leftover.
 
-`db:reset-password` is the exception: unlike `dev`, `dev:api` and `db:seed`, it sets no `DB_PATH`, so run from a development checkout it opens the installed default, `~/.orcy/orcy.db` (creating it if absent). To reach another database, set `DB_PATH` explicitly for that one command, for example `DB_PATH=packages/api/orcy-dev.db` for the development API's database.
+`db:reset-password` is the exception: unlike `dev`, `dev:api` and `db:seed`, it does not target the development database, so run from a development checkout it opens the installed default, `~/.orcy/orcy.db` (creating it if absent). To reach another database, set `DB_PATH` explicitly for that one command, for example `DB_PATH=packages/api/orcy-dev.db` for the development database.
 
 ### File Storage & Uploads
 
@@ -158,7 +158,7 @@ For Jira API tokens, users can create a token at <https://id.atlassian.com/manag
 | Rate limit defaults | 60/min agent, 500/min human, 60/min unauthenticated fallback; per-agent override via `rateLimitPerMinute` DB column | `packages/api/src/middleware/rateLimit.ts`, installed on selected scopes via `packages/api/src/httpApp.ts` |
 | Stale task threshold | 30 minutes | `releaseStaleTasks(30)` in `packages/api/src/services/scheduler.ts` |
 | Stale check interval | 60 seconds | `startAllSchedulers` in `packages/api/src/services/scheduler.ts` |
-| Database file | `~/.orcy/orcy.db` | `getDefaultDbPath()` under `ORCY_HOME`; development scripts set `DB_PATH=./orcy-dev.db` |
+| Database file | `~/.orcy/orcy.db` | `getDefaultDbPath()` under `ORCY_HOME`; development scripts resolve the repo-anchored canonical path `packages/api/orcy-dev.db` via `scripts/dev-db-path.mjs` |
 | Database driver | `better-sqlite3` | SQLite is the shipped database; the dialect helper PostgreSQL branch is a seam with no driver |
 | bcrypt rounds | 10 | Hardcoded in `src/routes/auth.ts` |
 | JWT algorithm | HS256 | Hardcoded in `src/middleware/auth.ts` |

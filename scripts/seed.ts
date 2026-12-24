@@ -1,18 +1,38 @@
 import { initDb, getDb } from "../packages/api/src/db/index.js";
+import { agents } from "../packages/api/src/db/schema/agent.js";
 import { createHabitat } from "../packages/api/src/services/habitatService.js";
 import { createMission } from "../packages/api/src/services/missionService.js";
 import { createTask } from "../packages/api/src/services/taskService.js";
 import { createAgent } from "../packages/api/src/services/agentService.js";
+import { applyDevDbMigrationDisposition, canonicalDevDbPath } from "./dev-db-path.mjs";
 
 async function seed() {
-  const dbPath = process.env.DB_PATH;
-  if (!dbPath) {
-    console.error("ERROR: DB_PATH must be set to prevent accidental production DB overwrite.");
-    console.error("Usage: DB_PATH=/path/to/test.db tsx scripts/seed.ts");
+  // Explicit DB_PATH always wins (tests and one-off databases); unset defaults to
+  // the repository-local development database, never the installed ~/.orcy/orcy.db.
+  const explicitDbPath = process.env.DB_PATH;
+  if (explicitDbPath === "") {
+    console.error("ERROR: DB_PATH must not be empty (unset it to seed the canonical development database).");
     process.exit(1);
   }
+  const dbPath = explicitDbPath ?? canonicalDevDbPath;
+  if (dbPath === canonicalDevDbPath) applyDevDbMigrationDisposition();
   await initDb(dbPath);
-  getDb();
+  const db = getDb();
+  console.log(`Using database: ${dbPath}`);
+
+  const seededAgents = db
+    .select({ name: agents.name })
+    .from(agents)
+    .all()
+    .map((row) => row.name)
+    .filter((name) => name === "claude-dev" || name === "codex-dev");
+  if (seededAgents.length > 0) {
+    console.error(
+      `ERROR: ${dbPath} already contains seeded agents (${[...new Set(seededAgents)].join(", ")}); ` +
+        "leaving database unchanged. Reset the development database first for a fresh seed.",
+    );
+    process.exit(1);
+  }
 
   const { habitat, columns } = createHabitat({
     name: "Sprint 24",

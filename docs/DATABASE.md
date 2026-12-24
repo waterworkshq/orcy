@@ -2,7 +2,7 @@
 
 Schema reference for the Orcy database.
 
-The API uses **Drizzle ORM** with **better-sqlite3** for production. A separate `sql.js` driver is used for test environments only. Data is persisted to the file named by `DB_PATH` when it is set, otherwise to `~/.orcy/orcy.db` — the installed default, created on first start. A relative `DB_PATH` is resolved against the working directory of the process that opens the database. The repository's development scripts all set `DB_PATH=./orcy-dev.db` and never touch the installed database, but that value lands in two files: `pnpm dev` and `pnpm dev:api` run the API from `packages/api`, so the development API's database is `packages/api/orcy-dev.db`, while `pnpm db:seed` runs from the repository root and writes `orcy-dev.db` there, a different file the development API does not read.
+The API uses **Drizzle ORM** with **better-sqlite3** for production. A separate `sql.js` driver is used for test environments only. Data is persisted to the file named by `DB_PATH` when it is set, otherwise to `~/.orcy/orcy.db` — the installed default, created on first start. A relative `DB_PATH` is resolved against the working directory of the process that opens the database. The repository's development scripts share one canonical development database at `packages/api/orcy-dev.db`, resolved as an absolute path anchored to the repository root by `scripts/dev-db-path.mjs` regardless of the caller's working directory, and never touch the installed database. Existing developer data is preserved without clobbering: if the canonical file is missing and a legacy root `orcy-dev.db` exists (with any `-wal`/`-shm` sidecars), the legacy file is moved to the canonical path; if both exist, the canonical file is kept untouched, the legacy root file is left in place, and a one-line notice names it as an unused leftover; if neither exists, the canonical file is created on first use. `pnpm db:seed` seeds the same canonical database and refuses a second run before writing when the seeded agents already exist, leaving every table unchanged.
 
 **Key characteristics:**
 
@@ -2675,7 +2675,7 @@ WHERE actor_type = 'human' AND actor_id <> 'unknown';
 ### Inspecting the Database
 
 ```bash
-# Using sqlite3 CLI on the development API's database (what `pnpm dev` opens);
+# Using sqlite3 CLI on the canonical development database (shared by `pnpm dev`, `pnpm dev:api` and `pnpm db:seed`);
 # an installed instance keeps its database at ~/.orcy/orcy.db, or at $DB_PATH
 sqlite3 packages/api/orcy-dev.db ".tables"
 sqlite3 packages/api/orcy-dev.db ".schema tasks"
@@ -2687,7 +2687,7 @@ npx drizzle-kit studio
 
 ### Resetting the Database
 
-The reset below targets the development API's database, the file `pnpm dev` opens. Stop the foreground development process with Ctrl-C in the terminal running `pnpm dev` (or `pnpm dev:api`) first.
+The reset below targets the canonical development database `packages/api/orcy-dev.db`, shared by `pnpm dev`, `pnpm dev:api` and `pnpm db:seed`. Stop the foreground development process with Ctrl-C in the terminal running `pnpm dev` (or `pnpm dev:api`) first.
 
 **Warning — whole-database data loss.** Deleting the database destroys the entire database and all of its data. A new empty database is created on the next start.
 
@@ -2696,6 +2696,8 @@ rm -f packages/api/orcy-dev.db packages/api/orcy-dev.db-wal packages/api/orcy-de
 # Start the API — a new empty database is created automatically
 corepack pnpm dev
 ```
+
+After resetting, `corepack pnpm db:seed` repopulates this same canonical database; a second run against an already-seeded database exits non-zero before writing and leaves every table unchanged.
 
 For an installed instance, stop the API first (`orcy serve stop` for a detached `orcy serve` process (Ctrl-C in its terminal for a foreground one), or `systemctl --user stop orcy-api`), then delete `~/.orcy/orcy.db` together with `~/.orcy/orcy.db-wal` and `~/.orcy/orcy.db-shm` — or, when `DB_PATH` is configured, the file at `DB_PATH` together with its exact `-wal` and `-shm` sidecars. The same whole-database data-loss warning applies. Restart with `orcy serve start` or `systemctl --user start orcy-api`. For production deployments, follow [DEPLOYMENT.md](./DEPLOYMENT.md) instead.
 
