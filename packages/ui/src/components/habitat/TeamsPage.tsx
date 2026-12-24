@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { api } from '../../api/index.js';
 import { Button } from '../ui/Button.js';
+import { ConfirmDialog } from '../ui/ConfirmDialog.js';
 import { notify } from '../../lib/toast.js';
 import { useOrganizations, useOrganizationTeams, useTeamMembers } from '../../lib/useHabitatData.js';
 import { queryKeys } from '../../lib/queryKeys.js';
@@ -85,6 +86,9 @@ export function TeamsPage() {
   const [teamSlug, setTeamSlug] = useState('');
   const [memberUserId, setMemberUserId] = useState('');
   const [memberRole, setMemberRole] = useState<'owner' | 'admin' | 'member'>('member');
+
+  const [teamPendingDelete, setTeamPendingDelete] = useState<Team | null>(null);
+  const [isDeletingTeam, setIsDeletingTeam] = useState(false);
 
   const orgId = selectedOrg?.id;
   const teamId = selectedTeam?.id;
@@ -186,7 +190,7 @@ export function TeamsPage() {
     }
   }
 
-  async function handleDeleteTeam(targetTeamId: string) {
+  async function handleDeleteTeam(targetTeamId: string): Promise<boolean> {
     try {
       await api.teams.delete(targetTeamId);
       await qc.invalidateQueries({ queryKey: queryKeys.organizations.teams(selectedOrg?.id ?? '') });
@@ -194,8 +198,22 @@ export function TeamsPage() {
         setSelectedTeam(null);
       }
       notify.success('Team deleted');
+      return true;
     } catch (err) {
       notify.error((err as Error).message);
+      return false;
+    }
+  }
+
+  async function confirmDeleteTeam() {
+    const target = teamPendingDelete;
+    if (!target || isDeletingTeam) return;
+    setIsDeletingTeam(true);
+    try {
+      const ok = await handleDeleteTeam(target.id);
+      if (ok) setTeamPendingDelete(null);
+    } finally {
+      setIsDeletingTeam(false);
     }
   }
 
@@ -334,7 +352,8 @@ export function TeamsPage() {
                             </button>
                             <button
                               type="button"
-                              onClick={() => handleDeleteTeam(team.id)}
+                              aria-label={`Delete team ${team.name}`}
+                              onClick={() => setTeamPendingDelete(team)}
                               className="rounded-md p-1 text-muted-foreground hover:text-destructive"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
@@ -581,6 +600,17 @@ export function TeamsPage() {
             </div>
           </div>
         )}
+
+        <ConfirmDialog
+          open={teamPendingDelete !== null}
+          onConfirm={() => { void confirmDeleteTeam(); }}
+          onCancel={() => { if (!isDeletingTeam) setTeamPendingDelete(null); }}
+          title={`Delete team ${teamPendingDelete?.name ?? ''}?`}
+          description={`${teamPendingDelete?.name ?? ''} will be permanently deleted: its memberships are removed, its governance and grants are revoked, and surviving descendant habitats are re-enrolled under fresh custody. This cannot be undone.`}
+          confirmLabel="Delete"
+          cancelLabel="Cancel"
+          variant="danger"
+        />
       </div>
     </div>
   );
