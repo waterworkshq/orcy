@@ -137,3 +137,54 @@ describe.each(["/api/v1", "/api"])("Mission lifecycle access on %s", (prefix) =>
     expect(response.json()).toMatchObject({ code: "NOT_FOUND", error: "Mission not found" });
   });
 });
+
+describe.each(["/api/v1", "/api"])("Mission list isArchived vocabulary on %s", (prefix) => {
+  let activeId: string;
+  let archivedId: string;
+
+  beforeAll(() => {
+    const active = createMission({ habitatId: teamHabitatId, title: "List Active", priority: "high", createdBy: memberId });
+    const archived = createMission({ habitatId: teamHabitatId, title: "List Archived", priority: "low", createdBy: memberId });
+    expect(updateMission(archived.id, { isArchived: true }).success).toBe(true);
+    expect(getMissionById(archived.id)?.isArchived).toBe(true);
+    activeId = active.id;
+    archivedId = archived.id;
+  });
+
+  const list = (qs: string) =>
+    app.inject({ method: "GET", url: `${prefix}/habitats/${teamHabitatId}/missions${qs}`, headers: credentials.member });
+  const ids = (body: unknown) => (body as { missions: { id: string }[] }).missions.map((m) => m.id);
+
+  it.each([
+    ["?isArchived=true", "archived"],
+    ["?isArchived=false", "active"],
+    ["", "active"],
+  ] as const)("canonical %s returns the %s mission", async (qs, which) => {
+    const res = await list(qs);
+    expect(res.statusCode).toBe(200);
+    const got = ids(res.json());
+    expect(got).toContain(which === "archived" ? archivedId : activeId);
+    expect(got).not.toContain(which === "archived" ? activeId : archivedId);
+  });
+
+  it.each(["yes", "TRUE", "1", "", "true&isArchived=false", "true&isArchived=true"])(
+    "rejects noncanonical isArchived=%s with 400 VALIDATION_ERROR",
+    async (value) => {
+      const res = await list(`?isArchived=${value}`);
+      expect(res.statusCode).toBe(400);
+      expect(res.json()).toMatchObject({ code: "VALIDATION_ERROR" });
+    },
+  );
+
+  it("leaves other filters unchanged", async () => {
+    const activeRes = await list("?isArchived=false&status=not_started&priority=high&limit=5&offset=0");
+    expect(activeRes.statusCode).toBe(200);
+    expect(ids(activeRes.json())).toContain(activeId);
+    expect(ids(activeRes.json())).not.toContain(archivedId);
+
+    const archivedRes = await list("?isArchived=true&priority=low&limit=5&offset=0");
+    expect(archivedRes.statusCode).toBe(200);
+    expect(ids(archivedRes.json())).toContain(archivedId);
+    expect(ids(archivedRes.json())).not.toContain(activeId);
+  });
+});

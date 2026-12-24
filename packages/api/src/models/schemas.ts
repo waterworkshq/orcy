@@ -77,8 +77,7 @@ export const missionQuerySchema = z.object({
   status: z.enum(["not_started", "in_progress", "review", "done", "failed"]).optional(),
   priority: z.enum(["low", "medium", "high", "critical"]).optional(),
   isArchived: z
-    .string()
-    .optional()
+    .enum(["true", "false"])
     .default("false")
     .transform((v) => v === "true"),
   limit: z.coerce.number().int().min(1).max(100).default(20),
