@@ -404,10 +404,14 @@ request. For external PRs it is part of the required pre-merge verification;
 for owner direct `main` pushes it remains post-push verification.
 
 **Branch ruleset and merges.** The active ruleset on `main` blocks branch
-deletion and non-fast-forward (`--force`) pushes. External PRs must satisfy the
-approval, CI, freshness, and conversation-resolution requirements above. Only
-the owner's GitHub user has an always-on bypass, preserving direct pushes and
-releases.
+deletion and non-fast-forward (`--force`) pushes. Pull requests into `main`
+need one approving review, all review threads resolved, and the status checks
+required by the `protect main` ruleset, including the exact-floor jobs
+`Production migration gate (Node 24.24.0)` and
+`Production migration gate (Node 26.15.0)`; the `protect main` ruleset is the
+authoritative list of required checks. External PRs must also satisfy the
+freshness requirements above. Only the owner's GitHub user has an always-on
+bypass, preserving direct pushes and releases.
 
 The owner may override CI only for a demonstrated flake or infrastructure
 failure after attempting a rerun; the reason must be recorded in the PR.

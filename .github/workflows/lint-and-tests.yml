@@ -1,8 +1,13 @@
 name: lint-and-tests
 
-# Issue #103: run lint and the main test suite in CI. Same posture as
-# production-migration — post-push verification for the solo workflow, not a
-# required status check; local prevention stays in the untracked
+# Issue #103: run lint and the main test suite in CI. Pull requests into
+# main need one approving review, all review threads resolved, and the
+# status checks required by the protect main ruleset — including the
+# exact-floor jobs Production migration gate (Node 24.24.0) and
+# Production migration gate (Node 26.15.0). The protect main ruleset is
+# authoritative for the full required list. The owner holds an always-on
+# bypass, so for owner direct main pushes this stays post-push
+# verification; local prevention stays in the untracked
 # .git/hooks/pre-push hook (see CONTRIBUTING.md).
 #
 # - lint: `pnpm lint` (oxlint over packages/*/src). Exits nonzero on errors
