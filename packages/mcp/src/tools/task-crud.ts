@@ -19,6 +19,7 @@ export const BOARD_UPDATE_TASK_TOOL: Tool = {
     "set subtaskCompleted=true/false to toggle completion, subtaskTitle to rename, " +
     "subtaskAssigneeId to reassign, subtaskOrder to reorder. " +
     "deleteSubtask=true to delete a subtask. " +
+    "Null contract: null is treated as omitted for status, executionToken, reviewNote, failureReason, artifacts, subtaskId and subtaskCompleted; null explicitly clears requiredDomain and estimatedMinutes ([] clears requiredCapabilities); null is invalid for title, description, priority, version, requiredCapabilities and result, refused before any request. A request that would change nothing is refused with Nothing was updated. " +
     "Supports optimistic locking — include version from your last read to prevent lost updates.",
   inputSchema: {
     type: "object",
@@ -29,56 +30,63 @@ export const BOARD_UPDATE_TASK_TOOL: Tool = {
       },
       title: {
         type: "string",
-        description: "Updated task title (clear, actionable imperative)",
+        description:
+          "Updated task title (clear, actionable imperative). Null is invalid and refused before any request; omit to leave unchanged.",
         minLength: 1,
         maxLength: 200,
       },
       description: {
         type: "string",
-        description: "Updated detailed description",
+        description:
+          "Updated detailed description. Null is invalid and refused before any request; omit to leave unchanged.",
         maxLength: 5000,
       },
       priority: {
         type: "string",
         enum: [...PRIORITY_LEVELS],
-        description: "Updated priority",
+        description:
+          "Updated priority. Null is invalid and refused before any request; omit to leave unchanged.",
       },
       requiredDomain: {
         type: "string",
-        description: "Required agent domain (e.g., frontend, backend, devops)",
+        description:
+          "Required agent domain (e.g., frontend, backend, devops). Null explicitly clears it; omit to leave unchanged.",
       },
       requiredCapabilities: {
         type: "array",
         items: { type: "string" },
-        description: 'Required agent capabilities (e.g., ["typescript", "react"])',
+        description:
+          'Required agent capabilities (e.g., ["typescript", "react"]). [] explicitly clears them, null is invalid and refused before any request, and omitting leaves them unchanged.',
       },
       version: {
         type: "number",
         description:
-          "Expected version for optimistic locking. If the task has been modified since you last read it, the update will fail.",
+          "Expected version for optimistic locking. If the task has been modified since you last read it, the update will fail. Null is invalid and refused before any request; a version alone counts as no change.",
       },
       estimatedMinutes: {
         type: "number",
-        description: "Optional estimated time to complete the task in minutes",
+        description:
+          "Optional estimated time to complete the task in minutes. Null explicitly clears it; omit to leave unchanged.",
       },
       status: {
         type: "string",
         enum: [...TASK_UPDATE_STATUSES],
         description:
-          'Transition task status. Use "in_progress" after claiming. "submitted" to submit work for review. "approved" to approve a submitted task. "done" to mark an approved task as done. "failed" when the task cannot be completed.',
+          'Transition task status. Use "in_progress" after claiming. "submitted" to submit work for review. "approved" to approve a submitted task. "done" to mark an approved task as done. "failed" when the task cannot be completed. Null is treated as omitted.',
       },
       failureReason: {
         type: "string",
         description:
-          'Required when status="failed". Describes why the task could not be completed.',
+          'Required when status="failed". Describes why the task could not be completed. Null is treated as omitted.',
       },
       result: {
         type: "string",
-        description: 'Summary of what was accomplished. Used with status="submitted".',
+        description:
+          'Summary of what was accomplished. Used with status="submitted". Null is invalid and refused before any request.',
       },
       reviewNote: {
         type: "string",
-        description: 'Review note when status="done".',
+        description: 'Review note when status="done". Null is treated as omitted.',
       },
       subtaskId: {
         type: "string",
@@ -115,6 +123,99 @@ export const BOARD_UPDATE_TASK_TOOL: Tool = {
 };
 
 type SubtaskPatch = Parameters<KanbanApiClient["updateSubtask"]>[2];
+type TaskPatch = Parameters<KanbanApiClient["updateTask"]>[1];
+
+/**
+ * Task-level update inputs: one null policy per field, applied once before
+ * any client call. `omitted` ignores null like undefined, `clear` forwards an
+ * explicit null as a change, and `invalid` refuses null before any request.
+ * `is` validates a non-null value against what the field can store.
+ */
+const TASK_INPUTS = {
+  title: { null: "invalid", accepted: "a string", is: (v: unknown) => typeof v === "string" },
+  description: { null: "invalid", accepted: "a string", is: (v: unknown) => typeof v === "string" },
+  priority: {
+    null: "invalid",
+    accepted: `one of ${PRIORITY_LEVELS.join(", ")}`,
+    is: (v: unknown) =>
+      typeof v === "string" && (PRIORITY_LEVELS as readonly string[]).includes(v),
+  },
+  requiredDomain: {
+    null: "clear",
+    accepted: "a string or null (null clears it)",
+    is: (v: unknown) => typeof v === "string",
+  },
+  requiredCapabilities: {
+    null: "invalid",
+    accepted: "an array of strings (use [] to clear)",
+    is: (v: unknown) =>
+      Array.isArray(v) && v.every((capability) => typeof capability === "string"),
+  },
+  version: { null: "invalid", accepted: "a number", is: (v: unknown) => typeof v === "number" },
+  estimatedMinutes: {
+    null: "clear",
+    accepted: "a number or null (null clears it)",
+    is: (v: unknown) => typeof v === "number",
+  },
+  result: { null: "invalid", accepted: "a string", is: (v: unknown) => typeof v === "string" },
+  reviewNote: { null: "omitted", accepted: "a string", is: (v: unknown) => typeof v === "string" },
+  failureReason: {
+    null: "omitted",
+    accepted: "a string",
+    is: (v: unknown) => typeof v === "string",
+  },
+  executionToken: {
+    null: "omitted",
+    accepted: "a string",
+    is: (v: unknown) => typeof v === "string",
+  },
+} as const;
+type TaskInput = keyof typeof TASK_INPUTS;
+const TASK_INPUT_NAMES = Object.keys(TASK_INPUTS) as TaskInput[];
+
+/**
+ * Classifies each Task-level update input exactly once, before any client
+ * call, as omitted, an effective Task change (present value or explicit
+ * clear), or invalid. Every later check — status composition, status-bound
+ * ownership, the no-change refusal and the forwarded Task request — reads
+ * this one view. `version` is forwarded only alongside an effective metadata
+ * change and never counts as one by itself.
+ */
+function classifyTaskInputs(args: Record<string, unknown>): {
+  invalid: { field: TaskInput; accepted: string } | undefined;
+  patch: TaskPatch;
+  version: number | undefined;
+  statusBound: { result?: string; reviewNote?: string; failureReason?: string };
+  executionToken: string | undefined;
+} {
+  const patch: Record<string, unknown> = {};
+  const statusBound: { result?: string; reviewNote?: string; failureReason?: string } = {};
+  let version: number | undefined;
+  let executionToken: string | undefined;
+  for (const name of TASK_INPUT_NAMES) {
+    const value = args[name];
+    if (value === undefined) continue;
+    const policy = TASK_INPUTS[name];
+    if (value === null) {
+      if (policy.null === "omitted") continue;
+      if (policy.null === "invalid") return { invalid: { field: name, accepted: policy.accepted }, patch: {}, version: undefined, statusBound: {}, executionToken: undefined };
+    } else if (!policy.is(value)) {
+      return { invalid: { field: name, accepted: policy.accepted }, patch: {}, version: undefined, statusBound: {}, executionToken: undefined };
+    }
+    if (name === "version") version = value as number;
+    else if (name === "executionToken") executionToken = value as string;
+    else if (name === "result" || name === "reviewNote" || name === "failureReason") {
+      statusBound[name] = value as string;
+    } else patch[name] = value;
+  }
+  return {
+    invalid: undefined,
+    patch: patch as TaskPatch,
+    version,
+    statusBound,
+    executionToken,
+  };
+}
 
 /** One raw Subtask operation input: the values its refusal names, and the types that are that operation. */
 const SUBTASK_OPERATIONS = {
@@ -220,24 +321,33 @@ export async function habitatUpdateTask(
       `Invalid status ${JSON.stringify(args.status)}. Valid status transitions: ${TASK_UPDATE_STATUSES.join(", ")}.`,
     );
   }
+  const status = args.status === null ? undefined : args.status;
+  const classified = classifyTaskInputs(args as Record<string, unknown>);
+  if (classified.invalid) {
+    const { field, accepted } = classified.invalid;
+    throw new Error(
+      `${field} must be ${accepted}. Nothing was updated; resend with ${field} as ${accepted}, or omit it.`,
+    );
+  }
+
   const STATUS_BOUND_FIELDS = [
     { field: "result", status: "submitted", action: "submit" },
     { field: "reviewNote", status: "done", action: "complete" },
     { field: "failureReason", status: "failed", action: "fail" },
   ] as const;
-  const unconsumedFields = STATUS_BOUND_FIELDS.filter(({ field, status }) => {
-    const value: unknown = args[field];
-    return value !== undefined && value !== null && args.status !== status;
+  const unconsumedFields = STATUS_BOUND_FIELDS.filter(({ field, status: ownerStatus }) => {
+    const value = classified.statusBound[field];
+    return value !== undefined && status !== ownerStatus;
   });
   if (unconsumedFields.length === 1) {
-    const { field, status, action } = unconsumedFields[0];
+    const { field, status: ownerStatus, action } = unconsumedFields[0];
     throw new Error(
-      `Cannot supply ${field} unless status is "${status}"; send it with status: "${status}" or action=${action}.`,
+      `Cannot supply ${field} unless status is "${ownerStatus}"; send it with status: "${ownerStatus}" or action=${action}.`,
     );
   }
   if (unconsumedFields.length > 1) {
     const owners = unconsumedFields
-      .map(({ field, status, action }) => `${field} only with status "${status}" (action=${action})`)
+      .map(({ field, status: ownerStatus, action }) => `${field} only with status "${ownerStatus}" (action=${action})`)
       .join(" and ");
     throw new Error(
       `Cannot supply ${unconsumedFields.map(({ field }) => field).join(", ")} together; ${owners}. Send only the field your chosen transition consumes.`,
@@ -255,10 +365,16 @@ export async function habitatUpdateTask(
     );
   }
 
+  // A Subtask ID names a target only as a nonblank string. Any other value —
+  // missing, null, blank, not a string — is no target: it never causes a
+  // Subtask request and counts as omitted for the Task request.
+  const target =
+    typeof args.subtaskId === "string" && args.subtaskId.trim() !== "" ? args.subtaskId : undefined;
+
   if (
-    args.subtaskId &&
-    Array.isArray(args.requiredCapabilities) &&
-    args.requiredCapabilities.length === 0
+    target !== undefined &&
+    Array.isArray(classified.patch.requiredCapabilities) &&
+    classified.patch.requiredCapabilities.length === 0
   ) {
     throw new Error(
       "Cannot combine an empty requiredCapabilities clear with a Subtask operation; send the Task clear and the Subtask changes as separate update calls.",
@@ -267,12 +383,12 @@ export async function habitatUpdateTask(
 
   const STATUS_HANDLERS = {
     in_progress: async () => {
-      const result = await client.startTask(args.taskId, args.executionToken ?? null);
+      const result = await client.startTask(args.taskId, classified.executionToken ?? null);
       const enrichedTask = await enrichTaskWithOptionalAgentName(client, result.task);
       return { success: true, task: enrichedTask };
     },
     submitted: async () => {
-      await client.submitTask(args.taskId, args.result ?? "", [], args.executionToken ?? null);
+      await client.submitTask(args.taskId, classified.statusBound.result ?? "", [], classified.executionToken ?? null);
       return { success: true };
     },
     approved: async () => {
@@ -285,14 +401,14 @@ export async function habitatUpdateTask(
       return { success: true, task: enrichedTask };
     },
     done: async () => {
-      await client.completeTask(args.taskId, args.reviewNote, []);
+      await client.completeTask(args.taskId, classified.statusBound.reviewNote, []);
       return { success: true };
     },
     failed: async () => {
       const result = await client.failTask(
         args.taskId,
-        args.failureReason ?? "Task failed",
-        args.executionToken ?? null,
+        classified.statusBound.failureReason ?? "Task failed",
+        classified.executionToken ?? null,
       );
       const enrichedTask = await enrichTaskWithAgentName(client, result.task);
       return { success: true, task: enrichedTask };
@@ -302,46 +418,20 @@ export async function habitatUpdateTask(
     () => Promise<{ success: true; task?: any } | { success: true }>
   >;
 
-  const hasTaskLevelFields =
-    args.title !== undefined ||
-    args.description !== undefined ||
-    args.priority !== undefined ||
-    args.requiredDomain !== undefined ||
-    (args.requiredCapabilities !== undefined && args.requiredCapabilities.length > 0) ||
-    args.estimatedMinutes !== undefined ||
-    args.version !== undefined;
-  // A Subtask ID names a target only as a nonblank string. Any other value —
-  // missing, null, blank, not a string — is no target: it never causes a
-  // Subtask request and counts as omitted for the Task request.
-  const target =
-    typeof args.subtaskId === "string" && args.subtaskId.trim() !== "" ? args.subtaskId : undefined;
-  // The inputs whose values reach the Task request.
-  const updatesTask = hasTaskLevelFields || args.requiredCapabilities !== undefined;
-  // The other advertised update inputs never reach it: a status and the
-  // status-bound fields go to their own endpoints, and a null is absent. As
-  // the whole request, with no target, they keep main's answer — an empty
-  // Task request whose fate is #1097's. Beside a target they add no request,
-  // as on main, whether an operation was applied or the target is bare.
-  const looseInputs =
-    target === undefined &&
-    (args.status !== undefined ||
-      args.executionToken !== undefined ||
-      args.result !== undefined ||
-      args.reviewNote !== undefined ||
-      args.failureReason !== undefined ||
-      args.subtaskCompleted !== undefined);
-  const sendsTask = updatesTask || looseInputs;
+  const hasTaskMetadataChange = Object.keys(classified.patch).length > 0;
+  // Present Task metadata (including an explicit clear), version, or a
+  // Subtask target/operation share no call with a status transition.
+  const hasPresentTaskInput = hasTaskMetadataChange || classified.version !== undefined;
+  const hasPresentSubtaskInput = target !== undefined || applied.length > 0;
 
-  if (args.status !== undefined && args.status !== null) {
-    // A Subtask input shares no call with a status — a target, or an
-    // operation, with or without one. The refusal names the combination.
-    if (updatesTask || args.subtaskId !== undefined || applied.length > 0) {
+  if (status !== undefined) {
+    if (hasPresentTaskInput || hasPresentSubtaskInput) {
       throw new Error(
         "Cannot combine status with Task metadata, version, or Subtask fields; send the status transition and the other changes as separate update calls.",
       );
     }
     // Sound: the early guard admits only TASK_UPDATE_STATUSES members.
-    return STATUS_HANDLERS[args.status as (typeof TASK_UPDATE_STATUSES)[number]]();
+    return STATUS_HANDLERS[status as (typeof TASK_UPDATE_STATUSES)[number]]();
   }
 
   if (applied.length > 0) {
@@ -367,26 +457,23 @@ export async function habitatUpdateTask(
     else await client.updateSubtask(args.taskId, target, subtaskPatch(args));
   }
 
-  // This contract refuses only a request that would send nothing: a bare
-  // Subtask ID, a false or null delete flag alone, or an all-absent request.
-  // On main each sent an empty update that churned a version and published an
-  // empty event.
-  if (applied.length === 0 && !sendsTask) {
+  // A request with no effective change is refused before any client call:
+  // a version alone, a bare Subtask ID, a false or null delete flag, an
+  // omitted/null-only request, or any combination of those. Only a real
+  // status transition, present Task metadata (including an explicit clear),
+  // or a Subtask operation counts.
+  if (!hasTaskMetadataChange) {
+    if (applied.length > 0) return { success: true };
     throw new Error(
       "Nothing was updated: send Task metadata, a status transition, or a Subtask operation with its subtaskId.",
     );
   }
-  if (!sendsTask) return { success: true };
 
-  const result = await client.updateTask(args.taskId, {
-    title: args.title,
-    description: args.description,
-    priority: args.priority,
-    requiredDomain: args.requiredDomain,
-    requiredCapabilities: args.requiredCapabilities,
-    version: args.version,
-    estimatedMinutes: args.estimatedMinutes,
-  });
+  const taskRequest: TaskPatch = {
+    ...classified.patch,
+    ...(classified.version !== undefined && { version: classified.version }),
+  };
+  const result = await client.updateTask(args.taskId, taskRequest);
   const enrichedTask = await enrichTaskWithOptionalAgentName(client, result.task);
   return { success: true, task: enrichedTask };
 }

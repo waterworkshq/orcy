@@ -11,19 +11,27 @@ const require = createRequire(import.meta.url);
 let api: Server;
 let client: Client;
 const requests: string[] = [];
+const writeBodies: Array<{ method: string; url: string; body: unknown }> = [];
 
 beforeAll(async () => {
   api = createServer((request, response) => {
-    requests.push(`${request.method} ${request.url}`);
-    // One Task id answers a write with a body that is not JSON.
-    if (request.url === "/api/tasks/unreadable") {
-      response.writeHead(200, { "content-type": "text/html" }).end("BODY-MARK<html></html>");
-      return;
-    }
-    response.setHeader("content-type", "application/json");
-    response.end(JSON.stringify(request.method === "PATCH"
-      ? { task: { id: "healthy", title: "renamed" } }
-      : { habitats: [{ id: "wire-habitat", name: "Wire", description: "Dispatch control" }] }));
+    let raw = "";
+    request.on("data", (chunk) => { raw += chunk; });
+    request.on("end", () => {
+      requests.push(`${request.method} ${request.url}`);
+      if (request.method !== "GET" && raw) {
+        writeBodies.push({ method: request.method!, url: request.url!, body: JSON.parse(raw) });
+      }
+      // One Task id answers a write with a body that is not JSON.
+      if (request.url === "/api/tasks/unreadable") {
+        response.writeHead(200, { "content-type": "text/html" }).end("BODY-MARK<html></html>");
+        return;
+      }
+      response.setHeader("content-type", "application/json");
+      response.end(JSON.stringify(request.method === "PATCH"
+        ? { task: { id: "healthy", title: "renamed" } }
+        : { habitats: [{ id: "wire-habitat", name: "Wire", description: "Dispatch control" }] }));
+    });
   });
   await new Promise<void>((resolve) => api.listen(0, "127.0.0.1", resolve));
   const address = api.address();
@@ -128,5 +136,44 @@ describe("MCP action admission over stdio", () => {
       content: [{ type: "text", text: JSON.stringify({ success: true, task: { id: "healthy", title: "renamed", assignedAgentName: null } }, null, 2) }],
     });
     expect(requests.slice(before)).toEqual(["PATCH /api/tasks/unreadable", "PATCH /api/tasks/healthy"]);
+  });
+
+  it("forwards only effective Task fields with explicit null clears, and sends no Task PATCH for a Subtask-only change", async () => {
+    const before = requests.length;
+    const beforeBodies = writeBodies.length;
+    const updated = await client.callTool({
+      name: "orcy_habitat_task",
+      arguments: {
+        action: "update",
+        taskId: "healthy",
+        title: "Renamed",
+        requiredDomain: null,
+        estimatedMinutes: null,
+        requiredCapabilities: ["typescript"],
+        status: null,
+        reviewNote: null,
+      },
+    });
+    expect(updated.isError).toBeUndefined();
+    expect(requests.slice(before)).toEqual(["PATCH /api/tasks/healthy"]);
+    expect(writeBodies.slice(beforeBodies)).toEqual([{
+      method: "PATCH",
+      url: "/api/tasks/healthy",
+      body: { title: "Renamed", requiredDomain: null, requiredCapabilities: ["typescript"], estimatedMinutes: null },
+    }]);
+
+    const subtaskBefore = requests.length;
+    const subtaskBodyBefore = writeBodies.length;
+    const subtaskOnly = await client.callTool({
+      name: "orcy_habitat_task",
+      arguments: {
+        action: "update", taskId: "healthy", subtaskId: "sub-1", subtaskCompleted: true, status: null, version: 5,
+      },
+    });
+    expect(subtaskOnly.isError).toBeUndefined();
+    expect(requests.slice(subtaskBefore)).toEqual(["PATCH /api/tasks/healthy/subtasks/sub-1"]);
+    expect(writeBodies.slice(subtaskBodyBefore)).toEqual([{
+      method: "PATCH", url: "/api/tasks/healthy/subtasks/sub-1", body: { completed: true },
+    }]);
   });
 });

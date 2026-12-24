@@ -677,13 +677,20 @@ describe("task dispatch update — status transitions", () => {
     expectNoClientCalls(client);
   });
 
-  it("treats null status-bound fields as absent on a status-free update", async () => {
+  it("treats null reviewNote and failureReason as absent on a status-free update, while null result is invalid", async () => {
     const client = createMockClient();
     client.updateTask.mockResolvedValue({ task: { id: "task-1", assignedAgentId: null } });
     const raw = await TASK_DISPATCH_HANDLER(client, {
-      action: "update", taskId: "task-1", title: "Renamed", result: null, reviewNote: null, failureReason: null,
+      action: "update", taskId: "task-1", title: "Renamed", reviewNote: null, failureReason: null,
     });
     expect(raw.isError).toBeUndefined();
+    expect(client.updateTask).toHaveBeenCalledTimes(1);
+
+    const invalid = await TASK_DISPATCH_HANDLER(client, {
+      action: "update", taskId: "task-1", title: "Renamed", result: null,
+    });
+    expect(invalid.isError).toBe(true);
+    expect(invalid.content[0].text).toContain("result must be a string. Nothing was updated");
     expect(client.updateTask).toHaveBeenCalledTimes(1);
   });
 
@@ -851,28 +858,16 @@ describe("task dispatch update — subtask operations", () => {
     await refusal(fields, "Nothing was updated", "Task metadata", "subtaskId");
   });
 
-  // An advertised update input alone keeps main's answer, whatever its value:
-  // whether it counts as a change is #1097's. The refusal above is
-  // for requests made only of the Subtask target and its raw inputs.
   it.each([
     { label: "a version alone", fields: { version: 3 } },
     { label: "a version beside a bare subtaskId", fields: { subtaskId: "sub-1", version: 3 } },
     { label: "a null completion alone", fields: { subtaskCompleted: null } },
     { label: "a null status alone", fields: { status: null } },
-  ])("keeps main's answer for $label: one Task request, no Subtask request", async ({ fields }) => {
-    const client = createMockClient();
-    client.updateTask.mockResolvedValue({ task: { id: "task-1", assignedAgentId: null } });
-    const raw = await TASK_DISPATCH_HANDLER(client, { action: "update", taskId: "task-1", ...fields });
-
-    expect(raw.isError).toBeUndefined();
-    expect(client.updateTask).toHaveBeenCalledTimes(1);
-    expect(client.updateSubtask).not.toHaveBeenCalled();
-    expect(client.deleteSubtask).not.toHaveBeenCalled();
+  ])("refuses $label with nothing updated and no client call", async ({ fields }) => {
+    await refusal(fields, "Nothing was updated");
   });
 
-  // The advertised update inputs the handler reads. Sent alone, each keeps
-  // main's answer: this contract's refusal is for requests made only of the
-  // Subtask target and its raw inputs, so it never reaches an advertised field.
+  // The advertised update inputs the handler reads.
   const ADVERTISED_UPDATE_INPUTS = [
     "title", "description", "priority", "requiredDomain", "requiredCapabilities", "estimatedMinutes",
     "version", "status", "failureReason", "result", "reviewNote", "executionToken", "subtaskCompleted",
@@ -882,12 +877,26 @@ describe("task dispatch update — subtask operations", () => {
     expect(Object.keys(TASK_DISPATCH_TOOL.inputSchema.properties ?? {})).toContain(name);
   });
 
-  it.each(ADVERTISED_UPDATE_INPUTS)("keeps main's answer for a null $name alone: never this contract's refusal", async ({ name }) => {
+  it.each([
+    ...["title", "description", "priority", "requiredCapabilities", "version", "result"].map((name) => ({ name, kind: "invalid" as const })),
+    ...["requiredDomain", "estimatedMinutes"].map((name) => ({ name, kind: "clear" as const })),
+    ...["status", "failureReason", "reviewNote", "executionToken", "subtaskCompleted"].map((name) => ({ name, kind: "omitted" as const })),
+  ])("classifies a null $name alone as $kind", async ({ name, kind }) => {
+    if (kind === "invalid") {
+      await refusal({ [name]: null }, `${name} must be`, "Nothing was updated");
+      return;
+    }
+    if (kind === "omitted") {
+      await refusal({ [name]: null }, "Nothing was updated");
+      return;
+    }
     const client = createMockClient();
     client.updateTask.mockResolvedValue({ task: { id: "task-1", assignedAgentId: null } });
     const raw = await TASK_DISPATCH_HANDLER(client, { action: "update", taskId: "task-1", [name]: null });
 
-    expect(raw.content[0].text).not.toContain("Nothing was updated");
+    expect(raw.isError).toBeUndefined();
+    expect(client.updateTask).toHaveBeenCalledTimes(1);
+    expect(client.updateTask.mock.calls).toStrictEqual([["task-1", { [name]: null }]]);
     expect(client.updateSubtask).not.toHaveBeenCalled();
     expect(client.deleteSubtask).not.toHaveBeenCalled();
   });
@@ -917,12 +926,11 @@ describe("task dispatch update — subtask operations", () => {
     expect(client.updateSubtask.mock.calls).toStrictEqual([["task-1", "sub-1", body]]);
   });
 
-  // Inputs that never reach the Task request. Alone they keep main's answer;
-  // beside a Subtask ID they add no request, as on main.
+  // Inputs that never reach the Task request. Beside an applied Subtask
+  // operation they add no request; alone they count as no change.
   const OFF_WIRE = [
     ["a null status", { status: null }],
     ["an execution token", { executionToken: "token" }],
-    ["a null result", { result: null }],
     ["a null review note", { reviewNote: null }],
     ["a null failure reason", { failureReason: null }],
     ["a null completion", { subtaskCompleted: null }],
@@ -945,9 +953,8 @@ describe("task dispatch update — subtask operations", () => {
 
   // A Subtask ID that is no target (null, empty, whitespace, not a string)
   // counts as omitted for the Task request, as it does for the target check.
-  // Beside an input that never reaches the Task wire the request is that input
-  // alone and keeps main's answer; only a well-formed bare ID is refused (the
-  // rows above).
+  // Beside an input that never reaches the Task wire, the whole request
+  // changes nothing and is refused without any client call.
   const NO_TARGET_ID = [
     ["null", null],
     ["empty", ""],
@@ -957,15 +964,8 @@ describe("task dispatch update — subtask operations", () => {
 
   it.each(
     NO_TARGET_ID.flatMap(([id, subtaskId]) => OFF_WIRE.map(([label, fields]) => ({ id, subtaskId, label, fields }))),
-  )("keeps main's answer for $label beside a $id subtaskId: one Task request, no Subtask request", async ({ subtaskId, fields }) => {
-    const client = createMockClient();
-    client.updateTask.mockResolvedValue({ task: { id: "task-1", assignedAgentId: null } });
-    const raw = await TASK_DISPATCH_HANDLER(client, { action: "update", taskId: "task-1", subtaskId, ...fields });
-
-    expect(raw.isError).toBeUndefined();
-    expect(client.updateTask).toHaveBeenCalledTimes(1);
-    expect(client.updateSubtask).not.toHaveBeenCalled();
-    expect(client.deleteSubtask).not.toHaveBeenCalled();
+  )("refuses $label beside a $id subtaskId: nothing is sent", async ({ subtaskId, fields }) => {
+    await refusal({ subtaskId, ...fields }, "Nothing was updated");
   });
 
   // A deletion shares its call with no other Subtask operation: the delete
@@ -1042,9 +1042,7 @@ describe("task dispatch update — subtask operations", () => {
 
     expect(raw.isError).toBeUndefined();
     expect(client.updateSubtask.mock.calls).toStrictEqual([["task-1", "sub-1", request]]);
-    expect(client.updateTask.mock.calls).toStrictEqual([
-      ["task-1", { title: "Renamed", description: undefined, priority: undefined, requiredDomain: undefined, requiredCapabilities: undefined, version: undefined, estimatedMinutes: undefined }],
-    ]);
+    expect(client.updateTask.mock.calls).toStrictEqual([["task-1", { title: "Renamed" }]]);
     expect(client.updateSubtask.mock.invocationCallOrder[0]).toBeLessThan(client.updateTask.mock.invocationCallOrder[0]!);
   });
 

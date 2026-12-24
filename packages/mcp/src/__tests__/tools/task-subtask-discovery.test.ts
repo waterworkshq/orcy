@@ -361,15 +361,7 @@ describe("update dispatch — completion forwarding (synthetic no-write client)"
     });
 
     expect(raw.isError).toBeUndefined();
-    expect(mock.updateTask).toHaveBeenCalledWith("task-1", {
-      title: "Renamed",
-      description: undefined,
-      priority: undefined,
-      requiredDomain: undefined,
-      requiredCapabilities: undefined,
-      version: 3,
-      estimatedMinutes: undefined,
-    });
+    expect(mock.updateTask).toHaveBeenCalledWith("task-1", { title: "Renamed", version: 3 });
     expect(mock.updateSubtask).not.toHaveBeenCalled();
   });
 });

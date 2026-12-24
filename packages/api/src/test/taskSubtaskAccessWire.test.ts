@@ -1325,27 +1325,17 @@ describe("served MCP update — raw Subtask operation contract (real stdio, real
     expect(pubsSince(eventsBefore).map(([, event]) => event.type)).toEqual(["task.updated"]);
   });
 
-  // An advertised input alone keeps main's answer: whether this
-  // empty Task update is a change is #1097's to rule, not this contract's.
-  it("keeps main's answer for a null completion alone: one Task request, no Subtask request", async () => {
-    const { owner, kid } = seed("null-completed-alone");
-    const version = taskRow(owner).version;
-    const eventsBefore = sseTotal();
-
-    const result = await update(owner, { subtaskCompleted: null });
-
-    expect(result.isError, toolText(result)).toBeFalsy();
-    expect(taskRow(owner).version).toBe(version + 1);
-    expect(childRow(kid.id)?.updatedAt).toBe(STAMP);
-    expect(pubsSince(eventsBefore).map(([, event]) => event.type)).toEqual(["task.updated"]);
+  it("refuses a null completion alone: no Task request, no version movement, no event", async () => {
+    await refused("null-completed-alone", () => ({ subtaskCompleted: null }), "Nothing was updated");
   });
 
-  // Inputs that never reach the Task request. Alone they keep main's answer;
-  // beside a Subtask ID they add no request, as on main.
+  // Inputs that never reach the Task request. Beside an applied operation
+  // they add no request; alone they count as no change.
   const OFF_WIRE = [
     ["null status", () => ({ status: null })],
     ["execution token", () => ({ executionToken: "token" })],
-    ["null result", () => ({ result: null })],
+    ["null review note", () => ({ reviewNote: null })],
+    ["null failure reason", () => ({ failureReason: null })],
   ] as const;
 
   it.each(OFF_WIRE.map(([label, fields]) => ({ label, fields })))("sends no Task request beside an applied operation for a $label: the Task version does not move", async ({ fields }) => {
@@ -1366,23 +1356,13 @@ describe("served MCP update — raw Subtask operation contract (real stdio, real
   });
 
   // A Subtask ID that is no target counts as omitted here as it does for the
-  // target check: the request is that input alone and keeps main's answer,
-  // whether that empty Task request is a change being #1097's to rule.
+  // target check; together with a null status nothing changes.
   it.each([
     ["null", null],
     ["empty", ""],
     ["whitespace", "  "],
-  ] as const)("keeps main's answer for a null status beside a %s subtaskId: one Task request, no Subtask request", async (_label, subtaskId) => {
-    const { owner, kid } = seed("off-wire-no-target");
-    const version = taskRow(owner).version;
-    const eventsBefore = sseTotal();
-
-    const result = await update(owner, { subtaskId, status: null });
-
-    expect(result.isError, toolText(result)).toBeFalsy();
-    expect(taskRow(owner).version).toBe(version + 1);
-    expect(childRow(kid.id)?.updatedAt).toBe(STAMP);
-    expect(pubsSince(eventsBefore).map(([, event]) => event.type)).toEqual(["task.updated"]);
+  ] as const)("refuses a null status beside a %s subtaskId: no Task request, no version movement, no event", async (_label, subtaskId) => {
+    await refused("off-wire-no-target", () => ({ subtaskId, status: null }), "Nothing was updated");
   });
 
   // A deletion shares its call with no other Subtask operation. Each operation
