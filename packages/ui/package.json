@@ -39,6 +39,7 @@
     "clsx": "^2.1.1",
     "cron-parser": "^5.10.7",
     "dagre": "^0.8.5",
+    "dompurify": "^3.5.2",
     "lowlight": "^3.3.0",
     "lucide-react": "^0.395.0",
     "react": "19.3.1",
