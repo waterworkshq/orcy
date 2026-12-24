@@ -146,6 +146,7 @@ All errors follow this JSON structure:
 | 409 | `CONFLICT` | State conflict (already claimed, version mismatch) |
 | 409 | `SCHEDULE_IN_USE_BY_CADENCE` | The schedule is the one a Habitat's wiki cadence runs on; turn the cadence off first (`DELETE /habitats/:habitatId/wiki/cadence`) |
 | 412 | `PRECONDITION_FAILED` | A conditional request for a UI asset (a file under `/app/` or the SPA fallback document) failed its `If-Match` or `If-Unmodified-Since` condition; the response is this JSON envelope, not the file |
+| 416 | `RANGE_NOT_SATISFIABLE` | A `Range` request for a UI asset (a file under `/app/` or the SPA fallback document) asked for a byte range the file cannot satisfy; the response is this JSON envelope with `Content-Range: bytes */<file size>`, not the file |
 | 429 | `RATE_LIMITED` | Rate limit exceeded |
 | 500 | `INTERNAL_ERROR` | Unexpected server error |
 | 500 | `REPOSITORY_ERROR` | A storage read or write failed; `details` names the entity and operation and never quotes the storage error |

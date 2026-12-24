@@ -91,6 +91,37 @@ export async function registerErrorHandler(fastify: FastifyInstance): Promise<vo
       return;
     }
 
+    // Unsatisfiable byte range from the file-serving layer (a `Range` that
+    // starts beyond a UI asset's size or ends before it starts): the client's
+    // range, not a server fault. 416-only, like the 412 branch above. The
+    // answer must carry the file's size as `Content-Range: bytes */<size>`,
+    // which only the file-serving layer knows and nothing forwards for us.
+    if (error.statusCode === 416) {
+      fastify.log.warn(
+        {
+          requestId,
+          code: ErrorCodes.RANGE_NOT_SATISFIABLE,
+          path: request.url,
+          method: request.method,
+        },
+        "Range not satisfiable",
+      );
+
+      // Copied as written, never built here. A 416 that lacks it still gets
+      // the JSON envelope, and so does one whose value is not a legal header
+      // value (anything but tab, printable ASCII and U+0080 to U+00FF): the
+      // copy would throw and lose the envelope.
+      const contentRange = (error as { headers?: Record<string, unknown> }).headers?.["Content-Range"];
+      if (typeof contentRange === "string" && !/[^\t\x20-\x7e\x80-\xff]/.test(contentRange)) {
+        reply.header("Content-Range", contentRange);
+      }
+      reply.status(416).send({
+        error: "Range Not Satisfiable",
+        code: ErrorCodes.RANGE_NOT_SATISFIABLE,
+      });
+      return;
+    }
+
     // Raw SQLite errors from better-sqlite3 — map to appropriate HTTP status
     if (isSqliteError(error)) {
       const mapped = mapSqliteErrorToHttp(error);
