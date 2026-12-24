@@ -60,7 +60,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import Fastify, { type FastifyInstance } from "fastify";
 import jwt from "jsonwebtoken";
 import { randomUUID } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import {
   serializerCompiler,
   validatorCompiler,
@@ -711,6 +711,37 @@ describe("T10C M3 — flag ON + replayed / already_exists → 200", () => {
     expect(resumed.statusCode).toBe(201);
     expect(resumed.json().outcome).toBe("published");
     expect(getDb().select().from(tasksTable).all().length).toBeGreaterThan(0);
+  });
+
+  it("re-submitting an expired publishing legacy v2 attempt reclaims the lease and completes publication", async () => {
+    app = await buildApp();
+    const payload = v2Export({ habitatName: "V2 Expired Publishing" });
+    // The publication aborts after its lease is taken, so the reservation stays `publishing`.
+    getDb().run(sql`CREATE TRIGGER crash_import BEFORE INSERT ON habitats BEGIN SELECT RAISE(ABORT, 'publication crashed'); END`);
+    const request = {
+      method: "POST" as const,
+      url: "/api/habitats/import",
+      headers: { authorization: `Bearer ${adminToken()}` },
+      payload,
+    };
+    expect((await app.inject(request)).statusCode).toBe(500);
+    getDb().run(sql`DROP TRIGGER crash_import`);
+    expect(getDb().select().from(importAttempts).all()).toHaveLength(1);
+    expect(getDb().select().from(tasksTable).all()).toHaveLength(0);
+
+    // A live lease keeps answering with the in-flight attempt.
+    expect((await app.inject(request)).json().outcome).toBe("already_exists");
+    getDb().update(importAttempts).set({ leaseExpiresAt: "2000-01-01T00:00:00.000Z" }).run();
+
+    const resumed = await app.inject(request);
+    expect(resumed.statusCode).toBe(201);
+    expect(resumed.json().outcome).toBe("published");
+    expect(getDb().select().from(importAttempts).all()[0]).toMatchObject({
+      state: "published",
+      createdHabitatId: resumed.json().habitatId,
+      leaseOwner: null,
+    });
+    expect(getDb().select().from(tasksTable).all()).toHaveLength(1);
   });
 });
 

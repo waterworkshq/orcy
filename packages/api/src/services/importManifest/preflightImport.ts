@@ -550,6 +550,20 @@ export function detectAndAdaptInput(
   throw new UnknownManifestVersion(undefined);
 }
 
+/**
+ * Adapts a request exactly as {@link prepareImport} does. The import routes
+ * adapt a second time when they resume an expired reservation, so both must
+ * derive the same manifest from the same request.
+ */
+export function adaptImportInput(input: PrepareImportInput): AdaptedInput {
+  return detectAndAdaptInput(input.rawManifest, {
+    ...(input.manifestId !== undefined ? { manifestId: input.manifestId } : {}),
+    mode: input.mode,
+    targetHabitatId: input.habitatId,
+    authority: { type: actorTypeToImport(input.actor.type), id: actorIdOrDefault(input.actor) },
+  });
+}
+
 // ===========================================================================
 // Step 2: Authority check (manifest completeness + declared destructive intent)
 // ===========================================================================
@@ -1987,16 +2001,7 @@ export function prepareImport(input: PrepareImportInput): PrepareImportOutcome {
   // 1. Version detection + adapter dispatch + strict v3 schema parse.
   let adapted: AdaptedInput;
   try {
-    const legacyOptions: AdaptOptions = {
-      ...(input.manifestId !== undefined ? { manifestId: input.manifestId } : {}),
-      mode: input.mode,
-      targetHabitatId: input.habitatId,
-      authority: {
-        type: actorTypeToImport(input.actor.type),
-        id: actorIdOrDefault(input.actor),
-      },
-    };
-    adapted = detectAndAdaptInput(input.rawManifest, legacyOptions);
+    adapted = adaptImportInput(input);
   } catch (err) {
     // Pre-reservation failure — no import attempt to terminalize. Re-throw
     // for the caller (route maps UnknownManifestVersion + AmbiguousLegacyTitle

@@ -620,8 +620,14 @@ attempt identity combines the parsed legacy content, import mode, replacement
 target, and authenticated actor. Content is hashed in a canonical form with
 object keys sorted recursively, so whitespace and key-order changes still replay;
 new imports have no replacement-target component. An exact retry returns its own
-existing receipt. Different content, mode, replacement target, or actor identifies
-a different attempt; identical bytes are not a create-another-copy feature.
+existing receipt. When that attempt stopped in `publishing` after its
+publication lease expired, the retry instead runs preflight again and, when it
+passes, takes the lease over and completes the same publication, as a v3 retry
+does. A live lease keeps returning the in-flight attempt. When the re-run
+preflight refuses, the retry answers `422 rejected_preflight` with the errors
+and leaves the attempt unchanged, so a later retry can complete it. Different
+content, mode, replacement target, or actor identifies a different attempt;
+identical bytes are not a create-another-copy feature.
 
 A timestamp-keyed attempt recorded before this content-identity rule replays only
 when its recomputed base resolved-manifest digest, mode, remap policy, mapped
