@@ -1281,6 +1281,41 @@ describe('Documentation validation', () => {
       expect(databaseSection).toMatch(/db:reset-password[\s\S]*\bDB_PATH\b/);
     });
 
+    it('fails when a current document recommends a password argument for db:reset-password', () => {
+      const docRecommendsPasswordArg = (text: string): boolean =>
+        text.split(/\r?\n/).some((line) => {
+          const marker = 'db:reset-password';
+          let index = line.indexOf(marker);
+          while (index !== -1) {
+            let rest = line.slice(index + marker.length);
+            const closingBacktick = rest.indexOf('`');
+            if (closingBacktick !== -1) rest = rest.slice(0, closingBacktick);
+            const tokens = rest.trim().split(/\s+/).filter(Boolean);
+            if (!tokens.includes('--password-stdin')) {
+              const positionals = tokens.filter((token) => token !== '--' && !token.startsWith('-'));
+              if (positionals.length >= 2) return true;
+            }
+            index = line.indexOf(marker, index + marker.length);
+          }
+          return false;
+        });
+      const cases: [string, string, boolean][] = [
+        ['positional username and password', 'pnpm db:reset-password admin secret123', true],
+        ['stdin flag beside a positional-looking extra', 'DB_PATH=... pnpm db:reset-password admin hunter2 --password-stdin', false],
+        ['stdin flag before username', 'pnpm db:reset-password -- --password-stdin alice', false],
+        ['stdin flag after username', 'pnpm db:reset-password alice --password-stdin', false],
+        ['interactive username only', 'pnpm db:reset-password alice', false],
+        ['literal separator with positional password', 'pnpm db:reset-password -- admin secret123', true],
+      ];
+      for (const [label, text, expected] of cases) {
+        expect(docRecommendsPasswordArg(text), label).toBe(expected);
+      }
+      const offending = Object.entries(currentDocs)
+        .filter(([, doc]) => docRecommendsPasswordArg(doc))
+        .map(([name]) => name);
+      expect(offending).toEqual([]);
+    });
+
     it.each(DATABASE_LINES)('%s: %s', (_label, line, misleading) => {
       expect(misleadingDatabasePathLine(line)).toBe(misleading);
     });
