@@ -784,6 +784,60 @@ describe("MissionDetailPage", () => {
     expect(link.getAttribute("target")).toBe("_blank");
   });
 
+  it("renders stored HTML criteria sanitized: no handlers, scripts, or javascript: hrefs", async () => {
+    const feature = makeMission({
+      id: "feat-123",
+      acceptanceCriteria:
+        '<p onclick="alert(1)">Review approved</p><script>alert(2)</script><img src=x onerror="alert(3)"><a href="javascript:alert(4)">bad</a><a href="https://example.com/ok">ok</a><iframe src="https://evil.example"></iframe><object data="x"></object><embed src="x"><form action="https://evil.example"><input></form><svg onload="alert(5)"><circle/></svg>',
+    });
+    mockFeatureDetails.mockResolvedValue({
+      mission: feature,
+      tasks: [],
+      events: [],
+      progress: { completed: 0, total: 0, percentage: 0, byStatus: {} },
+      dependencies: { dependsOn: [], blocks: [] },
+    });
+
+    const { container } = renderWithProviders();
+
+    await waitFor(() => {
+      expect(screen.getByText("Review approved")).toBeTruthy();
+    });
+    for (const selector of ["script", "iframe", "object", "embed", "form", "svg", "[onerror]", "[onclick]", "[onload]"]) {
+      expect(container.querySelector(selector)).toBeNull();
+    }
+    expect(screen.queryByRole("link", { name: "bad" })).toBeNull();
+    const ok = screen.getByRole("link", { name: "ok" });
+    expect(ok.getAttribute("href")).toBe("https://example.com/ok");
+    expect(container.innerHTML).not.toContain("alert(2)");
+  });
+
+  it("renders legitimate HTML criteria formatting after sanitization", async () => {
+    const feature = makeMission({
+      id: "feat-123",
+      acceptanceCriteria:
+        '<h2>Done when</h2><p><strong>Review approved</strong> and <em>metrics verified</em></p><ul><li>First</li><li>Second</li></ul><p><code>npm test</code></p><p><a href="https://example.com/spec">Spec</a></p>',
+    });
+    mockFeatureDetails.mockResolvedValue({
+      mission: feature,
+      tasks: [],
+      events: [],
+      progress: { completed: 0, total: 0, percentage: 0, byStatus: {} },
+      dependencies: { dependsOn: [], blocks: [] },
+    });
+
+    renderWithProviders();
+
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Done when" })).toBeTruthy();
+      expect(screen.getByText("Review approved").tagName).toBe("STRONG");
+      expect(screen.getByText("metrics verified").tagName).toBe("EM");
+      expect(screen.getByText("First").tagName).toBe("LI");
+      expect(screen.getByText("npm test").tagName).toBe("CODE");
+      expect(screen.getByRole("link", { name: "Spec" }).getAttribute("href")).toBe("https://example.com/spec");
+    });
+  });
+
   it("renders nothing for external links when none exist", async () => {
     const feature = makeMission({ id: "feat-123" });
     mockFeatureDetails.mockResolvedValue({

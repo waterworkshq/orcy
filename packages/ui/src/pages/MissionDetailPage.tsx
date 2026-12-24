@@ -32,6 +32,7 @@ import { ExternalIssueBadge } from "../components/habitat/ExternalIssueBadge.js"
 import { MarkdownContent } from "../components/ui/MarkdownContent.js";
 import { RichTextViewer, isHtmlContent } from "../components/ui/RichTextEditor.js";
 import { useMissionExternalLinks } from "../lib/useHabitatData.js";
+import DOMPurify from "dompurify";
 import { WorkflowDagView } from "../components/workflow/WorkflowDagView.js";
 import type { MissionEvent } from "../types/index.js";
 
@@ -182,6 +183,19 @@ function FeatureActivity({ events }: { events: MissionEvent[] }) {
   );
 }
 
+// Stored criteria may be Tiptap HTML written via direct API calls, so it is
+// DOMPurified before RichTextViewer renders it — never raw dangerouslySetInnerHTML.
+function SanitizedRichTextViewer({ html }: { html: string }) {
+  return (
+    <RichTextViewer
+      content={DOMPurify.sanitize(html, {
+        FORBID_TAGS: ["form", "input", "button", "select", "textarea", "style", "svg", "math", "iframe", "object", "embed"],
+        FORBID_ATTR: ["formaction", "xlink:href", "style"],
+      })}
+    />
+  );
+}
+
 function LoadingSkeleton() {
   return (
     <div className="h-full animate-pulse flex">
@@ -307,7 +321,7 @@ export function MissionDetailPage() {
                   </h2>
                   <div className="mt-1 text-sm text-[var(--on-surface-variant)]">
                     {isHtmlContent(feature.acceptanceCriteria) ? (
-                      <RichTextViewer content={feature.acceptanceCriteria} />
+                      <SanitizedRichTextViewer html={feature.acceptanceCriteria} />
                     ) : (
                       <MarkdownContent content={feature.acceptanceCriteria} />
                     )}
