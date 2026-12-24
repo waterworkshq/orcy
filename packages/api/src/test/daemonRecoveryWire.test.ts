@@ -10,9 +10,9 @@
  */
 import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll } from "vitest";
 import net from "node:net";
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { createServer, request } from "node:http";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -93,6 +93,239 @@ async function stopOwnedDaemon(dataDir: string): Promise<void> {
   signalOwned("SIGTERM");
   await waitGone(10_000);
   if (anyAlive()) { signalOwned("SIGKILL"); await waitGone(5_000); }
+}
+
+/**
+ * Positive daemon identity, proven-exit teardown, and cleanup reporting for
+ * the standalone CLI recovery wire test.
+ *
+ * The legacy `ownedDaemonPids`/`stopOwnedDaemon` helpers recognize a daemon
+ * only by an `ORCY_DAEMON_DIR=<dataDir>` environment marker. That propagation
+ * is not a stated contract: if the detached child does not inherit the
+ * variable, the marker scan returns nobody, `stopOwnedDaemon` signals nothing,
+ * its wait ends immediately, and the caller's
+ * `ownedDaemonPids(dataDir).length === 0` check treats the still-running daemon
+ * as gone and deletes the temporary home under it. The legacy helpers stay for
+ * the exact-marker helper test, but wire teardown uses positive identity and
+ * proven exit instead.
+ *
+ * Ownership identity: a pid is this test's daemon only if (a) it is alive and
+ * not a zombie, (b) `/proc/<pid>/environ` carries `HOME=<home>` and
+ * `ORCY_DAEMON_DETACHED_START=1`, and (c) `/proc/<pid>/cmdline` contains
+ * `daemon` and `start`. `ORCY_DAEMON_DIR` is deliberately NOT part of identity:
+ * the daemon's pid file is derived from HOME, and a daemon under this HOME
+ * without the marker is still the daemon this test owns. A stale or foreign pid
+ * written in `daemon.pid` never authorizes signaling.
+ *
+ * Exit proof: the temporary home is removed only after every owned pid has
+ * exited within a bounded wait (a zombie in `/proc/<pid>/stat` state `Z` counts
+ * as exited). When exit cannot be proven the home is retained and cleanup
+ * returns a failure instead of deleting under a live process. On the normal and
+ * caught-failure paths, a wire failure and a cleanup failure are both reported
+ * (an `AggregateError` carries the original error object and message), so
+ * cleanup never masks the original failure.
+ *
+ * Interruption boundary: normal-path and caught-failure teardown guarantee
+ * proven exit before home removal; the SIGINT/SIGTERM handler is a best-effort
+ * bounded stop before removing the home. Uncatchable SIGKILL / hard-crash
+ * interruption handling and daemon-side watchdog guarantees are owned by #927
+ * and are not claimed here.
+ */
+function isPidAliveNonZombie(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 1) return false;
+  try { process.kill(pid, 0); } catch { return false; }
+  if (process.platform === "linux") {
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+      const rest = stat.slice(stat.lastIndexOf(")") + 2);
+      if (rest[0] === "Z") return false;
+    } catch { return false; }
+  }
+  return true;
+}
+
+/** Whether `/proc/<pid>` is alive, non-zombie, and matches this home's detached daemon identity (never requires ORCY_DAEMON_DIR). */
+function pidMatchesDaemonIdentity(pid: number, home: string): boolean {
+  if (process.platform !== "linux") return false;
+  if (!isPidAliveNonZombie(pid)) return false;
+  try {
+    const environ = readFileSync(`/proc/${pid}/environ`, "utf8").split("\0");
+    const hasHome = environ.includes(`HOME=${home}`);
+    const detachedStart = environ.includes("ORCY_DAEMON_DETACHED_START=1");
+    if (!hasHome || !detachedStart) return false;
+  } catch { return false; }
+  try {
+    const cmdline = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
+    return cmdline.includes("daemon") && cmdline.includes("start");
+  } catch { return false; }
+}
+
+/** Pid from daemon.pid only when it currently satisfies positive daemon identity for this home; stale/foreign pids return null. */
+function pidFileOwnedDaemonPid(pidPath: string, home: string): number | null {
+  try {
+    const raw = readFileSync(pidPath, "utf8").trim();
+    if (!/^\d+$/.test(raw)) return null;
+    const pid = Number(raw);
+    if (!Number.isInteger(pid) || pid <= 1) return null;
+    return pidMatchesDaemonIdentity(pid, home) ? pid : null;
+  } catch { return null; }
+}
+
+/** Every candidate owned pid: the verified pid-file pid plus any legacy-marker pid that also passes positive identity. */
+function collectOwnedDaemonPids(home: string, pidPath: string, dataDir?: string): number[] {
+  const found = new Set<number>();
+  const fromPidFile = pidFileOwnedDaemonPid(pidPath, home);
+  if (fromPidFile !== null) found.add(fromPidFile);
+  if (dataDir !== undefined) {
+    for (const pid of ownedDaemonPids(dataDir)) {
+      if (isPidAliveNonZombie(pid) && pidMatchesDaemonIdentity(pid, home)) found.add(pid);
+    }
+  }
+  return [...found];
+}
+
+type StopDaemonResult = {
+  exited: boolean;
+  stoppedPids: number[];
+  remainingPids: number[];
+  detail: string;
+};
+
+type CleanupOutcome = { ok: boolean; detail: string };
+
+/** Bounded SIGTERM→SIGKILL stop by positive identity; re-verifies ownership immediately before each signal and reports exit proof instead of throwing. */
+async function stopDaemonByPositiveIdentity(
+  home: string,
+  pidPath: string,
+  opts?: {
+    dataDir?: string;
+    termMs?: number;
+    killMs?: number;
+    signalPid?: (pid: number, sig: NodeJS.Signals) => void;
+  },
+): Promise<StopDaemonResult> {
+  const termMs = opts?.termMs ?? 10_000;
+  const killMs = opts?.killMs ?? 5_000;
+  const signalPid = opts?.signalPid ?? ((pid: number, sig: NodeJS.Signals) => {
+    try { process.kill(pid, sig); } catch { /* already gone */ }
+  });
+  const targets = collectOwnedDaemonPids(home, pidPath, opts?.dataDir);
+  const signaled = new Set<number>();
+  const signalTargets = (sig: NodeJS.Signals) => {
+    for (const pid of targets) {
+      if (!pidMatchesDaemonIdentity(pid, home)) continue;
+      signalPid(pid, sig);
+      signaled.add(pid);
+    }
+  };
+  const anyAlive = () => targets.some((pid) => isPidAliveNonZombie(pid));
+  const waitGone = async (ms: number) => {
+    for (const end = Date.now() + ms; Date.now() < end && anyAlive();) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  };
+  signalTargets("SIGTERM");
+  await waitGone(termMs);
+  if (anyAlive()) {
+    signalTargets("SIGKILL");
+    await waitGone(killMs);
+  }
+  const remainingPids = targets.filter((pid) => isPidAliveNonZombie(pid));
+  const exited = remainingPids.length === 0;
+  const detail = exited
+    ? `daemon exit proven for ${targets.length} owned pid(s)${signaled.size > 0 ? ` after signaling ${[...signaled].join(",")}` : ""}`
+    : `daemon exit not proven; remaining owned pid(s): ${remainingPids.join(",")}`;
+  return {
+    exited,
+    stoppedPids: targets.filter((pid) => !remainingPids.includes(pid)),
+    remainingPids,
+    detail,
+  };
+}
+
+/** Removes the recovery home only after stop result proves exit and no owned daemon pid remains alive; otherwise retains it and reports why. */
+function finalizeRecoveryHomeCleanup(
+  home: string,
+  pidPath: string,
+  stopResult: StopDaemonResult,
+  dataDir?: string,
+): CleanupOutcome {
+  const remaining = stopResult.exited ? collectOwnedDaemonPids(home, pidPath, dataDir) : [];
+  if (!stopResult.exited || remaining.length > 0) {
+    const reason = !stopResult.exited
+      ? stopResult.detail
+      : `owned daemon pid(s) still present after stop: ${remaining.join(",")}`;
+    return { ok: false, detail: `${reason}; retained home directory ${home}` };
+  }
+  try {
+    rmSync(home, { recursive: true, force: true });
+    return { ok: true, detail: `${stopResult.detail}; home removed` };
+  } catch (error) {
+    return { ok: false, detail: `home removal failed for ${home}: ${error instanceof Error ? error.message : String(error)}` };
+  }
+}
+
+/** Runs wire work and cleanup, surfacing both failures via AggregateError (original error first) so cleanup never masks the wire failure. */
+async function runWireWorkWithCleanup<T>(
+  work: () => Promise<T>,
+  cleanup: () => Promise<CleanupOutcome>,
+): Promise<T> {
+  let hasWorkError = false;
+  let workError: unknown;
+  let result!: T;
+  try {
+    result = await work();
+  } catch (error) {
+    hasWorkError = true;
+    workError = error;
+  }
+  let cleanupRes: CleanupOutcome;
+  try {
+    cleanupRes = await cleanup();
+  } catch (error) {
+    cleanupRes = { ok: false, detail: error instanceof Error ? error.message : String(error) };
+  }
+  if (hasWorkError && !cleanupRes.ok) {
+    const workMessage = workError instanceof Error ? workError.message : String(workError);
+    throw new AggregateError(
+      [workError, new Error(`cleanup failed: ${cleanupRes.detail}`)],
+      `recovery wire and cleanup both failed: ${workMessage}; ${cleanupRes.detail}`,
+    );
+  }
+  if (hasWorkError) throw workError;
+  if (!cleanupRes.ok) throw new Error(`cleanup failed: ${cleanupRes.detail}`);
+  return result;
+}
+
+/** Env for a daemon-like sleeper: HOME set, detached-start marker set, ORCY_DAEMON_DIR guaranteed absent. */
+function daemonLikeEnv(home: string): NodeJS.ProcessEnv {
+  const { ORCY_DAEMON_DIR: _omitMarker, ...restEnv } = process.env;
+  void _omitMarker;
+  return { ...restEnv, HOME: home, ORCY_DAEMON_DETACHED_START: "1" };
+}
+
+/** Spawns a live process whose /proc identity matches the detached daemon contract but carries no ORCY_DAEMON_DIR marker. */
+function spawnDaemonLikeSleeper(home: string): ChildProcess {
+  return spawn(process.execPath, ["-e", "setInterval(()=>{},1000)", "daemon", "start"], {
+    env: daemonLikeEnv(home),
+    stdio: "ignore",
+  });
+}
+
+function waitForChildExit(child: ChildProcess, ms: number): Promise<boolean> {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
+  return new Promise<boolean>((resolve) => {
+    const timer = setTimeout(() => resolve(child.exitCode !== null || child.signalCode !== null), ms);
+    child.once("exit", () => { clearTimeout(timer); resolve(true); });
+  });
+}
+
+/** Force-kills and reaps a test child so no sleeper outlives its test, even when the tested cleanup path intentionally retained the home. */
+async function killAndReap(child: ChildProcess): Promise<void> {
+  if (child.exitCode === null && child.signalCode === null && child.pid !== undefined) {
+    try { process.kill(child.pid, "SIGKILL"); } catch { /* already gone */ }
+  }
+  await waitForChildExit(child, 3_000);
 }
 
 function seedAgent(name: string): { id: string; apiKey: string } {
@@ -293,7 +526,7 @@ describe("standalone CLI startup recovery", () => {
       headers: { ...headers, "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
-    const prior = [];
+    const prior: Array<{ taskId: string; sessionId: string; agentId: string; token: string }> = [];
     for (const agent of registration.agents.slice(0, fault === "PATCH" ? 2 : 1)) {
       const taskId = seedTask(`prior ${agent.type} task`);
       const claimed = await claim(agent.id);
@@ -364,19 +597,27 @@ describe("standalone CLI startup recovery", () => {
       child.once("error", reject);
       child.once("close", (code) => resolve({ code, output }));
     });
-    // Shared teardown stop: Linux by env marker; elsewhere the base pid-file stop (verbatim prior behaviour, checked by reading — CI is Linux-only). Poll is timeout-bounded and caught so teardown never masks the original failure.
-    const stopStartedDaemon = async () => {
-      if (process.platform === "linux") await stopOwnedDaemon(dataDir);
-      else if (existsSync(pidPath)) {
+    // Shared teardown stop: Linux by positive pid-file/HOME/detached-env identity (ORCY_DAEMON_DIR not required); elsewhere the base CLI stop + pid-file poll. Bounded and structured so teardown never reports a false proven exit.
+    const stopStartedDaemon = async (): Promise<StopDaemonResult> => {
+      if (process.platform === "linux") {
+        return stopDaemonByPositiveIdentity(home, pidPath, { dataDir });
+      }
+      if (existsSync(pidPath)) {
         await run(["stop"]).catch(() => {});
         await expect.poll(() => existsSync(pidPath), { timeout: 10_000 }).toBe(false).catch(() => {});
       }
+      const exited = !existsSync(pidPath);
+      return {
+        exited,
+        stoppedPids: [],
+        remainingPids: [],
+        detail: exited ? "daemon pid file removed; exit proven" : "daemon pid file still present; exit not proven",
+      };
     };
-    // Best-effort interruption cover (vitest allows handlers, not SIGKILL): stop the owned daemon, remove home only once stopped, then exit.
-    const stopOnSignal = () => { void stopStartedDaemon().catch(() => {}).then(() => {
+    // Best-effort interruption cover (vitest allows handlers, not SIGKILL): bounded positive-identity stop, remove home only once exit is proven, then exit. Uncatchable SIGKILL / hard-crash interruption guarantees belong to #927 and are not claimed here.
+    const stopOnSignal = () => { void stopStartedDaemon().catch(() => null).then((res) => {
       try {
-        const stopped = process.platform === "linux" ? ownedDaemonPids(dataDir).length === 0 : !existsSync(pidPath);
-        if (stopped) rmSync(home, { recursive: true, force: true });
+        if (res?.exited) rmSync(home, { recursive: true, force: true });
       } catch { /* best effort */ }
       process.exit(130);
     }); };
@@ -387,85 +628,91 @@ describe("standalone CLI startup recovery", () => {
     try {
       process.once("SIGINT", stopOnSignal);
       process.once("SIGTERM", stopOnSignal);
-      await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
-      // Match daemon-wiring's lazy import. The production migration workflow
-      // typechecks the API before building @orcy/daemon.
-      const daemonModule = "@orcy/daemon";
-      const { Store } = await import(daemonModule);
-      new Store(dataDir).saveCredentials({
-        ...registration,
-        apiUrl: `http://127.0.0.1:${(proxy.address() as net.AddressInfo).port}`,
-        habitatIds: [habitatId],
-        registeredAt: new Date().toISOString(),
+      await runWireWorkWithCleanup(async () => {
+        await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+        // Match daemon-wiring's lazy import. The production migration workflow
+        // typechecks the API before building @orcy/daemon.
+        const daemonModule = "@orcy/daemon";
+        const { Store } = await import(daemonModule);
+        new Store(dataDir).saveCredentials({
+          ...registration,
+          apiUrl: `http://127.0.0.1:${(proxy.address() as net.AddressInfo).port}`,
+          habitatIds: [habitatId],
+          registeredAt: new Date().toISOString(),
+        });
+        const first = await run(start);
+        const firstLog = readFileSync(logPath, "utf8");
+        expect(first, firstLog).toMatchObject({ code: 1 });
+        expect(first.output).toContain("exited during startup (code 1)");
+        expect(firstLog).toContain("Daemon startup recovery failed");
+        expect(firstLog).toContain("restart the daemon");
+        expect(firstLog + first.output).not.toContain(privateBody);
+        expect(firstLog).not.toContain("Daemon running");
+        expect(firstLog).not.toContain("No prior sessions to recover");
+        expect(received).not.toContain(`POST ${heartbeatPath}`);
+        expect(received).not.toContain(`POST ${claimPath}`);
+        expect(currentHeartbeat()).toBe(initialHeartbeat);
+        expect(received.filter((entry) => entry === `GET ${sessionsPath}`)).toHaveLength(1);
+        expect(existsSync(pidPath)).toBe(false);
+        expect(existsSync(join(runDir, "daemon.starting"))).toBe(false);
+        expect(existsSync(join(runDir, "daemon.start.lock"))).toBe(false);
+        expect((await run(["status"])).output).toContain("stopped");
+
+        const unreconciled = prior.filter(({ sessionId }) => fault === "GET" || rejectedPath === `${sessionsPath}/${sessionId}`);
+        expect(unreconciled).toHaveLength(1);
+        for (const { taskId, sessionId, agentId, token } of unreconciled) {
+          expect(sessionStatus(sessionId)).toBe("running");
+          expect(taskRepo.getTaskById(taskId)).toMatchObject({ status: "in_progress", assignedAgentId: agentId, executionToken: token });
+        }
+        if (fault === "PATCH") {
+          const acknowledged = prior.find((item) => item !== unreconciled[0])!;
+          expect(firstLog).toContain(`  ${acknowledged.sessionId}: acknowledged`);
+          expect(firstLog).not.toContain(`  ${unreconciled[0]!.sessionId}: acknowledged`);
+          expect(firstLog).not.toContain(`${acknowledged.sessionId} → failed`);
+          expect(competingSessionId).toBe(acknowledged.sessionId);
+          expect(competingStatus).toBe(200);
+          expect(sessionStatus(acknowledged.sessionId)).toBe("lost");
+          expect(taskRepo.getTaskById(acknowledged.taskId)?.status).toBe("failed");
+        }
+
+        const healthy = await run(start);
+        expect(healthy.code).toBe(0);
+        expect(healthy.output).toContain("Daemon started");
+        if (process.platform === "linux") {
+          // Positive identity of the REAL detached daemon: HOME-derived pid file + HOME/ORCY_DAEMON_DETACHED_START/argv match, independent of ORCY_DAEMON_DIR.
+          expect(pidFileOwnedDaemonPid(pidPath, home)).not.toBeNull();
+          expect(pidFileOwnedDaemonPid(pidPath, home)!).toBeGreaterThan(1);
+        }
+        const healthyLog = readFileSync(logPath, "utf8").slice(firstLog.length);
+        expect(healthyLog).toContain(`  ${unreconciled[0]!.sessionId}: acknowledged`);
+        expect(healthyLog).not.toContain(`${unreconciled[0]!.sessionId} → failed`);
+        await expect.poll(() => received.includes(`POST ${claimPath}`)).toBe(true);
+        for (const { taskId, sessionId } of prior) {
+          expect(sessionStatus(sessionId)).toBe(sessionId === competingSessionId ? "lost" : "failed");
+          expect(taskRepo.getTaskById(taskId)).toMatchObject({ status: "failed", executionToken: null });
+        }
+        if (fault === "GET") {
+          // The production standalone loop sends its first heartbeat after 30 seconds.
+          await expect.poll(() => Date.parse(currentHeartbeat() ?? ""), { timeout: 35_000 })
+            .toBeGreaterThan(Date.parse(initialHeartbeat!));
+          expect(received).toContain(`POST ${heartbeatPath}`);
+        }
+        expect((await run(["stop"])).output).toContain("Sent stop signal to daemon");
+        await expect.poll(() => existsSync(pidPath)).toBe(false);
+        const available = seedTask("capacity after restart recovery");
+        const admitted = await claim(unreconciled[0]!.agentId);
+        expect(admitted.status).toBe(200);
+        expect(await admitted.json()).toMatchObject({ task: { id: available } });
+      }, async (): Promise<CleanupOutcome> => {
+        const stopRes = await stopStartedDaemon();
+        proxy.closeAllConnections();
+        await new Promise<void>((resolve) => proxy.close(() => resolve()));
+        return finalizeRecoveryHomeCleanup(home, pidPath, stopRes, dataDir);
       });
-      const first = await run(start);
-      const firstLog = readFileSync(logPath, "utf8");
-      expect(first, firstLog).toMatchObject({ code: 1 });
-      expect(first.output).toContain("exited during startup (code 1)");
-      expect(firstLog).toContain("Daemon startup recovery failed");
-      expect(firstLog).toContain("restart the daemon");
-      expect(firstLog + first.output).not.toContain(privateBody);
-      expect(firstLog).not.toContain("Daemon running");
-      expect(firstLog).not.toContain("No prior sessions to recover");
-      expect(received).not.toContain(`POST ${heartbeatPath}`);
-      expect(received).not.toContain(`POST ${claimPath}`);
-      expect(currentHeartbeat()).toBe(initialHeartbeat);
-      expect(received.filter((entry) => entry === `GET ${sessionsPath}`)).toHaveLength(1);
-      expect(existsSync(pidPath)).toBe(false);
-      expect(existsSync(join(runDir, "daemon.starting"))).toBe(false);
-      expect(existsSync(join(runDir, "daemon.start.lock"))).toBe(false);
-      expect((await run(["status"])).output).toContain("stopped");
-
-      const unreconciled = prior.filter(({ sessionId }) => fault === "GET" || rejectedPath === `${sessionsPath}/${sessionId}`);
-      expect(unreconciled).toHaveLength(1);
-      for (const { taskId, sessionId, agentId, token } of unreconciled) {
-        expect(sessionStatus(sessionId)).toBe("running");
-        expect(taskRepo.getTaskById(taskId)).toMatchObject({ status: "in_progress", assignedAgentId: agentId, executionToken: token });
-      }
-      if (fault === "PATCH") {
-        const acknowledged = prior.find((item) => item !== unreconciled[0])!;
-        expect(firstLog).toContain(`  ${acknowledged.sessionId}: acknowledged`);
-        expect(firstLog).not.toContain(`  ${unreconciled[0]!.sessionId}: acknowledged`);
-        expect(firstLog).not.toContain(`${acknowledged.sessionId} → failed`);
-        expect(competingSessionId).toBe(acknowledged.sessionId);
-        expect(competingStatus).toBe(200);
-        expect(sessionStatus(acknowledged.sessionId)).toBe("lost");
-        expect(taskRepo.getTaskById(acknowledged.taskId)?.status).toBe("failed");
-      }
-
-      const healthy = await run(start);
-      expect(healthy.code).toBe(0);
-      expect(healthy.output).toContain("Daemon started");
-      const healthyLog = readFileSync(logPath, "utf8").slice(firstLog.length);
-      expect(healthyLog).toContain(`  ${unreconciled[0]!.sessionId}: acknowledged`);
-      expect(healthyLog).not.toContain(`${unreconciled[0]!.sessionId} → failed`);
-      await expect.poll(() => received.includes(`POST ${claimPath}`)).toBe(true);
-      for (const { taskId, sessionId } of prior) {
-        expect(sessionStatus(sessionId)).toBe(sessionId === competingSessionId ? "lost" : "failed");
-        expect(taskRepo.getTaskById(taskId)).toMatchObject({ status: "failed", executionToken: null });
-      }
-      if (fault === "GET") {
-        // The production standalone loop sends its first heartbeat after 30 seconds.
-        await expect.poll(() => Date.parse(currentHeartbeat() ?? ""), { timeout: 35_000 })
-          .toBeGreaterThan(Date.parse(initialHeartbeat!));
-        expect(received).toContain(`POST ${heartbeatPath}`);
-      }
-      expect((await run(["stop"])).output).toContain("Sent stop signal to daemon");
-      await expect.poll(() => existsSync(pidPath)).toBe(false);
-      const available = seedTask("capacity after restart recovery");
-      const admitted = await claim(unreconciled[0]!.agentId);
-      expect(admitted.status).toBe(200);
-      expect(await admitted.json()).toMatchObject({ task: { id: available } });
+      expect(existsSync(home)).toBe(false);
     } finally {
       process.off("SIGINT", stopOnSignal);
       process.off("SIGTERM", stopOnSignal);
-      try {
-        await stopStartedDaemon();
-      } finally {
-        proxy.closeAllConnections();
-        await new Promise<void>((resolve) => proxy.close(() => resolve()));
-        if (ownedDaemonPids(dataDir).length === 0) rmSync(home, { recursive: true, force: true });
-      }
     }
   }, 45_000);
 
@@ -494,6 +741,183 @@ describe("standalone CLI startup recovery", () => {
       sleeper.kill("SIGKILL");
       rmSync(otherDir, { recursive: true, force: true });
     }
+  });
+
+  it.skipIf(process.platform !== "linux")("positively identifies and stops a live daemon-like process without ORCY_DAEMON_DIR, then removes home only after proven exit", async () => {
+    const home = mkdtempSync(join(tmpdir(), "orcy-cli-recovery-owned-"));
+    const dataDir = join(home, "data");
+    const pidPath = join(home, ".orcy/run", "daemon.pid");
+    const child = spawnDaemonLikeSleeper(home);
+    const pid = child.pid!;
+    expect(pid).toBeTypeOf("number");
+    try {
+      await expect.poll(() => pidMatchesDaemonIdentity(pid, home), { timeout: 5_000 }).toBe(true);
+      expect(pidFileOwnedDaemonPid(pidPath, home)).toBeNull();
+      mkdirSync(join(home, ".orcy/run"), { recursive: true });
+      writeFileSync(pidPath, String(pid));
+      expect(pidFileOwnedDaemonPid(pidPath, home)).toBe(pid);
+      // The legacy marker scan cannot see this live daemon at all.
+      expect(ownedDaemonPids(dataDir)).toEqual([]);
+
+      const result = await stopDaemonByPositiveIdentity(home, pidPath, { termMs: 2_000, killMs: 2_000 });
+      expect(result.exited).toBe(true);
+      expect(result.stoppedPids).toContain(pid);
+      expect(result.remainingPids).toEqual([]);
+      expect(await waitForChildExit(child, 2_000)).toBe(true);
+      expect(isPidAliveNonZombie(pid)).toBe(false);
+
+      if (result.exited) rmSync(home, { recursive: true, force: true });
+      expect(existsSync(home)).toBe(false);
+    } finally {
+      await killAndReap(child);
+      rmSync(home, { recursive: true, force: true });
+    }
+  }, 15_000);
+
+  it.skipIf(process.platform !== "linux")("never signals a foreign pid in daemon.pid and stops only the positively matched owned daemon", async () => {
+    const home = mkdtempSync(join(tmpdir(), "orcy-cli-recovery-owned-"));
+    const foreignHome = mkdtempSync(join(tmpdir(), "orcy-cli-recovery-foreign-"));
+    const pidPath = join(home, ".orcy/run", "daemon.pid");
+    const foreignChild = spawnDaemonLikeSleeper(foreignHome);
+    const ownedChild = spawnDaemonLikeSleeper(home);
+    const foreignPid = foreignChild.pid!;
+    const ownedPid = ownedChild.pid!;
+    expect(foreignPid).toBeTypeOf("number");
+    expect(ownedPid).toBeTypeOf("number");
+    const sentSignals: Array<[number, NodeJS.Signals]> = [];
+    const spySignal = (pid: number, sig: NodeJS.Signals) => {
+      sentSignals.push([pid, sig]);
+      try { process.kill(pid, sig); } catch { /* already gone */ }
+    };
+    try {
+      await expect.poll(() => pidMatchesDaemonIdentity(foreignPid, foreignHome), { timeout: 5_000 }).toBe(true);
+      await expect.poll(() => pidMatchesDaemonIdentity(ownedPid, home), { timeout: 5_000 }).toBe(true);
+      mkdirSync(join(home, ".orcy/run"), { recursive: true });
+      writeFileSync(pidPath, String(foreignPid));
+
+      const foreignOnly = await stopDaemonByPositiveIdentity(home, pidPath, {
+        termMs: 500,
+        killMs: 500,
+        signalPid: spySignal,
+      });
+      expect(foreignOnly.exited).toBe(true);
+      expect(foreignOnly.stoppedPids).toEqual([]);
+      expect(sentSignals).toEqual([]);
+      expect(isPidAliveNonZombie(foreignPid)).toBe(true);
+      expect(existsSync(home)).toBe(true);
+
+      writeFileSync(pidPath, String(ownedPid));
+      const owned = await stopDaemonByPositiveIdentity(home, pidPath, {
+        termMs: 2_000,
+        killMs: 2_000,
+        signalPid: spySignal,
+      });
+      expect(owned.exited).toBe(true);
+      expect(owned.stoppedPids).toEqual([ownedPid]);
+      expect(owned.remainingPids).toEqual([]);
+      expect(sentSignals.length).toBeGreaterThan(0);
+      expect(sentSignals.every(([pid]) => pid === ownedPid)).toBe(true);
+      expect(sentSignals.some(([pid]) => pid === foreignPid)).toBe(false);
+      expect(sentSignals[0]).toEqual([ownedPid, "SIGTERM"]);
+      expect(await waitForChildExit(ownedChild, 2_000)).toBe(true);
+      expect(isPidAliveNonZombie(ownedPid)).toBe(false);
+      expect(isPidAliveNonZombie(foreignPid)).toBe(true);
+      if (owned.exited) rmSync(home, { recursive: true, force: true });
+      expect(existsSync(home)).toBe(false);
+      expect(isPidAliveNonZombie(foreignPid)).toBe(true);
+    } finally {
+      await killAndReap(ownedChild);
+      await killAndReap(foreignChild);
+      rmSync(home, { recursive: true, force: true });
+      rmSync(foreignHome, { recursive: true, force: true });
+    }
+  }, 15_000);
+
+  it.skipIf(process.platform !== "linux")("retains the home directory and surfaces cleanup failure when daemon exit is not proven", async () => {
+    const home = mkdtempSync(join(tmpdir(), "orcy-cli-recovery-unproven-"));
+    const pidPath = join(home, ".orcy/run", "daemon.pid");
+    const child = spawnDaemonLikeSleeper(home);
+    const pid = child.pid!;
+    expect(pid).toBeTypeOf("number");
+    const noopSignals: Array<[number, NodeJS.Signals]> = [];
+    const noopSignal = (targetPid: number, sig: NodeJS.Signals) => {
+      noopSignals.push([targetPid, sig]);
+    };
+    try {
+      await expect.poll(() => pidMatchesDaemonIdentity(pid, home), { timeout: 5_000 }).toBe(true);
+      mkdirSync(join(home, ".orcy/run"), { recursive: true });
+      writeFileSync(pidPath, String(pid));
+
+      const res = await stopDaemonByPositiveIdentity(home, pidPath, {
+        termMs: 300,
+        killMs: 300,
+        signalPid: noopSignal,
+      });
+      expect(res.exited).toBe(false);
+      expect(res.remainingPids).toContain(pid);
+      expect(res.detail).toContain(String(pid));
+      expect(isPidAliveNonZombie(pid)).toBe(true);
+      expect(noopSignals).toContainEqual([pid, "SIGTERM"]);
+      expect(noopSignals).toContainEqual([pid, "SIGKILL"]);
+
+      await expect(runWireWorkWithCleanup(
+        async () => "wire-ok",
+        async () => {
+          const stopRes = await stopDaemonByPositiveIdentity(home, pidPath, {
+            termMs: 300,
+            killMs: 300,
+            signalPid: noopSignal,
+          });
+          return finalizeRecoveryHomeCleanup(home, pidPath, stopRes);
+        },
+      )).rejects.toThrow(/cleanup failed/);
+      // Home is RETAINED while the owned process is still alive.
+      expect(existsSync(home)).toBe(true);
+      expect(isPidAliveNonZombie(pid)).toBe(true);
+    } finally {
+      await killAndReap(child);
+      rmSync(home, { recursive: true, force: true });
+    }
+    expect(isPidAliveNonZombie(pid)).toBe(false);
+    expect(existsSync(home)).toBe(false);
+  }, 15_000);
+
+  it("preserves the original wire error alongside cleanup failure without masking it", async () => {
+    const origErr = new Error("original wire assertion failure detail");
+    let caught: unknown;
+    try {
+      await runWireWorkWithCleanup(
+        async () => { throw origErr; },
+        async () => ({ ok: false, detail: "unproven exit for pid 999999" }),
+      );
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(AggregateError);
+    const aggregate = caught as AggregateError;
+    expect(aggregate.errors).toHaveLength(2);
+    expect(aggregate.errors[0]).toBe(origErr);
+    expect((aggregate.errors[0] as Error).message).toBe("original wire assertion failure detail");
+    expect(String(aggregate.message)).toContain("original wire assertion failure detail");
+    expect(String(aggregate.message)).toContain("unproven exit for pid 999999");
+
+    // Cleanup succeeding preserves the original error's identity unchanged.
+    await expect(runWireWorkWithCleanup(
+      async () => { throw origErr; },
+      async () => ({ ok: true, detail: "home removed" }),
+    )).rejects.toBe(origErr);
+
+    // Green work with failed cleanup still surfaces the cleanup failure.
+    await expect(runWireWorkWithCleanup(
+      async () => "wire-ok",
+      async () => ({ ok: false, detail: "retained home" }),
+    )).rejects.toThrow(/cleanup failed: retained home/);
+
+    // Green work and green cleanup returns the value untouched.
+    await expect(runWireWorkWithCleanup(
+      async () => "wire-ok",
+      async () => ({ ok: true, detail: "home removed" }),
+    )).resolves.toBe("wire-ok");
   });
 });
 
