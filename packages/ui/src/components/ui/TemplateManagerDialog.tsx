@@ -1,9 +1,10 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "../ui/Dialog.js";
 import { Button } from "../ui/Button.js";
+import { ConfirmDialog } from "../ui/ConfirmDialog.js";
 import { api } from "../../api/index.js";
 import { notify } from "../../lib/toast.js";
-import { useTemplates } from "../../lib/useHabitatData.js";
+import { useTemplates, useUserProfile } from "../../lib/useHabitatData.js";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { queryKeys } from "../../lib/queryKeys.js";
 import type {
@@ -46,12 +47,25 @@ const emptyEditState: EditTemplateState = {
 
 const EMPTY_WORKFLOW: WorkflowTemplateDefinition = { gates: [] };
 
+/** Mirrors the server: only a global admin deletes, and never a default or a global template. */
+function canShowDelete(tmpl: MissionTemplate, isAdmin: boolean): boolean {
+  return isAdmin && Boolean(tmpl.habitatId) && !tmpl.isDefault;
+}
+
 export function TemplateManagerDialog({ habitatId, open, onClose }: TemplateManagerDialogProps) {
   const qc = useQueryClient();
   const { data: templatesData, isLoading } = useTemplates(habitatId);
+  const { data: userData } = useUserProfile();
+  const isAdmin = userData?.user?.role === "admin";
   const templates = templatesData?.templates ?? [];
   const [editing, setEditing] = useState<EditTemplateState | null>(null);
   const [showForm, setShowForm] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<MissionTemplate | null>(null);
+  // The last create, update or delete the server refused, with the server's message.
+  const [actionError, setActionError] = useState<string | null>(null);
+  // Set on confirmation until the request settles, whatever its outcome. Read at click time,
+  // because the rendered `isPending` only reaches the click handler after a deferred re-render.
+  const deleteInFlight = useRef(false);
 
   const saveMutation = useMutation({
     mutationFn: async (edit: EditTemplateState) => {
@@ -77,34 +91,44 @@ export function TemplateManagerDialog({ habitatId, open, onClose }: TemplateMana
         await api.templates.create(habitatId, data);
       }
     },
+    onMutate: () => setActionError(null),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: queryKeys.templates.list(habitatId) });
+      qc.invalidateQueries({ queryKey: queryKeys.templates.all });
       notify.success(editing?.id ? "Template updated" : "Template created");
       setEditing(null);
       setShowForm(false);
     },
     onError: (err: Error) => {
+      setActionError(err.message);
       notify.error(err.message);
     },
   });
 
   const deleteMutation = useMutation({
     mutationFn: (id: string) => api.templates.delete(id),
+    onMutate: () => setActionError(null),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: queryKeys.templates.list(habitatId) });
+      qc.invalidateQueries({ queryKey: queryKeys.templates.all });
       notify.success("Template deleted");
     },
     onError: (err: Error) => {
+      setActionError(err.message);
       notify.error(err.message);
+    },
+    onSettled: () => {
+      deleteInFlight.current = false;
+      setPendingDelete(null);
     },
   });
 
   function startCreate() {
+    setActionError(null);
     setEditing({ ...emptyEditState });
     setShowForm(true);
   }
 
   function startEdit(tmpl: MissionTemplate) {
+    setActionError(null);
     setEditing({
       id: tmpl.id,
       name: tmpl.name,
@@ -133,8 +157,8 @@ export function TemplateManagerDialog({ habitatId, open, onClose }: TemplateMana
     saveMutation.mutate(editing);
   }
 
-  function handleDelete(id: string) {
-    deleteMutation.mutate(id);
+  function handleDelete(tmpl: MissionTemplate) {
+    setPendingDelete(tmpl);
   }
 
   const globalTemplates = templates.filter((t) => !t.habitatId);
@@ -150,6 +174,14 @@ export function TemplateManagerDialog({ habitatId, open, onClose }: TemplateMana
         <DialogTitle>Mission Templates</DialogTitle>
       </DialogHeader>
       <DialogContent>
+        {actionError && (
+          <div
+            role="alert"
+            className="mb-4 rounded border border-destructive/20 bg-destructive/10 p-3 text-sm text-destructive"
+          >
+            {actionError}
+          </div>
+        )}
         {!showForm ? (
           <>
             <div className="mb-4">
@@ -211,11 +243,11 @@ export function TemplateManagerDialog({ habitatId, open, onClose }: TemplateMana
                             <Button variant="ghost" size="sm" onClick={() => startEdit(tmpl)}>
                               Edit
                             </Button>
-                            {!tmpl.isDefault && (
+                            {canShowDelete(tmpl, isAdmin) && (
                               <Button
                                 variant="ghost"
                                 size="sm"
-                                onClick={() => handleDelete(tmpl.id)}
+                                onClick={() => handleDelete(tmpl)}
                               >
                                 Delete
                               </Button>
@@ -497,6 +529,20 @@ export function TemplateManagerDialog({ habitatId, open, onClose }: TemplateMana
           <Button onClick={onClose}>Done</Button>
         )}
       </DialogFooter>
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        onConfirm={() => {
+          // The prompt stays up until the request settles, so a double click sends one delete.
+          if (deleteInFlight.current) return;
+          deleteInFlight.current = true;
+          deleteMutation.mutate(pendingDelete!.id);
+        }}
+        onCancel={() => setPendingDelete(null)}
+        title="Delete Template"
+        description={`Are you sure you want to delete "${pendingDelete?.name}"? This cannot be undone.`}
+        confirmLabel="Delete"
+        variant="danger"
+      />
     </Dialog>
   );
 }

@@ -27,6 +27,7 @@ import {
 } from "./settings/RoadmapSettingsTab.js";
 import { ExportHabitatDialog } from "./ExportHabitatDialog.js";
 import { ImportHabitatManifestDialog } from "./ImportHabitatManifestDialog.js";
+import { TemplateManagerDialog } from "../ui/TemplateManagerDialog.js";
 import { api } from "../../api/index.js";
 import { notify } from "../../lib/toast.js";
 import { useSessionLiveness } from "../../lib/sessionState.js";
@@ -108,6 +109,7 @@ export function HabitatSettingsDialog({
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [templatesOpen, setTemplatesOpen] = useState(false);
   const [tabSaving, setTabSaving] = useState(false);
   const [canSavePrioritization, setCanSavePrioritization] = useState(false);
   // Fence close actions and failed-draft tracking to the dialog open/habitat instance.
@@ -254,6 +256,7 @@ export function HabitatSettingsDialog({
               onExportOpen={() => setExportOpen(true)}
               onImportOpen={() => setImportOpen(true)}
               onDeleteOpen={() => setDeleteOpen(true)}
+              onTemplatesOpen={() => setTemplatesOpen(true)}
             />
           </div>
           <div className={activeTab !== "notifications" ? "hidden" : ""}>
@@ -399,6 +402,15 @@ export function HabitatSettingsDialog({
         open={exportOpen}
         onClose={() => setExportOpen(false)}
       />
+      {/* Mounted per Habitat and only while open: it starts clean each time and adds no requests while closed. */}
+      {templatesOpen && (
+        <TemplateManagerDialog
+          key={habitat.id}
+          habitatId={habitat.id}
+          open
+          onClose={() => setTemplatesOpen(false)}
+        />
+      )}
       {/*
         T10C M4 — v3-aware import dialog (consolidated mount). The new dialog
         dispatches on response shape (v3 closed union vs. legacy
