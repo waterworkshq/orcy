@@ -1,4 +1,4 @@
-import React, { useRef, useState } from "react";
+import React, { useState } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "../ui/Dialog.js";
 import { Button } from "../ui/Button.js";
 import { ConfirmDialog } from "../ui/ConfirmDialog.js";
@@ -63,9 +63,10 @@ export function TemplateManagerDialog({ habitatId, open, onClose }: TemplateMana
   const [pendingDelete, setPendingDelete] = useState<MissionTemplate | null>(null);
   // The last create, update or delete the server refused, with the server's message.
   const [actionError, setActionError] = useState<string | null>(null);
-  // Set on confirmation until the request settles, whatever its outcome. Read at click time,
-  // because the rendered `isPending` only reaches the click handler after a deferred re-render.
-  const deleteInFlight = useRef(false);
+  // Confirmed deletes that have not settled yet. Set in the click itself, so a second click on
+  // the same prompt sends nothing more; their rows offer no second Delete, and the list names
+  // them, so a prompt left mid-flight never looks like an aborted delete.
+  const [deletesInFlight, setDeletesInFlight] = useState<ReadonlySet<string>>(() => new Set());
 
   const saveMutation = useMutation({
     mutationFn: async (edit: EditTemplateState) => {
@@ -115,9 +116,14 @@ export function TemplateManagerDialog({ habitatId, open, onClose }: TemplateMana
       setActionError(err.message);
       notify.error(err.message);
     },
-    onSettled: () => {
-      deleteInFlight.current = false;
-      setPendingDelete(null);
+    onSettled: (_data, _error, id) => {
+      setDeletesInFlight((running) => {
+        const next = new Set(running);
+        next.delete(id);
+        return next;
+      });
+      // The prompt may have been dismissed and another opened meanwhile: close only this request's.
+      setPendingDelete((current) => (current?.id === id ? null : current));
     },
   });
 
@@ -163,6 +169,7 @@ export function TemplateManagerDialog({ habitatId, open, onClose }: TemplateMana
 
   const globalTemplates = templates.filter((t) => !t.habitatId);
   const boardTemplates = templates.filter((t) => t.habitatId);
+  const deleting = templates.filter((t) => deletesInFlight.has(t.id));
 
   return (
     <Dialog
@@ -181,6 +188,11 @@ export function TemplateManagerDialog({ habitatId, open, onClose }: TemplateMana
           >
             {actionError}
           </div>
+        )}
+        {deleting.length > 0 && (
+          <p role="status" className="mb-4 text-sm text-muted-foreground">
+            Deleting {deleting.map((tmpl) => `"${tmpl.name}"`).join(", ")}…
+          </p>
         )}
         {!showForm ? (
           <>
@@ -243,7 +255,7 @@ export function TemplateManagerDialog({ habitatId, open, onClose }: TemplateMana
                             <Button variant="ghost" size="sm" onClick={() => startEdit(tmpl)}>
                               Edit
                             </Button>
-                            {canShowDelete(tmpl, isAdmin) && (
+                            {canShowDelete(tmpl, isAdmin) && !deletesInFlight.has(tmpl.id) && (
                               <Button
                                 variant="ghost"
                                 size="sm"
@@ -532,16 +544,14 @@ export function TemplateManagerDialog({ habitatId, open, onClose }: TemplateMana
       <ConfirmDialog
         open={pendingDelete !== null}
         onConfirm={() => {
-          // The prompt stays up until the request settles, so a double click sends one delete.
-          if (deleteInFlight.current) return;
-          deleteInFlight.current = true;
-          deleteMutation.mutate(pendingDelete!.id);
+          // One request per template while its delete runs, so a double click on this prompt
+          // sends nothing more.
+          const id = pendingDelete!.id;
+          if (deletesInFlight.has(id)) return;
+          setDeletesInFlight((running) => new Set(running).add(id));
+          deleteMutation.mutate(id);
         }}
-        onCancel={() => {
-          // A confirmed delete keeps the prompt up until it settles. Cancel, Escape and the
-          // backdrop all arrive here, so they are inert while the request is in flight.
-          if (!deleteInFlight.current) setPendingDelete(null);
-        }}
+        onCancel={() => setPendingDelete(null)}
         title="Delete Template"
         description={`Are you sure you want to delete "${pendingDelete?.name}"? This cannot be undone.`}
         confirmLabel="Delete"

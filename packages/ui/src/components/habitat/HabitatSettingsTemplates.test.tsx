@@ -86,6 +86,7 @@ const G1 = template({ id: "g1", name: "Global Bug", habitatId: null });
 const D1 = template({ id: "d1", name: "Default Build", habitatId: "h1", isDefault: true });
 const T1 = template({ id: "t1", name: "Habitat Task", habitatId: "h1" });
 const T2 = template({ id: "t2", name: "Habitat Two Task", habitatId: "h2" });
+const T9 = template({ id: "t9", name: "Habitat Chore", habitatId: "h1" });
 
 /** What the server stores, per Habitat. The write mocks keep it in step, like the real routes. */
 let store: Record<string, MissionTemplate[]>;
@@ -320,23 +321,52 @@ describe("Habitat settings → Templates", () => {
     expect(mockDelete).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps the prompt up until an in-flight delete settles", async () => {
-    const { m } = await openManagerAs("admin");
+  it("keeps a prompt up only until its own request settles", async () => {
+    serve({ h1: [G1, D1, T1, T9], h2: [T2] });
+    await openManagerAs("admin");
+    const held: Record<string, () => void> = {};
+    mockDelete.mockImplementation((id: string) => new Promise<void>((resolve) => { held[id] = resolve; }));
+    const settled = (id: string) =>
+      waitFor(() =>
+        expect(queryClient.getMutationCache().getAll().find((m) => m.state.variables === id)?.state.status).toBe("success"),
+      );
+
+    click(askToDelete(T1.name), "Delete");
+    fireEvent.keyDown(document, { key: "Escape" }); // leaving a prompt does not cancel its request
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Delete Template" })).toBeNull());
+    expect(screen.getByRole("status").textContent).toBe('Deleting "Habitat Task"…'); // so it never looks aborted
+
+    click(askToDelete(T9.name), "Delete");
+    await waitFor(() => expect(mockDelete).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole("status").textContent).toBe('Deleting "Habitat Task", "Habitat Chore"…');
+
+    held.t1();
+    await settled("t1");
+    expect(within(deletePrompt()).getByText(/"Habitat Chore"/)).toBeTruthy(); // the other prompt is untouched
+    expect(screen.getByRole("status").textContent).toBe('Deleting "Habitat Chore"…');
+
+    held.t9();
+    await settled("t9");
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Delete Template" })).toBeNull());
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(mockDelete).toHaveBeenCalledTimes(2);
+  });
+
+  it("names a running delete and offers no second one for that template", async () => {
+    serve({ h1: [G1, D1, T1, T9], h2: [T2] });
+    await openManagerAs("admin");
     let finish!: () => void;
     mockDelete.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
     click(askToDelete(T1.name), "Delete");
-
-    // Escape, Cancel and the backdrop must not dismiss a prompt whose delete is already sent.
     fireEvent.keyDown(document, { key: "Escape" });
-    click(deletePrompt(), "Cancel");
-    fireEvent.click(deletePrompt().previousElementSibling!);
-    expect(within(deletePrompt()).getByRole("button", { name: "Delete" })).toBeTruthy();
-    expect(within(m).getByText(T1.name)).toBeTruthy();
 
-    await waitFor(() => expect(mockDelete).toHaveBeenCalledTimes(1)); // the request starts after a tick
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe('Deleting "Habitat Task"…'));
+    expect(within(row(T1.name)).queryByRole("button", { name: "Delete" })).toBeNull();
+    expect(deleteButton(T9.name)).toBeTruthy(); // other templates are not held up
+
     finish();
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Delete Template" })).toBeNull());
-    expect(mockDelete).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+    expect(deleteButton(T1.name)).toBeTruthy(); // this request did not delete it, so it can be asked again
   });
 
   it("renders no Templates action on a General tab that cannot open the manager", () => {
