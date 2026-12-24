@@ -14,19 +14,33 @@ export const legacyRootDevDbPath = join(REPO_ROOT, 'orcy-dev.db');
 const SIDECARS = ['-wal', '-shm'];
 const migrationMarkerPath = `${canonicalDevDbPath}.migrating`;
 
+const COPY_FALLBACK_CODES = new Set(['EXDEV', 'EPERM', 'EACCES', 'ENOTSUP', 'EOPNOTSUPP']);
+
 function moveFile(source, target, { exclusive = false } = {}) {
-  try {
-    if (exclusive) {
+  if (exclusive) {
+    try {
       // Atomic fail-if-exists on the same filesystem (unlike rename, which overwrites).
       linkSync(source, target);
-      unlinkSync(source);
-      return;
+    } catch (error) {
+      if (error?.code === 'EEXIST') throw new Error(`Refusing to overwrite existing ${target}`, { cause: error });
+      if (!COPY_FALLBACK_CODES.has(error?.code)) throw error;
+      try {
+        copyFileSync(source, target, fsConstants.COPYFILE_EXCL);
+      } catch (copyError) {
+        if (copyError?.code === 'EEXIST') {
+          throw new Error(`Refusing to overwrite existing ${target}`, { cause: copyError });
+        }
+        throw copyError;
+      }
     }
+    unlinkSync(source);
+    return;
+  }
+  try {
     renameSync(source, target);
   } catch (error) {
-    if (error?.code === 'EEXIST') throw new Error(`Refusing to overwrite existing ${target}`, { cause: error });
     if (error?.code !== 'EXDEV') throw error;
-    copyFileSync(source, target, exclusive ? fsConstants.COPYFILE_EXCL : 0);
+    copyFileSync(source, target);
     unlinkSync(source);
   }
 }
