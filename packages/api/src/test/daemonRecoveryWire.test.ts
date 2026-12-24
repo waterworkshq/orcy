@@ -114,12 +114,16 @@ async function stopOwnedDaemon(dataDir: string): Promise<void> {
  * `ORCY_DAEMON_DETACHED_START=1`, and (c) `/proc/<pid>/cmdline` contains
  * `daemon` and `start`. `ORCY_DAEMON_DIR` is deliberately NOT part of identity:
  * the daemon's pid file is derived from HOME, and a daemon under this HOME
- * without the marker is still the daemon this test owns. A stale or foreign pid
- * written in `daemon.pid` never authorizes signaling.
+ * without the marker is still the daemon this test owns. Candidate pids come
+ * from the verified pid file, a `/proc` scan by that identity (so a missing,
+ * stale, or foreign pid file cannot hide a live owned daemon), and any legacy
+ * marker pid that also passes the identity; a stale or foreign pid written in
+ * `daemon.pid` never authorizes signaling.
  *
  * Exit proof: the temporary home is removed only after every owned pid has
  * exited within a bounded wait (a zombie in `/proc/<pid>/stat` state `Z` counts
- * as exited). When exit cannot be proven the home is retained and cleanup
+ * as exited; liveness fails closed as alive on non-ESRCH/unknown `/proc` read
+ * errors). When exit cannot be proven the home is retained and cleanup
  * returns a failure instead of deleting under a live process. On the normal and
  * caught-failure paths, a wire failure and a cleanup failure are both reported
  * (an `AggregateError` carries the original error object and message), so
@@ -133,13 +137,24 @@ async function stopOwnedDaemon(dataDir: string): Promise<void> {
  */
 function isPidAliveNonZombie(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 1) return false;
-  try { process.kill(pid, 0); } catch { return false; }
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    // Only ESRCH proves the pid is gone; EPERM means it exists, and other
+    // errors are treated as alive so exit proof fails closed (retains home).
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+  }
   if (process.platform === "linux") {
     try {
       const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
       const rest = stat.slice(stat.lastIndexOf(")") + 2);
       if (rest[0] === "Z") return false;
-    } catch { return false; }
+      return true;
+    } catch (error) {
+      // ENOENT means the process is gone; any other /proc read failure is an
+      // unknown liveness state, treated as alive so cleanup never deletes early.
+      return (error as NodeJS.ErrnoException).code !== "ENOENT";
+    }
   }
   return true;
 }
@@ -171,11 +186,20 @@ function pidFileOwnedDaemonPid(pidPath: string, home: string): number | null {
   } catch { return null; }
 }
 
-/** Every candidate owned pid: the verified pid-file pid plus any legacy-marker pid that also passes positive identity. */
+/** Every candidate owned pid: the verified pid-file pid plus a /proc scan by positive identity (so a missing, stale, or foreign pid file cannot hide a live daemon under this home) plus any legacy-marker pid that also passes positive identity. */
 function collectOwnedDaemonPids(home: string, pidPath: string, dataDir?: string): number[] {
   const found = new Set<number>();
   const fromPidFile = pidFileOwnedDaemonPid(pidPath, home);
   if (fromPidFile !== null) found.add(fromPidFile);
+  if (process.platform === "linux") {
+    try {
+      for (const name of readdirSync("/proc")) {
+        if (!/^\d+$/.test(name)) continue;
+        const pid = Number(name);
+        if (pidMatchesDaemonIdentity(pid, home)) found.add(pid);
+      }
+    } catch { /* /proc unavailable: keep the pid-file and marker candidates */ }
+  }
   if (dataDir !== undefined) {
     for (const pid of ownedDaemonPids(dataDir)) {
       if (isPidAliveNonZombie(pid) && pidMatchesDaemonIdentity(pid, home)) found.add(pid);
@@ -704,9 +728,16 @@ describe("standalone CLI startup recovery", () => {
         expect(admitted.status).toBe(200);
         expect(await admitted.json()).toMatchObject({ task: { id: available } });
       }, async (): Promise<CleanupOutcome> => {
-        const stopRes = await stopStartedDaemon();
-        proxy.closeAllConnections();
-        await new Promise<void>((resolve) => proxy.close(() => resolve()));
+        const stopRes = await (async () => {
+          try {
+            return await stopStartedDaemon();
+          } finally {
+            // Proxy close always runs even if stopping throws; a thrown stop
+            // becomes a cleanup failure in runWireWorkWithCleanup and retains home.
+            proxy.closeAllConnections();
+            await new Promise<void>((resolve) => proxy.close(() => resolve()));
+          }
+        })();
         return finalizeRecoveryHomeCleanup(home, pidPath, stopRes, dataDir);
       });
       expect(existsSync(home)).toBe(false);
@@ -779,11 +810,10 @@ describe("standalone CLI startup recovery", () => {
     const foreignHome = mkdtempSync(join(tmpdir(), "orcy-cli-recovery-foreign-"));
     const pidPath = join(home, ".orcy/run", "daemon.pid");
     const foreignChild = spawnDaemonLikeSleeper(foreignHome);
-    const ownedChild = spawnDaemonLikeSleeper(home);
     const foreignPid = foreignChild.pid!;
-    const ownedPid = ownedChild.pid!;
     expect(foreignPid).toBeTypeOf("number");
-    expect(ownedPid).toBeTypeOf("number");
+    let scannedOwnedChild: ChildProcess | undefined;
+    let pidFileOwnedChild: ChildProcess | undefined;
     const sentSignals: Array<[number, NodeJS.Signals]> = [];
     const spySignal = (pid: number, sig: NodeJS.Signals) => {
       sentSignals.push([pid, sig]);
@@ -791,10 +821,10 @@ describe("standalone CLI startup recovery", () => {
     };
     try {
       await expect.poll(() => pidMatchesDaemonIdentity(foreignPid, foreignHome), { timeout: 5_000 }).toBe(true);
-      await expect.poll(() => pidMatchesDaemonIdentity(ownedPid, home), { timeout: 5_000 }).toBe(true);
       mkdirSync(join(home, ".orcy/run"), { recursive: true });
       writeFileSync(pidPath, String(foreignPid));
 
+      // Foreign pid in daemon.pid with no owned process alive: empty owned target set, nothing signaled.
       const foreignOnly = await stopDaemonByPositiveIdentity(home, pidPath, {
         termMs: 500,
         killMs: 500,
@@ -806,7 +836,35 @@ describe("standalone CLI startup recovery", () => {
       expect(isPidAliveNonZombie(foreignPid)).toBe(true);
       expect(existsSync(home)).toBe(true);
 
+      // A live daemon-like process under this HOME is discovered by the /proc identity scan even while daemon.pid names the foreign pid.
+      scannedOwnedChild = spawnDaemonLikeSleeper(home);
+      const scannedOwnedPid = scannedOwnedChild.pid!;
+      expect(scannedOwnedPid).toBeTypeOf("number");
+      await expect.poll(() => pidMatchesDaemonIdentity(scannedOwnedPid, home), { timeout: 5_000 }).toBe(true);
+      writeFileSync(pidPath, String(foreignPid));
+      const scanned = await stopDaemonByPositiveIdentity(home, pidPath, {
+        termMs: 2_000,
+        killMs: 2_000,
+        signalPid: spySignal,
+      });
+      expect(scanned.exited).toBe(true);
+      expect(scanned.stoppedPids).toEqual([scannedOwnedPid]);
+      expect(scanned.remainingPids).toEqual([]);
+      expect(sentSignals.length).toBeGreaterThan(0);
+      expect(sentSignals.every(([pid]) => pid === scannedOwnedPid)).toBe(true);
+      expect(sentSignals.some(([pid]) => pid === foreignPid)).toBe(false);
+      expect(sentSignals[0]).toEqual([scannedOwnedPid, "SIGTERM"]);
+      expect(await waitForChildExit(scannedOwnedChild, 2_000)).toBe(true);
+      expect(isPidAliveNonZombie(scannedOwnedPid)).toBe(false);
+      expect(isPidAliveNonZombie(foreignPid)).toBe(true);
+
+      // And the pid-file path stops the owned daemon named in daemon.pid while never touching the foreign pid.
+      pidFileOwnedChild = spawnDaemonLikeSleeper(home);
+      const ownedPid = pidFileOwnedChild.pid!;
+      expect(ownedPid).toBeTypeOf("number");
+      await expect.poll(() => pidMatchesDaemonIdentity(ownedPid, home), { timeout: 5_000 }).toBe(true);
       writeFileSync(pidPath, String(ownedPid));
+      sentSignals.length = 0;
       const owned = await stopDaemonByPositiveIdentity(home, pidPath, {
         termMs: 2_000,
         killMs: 2_000,
@@ -819,14 +877,15 @@ describe("standalone CLI startup recovery", () => {
       expect(sentSignals.every(([pid]) => pid === ownedPid)).toBe(true);
       expect(sentSignals.some(([pid]) => pid === foreignPid)).toBe(false);
       expect(sentSignals[0]).toEqual([ownedPid, "SIGTERM"]);
-      expect(await waitForChildExit(ownedChild, 2_000)).toBe(true);
+      expect(await waitForChildExit(pidFileOwnedChild, 2_000)).toBe(true);
       expect(isPidAliveNonZombie(ownedPid)).toBe(false);
       expect(isPidAliveNonZombie(foreignPid)).toBe(true);
       if (owned.exited) rmSync(home, { recursive: true, force: true });
       expect(existsSync(home)).toBe(false);
       expect(isPidAliveNonZombie(foreignPid)).toBe(true);
     } finally {
-      await killAndReap(ownedChild);
+      if (scannedOwnedChild) await killAndReap(scannedOwnedChild);
+      if (pidFileOwnedChild) await killAndReap(pidFileOwnedChild);
       await killAndReap(foreignChild);
       rmSync(home, { recursive: true, force: true });
       rmSync(foreignHome, { recursive: true, force: true });
