@@ -74,6 +74,18 @@ describe("InsightsPanel", () => {
     expect(screen.queryByRole("button", { name: "Retry insights" })).not.toBeInTheDocument();
   });
 
+  it("does not leak an in-flight first-read retry into the next habitat after a habitatId change", async () => {
+    listInsights.mockRejectedValueOnce(new Error("network down"));
+    const { rerender } = renderPanel();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Insights unavailable.");
+    listInsights.mockReturnValue(new Promise(() => {}));
+    fireEvent.click(screen.getByRole("button", { name: "Retry insights" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Retry insights" })).toBeDisabled());
+    rerender(<QueryClientProvider client={client}><InsightsPanel habitatId="habitat-2" /></QueryClientProvider>);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry insights" })).not.toBeInTheDocument();
+  });
+
   it("keeps the empty state on a successful empty read", async () => {
     listInsights.mockResolvedValueOnce({ items: [], total: 0 });
     renderPanel();

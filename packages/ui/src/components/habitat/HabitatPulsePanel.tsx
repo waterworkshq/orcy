@@ -56,6 +56,9 @@ export function HabitatPulsePanel({ habitatId }: HabitatPulsePanelProps) {
   }, [collapsed]);
 
 
+  const queryIdentity = `${habitatId}|${activeTypes.join(",")}|${hideAuto}|${showExperience}`;
+  const [prevQueryIdentity, setPrevQueryIdentity] = useState(queryIdentity);
+  if (prevQueryIdentity !== queryIdentity) { setPrevQueryIdentity(queryIdentity); setRetryingFirst(false); }
   const retryFirst = () => { if (retryingFirst) return; setRetryingFirst(true); void refetch().finally(() => setRetryingFirst(false)); };
 
   const toggleType = useCallback((type: SignalType) => {

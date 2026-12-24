@@ -277,6 +277,7 @@ describe.each(TABS)("$name read feedback", (tab) => {
     pendingFailure = true;
     fireEvent.click(screen.getByRole("button", { name: tab.retryName }));
     await waitFor(() => expect(screen.getByRole("button", { name: tab.retryName })).toBeDisabled());
+    if (tab.name === "Automation") expect(screen.queryByText(tab.emptyText)).not.toBeInTheDocument();
     const callsBefore = calls;
     (screen.getByRole("button", { name: tab.retryName }) as HTMLButtonElement).click();
     expect(calls).toBe(callsBefore);

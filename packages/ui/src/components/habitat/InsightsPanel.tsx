@@ -20,6 +20,8 @@ export function InsightsPanel({ habitatId }: InsightsPanelProps) {
     staleTime: 30 * 1000,
   });
 
+  const [prevHabitatId, setPrevHabitatId] = useState(habitatId);
+  if (prevHabitatId !== habitatId) { setPrevHabitatId(habitatId); setRetryingFirst(false); }
   const retryFirst = () => { if (retryingFirst) return; setRetryingFirst(true); void refetch().finally(() => setRetryingFirst(false)); };
 
   const insights = data?.items ?? [];

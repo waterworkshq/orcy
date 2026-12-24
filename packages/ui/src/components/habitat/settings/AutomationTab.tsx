@@ -221,7 +221,7 @@ export const AutomationTab = forwardRef<AutomationTabHandle, AutomationTabProps>
           </div>
         )}
 
-        {isLoading && !retrying ? (
+        {isLoading ? (
           <p className="text-xs text-muted-foreground py-4 text-center">Loading...</p>
         ) : rulesError && !rules ? null : (
           <>

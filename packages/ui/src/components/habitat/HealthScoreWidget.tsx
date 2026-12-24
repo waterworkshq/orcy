@@ -38,6 +38,8 @@ export function HealthScoreWidget({ habitatId }: HealthScoreWidgetProps) {
   const { data: health, isLoading: loading, isFetching, error, refetch } = useHabitatHealth(habitatId);
   // Click-scoped: keeps the unavailable Retry mounted (disabled) during a retry fetch, when TanStack clears `error`.
   const [retryingFirst, setRetryingFirst] = useState(false);
+  const [prevHabitatId, setPrevHabitatId] = useState(habitatId);
+  if (prevHabitatId !== habitatId) { setPrevHabitatId(habitatId); setRetryingFirst(false); }
   const retryFirst = () => { if (retryingFirst) return; setRetryingFirst(true); void refetch().finally(() => setRetryingFirst(false)); };
 
   if (loading && !retryingFirst) {

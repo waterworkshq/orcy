@@ -328,6 +328,18 @@ describe("HabitatPulsePanel", () => {
     expect(screen.getByText("0 signals, including replies")).toBeInTheDocument();
   });
 
+  it("does not leak an in-flight first-read retry into the next habitat after a habitatId change", async () => {
+    listByHabitat.mockRejectedValueOnce(new Error("network down"));
+    const { rerender } = renderPanel();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Habitat signals unavailable.");
+    listByHabitat.mockReturnValue(new Promise(() => {}));
+    fireEvent.click(screen.getByRole("button", { name: "Retry habitat signals" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Retry habitat signals" })).toBeDisabled());
+    rerender(<QueryClientProvider client={client}><HabitatPulsePanel habitatId="habitat-2" /></QueryClientProvider>);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry habitat signals" })).not.toBeInTheDocument();
+  });
+
   it("keeps the empty state on a successful empty read", async () => {
     renderPanel();
     expect(await screen.findByText("No habitat signals yet")).toBeInTheDocument();

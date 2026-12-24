@@ -234,6 +234,18 @@ describe('HealthScoreWidget', () => {
     expect(document.querySelector('.animate-pulse')).toBeTruthy();
   });
 
+  it('does not leak an in-flight first-read retry into the next habitat after a habitatId change', async () => {
+    mockHealthGet.mockRejectedValueOnce(new Error('network down'));
+    const { rerender } = renderWithQC(<HealthScoreWidget habitatId="board-1" />);
+    const retry = await screen.findByRole('button', { name: /Health unavailable/ });
+    mockHealthGet.mockReturnValue(new Promise(() => {}));
+    fireEvent.click(retry);
+    await waitFor(() => expect(screen.getByRole('button', { name: /Health unavailable/ })).toBeDisabled());
+    rerender(<QueryClientProvider client={qc}><HealthScoreWidget habitatId="board-2" /></QueryClientProvider>);
+    expect(screen.queryByRole('button', { name: /Health unavailable/ })).not.toBeInTheDocument();
+    expect(document.querySelector('.animate-pulse')).toBeTruthy();
+  });
+
   it('shows an unavailable control on read failure and retries on click', async () => {
     mockHealthGet.mockRejectedValueOnce(new Error('network down'));
     renderWithQC(<HealthScoreWidget habitatId="board-1" />);
