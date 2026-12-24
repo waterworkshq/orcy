@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { HabitatSettingsDialog } from "./HabitatSettingsDialog.js";
+import { GeneralTab } from "./settings/GeneralTab.js";
 import { useTemplates } from "../../lib/useHabitatData.js";
 import type { MissionTemplate, PublicHabitat, WorkflowTemplateDefinition } from "../../types/index.js";
 
@@ -338,6 +339,22 @@ describe("Habitat settings → Templates", () => {
     expect(mockDelete).toHaveBeenCalledTimes(1);
   });
 
+  it("renders no Templates action on a General tab that cannot open the manager", () => {
+    const { queryByRole, queryByText } = render(
+      <GeneralTab
+        habitatId="h1"
+        boardName="Habitat One"
+        boardDescription=""
+        onUpdate={vi.fn()}
+        onClose={vi.fn()}
+        onExportOpen={vi.fn()}
+        onImportOpen={vi.fn()}
+        onDeleteOpen={vi.fn()}
+      />,
+    );
+    expect(queryByRole("button", { name: "Templates" })).toBeNull();
+    expect(queryByText("Mission Templates")).toBeNull();
+  });
 
   it.each(REFUSALS)(
     "shows $source refusal of a $op with the server's message and leaves the list as fetched",
