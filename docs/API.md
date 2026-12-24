@@ -4332,7 +4332,7 @@ GET /api/pulse/inbox?signalType=blocker&limit=20
 
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
-| `signalType` | string | — | Filter by type |
+| `signalType` | string | — | Filter by signal type (one of `finding`, `blocker`, `offer`, `warning`, `question`, `answer`, `directive`, `context`, `handoff`, `experience`, `detected`); repeated, empty, or unknown values return `400 VALIDATION_ERROR` |
 | `limit` | number | 50 | Max results |
 | `offset` | number | 0 | Pagination offset |
 
