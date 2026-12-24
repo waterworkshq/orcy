@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useLayoutEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/index.js";
@@ -254,9 +254,7 @@ export function MissionDetailPage() {
   // Each Edit opening is a distinct presentation: a save started by an
   // earlier one must not close or report into the current one.
   const [editPresentation, setEditPresentation] = useState(0);
-  const [createOpen, setCreateOpen] = useState(false);
-  useEffect(() => { setCreateOpen(false); }, [id]);
-
+  const [createDialog, setCreateDialog] = useState<{ missionId: string; open: boolean } | null>(null);
   const { data, isLoading, error } = useQuery({
     queryKey: queryKeys.missions.details(id ?? ""),
     queryFn: ({ signal }) => api.missions.details(id!, signal),
@@ -273,6 +271,14 @@ export function MissionDetailPage() {
   const isAdmin = userData?.user?.role === "admin";
 
   const { data: externalLinksData } = useMissionExternalLinks(id);
+
+  const canAddTask = Boolean(data?.mission && !data.mission.isArchived && ACTIVE_MISSION_STATUSES.has(data.mission.status));
+  const createContextKey = `${id ?? ""}:${canAddTask}`;
+  const [prevCreateContextKey, setPrevCreateContextKey] = useState(createContextKey);
+  if (prevCreateContextKey !== createContextKey) {
+    setPrevCreateContextKey(createContextKey);
+    setCreateDialog(null);
+  }
 
   if (isLoading) {
     return <LoadingSkeleton />;
@@ -294,7 +300,7 @@ export function MissionDetailPage() {
   }
 
   const { mission: feature, tasks, events, progress, dependencies } = data;
-  const canAddTask = !feature.isArchived && ACTIVE_MISSION_STATUSES.has(feature.status);
+  const activeCreateDialog = createDialog?.missionId === id ? createDialog : null;
 
   const tabs = [
     { key: "tasks" as const, label: "Tasks", icon: ListTodo },
@@ -314,7 +320,7 @@ export function MissionDetailPage() {
         <PipelineContextSidebar mission={feature} tasks={tasks} />
 
         <section className="flex-1 flex flex-col min-w-0">
-          <MissionHeader mission={feature} onEdit={() => { setEditPresentation((p) => p + 1); setEditOpen(true); }} onAddTask={canAddTask ? () => setCreateOpen(true) : undefined} />
+          <MissionHeader mission={feature} onEdit={() => { setEditPresentation((p) => p + 1); setEditOpen(true); }} onAddTask={canAddTask ? () => setCreateDialog({ missionId: feature.id, open: true }) : undefined} />
 
           {/* ponytail: criteria/link display lives here, not in MissionHeader, so the shared header stays unchanged; move it there if a second caller needs it. */}
           {((feature.acceptanceCriteria ?? "").trim() || (externalLinksData?.externalLinks?.length ?? 0) > 0) && (
@@ -414,7 +420,16 @@ export function MissionDetailPage() {
       </div>
 
       <EditMissionForm presentationId={editPresentation} open={editOpen} onClose={() => setEditOpen(false)} mission={feature} />
-      {createOpen && canAddTask && (<CreateTaskForm key={feature.id} open={createOpen} onClose={() => setCreateOpen(false)} habitatId={feature.habitatId} missionId={feature.id} />)}
+      {activeCreateDialog && (
+        <CreateTaskForm
+          key={activeCreateDialog.missionId}
+          open={activeCreateDialog.open}
+          onClose={() => setCreateDialog(null)}
+          onCloseForNow={() => setCreateDialog((current) => (current && current.missionId === id ? { ...current, open: false } : current))}
+          habitatId={feature.habitatId}
+          missionId={feature.id}
+        />
+      )}
     </div>
   );
 }

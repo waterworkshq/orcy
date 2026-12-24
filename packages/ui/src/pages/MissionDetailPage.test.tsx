@@ -1325,4 +1325,66 @@ describe("MissionDetailPage Add Task", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(mockPublishTask).not.toHaveBeenCalled();
   });
+
+  it("keeps a locked draft attemptKey and title across Close for now and reopen, retrying with the same key", async () => {
+    mockPublishTask
+      .mockRejectedValueOnce(new Error("Connection lost"))
+      .mockResolvedValueOnce({ outcome: "created", attemptId: "attempt-1", taskId: "task-1" });
+    renderWithProviders();
+    await openForm();
+    fireEvent.change(screen.getByPlaceholderText("Task title"), { target: { value: "Keep my draft" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create Task" }));
+
+    const closeForNowBtn = await screen.findByRole("button", { name: "Close for now" });
+    fireEvent.click(closeForNowBtn);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(mockPublishTask).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Add Task" }));
+    await screen.findByRole("dialog");
+    expect((screen.getByPlaceholderText("Task title") as HTMLInputElement).value).toBe("Keep my draft");
+    expect(screen.getByRole("button", { name: "Retry publication" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry publication" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(mockPublishTask).toHaveBeenCalledTimes(2);
+    const k0 = mockPublishTask.mock.calls[0][1].attemptKey;
+    expect(typeof k0).toBe("string");
+    expect(k0.length).toBeGreaterThan(0);
+    expect(mockPublishTask.mock.calls[1][1].attemptKey).toBe(k0);
+    expect(mockPublishTask.mock.calls[1][0]).toBe("feat-123");
+  });
+
+  it("never resurrects the create dialog when a Mission leaves and re-enters Add Task eligibility", async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderWithProviders("/missions/feat-123", { queryClient: qc });
+    await openForm();
+    expect(screen.getByRole("dialog")).toBeTruthy();
+
+    mockFeatureDetails.mockResolvedValue({
+      mission: makeMission({ id: "feat-123", isArchived: true }),
+      tasks: [],
+      events: [],
+      progress: { completed: 0, total: 0, percentage: 0, byStatus: {} },
+      dependencies: { dependsOn: [], blocks: [] },
+    });
+    await qc.invalidateQueries({ queryKey: queryKeys.missions.details("feat-123") });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    mockFeatureDetails.mockResolvedValue({
+      mission: makeMission({ id: "feat-123", isArchived: false }),
+      tasks: [],
+      events: [],
+      progress: { completed: 0, total: 0, percentage: 0, byStatus: {} },
+      dependencies: { dependsOn: [], blocks: [] },
+    });
+    await qc.invalidateQueries({ queryKey: queryKeys.missions.details("feat-123") });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Add Task" })).toBeTruthy());
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(mockPublishTask).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Add Task" }));
+    await screen.findByRole("dialog");
+    expect((screen.getByPlaceholderText("Task title") as HTMLInputElement).value).toBe("");
+  });
 });
