@@ -137,6 +137,7 @@ out = b''
 deadline = time.monotonic() + cfg.get('timeout_ms', 15000) / 1000.0
 wait_for = cfg.get('wait_for', '').encode()
 acted = False
+pending = b''
 
 def drain():
     global out
@@ -163,10 +164,18 @@ while time.monotonic() < deadline:
             except ProcessLookupError:
                 pass
         else:
-            os.write(master, cfg.get('input', '').encode())
+            pending = cfg.get('input', '').encode()
     elif not acted and not wait_for:
         acted = True
-        os.write(master, cfg.get('input', '').encode())
+        pending = cfg.get('input', '').encode()
+    if pending:
+        try:
+            written = os.write(master, pending)
+            pending = pending[written:]
+        except BlockingIOError:
+            pass
+        except OSError:
+            pending = b''
     if proc.poll() is not None:
         drain()
         break
@@ -238,6 +247,175 @@ test('--password-stdin works before and after the username and around literal --
         c.cleanup();
       }
     });
+  }
+});
+
+test('--password-stdin accepts 1024-code-point lines including CRLF, EOF CR, cross-chunk CR, and astral input', { timeout: 120000 }, async () => {
+  const ascii1024 = 'a'.repeat(1024);
+  const emoji1024 = '🔐'.repeat(1024);
+  const payloads = [
+    { label: 'ASCII 1024 + CRLF', secret: ascii1024, input: `${ascii1024}\r\n` },
+    { label: 'astral 1024 + LF', secret: emoji1024, input: `${emoji1024}\n` },
+    { label: 'astral 1024 + CRLF', secret: emoji1024, input: `${emoji1024}\r\n` },
+    { label: 'ASCII 1024 + CR EOF', secret: ascii1024, input: `${ascii1024}\r` },
+  ];
+  for (const row of payloads) {
+    const c = makeCase();
+    try {
+      const before = readState(c.dbPath);
+      const result = runCli(['--password-stdin', 'admin'], { env: c.env, input: row.input });
+      assert.equal(result.status, 0, `${row.label}: ${result.stderr}`);
+      assert.match(result.stdout, /Password reset for user 'admin'\./);
+      assert.equal(result.stdout.includes(row.secret), false, row.label);
+      assert.equal(result.stderr.includes(row.secret), false, row.label);
+      const after = readState(c.dbPath);
+      assert.equal(after.user.sessionVersion, before.user.sessionVersion + 1, row.label);
+      assert.equal(bcrypt.compareSync(row.secret, after.user.passwordHash), true, row.label);
+    } finally {
+      c.cleanup();
+    }
+  }
+
+  const c = makeCase();
+  const secret = 'b'.repeat(1024);
+  try {
+    const before = readState(c.dbPath);
+    const child = spawn(process.execPath, ['--import', tsxLoader, scriptPath, '--password-stdin', 'admin'], {
+      cwd: repoRoot,
+      env: c.env,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    let exited = false;
+    child.stdout.on('data', (chunk) => { stdout += chunk; });
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+    child.stdin.on('error', () => {});
+    const exitPromise = new Promise((resolveExit) => {
+      child.on('exit', (code) => {
+        exited = true;
+        resolveExit(code);
+      });
+    });
+    try {
+      child.stdin.write(secret);
+      await new Promise((resolveDelay) => setTimeout(resolveDelay, 100));
+      child.stdin.write('\r');
+      await new Promise((resolveDelay) => setTimeout(resolveDelay, 100));
+      child.stdin.write('\n');
+      const code = await Promise.race([
+        exitPromise,
+        new Promise((_, reject) => setTimeout(() => reject(new Error('cross-chunk CR child did not exit')), 12000)),
+      ]);
+      assert.equal(code, 0, stderr);
+      assert.match(stdout, /Password reset for user 'admin'\./);
+      assert.equal(stdout.includes(secret), false);
+      assert.equal(stderr.includes(secret), false);
+      const after = readState(c.dbPath);
+      assert.equal(after.user.sessionVersion, before.user.sessionVersion + 1);
+      assert.equal(bcrypt.compareSync(secret, after.user.passwordHash), true);
+    } finally {
+      if (!exited) child.kill('SIGKILL');
+      child.stdin.destroy();
+      await Promise.race([exitPromise, new Promise((resolveDelay) => setTimeout(resolveDelay, 2000))]);
+    }
+  } finally {
+    c.cleanup();
+  }
+});
+
+test('--password-stdin rejects 1025-code-point passwords before initDb without creating a database', { timeout: 60000 }, async () => {
+  const ascii1025 = 'a'.repeat(1025);
+  const emoji1025 = '🔐'.repeat(1025);
+  const rows = [
+    { label: 'ASCII 1025 + CRLF', input: `${ascii1025}\r\n`, probe: ascii1025.slice(0, 40) },
+    { label: 'ASCII 1025 EOF', input: ascii1025, probe: ascii1025.slice(0, 40) },
+    { label: 'ASCII 1025 + LF', input: `${ascii1025}\n`, probe: ascii1025.slice(0, 40) },
+    { label: 'astral 1025 + LF', input: `${emoji1025}\n`, probe: emoji1025.slice(0, 40) },
+  ];
+  for (const row of rows) {
+    const c = makeCase({ seeded: false });
+    try {
+      const result = runCli(['--password-stdin', 'admin'], { env: c.env, input: row.input });
+      assert.notEqual(result.status, 0, row.label);
+      assert.match(result.stderr, /New password is too long \(maximum 1024 characters\)\./, row.label);
+      assert.equal(result.stdout.includes(row.probe), false, row.label);
+      assert.equal(result.stderr.includes(row.probe), false, row.label);
+      assert.equal(existsSync(c.dbPath), false, row.label);
+      assert.equal(existsSync(c.defaultDbPath), false, row.label);
+      assert.equal(existsSync(join(c.home, '.orcy')), false, row.label);
+    } finally {
+      c.cleanup();
+    }
+  }
+
+  const c = makeCase({ seeded: false });
+  try {
+    const child = spawn(process.execPath, ['--import', tsxLoader, scriptPath, '--password-stdin', 'admin'], {
+      cwd: repoRoot,
+      env: c.env,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    let stderr = '';
+    let exited = false;
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+    child.stdin.on('error', () => {});
+    const exitPromise = new Promise((resolveExit) => {
+      child.on('exit', (code) => {
+        exited = true;
+        resolveExit(code);
+      });
+    });
+    try {
+      child.stdin.write('a'.repeat(1025));
+      const code = await Promise.race([
+        exitPromise,
+        new Promise((_, reject) => setTimeout(() => reject(new Error('oversized open-pipe child did not exit before EOF')), 5000)),
+      ]);
+      assert.notEqual(code, 0);
+      assert.match(stderr, /New password is too long \(maximum 1024 characters\)\./);
+      assert.equal(existsSync(c.dbPath), false);
+      assert.equal(existsSync(c.defaultDbPath), false);
+      assert.equal(existsSync(join(c.home, '.orcy')), false);
+    } finally {
+      if (!exited) child.kill('SIGKILL');
+      child.stdin.destroy();
+      await Promise.race([exitPromise, new Promise((resolveDelay) => setTimeout(resolveDelay, 2000))]);
+    }
+  } finally {
+    c.cleanup();
+  }
+});
+
+test('interactive TTY counts the password cap in Unicode code points', { timeout: 60000 }, () => {
+  const emoji1024 = '🔐'.repeat(1024);
+  const accepted = makeCase();
+  try {
+    const before = readState(accepted.dbPath);
+    const result = runPty({ args: ['admin'], input: `${emoji1024}\n`, timeoutMs: 20000 }, accepted.env);
+    assert.equal(result.timed_out, false, result.master.slice(0, 200));
+    assert.equal(result.exit, 0, result.master.slice(0, 200));
+    assert.equal(result.master.includes(emoji1024), false);
+    assert.equal(result.stdout.includes(emoji1024), false);
+    const after = readState(accepted.dbPath);
+    assert.equal(after.user.sessionVersion, before.user.sessionVersion + 1);
+    assert.equal(bcrypt.compareSync(emoji1024, after.user.passwordHash), true);
+  } finally {
+    accepted.cleanup();
+  }
+
+  const rejected = makeCase();
+  try {
+    const before = readState(rejected.dbPath);
+    const result = runPty({ args: ['admin'], input: `${'🔐'.repeat(1025)}\n`, timeoutMs: 20000 }, rejected.env);
+    assert.equal(result.timed_out, false, result.master.slice(0, 200));
+    assert.notEqual(result.exit, 0, result.master.slice(0, 200));
+    assert.match(result.master, /New password is too long \(maximum 1024 characters\)\./);
+    const after = readState(rejected.dbPath);
+    assert.deepEqual(after.user, before.user);
+    assert.equal(after.userCount, before.userCount);
+  } finally {
+    rejected.cleanup();
   }
 });
 

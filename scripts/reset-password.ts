@@ -3,6 +3,7 @@ import { initDb, getDb } from '../packages/api/src/db/index.js';
 import { resetPassword } from '../packages/api/src/lib/reset-password.js';
 
 const MAX_PASSWORD_LENGTH = 1024;
+const MAX_UTF16_UNITS = MAX_PASSWORD_LENGTH * 2 + 1;
 const PASSWORD_REQUIRED = 'New password is required.';
 const PASSWORD_TOO_SHORT = 'New password must be at least 4 characters.';
 const PASSWORD_TOO_LONG = `New password is too long (maximum ${MAX_PASSWORD_LENGTH} characters).`;
@@ -41,6 +42,10 @@ function parseArgs(args: string[]): ParsedArgs {
   return { username: positionals[0], passwordStdin };
 }
 
+function codePointLength(value: string): number {
+  return Array.from(value).length;
+}
+
 function readLineFromStdin(): Promise<string> {
   return new Promise((resolve, reject) => {
     let buffer = '';
@@ -74,26 +79,38 @@ function readLineFromStdin(): Promise<string> {
       if (settled) return;
       const newlineIndex = chunk.indexOf('\n');
       if (newlineIndex === -1) {
-        if (buffer.length + chunk.length > MAX_PASSWORD_LENGTH) {
+        const combined = buffer + chunk;
+        if (combined.length > MAX_UTF16_UNITS) {
           settle(new Error(PASSWORD_TOO_LONG));
           return;
         }
-        buffer += chunk;
+        const body = combined.endsWith('\r') ? combined.slice(0, -1) : combined;
+        if (codePointLength(body) > MAX_PASSWORD_LENGTH) {
+          settle(new Error(PASSWORD_TOO_LONG));
+          return;
+        }
+        buffer = combined;
         return;
       }
-      if (buffer.length + newlineIndex > MAX_PASSWORD_LENGTH) {
+      if (buffer.length + newlineIndex > MAX_UTF16_UNITS) {
         settle(new Error(PASSWORD_TOO_LONG));
         return;
       }
-      settle(null, (buffer + chunk.slice(0, newlineIndex)).replace(/\r$/, ''));
+      const line = (buffer + chunk.slice(0, newlineIndex)).replace(/\r$/, '');
+      if (codePointLength(line) > MAX_PASSWORD_LENGTH) {
+        settle(new Error(PASSWORD_TOO_LONG));
+        return;
+      }
+      settle(null, line);
     };
 
     const onEnd = (): void => {
       if (settled) return;
-      if (buffer.length > MAX_PASSWORD_LENGTH) {
+      const line = buffer.replace(/\r$/, '');
+      if (codePointLength(line) > MAX_PASSWORD_LENGTH) {
         settle(new Error(PASSWORD_TOO_LONG));
-      } else if (buffer.length > 0) {
-        settle(null, buffer.replace(/\r$/, ''));
+      } else if (line.length > 0) {
+        settle(null, line);
       } else {
         settle(new Error(PASSWORD_REQUIRED));
       }
@@ -173,7 +190,7 @@ function promptHiddenPassword(): Promise<string> {
         return;
       }
       if (str && !key?.ctrl && !key?.meta && !str.startsWith('\x1b') && isPrintableKeyText(str)) {
-        if (value.length + str.length > MAX_PASSWORD_LENGTH) {
+        if (codePointLength(value) + codePointLength(str) > MAX_PASSWORD_LENGTH) {
           finish(new Error(PASSWORD_TOO_LONG));
           return;
         }
