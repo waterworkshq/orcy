@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent, cleanup, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, cleanup, waitFor, act } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React from "react";
 import { CreateTaskForm } from "./CreateTaskForm.js";
@@ -403,6 +403,101 @@ describe("CreateTaskForm", () => {
       expect(screen.getByTestId("still-settling-status")).toBeTruthy();
       expect(screen.queryByTestId("submit-error")).toBeNull();
       expect(defaultProps.onClose).not.toHaveBeenCalled();
+    });
+
+    const pendingAttempt = (attemptId: string, taskId: string, state = "published_pending_assignment") => ({
+      attemptId,
+      state,
+      habitatId: "board-1",
+      reservedAt: "2026-07-22T00:00:00Z",
+      publishedAt: "2026-07-22T00:00:01Z",
+      completedAt: null,
+      committedTaskId: taskId,
+      committedMissionId: "feat-1",
+      envelopeEventId: "event-1",
+      reservationId: "reservation-1",
+      terminalOutcome: null,
+      terminalResult: null,
+      leaseOwner: null,
+      leaseExpiresAt: null,
+    });
+
+    it("resumes an active poll on reopen after being hidden mid-poll and closes on the observed created outcome", async () => {
+      vi.useFakeTimers();
+      const onClose = vi.fn();
+      const onCloseForNow = vi.fn();
+      mockPublishTask.mockResolvedValue({
+        outcome: "created",
+        attemptId: "attempt-p",
+        taskId: "task-p",
+        recovering: true,
+        recoveringState: "published_pending_assignment",
+      });
+      mockGetTaskCreationAttempt.mockResolvedValue(pendingAttempt("attempt-p", "task-p"));
+
+      const { rerender } = render(
+        <CreateTaskForm {...defaultProps} onClose={onClose} onCloseForNow={onCloseForNow} open={true} />,
+        { wrapper: createTestWrapper() },
+      );
+      fireEvent.change(screen.getByPlaceholderText("Task title"), { target: { value: "Poll across hide" } });
+      fireEvent.click(screen.getByRole("button", { name: "Create Task" }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(screen.getByTestId("polling-status")).toBeTruthy();
+      expect(mockGetTaskCreationAttempt).not.toHaveBeenCalled();
+
+      rerender(<CreateTaskForm {...defaultProps} onClose={onClose} onCloseForNow={onCloseForNow} open={false} />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1500 * 3); });
+      expect(mockGetTaskCreationAttempt).not.toHaveBeenCalled();
+
+      mockGetTaskCreationAttempt.mockResolvedValueOnce({
+        ...pendingAttempt("attempt-p", "task-p", "created"),
+        completedAt: "2026-07-22T00:00:05Z",
+        terminalOutcome: "created",
+      });
+      rerender(<CreateTaskForm {...defaultProps} onClose={onClose} onCloseForNow={onCloseForNow} open={true} />);
+      expect(screen.getByTestId("polling-status")).toBeTruthy();
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(1500 + 10); });
+      await act(async () => { await Promise.resolve(); });
+      expect(mockGetTaskCreationAttempt).toHaveBeenCalledWith("attempt-p");
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not resume polling on reopen when the attempt already moved to still-settling", async () => {
+      vi.useFakeTimers();
+      const onClose = vi.fn();
+      const onCloseForNow = vi.fn();
+      mockPublishTask.mockResolvedValue({
+        outcome: "created",
+        attemptId: "attempt-settling",
+        taskId: "task-settling",
+        recovering: true,
+        recoveringState: "published_pending_assignment",
+      });
+      mockGetTaskCreationAttempt.mockResolvedValue(pendingAttempt("attempt-settling", "task-settling"));
+
+      const { rerender } = render(
+        <CreateTaskForm {...defaultProps} onClose={onClose} onCloseForNow={onCloseForNow} open={true} />,
+        { wrapper: createTestWrapper() },
+      );
+      fireEvent.change(screen.getByPlaceholderText("Task title"), { target: { value: "Settling task" } });
+      fireEvent.click(screen.getByRole("button", { name: "Create Task" }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(screen.getByTestId("polling-status")).toBeTruthy();
+      vi.setSystemTime(Date.now() + 61_000);
+      await vi.runOnlyPendingTimersAsync();
+      expect(screen.getByTestId("still-settling-status")).toBeTruthy();
+
+      mockGetTaskCreationAttempt.mockClear();
+      rerender(<CreateTaskForm {...defaultProps} onClose={onClose} onCloseForNow={onCloseForNow} open={false} />);
+      rerender(<CreateTaskForm {...defaultProps} onClose={onClose} onCloseForNow={onCloseForNow} open={true} />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1500 * 3); });
+      expect(mockGetTaskCreationAttempt).not.toHaveBeenCalled();
+      expect(screen.getByTestId("still-settling-status")).toBeTruthy();
+
+      fireEvent.click(screen.getByTestId("refresh-publication-status"));
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(mockGetTaskCreationAttempt).toHaveBeenCalledTimes(1);
     });
   });
 });
