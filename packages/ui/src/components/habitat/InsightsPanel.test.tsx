@@ -48,6 +48,22 @@ describe("InsightsPanel", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
+  it("disables the first-read Retry while its retry fetch is pending (no duplicate request) and re-enables after it fails", async () => {
+    listInsights.mockRejectedValueOnce(new Error("network down"));
+    renderPanel();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Insights unavailable.");
+    const retry = screen.getByRole("button", { name: "Retry insights" });
+    let rejectRetry!: (e: unknown) => void;
+    listInsights.mockReturnValueOnce(new Promise((_, rej) => { rejectRetry = rej; }));
+    fireEvent.click(retry);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Retry insights" })).toBeDisabled());
+    (screen.getByRole("button", { name: "Retry insights" }) as HTMLButtonElement).click();
+    expect(listInsights).toHaveBeenCalledTimes(2);
+    rejectRetry(new Error("retry failed"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Retry insights" })).not.toBeDisabled());
+    expect(screen.getByRole("alert")).toHaveTextContent("Insights unavailable.");
+  });
+
   it("keeps the empty state on a successful empty read", async () => {
     listInsights.mockResolvedValueOnce({ items: [], total: 0 });
     renderPanel();

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Activity, TrendingUp, TrendingDown, AlertTriangle, CheckCircle, Clock, Users, Shield } from 'lucide-react';
 import { useHabitatHealth } from '../../lib/useHabitatData.js';
 
@@ -36,8 +36,14 @@ const dimensionLabels: Record<string, string> = {
 export function HealthScoreWidget({ habitatId }: HealthScoreWidgetProps) {
   const [expanded, setExpanded] = useState(false);
   const { data: health, isLoading: loading, isFetching, error, refetch } = useHabitatHealth(habitatId);
+  // ponytail: remember a settled first-read failure so its unavailable Retry stays mounted (disabled) during a retry fetch, when TanStack clears `error`.
+  const [firstReadFailed, setFirstReadFailed] = useState(false);
+  useEffect(() => {
+    if (error && !health) setFirstReadFailed(true);
+    else if (health) setFirstReadFailed(false);
+  }, [error, health]);
 
-  if (loading) {
+  if (loading && !firstReadFailed) {
     return (
       <div className="flex items-center gap-2 px-3 py-2 rounded-lg border border-[var(--outline-variant)] animate-pulse">
         <div className="h-6 w-6 rounded-full bg-[var(--surface-container-high)]" />
@@ -46,7 +52,7 @@ export function HealthScoreWidget({ habitatId }: HealthScoreWidgetProps) {
     );
   }
 
-  if (error && !health) {
+  if ((error || firstReadFailed) && !health) {
     return (
       <button
         type="button"

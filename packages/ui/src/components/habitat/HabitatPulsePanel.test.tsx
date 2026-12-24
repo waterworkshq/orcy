@@ -301,6 +301,22 @@ describe("HabitatPulsePanel", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
+  it("disables the first-read Retry while its retry fetch is pending (no duplicate request) and re-enables after it fails", async () => {
+    listByHabitat.mockRejectedValueOnce(new Error("network down"));
+    renderPanel();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Habitat signals unavailable.");
+    const retry = screen.getByRole("button", { name: "Retry habitat signals" });
+    const pending = deferred<{ items: { id: string }[]; total: number }>();
+    listByHabitat.mockReturnValueOnce(pending.promise);
+    fireEvent.click(retry);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Retry habitat signals" })).toBeDisabled());
+    (screen.getByRole("button", { name: "Retry habitat signals" }) as HTMLButtonElement).click();
+    expect(listByHabitat).toHaveBeenCalledTimes(2);
+    pending.reject(new Error("retry failed"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Retry habitat signals" })).not.toBeDisabled());
+    expect(screen.getByRole("alert")).toHaveTextContent("Habitat signals unavailable.");
+  });
+
   it("keeps the empty state on a successful empty read", async () => {
     renderPanel();
     expect(await screen.findByText("No habitat signals yet")).toBeInTheDocument();

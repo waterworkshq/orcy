@@ -197,6 +197,23 @@ describe('HealthScoreWidget', () => {
     expect(screen.queryByRole('button', { name: 'Retry health score' })).not.toBeInTheDocument();
   });
 
+  it('disables the first-read unavailable Retry while its retry fetch is pending (no duplicate request) and re-enables after it fails, without a stale label', async () => {
+    mockHealthGet.mockRejectedValueOnce(new Error('network down'));
+    renderWithQC(<HealthScoreWidget habitatId="board-1" />);
+    const retry = await screen.findByRole('button', { name: /Health unavailable/ });
+    let rejectRetry!: (e: unknown) => void;
+    mockHealthGet.mockReturnValueOnce(new Promise((_, rej) => { rejectRetry = rej; }));
+    fireEvent.click(retry);
+    await waitFor(() => expect(screen.getByRole('button', { name: /Health unavailable/ })).toBeDisabled());
+    (screen.getByRole('button', { name: /Health unavailable/ }) as HTMLButtonElement).click();
+    expect(mockHealthGet).toHaveBeenCalledTimes(2);
+    rejectRetry(new Error('retry failed'));
+    await waitFor(() => expect(screen.getByRole('button', { name: /Health unavailable/ })).not.toBeDisabled());
+    expect(screen.getByRole('button', { name: /Health unavailable/ })).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Retry health score' })).not.toBeInTheDocument();
+  });
+
   it('shows an unavailable control on read failure and retries on click', async () => {
     mockHealthGet.mockRejectedValueOnce(new Error('network down'));
     renderWithQC(<HealthScoreWidget habitatId="board-1" />);
