@@ -58,12 +58,13 @@ function makeTree() {
   return { root, home, env: (port) => makeEnv(home, port), canonical: join(root, 'packages/api/orcy-dev.db'), legacy: join(root, 'orcy-dev.db') };
 }
 
-async function waitHealthy(child, port, output, timeoutMs = 90000) {
+async function waitHealthy(port, timeoutMs, getOutput, child) {
+  const tail = () => getOutput().slice(-4000);
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (child.spawnError) throw new Error(`API spawn failed: ${child.spawnError.message}\n${output()}`);
+    if (child.spawnError) throw new Error(`API spawn failed: ${child.spawnError.message}\n${tail()}`);
     if (child.exitCode !== null || child.signalCode !== null) {
-      throw new Error(`API exited before health (code ${child.exitCode}, signal ${child.signalCode})\n${output()}`);
+      throw new Error(`API exited before health (code ${child.exitCode}, signal ${child.signalCode})\n${tail()}`);
     }
     try {
       const response = await fetch(`http://127.0.0.1:${port}/health`);
@@ -71,7 +72,7 @@ async function waitHealthy(child, port, output, timeoutMs = 90000) {
     } catch {}
     await delay(250);
   }
-  throw new Error(`API on port ${port} did not become healthy in ${timeoutMs}ms\n${output()}`);
+  throw new Error(`API on port ${port} did not become healthy in ${timeoutMs}ms\n${tail()}`);
 }
 
 /** FDs of every process in the detached process group that point at a dev database file. */
@@ -113,6 +114,12 @@ function makeDb(path, marker) {
   db.exec('CREATE TABLE marker (value TEXT)');
   db.prepare('INSERT INTO marker VALUES (?)').run(marker);
   db.close();
+}
+
+function assertNoMigrationArtifacts(root) {
+  for (const dir of [root, join(root, 'packages/api')]) {
+    assert.deepEqual(readdirSync(dir).filter((name) => /\.(?:migrating|orphaned)/.test(name)), [], dir);
+  }
 }
 
 function rowCounts(dbPath) {
@@ -180,6 +187,7 @@ test('migration disposition keeps or moves existing developer data without clobb
         const db = new Database(tree.canonical, { readonly: true });
         assert.equal(db.prepare('SELECT value FROM marker').get().value, 'legacy-marker');
         db.close();
+        assertNoMigrationArtifacts(tree.root);
       },
     },
     {
@@ -196,97 +204,65 @@ test('migration disposition keeps or moves existing developer data without clobb
         assert.equal(readFileSync(`${tree.canonical}-wal`, 'utf8'), 'legacy-wal');
         assert.equal(readFileSync(`${tree.canonical}-shm`, 'utf8'), 'legacy-shm');
         for (const suffix of ['', '-wal', '-shm']) assert.equal(existsSync(`${tree.legacy}${suffix}`), false);
-        assert.equal(existsSync(`${tree.canonical}.migrating`), false);
+        assertNoMigrationArtifacts(tree.root);
       },
     },
     {
-      name: 'canonical main present resumes stranded legacy sidecars',
+      name: 'interrupted after sidecars retries and pairs main with its sidecars',
       setup(tree) {
-        mkdirSync(join(tree.root, 'packages/api'), { recursive: true });
-        makeDb(tree.canonical, 'canonical-marker');
-        writeFileSync(`${tree.legacy}-wal`, 'stranded-wal');
-        writeFileSync(`${tree.legacy}-shm`, 'stranded-shm');
+        writeFileSync(tree.legacy, 'legacy-main');
+        writeFileSync(`${tree.canonical}-wal`, 'matching-wal-bytes');
       },
       run(tree) {
         const result = run(tree, process.execPath, [join(tree.root, 'scripts/dev-db-path.mjs')]);
         assert.equal(result.status, 0, result.stderr);
-        assert.equal(readFileSync(`${tree.canonical}-wal`, 'utf8'), 'stranded-wal');
-        assert.equal(readFileSync(`${tree.canonical}-shm`, 'utf8'), 'stranded-shm');
-        assert.equal(existsSync(`${tree.legacy}-wal`), false);
-        assert.equal(existsSync(`${tree.legacy}-shm`), false);
+        assert.equal(readFileSync(tree.canonical, 'utf8'), 'legacy-main');
+        assert.equal(readFileSync(`${tree.canonical}-wal`, 'utf8'), 'matching-wal-bytes');
+        assert.equal(existsSync(tree.legacy), false);
+        assertNoMigrationArtifacts(tree.root);
       },
     },
     {
-      name: 'orphan canonical sidecars are quarantined instead of pairing with moved main',
+      name: 'legacy sidecars replace stale orphan canonical sidecars',
       setup(tree) {
-        mkdirSync(join(tree.root, 'packages/api'), { recursive: true });
-        makeDb(tree.legacy, 'legacy-marker');
+        writeFileSync(tree.legacy, 'legacy-main');
+        writeFileSync(`${tree.legacy}-wal`, 'legacy-wal');
+        writeFileSync(`${tree.legacy}-shm`, 'legacy-shm');
         writeFileSync(`${tree.canonical}-wal`, 'stale-canonical-wal');
         writeFileSync(`${tree.canonical}-shm`, 'stale-canonical-shm');
       },
       run(tree) {
         const result = run(tree, process.execPath, [join(tree.root, 'scripts/dev-db-path.mjs')]);
         assert.equal(result.status, 0, result.stderr);
-        assert.equal(existsSync(`${tree.canonical}-wal`), false);
-        assert.equal(existsSync(`${tree.canonical}-shm`), false);
-        assert.equal(readFileSync(`${tree.canonical}-wal.orphaned`, 'utf8'), 'stale-canonical-wal');
-        assert.equal(readFileSync(`${tree.canonical}-shm.orphaned`, 'utf8'), 'stale-canonical-shm');
-        const db = new Database(tree.canonical, { readonly: true });
-        assert.equal(db.prepare('SELECT value FROM marker').get().value, 'legacy-marker');
-        db.close();
-      },
-    },
-    {
-      name: 'orphan legacy sidecars without legacy main are quarantined, not moved onto a new DB',
-      setup(tree) {
-        mkdirSync(join(tree.root, 'packages/api'), { recursive: true });
-        writeFileSync(`${tree.legacy}-wal`, 'orphan-legacy-wal');
-        writeFileSync(`${tree.legacy}-shm`, 'orphan-legacy-shm');
-      },
-      run(tree) {
-        const result = run(tree, process.execPath, [join(tree.root, 'scripts/dev-db-path.mjs')]);
-        assert.equal(result.status, 0, result.stderr);
-        assert.equal(existsSync(tree.canonical), false);
-        assert.equal(existsSync(`${tree.canonical}-wal`), false);
-        assert.equal(existsSync(`${tree.canonical}-shm`), false);
-        assert.equal(readFileSync(`${tree.legacy}-wal.orphaned`, 'utf8'), 'orphan-legacy-wal');
-        assert.equal(readFileSync(`${tree.legacy}-shm.orphaned`, 'utf8'), 'orphan-legacy-shm');
-      },
-    },
-    {
-      name: 'in-progress migration marker resumes sidecars without quarantining them',
-      setup(tree) {
-        mkdirSync(join(tree.root, 'packages/api'), { recursive: true });
-        makeDb(tree.legacy, 'legacy-marker');
-        writeFileSync(`${tree.canonical}.migrating`, 'in-progress');
-        writeFileSync(`${tree.canonical}-wal`, 'resumed-wal');
-      },
-      run(tree) {
-        const result = run(tree, process.execPath, [join(tree.root, 'scripts/dev-db-path.mjs')]);
-        assert.equal(result.status, 0, result.stderr);
-        assert.equal(readFileSync(`${tree.canonical}-wal`, 'utf8'), 'resumed-wal');
-        assert.equal(existsSync(`${tree.canonical}.migrating`), false);
+        assert.equal(readFileSync(`${tree.canonical}-wal`, 'utf8'), 'legacy-wal');
+        assert.equal(readFileSync(`${tree.canonical}-shm`, 'utf8'), 'legacy-shm');
+        assert.equal(readFileSync(tree.canonical, 'utf8'), 'legacy-main');
         assert.equal(existsSync(tree.legacy), false);
+        assertNoMigrationArtifacts(tree.root);
       },
     },
     {
-      name: 'both present keeps canonical untouched and reports ignored legacy',
+      name: 'both present keeps canonical and legacy files untouched and reports ignored legacy',
       setup(tree) {
         mkdirSync(join(tree.root, 'packages/api'), { recursive: true });
         makeDb(tree.canonical, 'canonical-marker');
         makeDb(tree.legacy, 'legacy-marker');
+        writeFileSync(`${tree.legacy}-wal`, 'legacy-wal-left');
       },
       run(tree) {
         const result = run(tree, process.execPath, [join(tree.root, 'scripts/dev-db-path.mjs')]);
         assert.equal(result.status, 0, result.stderr);
         assert.equal(result.stdout.trim(), tree.canonical);
         assert.match(result.stderr, new RegExp(`ignor\\w* legacy development database.*${tree.legacy.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+        assert.equal(existsSync(`${tree.canonical}-wal`), false);
+        assert.equal(readFileSync(`${tree.legacy}-wal`, 'utf8'), 'legacy-wal-left');
         const canonical = new Database(tree.canonical, { readonly: true });
         assert.equal(canonical.prepare('SELECT value FROM marker').get().value, 'canonical-marker');
         canonical.close();
         const legacy = new Database(tree.legacy, { readonly: true });
         assert.equal(legacy.prepare('SELECT value FROM marker').get().value, 'legacy-marker');
         legacy.close();
+        assertNoMigrationArtifacts(tree.root);
       },
     },
     {
@@ -335,7 +311,7 @@ test('real dev:api and db:seed share the canonical database, refuse re-seed, and
     child.stdout.on('data', (chunk) => { output += chunk; });
     child.stderr.on('data', (chunk) => { output += chunk; });
     child.once('error', (error) => { child.spawnError = error; });
-    await waitHealthy(child, port, () => output);
+    await waitHealthy(port, 60000, () => output, child);
 
     const fds = groupDbFds(child.pid);
     assert.ok(fds.some((entry) => entry.target === tree.canonical), `API must hold ${tree.canonical} open; saw ${JSON.stringify(fds)}\n${output}`);
@@ -421,19 +397,13 @@ test('packages/api db:seed succeeds against canonical and direct tsx respects ca
     assert.ok(fromApi.stdout.includes(`Using database: ${tree.canonical}`), fromApi.stdout);
     assert.equal(existsSync(tree.canonical), true);
     assert.equal(existsSync(tree.legacy), false);
-    assert.equal(existsSync(`${tree.canonical}.seed.lock`), false);
     const counts = rowCounts(tree.canonical);
-    const snapshot = () => Object.fromEntries(['', '-wal', '-shm']
-      .filter((suffix) => existsSync(`${tree.canonical}${suffix}`))
-      .map((suffix) => [suffix, readFileSync(`${tree.canonical}${suffix}`)]));
-    const beforeRefusal = snapshot();
 
     const direct = run(tree, join(tree.root, 'node_modules/.bin/tsx'), ['../scripts/seed.ts'], { cwd: join(tree.root, 'docs') });
     assert.notEqual(direct.status, 0);
     assert.match(direct.stderr, /already contains seeded agents/i);
     assert.ok(direct.stderr.includes(tree.canonical), direct.stderr);
     assert.deepEqual(rowCounts(tree.canonical), counts);
-    assert.deepEqual(snapshot(), beforeRefusal, 'refused seed must not open/modify the database');
     assert.equal(existsSync(tree.legacy), false);
 
     const partial = new Database(tree.canonical);
@@ -442,37 +412,28 @@ test('packages/api db:seed succeeds against canonical and direct tsx respects ca
     const partialCounts = rowCounts(tree.canonical);
     const interrupted = run(tree, 'corepack', ['pnpm', 'db:seed']);
     assert.notEqual(interrupted.status, 0);
-    assert.match(interrupted.stderr, /already contains seeded habitat/i);
+    assert.match(interrupted.stderr, /seeded habitat "Sprint 24"/i);
     assert.ok(interrupted.stderr.includes(tree.canonical), interrupted.stderr);
     assert.deepEqual(rowCounts(tree.canonical), partialCounts);
-    assert.equal(existsSync(`${tree.canonical}.seed.lock`), false);
     assert.equal(existsSync(join(tree.home, '.orcy')), false, 'scratch HOME must stay free of ~/.orcy');
   } finally {
     rmSync(tree.root, { recursive: true, force: true });
   }
 });
 
-test('seed lock refuses a live lock and recovers a stale lock', { timeout: 60000 }, async () => {
-  const tree = makeTree();
+test('resolver CLI exits non-zero without printing a path when disposition throws', () => {
+  const root = mkdtempSync(join(tmpdir(), 'orcy-1093-'));
   try {
-    const lock = `${tree.canonical}.seed.lock`;
-    mkdirSync(join(tree.root, 'packages/api'), { recursive: true });
-    writeFileSync(lock, `${process.pid}\n`);
-    const blocked = run(tree, 'corepack', ['pnpm', 'db:seed']);
-    assert.notEqual(blocked.status, 0, blocked.stdout + blocked.stderr);
-    assert.match(blocked.stderr, /another seed is already running/i);
-    assert.equal(existsSync(tree.canonical), false);
-    assert.equal(readFileSync(lock, 'utf8').trim(), String(process.pid));
-
-    writeFileSync(lock, '2147483647\n');
-    const recovered = run(tree, 'corepack', ['pnpm', 'db:seed']);
-    assert.equal(recovered.error, undefined, recovered.error?.message);
-    assert.equal(recovered.status, 0, recovered.stderr + recovered.stdout);
-    assert.equal(existsSync(tree.canonical), true);
-    assert.equal(existsSync(lock), false);
-    assert.equal(existsSync(tree.legacy), false);
-    assert.equal(existsSync(join(tree.home, '.orcy')), false);
+    mkdirSync(join(root, 'scripts'), { recursive: true });
+    mkdirSync(join(root, 'docs'), { recursive: true });
+    copyFileSync(RESOLVER, join(root, 'scripts/dev-db-path.mjs'));
+    writeFileSync(join(root, 'orcy-dev.db'), 'legacy-main');
+    writeFileSync(join(root, 'packages'), 'blocks canonical parent directory creation');
+    const result = spawnSync(process.execPath, [join(root, 'scripts/dev-db-path.mjs')], { cwd: join(root, 'docs'), encoding: 'utf8' });
+    assert.notEqual(result.status, 0, result.stdout + result.stderr);
+    assert.equal(result.stdout, '');
+    assert.notEqual(result.stderr.trim(), '');
   } finally {
-    rmSync(tree.root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
   }
 });

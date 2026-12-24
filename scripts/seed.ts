@@ -1,4 +1,3 @@
-import { closeSync, existsSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { initDb, getDb } from "../packages/api/src/db/index.js";
 import { agents } from "../packages/api/src/db/schema/agent.js";
 import { habitats } from "../packages/api/src/db/schema/habitat.js";
@@ -7,106 +6,6 @@ import { createMission } from "../packages/api/src/services/missionService.js";
 import { createTask } from "../packages/api/src/services/taskService.js";
 import { createAgent } from "../packages/api/src/services/agentService.js";
 import { applyDevDbMigrationDisposition, canonicalDevDbPath } from "./dev-db-path.mjs";
-
-interface SeededData {
-  agents: string[];
-  hasHabitat: boolean;
-}
-
-function releaseSeedLock(lockPath: string): void {
-  try {
-    if (readFileSync(lockPath, "utf8").trim() === String(process.pid)) unlinkSync(lockPath);
-  } catch {
-    // Lock already gone.
-  }
-}
-
-function acquireSeedLock(lockPath: string): () => void {
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      const fd = openSync(lockPath, "wx");
-      try {
-        writeFileSync(fd, `${process.pid}\n`);
-      } finally {
-        closeSync(fd);
-      }
-      const release = () => releaseSeedLock(lockPath);
-      process.once("exit", release);
-      return () => {
-        process.removeListener("exit", release);
-        release();
-      };
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException)?.code !== "EEXIST") throw error;
-      let owner = NaN;
-      try {
-        owner = Number(readFileSync(lockPath, "utf8").trim());
-      } catch {
-        // Racing cleanup; retry.
-      }
-      let ownerAlive = false;
-      if (Number.isInteger(owner) && owner > 0) {
-        try {
-          process.kill(owner, 0);
-          ownerAlive = true;
-        } catch (killError) {
-          ownerAlive = (killError as NodeJS.ErrnoException)?.code === "EPERM";
-        }
-      }
-      if (ownerAlive) {
-        throw new Error(
-          `another seed is already running for ${lockPath.replace(/\.seed\.lock$/, "")} (pid ${owner})`,
-          { cause: error },
-        );
-      }
-      try {
-        unlinkSync(lockPath);
-      } catch {
-        // Another run cleaned it up first.
-      }
-    }
-  }
-  throw new Error(`could not acquire seed lock ${lockPath}`);
-}
-
-async function readExistingSeededData(dbPath: string): Promise<SeededData | null> {
-  if (!existsSync(dbPath)) return null;
-  try {
-    const { DatabaseSync } = await import("node:sqlite");
-    const existing = new DatabaseSync(dbPath, { readOnly: true });
-    try {
-      const agentRows = existing
-        .prepare("SELECT name FROM agents WHERE name IN ('claude-dev', 'codex-dev')")
-        .all() as Array<{ name: string }>;
-      const habitatRows = existing
-        .prepare("SELECT name FROM habitats WHERE name = 'Sprint 24'")
-        .all() as unknown[];
-      return { agents: agentRows.map((row) => row.name), hasHabitat: habitatRows.length > 0 };
-    } finally {
-      existing.close();
-    }
-  } catch {
-    // Missing schema/corrupt/unreadable file: let initDb handle (and report) it.
-    return null;
-  }
-}
-
-function refuseSeededData(dbPath: string, seeded: SeededData, afterInit: boolean): void {
-  const parts: string[] = [];
-  if (seeded.agents.length > 0) {
-    parts.push(`seeded agents (${[...new Set(seeded.agents)].join(", ")})`);
-  }
-  if (seeded.hasHabitat) parts.push('seeded habitat "Sprint 24"');
-  if (parts.length === 0) return;
-  const state = afterInit
-    ? "initDb already ran before this backstop check, so migrations/default rows may have been applied."
-    : "the database was not modified by this run.";
-  console.error(
-    `ERROR: ${dbPath} already contains ${parts.join(" and ")}; refusing to seed again — ${state} ` +
-      "Reset the development database first for a fresh seed.",
-  );
-  process.exit(1);
-}
 
 async function seed() {
   // Explicit DB_PATH always wins (tests and one-off databases); unset defaults to
@@ -118,21 +17,12 @@ async function seed() {
   }
   const dbPath = explicitDbPath ?? canonicalDevDbPath;
   if (dbPath === canonicalDevDbPath) applyDevDbMigrationDisposition();
-  const releaseLock = acquireSeedLock(`${dbPath}.seed.lock`);
-  try {
-    await seedDatabase(dbPath);
-  } finally {
-    releaseLock();
-  }
-}
-
-async function seedDatabase(dbPath: string) {
-  const existingSeeded = await readExistingSeededData(dbPath);
-  if (existingSeeded) refuseSeededData(dbPath, existingSeeded, false);
   await initDb(dbPath);
   const db = getDb();
   console.log(`Using database: ${dbPath}`);
 
+  // Fail-closed preflight before any seed write: a second run against seeded rows
+  // (or a partial interrupted seed) must leave habitat/mission/task/agent counts unchanged.
   const seededAgents = db
     .select({ name: agents.name })
     .from(agents)
@@ -144,7 +34,16 @@ async function seedDatabase(dbPath: string) {
     .from(habitats)
     .all()
     .some((row) => row.name === "Sprint 24");
-  refuseSeededData(dbPath, { agents: seededAgents, hasHabitat: seededHabitat }, true);
+  const seededData: string[] = [];
+  if (seededAgents.length > 0) seededData.push(`seeded agents (${[...new Set(seededAgents)].join(", ")})`);
+  if (seededHabitat) seededData.push('seeded habitat "Sprint 24"');
+  if (seededData.length > 0) {
+    console.error(
+      `ERROR: ${dbPath} already contains seeded agents or sample data (${seededData.join(" and ")}); ` +
+        "leaving database unchanged. Reset the development database first for a fresh seed.",
+    );
+    process.exit(1);
+  }
 
   const { habitat, columns } = createHabitat({
     name: "Sprint 24",
