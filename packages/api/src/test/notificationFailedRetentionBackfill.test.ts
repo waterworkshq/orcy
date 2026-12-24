@@ -8,18 +8,18 @@
  * an `updated_at`, and no `clear_after`.
  */
 import { afterEach, afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import { pathToFileURL } from "node:url";
 import { sql } from "drizzle-orm";
 import { closeDb, getDb, initDb } from "../db/index.js";
 import { notificationDeliveries } from "../db/schema/index.js";
-import * as habitatRepo from "../repositories/habitat.js";
-import * as retentionRepo from "../repositories/notificationRetentionPolicy.js";
-import * as deliveryRepo from "../repositories/notificationDelivery.js";
 import * as eventRepo from "../repositories/notificationEvent.js";
 import { startAllSchedulers } from "../services/scheduler.js";
+import { createOutsideWorkspaceApiLayout } from "./compiledApiLayout.js";
 
 const DRIZZLE_DIR = join(import.meta.dirname, "..", "..", "drizzle");
 const TAG = "0096_notification_failed_retention_backfill", WHEN = 1789021200017;
@@ -39,16 +39,6 @@ const ledger = () => getDb().all(sql<{ hash: string; created_at: number }>`SELEC
 
 const TEMP = mkdtempSync(join(tmpdir(), "orcy-0096-"));
 let previous: string, backfilled: string;
-
-/** Store one row as its writer left it, and what 0096 must leave. */
-function seed(habitatId: string, status: string, clearAfter: string | null, updatedAt: string, anchored = false): string {
-  const event = eventRepo.createNotificationEvent({ habitatId, eventType: "task.assigned", sourceType: "task", severity: "info", title: "Legacy failure", body: "b", createdByType: "system" });
-  const { id } = deliveryRepo.createNotificationDelivery({ habitatId, eventId: event.id, recipientType: "human", recipientId: "legacy-user", channels: ["in_app"] });
-  getDb().run(sql`UPDATE notification_deliveries SET status = ${status}, clear_after = ${clearAfter}, updated_at = ${updatedAt} WHERE id = ${id}`);
-  expected[id] = { ...rowsById()[id]!, clearAfter: anchored ? updatedAt : clearAfter };
-  eventOf[id] = event.id;
-  return id;
-}
 
 /** Every row is exactly as its writer left it, except where `overrides` says otherwise. */
 function expectRows(overrides: Record<string, Partial<Row>> = {}) {
@@ -70,29 +60,77 @@ function captureSweep() {
 
 beforeAll(async () => {
   vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime("2026-05-05T00:00:00.000Z"); // every delivery is created before it fails
+  // Build and seed the previous release's database with the real `initDb()` and
+  // repositories from an outside-workspace copy whose journal stops strictly
+  // before 0096; the repo's own drizzle/ folder is never modified.
+  const legacyApi = createOutsideWorkspaceApiLayout({ root: join(TEMP, "legacy-api") });
+  const journalPath = join(legacyApi.drizzleDir, "meta", "_journal.json");
+  const journal = JSON.parse(readFileSync(journalPath, "utf-8")) as {
+    entries: Array<{ tag: string; when: number }>;
+    [key: string]: unknown;
+  };
+  const cutover = journal.entries.findIndex((entry) => entry.tag === TAG);
+  expect(cutover).toBeGreaterThan(0);
+  writeFileSync(journalPath, JSON.stringify({ ...journal, entries: journal.entries.slice(0, cutover) }));
   previous = join(TEMP, "previous.db");
-  await initDb(previous);
-  // Leave the ledger the previous release wrote: nothing at or after 0096.
-  getDb().run(sql`DELETE FROM __drizzle_migrations WHERE created_at >= ${WHEN}`);
-  // Drop additive indexes added by 0097 and 0098 so upgrading replays them cleanly.
-  for (const name of [
-    "idx_workflow_gates_habitat_created",
-    "idx_failure_contexts_habitat_failed",
-    "idx_workflow_gates_habitat_type_satisfied",
-    "idx_workflow_gates_upstream_type_satisfied",
-    "idx_workflow_gates_downstream_satisfied",
-  ]) {
-    getDb().run(sql.raw(`DROP INDEX IF EXISTS ${name}`));
-  }
-  const noPolicy = habitatRepo.createHabitat({ name: "no retention policy" }).id;
-  for (const [updatedAt, anchored] of LEGACY) seed(noPolicy, "failed", null, updatedAt, anchored);
-  seed(noPolicy, "failed", A0, T); // an existing anchor
-  seed(noPolicy, "delivered", null, T); // other statuses, with and without an anchor
-  seed(noPolicy, "acknowledged", A0, T);
-  const daily = habitatRepo.createHabitat({ name: "one-day failed retention" }).id;
-  retentionRepo.createRetentionPolicy({ habitatId: daily, acknowledgedClearAfterDays: 0, failedClearAfterDays: 1 });
-  backfilled = seed(daily, "failed", null, T, true); seed(daily, "failed", null, "2026-05-06 07:08:09");
-  closeDb();
+  const seedOut = join(TEMP, "seed.json");
+  const distUrl = (rel: string) => pathToFileURL(join(legacyApi.distDir, rel)).href;
+  const script = `
+    import { writeFileSync } from "node:fs";
+    import { sql } from "drizzle-orm";
+    import { initDb, getDb, closeDb } from ${JSON.stringify(distUrl("db/index.js"))};
+    import { notificationDeliveries } from ${JSON.stringify(distUrl("db/schema/index.js"))};
+    import * as habitatRepo from ${JSON.stringify(distUrl("repositories/habitat.js"))};
+    import * as retentionRepo from ${JSON.stringify(distUrl("repositories/notificationRetentionPolicy.js"))};
+    import * as deliveryRepo from ${JSON.stringify(distUrl("repositories/notificationDelivery.js"))};
+    import * as eventRepo from ${JSON.stringify(distUrl("repositories/notificationEvent.js"))};
+    const fixed = Date.parse("2026-05-05T00:00:00.000Z");
+    const RealDate = Date;
+    globalThis.Date = class extends RealDate {
+      constructor(...args) { super(...(args.length ? args : [fixed])); }
+      static now() { return fixed; }
+    };
+    const { legacy, t, a0 } = JSON.parse(process.argv[1]);
+    await initDb(${JSON.stringify(previous)});
+    const expected = {}, eventOf = {};
+    const rowsById = () => Object.fromEntries(getDb().select().from(notificationDeliveries).all().map((row) => [row.id, row]));
+    function seed(habitatId, status, clearAfter, updatedAt, anchored = false) {
+      const event = eventRepo.createNotificationEvent({ habitatId, eventType: "task.assigned", sourceType: "task", severity: "info", title: "Legacy failure", body: "b", createdByType: "system" });
+      const { id } = deliveryRepo.createNotificationDelivery({ habitatId, eventId: event.id, recipientType: "human", recipientId: "legacy-user", channels: ["in_app"] });
+      getDb().run(sql\`UPDATE notification_deliveries SET status = \${status}, clear_after = \${clearAfter}, updated_at = \${updatedAt} WHERE id = \${id}\`);
+      expected[id] = { ...rowsById()[id], clearAfter: anchored ? updatedAt : clearAfter };
+      eventOf[id] = event.id;
+      return id;
+    }
+    const noPolicy = habitatRepo.createHabitat({ name: "no retention policy" }).id;
+    for (const [updatedAt, anchored] of legacy) seed(noPolicy, "failed", null, updatedAt, anchored);
+    seed(noPolicy, "failed", a0, t);
+    seed(noPolicy, "delivered", null, t);
+    seed(noPolicy, "acknowledged", a0, t);
+    const daily = habitatRepo.createHabitat({ name: "one-day failed retention" }).id;
+    retentionRepo.createRetentionPolicy({ habitatId: daily, acknowledgedClearAfterDays: 0, failedClearAfterDays: 1 });
+    const backfilled = seed(daily, "failed", null, t, true); seed(daily, "failed", null, "2026-05-06 07:08:09");
+    closeDb();
+    writeFileSync(${JSON.stringify(seedOut)}, JSON.stringify({ expected, eventOf, backfilled }));
+  `;
+  execFileSync(
+    process.execPath,
+    ["--input-type=module", "-e", script, JSON.stringify({ legacy: LEGACY, t: T, a0: A0 })],
+    {
+      cwd: legacyApi.packageDir,
+      timeout: 60_000,
+      stdio: "pipe",
+      env: { ...process.env, JWT_SECRET: randomBytes(32).toString("hex") },
+    },
+  );
+  const seeded = JSON.parse(readFileSync(seedOut, "utf-8")) as {
+    expected: Record<string, Row>;
+    eventOf: Record<string, string>;
+    backfilled: string;
+  };
+  Object.assign(expected, seeded.expected);
+  Object.assign(eventOf, seeded.eventOf);
+  backfilled = seeded.backfilled;
 }, 120_000);
 afterAll(() => { vi.useRealTimers(); rmSync(TEMP, { recursive: true, force: true }); });
 afterEach(() => { vi.restoreAllMocks(); closeDb(); });
