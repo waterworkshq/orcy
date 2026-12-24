@@ -319,6 +319,8 @@ The refusal carries a stable deferral code and migration tags. The anomaly repor
 
 ## Habitats
 
+Every `habitat` object in this section's responses, and the `habitat.created` / `habitat.updated` event payloads, carries two read-only response fields: `ownerUserId` (the personal owner of a personal Habitat, or `null`) and `carryOverPolicy` (`backlog`, `next_sprint` or `none`: how Missions still open at the end of a Sprint are handled). `POST /habitats` and `PATCH /habitats/:id` accept neither: a request carrying either key has it dropped, and the stored value is unchanged. Columns are never part of a `habitat` object; they are returned beside it as `columns`.
+
 ### GET /habitats
 
 List accessible habitats. Authenticated humans receive personal habitats (`teamId` is null, irrespective of owner) plus habitats belonging to their current persisted Team memberships. Humans with no Team memberships receive only personal habitats. Local agents intentionally receive an unscoped list.

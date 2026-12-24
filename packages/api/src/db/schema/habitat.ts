@@ -27,6 +27,7 @@ import type {
   ReleaseSettings,
   RoadmapSettings,
   LifecycleSettings,
+  CarryOverPolicy,
   WorkflowTemplateDefinition,
 } from "../../models/index.js";
 import { MISSION_EVENT_ACTIONS } from "@orcy/shared";
@@ -75,7 +76,7 @@ export const habitats = sqliteTable(
     // only, never backfilled from history. CHECK keeps a team Habitat from
     // carrying a dormant personal owner.
     ownerUserId: text("owner_user_id").references(() => users.id, { onDelete: "restrict" }),
-    carryOverPolicy: text("carry_over_policy").notNull().default("backlog"),
+    carryOverPolicy: text("carry_over_policy").$type<CarryOverPolicy>().notNull().default("backlog"),
   },
   (table) => [
     index("idx_habitats_name").on(table.name),

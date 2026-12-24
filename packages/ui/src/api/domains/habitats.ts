@@ -1,6 +1,7 @@
 import { request } from "../transport.js";
 import type {
   PublicHabitat,
+  Column,
   Task,
   MissionWithProgress,
   EnrichedHabitatEvent,
@@ -30,7 +31,7 @@ export const habitatsApi = {
   get: (id: string, signal?: AbortSignal) =>
     request<{
       habitat: PublicHabitat;
-      columns: PublicHabitat["columns"];
+      columns: Column[];
       missions: MissionWithProgress[];
     }>(`/habitats/${id}`, { signal }),
   create: (data: {
@@ -41,7 +42,7 @@ export const habitatsApi = {
     expectedTeamVersion?: number;
     teamScopeIncarnation?: number;
   }) =>
-    request<{ habitat: PublicHabitat; columns: NonNullable<PublicHabitat["columns"]> }>(
+    request<{ habitat: PublicHabitat; columns: Column[] }>(
       "/habitats",
       {
         method: "POST",
@@ -111,7 +112,7 @@ export const habitatsApi = {
   import: (data: import("../../types/index.js").HabitatExport) =>
     request<{
       habitat: PublicHabitat;
-      columns: NonNullable<PublicHabitat["columns"]>;
+      columns: Column[];
       imported: {
         missions: number;
         tasks: number;
@@ -124,7 +125,7 @@ export const habitatsApi = {
   importInto: (habitatId: string, data: import("../../types/index.js").HabitatExport) =>
     request<{
       habitat: PublicHabitat;
-      columns: NonNullable<PublicHabitat["columns"]>;
+      columns: Column[];
       imported: {
         missions: number;
         tasks: number;

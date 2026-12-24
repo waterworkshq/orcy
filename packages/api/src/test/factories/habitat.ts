@@ -12,6 +12,8 @@ export function makeHabitat(overrides: Partial<Habitat> = {}): Habitat {
     name: 'Test Habitat',
     description: 'A test habitat description',
     teamId: null,
+    ownerUserId: null,
+    carryOverPolicy: 'backlog',
     retrySettings: null,
     anomalySettings: null,
     autoAssignSettings: null,
