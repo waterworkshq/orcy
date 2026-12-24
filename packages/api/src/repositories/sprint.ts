@@ -1,4 +1,5 @@
 import { storedSprintEpochMs } from "../lib/storedSprint.js";
+import { logger } from "../lib/logger.js";
 import { getDb } from "../db/index.js";
 import { sprints, missions } from "../db/schema/index.js";
 import { eq, and, sql } from "drizzle-orm";
@@ -110,12 +111,25 @@ export function update(
   return getById(id);
 }
 
+function isWriterContention(err: unknown): boolean {
+  let cur: unknown = err;
+  for (let depth = 0; depth < 5 && cur && typeof cur === "object"; depth++) {
+    const code = (cur as { code?: unknown }).code;
+    if (code === "SQLITE_BUSY" || code === "SQLITE_BUSY_RECOVERY") return true;
+    const next = (cur as { cause?: unknown }).cause;
+    if (next === cur) break;
+    cur = next;
+  }
+  return false;
+}
+
 /** Atomically checks and starts a sprint while holding SQLite's writer reservation. */
 export function start(id: string):
   | { outcome: "started"; sprint: Sprint }
   | { outcome: "not_found" }
   | { outcome: "not_planning" }
-  | { outcome: "active_exists" } {
+  | { outcome: "active_exists" }
+  | { outcome: "busy" } {
   const db = getDb();
   try {
     return db.transaction((tx) => {
@@ -130,6 +144,13 @@ export function start(id: string):
       return { outcome: "started", sprint: updated as Sprint } as const;
     }, { behavior: "immediate" });
   } catch (err) {
+    if (isWriterContention(err)) {
+      logger.warn(
+        { err, sprintId: id },
+        "Sprint start aborted by SQLite writer contention; returning retryable busy",
+      );
+      return { outcome: "busy" as const };
+    }
     throw repositoryTransactionError("sprint", err as Error, id);
   }
 }

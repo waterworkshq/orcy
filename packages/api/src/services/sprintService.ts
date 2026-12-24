@@ -3,7 +3,7 @@ import { sseBroadcaster } from "../sse/broadcaster.js";
 import * as sprintRepo from "../repositories/sprint.js";
 import * as missionRepo from "../repositories/mission.js";
 import * as habitatRepo from "../repositories/habitat.js";
-import { badRequest, notFound, conflict, internalError } from "../errors.js";
+import { badRequest, notFound, conflict, internalError, serviceUnavailable } from "../errors.js";
 import type { Sprint, SprintCreateInput, SprintUpdateInput, CarryOverPolicy } from "@orcy/shared";
 
 /**
@@ -113,6 +113,11 @@ export function startSprint(sprintId: string): Sprint {
   if (result.outcome === "not_found") throw notFound("Sprint not found");
   if (result.outcome === "not_planning") throw badRequest("Sprint is not in planning status");
   if (result.outcome === "active_exists") throw conflict("Habitat already has an active sprint");
+  if (result.outcome === "busy") {
+    const err = serviceUnavailable("Sprint start temporarily unavailable due to database contention; retry shortly");
+    err.retryAfterMs = 500;
+    throw err;
+  }
   const updated = result.sprint;
 
   sseBroadcaster.publish(updated.habitatId, {
