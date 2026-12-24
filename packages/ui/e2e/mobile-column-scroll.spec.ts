@@ -164,7 +164,10 @@ async function bundleFixture() {
 let bundlePromise: ReturnType<typeof bundleFixture> | undefined;
 
 async function mount(page: Page, search = "") {
-  const { js, css } = await (bundlePromise ??= bundleFixture());
+  const { js, css } = await (bundlePromise ??= bundleFixture()).catch((err) => {
+    bundlePromise = undefined;
+    throw err;
+  });
   const pageErrors: string[] = [];
   page.on("pageerror", (err) => pageErrors.push(err.message));
   await page.route("**/*", async (route) => {

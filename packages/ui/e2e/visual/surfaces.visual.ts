@@ -269,10 +269,35 @@ async function assertBoard(
       await page.mouse.move(mobileBox.x + mobileBox.width / 2, mobileBox.y + mobileBox.height / 2);
       for (let step = 0; step < 10; step++) {
         await page.mouse.wheel(0, 400);
-        await page.waitForTimeout(50);
-        const next = await mobileScroller.evaluate((element) => element.scrollTop);
+        // Wheel input can resolve before the scroll applies (CI load): poll
+        // until scrollTop reaches the bottom or is stable for several polls
+        // after at least one increase, rather than breaking on a flat read.
+        let next = finalScrollTop;
+        let reachedBottom = false;
+        let sawIncrease = false;
+        let stablePolls = 0;
+        for (let poll = 0; poll < 100; poll++) {
+          await page.waitForTimeout(50);
+          const metrics = await mobileScroller.evaluate((element) => ({
+            scrollTop: element.scrollTop,
+            maxScrollTop: element.scrollHeight - element.clientHeight,
+          }));
+          next = metrics.scrollTop;
+          if (next >= metrics.maxScrollTop) {
+            reachedBottom = true;
+            break;
+          }
+          if (next > finalScrollTop) {
+            sawIncrease = true;
+            stablePolls = 0;
+          } else if (sawIncrease) {
+            stablePolls++;
+            if (stablePolls >= 4) break;
+          }
+        }
         if (next <= finalScrollTop) break;
         finalScrollTop = next;
+        if (reachedBottom) break;
       }
     }
     expect(finalScrollTop).toBeGreaterThan(top0);
