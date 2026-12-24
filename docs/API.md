@@ -1226,8 +1226,12 @@ Update mission fields. Supports optimistic locking via `version`.
   "title": "Updated title",
   "description": "Updated description",
   "priority": "critical",
+  "dependsOn": ["123e4567-e89b-12d3-a456-426614174000"],
+  "blocks": [],
   "releaseGateType": "patch",
   "releaseGateVersion": null,
+  "releaseDeadlineType": "minor",
+  "releaseDeadlineVersion": null,
   "version": 3
 }
 ```
@@ -1240,13 +1244,17 @@ Update mission fields. Supports optimistic locking via `version`.
 | `priority` | enum | no | `low`, `medium`, `high`, `critical` |
 | `status` | enum | no | `not_started`, `in_progress`, `review`, `done`, `failed`; see Status changes below |
 | `labels` | string[] | no | Mission labels |
+| `dependsOn` | UUID[] | no | Array of Mission UUIDs; empty array accepted; omitted leaves unchanged; `null`, scalars and non-UUIDs rejected |
+| `blocks` | UUID[] | no | Array of Mission UUIDs; empty array accepted; omitted leaves unchanged; `null`, scalars and non-UUIDs rejected |
 | `dueAt` | datetime/null | no | Due date |
 | `slaMinutes` | integer/null | no | SLA in minutes |
 | `releaseGateType` | enum/null | no | `patch`, `minor`, `major`, or `null` to clear the gate |
 | `releaseGateVersion` | string/null | no | Version pin, or `null` to clear |
+| `releaseDeadlineType` | enum/null | no | `patch`, `minor`, `major`, or `null` to clear |
+| `releaseDeadlineVersion` | string/null | no | Version pin, or `null` to clear |
 | `version` | integer | no | Optimistic lock version |
 
-Fields left out of the body keep their stored values — an omitted `dueAt` leaves the deadline exactly as stored, down to its precision. The nullable fields (`dueAt`, `slaMinutes`, `releaseGateType`, `releaseGateVersion`, `releaseDeadlineType`, `releaseDeadlineVersion`) take an explicit `null` to clear them; the rest reject `null` — send `""` for `description`, `[]` for `labels`, and a non-empty `title`.
+Fields left out of the body keep their stored values — an omitted `dueAt` leaves the deadline exactly as stored, down to its precision. The nullable fields (`dueAt`, `slaMinutes`, `releaseGateType`, `releaseGateVersion`, `releaseDeadlineType`, `releaseDeadlineVersion`) take an explicit `null` to clear them; the rest reject `null` — send `""` for `description`, `[]` for `labels`, `dependsOn` or `blocks`, and a non-empty `title`.
 
 If `version` is provided and doesn't match the current version, returns `409` with version conflict details.
 
