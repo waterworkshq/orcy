@@ -6,10 +6,11 @@ import { fileURLToPath } from "node:url";
 const uiRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const viteConfigPath = path.join(uiRoot, "vite.config.ts");
 
-// Real ColumnSwiper + Column + the Habitat mobile wrapper, at 390x844. The
-// route handler below answers the mission-tasks/agents queries MissionCard
-// fires; a real click on a card navigates via react-router, so the fixture
-// records navigation through a catch-all route instead of a click prop.
+// Real <Habitat> (mobile branch: real ColumnSwiper + real Habitat mobile
+// wrapper + real Column), at 390x844. The route handler below answers the
+// mission-tasks/agents queries MissionCard fires and Habitat's archived
+// missions query; a real click on a card navigates via react-router, so the
+// fixture records navigation through a dedicated route.
 const entry = `
   import React, { useState } from "react";
   import { createRoot } from "react-dom/client";
@@ -18,6 +19,7 @@ const entry = `
   import { DndContext, PointerSensor, TouchSensor, useSensor, useSensors } from "@dnd-kit/core";
   import { ColumnSwiper } from "./src/components/habitat/ColumnSwiper.tsx";
   import { Column } from "./src/components/habitat/Column.tsx";
+  import { Habitat } from "./src/components/habitat/Habitat.tsx";
   import "./src/index.css";
 
   const columns = [
@@ -43,9 +45,17 @@ const entry = `
     "col-2": [mission("m-done-0", "col-2", "Done mission")],
   };
 
+  const habitat = {
+    id: "hab-1", name: "Habitat One", description: "", teamId: null, retrySettings: null,
+    anomalySettings: null, autoAssignSettings: null, codeReviewSettings: null,
+    ciCdSettings: null, plannedMinutes: null, planningAccuracy: null, completedAt: null,
+    isArchived: false, sprintId: null, releaseGateType: null, releaseGateVersion: null,
+    releaseDeadlineType: null, releaseDeadlineVersion: null,
+  };
+  const allMissions = Object.values(byColumn).flat();
+
   function Board({ mobile }) {
     const [activeIndex, setActiveIndex] = useState(0);
-    const active = columns[activeIndex];
     if (!mobile) {
       return (
         <div className="flex h-full flex-col overflow-hidden">
@@ -60,15 +70,18 @@ const entry = `
         </div>
       );
     }
+    // Real Habitat component: at 390px useIsMobile() is true, so this renders
+    // the production ColumnSwiper branch with the real Habitat mobile wrapper.
     return (
       <div className="flex h-full flex-col overflow-hidden">
-        <ColumnSwiper columns={columns} activeIndex={activeIndex} onIndexChange={setActiveIndex}>
-          <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-2 pb-2">
-            {active && (
-              <Column key={active.id} column={active} features={byColumn[active.id]} onSettingsClick={() => {}} isMobile />
-            )}
-          </div>
-        </ColumnSwiper>
+        <Habitat
+          habitat={habitat}
+          columns={columns}
+          missions={allMissions}
+          onColumnSettingsClick={() => {}}
+          onAddColumnClick={() => {}}
+          presence={[]}
+        />
       </div>
     );
   }
@@ -148,8 +161,10 @@ async function bundleFixture() {
   return { js: scripts[0]!.code, css };
 }
 
+let bundlePromise: ReturnType<typeof bundleFixture> | undefined;
+
 async function mount(page: Page, search = "") {
-  const { js, css } = await bundleFixture();
+  const { js, css } = await (bundlePromise ??= bundleFixture());
   const pageErrors: string[] = [];
   page.on("pageerror", (err) => pageErrors.push(err.message));
   await page.route("**/*", async (route) => {
@@ -166,6 +181,8 @@ async function mount(page: Page, search = "") {
     if (pathname.startsWith("/api/")) {
       if (/\/missions\/[^/]+\/tasks$/.test(pathname)) return route.fulfill({ json: { tasks: [] } });
       if (pathname === "/api/agents" || pathname === "/api/agents/list") return route.fulfill({ json: [] });
+      // Habitat's archived-missions infinite query: empty first page.
+      if (/\/habitats\/[^/]+\/missions/.test(pathname)) return route.fulfill({ json: { missions: [], total: 0 } });
       return route.fulfill({ json: [] });
     }
     return route.fulfill({ status: 404, json: { error: `Unhandled ${pathname}` } });
@@ -216,6 +233,25 @@ test("mobile column scrolls to the last Mission and it opens without switching c
 
   const metrics = await scroller.evaluate((el) => ({ clientHeight: el.clientHeight, scrollHeight: el.scrollHeight }));
   expect(metrics.scrollHeight).toBeGreaterThan(metrics.clientHeight);
+
+  // Exactly one vertical scroller in the chain: the Column card list. The
+  // real Habitat mobile wrapper must not itself be an overflow-y-auto
+  // scroller (that was the old double-scroller shape) — reverting
+  // Habitat.tsx's wrapper classes makes this count 2 and fails here.
+  const scrollerCount = await page
+    .locator('[data-testid^="feature-card-m-last-"]')
+    .last()
+    .evaluate((el) => {
+      let count = 0;
+      let parent = el.parentElement;
+      while (parent && !parent.classList.contains("md:hidden")) {
+        const overflowY = getComputedStyle(parent).overflowY;
+        if (overflowY === "auto" || overflowY === "scroll") count++;
+        parent = parent.parentElement;
+      }
+      return count;
+    });
+  expect(scrollerCount).toBe(1);
 
   const box = await scroller.boundingBox();
   if (!box) throw new Error("list scroller has no bounding box");

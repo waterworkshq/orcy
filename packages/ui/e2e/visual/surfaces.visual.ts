@@ -255,16 +255,28 @@ async function assertBoard(
         return count;
       });
     expect(mobileScrollerCount).toBe(1);
+    // Real wheel input must do the reaching: start at the top, wheel in
+    // bounded steps until scrollTop stops increasing, then measure.
     await mobileScroller.evaluate((element) => {
-      element.scrollTop = element.scrollHeight;
+      element.scrollTop = 0;
     });
-    // Real wheel input over the list, then measure reachability at the bottom.
+    const top0 = await mobileScroller.evaluate((element) => element.scrollTop);
+    expect(top0).toBe(0);
     const mobileBox = await mobileScroller.boundingBox();
     expect(mobileBox).not.toBeNull();
+    let finalScrollTop = top0;
     if (mobileBox) {
       await page.mouse.move(mobileBox.x + mobileBox.width / 2, mobileBox.y + mobileBox.height / 2);
-      await page.mouse.wheel(0, 600);
+      for (let step = 0; step < 10; step++) {
+        await page.mouse.wheel(0, 400);
+        await page.waitForTimeout(50);
+        const next = await mobileScroller.evaluate((element) => element.scrollTop);
+        if (next <= finalScrollTop) break;
+        finalScrollTop = next;
+      }
     }
+    expect(finalScrollTop).toBeGreaterThan(top0);
+    expect(finalScrollTop).toBeGreaterThan(0);
     const mobileReached = await mobileScroller.evaluate((element) => {
       const cards = element.querySelectorAll('[data-testid^="feature-card-m-backlog-"]');
       const last = cards[cards.length - 1];
@@ -272,12 +284,18 @@ async function assertBoard(
       return {
         cardBottom: last.getBoundingClientRect().bottom,
         scrollerBottom: element.getBoundingClientRect().bottom,
-        scrollTop: element.scrollTop,
       };
     });
     expect(mobileReached).not.toBeNull();
-    expect(mobileReached!.scrollTop).toBeGreaterThan(0);
     expect(mobileReached!.cardBottom).toBeLessThanOrEqual(mobileReached!.scrollerBottom + 1);
+    // Restore the top of the backlog so the screenshot below (and any later
+    // top-card assertions) compare like-for-like with the desktop branch.
+    await mobileScroller.evaluate((element) => {
+      element.scrollTop = 0;
+    });
+    await expect
+      .poll(() => mobileScroller.evaluate((element) => element.scrollTop))
+      .toBe(0);
     await expectNoHorizontalOverflow(page, "mobile board");
   }
 
