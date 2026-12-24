@@ -186,6 +186,12 @@ export function HabitatPage() {
     void qc.invalidateQueries({ queryKey: queryKeys.sprints.active(habitatId) });
     void qc.cancelQueries({ queryKey: queryKeys.habitats.detail(habitatId) });
     void qc.invalidateQueries({ queryKey: queryKeys.habitats.detail(habitatId) });
+    void qc.cancelQueries({ queryKey: ["habitats", "tasks", habitatId] as const });
+    void qc.invalidateQueries({ queryKey: ["habitats", "tasks", habitatId] as const });
+    void qc.cancelQueries({ queryKey: queryKeys.pulse.byHabitat(habitatId) });
+    void qc.invalidateQueries({ queryKey: queryKeys.pulse.byHabitat(habitatId) });
+    void qc.cancelQueries({ queryKey: queryKeys.insights.byHabitat(habitatId) });
+    void qc.invalidateQueries({ queryKey: queryKeys.insights.byHabitat(habitatId) });
   });
   useSSENotifications();
   usePresence(habitatId);
