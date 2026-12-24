@@ -273,11 +273,17 @@ export function MissionDetailPage() {
   const { data: externalLinksData } = useMissionExternalLinks(id);
 
   const canAddTask = Boolean(data?.mission && !data.mission.isArchived && ACTIVE_MISSION_STATUSES.has(data.mission.status));
-  const createContextKey = `${id ?? ""}:${canAddTask}`;
-  const [prevCreateContextKey, setPrevCreateContextKey] = useState(createContextKey);
-  if (prevCreateContextKey !== createContextKey) {
-    setPrevCreateContextKey(createContextKey);
+  const [prevCreateMissionId, setPrevCreateMissionId] = useState(id);
+  const [prevCanAddTask, setPrevCanAddTask] = useState(canAddTask);
+  if (prevCreateMissionId !== id) {
+    setPrevCreateMissionId(id);
+    setPrevCanAddTask(canAddTask);
     setCreateDialog(null);
+  } else if (prevCanAddTask !== canAddTask) {
+    setPrevCanAddTask(canAddTask);
+    if (!canAddTask) {
+      setCreateDialog((current) => (current && current.missionId === id ? { ...current, open: false } : current));
+    }
   }
 
   if (isLoading) {
@@ -423,8 +429,8 @@ export function MissionDetailPage() {
       {activeCreateDialog && (
         <CreateTaskForm
           key={activeCreateDialog.missionId}
-          open={activeCreateDialog.open}
-          onClose={() => setCreateDialog(null)}
+          open={activeCreateDialog.open && canAddTask}
+          onClose={() => setCreateDialog((current) => (current === activeCreateDialog ? null : current))}
           onCloseForNow={() => setCreateDialog((current) => (current && current.missionId === id ? { ...current, open: false } : current))}
           habitatId={feature.habitatId}
           missionId={feature.id}
