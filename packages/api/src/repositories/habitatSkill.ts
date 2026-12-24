@@ -457,19 +457,17 @@ function findCanonicalMatch(
   tx: SignalTx,
   lookup: CanonicalLookup,
 ): typeof habitatSkillSignals.$inferSelect | null {
-  if (lookup.canonicalIdentity) {
-    const exact = tx
-      .select()
-      .from(habitatSkillSignals)
-      .where(
-        and(
-          eq(habitatSkillSignals.habitatId, lookup.habitatId),
-          eq(habitatSkillSignals.canonicalIdentity, lookup.canonicalIdentity),
-        ),
-      )
-      .get();
-    if (exact) return exact;
-  }
+  const exact = tx
+    .select()
+    .from(habitatSkillSignals)
+    .where(
+      and(
+        eq(habitatSkillSignals.habitatId, lookup.habitatId),
+        eq(habitatSkillSignals.canonicalIdentity, lookup.canonicalIdentity),
+      ),
+    )
+    .get();
+  if (exact) return exact;
 
   const keys = [
     ...new Set(
@@ -533,8 +531,12 @@ export interface ReinforceOrCreateSignalOptions extends CanonicalLookup {
  * inserts a new row, inside `BEGIN IMMEDIATE` so concurrent writers serialize and
  * never lose counter increments to a swallowed unique-constraint error.
  * Preserves both caller shapes: `ingestSignal` passes `sourceId` (source-array
- * dedup/append, agent corroboration, `failedTasks` for `task_event`); manual
- * contributions omit `sourceId` (frequency + `lastSeenAt` only).
+ * dedup/append, agent corroboration, `failedTasks` for `task_event`; a redelivered
+ * `sourceId` never bumps counters but still persists a proven legacy
+ * `canonicalIdentity` binding); manual contributions omit `sourceId`
+ * (`frequency` + `lastSeenAt` only). Empty canonical text (`""`) is stored as a
+ * non-NULL canonical identity so canonical-equal all-punctuation insights dedup
+ * under the partial unique index.
  */
 export function reinforceOrCreateCanonicalSignal(
   opts: ReinforceOrCreateSignalOptions,
@@ -545,7 +547,7 @@ export function reinforceOrCreateCanonicalSignal(
       const now = new Date().toISOString();
       if (existing) {
         const set: Partial<typeof habitatSkillSignals.$inferInsert> = { updatedAt: now };
-        if (existing.canonicalIdentity == null && opts.canonicalIdentity) {
+        if (existing.canonicalIdentity == null) {
           set.canonicalIdentity = opts.canonicalIdentity;
         }
 
@@ -557,7 +559,16 @@ export function reinforceOrCreateCanonicalSignal(
                 ? "sourceTaskIds"
                 : "sourceCommentIds";
           const sourceIds = parseSignalJsonArray(existing[sourceIdField]);
-          if (sourceIds.includes(opts.sourceId)) return { signal: rowToSignal(existing), created: false };
+          if (sourceIds.includes(opts.sourceId)) {
+            if (set.canonicalIdentity !== undefined) {
+              tx.update(habitatSkillSignals)
+                .set({ canonicalIdentity: set.canonicalIdentity })
+                .where(eq(habitatSkillSignals.id, existing.id))
+                .run();
+              return { signal: getSignalInTx(tx, existing.id), created: false };
+            }
+            return { signal: rowToSignal(existing), created: false };
+          }
           sourceIds.push(opts.sourceId);
 
           const existingAgentIds = parseSignalJsonArray(existing.corroboratingAgentIds);
@@ -587,7 +598,7 @@ export function reinforceOrCreateCanonicalSignal(
           id,
           habitatId: opts.habitatId,
           clusterKey: opts.clusterKey,
-          canonicalIdentity: opts.canonicalIdentity || null,
+          canonicalIdentity: opts.canonicalIdentity,
           skillCategory: opts.skillCategory,
           sourceSignalType: opts.sourceSignalType,
           sourceType: opts.sourceType,
@@ -640,7 +651,7 @@ export function incrementCanonicalTaskSuccess(
           lastSeenAt: now,
           updatedAt: now,
         };
-        if (existing.canonicalIdentity == null && candidate.canonicalIdentity) {
+        if (existing.canonicalIdentity == null) {
           set.canonicalIdentity = candidate.canonicalIdentity;
         }
         tx.update(habitatSkillSignals).set(set).where(eq(habitatSkillSignals.id, existing.id)).run();

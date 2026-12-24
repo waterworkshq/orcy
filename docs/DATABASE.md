@@ -1097,7 +1097,7 @@ Individual knowledge signals clustered by topic. Signals are ingested from pulse
 | `id` | TEXT | PK | Signal identifier (UUID) |
 | `habitat_id` | TEXT | NOT NULL FK → habitats(id) ON DELETE CASCADE | Parent habitat |
 | `cluster_key` | TEXT | NOT NULL | Compact lookup/display key: first 80 normalized characters + `#` + 32-bit hash (`normalize` output, e.g., `jwt tokens use rs256 signing with jsonwebtoken v9#1n0zj8r`); NOT unique per habitat and NOT proof of identity |
-| `canonical_identity` | TEXT | DEFAULT NULL | Full canonical normalized identity text (lowercased, punctuation stripped, whitespace collapsed, no 80-char truncation or hash) for new rows; `NULL` on pre-`0100` legacy rows until a runtime-verified repeat binds it, and permanently `NULL` on legacy rows whose retained text cannot prove identity |
+| `canonical_identity` | TEXT | DEFAULT NULL | Full canonical normalized identity text (lowercased, punctuation stripped, whitespace collapsed, no 80-char truncation or hash) for new rows — including `""` for all-punctuation/whitespace input, which is NOT NULL so the unique index still dedups it; `NULL` on pre-`0100` legacy rows until a runtime-verified repeat binds it, and permanently `NULL` on legacy rows whose retained text cannot prove identity |
 | `skill_category` | TEXT | NOT NULL | Category: `convention`, `pattern`, `pitfall`, `domain_knowledge`, `agent_insight`, `anti_patterns`, or `detected_patterns` |
 | `source_signal_type` | TEXT | NOT NULL | Origin: `pulse`, `task_event`, `task_comment` |
 | `source_type` | TEXT | NOT NULL DEFAULT 'pulse' | Signal type from pulse (finding, blocker, etc.) |

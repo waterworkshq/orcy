@@ -119,10 +119,15 @@ function ingestSignal(signal: {
   const canonicalIdentity = repo.cleanSkillText(signal.subject);
   if (!canonicalIdentity) return;
 
+  const truncatedSubject =
+    signal.subject.length > 120
+      ? signal.subject.slice(0, 120).trimEnd() + "..."
+      : signal.subject;
   repo.reinforceOrCreateCanonicalSignal({
     habitatId: signal.habitatId,
     canonicalIdentity,
     clusterKey: normalize(signal.subject),
+    legacyClusterKeys: [normalize(truncatedSubject)],
     skillCategory: signal.skillCategory,
     sourceSignalType: signal.sourceSignalType,
     sourceType: signal.sourceType,
@@ -361,9 +366,10 @@ export function contributeSignal(
     const subject =
       opts.insight.length > 120 ? opts.insight.slice(0, 120).trimEnd() + "..." : opts.insight;
 
+    const canonicalIdentity = repo.cleanSkillText(opts.insight);
     return repo.reinforceOrCreateCanonicalSignal({
       habitatId,
-      canonicalIdentity: repo.cleanSkillText(opts.insight),
+      canonicalIdentity,
       clusterKey: normalize(opts.insight),
       legacyClusterKeys: [normalize(subject)],
       skillCategory: category,

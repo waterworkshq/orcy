@@ -287,6 +287,105 @@ describe.each(["sql.js", "better-sqlite3"] as const)("Skill canonical identity o
     },
   );
 
+  it("dedups punctuation-only and whitespace-only contributions under canonical identity without duplicates", () => {
+    const first = contributeSignal(habitatId, { insight: "!!!" });
+    const second = contributeSignal(habitatId, { insight: "!!!" });
+    const spaced = contributeSignal(habitatId, { insight: "   " });
+    expect(first).not.toBeNull();
+    expect(second!.id).toBe(first!.id);
+    expect(spaced!.id).toBe(first!.id);
+    const rows = allRows(habitatId);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ id: first!.id, clusterKey: "", frequency: 3 });
+  });
+
+  it("binds verified legacy canonical identity on sourceId redelivery without incrementing counters", () => {
+    const legacy = seedLegacy(habitatId, {
+      clusterKey: normalize(TEXT_A),
+      subject: TEXT_A,
+      summary: undefined,
+      sourceType: "pulse",
+      sourceSignalType: "finding",
+    });
+    skillRepo.updateSignal(legacy.id, {
+      frequency: 4,
+      sourcePulseIds: JSON.stringify(["pulse-redeliver"]),
+    });
+
+    ingestFromPulse({
+      habitatId,
+      signalType: "finding",
+      subject: TEXT_A,
+      body: "redelivered body must not increment",
+      pulseId: "pulse-redeliver",
+      fromType: "agent",
+      fromId: "agent-1",
+    });
+
+    const stored = getDb().all(
+      sql`SELECT canonical_identity FROM habitat_skill_signals WHERE id = ${legacy.id}`,
+    ) as { canonical_identity: string | null }[];
+    expect(stored[0]?.canonical_identity).toBe("shared opening for the collision demonstration where every character in this prehgqzryjg");
+    expect(skillRepo.getSignalById(legacy.id)).toMatchObject({
+      frequency: 4,
+      lastSeenAt: legacy.lastSeenAt,
+      sourcePulseIds: JSON.stringify(["pulse-redeliver"]),
+    });
+
+    ingestFromPulse({
+      habitatId,
+      signalType: "finding",
+      subject: TEXT_A,
+      body: "new pulse body",
+      pulseId: "pulse-new-after-bind",
+      fromType: "agent",
+      fromId: "agent-2",
+    });
+    expect(skillRepo.getSignalById(legacy.id)!.frequency).toBe(5);
+    expect(allRows(habitatId)).toHaveLength(1);
+  });
+
+  it("AC4 matches a legacy old-key manual row from cross-source ingestion over 120 chars via retained summary only", () => {
+    const fullLegacy =
+      "shared opening for a long legacy contribution whose retained summary proves the exact full canonical identity beyond the display subject cutoff length";
+    expect(fullLegacy.length).toBeGreaterThan(120);
+    const legacy = seedLegacy(habitatId, {
+      clusterKey: normalize(TRUNC(fullLegacy)),
+      subject: TRUNC(fullLegacy),
+      summary: fullLegacy,
+      sourceType: "manual",
+    });
+    skillRepo.updateSignal(legacy.id, { frequency: 2 });
+
+    // Same 120-char display subject (same legacy compact key) but DIFFERENT full canonical text must NOT merge.
+    const variantFull = `${fullLegacy} variant ending`;
+    ingestFromPulse({
+      habitatId,
+      signalType: "finding",
+      subject: variantFull,
+      body: "variant body",
+      pulseId: "pulse-variant-long",
+      fromType: "agent",
+      fromId: "agent-9",
+    });
+    expect(allRows(habitatId)).toHaveLength(2);
+    expect(skillRepo.getSignalById(legacy.id)!.frequency).toBe(2);
+
+    // Exact canonical repeat via pulse cross-source ingestion reinforces the legacy row itself.
+    ingestFromPulse({
+      habitatId,
+      signalType: "finding",
+      subject: fullLegacy,
+      body: "repeat body",
+      pulseId: "pulse-repeat-long",
+      fromType: "agent",
+      fromId: "agent-2",
+    });
+    expect(skillRepo.getSignalById(legacy.id)).toMatchObject({ frequency: 3, summary: fullLegacy });
+    expect(skillRepo.getSignalById(legacy.id)!.sourcePulseIds).toContain("pulse-repeat-long");
+    expect(allRows(habitatId)).toHaveLength(2);
+  });
+
   it("AC2 merges cross-source submissions with identical canonical identity into one row", () => {
     contributeSignal(habitatId, { insight: TEXT_A, skillCategory: "convention" });
     ingestFromPulse({
