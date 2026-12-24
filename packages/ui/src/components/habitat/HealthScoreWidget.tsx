@@ -35,9 +35,14 @@ const dimensionLabels: Record<string, string> = {
 
 export function HealthScoreWidget({ habitatId }: HealthScoreWidgetProps) {
   const [expanded, setExpanded] = useState(false);
-  const { data: health, isLoading: loading, error, refetch } = useHabitatHealth(habitatId);
+  const { data: health, isLoading: loading, isFetching, error, refetch } = useHabitatHealth(habitatId);
+  // Click-scoped: keeps the unavailable Retry mounted (disabled) during a retry fetch, when TanStack clears `error`.
+  const [retryingFirst, setRetryingFirst] = useState(false);
+  const [prevHabitatId, setPrevHabitatId] = useState(habitatId);
+  if (prevHabitatId !== habitatId) { setPrevHabitatId(habitatId); setRetryingFirst(false); }
+  const retryFirst = () => { if (retryingFirst) return; setRetryingFirst(true); void refetch().finally(() => setRetryingFirst(false)); };
 
-  if (loading) {
+  if (loading && !retryingFirst) {
     return (
       <div className="flex items-center gap-2 px-3 py-2 rounded-lg border border-[var(--outline-variant)] animate-pulse">
         <div className="h-6 w-6 rounded-full bg-[var(--surface-container-high)]" />
@@ -46,11 +51,12 @@ export function HealthScoreWidget({ habitatId }: HealthScoreWidgetProps) {
     );
   }
 
-  if (error && !health) {
+  if ((error || retryingFirst) && !health) {
     return (
       <button
         type="button"
-        onClick={() => void refetch()}
+        disabled={isFetching || retryingFirst}
+        onClick={retryFirst}
         className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-[var(--outline-variant)] bg-[var(--surface-container)] hover:bg-[var(--surface-container-high)] transition-colors"
         title="Board Health Score unavailable"
       >
@@ -66,6 +72,19 @@ export function HealthScoreWidget({ habitatId }: HealthScoreWidgetProps) {
 
   return (
     <div className="relative">
+      {error && (
+        <div role="alert" className="mb-2 rounded border border-[var(--outline-variant)] p-3 text-xs space-y-2">
+          <p>Could not refresh health score. Showing last loaded score; it may be out of date.</p>
+          <button
+            type="button"
+            disabled={isFetching}
+            onClick={() => void refetch()}
+            className="text-[10px] text-[var(--primary)] hover:underline disabled:opacity-50"
+          >
+            Retry health score
+          </button>
+        </div>
+      )}
       <button
         onClick={() => setExpanded(!expanded)}
         className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-[var(--outline-variant)] bg-[var(--surface-container)] hover:bg-[var(--surface-container-high)] transition-colors"

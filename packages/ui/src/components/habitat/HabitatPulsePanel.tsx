@@ -20,13 +20,15 @@ export function HabitatPulsePanel({ habitatId }: HabitatPulsePanelProps) {
   const [hideAuto, setHideAuto] = useState(false);
   const [showExperience, setShowExperience] = useState(true);
   const [composeOpen, setComposeOpen] = useState(false);
+  // Click-scoped: keeps the first-read notice mounted (Retry disabled) during a retry fetch, when TanStack clears `error`.
+  const [retryingFirst, setRetryingFirst] = useState(false);
 
   const queryKey = [
     ...queryKeys.pulse.byHabitat(habitatId),
     { activeTypes, hideAuto, showExperience },
   ];
 
-  const { data, isLoading, error, refetch } = useQuery({
+  const { data, isLoading, isFetching, error, refetch } = useQuery({
     queryKey,
     queryFn: ({ signal }: { signal?: AbortSignal }) => {
       const params: Record<string, string | number> = {};
@@ -52,6 +54,12 @@ export function HabitatPulsePanel({ habitatId }: HabitatPulsePanelProps) {
   React.useEffect(() => {
     if (collapsed && composeOpen) setComposeOpen(false);
   }, [collapsed]);
+
+
+  const queryIdentity = `${habitatId}|${activeTypes.join(",")}|${hideAuto}|${showExperience}`;
+  const [prevQueryIdentity, setPrevQueryIdentity] = useState(queryIdentity);
+  if (prevQueryIdentity !== queryIdentity) { setPrevQueryIdentity(queryIdentity); setRetryingFirst(false); }
+  const retryFirst = () => { if (retryingFirst) return; setRetryingFirst(true); void refetch().finally(() => setRetryingFirst(false)); };
 
   const toggleType = useCallback((type: SignalType) => {
     setActiveTypes((prev) =>
@@ -121,41 +129,59 @@ export function HabitatPulsePanel({ habitatId }: HabitatPulsePanelProps) {
           )}
 
           <div className="max-h-80 overflow-y-auto p-3 space-y-2">
-            {isLoading ? (
+            {isLoading && !retryingFirst ? (
               <div className="flex items-center justify-center py-8">
                 <Loader2 className="h-5 w-5 animate-spin text-[var(--on-surface-variant)]" />
               </div>
-            ) : error && !data ? (
+            ) : (error || retryingFirst) && !data ? (
               <div role="alert" className="rounded border border-[var(--outline-variant)] p-3 text-xs space-y-2">
                 <p>Habitat signals unavailable.</p>
                 <button
                   type="button"
-                  onClick={() => void refetch()}
-                  className="text-[10px] text-[var(--primary)] hover:underline"
+                  disabled={isFetching || retryingFirst}
+                  onClick={retryFirst}
+                  className="text-[10px] text-[var(--primary)] hover:underline disabled:opacity-50"
                 >
                   Retry habitat signals
                 </button>
               </div>
-            ) : filtered.length === 0 ? (
-              <div className="flex flex-col items-center justify-center py-8 text-[var(--on-surface-variant)] gap-2">
-                <span className="text-xs">No habitat signals yet</span>
-                <button
-                  type="button"
-                  onClick={() => setComposeOpen(true)}
-                  className="text-[10px] text-[var(--primary)] hover:underline"
-                >
-                  Post the first signal
-                </button>
-              </div>
             ) : (
-              filtered.map((pulse) => (
-                <PulseSignalCard
-                  key={pulse.id}
-                  pulse={pulse}
-                  missionId={pulse.missionId ?? habitatId}
-                  habitatId={habitatId}
-                />
-              ))
+              <>
+                {error && data && (
+                  <div role="alert" className="rounded border border-[var(--outline-variant)] p-3 text-xs space-y-2">
+                    <p>Could not refresh habitat signals. Showing last loaded signals; they may be out of date.</p>
+                    <button
+                      type="button"
+                      disabled={isFetching}
+                      onClick={() => void refetch()}
+                      className="text-[10px] text-[var(--primary)] hover:underline disabled:opacity-50"
+                    >
+                      Retry habitat signals
+                    </button>
+                  </div>
+                )}
+                {filtered.length === 0 ? (
+                  <div className="flex flex-col items-center justify-center py-8 text-[var(--on-surface-variant)] gap-2">
+                    <span className="text-xs">No habitat signals yet</span>
+                    <button
+                      type="button"
+                      onClick={() => setComposeOpen(true)}
+                      className="text-[10px] text-[var(--primary)] hover:underline"
+                    >
+                      Post the first signal
+                    </button>
+                  </div>
+                ) : (
+                  filtered.map((pulse) => (
+                    <PulseSignalCard
+                      key={pulse.id}
+                      pulse={pulse}
+                      missionId={pulse.missionId ?? habitatId}
+                      habitatId={habitatId}
+                    />
+                  ))
+                )}
+              </>
             )}
           </div>
         </>

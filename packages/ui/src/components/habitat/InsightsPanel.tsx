@@ -11,12 +11,18 @@ interface InsightsPanelProps {
 
 export function InsightsPanel({ habitatId }: InsightsPanelProps) {
   const [collapsed, setCollapsed] = useState(false);
+  // Click-scoped: keeps the first-read notice mounted (Retry disabled) during a retry fetch, when TanStack clears `error`.
+  const [retryingFirst, setRetryingFirst] = useState(false);
 
-  const { data, isLoading, error, refetch } = useQuery({
+  const { data, isLoading, isFetching, error, refetch } = useQuery({
     queryKey: queryKeys.insights.byHabitat(habitatId),
     queryFn: ({ signal }: { signal?: AbortSignal }) => api.insights.list(habitatId, undefined, signal),
     staleTime: 30 * 1000,
   });
+
+  const [prevHabitatId, setPrevHabitatId] = useState(habitatId);
+  if (prevHabitatId !== habitatId) { setPrevHabitatId(habitatId); setRetryingFirst(false); }
+  const retryFirst = () => { if (retryingFirst) return; setRetryingFirst(true); void refetch().finally(() => setRetryingFirst(false)); };
 
   const insights = data?.items ?? [];
   const total = data?.total ?? 0;
@@ -50,30 +56,48 @@ export function InsightsPanel({ habitatId }: InsightsPanelProps) {
 
       {!collapsed && (
         <div className="max-h-80 overflow-y-auto p-3 space-y-2">
-          {isLoading ? (
+          {isLoading && !retryingFirst ? (
             <div className="flex items-center justify-center py-8">
               <Loader2 className="h-5 w-5 animate-spin text-[var(--on-surface-variant)]" />
             </div>
-          ) : error && !data ? (
+          ) : (error || retryingFirst) && !data ? (
             <div role="alert" className="rounded border border-[var(--outline-variant)] p-3 text-xs space-y-2">
               <p>Insights unavailable.</p>
               <button
                 type="button"
-                onClick={() => void refetch()}
-                className="text-[10px] text-[var(--primary)] hover:underline"
+                disabled={isFetching || retryingFirst}
+                onClick={retryFirst}
+                className="text-[10px] text-[var(--primary)] hover:underline disabled:opacity-50"
               >
                 Retry insights
               </button>
             </div>
-          ) : insights.length === 0 ? (
-            <div className="flex flex-col items-center justify-center py-8 text-[var(--on-surface-variant)] gap-2">
-              <Lightbulb className="h-6 w-6 opacity-30" />
-              <span className="text-xs">No insights yet. Promote signals from the Pulse tab.</span>
-            </div>
           ) : (
-            insights.map((insight) => (
-              <InsightCard key={insight.id} insight={insight} habitatId={habitatId} />
-            ))
+            <>
+              {error && data && (
+                <div role="alert" className="rounded border border-[var(--outline-variant)] p-3 text-xs space-y-2">
+                  <p>Could not refresh insights. Showing last loaded insights; they may be out of date.</p>
+                  <button
+                    type="button"
+                    disabled={isFetching}
+                    onClick={() => void refetch()}
+                    className="text-[10px] text-[var(--primary)] hover:underline disabled:opacity-50"
+                  >
+                    Retry insights
+                  </button>
+                </div>
+              )}
+              {insights.length === 0 ? (
+                <div className="flex flex-col items-center justify-center py-8 text-[var(--on-surface-variant)] gap-2">
+                  <Lightbulb className="h-6 w-6 opacity-30" />
+                  <span className="text-xs">No insights yet. Promote signals from the Pulse tab.</span>
+                </div>
+              ) : (
+                insights.map((insight) => (
+                  <InsightCard key={insight.id} insight={insight} habitatId={habitatId} />
+                ))
+              )}
+            </>
           )}
         </div>
       )}

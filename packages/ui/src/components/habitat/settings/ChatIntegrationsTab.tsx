@@ -19,11 +19,16 @@ export function ChatIntegrationsTab({ habitatId }: ChatIntegrationsTabProps) {
     isLoading: chatLoading,
     isError: chatError,
     refetch: retryChatIntegrations,
+    isFetching: chatFetching,
   } = useChatIntegrations(habitatId);
   const [chatSaving, setChatSaving] = useState(false);
   const [chatFormOpen, setChatFormOpen] = useState(false);
   const [chatEditIntegration, setChatEditIntegration] = useState<ChatIntegration | null>(null);
   const [chatTesting, setChatTesting] = useState<string | null>(null);
+
+  // Click-scoped: keeps the first-read banner (Retry disabled) mounted during a retry fetch, when TanStack clears the error flag.
+  const [retrying, setRetrying] = useState(false);
+  const retry = () => { if (retrying) return; setRetrying(true); void retryChatIntegrations().finally(() => setRetrying(false)); };
 
   const qc = useQueryClient();
 
@@ -124,14 +129,14 @@ export function ChatIntegrationsTab({ habitatId }: ChatIntegrationsTabProps) {
         />
       ) : (
         <>
-          {chatError && (
+          {(chatError || retrying) && (
             <div role="alert" className="rounded border border-border p-3 text-sm space-y-2">
               <p>
                 {chatIntegrations
                   ? 'Could not refresh chat integrations. Showing last loaded integrations; they may be out of date.'
                   : 'Chat integrations unavailable.'}
               </p>
-              <Button onClick={() => void retryChatIntegrations()}>Retry chat integrations</Button>
+              <Button disabled={chatFetching || retrying} onClick={retry}>Retry chat integrations</Button>
             </div>
           )}
           {(chatLoading || chatIntegrations) && (

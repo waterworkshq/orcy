@@ -31,9 +31,14 @@ function ScheduledTasksView({ habitatId, credential }: ScheduledTasksTabProps & 
     isLoading: loading,
     isError: scheduledTasksError,
     refetch: retryScheduledTasks,
+    isFetching: tasksFetching,
   } = useScheduledTasks(habitatId);
   const { data: templatesData } = useTemplates(habitatId);
   const qc = useQueryClient();
+
+  // Click-scoped: keeps the first-read banner (Retry disabled) mounted during a retry fetch, when TanStack clears the error flag.
+  const [retrying, setRetrying] = useState(false);
+  const retry = () => { if (retrying) return; setRetrying(true); void retryScheduledTasks().finally(() => setRetrying(false)); };
 
   const scheduledTasks = scheduledTasksData?.scheduledTasks ?? [];
   const templates = templatesData?.templates ?? [];
@@ -187,14 +192,14 @@ function ScheduledTasksView({ habitatId, credential }: ScheduledTasksTabProps & 
         />
       ) : (
         <>
-          {scheduledTasksError && (
+          {(scheduledTasksError || retrying) && (
             <div role="alert" className="rounded border border-border p-3 text-sm space-y-2">
               <p>
                 {scheduledTasksData
                   ? 'Could not refresh scheduled tasks. Showing last loaded tasks; they may be out of date.'
                   : 'Scheduled tasks unavailable.'}
               </p>
-              <Button onClick={() => void retryScheduledTasks()}>Retry scheduled tasks</Button>
+              <Button disabled={tasksFetching || retrying} onClick={retry}>Retry scheduled tasks</Button>
             </div>
           )}
           {(loading || scheduledTasksData) && (
