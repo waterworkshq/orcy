@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { ChevronDown, ChevronRight, Lightbulb, Loader2 } from 'lucide-react';
 import { api } from '../../api/index.js';
@@ -11,8 +11,8 @@ interface InsightsPanelProps {
 
 export function InsightsPanel({ habitatId }: InsightsPanelProps) {
   const [collapsed, setCollapsed] = useState(false);
-  // ponytail: remember a settled first-read failure so its notice (and disabled Retry) stay mounted during a retry fetch, when TanStack clears `error`.
-  const [firstReadFailed, setFirstReadFailed] = useState(false);
+  // Click-scoped: keeps the first-read notice mounted (Retry disabled) during a retry fetch, when TanStack clears `error`.
+  const [retryingFirst, setRetryingFirst] = useState(false);
 
   const { data, isLoading, isFetching, error, refetch } = useQuery({
     queryKey: queryKeys.insights.byHabitat(habitatId),
@@ -20,10 +20,7 @@ export function InsightsPanel({ habitatId }: InsightsPanelProps) {
     staleTime: 30 * 1000,
   });
 
-  useEffect(() => {
-    if (error && !data) setFirstReadFailed(true);
-    else if (data) setFirstReadFailed(false);
-  }, [error, data]);
+  const retryFirst = () => { if (retryingFirst) return; setRetryingFirst(true); void refetch().finally(() => setRetryingFirst(false)); };
 
   const insights = data?.items ?? [];
   const total = data?.total ?? 0;
@@ -57,17 +54,17 @@ export function InsightsPanel({ habitatId }: InsightsPanelProps) {
 
       {!collapsed && (
         <div className="max-h-80 overflow-y-auto p-3 space-y-2">
-          {isLoading && !firstReadFailed ? (
+          {isLoading && !retryingFirst ? (
             <div className="flex items-center justify-center py-8">
               <Loader2 className="h-5 w-5 animate-spin text-[var(--on-surface-variant)]" />
             </div>
-          ) : (error || firstReadFailed) && !data ? (
+          ) : (error || retryingFirst) && !data ? (
             <div role="alert" className="rounded border border-[var(--outline-variant)] p-3 text-xs space-y-2">
               <p>Insights unavailable.</p>
               <button
                 type="button"
-                disabled={isFetching}
-                onClick={() => void refetch()}
+                disabled={isFetching || retryingFirst}
+                onClick={retryFirst}
                 className="text-[10px] text-[var(--primary)] hover:underline disabled:opacity-50"
               >
                 Retry insights

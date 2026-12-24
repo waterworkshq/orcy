@@ -64,6 +64,16 @@ describe("InsightsPanel", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("Insights unavailable.");
   });
 
+  it("resets the latched unavailable alert when habitatId changes instead of showing it during the next first load", async () => {
+    listInsights.mockRejectedValueOnce(new Error("network down"));
+    const { rerender } = renderPanel();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Insights unavailable.");
+    listInsights.mockReturnValue(new Promise(() => {}));
+    rerender(<QueryClientProvider client={client}><InsightsPanel habitatId="habitat-2" /></QueryClientProvider>);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry insights" })).not.toBeInTheDocument();
+  });
+
   it("keeps the empty state on a successful empty read", async () => {
     listInsights.mockResolvedValueOnce({ items: [], total: 0 });
     renderPanel();

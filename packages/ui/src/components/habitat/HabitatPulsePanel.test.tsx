@@ -317,6 +317,17 @@ describe("HabitatPulsePanel", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("Habitat signals unavailable.");
   });
 
+  it("resets the latched unavailable alert when habitatId changes instead of showing it during the next first load", async () => {
+    listByHabitat.mockRejectedValueOnce(new Error("network down"));
+    const { rerender } = renderPanel();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Habitat signals unavailable.");
+    listByHabitat.mockReturnValue(new Promise(() => {}));
+    rerender(<QueryClientProvider client={client}><HabitatPulsePanel habitatId="habitat-2" /></QueryClientProvider>);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry habitat signals" })).not.toBeInTheDocument();
+    expect(screen.getByText("0 signals, including replies")).toBeInTheDocument();
+  });
+
   it("keeps the empty state on a successful empty read", async () => {
     renderPanel();
     expect(await screen.findByText("No habitat signals yet")).toBeInTheDocument();

@@ -214,6 +214,26 @@ describe('HealthScoreWidget', () => {
     expect(screen.queryByRole('button', { name: 'Retry health score' })).not.toBeInTheDocument();
   });
 
+  it('clears the latched unavailable state when a retry succeeds with null health', async () => {
+    mockHealthGet.mockRejectedValueOnce(new Error('network down'));
+    const { rerender } = renderWithQC(<HealthScoreWidget habitatId="board-1" />);
+    const retry = await screen.findByRole('button', { name: /Health unavailable/ });
+    mockHealthGet.mockResolvedValueOnce(null as any);
+    fireEvent.click(retry);
+    await waitFor(() => expect(screen.queryByRole('button', { name: /Health unavailable/ })).not.toBeInTheDocument());
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('resets the latched unavailable state when habitatId changes', async () => {
+    mockHealthGet.mockRejectedValueOnce(new Error('network down'));
+    const { rerender } = renderWithQC(<HealthScoreWidget habitatId="board-1" />);
+    expect(await screen.findByRole('button', { name: /Health unavailable/ })).toBeInTheDocument();
+    mockHealthGet.mockReturnValue(new Promise(() => {}));
+    rerender(<QueryClientProvider client={qc}><HealthScoreWidget habitatId="board-2" /></QueryClientProvider>);
+    expect(screen.queryByRole('button', { name: /Health unavailable/ })).not.toBeInTheDocument();
+    expect(document.querySelector('.animate-pulse')).toBeTruthy();
+  });
+
   it('shows an unavailable control on read failure and retries on click', async () => {
     mockHealthGet.mockRejectedValueOnce(new Error('network down'));
     renderWithQC(<HealthScoreWidget habitatId="board-1" />);

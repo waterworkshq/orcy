@@ -70,6 +70,10 @@ export function ReviewRulesTab({ habitatId }: ReviewRulesTabProps) {
     enabled: !!habitatId,
   });
 
+  // Click-scoped: keeps the first-read banner (Retry disabled) mounted during a retry fetch, when TanStack clears the error flag.
+  const [retrying, setRetrying] = useState(false);
+  const retry = () => { if (retrying) return; setRetrying(true); void retryRules().finally(() => setRetrying(false)); };
+
   const createMutation = useMutation({
     mutationFn: (body: ReviewRuleCreateInput) => api.reviewRules.create(habitatId, body),
     onSuccess: () => {
@@ -186,7 +190,7 @@ export function ReviewRulesTab({ habitatId }: ReviewRulesTabProps) {
     updateMutation.mutate({ id: rule.id, body: { enabled: rule.enabled ? 0 : 1 } });
   }
 
-  if (loading && !rulesError) {
+  if (loading && !rulesError && !retrying) {
     return (
       <div className="py-8 text-center text-sm text-muted-foreground">Loading review rules...</div>
     );
@@ -208,14 +212,14 @@ export function ReviewRulesTab({ habitatId }: ReviewRulesTabProps) {
         )}
       </div>
 
-      {rulesError && (
+      {(rulesError || retrying) && (
         <div role="alert" className="rounded border border-border p-3 text-sm space-y-2">
           <p>
             {rules
               ? "Could not refresh review rules. Showing last loaded rules; they may be out of date."
               : "Review rules unavailable."}
           </p>
-          <Button disabled={rulesFetching} onClick={() => void retryRules()}>Retry review rules</Button>
+          <Button disabled={rulesFetching || retrying} onClick={retry}>Retry review rules</Button>
         </div>
       )}
 

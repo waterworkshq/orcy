@@ -66,6 +66,10 @@ export const AutomationTab = forwardRef<AutomationTabHandle, AutomationTabProps>
       queryFn: () => api.automation.listRules(habitatId) as Promise<any[]>,
     });
 
+    // Click-scoped: keeps the first-read banner (Retry disabled) mounted during a retry fetch, when TanStack clears the error flag.
+    const [retrying, setRetrying] = useState(false);
+    const retry = () => { if (retrying) return; setRetrying(true); void retryRules().finally(() => setRetrying(false)); };
+
     const createMut = useMutation({
       mutationFn: (body: unknown) => api.automation.createRule(habitatId, body),
       onSuccess: () => {
@@ -206,18 +210,18 @@ export const AutomationTab = forwardRef<AutomationTabHandle, AutomationTabProps>
           </p>
         </div>
 
-        {rulesError && (
+        {(rulesError || retrying) && (
           <div role="alert" className="rounded border border-border p-3 text-sm space-y-2">
             <p>
               {rules
                 ? "Could not refresh automation rules. Showing last loaded rules; they may be out of date."
                 : "Automation rules unavailable."}
             </p>
-            <Button disabled={rulesFetching} onClick={() => void retryRules()}>Retry automation rules</Button>
+            <Button disabled={rulesFetching || retrying} onClick={retry}>Retry automation rules</Button>
           </div>
         )}
 
-        {isLoading ? (
+        {isLoading && !retrying ? (
           <p className="text-xs text-muted-foreground py-4 text-center">Loading...</p>
         ) : rulesError && !rules ? null : (
           <>

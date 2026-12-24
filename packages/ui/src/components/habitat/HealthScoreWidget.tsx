@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { Activity, TrendingUp, TrendingDown, AlertTriangle, CheckCircle, Clock, Users, Shield } from 'lucide-react';
 import { useHabitatHealth } from '../../lib/useHabitatData.js';
 
@@ -36,14 +36,11 @@ const dimensionLabels: Record<string, string> = {
 export function HealthScoreWidget({ habitatId }: HealthScoreWidgetProps) {
   const [expanded, setExpanded] = useState(false);
   const { data: health, isLoading: loading, isFetching, error, refetch } = useHabitatHealth(habitatId);
-  // ponytail: remember a settled first-read failure so its unavailable Retry stays mounted (disabled) during a retry fetch, when TanStack clears `error`.
-  const [firstReadFailed, setFirstReadFailed] = useState(false);
-  useEffect(() => {
-    if (error && !health) setFirstReadFailed(true);
-    else if (health) setFirstReadFailed(false);
-  }, [error, health]);
+  // Click-scoped: keeps the unavailable Retry mounted (disabled) during a retry fetch, when TanStack clears `error`.
+  const [retryingFirst, setRetryingFirst] = useState(false);
+  const retryFirst = () => { if (retryingFirst) return; setRetryingFirst(true); void refetch().finally(() => setRetryingFirst(false)); };
 
-  if (loading && !firstReadFailed) {
+  if (loading && !retryingFirst) {
     return (
       <div className="flex items-center gap-2 px-3 py-2 rounded-lg border border-[var(--outline-variant)] animate-pulse">
         <div className="h-6 w-6 rounded-full bg-[var(--surface-container-high)]" />
@@ -52,12 +49,12 @@ export function HealthScoreWidget({ habitatId }: HealthScoreWidgetProps) {
     );
   }
 
-  if ((error || firstReadFailed) && !health) {
+  if ((error || retryingFirst) && !health) {
     return (
       <button
         type="button"
-        disabled={isFetching}
-        onClick={() => void refetch()}
+        disabled={isFetching || retryingFirst}
+        onClick={retryFirst}
         className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-[var(--outline-variant)] bg-[var(--surface-container)] hover:bg-[var(--surface-container-high)] transition-colors"
         title="Board Health Score unavailable"
       >
