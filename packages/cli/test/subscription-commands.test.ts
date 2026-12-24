@@ -26,14 +26,12 @@ vi.mock("@orcy/shared", async (importOriginal) => {
   };
 });
 
-import { Command } from "commander";
 import { api } from "../src/client.js";
-import { registerSubscriptionCommands } from "../src/commands/subscription.js";
+import { createProgram as createRootProgram } from "../src/program.js";
 
 function createProgram() {
-  const program = new Command();
+  const program = createRootProgram();
   program.exitOverride();
-  registerSubscriptionCommands(program);
   return program;
 }
 

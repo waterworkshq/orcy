@@ -1,5 +1,4 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { Command } from "commander";
 
 /**
  * AC-DETECT-9 — `orcy triage release-trigger` CLI command parses args and
@@ -25,12 +24,11 @@ vi.mock("../src/client.js", () => ({
   },
 }));
 
-import { registerTriageCommands } from "../src/commands/triage.js";
+import { createProgram as createRootProgram } from "../src/program.js";
 
 function runCli(argv: string[]): Promise<void> {
-  const program = new Command();
+  const program = createRootProgram();
   program.exitOverride();
-  registerTriageCommands(program);
   try {
     program.parse(argv);
   } catch (err) {
