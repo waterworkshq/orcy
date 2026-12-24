@@ -544,8 +544,8 @@ describe("Phase E — Compact remote webhook dispatcher", () => {
       expect.objectContaining({
         type: "webhook.delivery_failed",
         data: expect.objectContaining({
-          endpointUrl: "https://attacker.example.com/webhook",
-          error: expect.stringContaining("URL rejected"),
+          endpointId: endpoint.id,
+          error: "url_rejected",
         }),
       }),
     );

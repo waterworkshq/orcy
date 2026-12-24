@@ -128,7 +128,7 @@ export type SSEEvent =
   | { type: "habitat.deleted"; data: { habitatId: string } }
   | {
       type: "webhook.delivery_failed";
-      data: { habitatId: string; endpointUrl: string; error: string; endpointId?: string };
+      data: { habitatId: string; endpointId: string; error: string };
     }
   | { type: "subtask.created"; data: { taskId: string; subtask: Subtask } }
   | { type: "subtask.updated"; data: { taskId: string; subtask: Subtask } }

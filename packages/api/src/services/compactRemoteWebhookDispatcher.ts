@@ -9,7 +9,7 @@ import {
   signCompactRemoteWebhookPayload,
   type CompactRemoteWebhookEventInput,
 } from "./compactRemoteWebhookPayload.js";
-import { fetchValidated } from "../config/integrationSecurity.js";
+import { fetchValidated, UrlRejectedError } from "../config/integrationSecurity.js";
 import { enqueueNotificationWithIntents } from "./notificationIntentCommand.js";
 import { sseBroadcaster } from "../sse/broadcaster.js";
 import { logger } from "../lib/logger.js";
@@ -119,7 +119,7 @@ export async function dispatchCompactRemoteEvent(
       result.failed += 1;
       reportDeliveryFailure(
         input.habitatId,
-        endpoint,
+        endpoint.id,
         settled ? failureReason : `${failureReason} (delivery record could not be updated)`,
       );
       continue;
@@ -137,6 +137,10 @@ export async function dispatchCompactRemoteEvent(
     });
 
     let failureReason: string | undefined;
+    // The reason published to Habitat subscribers. Unlike `failureReason`
+    // (the at-rest ledger record, kept verbatim for forensics), it is drawn
+    // only from a closed vocabulary: never a URL, a host, or raw error text.
+    let reportReason: string | undefined;
     let transportFailed = false;
     let responseOk = false;
     let responseStatus: number | null = null;
@@ -157,6 +161,7 @@ export async function dispatchCompactRemoteEvent(
       responseStatus = res.status;
     } catch (err) {
       transportFailed = true;
+      reportReason = classifyWebhookFailureToken(err);
       if (err instanceof Error) {
         failureReason = err.message;
       } else if (typeof err === "object" && err !== null && "message" in err && typeof err.message === "string") {
@@ -178,15 +183,16 @@ export async function dispatchCompactRemoteEvent(
       result.dispatched += 1;
     } else {
       failureReason = `HTTP ${responseStatus}`;
+      reportReason = failureReason;
       settled = settleDelivery(input.habitatId, endpoint.id, delivery.id, "failed", responseStatus, responseBody.slice(0, 2000));
       result.failed += 1;
     }
 
-    if (failureReason !== undefined) {
+    if (reportReason !== undefined) {
       reportDeliveryFailure(
         input.habitatId,
-        endpoint,
-        settled ? failureReason : `${failureReason} (delivery record could not be updated)`,
+        endpoint.id,
+        settled ? reportReason : `${reportReason} (delivery record could not be updated)`,
       );
     }
   }
@@ -219,26 +225,60 @@ function settleDelivery(
   }
 }
 
+const TIMEOUT_CODES = new Set(["ETIMEDOUT", "ESOCKETTIMEDOUT", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT"]);
+const DNS_CODES = new Set(["ENOTFOUND", "EAI_AGAIN", "EAI_NONAME"]);
+const TLS_CODES = new Set([
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE", "CERT_HAS_EXPIRED", "DEPTH_ZERO_SELF_SIGNED_CERT", "SELF_SIGNED_CERT_IN_CHAIN",
+  "UNABLE_TO_GET_ISSUER_CERT", "UNABLE_TO_GET_ISSUER_CERT_LOCALLY", "CERT_UNTRUSTED", "CERT_SIGNATURE_FAILURE",
+]);
+
+/**
+ * Maps a delivery failure to the closed vocabulary published to Habitat
+ * subscribers: `url_rejected`, `timeout`, `dns_error`, `connection_refused`,
+ * `connection_reset`, `tls_error`, or `transport_error` for anything else.
+ *
+ * Reads only the error's cause CODE and name — never its message, which can
+ * repeat the endpoint's full URL, credentials included. Anything unrecognized
+ * collapses to `transport_error`, so no unclassified text can be published.
+ */
+function classifyWebhookFailureToken(err: unknown): string {
+  if (err instanceof UrlRejectedError) return "url_rejected";
+  const record = err !== null && typeof err === "object" ? (err as Record<string, unknown>) : null;
+  const cause = record && record.cause !== null && typeof record.cause === "object"
+    ? (record.cause as Record<string, unknown>)
+    : null;
+  const code = [cause?.code, record?.code].find((value): value is string => typeof value === "string") ?? "";
+  const name = [cause?.name, record?.name].find((value): value is string => typeof value === "string") ?? "";
+  if (TIMEOUT_CODES.has(code) || name === "TimeoutError") return "timeout";
+  if (DNS_CODES.has(code)) return "dns_error";
+  if (code === "ECONNREFUSED") return "connection_refused";
+  if (code === "ECONNRESET") return "connection_reset";
+  if (code.startsWith("ERR_TLS_") || code.startsWith("ERR_SSL_") || TLS_CODES.has(code)) return "tls_error";
+  return "transport_error";
+}
+
 function reportDeliveryFailure(
   habitatId: string,
-  endpoint: { id: string; url: string },
+  endpointId: string,
   error: string,
 ): void {
   // Delivery settlement is authoritative; visibility channels are independent
   // best-effort effects and must never trigger a second delivery outcome.
+  // Neither carrier carries the endpoint URL or raw error text: `endpointId`
+  // identifies the endpoint, and an authorized admin resolves it to its URL
+  // through the endpoint administration route.
   try {
     sseBroadcaster.publish(habitatId, {
       type: "webhook.delivery_failed",
       data: {
         habitatId,
-        endpointId: endpoint.id,
-        endpointUrl: endpoint.url,
+        endpointId,
         error,
       },
     });
   } catch (err) {
     logger.warn(
-      { err, habitatId, endpointId: endpoint.id },
+      { err, habitatId, endpointId },
       "Remote webhook failure SSE reporting failed",
     );
   }
@@ -249,10 +289,10 @@ function reportDeliveryFailure(
       eventType: "webhook.delivery_failed",
       sourceType: "system",
       severity: "warning",
-      sourceId: endpoint.id,
+      sourceId: endpointId,
       targetType: "habitat",
       targetId: habitatId,
-      payload: { endpointUrl: endpoint.url, error },
+      payload: { endpointId, error },
       createdByType: "system",   // explicit now: the legacy wrapper defaulted this
       intents: [
         { kind: "habitat_operators" },                              // was ALL global admins (adopted delta)
@@ -261,7 +301,7 @@ function reportDeliveryFailure(
     });
   } catch (err) {
     logger.warn(
-      { err, habitatId, endpointId: endpoint.id },
+      { err, habitatId, endpointId },
       "Remote webhook failure notification reporting failed",
     );
   }

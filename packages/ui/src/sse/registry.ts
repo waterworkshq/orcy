@@ -812,7 +812,7 @@ export const SSE_EVENT_REGISTRY = {
     notification: ({ event }) => ({
       toast: {
         level: "warning" as const,
-        message: `Webhook delivery failed: ${event.data.endpointUrl} — ${event.data.error}`,
+        message: `Webhook delivery failed: ${event.data.error} (endpoint ${event.data.endpointId})`,
       },
     }),
   }),
