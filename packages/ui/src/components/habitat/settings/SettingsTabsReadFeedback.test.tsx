@@ -1,7 +1,7 @@
 import "@testing-library/jest-dom/vitest";
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ReviewRulesTab } from "./ReviewRulesTab.js";
 import { ChatIntegrationsTab } from "./ChatIntegrationsTab.js";
@@ -232,6 +232,51 @@ describe.each(TABS)("$name read feedback", (tab) => {
     fail = false;
     fireEvent.click(screen.getByRole("button", { name: tab.retryName }));
     await vi.waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+    expect(screen.getByText(tab.rowText)).toBeInTheDocument();
+  });
+
+  it("disables Retry while fetching on a deferred retry (no duplicate request) and re-enables after a failed retry, retaining the notice", async () => {
+    let fail = false;
+    let calls = 0;
+    const deferred: { release: (() => void) | null } = { release: null };
+    let pendingFailure = false;
+    stubListFetch(tab.endpoint, () => {
+      calls += 1;
+      if (pendingFailure) return new Promise<Response>((resolve) => { deferred.release = () => resolve(new Response(JSON.stringify({ error: "unavailable" }), { status: 503 })); });
+      return fail ? new Response(JSON.stringify({ error: "unavailable" }), { status: 503 }) : Response.json(tab.rowsPayload);
+    });
+    const client = mountTab(tab.renderTab);
+    expect(await screen.findByText(tab.rowText)).toBeInTheDocument();
+    fail = true;
+    await act(async () => { await client.invalidateQueries(); });
+    expect(await screen.findByRole("alert")).toHaveTextContent(tab.staleText);
+    pendingFailure = true;
+    fireEvent.click(screen.getByRole("button", { name: tab.retryName }));
+    await waitFor(() => expect(screen.getByRole("button", { name: tab.retryName })).toBeDisabled());
+    const callsBefore = calls;
+    (screen.getByRole("button", { name: tab.retryName }) as HTMLButtonElement).click();
+    expect(calls).toBe(callsBefore);
+    if (!deferred.release) throw new Error("deferred retry fetch never started");
+    deferred.release();
+    await waitFor(() => expect(screen.getByRole("button", { name: tab.retryName })).not.toBeDisabled());
+    expect(screen.getByRole("alert")).toHaveTextContent(tab.staleText);
+    expect(screen.getByText(tab.rowText)).toBeInTheDocument();
+  });
+
+  it("keeps the stale notice with Retry re-enabled after a failed retry of a stale refresh", async () => {
+    let fail = false;
+    stubListFetch(tab.endpoint, () =>
+      fail ? new Response(JSON.stringify({ error: "unavailable" }), { status: 503 }) : Response.json(tab.rowsPayload),
+    );
+    const client = mountTab(tab.renderTab);
+    expect(await screen.findByText(tab.rowText)).toBeInTheDocument();
+    fail = true;
+    await act(async () => { await client.invalidateQueries(); });
+    expect(await screen.findByRole("alert")).toHaveTextContent(tab.staleText);
+    const retry = screen.getByRole("button", { name: tab.retryName });
+    fireEvent.click(retry);
+    await waitFor(() => expect(retry).not.toBeDisabled());
+    expect(screen.getByRole("alert")).toHaveTextContent(tab.staleText);
     expect(screen.getByText(tab.rowText)).toBeInTheDocument();
   });
 

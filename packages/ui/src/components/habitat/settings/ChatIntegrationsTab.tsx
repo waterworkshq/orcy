@@ -19,6 +19,7 @@ export function ChatIntegrationsTab({ habitatId }: ChatIntegrationsTabProps) {
     isLoading: chatLoading,
     isError: chatError,
     refetch: retryChatIntegrations,
+    isFetching: chatFetching,
   } = useChatIntegrations(habitatId);
   const [chatSaving, setChatSaving] = useState(false);
   const [chatFormOpen, setChatFormOpen] = useState(false);
@@ -131,7 +132,7 @@ export function ChatIntegrationsTab({ habitatId }: ChatIntegrationsTabProps) {
                   ? 'Could not refresh chat integrations. Showing last loaded integrations; they may be out of date.'
                   : 'Chat integrations unavailable.'}
               </p>
-              <Button onClick={() => void retryChatIntegrations()}>Retry chat integrations</Button>
+              <Button disabled={chatFetching} onClick={() => void retryChatIntegrations()}>Retry chat integrations</Button>
             </div>
           )}
           {(chatLoading || chatIntegrations) && (

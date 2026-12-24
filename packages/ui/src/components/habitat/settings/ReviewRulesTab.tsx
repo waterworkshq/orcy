@@ -63,6 +63,7 @@ export function ReviewRulesTab({ habitatId }: ReviewRulesTabProps) {
     isLoading: loading,
     isError: rulesError,
     refetch: retryRules,
+    isFetching: rulesFetching,
   } = useQuery({
     queryKey: queryKeys.reviewRules.list(habitatId),
     queryFn: () => api.reviewRules.list(habitatId).then((r) => r.reviewRules),
@@ -185,7 +186,7 @@ export function ReviewRulesTab({ habitatId }: ReviewRulesTabProps) {
     updateMutation.mutate({ id: rule.id, body: { enabled: rule.enabled ? 0 : 1 } });
   }
 
-  if (loading) {
+  if (loading && !rulesError) {
     return (
       <div className="py-8 text-center text-sm text-muted-foreground">Loading review rules...</div>
     );
@@ -214,7 +215,7 @@ export function ReviewRulesTab({ habitatId }: ReviewRulesTabProps) {
               ? "Could not refresh review rules. Showing last loaded rules; they may be out of date."
               : "Review rules unavailable."}
           </p>
-          <Button onClick={() => void retryRules()}>Retry review rules</Button>
+          <Button disabled={rulesFetching} onClick={() => void retryRules()}>Retry review rules</Button>
         </div>
       )}
 

@@ -31,6 +31,7 @@ function ScheduledTasksView({ habitatId, credential }: ScheduledTasksTabProps & 
     isLoading: loading,
     isError: scheduledTasksError,
     refetch: retryScheduledTasks,
+    isFetching: tasksFetching,
   } = useScheduledTasks(habitatId);
   const { data: templatesData } = useTemplates(habitatId);
   const qc = useQueryClient();
@@ -194,7 +195,7 @@ function ScheduledTasksView({ habitatId, credential }: ScheduledTasksTabProps & 
                   ? 'Could not refresh scheduled tasks. Showing last loaded tasks; they may be out of date.'
                   : 'Scheduled tasks unavailable.'}
               </p>
-              <Button onClick={() => void retryScheduledTasks()}>Retry scheduled tasks</Button>
+              <Button disabled={tasksFetching} onClick={() => void retryScheduledTasks()}>Retry scheduled tasks</Button>
             </div>
           )}
           {(loading || scheduledTasksData) && (

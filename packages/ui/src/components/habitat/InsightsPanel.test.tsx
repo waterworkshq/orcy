@@ -1,6 +1,6 @@
 import React from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { InsightsPanel } from "./InsightsPanel.js";
@@ -19,8 +19,9 @@ vi.mock("./InsightCard.js", () => ({
   InsightCard: () => <div data-testid="insight-card" />,
 }));
 
+let client: QueryClient;
 function renderPanel() {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
       <InsightsPanel habitatId="habitat-1" />
@@ -53,6 +54,39 @@ describe("InsightsPanel", () => {
     expect(await screen.findByText("No insights yet. Promote signals from the Pulse tab.")).toBeInTheDocument();
     expect(screen.queryByText(/Showing the /)).not.toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("shows a stale-refresh alert beside retained rows when a later refresh fails, Retry disabled while fetching and cleared on successful retry", async () => {
+    listInsights.mockResolvedValueOnce({ items: [{ id: "insight-1" }], total: 1 });
+    renderPanel();
+    expect(await screen.findByTestId("insight-card")).toBeInTheDocument();
+    listInsights.mockRejectedValueOnce(new Error("refresh failed"));
+    await client.invalidateQueries();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not refresh insights. Showing last loaded insights; they may be out of date.");
+    expect(screen.getByTestId("insight-card")).toBeInTheDocument();
+    const retry = screen.getByRole("button", { name: "Retry insights" });
+    let resolveRetry!: (v: unknown) => void;
+    listInsights.mockReturnValueOnce(new Promise((res) => { resolveRetry = res; }));
+    fireEvent.click(retry);
+    await waitFor(() => expect(retry).toBeDisabled());
+    (retry as HTMLButtonElement).click();
+    expect(listInsights).toHaveBeenCalledTimes(3);
+    resolveRetry({ items: [{ id: "insight-2" }], total: 1 });
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+  });
+
+  it("shows the stale alert alongside the genuine empty state after a successful empty read, cleared by an empty retry", async () => {
+    listInsights.mockResolvedValueOnce({ items: [], total: 0 });
+    renderPanel();
+    expect(await screen.findByText("No insights yet. Promote signals from the Pulse tab.")).toBeInTheDocument();
+    listInsights.mockRejectedValueOnce(new Error("refresh failed"));
+    await client.invalidateQueries();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not refresh insights. Showing last loaded insights; they may be out of date.");
+    expect(screen.getByText("No insights yet. Promote signals from the Pulse tab.")).toBeInTheDocument();
+    listInsights.mockResolvedValueOnce({ items: [], total: 0 });
+    fireEvent.click(screen.getByRole("button", { name: "Retry insights" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+    expect(screen.getByText("No insights yet. Promote signals from the Pulse tab.")).toBeInTheDocument();
   });
 
   it("shows the server total and discloses rows omitted by the recent preview", async () => {

@@ -308,16 +308,57 @@ describe("HabitatPulsePanel", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
-  it("keeps loaded rows on screen when a later refresh fails", async () => {
+  // Replaces the former "keeps loaded rows with no alert" control per the #977 brief: a failed refresh now MUST surface the stale alert.
+  it("shows a stale-refresh alert beside retained rows when a later refresh fails, with Retry disabled while fetching", async () => {
     listByHabitat.mockResolvedValueOnce({ items: [{ id: "pulse-1" }], total: 1 });
     renderPanel();
     expect(await screen.findByTestId("pulse-signal-card")).toBeInTheDocument();
     listByHabitat.mockRejectedValueOnce(new Error("refresh failed"));
     await client.invalidateQueries();
-    await waitFor(() => expect(client.getQueryCache().findAll()[0]?.state.status).toBe("error"));
-    expect(listByHabitat).toHaveBeenCalledTimes(2);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Could not refresh habitat signals. Showing last loaded signals; they may be out of date.");
     expect(screen.getByTestId("pulse-signal-card")).toBeInTheDocument();
+    const retry = screen.getByRole("button", { name: "Retry habitat signals" });
+    const pending = deferred<{ items: { id: string }[]; total: number }>();
+    listByHabitat.mockReturnValueOnce(pending.promise);
+    fireEvent.click(retry);
+    await waitFor(() => expect(retry).toBeDisabled());
+    (retry as HTMLButtonElement).click();
+    expect(listByHabitat).toHaveBeenCalledTimes(3);
+    pending.reject(new Error("retry failed"));
+    await waitFor(() => expect(retry).not.toBeDisabled());
+    expect(screen.getByRole("alert")).toHaveTextContent(/Could not refresh habitat signals/);
+    listByHabitat.mockResolvedValueOnce({ items: [{ id: "pulse-2" }], total: 1 });
+    fireEvent.click(retry);
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+  });
+
+  it("shows the stale alert alongside the genuine empty state after a successful empty read, cleared by an empty retry", async () => {
+    listByHabitat.mockResolvedValueOnce({ items: [], total: 0 });
+    renderPanel();
+    expect(await screen.findByText("No habitat signals yet")).toBeInTheDocument();
+    listByHabitat.mockRejectedValueOnce(new Error("refresh failed"));
+    await client.invalidateQueries();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not refresh habitat signals. Showing last loaded signals; they may be out of date.");
+    expect(screen.getByText("No habitat signals yet")).toBeInTheDocument();
+    listByHabitat.mockResolvedValueOnce({ items: [], total: 0 });
+    fireEvent.click(screen.getByRole("button", { name: "Retry habitat signals" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+    expect(screen.getByText("No habitat signals yet")).toBeInTheDocument();
+  });
+
+  it("keeps the header count with no new badge when collapsed during a failed refresh, revealing the alert on expand", async () => {
+    listByHabitat.mockResolvedValueOnce({ items: [{ id: "pulse-1" }], total: 1 });
+    renderPanel();
+    expect(await screen.findByTestId("pulse-signal-card")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Habitat Signals/ }));
+    listByHabitat.mockRejectedValueOnce(new Error("refresh failed"));
+    await client.invalidateQueries();
+    await waitFor(() => expect(client.getQueryCache().findAll()[0]?.state.status).toBe("error"));
+    expect(screen.getByText("1 signal, including replies")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Habitat Signals/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Could not refresh habitat signals/);
   });
 
   it("shows the reply-inclusive total and discloses rows omitted by the recent preview", async () => {

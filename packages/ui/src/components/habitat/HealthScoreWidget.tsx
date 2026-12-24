@@ -35,7 +35,7 @@ const dimensionLabels: Record<string, string> = {
 
 export function HealthScoreWidget({ habitatId }: HealthScoreWidgetProps) {
   const [expanded, setExpanded] = useState(false);
-  const { data: health, isLoading: loading, error, refetch } = useHabitatHealth(habitatId);
+  const { data: health, isLoading: loading, isFetching, error, refetch } = useHabitatHealth(habitatId);
 
   if (loading) {
     return (
@@ -50,6 +50,7 @@ export function HealthScoreWidget({ habitatId }: HealthScoreWidgetProps) {
     return (
       <button
         type="button"
+        disabled={isFetching}
         onClick={() => void refetch()}
         className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-[var(--outline-variant)] bg-[var(--surface-container)] hover:bg-[var(--surface-container-high)] transition-colors"
         title="Board Health Score unavailable"
@@ -66,6 +67,19 @@ export function HealthScoreWidget({ habitatId }: HealthScoreWidgetProps) {
 
   return (
     <div className="relative">
+      {error && (
+        <div role="alert" className="mb-2 rounded border border-[var(--outline-variant)] p-3 text-xs space-y-2">
+          <p>Could not refresh health score. Showing last loaded score; it may be out of date.</p>
+          <button
+            type="button"
+            disabled={isFetching}
+            onClick={() => void refetch()}
+            className="text-[10px] text-[var(--primary)] hover:underline disabled:opacity-50"
+          >
+            Retry health score
+          </button>
+        </div>
+      )}
       <button
         onClick={() => setExpanded(!expanded)}
         className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-[var(--outline-variant)] bg-[var(--surface-container)] hover:bg-[var(--surface-container-high)] transition-colors"

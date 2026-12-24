@@ -26,7 +26,7 @@ export function HabitatPulsePanel({ habitatId }: HabitatPulsePanelProps) {
     { activeTypes, hideAuto, showExperience },
   ];
 
-  const { data, isLoading, error, refetch } = useQuery({
+  const { data, isLoading, isFetching, error, refetch } = useQuery({
     queryKey,
     queryFn: ({ signal }: { signal?: AbortSignal }) => {
       const params: Record<string, string | number> = {};
@@ -130,32 +130,50 @@ export function HabitatPulsePanel({ habitatId }: HabitatPulsePanelProps) {
                 <p>Habitat signals unavailable.</p>
                 <button
                   type="button"
+                  disabled={isFetching}
                   onClick={() => void refetch()}
-                  className="text-[10px] text-[var(--primary)] hover:underline"
+                  className="text-[10px] text-[var(--primary)] hover:underline disabled:opacity-50"
                 >
                   Retry habitat signals
                 </button>
               </div>
-            ) : filtered.length === 0 ? (
-              <div className="flex flex-col items-center justify-center py-8 text-[var(--on-surface-variant)] gap-2">
-                <span className="text-xs">No habitat signals yet</span>
-                <button
-                  type="button"
-                  onClick={() => setComposeOpen(true)}
-                  className="text-[10px] text-[var(--primary)] hover:underline"
-                >
-                  Post the first signal
-                </button>
-              </div>
             ) : (
-              filtered.map((pulse) => (
-                <PulseSignalCard
-                  key={pulse.id}
-                  pulse={pulse}
-                  missionId={pulse.missionId ?? habitatId}
-                  habitatId={habitatId}
-                />
-              ))
+              <>
+                {error && data && (
+                  <div role="alert" className="rounded border border-[var(--outline-variant)] p-3 text-xs space-y-2">
+                    <p>Could not refresh habitat signals. Showing last loaded signals; they may be out of date.</p>
+                    <button
+                      type="button"
+                      disabled={isFetching}
+                      onClick={() => void refetch()}
+                      className="text-[10px] text-[var(--primary)] hover:underline disabled:opacity-50"
+                    >
+                      Retry habitat signals
+                    </button>
+                  </div>
+                )}
+                {filtered.length === 0 ? (
+                  <div className="flex flex-col items-center justify-center py-8 text-[var(--on-surface-variant)] gap-2">
+                    <span className="text-xs">No habitat signals yet</span>
+                    <button
+                      type="button"
+                      onClick={() => setComposeOpen(true)}
+                      className="text-[10px] text-[var(--primary)] hover:underline"
+                    >
+                      Post the first signal
+                    </button>
+                  </div>
+                ) : (
+                  filtered.map((pulse) => (
+                    <PulseSignalCard
+                      key={pulse.id}
+                      pulse={pulse}
+                      missionId={pulse.missionId ?? habitatId}
+                      habitatId={habitatId}
+                    />
+                  ))
+                )}
+              </>
             )}
           </div>
         </>

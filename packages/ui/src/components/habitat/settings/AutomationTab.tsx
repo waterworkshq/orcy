@@ -60,6 +60,7 @@ export const AutomationTab = forwardRef<AutomationTabHandle, AutomationTabProps>
       isLoading,
       isError: rulesError,
       refetch: retryRules,
+      isFetching: rulesFetching,
     } = useQuery({
       queryKey: queryKeys.automation.rules(habitatId),
       queryFn: () => api.automation.listRules(habitatId) as Promise<any[]>,
@@ -212,7 +213,7 @@ export const AutomationTab = forwardRef<AutomationTabHandle, AutomationTabProps>
                 ? "Could not refresh automation rules. Showing last loaded rules; they may be out of date."
                 : "Automation rules unavailable."}
             </p>
-            <Button onClick={() => void retryRules()}>Retry automation rules</Button>
+            <Button disabled={rulesFetching} onClick={() => void retryRules()}>Retry automation rules</Button>
           </div>
         )}
 
