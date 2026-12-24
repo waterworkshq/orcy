@@ -314,3 +314,42 @@ function seededMissionVersionGuard(missionId: string): void {
   const mission = missionRepo.getMissionById(missionId);
   if (!mission) throw new Error("mission missing");
 }
+
+describe("T7 record-only prerelease has no projection crash/resume surface (#808 AC3)", () => {
+  it("creates zero projection rows, runs zero notification intents, and replays inertly", async () => {
+    await releaseTriggerService.detectAndActivate(habitatId, "1.0.0", {
+      releaseType: "minor",
+      detectedBy: "api",
+    });
+    seedGatedMissionWithFinding("rc-neighbor");
+    const mock = vi.mocked(enqueueNotificationWithIntents);
+    const projBefore = getDb().select().from(releaseProjectionDeliveries).all().length;
+    const intentsBefore = mock.mock.calls.length;
+
+    const first = await releaseTriggerService.detectAndActivate(habitatId, "1.1.0-rc.1", {
+      releaseType: "minor",
+      detectedBy: "api",
+    });
+    expect(first.release.version).toBe("1.1.0-rc.1");
+    expect(first.release.prerelease).toBe(true);
+    expect(first.incompleteProjections).toEqual([]);
+    expect(mock.mock.calls.length).toBe(intentsBefore);
+
+    const second = await releaseTriggerService.detectAndActivate(habitatId, "1.1.0-rc.1", {
+      detectedBy: "api",
+    });
+    expect(second.release.id).toBe(first.release.id);
+    expect(second.incompleteProjections).toEqual([]);
+    expect(mock.mock.calls.length).toBe(intentsBefore);
+
+    const allProj = getDb().select().from(releaseProjectionDeliveries).all();
+    expect(allProj).toHaveLength(projBefore);
+    expect(allProj.filter((p) => p.releaseId === first.release.id)).toHaveLength(0);
+    const epochs = getDb()
+      .select()
+      .from(releaseActivationEpochs)
+      .where(eq(releaseActivationEpochs.releaseId, first.release.id))
+      .all();
+    expect(epochs).toHaveLength(0);
+  });
+});

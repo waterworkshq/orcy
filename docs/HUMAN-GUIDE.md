@@ -826,7 +826,15 @@ When agents repeatedly struggle with the same type of problem, Orcy's triage sys
 
 - **Review triage missions** as they appear — the investigation task contains the cluster context
 - **Confirm routing decisions** when the triage agent recommends a routing for engineering findings
-- **Activate deferred findings** when you're ready (Activate clears only the release gate on the existing corrective mission — dependencies, status, and tasks are preserved), or wait for the target release: each release activates deferred groups under a frozen per-release cap
+- **Activate deferred findings** when you're ready (Activate clears only the release gate on the existing corrective mission — dependencies, status, and tasks are preserved), or wait for the target release: a **final** release activates deferred groups whose gate it satisfies under a frozen per-release cap, whereas a recorded prerelease activates nothing
+
+### Recorded prereleases vs final releases
+
+A **prerelease** is a semantic version with a suffix after the dash, such as `1.1.0-rc.1`, `1.0.0-beta`, or `1.0.0-RC1` (any suffix counts; `1.0.0-rc.1` and `1.0.0` are different releases). Today (Step 1, [ADR-0054](adr/0054-prereleases-recorded-inertly-typed-doors-step-1.md)):
+
+- **Typed doors record a prerelease inertly.** `orcy triage release-trigger <habitat-id> --version <ver>` and `POST /api/triage/release-trigger` record the row under its exact version (one leading `v` stripped, `+build` metadata dropped, suffix and case kept) with `prerelease: true`. The row appears as marked history in roadmap `recentReleases`, but it triggers **nothing**: no activation, no mission-gate opening, no notifications, no Retrospective Pulse, and no `release.shipped` automation. Re-sending the same version returns the original row unchanged. In a habitat with no final release yet, the first record needs `--type` / `releaseType`; later prereleases classify from the most recent **final** release (never another prerelease).
+- **Record-only prereleases never satisfy release gates.** A mission gated on type `minor`, prefix `1.1`, or exact `1.1.0-rc.1` stays blocked by `1.1.0-rc.1`. When final `1.1.0` ships it satisfies `minor` and `1.1` gates normally, while an exact `1.1.0-rc.1` pin still does not match `1.1.0` (only an epoch-bearing prerelease could satisfy an exact prerelease pin, and Step 1 creates no prerelease epochs).
+- **The two automatic doors still skip prereleases.** GitHub `release` webhooks and CI/CD release-workflow (`workflow_run`) completions continue to ignore prerelease tags (`ignored`, nothing written) until #812. So in this release a prerelease shows up in release history only if it was typed into the CLI or sent to `POST /api/triage/release-trigger`.
 
 ## Notifications and Automation Notify Actions
 

@@ -236,7 +236,7 @@ export interface RoadmapContext {
   }>;
   dependencies?: Array<{ missionId: string; dependsOnId: string }>;
   nextInLine: string[];
-  recentReleases: Array<{ version: string; releaseType: string; detectedAt: string }>;
+  recentReleases: Array<{ version: string; releaseType: string; detectedAt: string; prerelease: boolean }>;
 }
 
 export interface TaskClient {

@@ -6,6 +6,8 @@ import {
   releases as releasesTable,
   findingTriage as findingTriageTable,
   automationRuleRuns,
+  automationRuleDeliveries,
+  automationEventInbox,
 } from "../db/schema/index.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as columnRepo from "../repositories/column.js";
@@ -216,5 +218,55 @@ describe("AC-ACTIVATE-7: release.shipped automation event fires user-authored ru
       .all()
       .find((r) => r.triggerType === "release.shipped");
     expect(ruleRun).toBeDefined();
+  });
+});
+
+describe("release retrospective/event prerelease record-only (#808 AC3)", () => {
+  it("record-only prerelease posts zero retrospective and zero release.shipped inbox/run/delivery rows", async () => {
+    await releaseTriggerService.detectAndActivate(habitatId, "1.0.0", {
+      releaseType: "minor",
+      detectedBy: "api",
+    });
+    const seeded = seedGatedPatchMission("pre-finding");
+    ruleRepo.createAutomationRule({
+      habitatId,
+      name: "release-shipped-rc-check",
+      priority: 0,
+      trigger: { type: "event", eventType: "release.shipped" } as any,
+      enabled: true,
+      cooldownSeconds: 0,
+      maxRunsPerHour: 100,
+      actions: [{ type: "notify", recipients: [{ type: "assignee" }], template: "T" }],
+      createdBy: "system:test",
+    });
+
+    const db = getDb();
+    const snap = () => ({
+      retros: retrospectivePulses().length,
+      runs: db.select().from(automationRuleRuns).all().length,
+      deliveries: db.select().from(automationRuleDeliveries).all().length,
+      inbox: db.select().from(automationEventInbox).all().length,
+    });
+    const before = snap();
+
+    const pre = await releaseTriggerService.detectAndActivate(habitatId, "1.0.1-rc.1", {
+      detectedBy: "api",
+    });
+    expect(pre.release.version).toBe("1.0.1-rc.1");
+    expect(pre.release.prerelease).toBe(true);
+    expect(retrospectivePulses()).toHaveLength(before.retros);
+    expect(snap()).toEqual(before);
+    expect(findingTriageRepo.getById(seeded.finding.id)!.status).toBe("triaged");
+
+    // Final 1.0.1 control fires both retrospective and release.shipped rule run.
+    const fin = await releaseTriggerService.detectAndActivate(habitatId, "1.0.1", {
+      detectedBy: "api",
+    });
+    expect(fin.release.prerelease).toBe(false);
+    const after = snap();
+    expect(after.retros).toBe(before.retros + 1);
+    expect(after.inbox).toBe(before.inbox + 1);
+    expect(after.runs).toBeGreaterThan(before.runs);
+    expect(findingTriageRepo.getById(seeded.finding.id)!.status).toBe("in_progress");
   });
 });

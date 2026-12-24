@@ -1,8 +1,8 @@
 import { getDb } from "../db/index.js";
 import { releases } from "../db/schema/index.js";
-import { eq, and, ne, desc } from "drizzle-orm";
+import { eq, and, ne, desc, notLike, like, sql, type SQL } from "drizzle-orm";
 import { v4 as uuid } from "uuid";
-import type { ReleaseType, DetectorSource } from "@orcy/shared";
+import { isPreRelease, parseVersion, type ReleaseType, type DetectorSource } from "@orcy/shared";
 import { repositoryCreateError, repositoryNotFoundError } from "../errors/repository.js";
 
 /** Projected release record (metadata parsed to a plain object). */
@@ -15,6 +15,8 @@ export interface Release {
   releaseNotes: string | null;
   detectedAt: string;
   metadata: Record<string, unknown>;
+  /** Derived from stored `version` (never persisted): true iff it has a semver prerelease suffix. */
+  prerelease: boolean;
 }
 
 /** Payload accepted by {@link create}. */
@@ -38,6 +40,7 @@ export function rowToRelease(row: Record<string, unknown>): Release {
     releaseNotes: (row.releaseNotes as string | null) ?? null,
     detectedAt: row.detectedAt as string,
     metadata: (row.metadata as Record<string, unknown>) ?? {},
+    prerelease: isPreRelease(parseVersion(row.version as string)),
   };
 }
 
@@ -81,20 +84,87 @@ export function findMostRecentPrior(habitatId: string, excludeVersion?: string):
 }
 
 /**
- * Recent releases for a habitat, newest first. Feeds the roadmap-context
- * endpoint's `recentReleases` surface so the triage agent can see what has
- * shipped and infer which gated missions may now be actionable.
+ * Shipped-history rule (Step 1 of #808, ready for #801): a row is shipped iff
+ * it is a final (`version` has no `-`) OR it has an activation epoch. A
+ * record-only prerelease has no epoch and therefore never counts as shipped.
  */
-export function findRecentByHabitat(habitatId: string, limit = 10): Release[] {
+export function shippedReleasePredicate(): SQL {
+  return sql`(${releases.version} NOT LIKE '%-%' OR EXISTS (SELECT 1 FROM release_activation_epochs WHERE release_activation_epochs.release_id = ${releases.id}))`;
+}
+
+/** Shipped-only type set and version list feeding `isReleaseGateSatisfied` for a habitat. */
+export function shippedReleaseTypesAndVersions(habitatId: string): {
+  habitatReleaseTypes: Set<ReleaseType>;
+  habitatReleaseVersions: string[];
+} {
+  const rows = getDb()
+    .select({ releaseType: releases.releaseType, version: releases.version })
+    .from(releases)
+    .where(and(eq(releases.habitatId, habitatId), shippedReleasePredicate()))
+    .all();
+  return {
+    habitatReleaseTypes: new Set(rows.map((r) => r.releaseType as ReleaseType)),
+    habitatReleaseVersions: rows.map((r) => r.version),
+  };
+}
+
+/** Recent releases for a habitat, newest first (shipped-only when `opts.shippedOnly` is true). */
+export function findRecentByHabitat(
+  habitatId: string,
+  limit = 10,
+  opts?: { shippedOnly?: boolean },
+): Release[] {
   const db = getDb();
   const rows = db
     .select()
     .from(releases)
-    .where(eq(releases.habitatId, habitatId))
+    .where(
+      and(
+        eq(releases.habitatId, habitatId),
+        opts?.shippedOnly ? shippedReleasePredicate() : undefined,
+      ),
+    )
     .orderBy(desc(releases.detectedAt), desc(releases.id))
     .limit(limit)
     .all();
   return rows.map(rowToRelease);
+}
+
+/**
+ * Recorded release history for roadmap `recentReleases` (distinct from gate
+ * eligibility): 10 newest finals + 10 newest prereleases, merged newest-first
+ * (`detectedAt` desc, `id` desc tie-break) and capped at 20, all marked.
+ */
+export function findRecentWithPrereleasesByHabitat(habitatId: string): Release[] {
+  const db = getDb();
+  const finalRows = db
+    .select()
+    .from(releases)
+    .where(and(eq(releases.habitatId, habitatId), notLike(releases.version, "%-%")))
+    .orderBy(desc(releases.detectedAt), desc(releases.id))
+    .limit(10)
+    .all();
+  const prereleaseRows = db
+    .select()
+    .from(releases)
+    .where(and(eq(releases.habitatId, habitatId), like(releases.version, "%-%")))
+    .orderBy(desc(releases.detectedAt), desc(releases.id))
+    .limit(10)
+    .all();
+  return [...finalRows, ...prereleaseRows]
+    .sort((a, b) =>
+      a.detectedAt === b.detectedAt
+        ? a.id === b.id
+          ? 0
+          : a.id < b.id
+            ? 1
+            : -1
+        : a.detectedAt < b.detectedAt
+          ? 1
+          : -1,
+    )
+    .slice(0, 20)
+    .map(rowToRelease);
 }
 
 export function create(input: CreateReleaseInput): Release {

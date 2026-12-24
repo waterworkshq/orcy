@@ -8,9 +8,11 @@
  * `bootstrapReleaseWithEpoch` atomically create-or-loads the Release row, its
  * activation epoch (frozen cap + deterministic eligible Mission groups +
  * exact Finding membership + eligibility digest), and the five pending
- * projection rows. Pre-cutover Releases (created before this ticket, already
+ * projection rows. Pre-cutover FINAL Releases (created before this ticket, already
  * processed by the retired one-shot chain) carry no epoch and are reported
- * `legacy` — the caller returns without re-emitting effects.
+ * `legacy` — the caller returns without re-emitting effects. Record-only
+ * prereleases (#808 Step 1) are reported `recorded` with their Release row
+ * alone: no epoch, groups, projections, or release effects.
  *
  * # Activation reconciliation
  * Per frozen Mission group, ONE `BEGIN IMMEDIATE` transaction rereads the
@@ -73,6 +75,7 @@ import {
   classifyReleaseType,
   parseVersion,
   type ReleaseType,
+  isPreRelease,
   type DetectorSource,
 } from "@orcy/shared";
 
@@ -86,8 +89,10 @@ type DbClient = ReleaseProjectionDbClient;
 export type ReleaseBootstrap =
   | { status: "created"; release: Release; epoch: ReleaseActivationEpoch }
   | { status: "loaded"; release: Release; epoch: ReleaseActivationEpoch }
-  /** Pre-cutover Release without an epoch — the retired one-shot chain already processed it. */
-  | { status: "legacy"; release: Release };
+  /** Pre-cutover FINAL Release without an epoch — the retired one-shot chain already processed it. */
+  | { status: "legacy"; release: Release }
+  /** Record-only prerelease (#808 Step 1): stored under its exact version, no epoch/projections/effects. */
+  | { status: "recorded"; release: Release };
 
 /** Cumulative epoch summary derived from durable group dispositions. */
 export interface EpochCounts {
@@ -269,10 +274,11 @@ function deriveEligibleGroups(
  * Atomically create-or-load the Release + epoch + pending projections.
  *
  * The immediate transaction insert-or-reads the `(habitatId, version)` row
- * FIRST (a replay never re-classifies), then classifies a NEW release
- * (caller-override or semver-diff against the most recent prior row, read on
- * the same client), freezes the epoch on first creation, and ensures the
- * five projection rows exist.
+ * FIRST (a replay never re-classifies). An existing prerelease or a NEW
+ * prerelease returns `recorded` right after its row read/insert — before
+ * epoch, group, and projection creation. A NEW final classifies against the
+ * most recent FINAL row (a prerelease inherits its final's type on an equal
+ * triple, else semver-diff) and freezes the epoch + five projections.
  */
 export function bootstrapReleaseWithEpoch(
   habitatId: string,
@@ -289,6 +295,13 @@ export function bootstrapReleaseWithEpoch(
       normalizedVersion,
     );
     if (existing) {
+      if (isPreRelease(parseVersion(existing.version))) {
+        // Existing prerelease: never reclassify, never backfill epoch/projections.
+        return {
+          outcome: "applied" as const,
+          value: { status: "recorded" as const, release: existing },
+        };
+      }
       const epoch = projRepo.getEpochByReleaseIdWithClient(client, existing.id);
       if (!epoch) {
         // Pre-cutover row: the retired one-shot chain already processed it.
@@ -304,8 +317,9 @@ export function bootstrapReleaseWithEpoch(
       };
     }
 
-    // Classification for a NEW release only (caller-override or semver-diff
-    // against the most recent prior row, read on the same client).
+    // Classification for a NEW release only (caller-override or comparison
+    // against the most recent FINAL row, read on the same client).
+    const isPre = isPreRelease(parseVersion(normalizedVersion));
     let releaseType: ReleaseType;
     let classificationMethod: "caller" | "self";
     if (opts.releaseType) {
@@ -316,10 +330,15 @@ export function bootstrapReleaseWithEpoch(
       if (!prior) {
         throw badRequest("First detected release requires an explicit type");
       }
-      releaseType = classifyReleaseType(
-        parseVersion(prior.version),
-        parseVersion(normalizedVersion),
-      );
+      const priorVersion = parseVersion(prior.version);
+      const incomingVersion = parseVersion(normalizedVersion);
+      releaseType =
+        isPre &&
+        priorVersion.major === incomingVersion.major &&
+        priorVersion.minor === incomingVersion.minor &&
+        priorVersion.patch === incomingVersion.patch
+          ? prior.releaseType
+          : classifyReleaseType(priorVersion, incomingVersion);
       classificationMethod = "self";
     }
 
@@ -331,6 +350,15 @@ export function bootstrapReleaseWithEpoch(
       releaseNotes: opts.releaseNotes,
       metadata: { classificationMethod },
     });
+
+    if (isPre) {
+      // Record-only prerelease: exactly one Release row in this transaction —
+      // skip freeze inputs, groups, epoch, and projections.
+      return {
+        outcome: "applied" as const,
+        value: { status: "recorded" as const, release },
+      };
+    }
 
     // --- Freeze the immutable activation epoch ONCE, with the Release ---
     const { frozenCap, autoPromote } = resolveFreezeInputs(client, habitatId);

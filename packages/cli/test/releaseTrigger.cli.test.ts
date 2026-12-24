@@ -119,4 +119,62 @@ describe("AC-DETECT-9: orcy triage release-trigger CLI command", () => {
     expect(process.exit).toHaveBeenCalledWith(1);
     expect(apiMock.post).not.toHaveBeenCalled();
   });
+
+  it("forwards prerelease --version v1.1.0-rc.1 verbatim with --type/--notes and prints prerelease:true", async () => {
+    apiMock.post.mockResolvedValueOnce({
+      release: { id: "r-rc", version: "1.1.0-rc.1", prerelease: true, releaseType: "minor" },
+      promotedCount: 0,
+      incompleteProjections: [],
+    });
+    runCli([
+      "node", "orcy", "triage", "release-trigger", "habitat-123",
+      "--version", "v1.1.0-rc.1", "--type", "minor", "--notes", "rc notes",
+    ]);
+    await new Promise((r) => setImmediate(r));
+
+    expect(process.exit).not.toHaveBeenCalled();
+    expect(apiMock.post).toHaveBeenCalledTimes(1);
+    const [path, body] = apiMock.post.mock.calls[0];
+    expect(path).toBe("/api/triage/release-trigger");
+    expect(body).toEqual({
+      habitatId: "habitat-123",
+      version: "v1.1.0-rc.1",
+      releaseType: "minor",
+      releaseNotes: "rc notes",
+    });
+    expect(vi.mocked(console.log)).toHaveBeenCalledTimes(1);
+    const printed = JSON.parse(vi.mocked(console.log).mock.calls[0][0] as string);
+    expect(printed.release.version).toBe("1.1.0-rc.1");
+    expect(printed.release.prerelease).toBe(true);
+  });
+
+  it("prints a final release result with prerelease:false", async () => {
+    apiMock.post.mockResolvedValueOnce({
+      release: { id: "r-fin", version: "1.1.0", prerelease: false, releaseType: "minor" },
+      promotedCount: 1,
+      incompleteProjections: [],
+    });
+    runCli(["node", "orcy", "triage", "release-trigger", "habitat-123", "--version", "1.1.0"]);
+    await new Promise((r) => setImmediate(r));
+
+    expect(process.exit).not.toHaveBeenCalled();
+    const [, body] = apiMock.post.mock.calls[0];
+    expect(body).toEqual({ habitatId: "habitat-123", version: "1.1.0" });
+    const printed = JSON.parse(vi.mocked(console.log).mock.calls[0][0] as string);
+    expect(printed.release.version).toBe("1.1.0");
+    expect(printed.release.prerelease).toBe(false);
+  });
+
+  it("surfaces server 400 explicit-type refusal on a typeless first prerelease (exit 1)", async () => {
+    apiMock.post.mockRejectedValueOnce(
+      new Error("API 400: First detected release requires an explicit type"),
+    );
+    runCli(["node", "orcy", "triage", "release-trigger", "habitat-123", "--version", "1.0.0-rc.1"]);
+    await new Promise((r) => setImmediate(r));
+
+    expect(process.exit).toHaveBeenCalledWith(1);
+    expect(apiMock.post).toHaveBeenCalledTimes(1);
+    const [, body] = apiMock.post.mock.calls[0];
+    expect(body).toEqual({ habitatId: "habitat-123", version: "1.0.0-rc.1" });
+  });
 });

@@ -6,7 +6,7 @@
  * All writes participate in the caller's transaction (the reconciliation
  * seam's `BEGIN IMMEDIATE`); none of these functions open transactions.
  */
-import { eq, and, asc, ne, desc, sql, inArray } from "drizzle-orm";
+import { eq, and, asc, ne, desc, sql, inArray, notLike } from "drizzle-orm";
 import { v4 as uuid } from "uuid";
 import { getDb } from "../db/index.js";
 import {
@@ -448,7 +448,7 @@ export function findReleaseByIdWithClient(
   return row ? rowToRelease(row) : null;
 }
 
-/** Most recent prior release on the caller's client (classification baseline). */
+/** Most recent prior FINAL release on the caller's client (classification baseline; prereleases excluded). */
 export function findMostRecentPriorWithClient(
   client: ReleaseProjectionDbClient,
   habitatId: string,
@@ -461,6 +461,7 @@ export function findMostRecentPriorWithClient(
       and(
         eq(releases.habitatId, habitatId),
         ne(releases.version, excludeVersion),
+        notLike(releases.version, "%-%"),
       ),
     )
     .orderBy(desc(releases.detectedAt), desc(releases.id))

@@ -18,8 +18,12 @@
  * durable state — completed projections are skipped without duplicate
  * targets; pending projections resume. The result exposes incomplete
  * projection kinds rather than claiming a fully processed Release.
- * Pre-cutover Releases (created before T7, already processed by the retired
- * one-shot chain) carry no epoch and replay as no-ops.
+ * Pre-cutover FINAL Releases (created before T7, already processed by the
+ * retired one-shot chain) carry no epoch and replay as no-ops. Record-only
+ * prereleases (typed doors, Step 1 / #808) carry the exact `-suffix` in their
+ * stored version, bootstrap as `recorded` with NO epoch or projections, and
+ * return zero counts and `incompleteProjections: []` without running the
+ * projection pass.
  *
  * The two-layer kill switch (`ORCY_RELEASE_AUTO_PROMOTE` env AND habitat
  * `releaseSettings.autoPromote`) gates ONLY the activation loop — it is
@@ -58,10 +62,13 @@ export interface DetectAndActivateResult {
  * reconciliation over one immutable activation epoch. The single
  * orchestration seam converging all detectors.
  *
- * Flow: normalise version → atomic create-or-load (Release + epoch + pending
- * projections) → ordered projection pass (activation reconciliation under
- * locked per-group transactions with the frozen cap, deadline + activation
- * notifications, retrospective pulse, `release.shipped` inbox handoff).
+ * Flow: normalise version (strip one leading `v`, drop build metadata, keep
+ * prerelease suffix) → atomic create-or-load. Finals create-or-load the
+ * Release + epoch + pending projections and run the ordered projection pass
+ * (activation reconciliation, deadline + activation notifications,
+ * retrospective pulse, `release.shipped` inbox handoff). A prerelease records
+ * only its Release row (`recorded`) and returns zero effects; a pre-cutover
+ * final replays as `legacy` with zero effects.
  */
 export async function detectAndActivate(
   habitatId: string,
@@ -74,12 +81,15 @@ export async function detectAndActivate(
   } catch {
     throw badRequest("Invalid version");
   }
-  const normalizedVersion = `${parsed.major}.${parsed.minor}.${parsed.patch}`;
+  const normalizedVersion =
+    `${parsed.major}.${parsed.minor}.${parsed.patch}` +
+    (parsed.preRelease !== null ? `-${parsed.preRelease}` : "");
 
   const bootstrap = bootstrapReleaseWithEpoch(habitatId, normalizedVersion, opts);
 
-  if (bootstrap.status === "legacy") {
-    // Pre-cutover Release: the retired one-shot chain already processed it.
+  if (bootstrap.status === "legacy" || bootstrap.status === "recorded") {
+    // `legacy`: pre-cutover final processed by the retired chain.
+    // `recorded`: record-only prerelease — never runs the projection pass.
     return {
       release: bootstrap.release,
       promotedCount: 0,

@@ -485,7 +485,7 @@ describe("T7: replay resumes durable state without duplicate targets", () => {
 });
 
 describe("T7: every detector flows through the shared seam", () => {
-  it("GitHub webhook, CI workflow convention, CLI, and REST detectors all create epochs via detectAndActivate", async () => {
+  it("final Releases via GitHub webhook, CI workflow convention, CLI, and REST detectors create epochs via detectAndActivate", async () => {
     seedGatedMissionWithFindings("A");
 
     // Seed the first release with an explicit type (webhook self-classify
@@ -536,6 +536,47 @@ describe("T7: every detector flows through the shared seam", () => {
       const projections = projectionsFor(row.id);
       expect(projections).toHaveLength(5);
       expect(projections.every((p) => p.state === "completed")).toBe(true);
+    }
+  });
+
+  it("prereleases through typed doors (CLI and REST) create no epoch, groups, or projections", async () => {
+    const cli = await releaseTriggerService.detectAndActivate(habitatId, "v1.1.0-rc.1", {
+      releaseType: "minor",
+      detectedBy: "cli",
+    });
+    expect(cli.release.version).toBe("1.1.0-rc.1");
+    expect(cli.release.prerelease).toBe(true);
+
+    const { default: Fastify } = await import("fastify");
+    const { default: jwt } = await import("jsonwebtoken");
+    const { triageRoutes } = await import("../routes/triage.js");
+    const server = Fastify({ logger: false });
+    await server.register(async (f) => {
+      await f.register(triageRoutes);
+    }, { prefix: "/api" });
+    await server.ready();
+    try {
+      const res = await server.inject({
+        method: "POST",
+        url: "/api/triage/release-trigger",
+        headers: {
+          authorization: `Bearer ${jwt.sign({ sub: "user-1", username: "t", role: "admin" }, "dev-secret-change-in-production", { issuer: "orcy" })}`,
+        },
+        payload: { habitatId, version: "1.1.0-beta.1", releaseType: "minor" },
+      });
+      expect(res.statusCode).toBe(200);
+      const body = res.json() as { release: { id: string; version: string; prerelease: boolean } };
+      expect(body.release.version).toBe("1.1.0-beta.1");
+      expect(body.release.prerelease).toBe(true);
+
+      for (const id of [cli.release.id, body.release.id]) {
+        expect(epochFor(id)).toBeUndefined();
+        expect(groupsFor(id)).toHaveLength(0);
+        expect(projectionsFor(id)).toHaveLength(0);
+      }
+      expect(getDb().select().from(releasesTable).where(eq(releasesTable.habitatId, habitatId)).all()).toHaveLength(2);
+    } finally {
+      await server.close();
     }
   });
 });
