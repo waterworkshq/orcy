@@ -319,6 +319,26 @@ describe("Habitat settings → Templates", () => {
     expect(mockDelete).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps the prompt up until an in-flight delete settles", async () => {
+    const { m } = await openManagerAs("admin");
+    let finish!: () => void;
+    mockDelete.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+    click(askToDelete(T1.name), "Delete");
+
+    // Escape, Cancel and the backdrop must not dismiss a prompt whose delete is already sent.
+    fireEvent.keyDown(document, { key: "Escape" });
+    click(deletePrompt(), "Cancel");
+    fireEvent.click(deletePrompt().previousElementSibling!);
+    expect(within(deletePrompt()).getByRole("button", { name: "Delete" })).toBeTruthy();
+    expect(within(m).getByText(T1.name)).toBeTruthy();
+
+    await waitFor(() => expect(mockDelete).toHaveBeenCalledTimes(1)); // the request starts after a tick
+    finish();
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Delete Template" })).toBeNull());
+    expect(mockDelete).toHaveBeenCalledTimes(1);
+  });
+
+
   it.each(REFUSALS)(
     "shows $source refusal of a $op with the server's message and leaves the list as fetched",
     async ({ op, status, message }) => {

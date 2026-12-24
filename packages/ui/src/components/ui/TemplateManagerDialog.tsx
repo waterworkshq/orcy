@@ -537,7 +537,11 @@ export function TemplateManagerDialog({ habitatId, open, onClose }: TemplateMana
           deleteInFlight.current = true;
           deleteMutation.mutate(pendingDelete!.id);
         }}
-        onCancel={() => setPendingDelete(null)}
+        onCancel={() => {
+          // A confirmed delete keeps the prompt up until it settles. Cancel, Escape and the
+          // backdrop all arrive here, so they are inert while the request is in flight.
+          if (!deleteInFlight.current) setPendingDelete(null);
+        }}
         title="Delete Template"
         description={`Are you sure you want to delete "${pendingDelete?.name}"? This cannot be undone.`}
         confirmLabel="Delete"
