@@ -19,7 +19,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { TASK_DISPATCH_HANDLER } from "../../tools/index.js";
@@ -192,6 +192,9 @@ describe("real registered MCP tools/list — subtask completion discovery", () =
   });
 });
 
+// The raw Subtask inputs (#1096) are honored without being advertised: they
+// are taught without `subtaskCompleted`, so the guard below does not read
+// them, and the contract guard after it keeps them true to the handler.
 describe("documented update-subtask examples match the served descriptor", () => {
   it.each(DOC_SURFACES)("%s teaches the served completion field", async (name, markdown) => {
     const examples = subtaskCompletionExamples(markdown);
@@ -244,6 +247,52 @@ describe("documented update-subtask examples match the served descriptor", () =>
   });
 });
 
+/** The "Update Subtask Completion" section of a skill copy, from its heading to the rule that closes it. */
+function updateSubtaskSection(markdown: string): string {
+  const start = markdown.search(/^#{3,4} Update Subtask Completion$/m);
+  expect(start, "the skill copy must keep its Update Subtask Completion section").toBeGreaterThan(-1);
+  return markdown.slice(start, markdown.indexOf("\n---", start));
+}
+
+// The raw Subtask inputs `action=update` honors without advertising them (#1096).
+const RAW_EXAMPLES: Array<[string, Record<string, unknown>, "updateSubtask" | "deleteSubtask"]> = [
+  ['orcy_habitat_task({ action: "update", taskId: "uuid", subtaskId: "sub-uuid", subtaskTitle: "Renamed step" })', { subtaskTitle: "Renamed step" }, "updateSubtask"],
+  ['orcy_habitat_task({ action: "update", taskId: "uuid", subtaskId: "sub-uuid", subtaskOrder: 2 })', { subtaskOrder: 2 }, "updateSubtask"],
+  ['orcy_habitat_task({ action: "update", taskId: "uuid", subtaskId: "sub-uuid", subtaskAssigneeId: "agent-uuid" })', { subtaskAssigneeId: "agent-uuid" }, "updateSubtask"],
+  ['orcy_habitat_task({ action: "update", taskId: "uuid", subtaskId: "sub-uuid", deleteSubtask: true })', { deleteSubtask: true }, "deleteSubtask"],
+];
+
+describe("usage guidance teaches the raw Subtask operation contract (#1096)", () => {
+  it.each(DOC_SURFACES)("%s states the contract the handler enforces", (name, markdown) => {
+    const section = updateSubtaskSection(markdown);
+    // Which raw inputs the update action accepts ...
+    for (const input of ["subtaskTitle", "subtaskOrder", "subtaskAssigneeId", "deleteSubtask"]) {
+      expect(section, `${name} must teach the raw input ${input}`).toContain(`\`${input}\``);
+    }
+    // ... that each needs a nonblank Subtask ID, that the delete flag is
+    // boolean-only, and that a request with no effective change is refused.
+    expect(section).toContain("nonblank `subtaskId`");
+    expect(section).toContain("boolean-only");
+    expect(section).toContain("`Nothing was updated`");
+  });
+
+  it.each(DOC_SURFACES)("%s documents raw inputs the handler honors, each as one Subtask request", async (name, markdown) => {
+    const section = updateSubtaskSection(markdown);
+    for (const [example, fields, method] of RAW_EXAMPLES) {
+      expect(section, `${name} must carry the example`).toContain(example);
+      const mock = createMockClient();
+      mock.updateSubtask.mockResolvedValue({ subtask: { id: "sub-uuid" } });
+      const raw = await TASK_DISPATCH_HANDLER(mock, { action: "update", taskId: "uuid", subtaskId: "sub-uuid", ...fields });
+
+      expect(raw.isError, `${name} example: ${example}`).toBeUndefined();
+      const called = Object.entries(mock)
+        .filter(([, fn]) => vi.isMockFunction(fn) && fn.mock.calls.length > 0)
+        .map(([calledWith]) => calledWith);
+      expect(called, example).toEqual([method]);
+    }
+  });
+});
+
 describe("update dispatch — completion forwarding (synthetic no-write client)", () => {
   const subtask = {
     id: "sub-1",
@@ -269,16 +318,12 @@ describe("update dispatch — completion forwarding (synthetic no-write client)"
 
     expect(raw.isError).toBeUndefined();
     expect(JSON.parse(raw.content[0].text)).toEqual({ success: true });
-    expect(mock.updateSubtask).toHaveBeenCalledWith("task-1", "sub-1", {
-      completed,
-      title: undefined,
-      order: undefined,
-      assigneeId: undefined,
-    });
+    // Only the completion travels: the request carries what the operation means.
+    expect(mock.updateSubtask).toHaveBeenCalledWith("task-1", "sub-1", { completed });
     expect(mock.updateTask).not.toHaveBeenCalled();
   });
 
-  it("omitting completion preserves the current no-op update behavior", async () => {
+  it("omitting completion sends nothing: a Subtask ID alone is not an operation", async () => {
     const mock = createMockClient();
     mock.updateSubtask.mockResolvedValue({ subtask });
 
@@ -288,14 +333,11 @@ describe("update dispatch — completion forwarding (synthetic no-write client)"
       subtaskId: "sub-1",
     });
 
-    expect(raw.isError).toBeUndefined();
-    expect(JSON.parse(raw.content[0].text)).toEqual({ success: true });
-    expect(mock.updateSubtask).toHaveBeenCalledWith("task-1", "sub-1", {
-      completed: undefined,
-      title: undefined,
-      order: undefined,
-      assigneeId: undefined,
-    });
+    // The old behavior answered success after an empty Subtask update that
+    // published `subtask.updated` although nothing changed (#1096).
+    expect(raw.isError).toBe(true);
+    expect(raw.content[0].text).toContain("Nothing was updated");
+    expect(mock.updateSubtask).not.toHaveBeenCalled();
     expect(mock.updateTask).not.toHaveBeenCalled();
   });
 

@@ -114,6 +114,70 @@ export const BOARD_UPDATE_TASK_TOOL: Tool = {
   },
 };
 
+type SubtaskPatch = Parameters<KanbanApiClient["updateSubtask"]>[2];
+
+/** One raw Subtask operation input: the values its refusal names, and the types that are that operation. */
+const SUBTASK_OPERATIONS = {
+  subtaskTitle: { accepted: "a string", is: (v: unknown) => typeof v === "string" },
+  subtaskOrder: { accepted: "a number", is: (v: unknown) => typeof v === "number" },
+  // A null assignee is the explicit clear.
+  subtaskAssigneeId: { accepted: "a string or null", is: (v: unknown) => typeof v === "string" || v === null },
+  subtaskCompleted: { accepted: "true or false", is: (v: unknown) => typeof v === "boolean" },
+  deleteSubtask: { accepted: "true or false", is: (v: unknown) => typeof v === "boolean" },
+} as const;
+type SubtaskOperation = keyof typeof SUBTASK_OPERATIONS;
+const SUBTASK_INPUTS = Object.keys(SUBTASK_OPERATIONS) as SubtaskOperation[];
+
+/**
+ * The raw values that are no operation: an omitted input; a null completion
+ * and a null delete flag; a false flag, which changes nothing. A null rename
+ * or order is invalid instead (it cannot be stored), a null assignee is the
+ * explicit clear.
+ */
+const isAbsent = (name: SubtaskOperation, value: unknown): boolean =>
+  value === undefined ||
+  (value === null && (name === "subtaskCompleted" || name === "deleteSubtask")) ||
+  (name === "deleteSubtask" && value === false);
+
+/**
+ * Classifies each raw Subtask operation input of the Task update action
+ * exactly once, before any client call, as applied, absent or invalid. Only
+ * `subtaskId` and `subtaskCompleted` are advertised; rename, reorder, reassign
+ * and delete are honored raw inputs with the same contract. Every later check
+ * reads this one classification: admission, the composition checks, whether a
+ * Subtask request is sent, and exactly what it carries. A Subtask ID names a
+ * target and is never an operation by itself.
+ *
+ * @returns the first input of an invalid type, and the operations to apply.
+ */
+function classifySubtaskInputs(args: Record<string, unknown>): {
+  invalid: SubtaskOperation | undefined;
+  applied: SubtaskOperation[];
+} {
+  const applied: SubtaskOperation[] = [];
+  let invalid: SubtaskOperation | undefined;
+  for (const name of SUBTASK_INPUTS) {
+    const value = args[name];
+    if (isAbsent(name, value)) continue;
+    if (SUBTASK_OPERATIONS[name].is(value)) applied.push(name);
+    else invalid ??= name;
+  }
+  return { invalid, applied };
+}
+
+/** The Subtask PATCH body: each applied input only as the field its operation supplies. */
+function subtaskPatch(args: Record<string, unknown>): SubtaskPatch {
+  const { subtaskTitle, subtaskOrder, subtaskAssigneeId } = args;
+  return {
+    ...(typeof subtaskTitle === "string" && { title: subtaskTitle }),
+    ...(typeof args.subtaskCompleted === "boolean" && { completed: args.subtaskCompleted }),
+    ...(typeof subtaskOrder === "number" && { order: subtaskOrder }),
+    ...((typeof subtaskAssigneeId === "string" || subtaskAssigneeId === null) && {
+      assigneeId: subtaskAssigneeId,
+    }),
+  };
+}
+
 /**
  * @requires TaskClient
  */
@@ -136,7 +200,7 @@ export async function habitatUpdateTask(
     subtaskTitle?: string;
     subtaskCompleted?: boolean;
     subtaskOrder?: number;
-    subtaskAssigneeId?: string;
+    subtaskAssigneeId?: string | null;
     deleteSubtask?: boolean;
     executionToken?: string | null;
   },
@@ -179,6 +243,18 @@ export async function habitatUpdateTask(
       `Cannot supply ${unconsumedFields.map(({ field }) => field).join(", ")} together; ${owners}. Send only the field your chosen transition consumes.`,
     );
   }
+  // Each raw Subtask input is classified once, before any client call, and
+  // every later check reads that classification. An invalid type is refused
+  // first: it must not read as merely untargeted, nor be weighed as a
+  // combination.
+  const { invalid, applied } = classifySubtaskInputs(args);
+  if (invalid) {
+    const { accepted } = SUBTASK_OPERATIONS[invalid];
+    throw new Error(
+      `${invalid} must be ${accepted}. Nothing was updated; resend with ${invalid} as ${accepted}, or omit it.`,
+    );
+  }
+
   if (
     args.subtaskId &&
     Array.isArray(args.requiredCapabilities) &&
@@ -234,16 +310,24 @@ export async function habitatUpdateTask(
     (args.requiredCapabilities !== undefined && args.requiredCapabilities.length > 0) ||
     args.estimatedMinutes !== undefined ||
     args.version !== undefined;
+  // What the Task request answers to, each counting as present whatever its
+  // value. Whether a null or a lone version is a change is #1097's, not this
+  // contract's. A null completion counts only without a target: a target with
+  // no operation is a bare Subtask ID.
+  const hasTaskInput =
+    hasTaskLevelFields ||
+    args.requiredCapabilities !== undefined ||
+    args.status !== undefined ||
+    args.executionToken !== undefined ||
+    args.result !== undefined ||
+    args.reviewNote !== undefined ||
+    args.failureReason !== undefined ||
+    (args.subtaskCompleted !== undefined && args.subtaskId === undefined);
 
   if (args.status !== undefined && args.status !== null) {
-    const hasSubtaskFields =
-      args.subtaskId !== undefined ||
-      args.subtaskTitle !== undefined ||
-      args.subtaskCompleted != null ||
-      args.subtaskOrder !== undefined ||
-      args.subtaskAssigneeId !== undefined ||
-      (args.deleteSubtask !== undefined && args.deleteSubtask !== false);
-    if (hasTaskLevelFields || args.requiredCapabilities !== undefined || hasSubtaskFields) {
+    // A Subtask input shares no call with a status — a target, or an
+    // operation, with or without one. The refusal names the combination.
+    if (hasTaskLevelFields || args.requiredCapabilities !== undefined || args.subtaskId !== undefined || applied.length > 0) {
       throw new Error(
         "Cannot combine status with Task metadata, version, or Subtask fields; send the status transition and the other changes as separate update calls.",
       );
@@ -252,45 +336,35 @@ export async function habitatUpdateTask(
     return STATUS_HANDLERS[args.status as (typeof TASK_UPDATE_STATUSES)[number]]();
   }
 
-  // Any explicit value is a completion request: it must be a boolean, must name
-  // its Subtask and cannot share the call with a deletion (same truthiness as
-  // the delete branch below). A null is absent, like a null status. A status
-  // transition alongside it never reaches here — the status branch above
-  // refuses that combination first.
-  if (args.subtaskCompleted !== undefined && args.subtaskCompleted !== null) {
-    if (typeof args.subtaskCompleted !== "boolean") {
+  if (applied.length > 0) {
+    // An operation needs a nonblank target. This refusal is specific, so it
+    // comes before the generic one below.
+    const subtaskId = args.subtaskId;
+    if (typeof subtaskId !== "string" || subtaskId.trim() === "") {
       throw new Error(
-        "subtaskCompleted must be true or false. Nothing was updated; resend with subtaskCompleted as true or false, or omit it.",
+        `Cannot apply ${applied.join(", ")} without a nonblank subtaskId. Nothing was updated; resend with the Subtask's subtaskId, or send Task metadata alone as a separate update call.`,
       );
     }
-    if (typeof args.subtaskId !== "string" || args.subtaskId.trim() === "") {
-      throw new Error(
-        "Cannot apply subtaskCompleted without a nonblank subtaskId. Nothing was updated; resend with the Subtask's subtaskId, or send Task metadata alone as a separate update call.",
-      );
-    }
-    if (args.deleteSubtask) {
+    // Only the boolean `true` flag deletes, so only it is weighed against a completion.
+    if (applied.includes("deleteSubtask") && applied.includes("subtaskCompleted")) {
       throw new Error(
         "Cannot combine subtaskCompleted with deleteSubtask. Nothing was updated; send the Subtask completion and the Subtask deletion as separate update calls.",
       );
     }
+    if (applied.includes("deleteSubtask")) await client.deleteSubtask(args.taskId, subtaskId);
+    else await client.updateSubtask(args.taskId, subtaskId, subtaskPatch(args));
   }
 
-  if (args.subtaskId) {
-    if (args.deleteSubtask) {
-      await client.deleteSubtask(args.taskId, args.subtaskId);
-    } else {
-      await client.updateSubtask(args.taskId, args.subtaskId, {
-        title: args.subtaskTitle,
-        completed: args.subtaskCompleted ?? undefined,
-        order: args.subtaskOrder,
-        assigneeId: args.subtaskAssigneeId,
-      });
-    }
+  // This contract refuses only a request made of nothing it or the Task
+  // request answers to: a bare Subtask ID, a false or null delete flag alone,
+  // or an all-absent request. On main each sent an empty Task update that
+  // churned the version and published an empty event.
+  if (applied.length === 0 && !hasTaskInput) {
+    throw new Error(
+      "Nothing was updated: send Task metadata, a status transition, or a Subtask operation with its subtaskId.",
+    );
   }
-
-  if (!hasTaskLevelFields && args.subtaskId) {
-    return { success: true };
-  }
+  if (!hasTaskInput) return { success: true };
 
   const result = await client.updateTask(args.taskId, {
     title: args.title,
