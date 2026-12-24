@@ -15,8 +15,10 @@
  * revalidation and single-writer event outcomes; PRD E2/E3/E6), without
  * claiming proven BEGIN IMMEDIATE lock-wait overlap. Actual SQLite
  * contention is proven only where a bounded CONTENTION refusal arrives
- * before RELEASED (case (f), its write-payload variants, and (f-http);
- * see meetsSqliteContentionProof). The holder commits its RELEASE payload
+ * before RELEASED (case (f) and its write-payload variants; see
+ * meetsSqliteContentionProof). Case (f-http) proves the same bounded-wait
+ * exhaustion via its 503 response arriving before RELEASE is sent. The
+ * holder commits its RELEASE payload
  * INSIDE the open reservation, so committed state is what the launched
  * saver's prechecks re-evaluate.
  *
@@ -470,20 +472,38 @@ describe("human task metadata save — real cross-process write overlap", { time
       holder.child.send({ type: "RELEASE", payload: { kind: "raw_save", title: "Post-release holder committed" } });
       await released;
       // SAVE is sent only now — after RELEASED — so no lock-wait overlap is possible.
-      const resultPromise = waitFor(saver.child, "RESULT", "saver", order);
+      // Observe both waiters together so a saver failure before SAVING cannot
+      // leak an unhandled rejection from the RESULT waiter (overlapCase pattern).
       const savingPromise = waitFor(saver.child, "SAVING", "saver", order);
+      const resultPromise = waitFor(saver.child, "RESULT", "saver", order);
+      const observed = Promise.all([savingPromise, resultPromise]);
       saver.child.send({
         type: "SAVE",
         input: { expectedVersion: f.expectedVersion, expectedTaskIdentity: f.expectedTaskIdentity, title: "Negative control saver" },
       });
-      await savingPromise;
-      const msg = await resultPromise;
+      const [, msg] = await observed;
       const result = msg.result!;
       expect(order.indexOf("HELD")).toBeLessThan(order.indexOf("RELEASED"));
       expect(order.indexOf("RELEASED")).toBeLessThan(order.indexOf("SAVING"));
       expect(order.indexOf("SAVING")).toBeLessThan(order.indexOf("RESULT"));
       expect(result).toEqual({ ok: false, code: "VERSION_CONFLICT", currentVersion: f.expectedVersion + 1 });
       expect(meetsSqliteContentionProof(result, order)).toBe(false);
+      // Isolate each predicate clause: the live control above differs from (f)
+      // in BOTH code and order, so deleting either the CONTENTION-code check
+      // or the ordering checks from the predicate would leave it green.
+      // Vary one dimension at a time (incl. the positive baseline):
+      const contention = { ok: false, code: "CONTENTION" } as const;
+      expect(meetsSqliteContentionProof({ ok: false, code: "VERSION_CONFLICT" }, ["HELD", "SAVING", "RESULT", "RELEASED"])).toBe(false); // code clause alone
+      expect(meetsSqliteContentionProof(contention, ["HELD", "SAVING", "RESULT", "RELEASED"])).toBe(true); // positive baseline
+      expect(meetsSqliteContentionProof(contention, ["HELD", "RELEASED", "SAVING", "RESULT"])).toBe(false); // ordering (post-release RESULT)
+      expect(meetsSqliteContentionProof(contention, ["HELD", "SAVING", "RELEASED", "RESULT"])).toBe(false); // RESULT after RELEASED
+      expect(meetsSqliteContentionProof(contention, ["SAVING", "HELD", "RESULT", "RELEASED"])).toBe(false); // SAVING before HELD
+      expect(meetsSqliteContentionProof(contention, ["HELD", "RESULT", "SAVING", "RELEASED"])).toBe(false); // RESULT before SAVING
+      expect(meetsSqliteContentionProof(contention, ["SAVING", "RESULT", "RELEASED"])).toBe(false); // HELD missing
+      expect(meetsSqliteContentionProof(contention, ["HELD", "RESULT", "RELEASED"])).toBe(false); // SAVING missing
+      expect(meetsSqliteContentionProof(contention, ["HELD", "SAVING", "RELEASED"])).toBe(false); // RESULT missing
+      expect(meetsSqliteContentionProof(contention, ["HELD", "SAVING", "RESULT"])).toBe(false); // RELEASED missing
+      expect(meetsSqliteContentionProof(contention, [])).toBe(false); // all missing
       await initDb(join(dir, "overlap.sqlite"));
       expect(taskRow(f.taskId)).toMatchObject({ title: "Post-release holder committed", version: f.expectedVersion + 1 });
       expect(updatedEvents(f.taskId)).toHaveLength(1);
