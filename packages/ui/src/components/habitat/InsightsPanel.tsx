@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { ChevronDown, ChevronRight, Lightbulb, Loader2 } from 'lucide-react';
 import { api } from '../../api/index.js';
@@ -21,8 +21,9 @@ export function InsightsPanel({ habitatId }: InsightsPanelProps) {
   });
 
   const [prevHabitatId, setPrevHabitatId] = useState(habitatId);
-  if (prevHabitatId !== habitatId) { setPrevHabitatId(habitatId); setRetryingFirst(false); }
-  const retryFirst = () => { if (retryingFirst) return; setRetryingFirst(true); void refetch().finally(() => setRetryingFirst(false)); };
+  const retryGenerationRef = useRef(0);
+  if (prevHabitatId !== habitatId) { setPrevHabitatId(habitatId); setRetryingFirst(false); retryGenerationRef.current += 1; }
+  const retryFirst = () => { if (retryingFirst) return; const generation = ++retryGenerationRef.current; setRetryingFirst(true); void refetch().finally(() => { if (retryGenerationRef.current === generation) setRetryingFirst(false); }); };
 
   const insights = data?.items ?? [];
   const total = data?.total ?? 0;

@@ -1,6 +1,6 @@
 import React from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { InsightsPanel } from "./InsightsPanel.js";
@@ -18,6 +18,13 @@ vi.mock("../../api/index.js", () => ({
 vi.mock("./InsightCard.js", () => ({
   InsightCard: () => <div data-testid="insight-card" />,
 }));
+
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
 
 let client: QueryClient;
 function renderPanel() {
@@ -84,6 +91,28 @@ describe("InsightsPanel", () => {
     rerender(<QueryClientProvider client={client}><InsightsPanel habitatId="habitat-2" /></QueryClientProvider>);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Retry insights" })).not.toBeInTheDocument();
+  });
+
+  it("does not let a stale retry settle clear a newer habitat's in-flight retry flag", async () => {
+    listInsights.mockRejectedValueOnce(new Error("network down"));
+    const { rerender } = renderPanel();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Insights unavailable.");
+    const first = deferred<unknown>();
+    listInsights.mockReturnValueOnce(first.promise);
+    fireEvent.click(screen.getByRole("button", { name: "Retry insights" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Retry insights" })).toBeDisabled());
+    listInsights.mockRejectedValueOnce(new Error("network down"));
+    rerender(<QueryClientProvider client={client}><InsightsPanel habitatId="habitat-2" /></QueryClientProvider>);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Insights unavailable.");
+    const second = deferred<unknown>();
+    listInsights.mockReturnValueOnce(second.promise);
+    fireEvent.click(screen.getByRole("button", { name: "Retry insights" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Retry insights" })).toBeDisabled());
+    first.reject(new Error("stale retry settled"));
+    await act(async () => {});
+    expect(screen.getByRole("button", { name: "Retry insights" })).toBeDisabled();
+    second.reject(new Error("retry failed"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Retry insights" })).not.toBeDisabled());
   });
 
   it("keeps the empty state on a successful empty read", async () => {
