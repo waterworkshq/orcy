@@ -137,6 +137,10 @@ test('resolver anchors the canonical development database to the repository root
     const result = run(tree, process.execPath, [join(tree.root, 'scripts/dev-db-path.mjs')], { cwd: join(tree.root, 'docs') });
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout.trim(), tree.canonical);
+    symlinkSync(join(tree.root, 'scripts/dev-db-path.mjs'), join(tree.root, 'scripts/dev-db-path-link.mjs'));
+    const viaLink = run(tree, process.execPath, [join(tree.root, 'scripts/dev-db-path-link.mjs')], { cwd: join(tree.root, 'docs') });
+    assert.equal(viaLink.status, 0, viaLink.stderr);
+    assert.equal(viaLink.stdout.trim(), tree.canonical);
     assert.equal(lstatSync(join(tree.root, 'packages/api/package.json')).isSymbolicLink(), false);
     assert.equal(lstatSync(join(tree.root, 'packages/api/package.json')).isFile(), true);
   } finally {
@@ -417,15 +421,57 @@ test('packages/api db:seed succeeds against canonical and direct tsx respects ca
     assert.ok(fromApi.stdout.includes(`Using database: ${tree.canonical}`), fromApi.stdout);
     assert.equal(existsSync(tree.canonical), true);
     assert.equal(existsSync(tree.legacy), false);
+    assert.equal(existsSync(`${tree.canonical}.seed.lock`), false);
     const counts = rowCounts(tree.canonical);
+    const snapshot = () => Object.fromEntries(['', '-wal', '-shm']
+      .filter((suffix) => existsSync(`${tree.canonical}${suffix}`))
+      .map((suffix) => [suffix, readFileSync(`${tree.canonical}${suffix}`)]));
+    const beforeRefusal = snapshot();
 
     const direct = run(tree, join(tree.root, 'node_modules/.bin/tsx'), ['../scripts/seed.ts'], { cwd: join(tree.root, 'docs') });
     assert.notEqual(direct.status, 0);
     assert.match(direct.stderr, /already contains seeded agents/i);
     assert.ok(direct.stderr.includes(tree.canonical), direct.stderr);
     assert.deepEqual(rowCounts(tree.canonical), counts);
+    assert.deepEqual(snapshot(), beforeRefusal, 'refused seed must not open/modify the database');
     assert.equal(existsSync(tree.legacy), false);
+
+    const partial = new Database(tree.canonical);
+    partial.exec('DELETE FROM agents');
+    partial.close();
+    const partialCounts = rowCounts(tree.canonical);
+    const interrupted = run(tree, 'corepack', ['pnpm', 'db:seed']);
+    assert.notEqual(interrupted.status, 0);
+    assert.match(interrupted.stderr, /already contains seeded habitat/i);
+    assert.ok(interrupted.stderr.includes(tree.canonical), interrupted.stderr);
+    assert.deepEqual(rowCounts(tree.canonical), partialCounts);
+    assert.equal(existsSync(`${tree.canonical}.seed.lock`), false);
     assert.equal(existsSync(join(tree.home, '.orcy')), false, 'scratch HOME must stay free of ~/.orcy');
+  } finally {
+    rmSync(tree.root, { recursive: true, force: true });
+  }
+});
+
+test('seed lock refuses a live lock and recovers a stale lock', { timeout: 60000 }, async () => {
+  const tree = makeTree();
+  try {
+    const lock = `${tree.canonical}.seed.lock`;
+    mkdirSync(join(tree.root, 'packages/api'), { recursive: true });
+    writeFileSync(lock, `${process.pid}\n`);
+    const blocked = run(tree, 'corepack', ['pnpm', 'db:seed']);
+    assert.notEqual(blocked.status, 0, blocked.stdout + blocked.stderr);
+    assert.match(blocked.stderr, /another seed is already running/i);
+    assert.equal(existsSync(tree.canonical), false);
+    assert.equal(readFileSync(lock, 'utf8').trim(), String(process.pid));
+
+    writeFileSync(lock, '2147483647\n');
+    const recovered = run(tree, 'corepack', ['pnpm', 'db:seed']);
+    assert.equal(recovered.error, undefined, recovered.error?.message);
+    assert.equal(recovered.status, 0, recovered.stderr + recovered.stdout);
+    assert.equal(existsSync(tree.canonical), true);
+    assert.equal(existsSync(lock), false);
+    assert.equal(existsSync(tree.legacy), false);
+    assert.equal(existsSync(join(tree.home, '.orcy')), false);
   } finally {
     rmSync(tree.root, { recursive: true, force: true });
   }

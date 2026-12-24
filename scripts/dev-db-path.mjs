@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { constants as fsConstants, copyFileSync, existsSync, linkSync, mkdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -14,12 +14,19 @@ export const legacyRootDevDbPath = join(REPO_ROOT, 'orcy-dev.db');
 const SIDECARS = ['-wal', '-shm'];
 const migrationMarkerPath = `${canonicalDevDbPath}.migrating`;
 
-function moveFile(source, target) {
+function moveFile(source, target, { exclusive = false } = {}) {
   try {
+    if (exclusive) {
+      // Atomic fail-if-exists on the same filesystem (unlike rename, which overwrites).
+      linkSync(source, target);
+      unlinkSync(source);
+      return;
+    }
     renameSync(source, target);
   } catch (error) {
+    if (error?.code === 'EEXIST') throw new Error(`Refusing to overwrite existing ${target}`, { cause: error });
     if (error?.code !== 'EXDEV') throw error;
-    copyFileSync(source, target);
+    copyFileSync(source, target, exclusive ? fsConstants.COPYFILE_EXCL : 0);
     unlinkSync(source);
   }
 }
@@ -47,7 +54,7 @@ function moveLegacySidecarsToExistingCanonical() {
     if (existsSync(target)) {
       changed = quarantine(source) || changed;
     } else {
-      moveFile(source, target);
+      moveFile(source, target, { exclusive: true });
       changed = true;
     }
   }
@@ -62,7 +69,7 @@ function moveLegacySidecarsBeforeMain(resuming) {
     if (!existsSync(source)) continue;
     // On resume, a target already present came from this same legacy main (interrupted rename/copy).
     if (!resuming) quarantine(target);
-    moveFile(source, target);
+    moveFile(source, target, { exclusive: !resuming });
   }
 }
 
@@ -80,6 +87,7 @@ export function applyDevDbMigrationDisposition() {
   const legacyMainExists = existsSync(legacyRootDevDbPath);
 
   if (canonicalMainExists && legacyMainExists) {
+    if (existsSync(migrationMarkerPath)) unlinkSync(migrationMarkerPath);
     console.error(
       `[dev-db] ignoring legacy development database ${legacyRootDevDbPath}; ` +
         `keeping canonical ${canonicalDevDbPath} unchanged. Remove the legacy file manually if unused.`,
@@ -113,12 +121,28 @@ export function applyDevDbMigrationDisposition() {
     writeFileSync(migrationMarkerPath, `${process.pid}\n`);
   }
   moveLegacySidecarsBeforeMain(resuming);
-  moveFile(legacyRootDevDbPath, canonicalDevDbPath);
+  if (existsSync(canonicalDevDbPath)) {
+    if (existsSync(migrationMarkerPath)) unlinkSync(migrationMarkerPath);
+    console.error(
+      `[dev-db] canonical development database ${canonicalDevDbPath} appeared during migration; ` +
+        `keeping it unchanged and leaving ${legacyRootDevDbPath} in place.`,
+    );
+    return 'kept-canonical';
+  }
+  moveFile(legacyRootDevDbPath, canonicalDevDbPath, { exclusive: true });
   if (existsSync(migrationMarkerPath)) unlinkSync(migrationMarkerPath);
   return 'moved-legacy';
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+function invokedDirectly() {
+  try {
+    return realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
+  } catch {
+    return false;
+  }
+}
+
+if (invokedDirectly()) {
   applyDevDbMigrationDisposition();
   process.stdout.write(`${canonicalDevDbPath}\n`);
 }
