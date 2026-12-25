@@ -23,6 +23,7 @@ import { stopService, installService, uninstallManagedService, uninstallService 
 import { generateEnvFile } from "./env-bootstrap.js";
 import { installSkills, determineSkillsToInstall } from "./skill-installer.js";
 import { nodeVersionRefusal, runningNodeVersion } from "./node-support.js";
+import { shellWord } from "./shell-quote.js";
 
 const OLD_SENTINEL_START = "# >>> agent-kanban PATH >>>";
 const OLD_SENTINEL_END = "# <<< agent-kanban PATH <<<";
@@ -333,6 +334,99 @@ function reportIncompleteServiceUpdate(): false {
   return false;
 }
 
+const UPDATE_SERVICE_UNIT = "orcy-api";
+const UPDATE_LAUNCHD_LABEL = "ai.orcy.api";
+
+type UpdateServiceActivation =
+  | { platform: "linux"; alreadyActive: boolean }
+  | {
+      platform: "darwin";
+      alreadyActive: boolean;
+      previousProcessRunning: boolean;
+      launchdUid?: string;
+      plistPath: string;
+    }
+  | { platform: "other" };
+
+/**
+ * Observe whether the managed API is already running before an update replays
+ * service installation. systemd's `enable --now` and launchd's loaded-job
+ * guard leave an existing process alone, so the update must report that state
+ * truthfully instead of claiming a new process was activated.
+ */
+function probeUpdateServiceActivation(ctx: InstallContext): UpdateServiceActivation {
+  if (ctx.platform === "linux") {
+    try {
+      const state = execSync(`systemctl --user is-active ${UPDATE_SERVICE_UNIT}`, {
+        encoding: "utf-8",
+      }).trim();
+      return { platform: "linux", alreadyActive: state === "active" };
+    } catch {
+      return { platform: "linux", alreadyActive: false };
+    }
+  }
+  if (ctx.platform === "darwin") {
+    const plistPath = path.join(
+      ctx.homeDir,
+      "Library",
+      "LaunchAgents",
+      `${UPDATE_LAUNCHD_LABEL}.plist`,
+    );
+    try {
+      const launchdUid = execSync("id -u", { encoding: "utf-8" }).trim();
+      const output = execSync(`launchctl print gui/${launchdUid}/${UPDATE_LAUNCHD_LABEL}`, {
+        encoding: "utf-8",
+      });
+      return {
+        platform: "darwin",
+        alreadyActive: true,
+        previousProcessRunning: /state\s*=\s*"?running"?/i.test(output),
+        launchdUid,
+        plistPath,
+      };
+    } catch {
+      return { platform: "darwin", alreadyActive: false, previousProcessRunning: false, plistPath };
+    }
+  }
+  return { platform: "other" };
+}
+
+function reportUpdateServiceActivation(activation: UpdateServiceActivation, ctx: InstallContext): void {
+  if (activation.platform === "linux") {
+    if (activation.alreadyActive) {
+      console.log(
+        "    API service: previous orcy-api process is still running the old version; the update was not activated automatically.",
+      );
+      console.log("    To activate the updated API, restart the systemd user service:");
+      console.log(`      systemctl --user restart ${UPDATE_SERVICE_UNIT}`);
+    } else {
+      console.log(
+        "    API service: systemd started a new orcy-api process with the updated version.",
+      );
+    }
+    return;
+  }
+  if (activation.platform !== "darwin") return;
+  if (!activation.alreadyActive) {
+    console.log(
+      "    API service: launchd loaded a new ai.orcy.api process with the updated version.",
+    );
+    return;
+  }
+  console.log(
+    activation.previousProcessRunning
+      ? "    API service: previous API process is still running the old version; the launchd job was already loaded and the update was not activated automatically."
+      : "    API service: launchd job ai.orcy.api was already loaded; no new API process was activated by this update.",
+  );
+  const uid = activation.launchdUid ?? "$(id -u)";
+  const plistPath =
+    activation.plistPath ??
+    path.join(ctx.homeDir, "Library", "LaunchAgents", `${UPDATE_LAUNCHD_LABEL}.plist`);
+  console.log("    To activate the updated API, unload and rebootstrap the launchd job:");
+  console.log(`      launchctl bootout gui/${uid}/${UPDATE_LAUNCHD_LABEL}`);
+  console.log(`      launchctl bootstrap gui/${uid} ${shellWord(plistPath)}`);
+}
+
 async function updateInstallation(ctx: InstallContext): Promise<boolean> {
   // record() routes to any journal on disk. Resolve it before reconciliation
   // or runtime changes can touch either install ledger.
@@ -357,6 +451,7 @@ async function updateInstallation(ctx: InstallContext): Promise<boolean> {
   await installPackages(ctx, components);
 
   const intent = manifest.intent;
+  let activation: UpdateServiceActivation | undefined;
   if (intent) {
     // Replay env (generateEnvFile self-guards on existing secrets)
     if (components.includes("api") && intent.apiConfig) {
@@ -366,7 +461,9 @@ async function updateInstallation(ctx: InstallContext): Promise<boolean> {
     // Recorded replay is the final service attempt. If it succeeds, an earlier
     // failure during migration no longer means that the service is down.
     if (components.includes("api") && intent.apiConfig?.autostart) {
+      activation = probeUpdateServiceActivation(ctx);
       serviceFailed = !tryInstallService(ctx, "update");
+      if (serviceFailed) activation = undefined;
     }
 
     // Replay MCP config writes (agent already registered — do NOT call registerAgent)
@@ -420,6 +517,7 @@ async function updateInstallation(ctx: InstallContext): Promise<boolean> {
   }
 
   if (serviceFailed) return reportIncompleteServiceUpdate();
+  if (activation) reportUpdateServiceActivation(activation, ctx);
   console.log("    Update complete");
   return true;
 }
