@@ -811,19 +811,20 @@ describe("#808 roadmap readers over record-only prereleases (AC17, AC18)", () =>
   });
 });
 
-describe("AC22: the two automatic doors still skip prereleases until #812 (preservation)", () => {
+describe("AC22: the two automatic doors record prereleases inertly (#812)", () => {
   it.each([
-    ["published", false],
-    ["released", false],
-    ["unpublished", false],
-    ["edited", false],
-    ["created", false],
-    ["prereleased", false],
-    ["published", true],
-  ] as Array<[string, boolean]>)(
-    "GitHub release action=%s prereleaseFlag=%s on suffixed tag answers ignored and writes nothing",
-    async (action, prereleaseFlag) => {
+    ["published", false, "recorded"],
+    ["released", false, "recorded"],
+    ["unpublished", false, "ignored"],
+    ["edited", false, "ignored"],
+    ["created", false, "recorded"],
+    ["prereleased", false, "recorded"],
+    ["published", true, "recorded"],
+  ] as Array<[string, boolean, "recorded" | "ignored"]>)(
+    "GitHub release action=%s prereleaseFlag=%s on suffixed tag answers %s",
+    async (action, prereleaseFlag, expectedStatus) => {
       seedReleaseRow(habitatId, "1.0.0", "minor");
+      const before = stateSnapshot();
       app = await buildApp();
       const payload = {
         action,
@@ -848,13 +849,26 @@ describe("AC22: the two automatic doors still skip prereleases until #812 (prese
         },
       });
       expect(res.statusCode).toBe(200);
-      expect(res.json()).toMatchObject({ status: "ignored" });
-      expect(rowsFor().map((r) => r.version)).toEqual(["1.0.0"]);
+      const body = res.json<{ status: string; release?: { version: string; prerelease: boolean; detectedBy: string } }>();
+      expect(body.status).toBe(expectedStatus);
+      if (expectedStatus === "recorded") {
+        expect(body.release?.prerelease).toBe(true);
+        expect(body.release?.version).toBe("1.3.0-rc.1");
+        expect(body.release?.detectedBy).toBe("github_release_webhook");
+        expect(rowsFor().map((r) => r.version).sort()).toEqual(["1.0.0", "1.3.0-rc.1"]);
+        expect(releaseRepo.findByHabitatAndVersion(habitatId, "1.3.0-rc.1")?.detectedBy).toBe(
+          "github_release_webhook",
+        );
+      } else {
+        expect(rowsFor().map((r) => r.version)).toEqual(["1.0.0"]);
+      }
+      expect(stateSnapshot()).toEqual(before);
     },
   );
 
-  it("release-workflow run on a suffixed branch answers ignored and writes nothing; final control records", async () => {
+  it("release-workflow run on a suffixed branch records inertly with prerelease:true; final control records", async () => {
     seedReleaseRow(habitatId, "1.0.0", "minor");
+    const before = stateSnapshot();
     app = await buildApp();
     const makeRun = (branch: string) => ({
       action: "completed",
@@ -880,8 +894,12 @@ describe("AC22: the two automatic doors still skip prereleases until #812 (prese
       },
     });
     expect(preRes.statusCode).toBe(200);
-    expect(preRes.json()).toMatchObject({ status: "ignored" });
-    expect(rowsFor().map((r) => r.version)).toEqual(["1.0.0"]);
+    expect(preRes.json()).toEqual({ status: "recorded", prerelease: true });
+    expect(rowsFor().map((r) => r.version).sort()).toEqual(["1.0.0", "1.3.0-rc.1"]);
+    expect(releaseRepo.findByHabitatAndVersion(habitatId, "1.3.0-rc.1")?.detectedBy).toBe(
+      "cicd_pipeline",
+    );
+    expect(stateSnapshot()).toEqual(before);
 
     // Positive harness control: a clean final tag on the exact same route IS recorded.
     const finPayload = makeRun("v1.3.0");
@@ -896,8 +914,8 @@ describe("AC22: the two automatic doors still skip prereleases until #812 (prese
       },
     });
     expect(finRes.statusCode).toBe(200);
-    expect(finRes.json()).toMatchObject({ status: "recorded" });
-    expect(rowsFor().map((r) => r.version).sort()).toEqual(["1.0.0", "1.3.0"]);
+    expect(finRes.json()).toMatchObject({ status: "recorded", prerelease: false });
+    expect(rowsFor().map((r) => r.version).sort()).toEqual(["1.0.0", "1.3.0", "1.3.0-rc.1"]);
   });
 });
 
