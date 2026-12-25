@@ -227,30 +227,84 @@ async function assertBoard(
     await expect(page.getByRole("button", { name: "Backlog", exact: true })).toHaveClass(
       /bg-primary/,
     );
-    // Pre-existing layout gap: ColumnSwiper's flex-1 overflow-y-auto child is
-    // placed in a non-flex min-h-0 overflow-hidden wrapper, so tall mobile
-    // columns clip instead of scrolling. Pin the clipping fact so a fix is
-    // visible, while desktop covers the real scroll behavior above.
-    const mobileClip = await page
-      .locator('[data-testid="column-col-backlog"]')
+    // Mobile columns must scroll: exactly one bounded vertical scroller
+    // (the Column card list) whose bottom brings the last Mission fully
+    // into view. Replaces the old clipping characterization.
+    const mobileScroller = page.locator('[data-testid="column-col-backlog"] .overflow-y-auto');
+    const mobileMetrics = await mobileScroller.evaluate((element) => ({
+      scrollHeight: element.scrollHeight,
+      clientHeight: element.clientHeight,
+      overflowY: getComputedStyle(element).overflowY,
+    }));
+    expect(mobileMetrics.overflowY).toBe("auto");
+    expect(mobileMetrics.scrollHeight).toBeGreaterThan(mobileMetrics.clientHeight);
+    // Exactly one vertical scroller between the last card and the board:
+    // the Column card list. A second overflow-y-auto ancestor (the old
+    // unbounded Habitat mobile wrapper) would make scrolling ambiguous.
+    const mobileScrollerCount = await page
+      .locator('[data-testid^="feature-card-m-backlog-"]')
+      .last()
       .evaluate((element) => {
+        let count = 0;
         let parent = element.parentElement;
-        while (parent) {
-          const style = getComputedStyle(parent);
-          if (style.overflowY === "hidden") {
-            return {
-              parentClientHeight: parent.clientHeight,
-              parentScrollHeight: parent.scrollHeight,
-              columnBottom: element.getBoundingClientRect().bottom,
-              parentBottom: parent.getBoundingClientRect().bottom,
-            };
-          }
+        while (parent && !parent.classList.contains("md:hidden")) {
+          const overflowY = getComputedStyle(parent).overflowY;
+          if (overflowY === "auto" || overflowY === "scroll") count++;
           parent = parent.parentElement;
         }
-        return null;
+        return count;
       });
-    expect(mobileClip).not.toBeNull();
-    expect(mobileClip!.columnBottom).toBeGreaterThan(mobileClip!.parentBottom);
+    expect(mobileScrollerCount).toBe(1);
+    // Real wheel input must do the reaching: start at the top, then wheel
+    // in bounded steps, polling until each step actually reduces the
+    // remaining scroll distance (a no-op wheel fails the poll instead of
+    // silently passing).
+    await mobileScroller.evaluate((element) => {
+      element.scrollTop = 0;
+    });
+    const top0 = await mobileScroller.evaluate((element) => element.scrollTop);
+    expect(top0).toBe(0);
+    const mobileBox = await mobileScroller.boundingBox();
+    expect(mobileBox).not.toBeNull();
+    if (mobileBox) {
+      // Hover the list's top padding corner, not a card: MissionCards expand
+      // a hover region that grows scrollHeight and would jitter distanceLeft.
+      await page.mouse.move(mobileBox.x + 4, mobileBox.y + 4);
+      const distanceLeft = () =>
+        mobileScroller.evaluate((el) => Math.max(0, el.scrollHeight - el.clientHeight - el.scrollTop));
+      for (let step = 0; step < 12; step++) {
+        const before = await distanceLeft();
+        if (before <= 2) break;
+        await page.mouse.wheel(0, 400);
+        await expect.poll(() => distanceLeft(), { timeout: 1000, intervals: [50] }).toBeLessThan(before);
+      }
+      await expect
+        .poll(() => distanceLeft(), { timeout: 2000, intervals: [50, 100] })
+        .toBeLessThanOrEqual(2);
+    }
+    const mobileReached = await mobileScroller.evaluate((element) => {
+      const cards = element.querySelectorAll('[data-testid^="feature-card-m-backlog-"]');
+      const last = cards[cards.length - 1];
+      if (!last) return null;
+      return {
+        cardBottom: last.getBoundingClientRect().bottom,
+        scrollerBottom: element.getBoundingClientRect().bottom,
+      };
+    });
+    expect(mobileReached).not.toBeNull();
+    expect(mobileReached!.cardBottom).toBeLessThanOrEqual(mobileReached!.scrollerBottom + 1);
+    // Restore the top of the backlog so the screenshot below (and any later
+    // top-card assertions) compare like-for-like with the desktop branch.
+    await mobileScroller.evaluate((element) => {
+      element.scrollTop = 0;
+    });
+    await expect
+      .poll(() => mobileScroller.evaluate((element) => element.scrollTop))
+      .toBe(0);
+    // Park the pointer off the cards so no hover-expanded card (or its
+    // collapsed transition) leaks into the screenshot below.
+    await page.mouse.move(0, 0);
+    await page.waitForTimeout(300);
     await expectNoHorizontalOverflow(page, "mobile board");
   }
 
