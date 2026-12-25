@@ -7,10 +7,14 @@ name: production-migration
 # request and main-branch push. `drizzle-kit check` alone missed the original
 # journal gap, so this job drives the real production better-sqlite3 driver.
 #
-# This is post-push verification for the solo direct-to-main workflow, not a
-# required status check. Local prevention lives in the untracked
-# .git/hooks/pre-push hook (see CONTRIBUTING.md); the active main ruleset
-# blocks deletion and non-fast-forward without requiring pull requests.
+# Pull requests into main need one approving review, all review threads
+# resolved, and the status checks required by the protect main ruleset —
+# including the exact-floor jobs Production migration gate (Node 24.24.0)
+# and Production migration gate (Node 26.15.0). The protect main ruleset
+# is authoritative for the full required list; the owner holds an
+# always-on bypass, so for owner direct main pushes this remains
+# post-push verification. Local prevention lives in the untracked
+# .git/hooks/pre-push hook (see CONTRIBUTING.md).
 on:
   pull_request:
     branches: [main]

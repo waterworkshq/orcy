@@ -17,8 +17,13 @@
 # checkout with `bash scripts/install-hooks.sh` — .git/hooks/ is never tracked
 # by git itself, so installation is per-machine. GitHub Actions
 # (.github/workflows/production-migration.yml) provides independent
-# clean-environment post-push verification; the active main ruleset blocks
-# deletion and non-fast-forward without requiring PRs.
+# clean-environment verification: pull requests into main need one
+# approving review, all review threads resolved, and the status checks
+# required by the protect main ruleset — including the exact-floor
+# Production migration gate (Node 24.24.0) and (Node 26.15.0) jobs. The
+# protect main ruleset is authoritative for the full required list; the
+# owner holds an always-on bypass, so for owner direct main pushes
+# hosted CI remains post-push verification.
 #
 # The gate runs the focused production-migration suites plus the fast
 # package-manager boundary guard (a bare-pnpm root script must fail before a
