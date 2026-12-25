@@ -363,7 +363,7 @@ describe("admin clearance settles non-terminal channel work", () => {
     const listed = habitatRepo.listHabitats().map((h) => h.id);
     expect(listed.indexOf(other)).toBeLessThan(listed.indexOf(home));
     const { event, delivery } = seedDelivery(home, ["slack"]);
-    const sibling = deliveryRepo.createNotificationDelivery({ eventId: event.id, habitatId: home, recipientType: "human", recipientId: "recipient-2", channels: ["slack"] });
+    const sibling = deliveryRepo.createNotificationDelivery({ eventId: event.id, habitatId: home, recipientType: "human", recipientId: "recipient-2", channels: ["slack", "discord"] });
     const foreign = deliveryRepo.createNotificationDelivery({ eventId: event.id, habitatId: other, recipientType: "human", recipientId: "recipient-3", channels: ["slack"] });
     for (const row of [sibling, foreign]) inFlight(row.id, "slack", "worker");
     const bystanders = () => [sibling, foreign].map((row) => channelWork(row.id));
@@ -372,12 +372,17 @@ describe("admin clearance settles non-terminal channel work", () => {
     expect(adminClear(delivery.id, home)).toEqual({ habitatId: "admin", cleared: 1, errors: [] });
 
     expect(bystanders()).toEqual(before);
-    // The settle's own statements are pinned to the delivery↔Habitat link: under the wrong Habitat they write nothing.
-    stateRepo.cancelNonTerminalUnitsForDelivery(foreign.id, new Date().toISOString(), undefined, { habitatId: home });
-    expect(bystanders()).toEqual(before);
+    // The settle's own statements are pinned to the delivery↔Habitat link: under the wrong Habitat they write and count nothing.
+    const settled = stateRepo.cancelNonTerminalUnitsForDelivery(foreign.id, new Date().toISOString(), undefined, { habitatId: home });
+    expect([settled, bystanders()]).toEqual([0, before]);
     // Service scope: a delivery of another Habitat is not found, and nothing is cleared.
     expect(adminClear(foreign.id, home)).toEqual({ habitatId: "admin", cleared: 0, errors: [`Delivery not found: ${foreign.id}`] });
     expect(bystanders()).toEqual(before);
+
+    // The return is the number of units the statement matched: exact, and 0 once nothing is left.
+    const settle = () => stateRepo.cancelNonTerminalUnitsForDelivery(sibling.id, new Date().toISOString(), undefined, { habitatId: home });
+    expect([settle(), settle()]).toEqual([2, 0]);
+    expect(channelWork(foreign.id)).toEqual(before[1]);
   });
 
   it.each(["acknowledged", "failed"] as const)("leaves non-terminal channel work untouched when the scheduled retention sweep clears a %s delivery", (status) => {

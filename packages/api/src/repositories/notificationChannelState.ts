@@ -486,10 +486,23 @@ export function cancelNonTerminalUnitsForDelivery(
 ): number {
   const db = client ?? getDb();
   if (adminClear !== undefined) {
-    const pinned = sql`AND EXISTS (
+    const pinned = sql`EXISTS (
       SELECT 1 FROM notification_deliveries d
       WHERE d.id = delivery_id AND d.habitat_id = ${adminClear.habitatId}
     )`;
+    // Counted through the same client and predicate as the UPDATE below:
+    // sql.js reports no change count, and this is what it would have been.
+    const matchingBefore = db
+      .select({ id: notificationDeliveryChannelStates.id })
+      .from(notificationDeliveryChannelStates)
+      .where(
+        and(
+          eq(notificationDeliveryChannelStates.deliveryId, deliveryId),
+          sql`${notificationDeliveryChannelStates.state} IN ('available', 'cooldown', 'claimed')`,
+          pinned,
+        ),
+      )
+      .all().length;
     const result = db.run(sql`
       UPDATE notification_delivery_channel_states
       SET state = 'cancelled',
@@ -500,7 +513,7 @@ export function cancelNonTerminalUnitsForDelivery(
           updated_at = ${now}
       WHERE delivery_id = ${deliveryId}
         AND state IN ('available', 'cooldown', 'claimed')
-        ${pinned}
+        AND ${pinned}
     `);
     // The unsettled attempts resolve with the same attribution: the send may
     // be in flight, so this is a reconciliation record, never a send failure.
@@ -511,13 +524,10 @@ export function cancelNonTerminalUnitsForDelivery(
           finished_at = ${now}
       WHERE delivery_id = ${deliveryId}
         AND status = 'pending'
-        ${pinned}
+        AND ${pinned}
     `);
     const changed = (result as { changes?: number } | undefined)?.changes;
-    if (typeof changed === "number") return changed;
-    // sql.js reports no change count: same probe as the recipient path.
-    const remaining = getUnitsForDelivery(deliveryId);
-    return remaining.some((u) => NON_TERMINAL_UNIT_STATES.includes(u.state)) ? 0 : 1;
+    return typeof changed === "number" ? changed : matchingBefore;
   }
   const result = db.run(sql`
     UPDATE notification_delivery_channel_states
