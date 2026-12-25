@@ -9,7 +9,7 @@ import * as habitatRepo from "../repositories/habitat.js";
 import * as releaseRepo from "../repositories/release.js";
 import * as githubReleaseWebhook from "../services/githubReleaseWebhook.js";
 import * as releaseTriggerService from "../services/releaseTriggerService.js";
-import { parseVersion, isPreRelease } from "@orcy/shared";
+import { parseVersion } from "@orcy/shared";
 
 /**
  * AC-DETECT-6/7/8 — webhook-driven release detection. The GitHub `release`
@@ -180,33 +180,60 @@ describe("AC-DETECT-6: ignored GitHub release payloads do NOT trigger", () => {
     expect(releaseRepo.findByHabitatAndVersion(habitatId, "0.2.0")).toBeNull();
   });
 
-  it("ignores semver pre-release tags (v1.0.0-rc.1) even when GitHub prerelease=false", async () => {
+  it("records semver pre-release tag (v1.0.0-rc.1) inertly when GitHub prerelease=false", async () => {
+    await releaseTriggerService.detectAndActivate(habitatId, "v0.8.0", {
+      releaseType: "minor",
+      detectedBy: "api",
+    });
+
     const result = await githubReleaseWebhook.handleGitHubReleaseEvent(
       buildReleasePayload({ tagName: "v1.0.0-rc.1", prerelease: false }),
       { habitatId },
     );
 
-    expect(result.status).toBe("ignored");
+    expect(result.status).toBe("recorded");
+    expect((result.release as { prerelease: boolean }).prerelease).toBe(true);
+    const row = releaseRepo.findByHabitatAndVersion(habitatId, "1.0.0-rc.1");
+    expect(row).not.toBeNull();
+    expect(row!.detectedBy).toBe("github_release_webhook");
     expect(releaseRepo.findByHabitatAndVersion(habitatId, "1.0.0")).toBeNull();
   });
 
-  it("ignores semver pre-release tags (v0.1.0-beta)", async () => {
+  it("records semver pre-release tag (v0.1.0-beta) inertly when GitHub prerelease=false", async () => {
+    await releaseTriggerService.detectAndActivate(habitatId, "v0.8.0", {
+      releaseType: "minor",
+      detectedBy: "api",
+    });
+
     const result = await githubReleaseWebhook.handleGitHubReleaseEvent(
       buildReleasePayload({ tagName: "v0.1.0-beta", prerelease: false }),
       { habitatId },
     );
 
-    expect(result.status).toBe("ignored");
+    expect(result.status).toBe("recorded");
+    expect((result.release as { prerelease: boolean }).prerelease).toBe(true);
+    const row = releaseRepo.findByHabitatAndVersion(habitatId, "0.1.0-beta");
+    expect(row).not.toBeNull();
+    expect(row!.detectedBy).toBe("github_release_webhook");
     expect(releaseRepo.findByHabitatAndVersion(habitatId, "0.1.0")).toBeNull();
   });
 
-  it("ignores semver pre-release tags (v2.0.0-alpha.3)", async () => {
+  it("records semver pre-release tag (v2.0.0-alpha.3) inertly when GitHub prerelease=false", async () => {
+    await releaseTriggerService.detectAndActivate(habitatId, "v0.8.0", {
+      releaseType: "minor",
+      detectedBy: "api",
+    });
+
     const result = await githubReleaseWebhook.handleGitHubReleaseEvent(
       buildReleasePayload({ tagName: "v2.0.0-alpha.3", prerelease: false }),
       { habitatId },
     );
 
-    expect(result.status).toBe("ignored");
+    expect(result.status).toBe("recorded");
+    expect((result.release as { prerelease: boolean }).prerelease).toBe(true);
+    const row = releaseRepo.findByHabitatAndVersion(habitatId, "2.0.0-alpha.3");
+    expect(row).not.toBeNull();
+    expect(row!.detectedBy).toBe("github_release_webhook");
     expect(releaseRepo.findByHabitatAndVersion(habitatId, "2.0.0")).toBeNull();
   });
 });
@@ -217,11 +244,12 @@ describe("AC-DETECT-7: workflow_run release-workflow convention triggers cicd_pi
   });
 
   /**
-   * Replicates the convention check from `ciCdWebhooks.ts:39-44`. The route
+   * Replicates the convention check from `ciCdWebhooks.ts:63-69`. The route
    * computes `isReleaseWorkflow` from the habitat's `releaseSettings` and the
    * run's `conclusion`/`name`/`head_branch`, then calls `detectAndActivate`
-   * with `detectedBy:"cicd_pipeline"`. We assert the observable side effect
-   * (the release row with that provenance) when the convention matches.
+   * with `detectedBy:"cicd_pipeline"` for both finals and suffixed prereleases.
+   * We assert the observable side effect (the release row with that provenance)
+   * when the convention matches.
    */
   async function applyConventionAndTrigger(run: {
     conclusion: string;
@@ -236,9 +264,8 @@ describe("AC-DETECT-7: workflow_run release-workflow convention triggers cicd_pi
       (!settings.requireVersionTag ||
         /^v?\d+\.\d+\.\d+(-[a-zA-Z0-9]+(\.[a-zA-Z0-9]+)*)?$/.test(run.head_branch));
     if (!isReleaseWorkflow) return;
-    // Semver pre-release skip (mirrors ciCdWebhooks.ts convention).
     try {
-      if (isPreRelease(parseVersion(run.head_branch))) return;
+      parseVersion(run.head_branch);
     } catch {
       return;
     }
@@ -294,13 +321,22 @@ describe("AC-DETECT-7: workflow_run release-workflow convention triggers cicd_pi
     expect(all).toHaveLength(0);
   });
 
-  it("ignores pre-release tags (v1.0.0-rc.1) even when convention matches", async () => {
+  it("records pre-release tags (v1.0.0-rc.1) when convention matches", async () => {
+    await releaseTriggerService.detectAndActivate(habitatId, "v0.8.0", {
+      releaseType: "minor",
+      detectedBy: "api",
+    });
+
     await applyConventionAndTrigger({
       conclusion: "success",
       name: "release.yml",
       head_branch: "v1.0.0-rc.1",
     });
 
+    const row = releaseRepo.findByHabitatAndVersion(habitatId, "1.0.0-rc.1");
+    expect(row).not.toBeNull();
+    expect(row!.detectedBy).toBe("cicd_pipeline");
+    expect(row!.prerelease).toBe(true);
     expect(releaseRepo.findByHabitatAndVersion(habitatId, "1.0.0")).toBeNull();
   });
 });
