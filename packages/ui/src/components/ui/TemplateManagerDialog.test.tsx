@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import React from 'react';
 import { TemplateManagerDialog } from '../ui/TemplateManagerDialog.js';
@@ -8,11 +8,15 @@ const mockListTemplates = vi.fn();
 const mockCreateTemplate = vi.fn();
 const mockUpdateTemplate = vi.fn();
 const mockDeleteTemplate = vi.fn();
+const mockAuthMe = vi.fn();
 const mockNotifySuccess = vi.fn();
 const mockNotifyError = vi.fn();
 
 vi.mock('../../api/index.js', () => ({
   api: {
+    auth: {
+      me: (...args: unknown[]) => mockAuthMe(...args),
+    },
     templates: {
       list: (...args: unknown[]) => mockListTemplates(...args),
       create: (...args: unknown[]) => mockCreateTemplate(...args),
@@ -56,6 +60,8 @@ describe('TemplateManagerDialog', () => {
     mockCreateTemplate.mockResolvedValue({ template: { id: 't3' } });
     mockUpdateTemplate.mockResolvedValue({ template: { id: 't1' } });
     mockDeleteTemplate.mockResolvedValue(undefined);
+    // Delete is offered to the global-admin role only.
+    mockAuthMe.mockResolvedValue({ user: { id: 'u-admin', username: 'admin', role: 'admin' } });
   });
 
   afterEach(() => {
@@ -198,8 +204,11 @@ describe('TemplateManagerDialog', () => {
         expect(screen.getByText('Board Task')).toBeTruthy();
       });
 
-      const deleteButton = screen.getByText('Delete');
+      const deleteButton = await screen.findByText('Delete');
       fireEvent.click(deleteButton);
+
+      // Deletion asks for confirmation first; the real prompt's button is also labelled "Delete".
+      fireEvent.click(within(screen.getByRole('dialog', { name: 'Delete Template' })).getByText('Delete'));
 
       await waitFor(() => {
         expect(mockDeleteTemplate).toHaveBeenCalledWith('t2');
@@ -216,8 +225,9 @@ describe('TemplateManagerDialog', () => {
         expect(screen.getByText('Board Task')).toBeTruthy();
       });
 
-      const deleteButton = screen.getByText('Delete');
+      const deleteButton = await screen.findByText('Delete');
       fireEvent.click(deleteButton);
+      fireEvent.click(within(screen.getByRole('dialog', { name: 'Delete Template' })).getByText('Delete'));
 
       await waitFor(() => {
         expect(mockNotifyError).toHaveBeenCalledWith('Delete failed');

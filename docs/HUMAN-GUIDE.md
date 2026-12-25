@@ -528,9 +528,9 @@ When creating tasks, you can use templates to ensure consistent structure. Six g
 | Test | `Test: ` prefix, "## Unit / Integration / E2E" structure |
 | Security | `Security: ` prefix, "## Vulnerability / Impact / Fix" structure |
 
-**Using a template:** When creating a task, click "Templates" in the form to select one. The template pre-fills the title and description fields, which you can then customize.
+**Using a template:** When creating a task, pick one from the **Template** dropdown in the form. The template pre-fills the title and description fields, which you can then customize.
 
-**Creating custom templates:** Administrators can create additional templates via the API or UI (Template Manager accessible from the board settings).
+**Creating custom templates:** Open **Habitat Settings → General → Templates** to open the Mission Template Manager. It lists global templates and the Habitat's own templates separately. Anyone with access to the Habitat can create Habitat templates there and edit any template it lists, global templates and workflow definitions included; creating and editing have no role check. **Delete** appears only to a global admin, only on a Habitat template that is not a default, and it asks for confirmation. Default templates and global templates show no Delete on this screen. When the server refuses a create, update or delete, the manager shows the server's message and leaves the list as it was.
 
 ## Task Comments
 

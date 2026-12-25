@@ -8,11 +8,15 @@ const mockListTemplates = vi.fn();
 const mockCreateTemplate = vi.fn();
 const mockUpdateTemplate = vi.fn();
 const mockDeleteTemplate = vi.fn();
+const mockAuthMe = vi.fn();
 const mockNotifySuccess = vi.fn();
 const mockNotifyError = vi.fn();
 
 vi.mock("../../api/index.js", () => ({
   api: {
+    auth: {
+      me: (...args: unknown[]) => mockAuthMe(...args),
+    },
     templates: {
       list: (...args: unknown[]) => mockListTemplates(...args),
       create: (...args: unknown[]) => mockCreateTemplate(...args),
@@ -50,6 +54,7 @@ describe("TemplateManagerDialog — workflow integration", () => {
     mockListTemplates.mockResolvedValue({ templates: [] });
     mockCreateTemplate.mockResolvedValue({ template: { id: "t3" } });
     mockUpdateTemplate.mockResolvedValue({ template: { id: "t1" } });
+    mockAuthMe.mockResolvedValue({ user: { id: "u-admin", username: "admin", role: "admin" } });
   });
 
   afterEach(() => {

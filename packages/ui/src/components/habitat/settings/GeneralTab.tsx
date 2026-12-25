@@ -13,6 +13,8 @@ interface GeneralTabProps {
   onExportOpen: () => void;
   onImportOpen: () => void;
   onDeleteOpen: () => void;
+  /** Opens the Mission Template Manager for this Habitat. Without it the Templates action is not shown. */
+  onTemplatesOpen?: () => void;
 }
 
 export interface GeneralTabHandle {
@@ -31,6 +33,7 @@ export const GeneralTab = forwardRef<GeneralTabHandle, GeneralTabProps>(function
     onExportOpen,
     onImportOpen,
     onDeleteOpen,
+    onTemplatesOpen,
   },
   ref,
 ) {
@@ -115,6 +118,16 @@ export const GeneralTab = forwardRef<GeneralTabHandle, GeneralTabProps>(function
           </Button>
         </div>
       </div>
+      {onTemplatesOpen && (
+        <div className="mt-2 pt-4 border-t px-6 pb-4">
+          <h4 className="text-sm font-medium mb-2">Mission Templates</h4>
+          <div className="flex gap-2">
+            <Button variant="outline" size="sm" onClick={onTemplatesOpen}>
+              Templates
+            </Button>
+          </div>
+        </div>
+      )}
       <div className="mt-2 pt-4 border-t px-6 pb-4">
         <h4 className="text-sm font-medium text-destructive mb-2">Danger Zone</h4>
         <Button variant="destructive" size="sm" onClick={onDeleteOpen}>
