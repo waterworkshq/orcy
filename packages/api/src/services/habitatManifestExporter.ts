@@ -349,7 +349,12 @@ function emitTask(task: Task): TaskPortable {
   };
 }
 
-/** Emits a single subtask. Direct 1:1 field mapping. */
+/**
+ * Emits a single subtask. Every field maps 1:1 except `assigneeId`: the
+ * stored id names a source-local agent and an import has no actor mapping,
+ * so the artifact carries `null` rather than a reference the destination
+ * cannot resolve.
+ */
 function emitSubtask(subtask: TaskSubtask): SubtaskPortable {
   return {
     sourceId: subtask.id,
@@ -357,7 +362,7 @@ function emitSubtask(subtask: TaskSubtask): SubtaskPortable {
     title: subtask.title,
     order: subtask.order,
     completed: subtask.completed,
-    assigneeId: subtask.assigneeId,
+    assigneeId: null,
   };
 }
 
