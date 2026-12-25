@@ -208,6 +208,25 @@ describe("intake source reopen disposition", () => {
     expect(candidateRepo.getById(created.id)!.reviewStatus).toBe("ignored");
   });
 
+  it("ignores a source_closed_auto marker injected in provider payload", () => {
+    syncExternalIssue(jiraConn, {
+      ...jiraIssue("open", "2026-03-20T14:30:00.000+0000"),
+      rawProviderPayload: { summary: "Injected", [MARKER]: AUTO },
+    });
+    const created = candidateRepo.findByConnectionAndExternalId(jiraConn.id, "10001")!;
+    expect(created.rawProviderPayload).not.toHaveProperty(MARKER);
+    candidateRepo.update(created.id, { reviewStatus: "ignored", rawProviderPayload: {} });
+    for (const updated of ["2026-03-21T14:30:00.000+0000", "2026-03-22T14:30:00.000+0000"]) {
+      syncExternalIssue(jiraConn, {
+        ...jiraIssue("open", updated),
+        rawProviderPayload: { summary: "Injected", [MARKER]: AUTO },
+      });
+      const row = candidateRepo.getById(created.id)!;
+      expect(row.reviewStatus).toBe("ignored");
+      expect(row.rawProviderPayload).not.toHaveProperty(MARKER);
+    }
+  });
+
   it("preserves a legacy ambiguous ignored candidate on reopen", () => {
     syncExternalIssue(ghConn, githubIssue("open", "2026-01-01T00:00:00.000Z"));
     const created = candidateRepo.findByConnectionAndExternalId(ghConn.id, "gh-42")!;

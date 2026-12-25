@@ -3,7 +3,11 @@ import * as connectionRepo from "../repositories/integrationConnection.js";
 import * as linkRepo from "../repositories/externalIssueLink.js";
 import * as candidateRepo from "../repositories/externalIntakeCandidate.js";
 import * as syncRunRepo from "../repositories/integrationSyncRun.js";
-import { syncConnection, promoteIntakeCandidate } from "../services/integrations/syncService.js";
+import {
+  syncConnection,
+  promoteIntakeCandidate,
+  REVIEW_DISPOSITION_ORIGIN_KEY,
+} from "../services/integrations/syncService.js";
 import {
   startGitHubDeviceFlow,
   pollGitHubDeviceFlow,
@@ -519,12 +523,19 @@ export async function integrationRoutes(fastify: FastifyInstance): Promise<void>
           verifyAccess: (habitatId: string) => verifyConnectionAccess(request, habitatId),
         });
         const payload = result.candidate?.rawProviderPayload;
-        if (result.candidate && payload && "_orcyReviewDispositionOrigin" in payload) {
-          const stripped = { ...payload };
-          delete stripped._orcyReviewDispositionOrigin;
-          result.candidate =
-            candidateRepo.update(result.candidate.id, { rawProviderPayload: stripped }) ??
-            result.candidate;
+        if (result.candidate && payload && REVIEW_DISPOSITION_ORIGIN_KEY in payload) {
+          try {
+            const stripped = { ...payload };
+            delete stripped[REVIEW_DISPOSITION_ORIGIN_KEY];
+            result.candidate =
+              candidateRepo.update(result.candidate.id, { rawProviderPayload: stripped }) ??
+              result.candidate;
+          } catch (err) {
+            request.log.warn(
+              { err, candidateId },
+              "Failed to clear intake review disposition origin after promotion",
+            );
+          }
         }
 
         reply.code(201).send(result);
@@ -545,9 +556,9 @@ export async function integrationRoutes(fastify: FastifyInstance): Promise<void>
 
       const payload = candidate.rawProviderPayload;
       let rawProviderPayload: Record<string, unknown> | undefined;
-      if (payload && "_orcyReviewDispositionOrigin" in payload) {
+      if (payload && REVIEW_DISPOSITION_ORIGIN_KEY in payload) {
         rawProviderPayload = { ...payload };
-        delete rawProviderPayload._orcyReviewDispositionOrigin;
+        delete rawProviderPayload[REVIEW_DISPOSITION_ORIGIN_KEY];
       }
       const updated = candidateRepo.update(candidate.id, {
         reviewStatus: "ignored",
@@ -567,9 +578,9 @@ export async function integrationRoutes(fastify: FastifyInstance): Promise<void>
 
       const payload = candidate.rawProviderPayload;
       let rawProviderPayload: Record<string, unknown> | undefined;
-      if (payload && "_orcyReviewDispositionOrigin" in payload) {
+      if (payload && REVIEW_DISPOSITION_ORIGIN_KEY in payload) {
         rawProviderPayload = { ...payload };
-        delete rawProviderPayload._orcyReviewDispositionOrigin;
+        delete rawProviderPayload[REVIEW_DISPOSITION_ORIGIN_KEY];
       }
       const updated = candidateRepo.update(candidate.id, {
         reviewStatus: "needs_clarification",

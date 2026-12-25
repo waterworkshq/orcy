@@ -216,7 +216,7 @@ export function syncExternalIssue(
   return { action: "created", missionId: mission.id, linkId: link.id };
 }
 
-const REVIEW_DISPOSITION_ORIGIN_KEY = "_orcyReviewDispositionOrigin";
+export const REVIEW_DISPOSITION_ORIGIN_KEY = "_orcyReviewDispositionOrigin";
 
 function syncAsIntakeCandidate(
   connection: IntegrationConnection,
@@ -231,7 +231,13 @@ function syncAsIntakeCandidate(
     const { stale, watermark } = orderIssueSnapshot(issue, existingCandidate);
     if (stale) return { action: "skipped", missionId: "", linkId: "" };
 
-    const basePayload = issue.rawProviderPayload ?? null;
+    const incoming = issue.rawProviderPayload ?? null;
+    let basePayload = incoming;
+    if (incoming && REVIEW_DISPOSITION_ORIGIN_KEY in incoming) {
+      const stripped = { ...incoming };
+      delete stripped[REVIEW_DISPOSITION_ORIGIN_KEY];
+      basePayload = stripped;
+    }
     const existingOrigin = existingCandidate.rawProviderPayload?.[REVIEW_DISPOSITION_ORIGIN_KEY];
     const updates: Parameters<typeof candidateRepo.update>[1] = {
       sourceTitle: issue.title,
@@ -275,6 +281,13 @@ function syncAsIntakeCandidate(
     return { action: "skipped", missionId: "", linkId: "" };
   }
 
+  const createdPayload = issue.rawProviderPayload ?? null;
+  let sanitizedPayload = createdPayload;
+  if (createdPayload && REVIEW_DISPOSITION_ORIGIN_KEY in createdPayload) {
+    sanitizedPayload = { ...createdPayload };
+    delete sanitizedPayload[REVIEW_DISPOSITION_ORIGIN_KEY];
+  }
+
   candidateRepo.create({
     connectionId: connection.id,
     habitatId: connection.habitatId,
@@ -290,7 +303,7 @@ function syncAsIntakeCandidate(
     sourceLabels: issue.labels,
     sourceTitle: issue.title,
     sourceBody: issue.body,
-    rawProviderPayload: issue.rawProviderPayload ?? null,
+    rawProviderPayload: sanitizedPayload,
     externalUpdatedAt: orderIssueSnapshot(issue).watermark,
   });
 
