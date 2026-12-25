@@ -3,6 +3,12 @@ import * as taskRepo from "../repositories/task.js";
 import * as columnRepo from "../repositories/column.js";
 import * as eventRepo from "../repositories/event.js";
 import { createMissionEventWithClient } from "../repositories/events/event-feature.js";
+import {
+  enqueueMissionOutboxWithClient,
+  type EnqueuedMissionOutbox,
+  type MissionOutboxEventInput,
+} from "../repositories/missionOutbox.js";
+import { fanOutCommittedMissionEvents } from "./missionOutboxService.js";
 import { sseBroadcaster } from "../sse/broadcaster.js";
 import { emitMissionAuditEvent } from "./auditEventEmitter.js";
 import {
@@ -136,6 +142,7 @@ export function autoAdvanceMissionColumn(
   }
 
   const fromColumnId = mission.columnId;
+  let outboxItems: EnqueuedMissionOutbox[] = [];
   const outcome = withImmediateMissionWrite(() => {
     // moveMission and createMissionEvent write through the same connection
     // reserved above, so a history-insert failure rolls back the move.
@@ -156,6 +163,12 @@ export function autoAdvanceMissionColumn(
       toColumnId: targetColumnId,
       metadata: { reason: "auto_advance", derivedStatus: newStatus, ...extraMetadata },
     });
+    outboxItems = enqueueMissionOutboxWithClient(getDb(), [
+      {
+        habitatId: mission.habitatId,
+        event: { type: "mission.moved", data: { missionId: mission.id, fromColumnId, toColumnId: targetColumnId } },
+      },
+    ]);
 
     return { mission: result.mission, columnChanged: true } as const;
   });
@@ -164,10 +177,7 @@ export function autoAdvanceMissionColumn(
     return outcome;
   }
 
-  sseBroadcaster.publish(mission.habitatId, {
-    type: "mission.moved",
-    data: { missionId: mission.id, fromColumnId, toColumnId: targetColumnId },
-  });
+  fanOutCommittedMissionEvents(mission.habitatId, outboxItems);
 
   return outcome;
 }
@@ -177,9 +187,11 @@ export function autoAdvanceMissionColumn(
  * and `status_changed`/`moved` history) as ONE IMMEDIATE-reserved unit on the
  * singleton connection, reading the current Mission and tasks inside that
  * reservation. Only supplied-client/non-BEGIN primitives run inside the unit
- * so `moved` history failure rolls back status and column together. Publishes
- * `mission.status_changed` → `mission.moved` → `mission.progress` only after
- * the unit commits; a failed unit publishes none of them.
+ * so `moved` history or outbox failure rolls back status and column together.
+ * Enqueues ordered `mission.status_changed` → `mission.moved` → `mission.progress`
+ * outbox rows in that unit, then after commit runs external fanout once
+ * (best-effort, never replayed) and kicks the per-Mission FIFO direct-SSE
+ * outbox drain; a failed unit enqueues and publishes none of them.
  */
 function runAtomicMissionUnit(
   missionId: string,
@@ -192,6 +204,7 @@ function runAtomicMissionUnit(
     ? { claimantType: claimant.actorType, claimantId: claimant.actorId }
     : undefined;
 
+  let outboxItems: EnqueuedMissionOutbox[] = [];
   const outcome = withImmediateMissionWrite(() => {
     const client = getDb();
     const current = missionRepo.getMissionByIdWithClient(client, initial.id);
@@ -254,45 +267,48 @@ function runAtomicMissionUnit(
 
     const tasks = taskRepo.getTasksByMissionId(current.id);
     const doneCount = tasks.filter((t) => ["done", "approved"].includes(t.status)).length;
+    const outboxEvents: MissionOutboxEventInput[] = [
+      ...(statusTransition
+        ? [
+            {
+              type: "mission.status_changed" as const,
+              data: {
+                missionId: current.id,
+                fromStatus: statusTransition.fromStatus,
+                toStatus: statusTransition.toStatus,
+              },
+            },
+          ]
+        : []),
+      ...(move
+        ? [
+            {
+              type: "mission.moved" as const,
+              data: { missionId: current.id, fromColumnId: move.fromColumnId, toColumnId: move.toColumnId },
+            },
+          ]
+        : []),
+      {
+        type: "mission.progress" as const,
+        data: { missionId: current.id, completed: doneCount, total: tasks.length },
+      },
+    ];
+    outboxItems = enqueueMissionOutboxWithClient(
+      client,
+      outboxEvents.map((event) => ({ habitatId: current.habitatId, event })),
+    );
     return {
       mission: working,
       statusChanged: statusTransition !== null,
       columnChanged: move !== null,
-      statusTransition,
-      move,
-      progress: { completed: doneCount, total: tasks.length },
     };
   });
 
   if (!outcome) return null;
 
-  const { mission, statusTransition, move, progress } = outcome;
-  if (statusTransition) {
-    sseBroadcaster.publish(mission.habitatId, {
-      type: "mission.status_changed",
-      data: {
-        missionId: mission.id,
-        fromStatus: statusTransition.fromStatus,
-        toStatus: statusTransition.toStatus,
-      },
-    });
-  }
-  if (move) {
-    sseBroadcaster.publish(mission.habitatId, {
-      type: "mission.moved",
-      data: {
-        missionId: mission.id,
-        fromColumnId: move.fromColumnId,
-        toColumnId: move.toColumnId,
-      },
-    });
-  }
-  sseBroadcaster.publish(mission.habitatId, {
-    type: "mission.progress",
-    data: { missionId: mission.id, completed: progress.completed, total: progress.total },
-  });
+  fanOutCommittedMissionEvents(outcome.mission.habitatId, outboxItems);
 
-  return { mission, statusChanged: outcome.statusChanged, columnChanged: outcome.columnChanged };
+  return outcome;
 }
 
 /**
@@ -381,6 +397,7 @@ export function updateMission(
     transition: { fromStatus: MissionStatus; toStatus: MissionStatus } | null;
     changed: boolean;
   } = { transition: null, changed: false };
+  let outboxItems: EnqueuedMissionOutbox[] = [];
   const result = withImmediateMissionWrite(() => {
     const current = missionRepo.getMissionById(missionId);
     if (!current) return { success: false as const, notFound: true as const };
@@ -433,6 +450,12 @@ export function updateMission(
         ...transition,
         metadata: { reason: "manual_edit" },
       });
+      outboxItems = enqueueMissionOutboxWithClient(getDb(), [
+        {
+          habitatId: current.habitatId,
+          event: { type: "mission.status_changed", data: { missionId: current.id, ...transition } },
+        },
+      ]);
     }
     if (!statusOnly) {
       eventRepo.createMissionEvent({ ...actor, action: "updated", metadata: { changedFields } });
@@ -442,10 +465,7 @@ export function updateMission(
 
   if (result.success && manual.changed) {
     if (manual.transition) {
-      sseBroadcaster.publish(result.mission.habitatId, {
-        type: "mission.status_changed",
-        data: { missionId: result.mission.id, ...manual.transition },
-      });
+      fanOutCommittedMissionEvents(result.mission.habitatId, outboxItems);
     }
     sseBroadcaster.publish(result.mission.habitatId, {
       type: "mission.updated",
@@ -534,6 +554,7 @@ export function moveMissionToColumn(
   | { notFound: true }
   | { staleVersion: true; currentVersion: number }
   | { invalidTarget: true } {
+  let outboxItems: EnqueuedMissionOutbox[] = [];
   const result = withImmediateMissionWrite(() => {
     const mission = missionRepo.getMissionById(missionId);
     if (!mission) return { notFound: true } as const;
@@ -559,16 +580,22 @@ export function moveMissionToColumn(
       fromColumnId: mission.columnId,
       toColumnId,
     });
+    outboxItems = enqueueMissionOutboxWithClient(getDb(), [
+      {
+        habitatId: mission.habitatId,
+        event: {
+          type: "mission.moved",
+          data: { missionId: mission.id, fromColumnId: mission.columnId, toColumnId },
+        },
+      },
+    ]);
 
     return { mission: moved.mission, fromColumnId: mission.columnId };
   });
   if (!result.mission) return result;
 
-  const { mission, fromColumnId } = result;
-  sseBroadcaster.publish(mission.habitatId, {
-    type: "mission.moved",
-    data: { missionId: mission.id, fromColumnId, toColumnId },
-  });
+  const { mission } = result;
+  fanOutCommittedMissionEvents(mission.habitatId, outboxItems);
   sseBroadcaster.publish(mission.habitatId, { type: "mission.updated", data: mission });
 
   return { mission };

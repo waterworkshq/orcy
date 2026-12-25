@@ -3,6 +3,7 @@ export {
   missions,
   missionDependencies,
   missionEvents,
+  missionTransitionOutbox,
   missionWatchers,
   columns,
   missionTemplates,

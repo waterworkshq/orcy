@@ -98,9 +98,11 @@ async function withAutoMoveHarness(
   const reader = new Database(databasePath, { readonly: true, fileMustExist: true });
   const read = () => readMissionHistory(reader, missionId);
   const publications: Array<{ snapshot: ReturnType<typeof readMissionHistory>; data: unknown }> = [];
-  const publish = vi.spyOn(sseBroadcaster, "publish").mockImplementation((_habitatId, event) => {
+  const recordMoved = (_habitatId: string, event: { type: string; data: unknown }) => {
     if (event.type === "mission.moved") publications.push({ snapshot: read(), data: event.data });
-  });
+  };
+  const publish = vi.spyOn(sseBroadcaster, "publish").mockImplementation(recordMoved);
+  const publishToClients = vi.spyOn(sseBroadcaster, "publishToClients").mockImplementation(recordMoved);
   const writer = getDb();
   try {
     writer.run(sql`
@@ -108,9 +110,10 @@ async function withAutoMoveHarness(
       WHEN NEW.action = 'moved'
       BEGIN SELECT RAISE(ABORT, 'test history unavailable'); END
     `);
-    await fn({ read, publications, publish, dropTrigger: () => writer.run(sql`DROP TRIGGER reject_moved_history`) });
+    await fn({ read, publications, publish: publishToClients, dropTrigger: () => writer.run(sql`DROP TRIGGER reject_moved_history`) });
   } finally {
     publish.mockRestore();
+    publishToClients.mockRestore();
     reader.close();
     writer.run(sql`DROP TRIGGER IF EXISTS reject_moved_history`);
   }
@@ -243,9 +246,13 @@ it("rolls back a move when history fails and publishes only after a successful r
     ).all(mission.id),
   });
   const publications: ReturnType<typeof readState>[] = [];
-  const publish = vi.spyOn(sseBroadcaster, "publish").mockImplementation(() => {
+  const calls: unknown[][] = [];
+  const recordPublication = (habitatId: string, event: unknown) => {
     publications.push(readState());
-  });
+    calls.push([habitatId, event]);
+  };
+  const publish = vi.spyOn(sseBroadcaster, "publish").mockImplementation(recordPublication);
+  const publishToClients = vi.spyOn(sseBroadcaster, "publishToClients").mockImplementation(recordPublication);
   const writer = getDb();
   try {
     const before = readState();
@@ -258,6 +265,7 @@ it("rolls back a move when history fails and publishes only after a successful r
     const failure = await request();
     expect(failure.statusCode, failure.body).toBe(500);
     expect(publish).not.toHaveBeenCalled();
+    expect(publishToClients).not.toHaveBeenCalled();
     expect(readState()).toEqual(before);
 
     writer.run(sql`DROP TRIGGER reject_moved_history`);
@@ -275,12 +283,13 @@ it("rolls back a move when history fails and publishes only after a successful r
     expect(stale.headers["x-current-version"]).toBe(String(mission.version + 1));
     expect(readState()).toEqual(committed);
     expect(publications).toEqual([committed, committed]);
-    expect(publish.mock.calls).toEqual([
-      [habitatId, { type: "mission.moved", data: { missionId: mission.id, fromColumnId: todo, toColumnId: doing } }],
+    expect(calls).toEqual([
+      [habitatId, { type: "mission.moved", data: { missionId: mission.id, fromColumnId: todo, toColumnId: doing, eventId: expect.any(String) } }],
       [habitatId, { type: "mission.updated", data: moved }],
     ]);
   } finally {
     publish.mockRestore();
+    publishToClients.mockRestore();
     reader.close();
     writer.run(sql`DROP TRIGGER IF EXISTS reject_moved_history`);
   }
@@ -314,10 +323,10 @@ it("rolls back an automatic move when history fails and publishes only after a s
     };
     expect(read()).toEqual(committed);
     expect(publications).toEqual([
-      { snapshot: committed, data: { missionId: mission.id, fromColumnId: todo, toColumnId: doing } },
+      { snapshot: committed, data: { missionId: mission.id, fromColumnId: todo, toColumnId: doing, eventId: expect.any(String) } },
     ]);
     expect(publish.mock.calls).toEqual([
-      [habitatId, { type: "mission.moved", data: { missionId: mission.id, fromColumnId: todo, toColumnId: doing } }],
+      [habitatId, { type: "mission.moved", data: { missionId: mission.id, fromColumnId: todo, toColumnId: doing, eventId: expect.any(String) } }],
     ]);
 
     expect(autoAdvanceMissionColumn(mission, "in_progress")).toEqual({
@@ -354,7 +363,7 @@ it("rolls back an automatic task-transition move when history fails and advances
     expect(read().mission.columnId).toBe(doing);
     expect(read().movedEvents).toEqual([expectedAutoMovedEvent(todo, doing)]);
     expect(publications.map((entry) => entry.data)).toEqual([
-      { missionId: mission.id, fromColumnId: todo, toColumnId: doing },
+      { missionId: mission.id, fromColumnId: todo, toColumnId: doing, eventId: expect.any(String) },
     ]);
   });
 });

@@ -237,7 +237,7 @@ describe("realtime projector — event-by-representation matrix", () => {
     const invalidateSpy = vi.spyOn(qc, "invalidateQueries");
     const event: SSEEvent = {
       type: "mission.moved",
-      data: { missionId: "m1", fromColumnId: "col-1", toColumnId: "col-2" },
+      data: { missionId: "m1", fromColumnId: "col-1", toColumnId: "col-2", eventId: "evt-1" },
     };
 
     await projectSSEServerEvent(event, ctx(event, qc));

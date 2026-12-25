@@ -33,7 +33,56 @@ class SSEBroadcaster {
         handler(event);
       }
     }
+    this.fanOutNonHandlerConsumers(habitatId, event, options);
+  }
 
+  /**
+   * Pushes an event ONLY to directly-connected SSE clients subscribed to the
+   * habitat — NO domain fan-out (no `dispatchWebhooks` / `chatProcessEvent` /
+   * `ingestEvent` / `triggerNotifications`).
+   *
+   * This is the pure-SSE seam the creation-dispatch routing split needs: the
+   * `clientStreamAdapter` must reach direct clients without double-firing the
+   * generic consumers (webhook/chat/automation fire via their OWN dedicated
+   * adapters — exactly once per envelope).
+   *
+   * Live since the Task-creation cutover (T11) landed in v0.32.0 — the
+   * `clientStreamAdapter` reaches direct SSE clients without double-firing
+   * the generic consumers (webhook/chat/automation fire via their OWN
+   * dedicated adapters — exactly once per envelope). The legacy
+   * `createTask` / `cloneTask` / transition-emitter fan-out is no longer
+   * reached; `publish` remains byte-identical for the rest of its callers.
+   */
+  publishToClients(habitatId: string, event: SSEEvent): void {
+    const handlers = this.habitatStreams.get(habitatId);
+    if (handlers) {
+      for (const handler of handlers) {
+        handler(event);
+      }
+    }
+  }
+
+  /**
+   * Runs ONLY non-handler external fan-out (webhooks, chat, automation
+   * ingestion, notifications) via the SAME private `fanOutNonHandlerConsumers`
+   * helper `publish` uses — zero direct-client handler loop. Shares one fanout
+   * implementation with `publish` so the two cannot drift; `publishToClients`
+   * remains byte-identical.
+   */
+  publishFanout(habitatId: string, event: SSEEvent, options?: { forwardPulseToAutomation: boolean }): void {
+    this.fanOutNonHandlerConsumers(habitatId, event, options);
+  }
+
+  /**
+   * Single source of truth for non-handler fan-out shared by `publish` (after
+   * its handler loop) and `publishFanout` (without a handler loop). Extracted
+   * verbatim from `publish`'s fan-out block; behavior 1:1 with prior `publish`.
+   */
+  private fanOutNonHandlerConsumers(
+    habitatId: string,
+    event: SSEEvent,
+    options?: { forwardPulseToAutomation: boolean },
+  ): void {
     const legacyFanOut =
       event.type.startsWith("task.") ||
       event.type.startsWith("column.") ||
@@ -72,32 +121,6 @@ class SSEBroadcaster {
     }
 
     this.triggerNotifications(habitatId, event);
-  }
-
-  /**
-   * Pushes an event ONLY to directly-connected SSE clients subscribed to the
-   * habitat — NO domain fan-out (no `dispatchWebhooks` / `chatProcessEvent` /
-   * `ingestEvent` / `triggerNotifications`).
-   *
-   * This is the pure-SSE seam the creation-dispatch routing split needs: the
-   * `clientStreamAdapter` must reach direct clients without double-firing the
-   * generic consumers (webhook/chat/automation fire via their OWN dedicated
-   * adapters — exactly once per envelope).
-   *
-   * Live since the Task-creation cutover (T11) landed in v0.32.0 — the
-   * `clientStreamAdapter` reaches direct SSE clients without double-firing
-   * the generic consumers (webhook/chat/automation fire via their OWN
-   * dedicated adapters — exactly once per envelope). The legacy
-   * `createTask` / `cloneTask` / transition-emitter fan-out is no longer
-   * reached; `publish` remains byte-identical for the rest of its callers.
-   */
-  publishToClients(habitatId: string, event: SSEEvent): void {
-    const handlers = this.habitatStreams.get(habitatId);
-    if (handlers) {
-      for (const handler of handlers) {
-        handler(event);
-      }
-    }
   }
 
   private notifySafe(

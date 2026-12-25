@@ -224,7 +224,7 @@ describe("issue — task SSE events refresh active habitat task-list observers",
     serverRevision.value = 2;
     const progress: SSEEvent = {
       type: "mission.progress",
-      data: { missionId: "m1", completed: 2, total: 4 },
+      data: { missionId: "m1", completed: 2, total: 4, eventId: "evt-1" },
     };
     await projectSSEServerEvent(progress, ctx(progress, qc));
 
@@ -251,7 +251,7 @@ describe("issue — task SSE events refresh active habitat task-list observers",
     await projectSSEServerEvent(updated, ctx(updated, qc));
     const progress: SSEEvent = {
       type: "mission.progress",
-      data: { missionId: "m1", completed: 2, total: 4 },
+      data: { missionId: "m1", completed: 2, total: 4, eventId: "evt-1" },
     };
     await projectSSEServerEvent(progress, ctx(progress, qc));
 
