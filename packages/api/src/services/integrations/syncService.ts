@@ -216,6 +216,8 @@ export function syncExternalIssue(
   return { action: "created", missionId: mission.id, linkId: link.id };
 }
 
+const REVIEW_DISPOSITION_ORIGIN_KEY = "_orcyReviewDispositionOrigin";
+
 function syncAsIntakeCandidate(
   connection: IntegrationConnection,
   issue: ExternalIssue,
@@ -229,6 +231,8 @@ function syncAsIntakeCandidate(
     const { stale, watermark } = orderIssueSnapshot(issue, existingCandidate);
     if (stale) return { action: "skipped", missionId: "", linkId: "" };
 
+    const basePayload = issue.rawProviderPayload ?? null;
+    const existingOrigin = existingCandidate.rawProviderPayload?.[REVIEW_DISPOSITION_ORIGIN_KEY];
     const updates: Parameters<typeof candidateRepo.update>[1] = {
       sourceTitle: issue.title,
       sourceBody: issue.body,
@@ -237,10 +241,31 @@ function syncAsIntakeCandidate(
       sourceLabels: issue.labels,
       sourceAssignees: issue.assignees ?? [],
       externalUpdatedAt: watermark,
-      rawProviderPayload: issue.rawProviderPayload ?? null,
+      rawProviderPayload: basePayload,
     };
     if (issue.status === "closed" && existingCandidate.reviewStatus === "new") {
       updates.reviewStatus = "ignored";
+      const payload: Record<string, unknown> = basePayload ? { ...basePayload } : {};
+      payload[REVIEW_DISPOSITION_ORIGIN_KEY] = "source_closed_auto";
+      updates.rawProviderPayload = payload;
+    } else if (
+      issue.status !== "closed" &&
+      existingCandidate.reviewStatus === "ignored" &&
+      existingOrigin === "source_closed_auto"
+    ) {
+      updates.reviewStatus = "new";
+      if (basePayload) {
+        const stripped = { ...basePayload };
+        delete stripped[REVIEW_DISPOSITION_ORIGIN_KEY];
+        updates.rawProviderPayload = stripped;
+      }
+    } else if (
+      existingCandidate.reviewStatus === "ignored" &&
+      existingOrigin === "source_closed_auto"
+    ) {
+      const payload: Record<string, unknown> = basePayload ? { ...basePayload } : {};
+      payload[REVIEW_DISPOSITION_ORIGIN_KEY] = "source_closed_auto";
+      updates.rawProviderPayload = payload;
     }
     candidateRepo.update(existingCandidate.id, updates);
     return { action: "updated", missionId: "", linkId: "" };

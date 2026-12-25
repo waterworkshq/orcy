@@ -518,6 +518,14 @@ export async function integrationRoutes(fastify: FastifyInstance): Promise<void>
           createdBy: (request as any).user?.id ?? "unknown",
           verifyAccess: (habitatId: string) => verifyConnectionAccess(request, habitatId),
         });
+        const payload = result.candidate?.rawProviderPayload;
+        if (result.candidate && payload && "_orcyReviewDispositionOrigin" in payload) {
+          const stripped = { ...payload };
+          delete stripped._orcyReviewDispositionOrigin;
+          result.candidate =
+            candidateRepo.update(result.candidate.id, { rawProviderPayload: stripped }) ??
+            result.candidate;
+        }
 
         reply.code(201).send(result);
         return reply;
@@ -535,7 +543,16 @@ export async function integrationRoutes(fastify: FastifyInstance): Promise<void>
       if (!candidate) throw notFound("Candidate not found");
       verifyConnectionAccess(request, candidate.habitatId);
 
-      const updated = candidateRepo.update(candidate.id, { reviewStatus: "ignored" });
+      const payload = candidate.rawProviderPayload;
+      let rawProviderPayload: Record<string, unknown> | undefined;
+      if (payload && "_orcyReviewDispositionOrigin" in payload) {
+        rawProviderPayload = { ...payload };
+        delete rawProviderPayload._orcyReviewDispositionOrigin;
+      }
+      const updated = candidateRepo.update(candidate.id, {
+        reviewStatus: "ignored",
+        ...(rawProviderPayload !== undefined ? { rawProviderPayload } : {}),
+      });
       return { candidate: updated };
     },
   );
@@ -548,7 +565,16 @@ export async function integrationRoutes(fastify: FastifyInstance): Promise<void>
       if (!candidate) throw notFound("Candidate not found");
       verifyConnectionAccess(request, candidate.habitatId);
 
-      const updated = candidateRepo.update(candidate.id, { reviewStatus: "needs_clarification" });
+      const payload = candidate.rawProviderPayload;
+      let rawProviderPayload: Record<string, unknown> | undefined;
+      if (payload && "_orcyReviewDispositionOrigin" in payload) {
+        rawProviderPayload = { ...payload };
+        delete rawProviderPayload._orcyReviewDispositionOrigin;
+      }
+      const updated = candidateRepo.update(candidate.id, {
+        reviewStatus: "needs_clarification",
+        ...(rawProviderPayload !== undefined ? { rawProviderPayload } : {}),
+      });
       return { candidate: updated };
     },
   );
