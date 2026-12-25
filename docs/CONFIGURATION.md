@@ -43,6 +43,20 @@ A relative `DB_PATH` is resolved against the working directory of the process th
 
 `db:reset-password` is the exception: unlike `dev`, `dev:api` and `db:seed`, it does not target the development database, so run from a development checkout it opens the installed default, `~/.orcy/orcy.db` (creating it if absent). To reach another database, set `DB_PATH` explicitly for that one command, for example `DB_PATH=packages/api/orcy-dev.db` for the development database.
 
+Pass only the username as a positional argument. On an interactive terminal the command prompts for the new password without echoing it (the prompt is written to standard error):
+
+```bash
+pnpm db:reset-password -- alice
+```
+
+For a noninteractive session, pass `--password-stdin` (before or after the username) and send exactly one line on standard input; a literal `--` from the package runner is tolerated:
+
+```bash
+printf '%s\n' "$NEW_PASSWORD" | DB_PATH=packages/api/orcy-dev.db pnpm db:reset-password -- --password-stdin alice
+```
+
+Passing the new password as a second command argument is no longer accepted: it exits non-zero and creates no database. Empty, cancelled, or interrupted input fails with `New password is required.` and also leaves the database untouched. The new password must be between 4 and 1024 Unicode code points; the trailing carriage return of a CRLF line ending is not counted toward that limit.
+
 ### File Storage & Uploads
 
 | Variable | Default | Description |
