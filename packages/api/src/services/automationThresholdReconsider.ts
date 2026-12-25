@@ -237,6 +237,30 @@ function logFailures(failures: WaitFailure[], level: "error" | "warn", message: 
   );
 }
 
+/**
+ * Number of parked waits inspected before yielding to the event loop's
+ * macrotask queue. On better-sqlite3 each idle wait takes ~0.25–0.30 ms, so
+ * 25 waits keeps each contiguous synchronous slice under ~10 ms while adding
+ * minimal yield overhead on large backlogs.
+ */
+const RECONSIDER_CHUNK_SIZE = 25;
+
+/** Yields once to the macrotask queue so timers, requests, and edits can run between chunks. */
+function yieldToEventLoop(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+/**
+ * Drops successful and null cached rule reads after a yield so the next chunk
+ * observes committed edits, while keeping `readError` entries so a failing
+ * rule read stays capped at one retry per pass.
+ */
+function clearFreshRuleReads(rules: Map<string, RuleRead>): void {
+  for (const [ruleId, read] of rules) {
+    if (!(read && "readError" in read)) rules.delete(ruleId);
+  }
+}
+
 async function runPass(nowMs: number): Promise<PassReport> {
   const pass: PassState = {
     report: { attempted: 0, executed: 0, failed: 0 },
@@ -248,7 +272,14 @@ async function runPass(nowMs: number): Promise<PassReport> {
   // while the pass runs, a requeued wait included, is left for the next pass.
   const waits = [...parked];
   const requeued: Array<[key: string, entry: ParkedThreshold]> = [];
+  let inspectedInChunk = 0;
   for (const [key, entry] of waits) {
+    if (inspectedInChunk >= RECONSIDER_CHUNK_SIZE) {
+      inspectedInChunk = 0;
+      await yieldToEventLoop();
+      clearFreshRuleReads(pass.rules);
+    }
+    inspectedInChunk++;
     const target = dueTarget(key, entry, nowMs, pass);
     if (!target) continue;
 
@@ -309,6 +340,9 @@ async function runPass(nowMs: number): Promise<PassReport> {
     // The attempt yielded, and the rule may have been disabled, edited or
     // deleted meanwhile. Later waits read it again.
     pass.rules.clear();
+    // Force a macrotask yield before the next wait so consecutive due attempts
+    // cannot starve timers or requests.
+    inspectedInChunk = RECONSIDER_CHUNK_SIZE;
   }
   // A newer wait for the same rule and Task always wins. A requeued wait that
   // a newer occurrence superseded meanwhile is dropped by the next pass.
