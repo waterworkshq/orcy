@@ -20,16 +20,16 @@
  *
  * See authorization-review §Experience-signal privacy for the binding contract.
  */
-import { and, eq, inArray, gte, lt } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { getAllSignalsByHabitat } from "../../../repositories/habitatSkill.js";
 import { pulses } from "../../../db/schema/pulse.js";
 import { getDb } from "../../../db/index.js";
 import {
-  EPOCH_ISO,
-  isWithinWindow,
-  makeBoundaryToken,
-  mintObservationId,
-} from "../helpers.js";
+  normalizeTimestampBound,
+  normalizedTimestampSql,
+} from "../../../repositories/events/stats-helpers.js";
+import { storedDeadlineEpochMs } from "../../../lib/storedDeadline.js";
+import { EPOCH_ISO, makeBoundaryToken, mintObservationId } from "../helpers.js";
 import {
   EXPERIENCE_PRIVACY_POLICY_VERSION,
   defaultFloor,
@@ -88,6 +88,29 @@ function readRawSignals(habitatId: string) {
   return getAllSignalsByHabitat(habitatId);
 }
 
+/** Parse window bounds by instant; returns null when a bound is malformed. */
+function parseWindowMs(
+  windowFrom: string,
+  windowTo: string | undefined,
+): { fromMs: number; toMs: number | null } | null {
+  const fromMs = storedDeadlineEpochMs(windowFrom);
+  if (fromMs === null) return null;
+  if (windowTo === undefined) return { fromMs, toMs: null };
+  const toMs = storedDeadlineEpochMs(windowTo);
+  if (toMs === null) return null;
+  return { fromMs, toMs };
+}
+
+/** Inclusive start, exclusive end, inclusive high-water mark — compared by instant. */
+function isLastSeenInWindow(
+  lastMs: number,
+  fromMs: number,
+  toMs: number | null,
+  hwmMs: number,
+): boolean {
+  return lastMs >= fromMs && (toMs === null || lastMs < toMs) && lastMs <= hwmMs;
+}
+
 /**
  * Compute window-scoped counts for each signal by reading the underlying
  * experience pulses within [windowFrom, windowTo). The deduplicated signal row
@@ -137,16 +160,20 @@ function computeWindowScopedCounts(
     return result;
   }
 
-  // Query pulses by IDs within the window boundary.
+  // Query pulses by IDs within the window boundary, compared by instant.
+  const bounds = parseWindowMs(windowFrom, windowTo);
+  if (bounds === null) return result;
   const db = getDb();
   const pulseIdsArr = [...allPulseIds];
   const conditions = [
     inArray(pulses.id, pulseIdsArr),
     eq(pulses.habitatId, habitatId),
-    gte(pulses.createdAt, windowFrom),
+    sql`${normalizedTimestampSql(pulses.createdAt)} >= ${normalizeTimestampBound(windowFrom)}`,
   ];
   if (windowTo !== undefined) {
-    conditions.push(lt(pulses.createdAt, windowTo));
+    conditions.push(
+      sql`${normalizedTimestampSql(pulses.createdAt)} < ${normalizeTimestampBound(windowTo)}`,
+    );
   }
 
   const pulseRows = db
@@ -185,11 +212,12 @@ export const experienceAggregateAdapter: ExtractionSourceAdapter = {
   type: SOURCE_TYPE,
 
   captureBoundary(request: SourceWindowRequest): SourceBoundaryToken {
-    const signals = readRawSignals(request.habitatId);
-    const highWaterMark = signals.reduce(
-      (max, s) => (s.lastSeenAt > max ? s.lastSeenAt : max),
-      EPOCH_ISO,
-    );
+    let maxMs: number | null = null;
+    for (const signal of readRawSignals(request.habitatId)) {
+      const ms = storedDeadlineEpochMs(signal.lastSeenAt);
+      if (ms !== null && (maxMs === null || ms > maxMs)) maxMs = ms;
+    }
+    const highWaterMark = maxMs === null ? EPOCH_ISO : new Date(maxMs).toISOString();
     return makeBoundaryToken(SOURCE_TYPE, highWaterMark);
   },
 
@@ -199,10 +227,24 @@ export const experienceAggregateAdapter: ExtractionSourceAdapter = {
       boundaryToken = boundaryToken ?? this.captureBoundary(request);
       const allSignals = readRawSignals(request.habitatId);
 
-      // Filter signals to those within the captured boundary.
-      const boundedSignals = allSignals.filter((s) =>
-        isWithinWindow(s.lastSeenAt, request, boundaryToken!.highWaterMark),
-      );
+      // Filter signals to those within [windowFrom, windowTo) and the captured
+      // boundary by instant; malformed lastSeenAt rows are excluded fail-closed
+      // and counted so degradation is reported without raw values.
+      const bounds = parseWindowMs(request.windowFrom, request.windowTo);
+      const hwmMs = storedDeadlineEpochMs(boundaryToken!.highWaterMark);
+      let malformedCount = 0;
+      const boundedSignals = allSignals.filter((s) => {
+        const ms = storedDeadlineEpochMs(s.lastSeenAt);
+        if (ms === null) {
+          malformedCount++;
+          return false;
+        }
+        return (
+          bounds !== null &&
+          hwmMs !== null &&
+          isLastSeenInWindow(ms, bounds.fromMs, bounds.toMs, hwmMs)
+        );
+      });
 
       const floor = defaultFloor();
       // Compute window-scoped counts from underlying pulses (B2 fix).
@@ -236,9 +278,18 @@ export const experienceAggregateAdapter: ExtractionSourceAdapter = {
       return {
         sourceType: SOURCE_TYPE,
         observations,
-        completeness: observations.length > 0 ? "complete" : "partial",
+        completeness:
+          malformedCount > 0
+            ? "partial"
+            : observations.length > 0
+              ? "complete"
+              : "partial",
         warnings:
-          observations.length > 0 ? [] : ["experience_no_eligible_cohorts"],
+          malformedCount > 0
+            ? ["experience_malformed_timestamps"]
+            : observations.length > 0
+              ? []
+              : ["experience_no_eligible_cohorts"],
         boundaryToken: boundaryToken!,
         collectionOutcome: "collected" as const,
       };
