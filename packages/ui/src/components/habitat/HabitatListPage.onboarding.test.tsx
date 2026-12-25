@@ -1,6 +1,6 @@
 import React from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { SessionStateProvider } from "../../lib/sessionState.js";
 import { HabitatListPage } from "./HabitatListPage.js";
@@ -33,9 +33,43 @@ function stubApi() {
   );
 }
 
+/**
+ * Resolves once the welcome modal's own document keydown listener (the
+ * passive-effect handler at OnboardingModal.tsx:45-48, identified by its
+ * Escape-to-onComplete source) has been registered. Installed before render
+ * so an early-registered listener is not missed; resolves only on that
+ * handler, never on an unrelated keydown listener. ponytail: signature
+ * match is the identification criterion; if a second Escape-to-onComplete
+ * listener is ever mounted alongside the modal, key the signal on listener
+ * identity captured from the modal mount instead.
+ */
+function welcomeEscapeReady() {
+  let resolveReady!: () => void;
+  const ready = new Promise<void>((resolve) => {
+    resolveReady = resolve;
+  });
+  const original = document.addEventListener.bind(document);
+  document.addEventListener = ((type: string, listener: unknown, options?: unknown) => {
+    original(type as never, listener as never, options as never);
+    if (
+      type === "keydown" &&
+      typeof listener === "function" &&
+      listener.toString().includes("onComplete")
+    ) {
+      document.addEventListener = original;
+      resolveReady();
+    }
+  }) as typeof document.addEventListener;
+  return ready;
+}
+
 async function openWelcome() {
+  const escapeReady = welcomeEscapeReady();
   mount();
   await screen.findByText("Welcome to Orcy");
+  await act(async () => {
+    await escapeReady;
+  });
 }
 
 async function openRegistration() {
@@ -49,6 +83,7 @@ beforeEach(() => localStorage.clear());
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 it("keeps the welcome open and completion unset when Escape dismisses the registration dialog", async () => {
