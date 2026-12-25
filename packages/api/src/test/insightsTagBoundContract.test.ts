@@ -72,7 +72,7 @@ describe("GET /habitats/:habitatId/insights shares its tag bound with MCP batchi
     expect([over.statusCode, over.json().code, over.json().details?.fieldErrors?.tags]).toEqual([
       400,
       "VALIDATION_ERROR",
-      ["At most 100 tags allowed"],
+      [`At most ${INSIGHTS_TAG_MAX} tags allowed`],
     ]);
   });
 });

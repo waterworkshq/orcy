@@ -126,7 +126,7 @@ export async function insightsRoutes(fastify: FastifyInstance): Promise<void> {
         if (tags.length > INSIGHTS_TAG_MAX) {
           throw badRequest("Validation failed", {
             formErrors: [],
-            fieldErrors: { tags: ["At most 100 tags allowed"] },
+            fieldErrors: { tags: [`At most ${INSIGHTS_TAG_MAX} tags allowed`] },
           });
         }
         const result = insightRepo.getRelevantInsights(
