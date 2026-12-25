@@ -73,11 +73,11 @@ export async function ciCdWebhookRoutes(fastify: FastifyInstance): Promise<void>
               ciCdService.getGitHubWorkflowRunRepository(workflowEvent)?.id,
             );
             if (refusal) return refusal;
-            // Semver pre-release tags are skipped — not a real release event.
+            // Pass both final and suffixed semver branches to the trigger seam;
+            // prereleases record inertly (`prerelease: true`, zero effects).
+            let isSuffixed: boolean;
             try {
-              if (isPreRelease(parseVersion(run.head_branch))) {
-                return { status: "ignored" };
-              }
+              isSuffixed = isPreRelease(parseVersion(run.head_branch));
             } catch {
               return {
                 status: "error",
@@ -86,12 +86,17 @@ export async function ciCdWebhookRoutes(fastify: FastifyInstance): Promise<void>
               };
             }
             try {
-              await releaseTriggerService.detectAndActivate(habitatId, run.head_branch, {
-                detectedBy: "cicd_pipeline",
-              });
-              return { status: "recorded" };
+              const triggered = await releaseTriggerService.detectAndActivate(
+                habitatId,
+                run.head_branch,
+                { detectedBy: "cicd_pipeline" },
+              );
+              return { status: "recorded", prerelease: triggered.release.prerelease };
             } catch (err) {
               const message = err instanceof Error ? err.message : "Unknown error";
+              if (isSuffixed && /explicit type/i.test(message)) {
+                return { status: "ignored" };
+              }
               const isValidation = /invalid version|explicit type/i.test(message);
               return {
                 status: "error",

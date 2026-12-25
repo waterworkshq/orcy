@@ -214,7 +214,7 @@ describe("CI repository admission through the production HTTP app", () => {
 
     const approved = await deliver("workflow_run", GITHUB_ID, { release: true });
     expect(approved.statusCode, approved.body).toBe(200);
-    expect(approved.json()).toEqual({ status: "recorded" });
+    expect(approved.json()).toEqual({ status: "recorded", prerelease: false });
     expect(releaseRepo.findByHabitatAndVersion(habitatId, "1.2.3")).toMatchObject({
       detectedBy: "cicd_pipeline",
     });
