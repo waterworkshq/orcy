@@ -1,5 +1,9 @@
 import { INSIGHTS_TAG_MAX, resetConfig } from "@orcy/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  compareInstantAndIdDesc,
+  normalizeTimestampBound,
+} from "../../../api/src/repositories/events/stats-helpers.js";
 import { KanbanApiClient } from "../api.js";
 import { logger } from "../logger.js";
 import { composeMissionContext, type MissionContextClients } from "../services/mission-context.js";
@@ -10,8 +14,8 @@ const tag = (label: string) => `label:${label}`;
 const manyLabels = (count: number) => Array.from({ length: count }, (_, i) => `l${i}`);
 const ids = (ctx: MissionContext) => ctx.projectInsights?.map((row) => row.id);
 
-function insight(id: string, tags: string[], minute: number): ProjectInsight {
-  const promotedAt = new Date(Date.UTC(2026, 0, 1, 0, minute)).toISOString();
+function insight(id: string, tags: string[], minute: number, spelled?: string): ProjectInsight {
+  const promotedAt = spelled ?? new Date(Date.UTC(2026, 0, 1, 0, minute)).toISOString();
   return {
     id,
     habitatId: "h1",
@@ -49,10 +53,12 @@ function insightsRoute(
         throw new Error(`API 400: At most ${INSIGHTS_TAG_MAX} tags allowed`);
       }
       if (outage(parsed)) throw new Error("API 503: Service Unavailable");
-      // Canonical UTC strings sort lexically like their instants, independent of the merge's Date.parse.
+      // The list's own order, straight from the API's JavaScript twin of its SQL instant key: whatever
+      // spelling a row carries, this stand-in answers in the order the real route would.
+      const key = (row: ProjectInsight) => ({ instant: normalizeTimestampBound(row.promotedAt), id: row.id });
       return store
         .filter((row) => row.habitatId === habitatId && row.relevanceTags.some((t) => parsed.includes(t)))
-        .sort((a, b) => b.promotedAt.localeCompare(a.promotedAt) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
+        .sort((a, b) => compareInstantAndIdDesc(key(a), key(b)))
         .slice(0, limit ?? 5);
     } finally {
       inFlight--;
@@ -197,6 +203,102 @@ describe("composeMissionContext project insights", () => {
     await composeMissionContext(clientsFor(route, labels), "m1");
 
     expect(route.calls.map((call) => call.tags)).toEqual([tags]);
+  });
+
+  // Expected orders below are the list's own, read off the API's JavaScript twin of its SQL instant key.
+  it.each([
+    {
+      spelling: "sub-millisecond fractions",
+      store: [
+        insight("sub-ms", [tag("l0")], 0, "2026-06-09T13:00:00.0009Z"),
+        insight("tie-z", [tag("l1")], 0, "2026-06-09T13:00:00.000Z"),
+      ],
+      expected: ["sub-ms", "tie-z"],
+    },
+    {
+      spelling: "a compact offset no client parser reads",
+      store: [
+        insight("tie-z", [tag("l1")], 0, "2026-06-09T13:00:00.000Z"),
+        insight("compact", [tag("l0")], 0, "2026-06-09T183000+0530"),
+      ],
+      expected: ["compact", "tie-z"],
+    },
+    {
+      spelling: "canonical, offset, date-only and sub-millisecond rows at once",
+      store: [
+        insight("tie-a", [tag("l0")], 0, "2026-06-09T18:30:00.000+05:30"),
+        insight("tie-z", [tag("l1")], 0, "2026-06-09T13:00:00.000Z"),
+        insight("old-date", [tag("l2")], 0, "2026-06-08"),
+        insight("new-offset", [tag("l3")], 0, "2026-06-09T10:00:00.000-04:00"),
+        insight("sub-ms", [tag("l4")], 0, "2026-06-09T13:00:00.0009Z"),
+      ],
+      expected: ["new-offset", "sub-ms", "tie-z", "tie-a", "old-date"],
+    },
+  ])("keeps the list's own order for one batch under $spelling", async ({ store, expected }) => {
+    const ctx = await composeMissionContext(clientsFor(insightsRoute(store), manyLabels(5)), "m1");
+
+    expect(ids(ctx)).toEqual(expected);
+  });
+
+  it.each([
+    {
+      order: "a finer fraction ranking after its whole millisecond",
+      store: [
+        insight("tie-z", [tag("l0")], 0, "2026-06-09T13:00:00.000Z"),
+        insight("sub-ms", [tag("l100")], 0, "2026-06-09T13:00:00.0009Z"),
+      ],
+      expected: ["sub-ms", "tie-z"],
+    },
+    {
+      order: "a fraction past .999 carrying into the next second",
+      store: [
+        insight("c-999", [tag("l0")], 0, "2026-06-09T13:00:00.999Z"),
+        insight("a-9999", [tag("l0")], 0, "2026-06-09T13:00:00.9999Z"),
+        insight("b-next", [tag("l100")], 0, "2026-06-09T13:00:01.000Z"),
+      ],
+      expected: ["b-next", "a-9999", "c-999"],
+    },
+    {
+      order: "equal instants spelled with different fraction lengths tying by id",
+      store: [
+        insight("a-long", [tag("l0")], 0, "2026-06-09T13:00:00.00010Z"),
+        insight("b-short", [tag("l100")], 0, "2026-06-09T13:00:00.0001Z"),
+      ],
+      expected: ["b-short", "a-long"],
+    },
+    {
+      order: "a longer fraction that shares a zero with a shorter one ranking after it",
+      store: [
+        insight("b-shorter", [tag("l100")], 0, "2026-06-09T13:00:00.0001Z"),
+        insight("a-longer", [tag("l0")], 0, "2026-06-09T13:00:00.000101Z"),
+      ],
+      expected: ["a-longer", "b-shorter"],
+    },
+    {
+      order: "two fractions that differ only where a number loses precision",
+      store: [
+        insight("a-later", [tag("l0")], 0, "2026-06-09T13:00:00.0000000002Z"),
+        insight("b-earlier", [tag("l100")], 0, "2026-06-09T13:00:00.0000000001Z"),
+      ],
+      expected: ["a-later", "b-earlier"],
+    },
+  ])("orders $order across batches like the list", async ({ store, expected }) => {
+    const ctx = await composeMissionContext(clientsFor(insightsRoute(store), manyLabels(101)), "m1");
+
+    expect(ids(ctx)).toEqual(expected);
+  });
+
+  it("sorts a spelling it cannot read last when batches merge, where the list compares its raw text first", async () => {
+    const store = [
+      insight("compact", [tag("l100")], 0, "2026-06-09T183000+0530"),
+      insight("tie-z", [tag("l0")], 0, "2026-06-09T13:00:00.000Z"),
+    ];
+    const route = insightsRoute(store);
+
+    const ctx = await composeMissionContext(clientsFor(route, manyLabels(101)), "m1");
+
+    // The known gap of a merge across batches; one batch keeps the list's order (see the table above).
+    expect(ids(ctx)).toEqual(["tie-z", "compact"]);
   });
 
   it("puts the batch limit on the wire only when one is given", async () => {

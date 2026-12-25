@@ -34,18 +34,45 @@ function buildRelevanceTags(mission: Mission): string[] {
   return [...tags];
 }
 
-// ponytail: Date.parse keeps whole milliseconds and the server writes millisecond ISO timestamps, so the
-// two orders agree here; mirror the route's SQL normalization if a finer-grained writer ever appears.
-function instant(timestamp: string): number {
-  const parsed = Date.parse(timestamp);
-  return Number.isNaN(parsed) ? -Infinity : parsed;
+/**
+ * The Insights list's instant key for one timestamp: the same text the list sorts by. A millisecond
+ * spelling gives its UTC ISO text; a finer fraction moves into the next millisecond slot with the digits
+ * beyond it pair-encoded (`1d`) ahead of a `0`, so plain text order is instant order at any fraction
+ * length. This is the API's `normalizeTimestampBound` with `Date.parse` in place of SQLite's parser:
+ * a spelling `Date.parse` cannot read (a compact offset, say) has no key and sorts last, where the list
+ * compares its raw text. ponytail: share the list's key through @orcy/shared to close that gap.
+ */
+function instantKey(timestamp: string): string | null {
+  const epochMs = Date.parse(timestamp);
+  if (Number.isNaN(epochMs)) return null;
+  const iso = new Date(epochMs).toISOString();
+  const dot = timestamp.indexOf(".");
+  if (dot < 0) return iso;
+  const isDigit = (at: number) => timestamp.charCodeAt(at) >= 48 && timestamp.charCodeAt(at) <= 57;
+  let end = dot + 1;
+  while (end < timestamp.length && isDigit(end)) end++;
+  let extraEnd = end;
+  while (extraEnd > dot + 4 && timestamp.charCodeAt(extraEnd - 1) === 48) extraEnd--;
+  const extra = timestamp.slice(dot + 4, extraEnd);
+  if (extra === "") return iso;
+  const milliseconds = iso.slice(-4, -1);
+  const encoded = [...extra].map((digit) => `1${digit}`).join("");
+  if (milliseconds === "999") {
+    const nextSecond = new Date(epochMs - 999 + 1000).toISOString().slice(0, -5);
+    return `${nextSecond}.000${encoded}0Z`;
+  }
+  return `${iso.slice(0, -5)}.${String(Number(milliseconds) + 1).padStart(3, "0")}${encoded}0Z`;
 }
 
-/** The Insights list's order: `promotedAt` descending, then `id` descending by binary comparison. */
+/** The Insights list's order: instant key descending as text (no key last), then `id` descending by binary comparison. */
 function newestFirst(a: ProjectInsight, b: ProjectInsight): number {
-  const aInstant = instant(a.promotedAt);
-  const bInstant = instant(b.promotedAt);
-  if (aInstant !== bInstant) return bInstant - aInstant;
+  const aKey = instantKey(a.promotedAt);
+  const bKey = instantKey(b.promotedAt);
+  if (aKey !== bKey) {
+    if (aKey === null) return 1;
+    if (bKey === null) return -1;
+    return aKey < bKey ? 1 : -1;
+  }
   return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
 }
 
@@ -79,6 +106,10 @@ async function fetchProjectInsights(
     }
   }
   const status = failed === 0 ? undefined : failed === batches ? "failed" : "partial";
+  if (batches === 1 && failed === 0) {
+    // One batch already arrives in the list's own order, whatever spelling its timestamps carry.
+    return { items: [...merged.values()] };
+  }
   return {
     items: [...merged.values()].sort(newestFirst).slice(0, PROJECT_INSIGHTS_LIMIT),
     ...(status && { status }),
