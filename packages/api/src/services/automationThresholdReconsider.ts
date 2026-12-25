@@ -237,6 +237,19 @@ function logFailures(failures: WaitFailure[], level: "error" | "warn", message: 
   );
 }
 
+/**
+ * Number of parked waits inspected before yielding to the event loop's
+ * macrotask queue. On better-sqlite3 each idle wait takes ~0.25–0.30 ms, so
+ * 25 waits keeps each contiguous synchronous slice under ~10 ms while adding
+ * minimal yield overhead on large backlogs.
+ */
+const RECONSIDER_CHUNK_SIZE = 25;
+
+/** Yields once to the macrotask queue so timers, requests, and edits can run between chunks. */
+function yieldToEventLoop(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
 async function runPass(nowMs: number): Promise<PassReport> {
   const pass: PassState = {
     report: { attempted: 0, executed: 0, failed: 0 },
@@ -248,7 +261,16 @@ async function runPass(nowMs: number): Promise<PassReport> {
   // while the pass runs, a requeued wait included, is left for the next pass.
   const waits = [...parked];
   const requeued: Array<[key: string, entry: ParkedThreshold]> = [];
+  let inspectedInChunk = 0;
   for (const [key, entry] of waits) {
+    if (inspectedInChunk >= RECONSIDER_CHUNK_SIZE) {
+      inspectedInChunk = 0;
+      await yieldToEventLoop();
+      // Timers, requests, and edits may have committed while yielded; drop
+      // cached rules so the next chunk reads fresh rule state and eligibility.
+      pass.rules.clear();
+    }
+    inspectedInChunk++;
     const target = dueTarget(key, entry, nowMs, pass);
     if (!target) continue;
 
