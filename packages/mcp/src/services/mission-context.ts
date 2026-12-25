@@ -38,9 +38,10 @@ function buildRelevanceTags(mission: Mission): string[] {
  * The Insights list's instant key for one timestamp: the same text the list sorts by. A millisecond
  * spelling gives its UTC ISO text; a finer fraction moves into the next millisecond slot with the digits
  * beyond it pair-encoded (`1d`) ahead of a `0`, so plain text order is instant order at any fraction
- * length. This is the API's `normalizeTimestampBound` with `Date.parse` in place of SQLite's parser:
- * a spelling `Date.parse` cannot read (a compact offset, say) has no key and sorts last, where the list
- * compares its raw text. ponytail: share the list's key through @orcy/shared to close that gap.
+ * length. This is the API's `normalizeTimestampBound` with `Date.parse` in place of SQLite's parser.
+ * ponytail: a spelling `Date.parse` cannot read has no key and sorts last, which is also where SQLite
+ * puts a string its own parser rejects (a NULL key); what is left over is a spelling SQLite parses and
+ * `Date.parse` does not — share the list's key through @orcy/shared to close that (#1216).
  */
 function instantKey(timestamp: string): string | null {
   const epochMs = Date.parse(timestamp);

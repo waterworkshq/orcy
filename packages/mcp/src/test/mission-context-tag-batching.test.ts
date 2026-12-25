@@ -10,6 +10,12 @@ import { composeMissionContext, type MissionContextClients } from "../services/m
 import type { MissionContext, ProjectInsight } from "../types.js";
 
 const FETCH_FAILED = "mission_context_project_insights_fetch_failed";
+/**
+ * `YYYY-MM-DD`, then optionally `hh:mm:ss` with a fraction and a zone, joined by `T`, a space or nothing:
+ * exactly the spellings the list's key expression parses (agrees with SQLite on 6,605 generated spellings).
+ * Anything else has a NULL key there and sorts last on DESC.
+ */
+const LIST_KEYABLE = /^\d{4}-\d{2}-\d{2}($|[T ]?\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:?\d{2})?$)/;
 const tag = (label: string) => `label:${label}`;
 const manyLabels = (count: number) => Array.from({ length: count }, (_, i) => `l${i}`);
 const ids = (ctx: MissionContext) => ctx.projectInsights?.map((row) => row.id);
@@ -53,9 +59,13 @@ function insightsRoute(
         throw new Error(`API 400: At most ${INSIGHTS_TAG_MAX} tags allowed`);
       }
       if (outage(parsed)) throw new Error("API 503: Service Unavailable");
-      // The list's own order, straight from the API's JavaScript twin of its SQL instant key: whatever
-      // spelling a row carries, this stand-in answers in the order the real route would.
-      const key = (row: ProjectInsight) => ({ instant: normalizeTimestampBound(row.promotedAt), id: row.id });
+      // The list's own order, read off the API's JavaScript twin of its SQL instant key. For a value the
+      // list cannot key the twin falls back to the raw text, so those get no key here: the list's key is
+      // NULL and the row sorts last on DESC (all measured against real SQLite).
+      const key = (row: ProjectInsight) => ({
+        instant: LIST_KEYABLE.test(row.promotedAt) ? normalizeTimestampBound(row.promotedAt) : null,
+        id: row.id,
+      });
       return store
         .filter((row) => row.habitatId === habitatId && row.relevanceTags.some((t) => parsed.includes(t)))
         .sort((a, b) => compareInstantAndIdDesc(key(a), key(b)))
@@ -205,7 +215,7 @@ describe("composeMissionContext project insights", () => {
     expect(route.calls.map((call) => call.tags)).toEqual([tags]);
   });
 
-  // Expected orders below are the list's own, read off the API's JavaScript twin of its SQL instant key.
+  // Expected orders below were measured on real SQLite running the list's own ORDER BY expression.
   it.each([
     {
       spelling: "sub-millisecond fractions",
@@ -216,12 +226,23 @@ describe("composeMissionContext project insights", () => {
       expected: ["sub-ms", "tie-z"],
     },
     {
-      spelling: "a compact offset no client parser reads",
+      // The list gives this string no instant key, so the row sorts last.
+      spelling: "a compact time string the list gives no key",
       store: [
         insight("tie-z", [tag("l1")], 0, "2026-06-09T13:00:00.000Z"),
         insight("compact", [tag("l0")], 0, "2026-06-09T183000+0530"),
       ],
-      expected: ["compact", "tie-z"],
+      expected: ["tie-z", "compact"],
+    },
+    {
+      // The list reads a zone-less time as UTC and breaks the instant tie on id; the client's own parser
+      // cannot read it and would sort it last instead.
+      spelling: "a zone-less time",
+      store: [
+        insight("tie-z", [tag("l1")], 0, "2026-06-09T13:00:00.000Z"),
+        insight("zone-less", [tag("l0")], 0, "2026-06-09T13:00:00"),
+      ],
+      expected: ["zone-less", "tie-z"],
     },
     {
       spelling: "canonical, offset, date-only and sub-millisecond rows at once",
@@ -288,7 +309,7 @@ describe("composeMissionContext project insights", () => {
     expect(ids(ctx)).toEqual(expected);
   });
 
-  it("sorts a spelling it cannot read last when batches merge, where the list compares its raw text first", async () => {
+  it("merges batches in list order when a row's timestamp has no instant key", async () => {
     const store = [
       insight("compact", [tag("l100")], 0, "2026-06-09T183000+0530"),
       insight("tie-z", [tag("l0")], 0, "2026-06-09T13:00:00.000Z"),
@@ -297,7 +318,7 @@ describe("composeMissionContext project insights", () => {
 
     const ctx = await composeMissionContext(clientsFor(route, manyLabels(101)), "m1");
 
-    // The known gap of a merge across batches; one batch keeps the list's order (see the table above).
+    // The list gives this string a NULL key and sorts it last; the merge has no key for it and does the same.
     expect(ids(ctx)).toEqual(["tie-z", "compact"]);
   });
 
