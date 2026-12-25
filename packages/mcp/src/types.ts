@@ -60,6 +60,8 @@ export interface MissionContext {
   blocking: Mission[];
   pulse?: PulseDigest;
   projectInsights?: ProjectInsight[];
+  /** Omitted when every Insights read succeeded, including when nothing matched. */
+  projectInsightsStatus?: "partial" | "failed";
   skill?: { content: string; signalCount: number; avgStrength: number };
 }
 

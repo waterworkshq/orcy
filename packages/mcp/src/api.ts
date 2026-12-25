@@ -780,8 +780,13 @@ export class KanbanApiClient
     await this.request<void>("DELETE", `/api/habitats/${habitatId}/insights/${insightId}`);
   }
 
-  async getRelevantInsights(habitatId: string, tags: string[]): Promise<ProjectInsight[]> {
+  async getRelevantInsights(
+    habitatId: string,
+    tags: string[],
+    limit?: number,
+  ): Promise<ProjectInsight[]> {
     const params = new URLSearchParams({ tags: tags.join(",") });
+    if (limit !== undefined) params.set("limit", String(limit));
     const query = params.toString();
     const result = await this.request<{ items: ProjectInsight[]; total: number }>(
       "GET",

@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { SIGNAL_TYPES } from "@orcy/shared";
+import { INSIGHTS_TAG_MAX, SIGNAL_TYPES } from "@orcy/shared";
 import * as insightRepo from "../repositories/insight.js";
 import * as pulseRepo from "../repositories/pulse.js";
 import * as missionRepo from "../repositories/mission.js";
@@ -123,10 +123,10 @@ export async function insightsRoutes(fastify: FastifyInstance): Promise<void> {
             fieldErrors: { tags: ["At least one non-blank tag is required"] },
           });
         }
-        if (tags.length > 100) {
+        if (tags.length > INSIGHTS_TAG_MAX) {
           throw badRequest("Validation failed", {
             formErrors: [],
-            fieldErrors: { tags: ["At most 100 tags allowed"] },
+            fieldErrors: { tags: [`At most ${INSIGHTS_TAG_MAX} tags allowed`] },
           });
         }
         const result = insightRepo.getRelevantInsights(
