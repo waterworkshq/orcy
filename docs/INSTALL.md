@@ -183,6 +183,28 @@ components without the API. Packages and other applied steps stay in place.
 If the update reports the service failure, resolve the manager error and run
 `orcy-install service install` again.
 
+When the managed API service is already running, `orcy-install update` replaces
+the installed runtime but does not restart the running process automatically.
+The update output reports whether a new API process was activated or the
+previous process is still running the old version, and prints the platform
+activation command when a restart or reload is needed. Stopped or unloaded
+services still start on update, and clean installs are unchanged.
+
+To activate the updated API after `orcy-install update`, run the command for
+your platform as the user account that owns the service (the update already
+rewrote the wrapper, unit file, and plist for the new version):
+
+- **Linux (systemd user unit `orcy-api`, `~/.config/systemd/user/orcy-api.service`):**
+  ```bash
+  systemctl --user restart orcy-api
+  ```
+- **macOS (launchd label `ai.orcy.api`, `~/Library/LaunchAgents/ai.orcy.api.plist`):**
+  unload the already-loaded job and bootstrap it again:
+  ```bash
+  launchctl bootout gui/$(id -u)/ai.orcy.api
+  launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/ai.orcy.api.plist
+  ```
+
 On macOS, launchd runs the installed wrapper at
 `~/.orcy/bin/orcy-api-wrapper`. The wrapper uses the Node executable that ran
 the installer and starts the API from `~/.orcy` so it can load the installed
