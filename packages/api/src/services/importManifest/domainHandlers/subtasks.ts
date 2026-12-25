@@ -223,7 +223,10 @@ export function prepareSubtasks(
       title: s.title,
       order: s.order,
       completed: s.completed,
-      assigneeId: s.assigneeId,
+      // Portable-assignee policy: an artifact's assignee names a source-local
+      // agent and the import has no actor mapping, so every imported subtask
+      // starts unassigned instead of dangling or naming an unrelated agent.
+      assigneeId: null,
     };
   });
   return { subtasks };
