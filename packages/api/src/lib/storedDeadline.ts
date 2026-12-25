@@ -52,11 +52,15 @@ export function storedDeadlineEpochMs(value: string): number | null {
 
 /** `julianday` of a stored deadline, NULL when it is not a timestamp. SQLite's date parser reads only `±HH:MM` offsets, so a compact `±HHMM` suffix, which the import routes persist verbatim, gets its colon back before parsing. */
 export function storedDeadlineJulianday(column: Column) {
-  return sql`julianday(
+  return sql`CASE
+    WHEN lower(CASE WHEN instr(${column}, char(0)) = 0 THEN ${column} ELSE substr(${column}, 1, instr(${column}, char(0)) - 1) END) IN ('now', 'subsec', 'subsecond')
+    THEN NULL
+    ELSE julianday(
     CASE
       WHEN substr(${column}, -5, 1) IN ('+', '-') AND substr(${column}, -4) NOT GLOB '*[^0-9]*'
       THEN substr(${column}, 1, length(${column}) - 2) || ':' || substr(${column}, -2)
       ELSE ${column}
     END
-  )`;
+  )
+  END`;
 }
