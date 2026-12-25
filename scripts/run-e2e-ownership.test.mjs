@@ -6,6 +6,30 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
+async function reapFixtureProcesses(root) {
+  for (let pass = 0; pass < 20; pass++) {
+    const entries = (await readdir('/proc')).filter((entry) => /^\d+$/.test(entry));
+    let killed = 0;
+    for (let i = 0; i < entries.length; i += 64) {
+      const batchKilled = await Promise.all(entries.slice(i, i + 64).map(async (entry) => {
+        const pid = Number(entry);
+        if (!Number.isInteger(pid) || pid <= 1) return 0;
+        try {
+          const environ = await readFile(`/proc/${pid}/environ`, 'utf8');
+          if (!environ.split('\0').includes(`FIXTURE=${root}`)) return 0;
+          process.kill(pid, 'SIGKILL');
+          return 1;
+        } catch {
+          return 0;
+        }
+      }));
+      killed += batchKilled.reduce((total, count) => total + count, 0);
+    }
+    if (!killed) return;
+    await delay(25);
+  }
+}
+
 // The copied runner only sees disposable commands and mocked HTTP; even its old
 // pkill implementation can invoke only the inert stub in this fixture.
 for (const scenario of ['build-failure', 'launch-failure', 'seed-failure', 'success', 'test-failure', 'cleanup-failure-test', 'cleanup-failure-success', 'cleanup-failure-interrupt', 'interrupt', 'ui-failure', 'cleanup-interrupt', 'api-ready-interrupt', 'ui-ready-interrupt', 'build-interrupt', 'build-parent-success', 'build-parent-failure', 'graceful-drain', 'grace-overflow', 'ipc-disconnect', 'ipc-send-failure', 'observer-hang', 'observer-error', 'interrupt-twice']) {
@@ -14,6 +38,8 @@ for (const scenario of ['build-failure', 'launch-failure', 'seed-failure', 'succ
     const bin = join(root, 'bin');
     await mkdir(bin);
     await mkdir(join(root, 'packages/ui'), { recursive: true });
+    await mkdir(join(root, 'home'));
+    await mkdir(join(root, 'tmp'));
     await copyFile(resolve('run-e2e.js'), join(root, 'run-e2e.js'));
     const executable = async (name, body) => writeFile(join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
     if (scenario === 'observer-error') await executable('ps', 'echo probe >> "$FIXTURE/observer-errors"; exit 1');
@@ -29,7 +55,7 @@ for (const scenario of ['build-failure', 'launch-failure', 'seed-failure', 'succ
     await writeFile(join(root, 'launcher.cjs'), `
       const { spawn } = require('child_process');
       const fs = require('fs');
-      const leaf = \`process.on('SIGTERM', () => { require('fs').writeFileSync(process.env.FIXTURE + '/' + process.argv[1] + '-term', String(Date.now())); if (['graceful-drain','grace-overflow','ipc-disconnect','ipc-send-failure'].includes(process.env.SCENARIO)) setTimeout(() => { require('fs').writeFileSync(process.env.FIXTURE + '/' + process.argv[1] + '-drained', 'yes'); process.exit(0); }, 850); }); require('fs').writeFileSync(process.env.FIXTURE + '/' + process.argv[1] + '-ready', 'yes'); setInterval(() => {}, 1000); setTimeout(() => process.exit(), 10000)\`;
+      const leaf = \`process.on('SIGTERM', () => { require('fs').writeFileSync(process.env.FIXTURE + '/' + process.argv[1] + '-term', String(Date.now())); if (['graceful-drain','grace-overflow','ipc-disconnect','ipc-send-failure'].includes(process.env.SCENARIO)) setTimeout(() => { require('fs').writeFileSync(process.env.FIXTURE + '/' + process.argv[1] + '-drained', 'yes'); process.exit(0); }, 850); }); require('fs').writeFileSync(process.env.FIXTURE + '/' + process.argv[1] + '-ready', 'yes'); setInterval(() => {}, 1000)\`;
       const child = spawn(process.execPath, ['-e', leaf, process.argv[2]], { stdio: 'ignore' });
       fs.writeFileSync(process.env.FIXTURE + '/' + process.argv[2], String(child.pid));
       process.on('exit', () => fs.writeFileSync(process.env.FIXTURE + '/' + process.argv[2] + '-exited', 'yes'));
@@ -50,7 +76,11 @@ for (const scenario of ['build-failure', 'launch-failure', 'seed-failure', 'succ
         cb({statusCode: 200, resume() {}}); }, 100);
       }; return req; };
     `);
-    const env = { ...process.env, FIXTURE: root, SCENARIO: scenario, REAL_NODE: process.execPath,
+    const inherited = { ...process.env };
+    for (const key of Object.keys(inherited)) {
+      if (key.startsWith('ORCY_') || key.startsWith('DB_')) delete inherited[key];
+    }
+    const env = { ...inherited, HOME: join(root, 'home'), TMPDIR: join(root, 'tmp'), FIXTURE: root, SCENARIO: scenario, REAL_NODE: process.execPath,
       PATH: `${bin}:${process.env.PATH}`, ORCY_E2E_SHUTDOWN_GRACE_MS: scenario === 'observer-hang' ? '350' : scenario === 'grace-overflow' ? '2147483648' : ['graceful-drain', 'ipc-disconnect', 'ipc-send-failure'].includes(scenario) ? '3000' : '1200', NODE_OPTIONS: `--require=${join(root, 'http.cjs')}` };
     const unrelated = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', 'vite'], { stdio: 'ignore' });
     const runner = spawn(process.execPath, [join(root, 'run-e2e.js')], { cwd: root, env, detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
@@ -61,10 +91,17 @@ for (const scenario of ['build-failure', 'launch-failure', 'seed-failure', 'succ
     const exit = new Promise((done, reject) => { runner.once('error', reject); runner.once('exit', (code, signal) => done({ code, signal })); });
     try {
       if (scenario.endsWith('ready-interrupt') || scenario === 'build-interrupt' || scenario.startsWith('build-parent-')) {
-        const marker = scenario.startsWith('build-') ? 'build-started' : 'health-held';
-        let found = false;
-        for (let i = 0; i < 100; i++) { try { await readFile(join(root, marker)); found = true; break; } catch { await delay(50); } }
-        assert.equal(found, true, `missing ${marker}`);
+        const markers = scenario.endsWith('ready-interrupt')
+          ? ['health-held', scenario === 'ui-ready-interrupt' ? 'ui-ready' : 'api-ready']
+          : [scenario.startsWith('build-') ? 'build-started' : 'health-held'];
+        const pending = new Set(markers);
+        for (let i = 0; i < 100 && pending.size; i++) {
+          for (const marker of pending) {
+            try { await readFile(join(root, marker)); pending.delete(marker); } catch {}
+          }
+          if (pending.size) await delay(50);
+        }
+        assert.deepEqual([...pending], [], `missing ${[...pending].join(', ')}`);
         if (scenario === 'build-interrupt') process.kill(-runner.pid, 'SIGINT'); else runner.kill('SIGINT');
         if (scenario.startsWith('build-parent-')) await writeFile(join(root, 'release-build'), 'yes');
       }
@@ -74,7 +111,11 @@ for (const scenario of ['build-failure', 'launch-failure', 'seed-failure', 'succ
         }
         runner.kill('SIGINT');
       }
-      const result = await exit;
+      let exitTimer;
+      const result = await Promise.race([
+        exit,
+        new Promise((_, reject) => { exitTimer = setTimeout(() => reject(new Error(`runner did not exit: ${scenario}`)), 12000); }),
+      ]).finally(() => clearTimeout(exitTimer));
       assert.equal(result.code, { 'build-failure': 1, 'launch-failure': 1, 'seed-failure': 1, success: 0, 'test-failure': 7, 'cleanup-failure-test': 7, 'cleanup-failure-success': 1, 'cleanup-failure-interrupt': 130, interrupt: 130, 'ui-failure': 1, 'cleanup-interrupt': 130, 'api-ready-interrupt': 130, 'ui-ready-interrupt': 130, 'build-interrupt': 130, 'build-parent-success': 130, 'build-parent-failure': 130, 'graceful-drain': 0, 'grace-overflow': 0, 'ipc-disconnect': 1, 'ipc-send-failure': 1, 'observer-hang': 0, 'observer-error': 0, 'interrupt-twice': 130 }[scenario]);
       if (scenario === 'interrupt-twice') assert.match(output, /Cleanup already in progress/);
       if (scenario === 'observer-error') {
@@ -134,6 +175,7 @@ for (const scenario of ['build-failure', 'launch-failure', 'seed-failure', 'succ
     } finally {
       runner.kill('SIGKILL');
       unrelated.kill('SIGKILL');
+      try { await reapFixtureProcesses(root); } catch {}
       await rm(root, { recursive: true, force: true });
     }
   });
