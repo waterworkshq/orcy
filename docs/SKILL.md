@@ -658,6 +658,8 @@ Output:
 }
 ```
 
+`projectInsights` holds up to five active project insights whose relevance tags match the Mission's labels, newest first. Labels are read in bounded batches, so a Mission with many labels still gets them. When some reads fail, the successful ones are returned with `"projectInsightsStatus": "partial"`; when every read fails, `projectInsights` is `[]` with `"projectInsightsStatus": "failed"`. The field is absent when nothing failed — an empty `projectInsights` without it means no insight matched.
+
 #### List Archived Missions
 
 List all archived missions on a habitat. Missions are archived after they are marked as 'done' to clear up the active habitat while retaining historical data and metrics.

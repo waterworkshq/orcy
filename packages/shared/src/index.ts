@@ -3,6 +3,7 @@ export { getOrcyConfig, getRemoteConfig, getAuthMode, resetConfig } from "./conf
 export type { OrcyConfig, OrcyRemoteConfig, AuthMode } from "./config.js";
 export { normalizeTaskId, normalizeMissionId, taskIdForUrl } from "./id.js";
 export { parseDurationWindow } from "./duration.js";
+export { INSIGHTS_TAG_MAX } from "./insightsLimits.js";
 export { stableStringify, stableHash } from "./stableHash.js";
 export { substituteTokens } from "./scheduleTokens.js";
 export {

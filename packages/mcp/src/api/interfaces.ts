@@ -751,7 +751,7 @@ export interface InsightClient {
   ): Promise<{ insight: ProjectInsight }>;
   getInsights(habitatId: string, options?: InsightListFilters): Promise<InsightListResponse>;
   deactivateInsight(habitatId: string, insightId: string): Promise<void>;
-  getRelevantInsights(habitatId: string, tags: string[]): Promise<ProjectInsight[]>;
+  getRelevantInsights(habitatId: string, tags: string[], limit?: number): Promise<ProjectInsight[]>;
 }
 
 export interface QualityClient {

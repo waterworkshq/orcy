@@ -101,7 +101,7 @@ describe("composeMissionContext", () => {
     ]);
 
     await composeMissionContext(clients, "m1");
-    expect(clients.insight.getRelevantInsights).toHaveBeenCalledWith("h1", ["label:alpha"]);
+    expect(clients.insight.getRelevantInsights).toHaveBeenCalledWith("h1", ["label:alpha"], 5);
   });
 
   it("normalizes mission id with feat- prefix stripped", async () => {

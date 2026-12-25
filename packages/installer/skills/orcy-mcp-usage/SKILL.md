@@ -255,6 +255,8 @@ Output:
 }
 ```
 
+`projectInsights` holds up to five active project insights whose relevance tags match the Mission's labels, newest first. Labels are read in bounded batches, so a Mission with many labels still gets them. When some reads fail, the successful ones are returned with `"projectInsightsStatus": "partial"`; when every read fails, `projectInsights` is `[]` with `"projectInsightsStatus": "failed"`. The field is absent when nothing failed — an empty `projectInsights` without it means no insight matched.
+
 ### Mission Comments
 
 ```
