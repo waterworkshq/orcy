@@ -8,16 +8,22 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 async function reapFixtureProcesses(root) {
   for (let pass = 0; pass < 20; pass++) {
+    const entries = (await readdir('/proc')).filter((entry) => /^\d+$/.test(entry));
     let killed = 0;
-    for (const entry of await readdir('/proc')) {
-      if (!/^\d+$/.test(entry)) continue;
-      try {
-        const environ = await readFile(`/proc/${entry}/environ`, 'utf8');
-        if (environ.split('\0').includes(`FIXTURE=${root}`)) {
-          process.kill(Number(entry), 'SIGKILL');
-          killed++;
+    for (let i = 0; i < entries.length; i += 64) {
+      const batchKilled = await Promise.all(entries.slice(i, i + 64).map(async (entry) => {
+        const pid = Number(entry);
+        if (!Number.isInteger(pid) || pid <= 1) return 0;
+        try {
+          const environ = await readFile(`/proc/${pid}/environ`, 'utf8');
+          if (!environ.split('\0').includes(`FIXTURE=${root}`)) return 0;
+          process.kill(pid, 'SIGKILL');
+          return 1;
+        } catch {
+          return 0;
         }
-      } catch {}
+      }));
+      killed += batchKilled.reduce((total, count) => total + count, 0);
     }
     if (!killed) return;
     await delay(25);
@@ -169,7 +175,7 @@ for (const scenario of ['build-failure', 'launch-failure', 'seed-failure', 'succ
     } finally {
       runner.kill('SIGKILL');
       unrelated.kill('SIGKILL');
-      await reapFixtureProcesses(root);
+      try { await reapFixtureProcesses(root); } catch {}
       await rm(root, { recursive: true, force: true });
     }
   });
