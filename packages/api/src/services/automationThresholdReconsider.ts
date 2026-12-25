@@ -250,6 +250,17 @@ function yieldToEventLoop(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve));
 }
 
+/**
+ * Drops successful and null cached rule reads after a yield so the next chunk
+ * observes committed edits, while keeping `readError` entries so a failing
+ * rule read stays capped at one retry per pass.
+ */
+function clearFreshRuleReads(rules: Map<string, RuleRead>): void {
+  for (const [ruleId, read] of rules) {
+    if (!(read && "readError" in read)) rules.delete(ruleId);
+  }
+}
+
 async function runPass(nowMs: number): Promise<PassReport> {
   const pass: PassState = {
     report: { attempted: 0, executed: 0, failed: 0 },
@@ -266,9 +277,7 @@ async function runPass(nowMs: number): Promise<PassReport> {
     if (inspectedInChunk >= RECONSIDER_CHUNK_SIZE) {
       inspectedInChunk = 0;
       await yieldToEventLoop();
-      // Timers, requests, and edits may have committed while yielded; drop
-      // cached rules so the next chunk reads fresh rule state and eligibility.
-      pass.rules.clear();
+      clearFreshRuleReads(pass.rules);
     }
     inspectedInChunk++;
     const target = dueTarget(key, entry, nowMs, pass);
@@ -331,6 +340,9 @@ async function runPass(nowMs: number): Promise<PassReport> {
     // The attempt yielded, and the rule may have been disabled, edited or
     // deleted meanwhile. Later waits read it again.
     pass.rules.clear();
+    // Force a macrotask yield before the next wait so consecutive due attempts
+    // cannot starve timers or requests.
+    inspectedInChunk = RECONSIDER_CHUNK_SIZE;
   }
   // A newer wait for the same rule and Task always wins. A requeued wait that
   // a newer occurrence superseded meanwhile is dropped by the next pass.

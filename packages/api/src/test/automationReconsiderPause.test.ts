@@ -24,6 +24,7 @@ import { createHabitat } from "../services/habitatService.js";
 const attempts = vi.hoisted(() => ({
   hold: null as Promise<void> | null,
   entered: null as (() => void) | null,
+  onAttempt: null as ((count: number) => void) | null,
   ids: [] as string[],
 }));
 vi.mock("../services/automationAttemptLifecycle.js", async (importOriginal) => {
@@ -32,6 +33,8 @@ vi.mock("../services/automationAttemptLifecycle.js", async (importOriginal) => {
     ...actual,
     attemptRuleRun: async (input: Parameters<typeof actual.attemptRuleRun>[0]) => {
       attempts.ids.push(String(input.trigger.triggerEventId));
+      const onAttempt = attempts.onAttempt;
+      if (onAttempt) onAttempt(attempts.ids.length);
       const entered = attempts.entered;
       attempts.entered = null;
       if (entered) entered();
@@ -39,6 +42,19 @@ vi.mock("../services/automationAttemptLifecycle.js", async (importOriginal) => {
       attempts.hold = null;
       if (hold) await hold;
       return actual.attemptRuleRun(input);
+    },
+  };
+});
+
+const ruleReads = vi.hoisted(() => ({ failAll: false, calls: 0 }));
+vi.mock("../repositories/automationRule.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../repositories/automationRule.js")>();
+  return {
+    ...actual,
+    getAutomationRuleById: (id: string) => {
+      ruleReads.calls += 1;
+      if (ruleReads.failAll) throw new Error("injected: Rule read failed");
+      return actual.getAutomationRuleById(id);
     },
   };
 });
@@ -80,8 +96,11 @@ beforeEach(async () => {
   clearParkedOverdueThresholds();
   attempts.hold = null;
   attempts.entered = null;
+  attempts.onAttempt = null;
   attempts.ids.length = 0;
   reads.failTaskId = null;
+  ruleReads.failAll = false;
+  ruleReads.calls = 0;
   const { habitat, columns } = createHabitat({ name: "Pause bound", defaultColumns: true });
   owner = { habitatId: habitat.id, columnId: columns[0].id };
 });
@@ -155,6 +174,45 @@ describe("overdue threshold reconsideration pause bound", () => {
     expect(events).toEqual(["timer-fired", "pass-done"]);
   });
 
+  it("yields to the event loop between consecutive due attempts", { timeout: 20_000 }, async () => {
+    const rule = overdueRule(OVERDUE_BY_60);
+    seedParked(rule, 5, DUE_DEADLINE);
+    const events: string[] = [];
+
+    const prevKill = process.env.ORCY_AUTOMATION_EXECUTE_ACTIONS;
+    process.env.ORCY_AUTOMATION_EXECUTE_ACTIONS = "false";
+    try {
+      const timerPromise = new Promise<void>((resolve) => {
+        setImmediate(() => {
+          events.push("timer-fired");
+          resolve();
+        });
+      });
+      const passPromise = reconsiderDueOverdueThresholds(NOW_MS).then((report) => {
+        events.push("pass-done");
+        return report;
+      });
+
+      const [report] = await Promise.all([passPromise, timerPromise]);
+      expect(report).toEqual({ attempted: 5, executed: 0, failed: 0 });
+      expect(events).toEqual(["timer-fired", "pass-done"]);
+    } finally {
+      if (prevKill === undefined) delete process.env.ORCY_AUTOMATION_EXECUTE_ACTIONS;
+      else process.env.ORCY_AUTOMATION_EXECUTE_ACTIONS = prevKill;
+    }
+  });
+
+  it("preserves the per-pass rule read-error retry guard across chunk yields", { timeout: 20_000 }, async () => {
+    const rule = overdueRule(OVERDUE_BY_60);
+    seedParked(rule, CHUNK_OVERFLOW_COUNT);
+    ruleReads.failAll = true;
+    ruleReads.calls = 0;
+
+    const report = await reconsiderDueOverdueThresholds(NOW_MS);
+    expect(report).toEqual({ attempted: 0, executed: 0, failed: CHUNK_OVERFLOW_COUNT });
+    expect(ruleReads.calls).toBe(2);
+  });
+
   it("recognizes a rule edit made during a yield for not-yet-processed waits", { timeout: 20_000 }, async () => {
     const rule = overdueRule(OVERDUE_BY_60);
     const items = seedParked(rule, CHUNK_OVERFLOW_COUNT);
@@ -182,10 +240,11 @@ describe("overdue threshold reconsideration pause bound", () => {
     const doneTask = items[items.length - 1];
     const movedMission = items[items.length - 2];
 
-    setImmediate(() => {
+    attempts.onAttempt = (count) => {
+      if (count !== 1) return;
       getDb().update(tasks).set({ status: "done" }).where(eq(tasks.id, doneTask.taskId)).run();
       updateMission(movedMission.missionId, { dueAt: new Date(NOW_MS + 60 * MINUTE).toISOString() });
-    });
+    };
 
     const report = await reconsiderDueOverdueThresholds(NOW_MS);
     expect(report).toEqual({ attempted: CHUNK_OVERFLOW_COUNT - 2, executed: CHUNK_OVERFLOW_COUNT - 2, failed: 0 });
@@ -296,12 +355,13 @@ describe("rule disable during yield", () => {
     const rule = overdueRule(OVERDUE_BY_60);
     seedParked(rule, CHUNK_OVERFLOW_COUNT, DUE_DEADLINE);
 
-    setImmediate(() => {
-      setRuleEnabled(rule.id, false);
-    });
+    // Gate the disable on the 1st attempt deterministically instead of racing setImmediate.
+    attempts.onAttempt = (count) => {
+      if (count === 1) setRuleEnabled(rule.id, false);
+    };
 
     const report = await reconsiderDueOverdueThresholds(NOW_MS);
-    expect(report).toEqual({ attempted: 25, executed: 25, failed: 0 });
-    expect(attempts.ids).toHaveLength(25);
+    expect(report).toEqual({ attempted: 1, executed: 1, failed: 0 });
+    expect(attempts.ids).toHaveLength(1);
   });
 });
