@@ -1,5 +1,7 @@
+import { getDb } from "../db/index.js";
 import * as deliveryRepo from "../repositories/notificationDelivery.js";
 import * as eventRepo from "../repositories/notificationEvent.js";
+import { cancelNonTerminalUnitsForDelivery } from "../repositories/notificationChannelState.js";
 import * as retentionRepo from "../repositories/notificationRetentionPolicy.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import type {
@@ -120,7 +122,11 @@ function clearHabitat(habitatId: string): ClearanceResult {
   return { habitatId, cleared, errors };
 }
 
-/** Force-clears deliveries in the admitted Habitat regardless of retention policy. */
+/**
+ * Force-clears deliveries in the admitted Habitat regardless of retention
+ * policy. An admin clear is a terminal cancellation: each transition settles
+ * the delivery's non-terminal channel work in the same transaction.
+ */
 export function adminClearDeliveries(habitatId: string, deliveryIds: string[]): ClearanceResult {
   const errors: string[] = [];
   let cleared = 0;
@@ -158,6 +164,9 @@ export function adminClearDeliveries(habitatId: string, deliveryIds: string[]): 
  *  - The history summary is written AFTER the transition. The transition is
  *    already committed by then, so a failed summary write cannot un-commit
  *    it: the transition still counts and the failure is still reported.
+ *
+ * Only the admin clear settles channel work (see {@link clearWithChannelWork});
+ * the retention sweep keeps transitioning the delivery alone.
  */
 function processClearance(
   delivery: NotificationDelivery,
@@ -179,13 +188,13 @@ function processClearance(
     return { transitioned: false, error: err instanceof Error ? err.message : String(err) };
   }
 
-  if (kind !== "admin" && !delivery.clearAfter) return { transitioned: false };
-  if (!deliveryRepo.transitionDeliveryToCleared(
-    delivery.id,
-    habitatId,
-    kind !== "admin" && delivery.clearAfter ? { clearAfter: delivery.clearAfter, status: kind } : undefined,
-  )) {
-    return { transitioned: false };
+  if (kind === "admin") {
+    if (!clearWithChannelWork(delivery.id, habitatId)) return { transitioned: false };
+  } else {
+    if (!delivery.clearAfter) return { transitioned: false };
+    if (!deliveryRepo.transitionDeliveryToCleared(delivery.id, habitatId, { clearAfter: delivery.clearAfter, status: kind })) {
+      return { transitioned: false };
+    }
   }
 
   const adminHabitatId = kind === "admin" ? habitatId : undefined;
@@ -205,4 +214,24 @@ function processClearance(
   }
 
   return { transitioned: true };
+}
+
+/**
+ * The admin clear as one transaction: the terminal `cleared` transition and
+ * the cancellation of the delivery's non-terminal channel units and their
+ * unsettled attempts commit together. A failure in either rolls both back, so
+ * the delivery stays live for a retry and no clearance is ever left beside
+ * unfinished channel work.
+ *
+ * Returns true only when THIS call performed the transition — a repeat
+ * (already cleared) transitions nothing and so cancels nothing.
+ */
+function clearWithChannelWork(deliveryId: string, habitatId: string): boolean {
+  return getDb().transaction((tx) => {
+    const transitioned = deliveryRepo.transitionDeliveryToCleared(deliveryId, habitatId, undefined, tx);
+    if (transitioned) {
+      cancelNonTerminalUnitsForDelivery(deliveryId, new Date().toISOString(), tx, { habitatId });
+    }
+    return transitioned;
+  });
 }

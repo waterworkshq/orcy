@@ -452,15 +452,17 @@ export function clearDelivery(deliveryId: string): NotificationDelivery | null {
  * real transitions from it, never from a pre-read snapshot.
  *
  * Unlike {@link clearDelivery} (the recipient action) it does NOT cancel
- * non-terminal channel units: the admin path's channel-unit policy is
- * unresolved and stays outside this transition.
+ * non-terminal channel units: the retention sweep keeps that shape. Admin
+ * clearance settles the channel work around this transition, inside the
+ * `client` transaction it passes.
  */
 export function transitionDeliveryToCleared(
   deliveryId: string,
   habitatId: string,
   expectedClearance?: { clearAfter: string; status: "acknowledged" | "failed" },
+  client?: ReturnType<typeof getDb>,
 ): boolean {
-  const db = getDb();
+  const db = client ?? getDb();
   const now = new Date().toISOString();
 
   try {

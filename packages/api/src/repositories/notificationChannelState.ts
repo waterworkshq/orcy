@@ -63,6 +63,9 @@ export const NOTIFICATION_DISPOSITION_UNKNOWN_AFTER_LEASE =
   "outcome unknown after lease expiry";
 export const NOTIFICATION_DISPOSITION_CANCELLED =
   "cancelled by recipient action";
+/** Admin clearance writes its own attribution — never the recipient's. */
+export const NOTIFICATION_DISPOSITION_CANCELLED_BY_ADMIN =
+  "cancelled by admin clearance";
 
 export type NotificationUnitState =
   | "available"
@@ -471,13 +474,61 @@ export function terminalizeUnitForDisposition(
  * non-terminal unit of the delivery — authoritative, regardless of a live
  * lease (the owner's fenced outcome then writes nothing: state ≠ 'claimed').
  * Terminal units keep their evidence.
+ *
+ * Admin clearance passes `adminClear`: the same settle under its own
+ * attribution, with every statement pinned to the delivery↔habitat link.
  */
 export function cancelNonTerminalUnitsForDelivery(
   deliveryId: string,
   now: string,
   client?: NotificationStateDbClient,
+  adminClear?: { habitatId: string },
 ): number {
   const db = client ?? getDb();
+  if (adminClear !== undefined) {
+    const pinned = sql`EXISTS (
+      SELECT 1 FROM notification_deliveries d
+      WHERE d.id = delivery_id AND d.habitat_id = ${adminClear.habitatId}
+    )`;
+    // Counted through the same client and predicate as the UPDATE below:
+    // sql.js reports no change count, and this is what it would have been.
+    const matchingBefore = db
+      .select({ id: notificationDeliveryChannelStates.id })
+      .from(notificationDeliveryChannelStates)
+      .where(
+        and(
+          eq(notificationDeliveryChannelStates.deliveryId, deliveryId),
+          sql`${notificationDeliveryChannelStates.state} IN ('available', 'cooldown', 'claimed')`,
+          pinned,
+        ),
+      )
+      .all().length;
+    const result = db.run(sql`
+      UPDATE notification_delivery_channel_states
+      SET state = 'cancelled',
+          disposition = ${NOTIFICATION_DISPOSITION_CANCELLED_BY_ADMIN},
+          lease_owner = NULL,
+          lease_fence = NULL,
+          lease_expires_at = NULL,
+          updated_at = ${now}
+      WHERE delivery_id = ${deliveryId}
+        AND state IN ('available', 'cooldown', 'claimed')
+        AND ${pinned}
+    `);
+    // The unsettled attempts resolve with the same attribution: the send may
+    // be in flight, so this is a reconciliation record, never a send failure.
+    db.run(sql`
+      UPDATE notification_delivery_attempts
+      SET status = 'failed',
+          error = ${NOTIFICATION_DISPOSITION_CANCELLED_BY_ADMIN},
+          finished_at = ${now}
+      WHERE delivery_id = ${deliveryId}
+        AND status = 'pending'
+        AND ${pinned}
+    `);
+    const changed = (result as { changes?: number } | undefined)?.changes;
+    return typeof changed === "number" ? changed : matchingBefore;
+  }
   const result = db.run(sql`
     UPDATE notification_delivery_channel_states
     SET state = 'cancelled',
