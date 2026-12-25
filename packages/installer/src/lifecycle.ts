@@ -56,7 +56,7 @@ function tryInstallService(ctx: InstallContext, phase: "migration" | "update"): 
   }
 }
 
-type LegacyMigrationOutcome = "not-needed" | "migrated" | "service-failed";
+type LegacyMigrationOutcome = "not-needed" | "migrated" | "migrated-service" | "service-failed";
 
 export async function migrateLegacyInstallation(ctx: InstallContext): Promise<boolean> {
   return (await migrateLegacyInstallationWithOutcome(ctx)) !== "not-needed";
@@ -263,7 +263,7 @@ async function migrateLegacyInstallationWithOutcome(ctx: InstallContext): Promis
     return "service-failed";
   }
   console.log("    Migration complete.\n");
-  return "migrated";
+  return shouldInstallService ? "migrated-service" : "migrated";
 }
 
 function inspectJournal(file: string, recovery: string): fs.Stats | undefined {
@@ -337,8 +337,10 @@ function reportIncompleteServiceUpdate(): false {
 const UPDATE_SERVICE_UNIT = "orcy-api";
 const UPDATE_LAUNCHD_LABEL = "ai.orcy.api";
 
+type LinuxServiceState = "active" | "inactive" | "unknown";
+
 type UpdateServiceActivation =
-  | { platform: "linux"; alreadyActive: boolean }
+  | { platform: "linux"; state: LinuxServiceState; replay: boolean }
   | { platform: "darwin"; alreadyActive: false; plistPath: string }
   | {
       platform: "darwin";
@@ -349,22 +351,33 @@ type UpdateServiceActivation =
     }
   | { platform: "other" };
 
+function readLinuxServiceState(): LinuxServiceState {
+  try {
+    const state = execSync(`systemctl --user is-active ${UPDATE_SERVICE_UNIT}`, {
+      encoding: "utf-8",
+    }).trim();
+    if (state === "active") return "active";
+    if (state === "inactive" || state === "failed") return "inactive";
+    return "unknown";
+  } catch (error) {
+    const failure = error as { stdout?: string | Buffer };
+    const state = String(failure.stdout ?? "").trim();
+    return state === "inactive" || state === "failed" ? "inactive" : "unknown";
+  }
+}
+
 /**
  * Observe whether the managed API is already running before an update replays
  * service installation. systemd's `enable --now` and launchd's loaded-job
  * guard leave an existing process alone, so the update must report that state
  * truthfully instead of claiming a new process was activated.
  */
-function probeUpdateServiceActivation(ctx: InstallContext): UpdateServiceActivation {
+function probeUpdateServiceActivation(
+  ctx: InstallContext,
+  replay: boolean,
+): UpdateServiceActivation {
   if (ctx.platform === "linux") {
-    try {
-      const state = execSync(`systemctl --user is-active ${UPDATE_SERVICE_UNIT}`, {
-        encoding: "utf-8",
-      }).trim();
-      return { platform: "linux", alreadyActive: state === "active" };
-    } catch {
-      return { platform: "linux", alreadyActive: false };
-    }
+    return { platform: "linux", state: readLinuxServiceState(), replay };
   }
   if (ctx.platform === "darwin") {
     const plistPath = path.join(
@@ -394,16 +407,22 @@ function probeUpdateServiceActivation(ctx: InstallContext): UpdateServiceActivat
 
 function reportUpdateServiceActivation(activation: UpdateServiceActivation): void {
   if (activation.platform === "linux") {
-    if (activation.alreadyActive) {
+    if (activation.state === "active") {
       console.log(
         "    API service: previous orcy-api process is still running the old version; the update was not activated automatically.",
       );
       console.log("    To activate the updated API, restart the systemd user service:");
       console.log(`      systemctl --user restart ${UPDATE_SERVICE_UNIT}`);
-    } else {
+    } else if (activation.state === "inactive" && activation.replay) {
       console.log(
         "    API service: systemd started a new orcy-api process with the updated version.",
       );
+    } else {
+      console.log(
+        "    API service: could not confirm that systemd activated a new orcy-api process with the updated version.",
+      );
+      console.log("    To ensure the updated API is active, restart the systemd user service:");
+      console.log(`      systemctl --user restart ${UPDATE_SERVICE_UNIT}`);
     }
     return;
   }
@@ -430,7 +449,9 @@ async function updateInstallation(ctx: InstallContext): Promise<boolean> {
   // record() routes to any journal on disk. Resolve it before reconciliation
   // or runtime changes can touch either install ledger.
   resolveJournalBeforeUpdate();
-  let serviceFailed = (await migrateLegacyInstallationWithOutcome(ctx)) === "service-failed";
+  const migration = await migrateLegacyInstallationWithOutcome(ctx);
+  let serviceFailed = migration === "service-failed";
+  const migrationInstalledService = migration === "migrated-service";
 
   // G11: reconcile a v1 (or versionless) manifest to v2 before replaying. Update
   // runs non-interactively, so reconcile auto-applies (it only dedups/rewrites
@@ -460,7 +481,7 @@ async function updateInstallation(ctx: InstallContext): Promise<boolean> {
     // Recorded replay is the final service attempt. If it succeeds, an earlier
     // failure during migration no longer means that the service is down.
     if (components.includes("api") && intent.apiConfig?.autostart) {
-      activation = probeUpdateServiceActivation(ctx);
+      activation = probeUpdateServiceActivation(ctx, true);
       serviceFailed = !tryInstallService(ctx, "update");
       if (serviceFailed) activation = undefined;
     }
@@ -516,6 +537,9 @@ async function updateInstallation(ctx: InstallContext): Promise<boolean> {
   }
 
   if (serviceFailed) return reportIncompleteServiceUpdate();
+  if (!activation && migrationInstalledService) {
+    activation = probeUpdateServiceActivation(ctx, false);
+  }
   if (activation) reportUpdateServiceActivation(activation);
   console.log("    Update complete");
   return true;

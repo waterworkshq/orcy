@@ -10,6 +10,15 @@ const env = vi.hoisted(() => ({
   loaded: false,
   printState: "running",
   restartCount: 0,
+  linuxProbe: "auto" as
+    | "auto"
+    | "active"
+    | "inactive"
+    | "failed"
+    | "activating"
+    | "reloading"
+    | "unknown"
+    | "probe-error",
 }));
 
 vi.mock("../src/context.js", async () => {
@@ -31,7 +40,7 @@ vi.mock("../src/context.js", async () => {
 });
 
 import "./helpers/setup.js";
-import { execLog, setExecHook, tempHome } from "./helpers/setup.js";
+import { createPatchFile, execLog, orcyHome, setExecHook, tempHome } from "./helpers/setup.js";
 import { wizard } from "../src/wizard.js";
 import { updateInstall } from "../src/lifecycle.js";
 import { getContext } from "../src/context.js";
@@ -41,8 +50,21 @@ let lines: string[];
 function installServiceManagerDouble(): void {
   setExecHook((cmd) => {
     if (cmd === "systemctl --user is-active orcy-api") {
+      if (env.linuxProbe === "probe-error") {
+        throw Object.assign(new Error("Failed to connect to bus"), {
+          status: 1,
+          stderr: "Failed to connect to bus",
+        });
+      }
+      if (env.linuxProbe === "inactive" || env.linuxProbe === "failed") {
+        throw Object.assign(new Error(env.linuxProbe), {
+          status: 3,
+          stdout: `${env.linuxProbe}\n`,
+        });
+      }
+      if (env.linuxProbe !== "auto") return `${env.linuxProbe}\n`;
       if (env.running) return "active\n";
-      throw Object.assign(new Error("inactive"), { status: 3 });
+      throw Object.assign(new Error("inactive"), { status: 3, stdout: "inactive\n" });
     }
     if (cmd === "systemctl --user enable --now orcy-api") {
       env.running = true;
@@ -111,6 +133,7 @@ beforeEach(() => {
   env.loaded = false;
   env.printState = "running";
   env.restartCount = 0;
+  env.linuxProbe = "auto";
   lines = [];
   const capture = (...args: unknown[]) => void lines.push(args.map(String).join(" "));
   for (const level of ["log", "warn", "error"] as const) {
@@ -121,6 +144,7 @@ beforeEach(() => {
 
 afterEach(() => {
   fs.rmSync(path.join(tempHome(), ".orcy-install.lock"), { force: true });
+  fs.rmSync(path.join(tempHome(), ".kanban"), { recursive: true, force: true });
   setExecHook(null);
   vi.restoreAllMocks();
 });
@@ -150,24 +174,82 @@ describe("update activation reporting for the managed API service", () => {
     expect(output()).toContain("    Update complete");
   });
 
-  it("reports a newly started Linux process when the service was stopped", async () => {
+  it.each(["inactive", "failed"] as const)(
+    "reports a newly started Linux process when the service probe reports %s",
+    async (probe) => {
+      env.platform = "linux";
+      await seedManagedInstall();
+      env.running = false;
+      env.linuxProbe = probe;
+      const before = execLog().length;
+
+      const result = await updateInstall(getContext());
+
+      expect(result).toBe(true);
+      const commands = serviceCommandsSince(before);
+      expect(commands).toContain("systemctl --user daemon-reload");
+      expect(commands).toContain("systemctl --user enable --now orcy-api");
+      expect(commands).not.toContain("systemctl --user restart orcy-api");
+      expect(env.running).toBe(true);
+      const report = activationReport();
+      expect(report).toContain("systemd started a new orcy-api process");
+      expect(report).not.toContain("still running");
+      expect(report).not.toContain("systemctl --user restart");
+    },
+  );
+
+  it.each(["activating", "reloading", "unknown", "probe-error"] as const)(
+    "does not claim Linux activation when the probe reports %s",
+    async (probe) => {
+      env.platform = "linux";
+      await seedManagedInstall();
+      env.linuxProbe = probe;
+      const before = execLog().length;
+
+      const result = await updateInstall(getContext());
+
+      expect(result).toBe(true);
+      const report = activationReport();
+      expect(report).toContain("could not confirm that systemd activated a new orcy-api process");
+      expect(report).toContain("systemctl --user restart orcy-api");
+      expect(report).not.toContain("still running");
+      expect(report).not.toContain("systemd started a new");
+      const commands = serviceCommandsSince(before);
+      expect(commands.some((cmd) => /\b(restart|stop|kill|try-restart|reload-or-restart)\b/.test(cmd))).toBe(
+        false,
+      );
+      expect(env.restartCount).toBe(0);
+    },
+  );
+
+  it("reports activation when a no-intent legacy migration installed the service before replacing the runtime", async () => {
     env.platform = "linux";
-    await seedManagedInstall();
-    env.running = false;
+    fs.rmSync(orcyHome(), { recursive: true, force: true });
+    const legacyHome = path.join(tempHome(), ".kanban");
+    fs.rmSync(legacyHome, { recursive: true, force: true });
+    fs.mkdirSync(path.join(legacyHome, "bin"), { recursive: true });
+    const patch = createPatchFile("AGENTS.md");
+    fs.writeFileSync(
+      path.join(legacyHome, "install-manifest.json"),
+      JSON.stringify({
+        version: 1,
+        installedAt: "2024-01-01T00:00:00Z",
+        components: ["api"],
+        files: [{ path: patch, action: "fenced" }],
+      }),
+    );
     const before = execLog().length;
 
     const result = await updateInstall(getContext());
 
     expect(result).toBe(true);
     const commands = serviceCommandsSince(before);
-    expect(commands).toContain("systemctl --user daemon-reload");
     expect(commands).toContain("systemctl --user enable --now orcy-api");
     expect(commands).not.toContain("systemctl --user restart orcy-api");
-    expect(env.running).toBe(true);
     const report = activationReport();
-    expect(report).toContain("systemd started a new orcy-api process");
-    expect(report).not.toContain("still running");
-    expect(report).not.toContain("systemctl --user restart");
+    expect(report).toContain("previous orcy-api process is still running");
+    expect(report).toContain("systemctl --user restart orcy-api");
+    expect(output()).toContain("    Update complete");
   });
 
   it("reports an already-loaded launchd job with exact unload and rebootstrap guidance from the installed plist", async () => {
