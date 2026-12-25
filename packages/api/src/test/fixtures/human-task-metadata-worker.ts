@@ -23,10 +23,13 @@
  *      { type: "HELD" } — a real held write reservation.
  *   4. PARENT: waits HELD, then sends SAVE to the SAVER; the SAVER sends
  *      { type: "SAVING" } BEFORE its BEGIN (pre-BEGIN ack: the save is
- *      launched against the open hold), runs the production core
- *      `saveTaskMetadataWithClient` on its OWN connection (its BEGIN
- *      IMMEDIATE blocks on the holder's reservation), and sends
- *      { type: "RESULT", result } with outcome codes only.
+ *      launched against the open hold — parent receipt of SAVING alone
+ *      does not prove the saver's BEGIN IMMEDIATE blocked under the hold),
+ *      runs the production core `saveTaskMetadataWithClient` on its OWN
+ *      connection, and sends { type: "RESULT", result } with outcome
+ *      codes only. Contention is proven only by a bounded CONTENTION
+ *      refusal (BEGIN IMMEDIATE failing on busy/lock) arriving before
+ *      RELEASED — see meetsSqliteContentionProof in the parent suite.
  *   5. PARENT: waits SAVING, then sends { type: "RELEASE", payload } to the
  *      HOLDER; the holder executes the payload's write INSIDE the still-open
  *      reservation, COMMITs, and sends { type: "RELEASED" } — never RELEASED
