@@ -3,14 +3,45 @@ import fs from "node:fs";
 import "./helpers/setup.js";
 import { manifestPath } from "./helpers/setup.js";
 import * as manifestModule from "../src/manifest.js";
-import { appendStep, commitJournal, createJournal, journalExists, markStepDone } from "../src/journal.js";
+import { appendStep, commitJournal, createJournal, journalExists, journalPath, markStepDone } from "../src/journal.js";
 import { listInstall } from "../src/lifecycle.js";
 import { getContext } from "../src/context.js";
+import { classifyWizardJournal, describeManifestIssue, isValidManifest } from "../src/ledger-validation.js";
 
 const { readManifest, record, findEntry } = manifestModule;
 const MalformedManifestError = (
   manifestModule as unknown as { MalformedManifestError?: new (p: string, r: string) => Error }
 ).MalformedManifestError;
+
+const makeManifest = (intent?: unknown) => ({
+  version: 2, installedAt: "2026-12-24T00:00:00.000Z", components: ["api"], files: [{ path: "/tmp/x", action: "created" }],
+  ...(intent !== undefined ? { intent } : {}),
+});
+const malformedIntents: Array<[string, unknown, RegExp]> = [
+  ["empty object", {}, /intent\.mcpClients/],
+  ["non-object string", "nope", /non-object intent/],
+  ["array intent", [], /non-object intent/],
+  ["false intent", false, /non-object intent/],
+  ["mcpClients string", { mcpClients: "claude-code", patchFiles: [], skillRoots: [] }, /intent\.mcpClients/],
+  ["mcpClients non-string element", { mcpClients: ["claude-code", 42], patchFiles: [], skillRoots: [] }, /intent\.mcpClients/],
+  ["missing patchFiles", { mcpClients: [] }, /intent\.patchFiles/],
+  ["patchFiles null element", { mcpClients: [], patchFiles: [null], skillRoots: [] }, /intent\.patchFiles/],
+  ["missing skillRoots", { mcpClients: [], patchFiles: [] }, /intent\.skillRoots/],
+  ["skillRoots string", { mcpClients: [], patchFiles: [], skillRoots: "/skills" }, /intent\.skillRoots/],
+  ["apiConfig string", { mcpClients: [], patchFiles: [], skillRoots: [], apiConfig: "localhost" }, /intent\.apiConfig/],
+  ["apiConfig.port string", { mcpClients: [], patchFiles: [], skillRoots: [], apiConfig: { port: "4000", host: "127.0.0.1", autostart: true } }, /intent\.apiConfig\.port/],
+  ["apiConfig.port NaN", { mcpClients: [], patchFiles: [], skillRoots: [], apiConfig: { port: NaN, host: "127.0.0.1", autostart: true } }, /intent\.apiConfig\.port/],
+  ["apiConfig.host number", { mcpClients: [], patchFiles: [], skillRoots: [], apiConfig: { port: 4000, host: 4000, autostart: true } }, /intent\.apiConfig\.host/],
+  ["apiConfig.autostart string", { mcpClients: [], patchFiles: [], skillRoots: [], apiConfig: { port: 4000, host: "127.0.0.1", autostart: "true" } }, /intent\.apiConfig\.autostart/],
+];
+const validIntents: Array<[string, Record<string, unknown>]> = [
+  ["absent", {}],
+  ["null", { intent: null }],
+  ["wizard-shaped", { intent: { components: ["api"], mcpClients: ["claude-code"], patchFiles: ["/tmp/AGENTS.md"], skillRoots: ["/tmp/skills"], apiConfig: { port: 4000, host: "127.0.0.1", autostart: true } } }],
+  ["minimal without components/apiConfig", { intent: { mcpClients: [], patchFiles: [], skillRoots: [] } }],
+  ["unknown fields allowed", { intent: { mcpClients: [], patchFiles: [], skillRoots: [], futureField: { x: 1 }, apiConfig: { port: 4000, host: "h", autostart: false, futureApiField: "ok" } } }],
+  ["unread components unchecked", { intent: { components: "ignored", mcpClients: [], patchFiles: [], skillRoots: [] } }],
+];
 
 const broken: Array<[string, string, RegExp]> = [
   ["not JSON", "{", /invalid JSON/],
@@ -101,5 +132,54 @@ describe("readManifest — malformed manifest refusal", () => {
     } finally {
       log.mockRestore();
     }
+  });
+});
+
+describe("manifest intent validation", () => {
+  const readMalformed = (content: string): Error => {
+    fs.writeFileSync(manifestPath(), content);
+    try { readManifest(); } catch (e) { return e as Error; }
+    throw new Error("expected readManifest to throw");
+  };
+
+  it.each(malformedIntents)("refuses malformed intent through every entry point: %s", (_label, intentValue, reason) => {
+    const base = makeManifest(intentValue);
+    const issue = describeManifestIssue(base);
+    expect(issue).not.toBeNull();
+    expect(issue).toMatch(reason);
+    expect(issue).not.toMatch(/TypeError/);
+    expect(isValidManifest(base)).toBe(false);
+    const content = JSON.stringify(base);
+    const thrown = readMalformed(content);
+    expect(thrown).toBeInstanceOf(MalformedManifestError);
+    expect(thrown.message).toContain(manifestPath());
+    expect(thrown.message).toMatch(reason);
+    expect(thrown.message).toMatch(/repair it and run the command again/i);
+    expect(fs.readFileSync(manifestPath(), "utf-8")).toBe(content);
+  });
+
+  it.each(validIntents)("accepts valid or legacy intent through every entry point: %s", (_label, extras) => {
+    const base = { ...makeManifest(), ...extras };
+    expect(describeManifestIssue(base)).toBeNull();
+    expect(isValidManifest(base)).toBe(true);
+    const content = JSON.stringify(base);
+    fs.writeFileSync(manifestPath(), content);
+    const read = readManifest();
+    expect(read).not.toBeNull();
+    expect((read as { intent?: unknown }).intent).toEqual(extras.intent);
+    expect(fs.readFileSync(manifestPath(), "utf-8")).toBe(content);
+  });
+
+  it("classifyWizardJournal refuses malformed intent and leaves both ledgers untouched", () => {
+    createJournal({ components: ["cli"] });
+    const journalBytes = fs.readFileSync(journalPath(), "utf-8");
+    const content = JSON.stringify(makeManifest({}));
+    fs.writeFileSync(manifestPath(), content);
+    const result = classifyWizardJournal(getContext(), journalPath(), () => true);
+    if (result.kind !== "malformed") throw new Error(`expected malformed, got ${result.kind}`);
+    expect(result.reason).toContain(manifestPath());
+    expect(result.reason).toMatch(/intent\.mcpClients/);
+    expect(fs.readFileSync(journalPath(), "utf-8")).toBe(journalBytes);
+    expect(fs.readFileSync(manifestPath(), "utf-8")).toBe(content);
   });
 });
