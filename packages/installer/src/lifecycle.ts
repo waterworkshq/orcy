@@ -339,11 +339,12 @@ const UPDATE_LAUNCHD_LABEL = "ai.orcy.api";
 
 type UpdateServiceActivation =
   | { platform: "linux"; alreadyActive: boolean }
+  | { platform: "darwin"; alreadyActive: false; plistPath: string }
   | {
       platform: "darwin";
-      alreadyActive: boolean;
+      alreadyActive: true;
       previousProcessRunning: boolean;
-      launchdUid?: string;
+      launchdUid: string;
       plistPath: string;
     }
   | { platform: "other" };
@@ -385,13 +386,13 @@ function probeUpdateServiceActivation(ctx: InstallContext): UpdateServiceActivat
         plistPath,
       };
     } catch {
-      return { platform: "darwin", alreadyActive: false, previousProcessRunning: false, plistPath };
+      return { platform: "darwin", alreadyActive: false, plistPath };
     }
   }
   return { platform: "other" };
 }
 
-function reportUpdateServiceActivation(activation: UpdateServiceActivation, ctx: InstallContext): void {
+function reportUpdateServiceActivation(activation: UpdateServiceActivation): void {
   if (activation.platform === "linux") {
     if (activation.alreadyActive) {
       console.log(
@@ -418,13 +419,11 @@ function reportUpdateServiceActivation(activation: UpdateServiceActivation, ctx:
       ? "    API service: previous API process is still running the old version; the launchd job was already loaded and the update was not activated automatically."
       : "    API service: launchd job ai.orcy.api was already loaded; no new API process was activated by this update.",
   );
-  const uid = activation.launchdUid ?? "$(id -u)";
-  const plistPath =
-    activation.plistPath ??
-    path.join(ctx.homeDir, "Library", "LaunchAgents", `${UPDATE_LAUNCHD_LABEL}.plist`);
   console.log("    To activate the updated API, unload and rebootstrap the launchd job:");
-  console.log(`      launchctl bootout gui/${uid}/${UPDATE_LAUNCHD_LABEL}`);
-  console.log(`      launchctl bootstrap gui/${uid} ${shellWord(plistPath)}`);
+  console.log(`      launchctl bootout gui/${activation.launchdUid}/${UPDATE_LAUNCHD_LABEL}`);
+  console.log(
+    `      launchctl bootstrap gui/${activation.launchdUid} ${shellWord(activation.plistPath)}`,
+  );
 }
 
 async function updateInstallation(ctx: InstallContext): Promise<boolean> {
@@ -517,7 +516,7 @@ async function updateInstallation(ctx: InstallContext): Promise<boolean> {
   }
 
   if (serviceFailed) return reportIncompleteServiceUpdate();
-  if (activation) reportUpdateServiceActivation(activation, ctx);
+  if (activation) reportUpdateServiceActivation(activation);
   console.log("    Update complete");
   return true;
 }
