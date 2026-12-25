@@ -130,6 +130,8 @@ export function CreateTaskForm({ open, onClose, onCloseForNow, habitatId, missio
   const canPollRef = useRef(false);
   const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pollDeadlineRef = useRef<number | null>(null);
+  const pollAttemptIdRef = useRef<string | null>(null);
+  const pausedPollAttemptIdRef = useRef<string | null>(null);
 
   function stopPolling() {
     if (pollTimerRef.current) {
@@ -137,6 +139,7 @@ export function CreateTaskForm({ open, onClose, onCloseForNow, habitatId, missio
       pollTimerRef.current = null;
     }
     pollDeadlineRef.current = null;
+    pollAttemptIdRef.current = null;
   }
 
   useEffect(() => {
@@ -159,6 +162,7 @@ export function CreateTaskForm({ open, onClose, onCloseForNow, habitatId, missio
       setAssignmentWarning(null);
       setRetryAgentId("");
       setSubmitError(null);
+      pausedPollAttemptIdRef.current = null;
       stopPolling();
     }
   }, [open, onCloseForNow]);
@@ -173,11 +177,19 @@ export function CreateTaskForm({ open, onClose, onCloseForNow, habitatId, missio
     }
   }, [open, habitatId, qc]);
 
-  // Tear down any active poll when the dialog closes or unmounts.
+  // Tear down any active poll when the dialog closes or unmounts. A poll paused by
+  // hiding resumes on reopen so `polling` never points at a dead timer.
   useEffect(() => {
     canPollRef.current = open;
+    if (open && pausedPollAttemptIdRef.current) {
+      const resumeId = pausedPollAttemptIdRef.current;
+      pausedPollAttemptIdRef.current = null;
+      pollDeadlineRef.current = Date.now() + POLL_TIMEOUT_MS;
+      schedulePoll(resumeId);
+    }
     return () => {
       canPollRef.current = false;
+      if (open) pausedPollAttemptIdRef.current = pollAttemptIdRef.current;
       stopPolling();
     };
   }, [open]);
@@ -404,6 +416,7 @@ export function CreateTaskForm({ open, onClose, onCloseForNow, habitatId, missio
   }
 
   function schedulePoll(attemptId: string) {
+    pollAttemptIdRef.current = attemptId;
     if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
     pollTimerRef.current = setTimeout(() => void runPoll(attemptId), POLL_INTERVAL_MS);
   }
@@ -477,6 +490,7 @@ export function CreateTaskForm({ open, onClose, onCloseForNow, habitatId, missio
     setSubmitError(null);
     setPolling(true);
     pollDeadlineRef.current = Date.now() + POLL_TIMEOUT_MS;
+    pollAttemptIdRef.current = attemptId;
     void runPoll(attemptId);
   }
 

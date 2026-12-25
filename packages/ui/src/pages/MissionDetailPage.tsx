@@ -24,6 +24,7 @@ import { FeatureMetrics } from "../components/habitat/MissionMetrics.js";
 import { FeatureTaskKanban } from "../components/habitat/MissionTaskKanban.js";
 import { PipelineContextSidebar } from "../components/habitat/PipelineContextSidebar.js";
 import { EditMissionForm } from "../components/habitat/EditMissionForm.js";
+import { CreateTaskForm } from "../components/habitat/CreateTaskForm.js";
 import { RiskAnalysisSidebar } from "../components/habitat/RiskAnalysisSidebar.js";
 import { CodeReviewSection } from "../components/habitat/CodeReviewSection.js";
 import { AgentReasoningTrace } from "../components/habitat/AgentReasoningTrace.js";
@@ -35,6 +36,7 @@ import { useMissionExternalLinks } from "../lib/useHabitatData.js";
 import DOMPurify from "dompurify";
 import { WorkflowDagView } from "../components/workflow/WorkflowDagView.js";
 import type { MissionEvent } from "../types/index.js";
+import { ACTIVE_MISSION_STATUSES } from "@orcy/shared";
 
 function MissionStream({ missionId, habitatId }: { missionId: string; habitatId: string }) {
   const client = useQueryClient();
@@ -252,7 +254,7 @@ export function MissionDetailPage() {
   // Each Edit opening is a distinct presentation: a save started by an
   // earlier one must not close or report into the current one.
   const [editPresentation, setEditPresentation] = useState(0);
-
+  const [createDialog, setCreateDialog] = useState<{ missionId: string; open: boolean } | null>(null);
   const { data, isLoading, error } = useQuery({
     queryKey: queryKeys.missions.details(id ?? ""),
     queryFn: ({ signal }) => api.missions.details(id!, signal),
@@ -269,6 +271,20 @@ export function MissionDetailPage() {
   const isAdmin = userData?.user?.role === "admin";
 
   const { data: externalLinksData } = useMissionExternalLinks(id);
+
+  const canAddTask = Boolean(data?.mission && !data.mission.isArchived && ACTIVE_MISSION_STATUSES.has(data.mission.status));
+  const [prevCreateMissionId, setPrevCreateMissionId] = useState(id);
+  const [prevCanAddTask, setPrevCanAddTask] = useState(canAddTask);
+  if (prevCreateMissionId !== id) {
+    setPrevCreateMissionId(id);
+    setPrevCanAddTask(canAddTask);
+    setCreateDialog(null);
+  } else if (prevCanAddTask !== canAddTask) {
+    setPrevCanAddTask(canAddTask);
+    if (!canAddTask) {
+      setCreateDialog((current) => (current && current.missionId === id ? { ...current, open: false } : current));
+    }
+  }
 
   if (isLoading) {
     return <LoadingSkeleton />;
@@ -290,6 +306,7 @@ export function MissionDetailPage() {
   }
 
   const { mission: feature, tasks, events, progress, dependencies } = data;
+  const activeCreateDialog = createDialog?.missionId === id ? createDialog : null;
 
   const tabs = [
     { key: "tasks" as const, label: "Tasks", icon: ListTodo },
@@ -309,7 +326,7 @@ export function MissionDetailPage() {
         <PipelineContextSidebar mission={feature} tasks={tasks} />
 
         <section className="flex-1 flex flex-col min-w-0">
-          <MissionHeader mission={feature} onEdit={() => { setEditPresentation((p) => p + 1); setEditOpen(true); }} />
+          <MissionHeader mission={feature} onEdit={() => { setEditPresentation((p) => p + 1); setEditOpen(true); }} onAddTask={canAddTask ? () => setCreateDialog({ missionId: feature.id, open: true }) : undefined} />
 
           {/* ponytail: criteria/link display lives here, not in MissionHeader, so the shared header stays unchanged; move it there if a second caller needs it. */}
           {((feature.acceptanceCriteria ?? "").trim() || (externalLinksData?.externalLinks?.length ?? 0) > 0) && (
@@ -409,6 +426,16 @@ export function MissionDetailPage() {
       </div>
 
       <EditMissionForm presentationId={editPresentation} open={editOpen} onClose={() => setEditOpen(false)} mission={feature} />
+      {activeCreateDialog && (
+        <CreateTaskForm
+          key={activeCreateDialog.missionId}
+          open={activeCreateDialog.open && canAddTask}
+          onClose={() => setCreateDialog((current) => (current === activeCreateDialog ? null : current))}
+          onCloseForNow={() => setCreateDialog((current) => (current && current.missionId === id ? { ...current, open: false } : current))}
+          habitatId={feature.habitatId}
+          missionId={feature.id}
+        />
+      )}
     </div>
   );
 }

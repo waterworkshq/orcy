@@ -1,9 +1,11 @@
 import React from "react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, cleanup, waitFor, fireEvent, within } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { render, screen, cleanup, waitFor, fireEvent, within, act } from "@testing-library/react";
+import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
+import { queryKeys } from "../lib/queryKeys.js";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MissionDetailPage } from "./MissionDetailPage.js";
+import { ApiError } from "../api/transport.js";
 import type { MissionWithProgress, Task, MissionEvent } from "../types/index.js";
 
 function makeMission(
@@ -116,6 +118,44 @@ const { mockFeatureDetails, mockOpenModal, mockCommentsList, mockCommentsCreate,
   mockMissionLinks: vi.fn(),
 }));
 
+const { mockListTemplates, mockRecordUsage, mockListAgents, mockPublishTask, mockGetTaskCreationAttempt, mockRetryAssignment } = vi.hoisted(() => ({
+  mockListTemplates: vi.fn(),
+  mockRecordUsage: vi.fn(),
+  mockListAgents: vi.fn(),
+  mockPublishTask: vi.fn(),
+  mockGetTaskCreationAttempt: vi.fn(),
+  mockRetryAssignment: vi.fn(),
+}));
+
+// Keep the real parser so the form's outcome/refusal handling runs for real.
+vi.mock("../api/domains/taskPublications.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../api/domains/taskPublications.js")>();
+  return {
+    ...actual,
+    taskPublicationsApi: {
+      ...actual.taskPublicationsApi,
+      publishTask: (...args: any[]) => mockPublishTask(...args),
+      getTaskCreationAttempt: (...args: any[]) => mockGetTaskCreationAttempt(...args),
+      retryAssignment: (...args: any[]) => mockRetryAssignment(...args),
+    },
+  };
+});
+
+vi.mock("../lib/toast.js", () => ({
+  notify: { success: vi.fn(), error: vi.fn() },
+}));
+
+// RichTextViewer/isHtmlContent stay real for the sanitized-criteria tests; only the editor is stubbed.
+vi.mock("../components/ui/RichTextEditor.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../components/ui/RichTextEditor.js")>();
+  return {
+    ...actual,
+    RichTextEditor: ({ placeholder }: { placeholder?: string }) => (
+      <textarea placeholder={placeholder} data-testid="rich-text-editor" />
+    ),
+  };
+});
+
 vi.mock("../api/index.js", () => ({
   api: {
     missions: {
@@ -133,6 +173,13 @@ vi.mock("../api/index.js", () => ({
     },
     pulse: {
       digest: vi.fn().mockResolvedValue({ pulses: [], total: 0 }),
+    },
+    templates: {
+      list: (...args: any[]) => mockListTemplates(...args),
+      recordUsage: (...args: any[]) => mockRecordUsage(...args),
+    },
+    agents: {
+      list: (...args: any[]) => mockListAgents(...args),
     },
   },
 }));
@@ -1075,5 +1122,377 @@ describe("MissionDetailPage integration", () => {
       const backLink = screen.getByText("Back to Habitat").closest("a");
       expect(backLink?.getAttribute("href")).toBe("/habitats/habitat-1");
     });
+  });
+});
+
+describe("MissionDetailPage Add Task", () => {
+  beforeEach(() => {
+    vi.useRealTimers();
+    mockListTemplates.mockResolvedValue({ templates: [] });
+    mockListAgents.mockResolvedValue([]);
+    mockRecordUsage.mockResolvedValue(undefined);
+    mockFeatureDetails.mockResolvedValue({
+      mission: makeMission({ id: "feat-123" }),
+      tasks: [],
+      events: [],
+      progress: { completed: 0, total: 0, percentage: 0, byStatus: {} },
+      dependencies: { dependsOn: [], blocks: [] },
+    });
+    mockCommentsList.mockResolvedValue({ comments: [], total: 0 });
+    mockMissionLinks.mockResolvedValue({ externalLinks: [] });
+  });
+
+  afterEach(() => {
+    cleanup();
+    for (const fn of [mockListTemplates, mockRecordUsage, mockListAgents, mockPublishTask, mockGetTaskCreationAttempt, mockRetryAssignment]) {
+      fn.mockReset();
+    }
+  });
+
+  const openForm = async () => {
+    fireEvent.click(await screen.findByRole("button", { name: "Add Task" }));
+    return screen.findByRole("dialog");
+  };
+
+  it("opens the live Create Task form with no Mission picker", async () => {
+    const { container } = renderWithProviders();
+    const dialog = await openForm();
+    expect(dialog).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Create Task" })).toBeTruthy();
+    expect(container.querySelector("#task-mission")).toBeNull();
+    expect(screen.queryByText("Choose a Mission")).toBeNull();
+    expect(screen.getByRole("button", { name: /Edit/ })).toBeTruthy();
+    for (const tab of ["Tasks", "Workflow", "Communication", "Activity"]) {
+      expect(screen.getByText(tab)).toBeTruthy();
+    }
+  });
+
+  it("closes the form on Cancel and sends no publication request", async () => {
+    renderWithProviders();
+    await openForm();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(mockPublishTask).not.toHaveBeenCalled();
+  });
+
+  it("publishes one task bound to this Mission, refreshes Mission detail, and closes", async () => {
+    mockPublishTask.mockResolvedValue({ outcome: "created", attemptId: "attempt-1", taskId: "task-1" });
+    renderWithProviders();
+    await waitFor(() => expect(mockFeatureDetails).toHaveBeenCalled());
+    const callsBefore = mockFeatureDetails.mock.calls.length;
+    await openForm();
+    fireEvent.change(screen.getByPlaceholderText("Task title"), { target: { value: "Mission-scoped task" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create Task" }));
+    await waitFor(() => {
+      expect(mockPublishTask).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(mockPublishTask.mock.calls[0][0]).toBe("feat-123");
+    expect(mockPublishTask.mock.calls[0][1]).toMatchObject({ title: "Mission-scoped task" });
+    await waitFor(() => expect(mockFeatureDetails.mock.calls.length).toBeGreaterThan(callsBefore));
+  });
+
+  it("hides Add Task for an archived Mission", async () => {
+    // Positive control first: an unarchived Mission shows the action, so the
+    // archived absence below cannot pass vacuously (RED on base).
+    const { unmount } = renderWithProviders();
+    expect(await screen.findByRole("button", { name: "Add Task" })).toBeTruthy();
+    unmount();
+
+    mockFeatureDetails.mockResolvedValue({
+      mission: makeMission({ id: "feat-123", isArchived: true }),
+      tasks: [],
+      events: [],
+      progress: { completed: 0, total: 0, percentage: 0, byStatus: {} },
+      dependencies: { dependsOn: [], blocks: [] },
+    });
+    renderWithProviders();
+    await waitFor(() => expect(screen.getByText("Test Feature")).toBeTruthy());
+    expect(screen.queryByRole("button", { name: "Add Task" })).toBeNull();
+    expect(screen.getByRole("button", { name: /Edit/ })).toBeTruthy();
+    expect(mockPublishTask).not.toHaveBeenCalled();
+  });
+
+  it("surfaces the server refusal message and stays on the Mission page", async () => {
+    mockPublishTask.mockRejectedValue(
+      new ApiError("Mission is archived and cannot accept tasks", 403, {
+        code: "FORBIDDEN",
+        error: "Mission is archived and cannot accept tasks",
+      }),
+    );
+    renderWithProviders();
+    await openForm();
+    fireEvent.change(screen.getByPlaceholderText("Task title"), { target: { value: "Refused task" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create Task" }));
+    expect(await screen.findByText("Mission is archived and cannot accept tasks")).toBeTruthy();
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(screen.queryByText("Board Page")).toBeNull();
+    expect(mockPublishTask).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the create form unmounted until Add Task is clicked", async () => {
+    renderWithProviders();
+    await waitFor(() => expect(screen.getByText("Test Feature")).toBeTruthy());
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(mockListTemplates).not.toHaveBeenCalled();
+    const dialog = await openForm();
+    expect(dialog).toBeTruthy();
+    await waitFor(() => expect(mockListTemplates).toHaveBeenCalled());
+  });
+
+  it.each(["done", "failed"] as const)(
+    "hides Add Task for a non-archived %s Mission",
+    async (status) => {
+      // Positive control: button shows on an in-progress Mission, so the
+      // terminal absence below cannot pass vacuously (RED on base).
+      const { unmount } = renderWithProviders();
+      expect(await screen.findByRole("button", { name: "Add Task" })).toBeTruthy();
+      unmount();
+
+      mockFeatureDetails.mockResolvedValue({
+        mission: makeMission({ id: "feat-123", status, isArchived: false }),
+        tasks: [],
+        events: [],
+        progress: { completed: 0, total: 0, percentage: 0, byStatus: {} },
+        dependencies: { dependsOn: [], blocks: [] },
+      });
+      renderWithProviders();
+      await waitFor(() => expect(screen.getByText("Test Feature")).toBeTruthy());
+      expect(screen.queryByRole("button", { name: "Add Task" })).toBeNull();
+      // Edit button accessible name carries the pencil icon glyph.
+      expect(screen.getByRole("button", { name: /Edit/ })).toBeTruthy();
+      expect(mockPublishTask).not.toHaveBeenCalled();
+    },
+  );
+
+  it("closes the open form when the route Mission id changes", async () => {
+    function RouteJump() {
+      const nav = useNavigate();
+      return <button onClick={() => nav("/missions/feat-456")}>jump</button>;
+    }
+    mockFeatureDetails.mockImplementation((mid: string) =>
+      Promise.resolve({
+        mission: makeMission({ id: mid }),
+        tasks: [],
+        events: [],
+        progress: { completed: 0, total: 0, percentage: 0, byStatus: {} },
+        dependencies: { dependsOn: [], blocks: [] },
+      }),
+    );
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/missions/feat-123"]}>
+          <Routes>
+            <Route
+              path="/missions/:id"
+              element={
+                <>
+                  <RouteJump />
+                  <MissionDetailPage />
+                </>
+              }
+            />
+            <Route path="/habitats/:habitatId" element={<div>Board Page</div>} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    await openForm();
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "jump" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(mockPublishTask).not.toHaveBeenCalled();
+    await waitFor(() => expect(mockFeatureDetails).toHaveBeenCalledWith("feat-456", expect.any(AbortSignal)));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("unmounts the open form when the Mission becomes archived", async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderWithProviders("/missions/feat-123", { queryClient: qc });
+    await openForm();
+    expect(screen.getByRole("dialog")).toBeTruthy();
+
+    mockFeatureDetails.mockResolvedValue({
+      mission: makeMission({ id: "feat-123", isArchived: true }),
+      tasks: [],
+      events: [],
+      progress: { completed: 0, total: 0, percentage: 0, byStatus: {} },
+      dependencies: { dependsOn: [], blocks: [] },
+    });
+    await qc.invalidateQueries({ queryKey: queryKeys.missions.details("feat-123") });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(mockPublishTask).not.toHaveBeenCalled();
+  });
+
+  it("keeps a locked draft attemptKey and title across Close for now and reopen, retrying with the same key", async () => {
+    mockPublishTask
+      .mockRejectedValueOnce(new Error("Connection lost"))
+      .mockResolvedValueOnce({ outcome: "created", attemptId: "attempt-1", taskId: "task-1" });
+    renderWithProviders();
+    await openForm();
+    fireEvent.change(screen.getByPlaceholderText("Task title"), { target: { value: "Keep my draft" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create Task" }));
+
+    const closeForNowBtn = await screen.findByRole("button", { name: "Close for now" });
+    fireEvent.click(closeForNowBtn);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(mockPublishTask).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Add Task" }));
+    await screen.findByRole("dialog");
+    expect((screen.getByPlaceholderText("Task title") as HTMLInputElement).value).toBe("Keep my draft");
+    expect(screen.getByRole("button", { name: "Retry publication" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry publication" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(mockPublishTask).toHaveBeenCalledTimes(2);
+    const k0 = mockPublishTask.mock.calls[0][1].attemptKey;
+    expect(typeof k0).toBe("string");
+    expect(k0.length).toBeGreaterThan(0);
+    expect(mockPublishTask.mock.calls[1][1].attemptKey).toBe(k0);
+    expect(mockPublishTask.mock.calls[1][0]).toBe("feat-123");
+  });
+
+  it("never resurrects the create dialog when a Mission leaves and re-enters Add Task eligibility", async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderWithProviders("/missions/feat-123", { queryClient: qc });
+    await openForm();
+    expect(screen.getByRole("dialog")).toBeTruthy();
+
+    mockFeatureDetails.mockResolvedValue({
+      mission: makeMission({ id: "feat-123", isArchived: true }),
+      tasks: [],
+      events: [],
+      progress: { completed: 0, total: 0, percentage: 0, byStatus: {} },
+      dependencies: { dependsOn: [], blocks: [] },
+    });
+    await qc.invalidateQueries({ queryKey: queryKeys.missions.details("feat-123") });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    mockFeatureDetails.mockResolvedValue({
+      mission: makeMission({ id: "feat-123", isArchived: false }),
+      tasks: [],
+      events: [],
+      progress: { completed: 0, total: 0, percentage: 0, byStatus: {} },
+      dependencies: { dependsOn: [], blocks: [] },
+    });
+    await qc.invalidateQueries({ queryKey: queryKeys.missions.details("feat-123") });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Add Task" })).toBeTruthy());
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(mockPublishTask).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Add Task" }));
+    await screen.findByRole("dialog");
+    expect((screen.getByPlaceholderText("Task title") as HTMLInputElement).value).toBe("");
+  });
+
+  it("keeps a locked attemptKey across archive and unarchive without auto-opening, retrying on explicit Add Task", async () => {
+    mockPublishTask
+      .mockRejectedValueOnce(new Error("Connection lost"))
+      .mockResolvedValueOnce({ outcome: "created", attemptId: "attempt-1", taskId: "task-1" });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderWithProviders("/missions/feat-123", { queryClient: qc });
+    await openForm();
+    fireEvent.change(screen.getByPlaceholderText("Task title"), { target: { value: "Retain attempt" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create Task" }));
+    expect(await screen.findByRole("button", { name: "Retry publication" })).toBeTruthy();
+    expect(mockPublishTask).toHaveBeenCalledTimes(1);
+
+    mockFeatureDetails.mockResolvedValue({
+      mission: makeMission({ id: "feat-123", isArchived: true }),
+      tasks: [],
+      events: [],
+      progress: { completed: 0, total: 0, percentage: 0, byStatus: {} },
+      dependencies: { dependsOn: [], blocks: [] },
+    });
+    await qc.invalidateQueries({ queryKey: queryKeys.missions.details("feat-123") });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(mockPublishTask).toHaveBeenCalledTimes(1);
+
+    mockFeatureDetails.mockResolvedValue({
+      mission: makeMission({ id: "feat-123", isArchived: false }),
+      tasks: [],
+      events: [],
+      progress: { completed: 0, total: 0, percentage: 0, byStatus: {} },
+      dependencies: { dependsOn: [], blocks: [] },
+    });
+    await qc.invalidateQueries({ queryKey: queryKeys.missions.details("feat-123") });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Add Task" })).toBeTruthy());
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(mockPublishTask).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Add Task" }));
+    await screen.findByRole("dialog");
+    expect((screen.getByPlaceholderText("Task title") as HTMLInputElement).value).toBe("Retain attempt");
+    expect(screen.getByRole("button", { name: "Retry publication" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry publication" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(mockPublishTask).toHaveBeenCalledTimes(2);
+    const k0 = mockPublishTask.mock.calls[0][1].attemptKey;
+    expect(k0).toBeTruthy();
+    expect(mockPublishTask.mock.calls[1][1].attemptKey).toBe(k0);
+    expect(mockPublishTask.mock.calls[1][0]).toBe("feat-123");
+  });
+
+  it("ignores a late onClose from a superseded Mission's form so the current Mission's open dialog stays open", async () => {
+    let resolveA: ((v: unknown) => void) | undefined;
+    mockPublishTask.mockImplementationOnce(
+      () => new Promise((r) => { resolveA = r; }),
+    );
+    mockFeatureDetails.mockImplementation((mid: string) =>
+      Promise.resolve({
+        mission: makeMission({ id: mid, title: mid === "feat-123" ? "Alpha Mission" : "Beta Mission" }),
+        tasks: [],
+        events: [],
+        progress: { completed: 0, total: 0, percentage: 0, byStatus: {} },
+        dependencies: { dependsOn: [], blocks: [] },
+      }),
+    );
+    function RouteJump() {
+      const nav = useNavigate();
+      return <button onClick={() => nav("/missions/feat-456")}>jump</button>;
+    }
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/missions/feat-123"]}>
+          <Routes>
+            <Route
+              path="/missions/:id"
+              element={
+                <>
+                  <RouteJump />
+                  <MissionDetailPage />
+                </>
+              }
+            />
+            <Route path="/habitats/:habitatId" element={<div>Board Page</div>} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    await screen.findByText("Alpha Mission");
+    await openForm();
+    fireEvent.change(screen.getByPlaceholderText("Task title"), { target: { value: "Task from A" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create Task" }));
+    await waitFor(() => expect(mockPublishTask).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole("button", { name: "jump" }));
+    await screen.findByText("Beta Mission");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    fireEvent.click(screen.getByRole("button", { name: "Add Task" }));
+    await screen.findByRole("dialog");
+    expect((screen.getByPlaceholderText("Task title") as HTMLInputElement).value).toBe("");
+
+    await act(async () => { resolveA!({ outcome: "created", attemptId: "attempt-a", taskId: "task-a" }); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect((screen.getByPlaceholderText("Task title") as HTMLInputElement).value).toBe("");
+    expect(mockPublishTask).toHaveBeenCalledTimes(1);
   });
 });
