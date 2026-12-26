@@ -41,7 +41,7 @@ export interface RouteTestAppHandle {
     headers?: InjectOptions["headers"],
     payload?: InjectOptions["payload"],
   ): ReturnType<HttpRuntimeHandle["inject"]>;
-  /** Idempotent. Closes the app, closes the test DB, restores env. */
+  /** Idempotent. Every call awaits the one release: app shut, test DB shut, env restored. */
   close(): Promise<void>;
 }
 
@@ -65,7 +65,8 @@ export async function startRouteTestApp(
   // Every touched key with its exact prior set-or-unset state.
   const priorEnv = new Map<string, string | undefined>();
   let opened: HttpRuntimeHandle | undefined;
-  let closed = false;
+  // The one release, once started: repeated and concurrent close() calls await it.
+  let closing: Promise<void> | undefined;
   const release = async (): Promise<void> => {
     try {
       let firstError: unknown;
@@ -105,10 +106,9 @@ export async function startRouteTestApp(
     return {
       app,
       request: (method, url, headers, payload) => app.inject({ method, url, headers, payload }),
-      async close() {
-        if (closed) return;
-        closed = true;
-        await release();
+      close() {
+        closing ??= release();
+        return closing;
       },
     };
   } catch (error) {

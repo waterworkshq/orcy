@@ -22,7 +22,7 @@ interface HumanJwtOptions {
   username?: string;
   /** Default `"editor"`. */
   role?: string;
-  /** Omitted unless provided; the server reads a missing claim as version 0. */
+  /** Only emitted when passed as a named option (a claims-bag `sessionVersion` is ignored); the server reads a missing claim as version 0. */
   sessionVersion?: number;
   /** Default `"1h"`; `null` mints a token with no `exp` claim. */
   expiresIn?: SignOptions["expiresIn"] | null;
@@ -38,7 +38,7 @@ export function humanJwt(options: HumanJwtOptions = {}): string {
   if (options.expiresIn !== null) signOptions.expiresIn = options.expiresIn ?? "1h";
   return jwt.sign(
     {
-      ...options.claims,
+      ...Object.fromEntries(Object.entries(options.claims ?? {}).filter(([key]) => key !== "sessionVersion")),
       sub: options.sub ?? "test-user",
       username: options.username ?? options.sub ?? "test-user",
       role: options.role ?? "editor",

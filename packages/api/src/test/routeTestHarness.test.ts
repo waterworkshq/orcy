@@ -65,11 +65,16 @@ describe("httpAuth helpers", () => {
     expect(claims(humanJwt({ claims: { sub: "bag", role: "admin" } }))).toMatchObject({
       sub: "test-user", role: "editor",
     });
+    // `sessionVersion` comes from the named option only: a bag value is dropped, never passed through.
+    expect("sessionVersion" in claims(humanJwt({ claims: { sessionVersion: 3 } }))).toBe(false);
+    expect(claims(humanJwt({ sessionVersion: 3, claims: { sessionVersion: 9 } })).sessionVersion).toBe(3);
     expect(bearer("raw")).toEqual({ authorization: "Bearer raw" });
     expect(agentHeaders("key")).toEqual({ "x-agent-api-key": "key" });
   });
 });
 
+// Budget: 5 returned handles (3 in the first case, 2 in the second) plus 2 open attempts
+// that return no handle (a rejected concurrent open and a failed boot).
 describe("routeTestHarness lifecycle", () => {
   it("pins foreign_keys on every open and restores env and DB on an idempotent close", async () => {
     // Both prior states of the same restore: set before the open, and absent.
@@ -126,7 +131,16 @@ describe("routeTestHarness lifecycle", () => {
   it("rejects a second open without disturbing the live handle, and accepts the next one after a release", async () => {
     const key = "SLACK_SIGNING_SECRET";
     const prior = process.env[key];
+    // A boot that fails partway releases the DB and env, then reports its own error.
+    await expect(startRouteTestApp({
+      env: { [key]: "doomed" },
+      appOptions: { onHookInstalled: () => { throw new Error("boot-boom"); } },
+    })).rejects.toThrow("boot-boom");
+    expect(process.env[key]).toBe(prior);
+    expect(isDatabaseInitialized()).toBe(false);
+
     const first = await startRouteTestApp({ env: { [key]: "live-secret" } });
+    let released: Promise<void> | undefined;
     try {
       await expect(startRouteTestApp({ env: { [key]: "intruder" } })).rejects.toThrow(/still open/);
       expect(process.env[key]).toBe("live-secret");
@@ -138,25 +152,21 @@ describe("routeTestHarness lifecycle", () => {
       expect((await first.request("GET", "/api/v1/auth/me")).statusCode).toBe(401);
       const health = await first.app.inject({ method: "GET", url: "/health" });
       expect(health.statusCode).toBe(200);
-    } finally {
+      // A second close while the first is still in flight awaits that release: right
+      // after it env and DB are given back, and the next open is accepted.
+      released = first.close();
       await first.close();
-    }
-    expect(process.env[key]).toBe(prior);
-    expect(isDatabaseInitialized()).toBe(false);
-
-    // A boot that fails partway releases the DB and env, then reports its own error.
-    await expect(startRouteTestApp({
-      env: { [key]: "doomed" },
-      appOptions: { onHookInstalled: () => { throw new Error("boot-boom"); } },
-    })).rejects.toThrow("boot-boom");
-    expect(process.env[key]).toBe(prior);
-    expect(isDatabaseInitialized()).toBe(false);
-
-    const next = await startRouteTestApp();
-    try {
-      expect((await next.request("GET", "/health")).statusCode).toBe(200);
+      expect(process.env[key]).toBe(prior);
+      expect(isDatabaseInitialized()).toBe(false);
+      const next = await startRouteTestApp({ catalog: [], foreignKeys: true });
+      try {
+        expect((await next.request("GET", "/health")).statusCode).toBe(200);
+      } finally {
+        await next.close();
+      }
+      await released;
     } finally {
-      await next.close();
+      await (released ?? first.close());
     }
   });
 });
