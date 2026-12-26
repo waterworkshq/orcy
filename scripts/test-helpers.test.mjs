@@ -280,8 +280,13 @@ test("skips pure barrel duplicates, odd syntax files, and documented excluded pa
   );
   writeFixtureFile(
     root,
+    "barrelConsumer.test.ts",
+    'import { makeThing } from "./helpers/index.js";\nconsole.log(makeThing());\n',
+  );
+  writeFixtureFile(
+    root,
     "helpers/oddSyntax.ts",
-    "export { 123invalid };\nexport const stillFound = 7;\nexport function broken( { {\n",
+    "export { 123invalid };\nexport const stillFound = 7;\nexport function afterAdjacentRegex() { return/foo'bar{/; }\nexport const postRegex = 9;\nexport function broken( { {\n",
   );
   writeFixtureFile(
     root,
@@ -315,7 +320,11 @@ test("skips pure barrel duplicates, odd syntax files, and documented excluded pa
 
   assert.equal(rows.filter((r) => r.symbol === "makeThing").length, 1);
   assert.equal(rows.find((r) => r.symbol === "makeThing").file, "helpers/target.ts");
+  assert.deepEqual(rows.find((r) => r.symbol === "makeThing").exampleImporters, [
+    "barrelConsumer.test.ts",
+  ]);
   assert.equal(symbols.includes("stillFound"), true);
+  assert.equal(symbols.includes("postRegex"), true);
   assert.equal(symbols.includes("setupLeak"), false);
   assert.equal(symbols.includes("compiledLeak"), false);
   assert.equal(symbols.includes("casesLeak"), false);

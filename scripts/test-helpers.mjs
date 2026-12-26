@@ -431,6 +431,7 @@ function scanSource(source) {
       continue;
     }
 
+    if (ch === "/") flushWord();
     if (ch === "/" && canStartRegex(prevChar, prevWord)) {
       flushWord();
       out[i] = "/";
@@ -706,7 +707,7 @@ function collectTestSearchDirs(rootDir, scanRoots) {
     }
     if (!sr.isDefault) {
       const parent = path.dirname(baseAbs);
-      if (parent.startsWith(normRoot) && fs.existsSync(parent)) {
+      if ((parent === normRoot || parent.startsWith(normRoot + path.sep)) && fs.existsSync(parent)) {
         dirs.add(parent);
       }
     }
@@ -778,7 +779,7 @@ function buildImportersIndex(rootDir, scanRoots, targetFiles) {
   return importers;
 }
 
-function buildIndex(rootDir, scanRoots) {
+function buildIndex(rootDir, scanRoots, queryWords, limit) {
   const seenFiles = new Set();
   const helperFiles = [];
 
@@ -800,33 +801,83 @@ function buildIndex(rootDir, scanRoots) {
     );
   }
 
-  const entries = deduplicateBarrels(rawEntries);
-  const targetFiles = new Set(entries.map((e) => path.resolve(e.absPath)));
-  const importersIndex = buildImportersIndex(rootDir, scanRoots, targetFiles);
+  const entries = deduplicateBarrels(rawEntries).sort(
+    (a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.symbol.localeCompare(b.symbol),
+  );
+  const matched = filterEntries(entries, queryWords);
+  const limited = matched.slice(0, limit);
 
-  const output = entries
-    .map((e) => {
-      const key = `${path.resolve(e.absPath)}::${e.symbol}`;
-      const list = importersIndex.get(key);
-      const exampleImporters = list
-        ? [...list].sort((a, b) => a.localeCompare(b)).slice(0, MAX_EXAMPLE_IMPORTERS)
-        : [];
-      return {
-        symbol: e.symbol,
-        file: e.file,
-        line: e.line,
-        signature: e.signature,
-        summary: e.summary,
-        group: e.group,
-        modulePath: e.modulePath,
-        importHint: e.importHint,
-        importHintBase: e.importHintBase,
-        exampleImporters,
-      };
-    })
-    .sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.symbol.localeCompare(b.symbol));
+  const limitedKeys = new Set(limited.map((e) => `${path.resolve(e.absPath)}::${e.symbol}`));
+  const targetFiles = new Set(limited.map((e) => path.resolve(e.absPath)));
 
-  return { entries: output, fileCount: helperFiles.length };
+  // Map dropped barrel re-export keys to their canonical target key (handling chains safely).
+  const survivingEntries = new Set(entries);
+  const barrelToCanonical = new Map();
+  for (const entry of rawEntries) {
+    if (survivingEntries.has(entry) || entry.reexportFrom === null) continue;
+    const targetAbs = resolveTsTarget(path.dirname(entry.absPath), entry.reexportFrom);
+    if (!targetAbs) continue;
+    const barrelKey = `${path.resolve(entry.absPath)}::${entry.symbol}`;
+    const canonicalKey = `${path.resolve(targetAbs)}::${entry.localName}`;
+    barrelToCanonical.set(barrelKey, canonicalKey);
+  }
+
+  const resolvedBarrelToCanonical = new Map();
+  for (const [barrelKey, initialCanonicalKey] of barrelToCanonical) {
+    let canonicalKey = initialCanonicalKey;
+    const seenKeys = new Set([barrelKey]);
+    while (barrelToCanonical.has(canonicalKey) && !seenKeys.has(canonicalKey)) {
+      seenKeys.add(canonicalKey);
+      canonicalKey = barrelToCanonical.get(canonicalKey);
+    }
+    if (limitedKeys.has(canonicalKey)) {
+      resolvedBarrelToCanonical.set(barrelKey, canonicalKey);
+      targetFiles.add(barrelKey.slice(0, barrelKey.lastIndexOf("::")));
+    }
+  }
+
+  // Only scan test files for helpers surviving the query filter and --limit.
+  const rawImportersIndex =
+    limited.length > 0 ? buildImportersIndex(rootDir, scanRoots, targetFiles) : new Map();
+  const importersIndex = new Map();
+  for (const [key, importerSet] of rawImportersIndex) {
+    const canonicalKey = resolvedBarrelToCanonical.get(key) ?? key;
+    let merged = importersIndex.get(canonicalKey);
+    if (!merged) {
+      merged = new Set();
+      importersIndex.set(canonicalKey, merged);
+    }
+    for (const relTestFile of importerSet) {
+      merged.add(relTestFile);
+    }
+  }
+
+  const results = limited.map((e) => {
+    const key = `${path.resolve(e.absPath)}::${e.symbol}`;
+    const list = importersIndex.get(key);
+    const exampleImporters = list
+      ? [...list].sort((a, b) => a.localeCompare(b)).slice(0, MAX_EXAMPLE_IMPORTERS)
+      : [];
+    return {
+      symbol: e.symbol,
+      file: e.file,
+      line: e.line,
+      signature: e.signature,
+      summary: e.summary,
+      group: e.group,
+      modulePath: e.modulePath,
+      importHint: e.importHint,
+      importHintBase: e.importHintBase,
+      exampleImporters,
+    };
+  });
+
+  return {
+    results,
+    totalCount: entries.length,
+    matchedCount: matched.length,
+    fileCount: helperFiles.length,
+  };
 }
 
 function filterEntries(entries, queryWords) {
@@ -862,29 +913,32 @@ function main(argv) {
 
   const rootDir = resolveRootDir(parsed.rootArg, parsed.rootsArg);
   const scanRoots = resolveScanRoots(rootDir, parsed.rootsArg);
-  const { entries, fileCount } = buildIndex(rootDir, scanRoots);
-  const matched = filterEntries(entries, parsed.query);
-  const limited = matched.slice(0, parsed.limit);
+  const { results, totalCount, matchedCount, fileCount } = buildIndex(
+    rootDir,
+    scanRoots,
+    parsed.query,
+    parsed.limit,
+  );
 
   if (parsed.json) {
-    process.stdout.write(`${JSON.stringify(limited, null, 2)}\n`);
+    process.stdout.write(`${JSON.stringify(results, null, 2)}\n`);
     return;
   }
 
   if (parsed.query.length === 0) {
-    process.stdout.write(`Indexed ${entries.length} exported helpers from ${fileCount} files\n`);
-    if (limited.length > 0) {
-      process.stdout.write(`\n${formatHuman(limited)}\n`);
+    process.stdout.write(`Indexed ${totalCount} exported helpers from ${fileCount} files\n`);
+    if (results.length > 0) {
+      process.stdout.write(`\n${formatHuman(results)}\n`);
     }
     return;
   }
 
-  if (matched.length === 0) {
+  if (matchedCount === 0) {
     process.stdout.write(`No helpers matched "${parsed.query.join(" ")}".\n`);
     return;
   }
 
-  process.stdout.write(`${formatHuman(limited)}\n`);
+  process.stdout.write(`${formatHuman(results)}\n`);
 }
 
 main(process.argv.slice(2));
