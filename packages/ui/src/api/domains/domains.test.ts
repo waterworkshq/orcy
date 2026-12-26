@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, it, expect } from "vitest";
 import * as domains from "./index.js";
 import { api } from "../index.js";

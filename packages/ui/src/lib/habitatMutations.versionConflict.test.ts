@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, it, expect } from "vitest";
 import { ApiError } from "../api/transport.js";
 import { isVersionConflict } from "./habitatMutations.js";
