@@ -12,9 +12,12 @@ name: lint-and-tests
 #
 # - lint: `pnpm lint` (oxlint over packages/*/src). Exits nonzero on errors
 #   only — the known warning backlog is triaged separately (issue #105).
-# - test: Node 24 runs the default API suite on two shards. A third runner
-#   covers root scripts, the remaining workspace packages, and the serial
-#   concurrency proof. Both supported Node majors exercise better-sqlite3.
+# - test: Node 24 runs the default API suite on two shards. Both supported
+#   Node majors exercise better-sqlite3.
+# - workspace-parts: Node 24 runs root scripts, the remaining workspace
+#   packages, the Chrome controls, and the serial concurrency proof as
+#   independent parallel legs. workspace-tests aggregates them under the
+#   required Workspace tests (Node 24) context.
 on:
   pull_request:
     branches: [main]
@@ -23,6 +26,15 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  # Pull requests: one in-flight run per ref, so a newer push cancels the
+  # superseded run. Push runs (main) keep a group per run: GitHub replaces
+  # any PENDING run in a group even with cancel-in-progress false, and only
+  # the cancellation can be conditional — so a shared main group would drop
+  # queued main runs whenever pushes burst.
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   typecheck:
@@ -104,9 +116,6 @@ jobs:
           - name: API shard 2/2
             node-version: '24'
             shard: '2/2'
-          - name: Workspace tests
-            node-version: '24'
-            workspace: true
           - name: Native compatibility
             node-version: '26'
     steps:
@@ -157,27 +166,112 @@ jobs:
         if: matrix.shard
         run: pnpm --filter @orcy/api test --shard=${{ matrix.shard }} --maxWorkers=4
 
-      - name: Build shared (type dependency)
-        if: matrix.workspace
-        run: pnpm --filter @orcy/shared build
+  # The legs of the old serial Workspace tests job, one runner each. Every
+  # leg keeps that job's setup steps (install, better-sqlite3 rebuild and
+  # smoke) and builds what its own tests load before running them.
+  workspace-parts:
+    # Every matrix leg publishes a check run under this job name, so it must
+    # never spell the required Workspace tests (Node 24) context: that name
+    # belongs to the workspace-tests aggregate alone.
+    name: workspace-part (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      # One failing leg must not cancel its siblings before the aggregate
+      # reports.
+      fail-fast: false
+      matrix:
+        include:
+          - name: root scripts
+            build: pnpm --filter @orcy/shared build
+            test: pnpm test:scripts
+          - name: ui
+            build: pnpm --filter @orcy/shared build
+            test: pnpm --filter @orcy/ui test
+          - name: cli
+            # shared, daemon, cli in build order: the suite's own beforeAll
+            # build then only refreshes an existing dist/.
+            build: pnpm --filter @orcy/cli... build
+            test: pnpm --filter @orcy/cli test
+          - name: installer
+            build: pnpm --filter @orcy/shared build
+            test: pnpm --filter @orcy/installer test
+          - name: mcp daemon shared
+            # Topological order through pnpm, as the recursive run did. The
+            # MCP wire globalSetup builds daemon, api and mcp itself.
+            build: pnpm --filter @orcy/shared build
+            test: pnpm --filter @orcy/mcp --filter @orcy/daemon --filter @orcy/shared test
+          - name: habitat controls
+            build: pnpm --filter @orcy/shared build
+            test: pnpm --filter @orcy/ui test:e2e:habitat-controls
+          - name: extraction concurrency
+            # Fork-worker proofs are load-sensitive under file parallelism
+            # (the cold file DB boots the full migration chain); it keeps its
+            # own serial vitest pass (the default suite excludes this file).
+            build: pnpm --filter @orcy/api... build
+            test: pnpm --filter @orcy/api run test:extraction-concurrency
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
 
-      - name: Run root script tests
-        if: matrix.workspace
-        run: pnpm test:scripts
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          # No built-in `cache: pnpm` — see the Corepack note in
+          # production-migration.yml.
 
-      - name: Run remaining workspace tests
-        if: matrix.workspace
-        # Exclude the root package too: its test script recursively runs the whole suite.
-        run: pnpm -r --filter '!@orcy/api' --filter '!orcy' test
+      - name: Install Corepack if missing
+        # Kept from the job these legs replace; a no-op on Node 24.
+        run: command -v corepack >/dev/null 2>&1 || npm install -g corepack@0.34.2
 
-      - name: Test Habitat Signals keyboard controls
-        if: matrix.workspace
-        run: pnpm --filter @orcy/ui test:e2e:habitat-controls
+      - name: Enable Corepack (pin derived from packageManager)
+        run: |
+          corepack enable
+          corepack prepare "$(node -p "require('./package.json').packageManager")" --activate
+          pnpm --version
 
-      - name: Run the multi-process concurrency proof serially
-        if: matrix.workspace
-        # Fork-worker proofs are load-sensitive under file parallelism (the
-        # cold file DB boots the full migration chain); run it in its own
-        # serial vitest pass, mirroring the local test:extraction-concurrency
-        # script (the default suite excludes this file).
-        run: pnpm --filter @orcy/api run test:extraction-concurrency
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Rebuild better-sqlite3 for the active Node ABI
+        run: pnpm --filter @orcy/api rebuild better-sqlite3
+
+      - name: Verify better-sqlite3 loads and executes
+        run: |
+          pnpm --filter @orcy/api exec node --input-type=module -e '
+            import Database from "better-sqlite3";
+            const db = new Database(":memory:");
+            const { value } = db.prepare("SELECT 1 AS value").get();
+            db.close();
+            if (value !== 1) throw new Error("better-sqlite3 smoke query failed");
+            console.log("better-sqlite3 loaded on Node " + process.version + " (ABI " + process.versions.modules + ")");
+          '
+
+      - name: Build what this leg's tests load
+        run: ${{ matrix.build }}
+
+      - name: Run leg tests
+        run: ${{ matrix.test }}
+
+  # The one check run named Workspace tests (Node 24) — the context the
+  # protect main ruleset requires. Not a matrix: every matrix leg would
+  # publish a check run under the job name.
+  workspace-tests:
+    name: Workspace tests (Node 24)
+    needs: workspace-parts
+    # `needs` alone skips this job when a leg fails, leaving the required
+    # context without a success or failure conclusion.
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fail unless every workspace leg succeeded
+        # `needs` holds one entry per needed job, so the seven legs are the
+        # single `workspace-parts` entry; `has()` keeps `all()` from passing
+        # vacuously if that entry were ever missing.
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS_JSON"
+          jq -e 'has("workspace-parts") and all(.[]; .result == "success")' <<< "$NEEDS_JSON"
