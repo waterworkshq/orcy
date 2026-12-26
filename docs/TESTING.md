@@ -892,7 +892,7 @@ Runs Vitest over `packages/ui` (default `jsdom` environment, `e2e/**` excluded).
 corepack pnpm --filter @orcy/ui test:e2e:habitat-controls
 ```
 
-### E2E tests
+### UI browser E2E tests
 
 See [E2E Tests](#playwright-configs-and-selectors) below for every Playwright config and selector. Quick commands:
 
