@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { eq, sql } from "drizzle-orm";
-import { getDb, getWorkspaceRoot, isDatabaseInitialized } from "../db/index.js";
+import { closeDb, getDb, getWorkspaceRoot, isDatabaseInitialized } from "../db/index.js";
 import { habitats } from "../db/schema/index.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import { openNativeTestDb, type NativeTestDbHandle } from "./helpers/nativeTestDb.js";
@@ -66,6 +66,8 @@ describe("nativeTestDb helper", () => {
     const siblingDir = fs.mkdtempSync(path.join(os.tmpdir(), "orcy-native-sibling-"));
     let handle1: NativeTestDbHandle | undefined;
     let handle2: NativeTestDbHandle | undefined;
+    let handle3: NativeTestDbHandle | undefined;
+    let handle4: NativeTestDbHandle | undefined;
     try {
       handle1 = await openNativeTestDb({ foreignKeys: true });
       const dir1 = handle1.tempDir;
@@ -92,9 +94,23 @@ describe("nativeTestDb helper", () => {
       expect(fs.existsSync(dir2)).toBe(false);
       expect(isDatabaseInitialized()).toBe(false);
       expect(fs.existsSync(siblingDir)).toBe(true);
+
+      // External closeDb() clears the live connection; reopening must recover and stale close() must not kill handle4.
+      handle3 = await openNativeTestDb({ foreignKeys: true });
+      const dir3 = handle3.tempDir;
+      closeDb();
+      expect(isDatabaseInitialized()).toBe(false);
+      handle4 = await openNativeTestDb({ foreignKeys: true });
+      await handle3.close();
+      expect(fs.existsSync(dir3)).toBe(false);
+      expect(isDatabaseInitialized()).toBe(true);
+      await handle4.close();
+      expect(isDatabaseInitialized()).toBe(false);
     } finally {
       await handle1?.close();
       await handle2?.close();
+      await handle3?.close();
+      await handle4?.close();
       fs.rmSync(siblingDir, { recursive: true, force: true });
     }
   });

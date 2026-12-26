@@ -33,6 +33,19 @@ let cachedTemplateBytes: Buffer | null = null;
 let buildingPromise: Promise<Buffer> | null = null;
 let activeHandleId = 0;
 let nextHandleId = 1;
+let opening = false;
+
+function assertNoActiveConnection(): void {
+  if (!opening && activeHandleId !== 0 && !isDatabaseInitialized()) {
+    // External closeDb() tore down the prior connection without calling handle.close().
+    activeHandleId = 0;
+  }
+  if (opening || activeHandleId !== 0 || isDatabaseInitialized()) {
+    throw new Error(
+      "Cannot call openNativeTestDb() while a database connection is already initialized; close the active handle first.",
+    );
+  }
+}
 
 async function buildTemplateBytes(): Promise<Buffer> {
   const tplDir = fs.mkdtempSync(path.join(os.tmpdir(), "orcy-native-tpl-"));
@@ -120,24 +133,17 @@ async function getTemplateBytes(): Promise<Buffer> {
 export async function openNativeTestDb(
   options: OpenNativeTestDbOptions = {},
 ): Promise<NativeTestDbHandle> {
-  if (activeHandleId !== 0 || isDatabaseInitialized()) {
-    throw new Error(
-      "Cannot call openNativeTestDb() while a database connection is already initialized; close the active handle first.",
-    );
-  }
+  assertNoActiveConnection();
 
   const templateBytes = await getTemplateBytes();
-  if (activeHandleId !== 0 || isDatabaseInitialized()) {
-    throw new Error(
-      "Cannot call openNativeTestDb() while a database connection is already initialized; close the active handle first.",
-    );
-  }
+  assertNoActiveConnection();
 
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "orcy-native-test-"));
   const dbFile = path.join(tempDir, "orcy.db");
   const fkEnabled = options.foreignKeys !== false;
   const handleId = nextHandleId++;
   activeHandleId = handleId;
+  opening = true;
 
   try {
     fs.writeFileSync(dbFile, templateBytes);
@@ -163,6 +169,8 @@ export async function openNativeTestDb(
     }
     fs.rmSync(tempDir, { recursive: true, force: true });
     throw err;
+  } finally {
+    opening = false;
   }
 
   let closed = false;
