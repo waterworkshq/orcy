@@ -1,6 +1,4 @@
 import { emitKeypressEvents } from 'node:readline';
-import { initDb, getDb } from '../packages/api/src/db/index.js';
-import { resetPassword } from '../packages/api/src/lib/reset-password.js';
 
 const MAX_PASSWORD_LENGTH = 1024;
 const MAX_UTF16_UNITS = MAX_PASSWORD_LENGTH * 2 + 1;
@@ -236,6 +234,8 @@ async function admitPassword(parsed: ParsedArgs): Promise<string> {
     throw new Error('Username is required.');
   }
   const password = await admitPassword(parsed);
+  const { initDb, getDb } = await import('../packages/api/src/db/index.js');
+  const { resetPassword } = await import('../packages/api/src/lib/reset-password.js');
   await initDb();
   const db = getDb();
   const message = await resetPassword(parsed.username, password, db);

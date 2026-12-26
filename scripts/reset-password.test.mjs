@@ -9,6 +9,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -791,5 +792,151 @@ test('keeps the password out of /proc/<pid>/cmdline and finishes after one line 
     }
   } finally {
     c.cleanup();
+  }
+});
+
+const NO_DB_LOADER_SOURCE = `
+import fs from 'node:fs';
+let out = '';
+export function initialize(data) { out = data.out; }
+export async function load(url, context, nextLoad) {
+  const result = await nextLoad(url, context);
+  if (url.endsWith('/packages/api/src/db/index.ts') || url.endsWith('/packages/api/src/db/index.js')
+      || url.endsWith('/packages/api/src/lib/reset-password.ts') || url.endsWith('/packages/api/src/lib/reset-password.js')) {
+    fs.appendFileSync(out, JSON.stringify({ type: 'module', url }) + '\\n');
+  }
+  return result;
+}
+`;
+
+const NO_DB_PRELOAD_SOURCE = `
+import fs from 'node:fs';
+import { register } from 'node:module';
+const out = process.env.ORCY_RESET_PROBE_OUT;
+const origDlopen = process.dlopen;
+process.dlopen = function (mod, filename, ...rest) {
+  fs.appendFileSync(out, JSON.stringify({ type: 'dlopen', filename: String(filename) }) + '\\n');
+  return origDlopen.call(this, mod, filename, ...rest);
+};
+register(process.env.ORCY_RESET_PROBE_LOADER, { data: { out } });
+process.on('exit', () => {
+  fs.appendFileSync(out, JSON.stringify({ type: 'exit' }) + '\\n');
+});
+`;
+
+function readDbProbe(reportPath) {
+  assert.equal(existsSync(reportPath), true, 'probe report must exist');
+  const events = readFileSync(reportPath, 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+  return {
+    dbModuleLoaded: events.some((e) => e.type === 'module' && e.url.includes('/packages/api/src/db/index.')),
+    resetModuleLoaded: events.some((e) => e.type === 'module' && e.url.includes('/packages/api/src/lib/reset-password.')),
+    nativeBindingLoads: events.filter((e) => e.type === 'dlopen').length,
+    reachedExit: events.some((e) => e.type === 'exit'),
+  };
+}
+
+test('rejected inputs never load the database module or native SQLite binding', { timeout: 90000 }, () => {
+  const preloadPath = join(templateDir, 'no-db-preload.mjs');
+  const loaderPath = join(templateDir, 'no-db-loader.mjs');
+  writeFileSync(preloadPath, NO_DB_PRELOAD_SOURCE);
+  writeFileSync(loaderPath, NO_DB_LOADER_SOURCE);
+  const preloadUrl = pathToFileURL(preloadPath).href;
+  const loaderUrl = pathToFileURL(loaderPath).href;
+
+  const tracedEnv = (c) => ({
+    ...c.env,
+    NODE_OPTIONS: `--import ${preloadUrl}`,
+    ORCY_RESET_PROBE_OUT: join(c.root, 'probe.jsonl'),
+    ORCY_RESET_PROBE_LOADER: loaderUrl,
+  });
+  const assertNoDbWork = (c) => {
+    const probe = readDbProbe(join(c.root, 'probe.jsonl'));
+    assert.equal(probe.reachedExit, true, 'probe observed normal process exit');
+    assert.equal(probe.dbModuleLoaded, false, 'failure path must not load packages/api/src/db/index.ts');
+    assert.equal(probe.resetModuleLoaded, false, 'failure path must not load lib/reset-password');
+    assert.equal(probe.nativeBindingLoads, 0, 'failure path must not load native DB bindings');
+    return probe;
+  };
+
+  const freshRows = [
+    { label: 'unknown flag', args: ['--bogus', 'admin'], input: '', error: /Unknown option/i },
+    { label: 'positional password', args: ['admin', 'positionalSecret99'], input: '', error: /passwords must not be passed as command arguments/i, secret: 'positionalSecret99' },
+    { label: 'missing username', args: ['--password-stdin'], input: 'wouldBeSecret1\n', error: /Username is required\./, secret: 'wouldBeSecret1' },
+    { label: 'non-TTY without flag', args: ['admin'], input: '', error: /interactive terminal/i },
+    { label: 'empty stdin', args: ['--password-stdin', 'admin'], input: '', error: /New password is required\./ },
+    { label: 'short stdin', args: ['--password-stdin', 'admin'], input: 'ab\n', error: /at least 4 characters/ },
+    { label: 'oversized stdin', args: ['--password-stdin', 'admin'], input: `${'x'.repeat(1025)}\n`, error: /too long/i },
+  ];
+  for (const row of freshRows) {
+    const c = makeCase({ seeded: false });
+    try {
+      const result = runCli(row.args, { env: tracedEnv(c), input: row.input });
+      assert.notEqual(result.status, 0, row.label);
+      assert.match(result.stderr, row.error, row.label);
+      if (row.secret) {
+        assert.equal(result.stdout.includes(row.secret), false, row.label);
+        assert.equal(result.stderr.includes(row.secret), false, row.label);
+      }
+      assert.equal(existsSync(c.dbPath), false, row.label);
+      assert.equal(existsSync(c.defaultDbPath), false, row.label);
+      assert.equal(existsSync(join(c.home, '.orcy')), false, row.label);
+      assertNoDbWork(c);
+    } finally {
+      c.cleanup();
+    }
+  }
+
+  const ttyFresh = makeCase({ seeded: false });
+  try {
+    const pty = runPty({ args: ['admin'], input: '\n' }, tracedEnv(ttyFresh));
+    assert.equal(pty.timed_out, false, pty.master);
+    assert.notEqual(pty.exit, 0, pty.master);
+    assert.match(pty.master, /New password is required\./);
+    assert.equal(existsSync(ttyFresh.dbPath), false);
+    assert.equal(existsSync(ttyFresh.defaultDbPath), false);
+    assertNoDbWork(ttyFresh);
+  } finally {
+    ttyFresh.cleanup();
+  }
+
+  const seededRows = [
+    { label: 'seeded short stdin', args: ['--password-stdin', 'admin'], input: 'ab\n', error: /at least 4 characters/ },
+    { label: 'seeded unknown flag', args: ['--bogus', 'admin'], input: '', error: /Unknown option/i },
+  ];
+  for (const row of seededRows) {
+    const c = makeCase();
+    try {
+      const before = readState(c.dbPath);
+      const result = runCli(row.args, { env: tracedEnv(c), input: row.input });
+      assert.notEqual(result.status, 0, row.label);
+      assert.match(result.stderr, row.error, row.label);
+      const after = readState(c.dbPath);
+      assert.deepEqual(after.user, before.user, row.label);
+      assert.equal(after.userCount, before.userCount, row.label);
+      assertNoDbWork(c);
+    } finally {
+      c.cleanup();
+    }
+  }
+
+  // Positive control: valid input must reach DB code so a broken probe cannot pass silently.
+  const positive = makeCase();
+  try {
+    const before = readState(positive.dbPath);
+    const result = runCli(['--password-stdin', 'admin'], { env: tracedEnv(positive), input: 'controlPass123\n' });
+    assert.equal(result.status, 0, result.stderr);
+    const probe = readDbProbe(join(positive.root, 'probe.jsonl'));
+    assert.equal(probe.reachedExit, true);
+    assert.equal(probe.dbModuleLoaded, true, 'positive control proves DB module load is detected');
+    assert.equal(probe.resetModuleLoaded, true);
+    assert.ok(probe.nativeBindingLoads > 0, 'positive control proves native SQLite load is detected');
+    const after = readState(positive.dbPath);
+    assert.equal(after.user.sessionVersion, before.user.sessionVersion + 1);
+    assert.equal(bcrypt.compareSync('controlPass123', after.user.passwordHash), true);
+  } finally {
+    positive.cleanup();
   }
 });
