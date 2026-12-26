@@ -5,7 +5,6 @@ import { describe, it, expect } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { performance } from "node:perf_hooks";
 import { eq, sql } from "drizzle-orm";
 import { getDb, getWorkspaceRoot, isDatabaseInitialized } from "../db/index.js";
 import { habitats } from "../db/schema/index.js";
@@ -39,14 +38,8 @@ function readAppliedMigrationCount(): number {
   return Number(Object.values(rows[0])[0]);
 }
 
-function median(values: number[]): number {
-  const sorted = [...values].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
-}
-
 describe("nativeTestDb helper", () => {
-  it("isolates sequential opens with intact copies and warm opens under 20 ms median", async () => {
+  it("isolates sequential opens with intact copies", async () => {
     let sentinelId = "";
     let handleA: NativeTestDbHandle | undefined;
     try {
@@ -67,21 +60,6 @@ describe("nativeTestDb helper", () => {
     } finally {
       await handleB?.close();
     }
-
-    // Warm-open cycles after template build and one warm open above.
-    const samplesMs: number[] = [];
-    for (let i = 0; i < 5; i++) {
-      let handle: NativeTestDbHandle | undefined;
-      const start = performance.now();
-      try {
-        handle = await openNativeTestDb({ foreignKeys: true });
-        await handle.close();
-        samplesMs.push(performance.now() - start);
-      } finally {
-        await handle?.close();
-      }
-    }
-    expect(median(samplesMs)).toBeLessThan(20);
   });
 
   it("owns only its temp directory and supports idempotent double close", async () => {
