@@ -9,7 +9,10 @@
  *  2. when a consumer is selected it builds shared/daemon/api/mcp ONCE, so
  *     parallel wire files never rebuild the same dist/ trees concurrently
  *     (a spawned API child linking a dist/ that another worker's `tsc` is
- *     still rewriting boots into "does not provide an export named ...").
+ *     still rewriting boots into "does not provide an export named ...");
+ *  3. in a watch session it then keeps that output current across reruns. A
+ *     one-shot run (`vitest run`) has no rerun and stops after the build: its
+ *     input snapshots, sibling watchers and rerun hook would be dead work.
  *
  * Completion is handed to the workers through the environment channel
  * (workers inherit the main process env after global setup); the wire files'
@@ -126,9 +129,13 @@ export default async function setup(project: TestProject): Promise<() => void> {
   // production input that appears (or vanishes) inside that window is absent
   // from dist yet predates the watch — no watcher event will ever surface
   // it. Only the pre-build baseline makes such inputs distinguishable.
-  const baselineInputs = snapshotInputsPrecedingRun();
+  //
+  // The baseline has that reader in a watch session only; its absence is what
+  // ends a one-shot run after the build instead of arming the watch half.
+  const baselineInputs = project.globalConfig.watch ? snapshotInputsPrecedingRun() : undefined;
   buildWireTargets(project.config.root);
   console.log(`[mcp-wire] compiled wire targets once for ${consumers.length} consumer(s): ${consumers.join(", ")}`);
+  if (!baselineInputs) return () => {};
 
   const productionInputs = new RegExp(
     `^${escapeRegExp(workspaceRoot)}/packages/(?:api|mcp|daemon|shared)/(?:src/(?!test/)(?!.*\\.test\\.ts$)|tsconfig[^/]*\\.json$)`,
