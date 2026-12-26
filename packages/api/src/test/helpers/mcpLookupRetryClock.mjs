@@ -1,6 +1,7 @@
 // Loaded only in MCP fixture children that call the lookup-fault proxy.
 // Preserve the HTTP response and the client's retry calculation. Advance
-// only the next timer scheduled while consuming a marked 503 response body.
+// only the first timer scheduled after the client consults Retry-After on a
+// marked 503: the shared API client does that solely on its retry branch.
 import { AsyncLocalStorage } from "node:async_hooks";
 
 const proxyOrigin = new URL(process.env.ORCY_API_URL).origin;
@@ -10,7 +11,8 @@ const setTimeout = globalThis.setTimeout;
 
 globalThis.fetch = async (input, init) => {
   const response = await fetch(input, init);
-  if (init?.method !== "GET" || response.status !== 503 ||
+  const method = String(init?.method || (input instanceof Request ? input.method : "GET")).toUpperCase();
+  if (method !== "GET" || response.status !== 503 ||
       response.headers.get("x-orcy-test-advance-lookup-retry") !== "1") {
     return response;
   }
@@ -19,13 +21,16 @@ globalThis.fetch = async (input, init) => {
     return response;
   }
 
-  const readText = response.text.bind(response);
-  response.text = () => {
-    const body = readText();
-    // The caller awaits this body before scheduling its retry. Starting the
-    // scope here leaves fetch and its per-attempt deadline on the real clock.
-    retryClock.enterWith({ pending: true });
-    return body;
+  const readHeader = response.headers.get.bind(response.headers);
+  response.headers.get = (name) => {
+    const value = readHeader(name);
+    if (String(name).toLowerCase() !== "retry-after") return value;
+    // The client schedules its retry sleep next, in this same turn. The scope
+    // ends with that turn whether or not a timer consumes it.
+    const clock = { pending: true };
+    retryClock.enterWith(clock);
+    setImmediate(() => { clock.pending = false; });
+    return value;
   };
   return response;
 };

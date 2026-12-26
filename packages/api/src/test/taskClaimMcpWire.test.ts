@@ -79,9 +79,19 @@ async function connectMcp(
     stdio: ["pipe", "pipe", "pipe"],
   });
   const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
+  /** SIGTERM, then SIGKILL once a grace period passes: a wedged child can neither hold up cleanup nor hide the original error. */
   const close = async () => {
     child.kill("SIGTERM");
-    await closed;
+    let grace: NodeJS.Timeout | undefined;
+    await Promise.race([
+      closed,
+      new Promise<undefined>((resolve) => { grace = setTimeout(() => resolve(undefined), 5_000); }),
+    ]);
+    clearTimeout(grace);
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill("SIGKILL");
+      await closed;
+    }
   };
   let rpcId = 0;
   let buffer = "";
