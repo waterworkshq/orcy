@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { createUiSlice } from './uiSlice.js';
 import type { UiSlice } from './uiSlice.js';
