@@ -1,9 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import { eq } from "drizzle-orm";
-import { closeDb, getDb, initDb } from "../db/index.js";
+import { getDb } from "../db/index.js";
+import { openNativeTestDb, type NativeTestDbHandle } from "./helpers/nativeTestDb.js";
 import { taskCreationAttempts, taskSubtasks } from "../db/schema/index.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as columnRepo from "../repositories/column.js";
@@ -15,15 +13,15 @@ import { prepareTaskPublication } from "../services/taskPublicationPreparation.j
 import { governTaskPublication } from "../services/taskPublicationGovernance.js";
 import { publishTaskWithClient } from "../services/taskPublicationCoordinator.js";
 const INSTANT = "2026-12-19T12:34:56.789Z";
-let dbFile: string, habitatId: string, missionId: string;
+let dbHandle: NativeTestDbHandle | undefined, dbFile: string, habitatId: string, missionId: string;
 beforeEach(async () => {
   vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date(INSTANT));
-  dbFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "orcy-subtask-ts-")), "orcy.db"); await initDb(dbFile);
+  dbHandle = await openNativeTestDb({ foreignKeys: true }); dbFile = dbHandle.dbFile;
   habitatId = habitatRepo.createHabitat({ name: "Subtask Timestamp FileDB" }).id;
   const columnId = columnRepo.createColumn({ habitatId, name: "Todo", order: 0, requiresClaim: false }).id;
   missionId = missionRepo.createMission({ habitatId, columnId, title: "m", createdBy: "user-1" }).id;
 });
-afterEach(() => { vi.useRealTimers(); closeDb(); fs.rmSync(path.dirname(dbFile), { recursive: true, force: true }); });
+afterEach(async () => { vi.useRealTimers(); await dbHandle?.close(); });
 const subtaskRow = (id: string) => getDb().select().from(taskSubtasks).where(eq(taskSubtasks.id, id)).all()[0];
 const expectPinned = (row: { createdAt: string; updatedAt: string }) => {
   expect(row).toMatchObject({ createdAt: INSTANT, updatedAt: INSTANT }); expect([row.createdAt, row.updatedAt]).not.toContain("(datetime('now'))");
