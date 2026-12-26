@@ -254,7 +254,11 @@ test("unknown flags and invalid --limit exit non-zero with usage on stderr", (t)
     ["--limit", "-2"],
     ["--limit", "abc"],
     ["--roots"],
+    ["--roots", "--json"],
+    ["--roots=--json"],
     ["--root"],
+    ["--root", "--json"],
+    ["--root=--json"],
   ]) {
     const res = runCliRaw(badArgs, root);
     assert.notEqual(res.status, 0, `expected non-zero exit for ${badArgs.join(" ")}`);

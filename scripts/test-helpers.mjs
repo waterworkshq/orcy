@@ -139,7 +139,7 @@ function parseArgs(argv) {
       limit = parsed;
     } else if (arg === "--roots" || arg.startsWith("--roots=")) {
       const raw = arg === "--roots" ? argv[++i] : arg.slice("--roots=".length);
-      if (raw === undefined || raw.trim() === "") {
+      if (raw === undefined || raw.trim() === "" || raw.trim().startsWith("-")) {
         return { error: "Missing value for --roots." };
       }
       const parts = raw
@@ -152,7 +152,7 @@ function parseArgs(argv) {
       rootsArg = parts;
     } else if (arg === "--root" || arg.startsWith("--root=")) {
       const raw = arg === "--root" ? argv[++i] : arg.slice("--root=".length);
-      if (raw === undefined || raw.trim() === "") {
+      if (raw === undefined || raw.trim() === "" || raw.trim().startsWith("-")) {
         return { error: "Missing value for --root." };
       }
       rootArg = raw;
