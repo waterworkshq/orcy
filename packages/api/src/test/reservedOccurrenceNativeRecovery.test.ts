@@ -56,11 +56,18 @@ function start(directory: string, dbPath: string, action: string, options: Recor
   child.stdout?.on("data", (chunk: Buffer) => { diagnostics = (diagnostics + chunk.toString()).slice(-16_000); });
   child.stderr?.on("data", (chunk: Buffer) => { diagnostics = (diagnostics + chunk.toString()).slice(-16_000); });
   const exited = new Promise<Exit>((resolve) => {
+    let settled = false;
     child.once("error", (error) => {
-      recordEvent(processRun, "spawn-error", error.message);
-      resolve({ code: null, signal: null, error: error.message });
+      const hasProcess = child.pid !== undefined;
+      recordEvent(processRun, hasProcess ? "child-error" : "spawn-error", error.message);
+      if (!hasProcess && !settled) {
+        settled = true;
+        resolve({ code: null, signal: null, error: error.message });
+      }
     });
     child.once("exit", (code, signal) => {
+      if (settled) return;
+      settled = true;
       try { writeFileSync(`${prefix}-stdio.txt`, diagnostics); }
       catch (error) { pendingWriteErrors.push(error); }
       recordEvent(processRun, "exit", `code=${code} signal=${signal}`);
@@ -112,7 +119,7 @@ async function barrier(run: ProcessRun): Promise<Proof> {
   return proof;
 }
 afterEach(async () => {
-  const cleanupErrors: unknown[] = pendingWriteErrors.splice(0);
+  const cleanupErrors: unknown[] = [];
   try {
     for (const run of children) {
       try {
@@ -126,6 +133,7 @@ afterEach(async () => {
   } finally {
     children.clear();
   }
+  cleanupErrors.push(...pendingWriteErrors.splice(0));
   const byDir = new Map<string, InterleavingEvent[]>();
   for (const event of interleavingEvents) {
     const list = byDir.get(event.directory) ?? [];
