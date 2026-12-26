@@ -810,19 +810,38 @@ Use this prompt when reviewing a PR that adds or changes tests (paste into a rev
 
 ## Running Tests
 
-Use `corepack pnpm` and scoped package filters (`@orcy/api`, `@orcy/ui`, …) so every nested invocation resolves the repository's pinned `pnpm@10.34.8` (`package.json` `packageManager`). CI enters the same way via Corepack.
+On a fresh checkout, the root test scripts and the CLI, UI, Daemon, MCP, and API test entry points build missing Shared output. The API suite also checks the Daemon and API builds. The helper checks compiled JavaScript and declarations for production TypeScript sources before reusing output. After editing `@orcy/shared` or `@orcy/daemon`, rebuild it (`corepack pnpm --filter @orcy/shared build`, likewise for `@orcy/daemon`) before running tests in a package that consumes it.
+
+### All tests
+
+From the repository root:
+
+```bash
+corepack pnpm test
+```
+
+Root `test` is `corepack pnpm test:scripts && corepack pnpm -r test`. It runs root script tests (`scripts/*.test.mjs` after `ensure-workspace-build.mjs`) and then every workspace package's `test` script (`@orcy/api`, `@orcy/cli`, `@orcy/daemon`, `@orcy/installer`, `@orcy/mcp`, `@orcy/shared`, `@orcy/ui`). Use `corepack pnpm` and scoped package filters (`@orcy/api`, `@orcy/ui`, …) so every nested invocation resolves the repository's pinned `pnpm@10.34.8` (`package.json` `packageManager`); CI enters the same way via Corepack.
+
+It does **not** run:
+
+- Playwright suites (`test:e2e:habitat-controls`, `test:e2e:seeded`, default `playwright.config.ts`, visual controls) — run those explicitly.
+- The separate scripts behind API `test` exclusions (`test:perf`, `test:notification-query-work`, `test:staged-overlap`, `test:extraction-concurrency`) — note `test:extraction-concurrency` *is* run by CI as its own leg even though `pnpm test` skips it.
+- The explicit seven-file `test:production-migration` command as a separate pass on other Node majors (those seven `.test.ts` files do run inside `@orcy/api`'s default `test` on your local Node version).
+- `typecheck:e2e` or `test:e2e:seeded:safety` (separate UI scripts).
 
 ### Fresh checkout build prerequisites
 
-Workspace packages resolve each other through built `dist/` output (`exports` maps point at `dist/`, and TypeScript declarations resolve from `dist/*.d.ts`), not `src/`. On a fresh checkout:
+Workspace packages resolve each other through built `dist/` output (`exports` maps point at `dist/`, and TypeScript declarations resolve from `dist/*.d.ts`), not `src/`. The fresh-checkout paragraph above is the summary; per-package global setups add these specifics:
 
-- Most package Vitest configs have `globalSetup: ["../../scripts/ensure-workspace-build.mjs"]` (`@orcy/ui`, `@orcy/cli`, `@orcy/daemon`) or its MCP variant — the default export of `scripts/ensure-workspace-build.mjs` builds **only `@orcy/shared`** when its required `dist/` outputs are missing.
-- `@orcy/api` `vitest.config.ts` runs two global setups in order: `src/test/ensureApiTestBuildGlobalSetup.ts` (builds missing `shared`, `daemon`, `api` and `cli` output in dependency order) and `src/test/compiledApiGlobalSetup.ts` (compiles and atomically publishes one shared compiled-API artifact only when a selected file imports the compiled seam, and prepares SQL.js schema bytes for eligible multi-file runs).
-- `@orcy/mcp` `vitest.config.ts` runs `ensure-workspace-build.mjs` plus `src/test/wireGlobalSetup.ts`, which builds `shared`/`daemon`/`api`/`mcp` once per run when the selected run includes wire consumers.
-- **`@orcy/installer` has no `globalSetup` in `vitest.config.ts`.** Build `@orcy/shared` first on a fresh checkout (`corepack pnpm --filter @orcy/shared build` — CI's installer leg does exactly this) or simply run `corepack pnpm build` once for the whole workspace.
-- Two limits of `ensure-workspace-build.mjs` (`scripts/ensure-workspace-build.mjs`):
-  - It checks **output presence** (entry `.js` files plus per-source `.js` and `.d.ts` outputs under `src`, skipping `.test.ts`/`test`/`__tests__`), **not freshness against source edits**. After editing `@orcy/shared`, `@orcy/daemon` or another dependency's TypeScript, rebuild it explicitly: `corepack pnpm --filter @orcy/shared build` (and likewise for `@orcy/daemon`).
-  - Its source notes concurrent cold checkouts are not serialized by a cross-builder lock. Before starting several parallel local lanes on a brand-new never-built checkout, run one `corepack pnpm build` (or `corepack pnpm --filter "@orcy/api..." build` / `--filter @orcy/shared build`) first so parallel processes don't race the first compile.
+- `@orcy/ui`, `@orcy/cli` and `@orcy/daemon` set `globalSetup` to `../../scripts/ensure-workspace-build.mjs`. Its default export calls `ensureWorkspaceBuild` with no package arguments, which defaults to building **only `@orcy/shared`** when its required outputs are missing.
+- `@orcy/mcp` `vitest.config.ts` `globalSetup` is `["../../scripts/ensure-workspace-build.mjs", "src/test/wireGlobalSetup.ts"]`: the shared build runs first, then `src/test/wireGlobalSetup.ts` compiles wire targets (`shared`/`daemon`/`api`/`mcp`) once per run when the selected run includes wire consumers.
+- `@orcy/api` `vitest.config.ts` `globalSetup` is `["src/test/ensureApiTestBuildGlobalSetup.ts", "src/test/compiledApiGlobalSetup.ts"]`, run in order:
+  - `src/test/ensureApiTestBuildGlobalSetup.ts` calls `ensureWorkspaceBuild` for missing `dist/` outputs. It always includes `shared`, `daemon` and `api`; how it chooses whether `cli` is also built (always, or only when the selected run includes files that use the built CLI) is defined by that setup's own selection logic on your checkout — follow that file's logic rather than assuming unconditional or never CLI builds.
+  - `src/test/compiledApiGlobalSetup.ts` compiles and atomically publishes one shared compiled-API artifact only when a selected file imports the compiled seam (and prepares SQL.js schema bytes for eligible multi-file runs).
+- **`@orcy/installer` has no `globalSetup` in `vitest.config.ts`.** Build `@orcy/shared` first on a fresh checkout (the rebuild command in the paragraph above; CI's installer leg builds `shared` first too) or run `corepack pnpm build` once for the whole workspace.
+- Two limits of `scripts/ensure-workspace-build.mjs` (`ensureWorkspaceBuild`):
+  - It checks **output presence** (`index.js` — or `SHARED_EXPORTS` for `shared` — and, for `shared`/`daemon`/`api`/`cli`, a `.js` + `.d.ts` pair for every non-test `.ts` under `src`), **not freshness against source edits**. After editing a dependency's TypeScript, rebuild it with the commands in the paragraph above before running dependent tests.
+  - Concurrent cold builds are not serialized by a cross-builder lock. On a brand-new never-built checkout, run one `corepack pnpm build` before starting several parallel local test processes so they do not race the first compile.
 
 ### Vitest filter and selection rules
 
@@ -847,23 +866,6 @@ Rules for passing file paths and flags:
 - **Name pattern flag is `-t` / `--testNamePattern` — Vitest has no `--grep` option.** `-t` matches against the full test name joined with `" > "` (suite names + test name). Interpolated `$field` values in titles do not include surrounding quotes.
 - **Line-number filter is `<path>:<line>` (single line only).** Passing a `:` in a CLI filter auto-enables `includeTaskLocation`. `path:260` works when line 260 is a declaration location Vitest can match; line ranges `path:10-20` throw `RangeLocationFilterProvidedError` and a nonexistent file throws `LocationFilterFileNotFoundError`. Use `-t` when you want to match by title instead of a line number that shifts as you edit.
 - **Sharding:** `--shard=1/2` and `--shard=2/2` partition collected test files between two runs, so every file selected by default `test` executes in exactly one of `API shard 1/2 (Node 24)` or `API shard 2/2 (Node 24)`. `--shard` works for CI sharding; run locally without `--shard` when you want the whole package file set in one report.
-
-### All tests
-
-From the repository root:
-
-```bash
-corepack pnpm test
-```
-
-Root `test` is `corepack pnpm test:scripts && corepack pnpm -r test`. It runs root script tests (`scripts/*.test.mjs` after `ensure-workspace-build.mjs`) and then every workspace package's `test` script (`@orcy/api`, `@orcy/cli`, `@orcy/daemon`, `@orcy/installer`, `@orcy/mcp`, `@orcy/shared`, `@orcy/ui`).
-
-It does **not** run:
-
-- Playwright suites (`test:e2e:habitat-controls`, `test:e2e:seeded`, default `playwright.config.ts`, visual controls) — run those explicitly.
-- The separate scripts behind API `test` exclusions (`test:perf`, `test:notification-query-work`, `test:staged-overlap`, `test:extraction-concurrency`) — note `test:extraction-concurrency` *is* run by CI as its own leg even though `pnpm test` skips it.
-- The explicit seven-file `test:production-migration` command as a separate pass on other Node majors (those seven `.test.ts` files do run inside `@orcy/api`'s default `test` on your local Node version).
-- `typecheck:e2e` or `test:e2e:seeded:safety` (separate UI scripts).
 
 ### API tests only
 
