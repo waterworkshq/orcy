@@ -6,14 +6,12 @@
  * Task titles, column policy fidelity, and the legacy v2 compatibility controls.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
 import jwt from "jsonwebtoken";
 import { eq } from "drizzle-orm";
 
-import { closeDb, getDb, initDb } from "../db/index.js";
+import { getDb } from "../db/index.js";
+import { openNativeTestDb, type NativeTestDbHandle } from "./helpers/nativeTestDb.js";
 import { columns, habitats, importAttempts, missionComments, missionTemplates, missions, taskComments, tasks, taskWorkflowGates, users } from "../db/schema/index.js";
 import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
 import { getJwtSecret } from "../middleware/jwt-verification.js";
@@ -35,7 +33,7 @@ import { exportHabitatManifest } from "../services/habitatManifestExporter.js";
 import type { HabitatImportManifest } from "../services/importManifest/types.js";
 
 let app: HttpRuntimeHandle;
-let tempDir: string;
+let dbHandle: NativeTestDbHandle | undefined;
 let adminId: string;
 let authHeader: { authorization: string };
 
@@ -170,8 +168,7 @@ beforeEach(async () => {
   process.env.DISCORD_PUBLIC_KEY ??= randomBytes(32).toString("hex");
   process.env.ORCY_REGISTRATION_TOKEN ??= randomBytes(16).toString("hex");
   delete process.env.HOST;
-  tempDir = mkdtempSync(join(tmpdir(), "orcy-served-v3-replacement-"));
-  await initDb(join(tempDir, "orcy.sqlite"));
+  dbHandle = await openNativeTestDb({ foreignKeys: true });
   adminId = randomUUID();
   getDb()
     .insert(users)
@@ -192,8 +189,8 @@ afterEach(async () => {
   try {
     await app?.close();
   } finally {
-    closeDb();
-    if (tempDir) rmSync(tempDir, { recursive: true, force: true });
+    await dbHandle?.close();
+    dbHandle = undefined;
     for (const [key, value] of Object.entries(priorEnv)) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;

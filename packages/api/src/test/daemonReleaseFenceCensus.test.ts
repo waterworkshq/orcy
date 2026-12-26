@@ -10,11 +10,10 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { readFileSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { eq, and } from "drizzle-orm";
-import { initDb, closeDb, getDb } from "../db/index.js";
+import { getDb } from "../db/index.js";
+import { openNativeTestDb, type NativeTestDbHandle } from "./helpers/nativeTestDb.js";
 import {
   tasks,
   taskEvents,
@@ -42,13 +41,12 @@ const SRC = join(import.meta.dirname, "..");
 let habitatId: string;
 let columnId: string;
 let agentId: string;
-let tempDir: string;
+let dbHandle: NativeTestDbHandle | undefined;
 
 // File-backed better-sqlite3: the gates consumer advances gates INSIDE the
 // deliverer's guarded tx (per-gate savepoint nesting) — sql.js cannot nest.
 beforeEach(async () => {
-  tempDir = await mkdtemp(join(tmpdir(), `orcy-fence-${process.pid}-`));
-  await initDb(join(tempDir, "fence.db"));
+  dbHandle = await openNativeTestDb({ foreignKeys: true });
   const habitat = habitatRepo.createHabitat({ name: "Fence" });
   habitatId = habitat.id;
   columnId = columnRepo.createColumn({ habitatId, name: "T", order: 0, requiresClaim: false }).id;
@@ -61,8 +59,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  await closeDb();
-  await rm(tempDir, { recursive: true, force: true });
+  await dbHandle?.close();
+  dbHandle = undefined;
 });
 
 function seedWorkflowTask(title: string): { taskId: string; gateId: string } {

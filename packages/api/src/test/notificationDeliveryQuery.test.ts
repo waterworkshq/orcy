@@ -1,10 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import type BetterSqlite3 from "better-sqlite3";
 import { sql } from "drizzle-orm";
-import { closeDb, getDb, initDb, initTestDb } from "../db/index.js";
+import { closeDb, getDb, initTestDb } from "../db/index.js";
+import { openNativeTestDb, type NativeTestDbHandle } from "./helpers/nativeTestDb.js";
 import { habitats, notificationEvents, notificationDeliveries, notificationDeliveryAttempts } from "../db/schema/index.js";
 import { getDeliveryAttemptById, getDeliveryAttemptsByHabitat } from "../repositories/notificationDeliveryAttempt.js";
 import { listDigestCandidateRecipientsByCadence } from "../repositories/notificationDelivery.js";
@@ -66,18 +64,20 @@ function captureNativeRead<T>(read: () => T): { result: T; calls: Captured[]; pl
 }
 
 describe.each(["sql.js", "native"] as const)("delivery query on %s", driver => {
-  let ownedDirectory = "";
+  let dbHandle: NativeTestDbHandle | undefined;
   beforeEach(async () => {
     if (driver === "native") {
-      ownedDirectory = mkdtempSync(join(tmpdir(), "orcy-notification-query-"));
-      await initDb(join(ownedDirectory, "query.sqlite"));
+      dbHandle = await openNativeTestDb({ foreignKeys: true });
     } else await initTestDb();
     seedParents();
   });
-  afterEach(() => {
-    closeDb();
-    if (ownedDirectory) rmSync(ownedDirectory, { recursive: true, force: true });
-    ownedDirectory = "";
+  afterEach(async () => {
+    if (dbHandle) {
+      await dbHandle.close();
+      dbHandle = undefined;
+    } else {
+      closeDb();
+    }
   });
 
   it("returns full decoded attempts with global descending timestamp and ID ties", () => {
