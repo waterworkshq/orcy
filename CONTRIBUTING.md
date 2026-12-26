@@ -31,7 +31,7 @@ Orcy supports the latest Node.js LTS major and the latest Current major. The cur
 
 See the [runtime support matrix](docs/TESTING.md#runtime-support-matrix) for exact floors, measured versions and how to check a dependency update.
 
-CI rebuilds `better-sqlite3` and runs a real in-memory query on every supported major. The full main test suite runs on the LTS major, while the focused production-migration suite runs on both majors.
+CI rebuilds `better-sqlite3` and runs a real in-memory query on every supported major. The default API shards and workspace test legs run on the LTS major (browser Playwright coverage in CI is the standalone habitat controls leg), while the focused production-migration suite runs on both floating majors and both exact Node floors.
 
 The matrix rolls forward deliberately:
 
@@ -223,9 +223,10 @@ corepack pnpm build:ui       # Build UI only
 corepack pnpm build:mcp      # Build MCP only
 
 # Testing
-corepack pnpm test           # Run all tests
-corepack pnpm test:api       # Run API tests (vitest)
+corepack pnpm test           # Run root script tests + all workspace package `test` scripts (no Playwright or opt-in scripts)
+corepack pnpm test:api       # Run default API Vitest suite
 corepack pnpm --filter @orcy/mcp test  # Run MCP tests
+corepack pnpm --filter @orcy/ui test   # Run UI Vitest suite (jsdom default; e2e/** excluded)
 
 # Type checking
 corepack pnpm typecheck      # TypeScript --noEmit for all packages
@@ -237,6 +238,8 @@ corepack pnpm lint           # Lint all packages
 # corepack pnpm db:migrate  # Not needed — migrations run automatically on API startup
 corepack pnpm db:seed        # Write sample data to canonical packages/api/orcy-dev.db (same file the dev API reads)
 ```
+
+For test selection, placement and focused commands beyond the root scripts above, see [docs/TESTING.md](docs/TESTING.md) — start at the [outcome-based decision table](docs/TESTING.md#outcome-based-decision-table) and [Continuous Integration](docs/TESTING.md#continuous-integration) to confirm which named CI job runs a test.
 
 ---
 
