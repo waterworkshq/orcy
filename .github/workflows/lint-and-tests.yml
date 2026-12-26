@@ -267,8 +267,11 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Fail unless every workspace leg succeeded
+        # `needs` holds one entry per needed job, so the seven legs are the
+        # single `workspace-parts` entry; `has()` keeps `all()` from passing
+        # vacuously if that entry were ever missing.
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS_JSON"
-          jq -e 'all(.[]; .result == "success")' <<< "$NEEDS_JSON"
+          jq -e 'has("workspace-parts") and all(.[]; .result == "success")' <<< "$NEEDS_JSON"
