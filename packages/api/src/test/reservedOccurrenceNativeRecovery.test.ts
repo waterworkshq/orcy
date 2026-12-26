@@ -1,7 +1,7 @@
 /** Native WAL process-crash and first-claim races; service authorization is stubbed explicitly. */
 import { afterEach, describe, expect, it } from "vitest";
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import Database from "better-sqlite3";
@@ -16,6 +16,7 @@ let sequence = 0;
 interface Proof {
   pid: number; workerId: string; journalMode: string; busyTimeout: number; error?: string;
   phase?: string; inTransaction?: boolean; nativeRowCount?: number; nativeChanges?: number; sql?: string;
+  existedBeforeInit?: boolean; timings?: Record<string, number>; epochs?: Record<string, number>;
   occurrence?: { state: string; lease_owner: string | null }; result: Record<string, unknown>;
 }
 interface Seed { scheduleId: string; habitatId: string }
@@ -31,27 +32,40 @@ interface Snapshot {
 interface Exit { code: number | null; signal: NodeJS.Signals | null; error?: string }
 interface ProcessRun {
   child: ChildProcess; output: string; marker: string; release: string; exited: Promise<Exit>; diagnostics: () => string;
+  action: string; directory: string;
+}
+interface InterleavingEvent { directory: string; event: string; epochMs: number; pid?: number; action?: string; detail?: string }
+const interleavingEvents: InterleavingEvent[] = [];
+function recordEvent(run: { directory: string; action: string; child: ChildProcess }, event: string, detail?: string): void {
+  interleavingEvents.push({ directory: run.directory, event, epochMs: Date.now(), pid: run.child.pid, action: run.action, detail });
 }
 const children = new Set<ProcessRun>();
 function start(directory: string, dbPath: string, action: string, options: Record<string, unknown> = {}): ProcessRun {
   const prefix = join(directory, `${++sequence}-${action}`);
   const output = `${prefix}-result.json`, marker = `${prefix}-barrier.json`, release = `${prefix}-release`;
+  const spawnedAtEpochMs = Date.now();
   const child = spawn(process.execPath, [workerPath, compiled.distDir, dbPath, action,
-    JSON.stringify({ ...options, output, marker, release })], {
+    JSON.stringify({ ...options, output, marker, release, spawnEpochMs: spawnedAtEpochMs })], {
     env: { ...process.env, JWT_SECRET: "native-recovery-test-secret-0123456789abcdef0123456789abcdef" },
     stdio: ["ignore", "pipe", "pipe"],
   });
+  const runMeta = { child, directory, action };
+  interleavingEvents.push({ directory, event: "spawn", epochMs: spawnedAtEpochMs, pid: child.pid, action });
   let diagnostics = "";
   child.stdout?.on("data", (chunk: Buffer) => { diagnostics = (diagnostics + chunk.toString()).slice(-16_000); });
   child.stderr?.on("data", (chunk: Buffer) => { diagnostics = (diagnostics + chunk.toString()).slice(-16_000); });
   const exited = new Promise<Exit>((resolve) => {
-    child.once("error", (error) => resolve({ code: null, signal: null, error: error.message }));
+    child.once("error", (error) => {
+      recordEvent(runMeta, "spawn-error", error.message);
+      resolve({ code: null, signal: null, error: error.message });
+    });
     child.once("exit", (code, signal) => {
       writeFileSync(`${prefix}-stdio.txt`, diagnostics);
+      recordEvent(runMeta, "exit", `code=${code} signal=${signal}`);
       resolve({ code, signal });
     });
   });
-  const processRun = { child, output, marker, release, exited, diagnostics: () => diagnostics };
+  const processRun = { child, output, marker, release, exited, diagnostics: () => diagnostics, action, directory };
   children.add(processRun);
   return processRun;
 }
@@ -84,6 +98,10 @@ async function barrier(run: ProcessRun): Promise<Proof> {
     }
   })(), `native barrier ${run.child.pid}`);
   const proof = JSON.parse(readFileSync(run.marker, "utf8")) as Proof;
+  interleavingEvents.push({
+    directory: run.directory, event: "barrier-observed", epochMs: Date.now(),
+    pid: run.child.pid, action: run.action, detail: proof.phase,
+  });
   expect(proof.pid).not.toBe(process.pid);
   expect(proof.workerId).toContain(`-${proof.pid}-`);
   expect(proof.journalMode).toBe("wal");
@@ -93,16 +111,52 @@ async function barrier(run: ProcessRun): Promise<Proof> {
 }
 afterEach(async () => {
   for (const run of children) {
-    if (run.child.exitCode === null && run.child.signalCode === null) run.child.kill("SIGKILL");
+    if (run.child.exitCode === null && run.child.signalCode === null) {
+      recordEvent(run, "cleanup-sigkill");
+      run.child.kill("SIGKILL");
+    }
     await bounded(run.exited, "cleanup native child", 5000);
   }
   children.clear();
+  const byDir = new Map<string, InterleavingEvent[]>();
+  for (const event of interleavingEvents) {
+    const list = byDir.get(event.directory) ?? [];
+    list.push(event);
+    byDir.set(event.directory, list);
+  }
+  for (const [directory, events] of byDir) {
+    writeFileSync(join(directory, "interleaving-events.json"), JSON.stringify(events, null, 2));
+  }
+  interleavingEvents.length = 0;
 });
+const seedTemplates = new Map<string, { dbPath: string; seed: Seed }>();
 async function seed(directory: string, shape: string, scheduleType: string): Promise<{ dbPath: string; seed: Seed }> {
   mkdirSync(directory, { recursive: true });
   const dbPath = join(directory, "native.db");
-  const proof = await finish(start(directory, dbPath, "seed", { shape, scheduleType, caseName: `case-${++sequence}` }));
-  return { dbPath, seed: proof.result as unknown as Seed };
+  const key = `${shape}-${scheduleType}`;
+  let template = seedTemplates.get(key);
+  if (!template) {
+    // Built once per (shape, scheduleType) by the real seed worker + production initDb; never mutated afterwards.
+    const templateDir = join(evidenceRoot, "_seed-templates", `${key}-${++sequence}`);
+    mkdirSync(templateDir, { recursive: true });
+    const templateDbPath = join(templateDir, "native.db");
+    const proof = await finish(start(templateDir, templateDbPath, "seed", { shape, scheduleType, caseName: `seed-template-${key}` }));
+    const db = new Database(templateDbPath);
+    try {
+      db.pragma("wal_checkpoint(TRUNCATE)");
+      expect(db.pragma("integrity_check", { simple: true })).toBe("ok");
+      expect(db.pragma("journal_mode", { simple: true })).toBe("wal");
+    } finally { db.close(); }
+    expect(existsSync(`${templateDbPath}-wal`)).toBe(false);
+    template = { dbPath: templateDbPath, seed: proof.result as unknown as Seed };
+    seedTemplates.set(key, template);
+  }
+  // Each scenario owns an independent private copy; the immutable template itself is never opened by scenario children.
+  copyFileSync(template.dbPath, dbPath);
+  expect(statSync(dbPath).ino).not.toBe(statSync(template.dbPath).ino);
+  expect(statSync(dbPath).size).toBe(statSync(template.dbPath).size);
+  interleavingEvents.push({ directory, event: "seed-template-copy", epochMs: Date.now(), detail: key });
+  return { dbPath, seed: template.seed };
 }
 function readState(dbPath: string, seed: Seed): Snapshot {
   // Separate native connection while child processes are paused: this proves
@@ -171,6 +225,7 @@ describe("reserved occurrence native WAL recovery", () => {
     expect([reserved.missions, reserved.tasks, reserved.handlerCalls]).toEqual([0, 0, 0]);
     if (entry === "manual") expect(JSON.parse(reserved.occurrence.schedule_revision)._manualTrigger)
       .toMatchObject({ actorId: "native-manual-actor", scheduledFor: "2000-01-01T00:00:00.000Z" });
+    recordEvent(original, "sigkill");
     original.child.kill("SIGKILL");
     expect((await bounded(original.exited, "reservation SIGKILL")).signal).toBe("SIGKILL");
     const recoveryProof = await finish(start(directory, setup.dbPath, "recover", { scheduleId: setup.seed.scheduleId }));
@@ -207,8 +262,10 @@ describe("reserved occurrence native WAL recovery", () => {
       expect(scanned).toMatchObject({ phase: "native_reserved_scan_returned", nativeRowCount: 1, occurrence: { state: "reserved" } });
       expect(scanned.sql).toContain("order by");
       writeFileSync(original.release, "release original after the real recovery SELECT");
+      recordEvent(original, "release");
       originalProof = await finish(original);
       writeFileSync(recovery.release, "return the real stale rows and attempt the CAS");
+      recordEvent(recovery, "release");
       recoveryProof = await finish(recovery);
       expect(recoveryProof.result).toMatchObject({ scanned: 1, terminalized: 0, skipped: 1,
         details: [{ occurrenceId: reserved.occurrence.id, publication: "illegal_source_state" }] });
@@ -216,6 +273,7 @@ describe("reserved occurrence native WAL recovery", () => {
       recoveryProof = await finish(recovery);
       expect(recoveryProof.result).toMatchObject({ scanned: 1, terminalized: 1 });
       writeFileSync(original.release, "release original after recovery completed");
+      recordEvent(original, "release");
       originalProof = await finish(original);
     }
     const completed = readState(setup.dbPath, setup.seed);
@@ -232,6 +290,7 @@ describe("reserved occurrence native WAL recovery", () => {
     const original = start(directory, setup.dbPath, "publish", { scheduleId: setup.seed.scheduleId, entry: "manual", barrier: "commit" });
     await barrier(original);
     const reserved = readState(setup.dbPath, setup.seed);
+    recordEvent(original, "sigkill");
     original.child.kill("SIGKILL");
     await bounded(original.exited, "original killed before claim");
     if (mismatch) {
@@ -248,6 +307,7 @@ describe("reserved occurrence native WAL recovery", () => {
     checkpoint(directory, "claimed-before-kill", afterClaim);
     expectSameReservation(reserved, afterClaim);
     expect([afterClaim.missions, afterClaim.tasks]).toEqual([0, 0]);
+    recordEvent(recovery, "sigkill");
     recovery.child.kill("SIGKILL");
     expect((await bounded(recovery.exited, "initial claim SIGKILL")).signal).toBe("SIGKILL");
     for (let pass = 1; pass <= (mismatch ? 3 : 1); pass++) {
