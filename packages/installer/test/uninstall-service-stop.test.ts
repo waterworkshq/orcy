@@ -8,32 +8,39 @@ const scratch: string[] = [];
 const fullUninstall = ["uninstall", "--yes", "--purge"];
 const serviceUninstall = ["service", "uninstall"];
 
-// Compile the CLI once per file into a private temp dir so every scenario still runs the
-// real CLI in its own process without paying tsx's loader startup on each of ~97 runs.
+// Compile the CLI once per file into a private temp dir mirroring the built package layout
+// (dist/, package.json, skills/, node_modules/) so each scenario runs the real CLI in its own
+// process with the same package-root resolution and without tsx's loader startup.
 let compiledCliDir: string | undefined;
 function compiledCliEntry(): string {
   if (!compiledCliDir) {
     const packageDir = path.resolve(import.meta.dirname, "..");
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "orcy-teardown-build-"));
+    try {
+      const built = spawnSync(
+        process.execPath,
+        [
+          path.join(packageDir, "node_modules/typescript/bin/tsc"),
+          "-p", path.join(packageDir, "tsconfig.json"),
+          "--outDir", path.join(dir, "dist"),
+          "--declaration", "false",
+          "--declarationMap", "false",
+          "--sourceMap", "false",
+        ],
+        { encoding: "utf8", timeout: 60_000 },
+      );
+      if (built.error) throw built.error;
+      if (built.status !== 0) throw new Error(`tsc failed: ${built.stdout}\n${built.stderr}`);
+      fs.copyFileSync(path.join(packageDir, "package.json"), path.join(dir, "package.json"));
+      fs.symlinkSync(path.join(packageDir, "skills"), path.join(dir, "skills"), "junction");
+      fs.symlinkSync(path.join(packageDir, "node_modules"), path.join(dir, "node_modules"), "junction");
+    } catch (error) {
+      fs.rmSync(dir, { recursive: true, force: true });
+      throw error;
+    }
     compiledCliDir = dir;
-    const built = spawnSync(
-      process.execPath,
-      [
-        path.join(packageDir, "node_modules/typescript/bin/tsc"),
-        "-p", path.join(packageDir, "tsconfig.json"),
-        "--outDir", dir,
-        "--declaration", "false",
-        "--declarationMap", "false",
-        "--sourceMap", "false",
-      ],
-      { encoding: "utf8", timeout: 60_000 },
-    );
-    if (built.error) throw built.error;
-    if (built.status !== 0) throw new Error(`tsc failed: ${built.stdout}\n${built.stderr}`);
-    fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ type: "module" }));
-    fs.symlinkSync(path.join(packageDir, "node_modules"), path.join(dir, "node_modules"), "junction");
   }
-  return path.join(compiledCliDir, "index.js");
+  return path.join(compiledCliDir, "dist", "index.js");
 }
 
 afterAll(() => {

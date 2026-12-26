@@ -666,6 +666,7 @@ async function runPastSettleDeadline(s: Scenario): Promise<{ status: number | nu
   child.stdout!.on("data", (d) => (text += d));
   child.stderr!.on("data", (d) => (text += d));
   const done = onExit(child);
+  const guard = setTimeout(() => child.kill("SIGKILL"), 10_000);
   const workerFile = path.join(s.home, "child.pid");
   try {
     await until(() => clockReads(s).length > 0 && fs.existsSync(workerFile));
@@ -679,6 +680,7 @@ async function runPastSettleDeadline(s: Scenario): Promise<{ status: number | nu
     expect(isRunning(worker)).toBe(true);
     return { status: child.exitCode, output: text };
   } finally {
+    clearTimeout(guard);
     if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
   }
 }
