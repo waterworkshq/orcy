@@ -2,12 +2,50 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
 
-const installer = path.join(import.meta.dirname, "../src/index.ts");
 const scratch: string[] = [];
 const fullUninstall = ["uninstall", "--yes", "--purge"];
 const serviceUninstall = ["service", "uninstall"];
+
+// Compile the CLI once per file into a private temp dir mirroring the built package layout
+// (dist/, package.json, skills/, node_modules/) so each scenario runs the real CLI in its own
+// process with the same package-root resolution and without tsx's loader startup.
+let compiledCliDir: string | undefined;
+function compiledCliEntry(): string {
+  if (!compiledCliDir) {
+    const packageDir = path.resolve(import.meta.dirname, "..");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "orcy-teardown-build-"));
+    try {
+      const built = spawnSync(
+        process.execPath,
+        [
+          path.join(packageDir, "node_modules/typescript/bin/tsc"),
+          "-p", path.join(packageDir, "tsconfig.json"),
+          "--outDir", path.join(dir, "dist"),
+          "--declaration", "false",
+          "--declarationMap", "false",
+          "--sourceMap", "false",
+        ],
+        { encoding: "utf8", timeout: 60_000 },
+      );
+      if (built.error) throw built.error;
+      if (built.status !== 0) throw new Error(`tsc failed: ${built.stdout}\n${built.stderr}`);
+      fs.copyFileSync(path.join(packageDir, "package.json"), path.join(dir, "package.json"));
+      fs.symlinkSync(path.join(packageDir, "skills"), path.join(dir, "skills"), "junction");
+      fs.symlinkSync(path.join(packageDir, "node_modules"), path.join(dir, "node_modules"), "junction");
+    } catch (error) {
+      fs.rmSync(dir, { recursive: true, force: true });
+      throw error;
+    }
+    compiledCliDir = dir;
+  }
+  return path.join(compiledCliDir, "dist", "index.js");
+}
+
+afterAll(() => {
+  if (compiledCliDir) fs.rmSync(compiledCliDir, { recursive: true, force: true });
+});
 
 afterEach(() => {
   for (const dir of scratch.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
@@ -163,11 +201,11 @@ fs.writeFileSync(file, JSON.stringify(state));
     cachedUnits: platform === "linux" ? managed.filter((file) => file.endsWith(".service")) : [],
   }));
   function run(args: string[]) {
-    const result = spawnSync(process.execPath, ["--require", preload, "--import", "tsx", installer, ...args], {
+    const result = spawnSync(process.execPath, ["--require", preload, compiledCliEntry(), ...args], {
       cwd: import.meta.dirname,
       encoding: "utf8",
       env: {
-        HOME: home, PATH: stubDir, MANAGER_STATE: stateFile, RUNTIME: runtime, UNIT: unit, LEGACY_UNIT: legacyUnit,
+        HOME: home, TMPDIR: home, PATH: stubDir, MANAGER_STATE: stateFile, RUNTIME: runtime, UNIT: unit, LEGACY_UNIT: legacyUnit,
         TEARDOWN_FAULT: state().fail,
       },
       timeout: 8_000,
