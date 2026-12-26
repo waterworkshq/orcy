@@ -1,7 +1,7 @@
 /** Native WAL process-crash and first-claim races; service authorization is stubbed explicitly. */
 import { afterEach, describe, expect, it } from "vitest";
 import { spawn, type ChildProcess } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import Database from "better-sqlite3";
@@ -36,6 +36,7 @@ interface ProcessRun {
 }
 interface InterleavingEvent { directory: string; event: string; epochMs: number; pid?: number; action?: string; detail?: string }
 const interleavingEvents: InterleavingEvent[] = [];
+const pendingWriteErrors: unknown[] = [];
 function recordEvent(run: { directory: string; action: string; child: ChildProcess }, event: string, detail?: string): void {
   interleavingEvents.push({ directory: run.directory, event, epochMs: Date.now(), pid: run.child.pid, action: run.action, detail });
 }
@@ -49,23 +50,24 @@ function start(directory: string, dbPath: string, action: string, options: Recor
     env: { ...process.env, JWT_SECRET: "native-recovery-test-secret-0123456789abcdef0123456789abcdef" },
     stdio: ["ignore", "pipe", "pipe"],
   });
-  const runMeta = { child, directory, action };
-  interleavingEvents.push({ directory, event: "spawn", epochMs: spawnedAtEpochMs, pid: child.pid, action });
   let diagnostics = "";
+  let processRun!: ProcessRun;
+  interleavingEvents.push({ directory, event: "spawn", epochMs: spawnedAtEpochMs, pid: child.pid, action });
   child.stdout?.on("data", (chunk: Buffer) => { diagnostics = (diagnostics + chunk.toString()).slice(-16_000); });
   child.stderr?.on("data", (chunk: Buffer) => { diagnostics = (diagnostics + chunk.toString()).slice(-16_000); });
   const exited = new Promise<Exit>((resolve) => {
     child.once("error", (error) => {
-      recordEvent(runMeta, "spawn-error", error.message);
+      recordEvent(processRun, "spawn-error", error.message);
       resolve({ code: null, signal: null, error: error.message });
     });
     child.once("exit", (code, signal) => {
-      writeFileSync(`${prefix}-stdio.txt`, diagnostics);
-      recordEvent(runMeta, "exit", `code=${code} signal=${signal}`);
+      try { writeFileSync(`${prefix}-stdio.txt`, diagnostics); }
+      catch (error) { pendingWriteErrors.push(error); }
+      recordEvent(processRun, "exit", `code=${code} signal=${signal}`);
       resolve({ code, signal });
     });
   });
-  const processRun = { child, output, marker, release, exited, diagnostics: () => diagnostics, action, directory };
+  processRun = { child, output, marker, release, exited, diagnostics: () => diagnostics, action, directory };
   children.add(processRun);
   return processRun;
 }
@@ -110,24 +112,37 @@ async function barrier(run: ProcessRun): Promise<Proof> {
   return proof;
 }
 afterEach(async () => {
-  for (const run of children) {
-    if (run.child.exitCode === null && run.child.signalCode === null) {
-      recordEvent(run, "cleanup-sigkill");
-      run.child.kill("SIGKILL");
+  const cleanupErrors: unknown[] = pendingWriteErrors.splice(0);
+  try {
+    for (const run of children) {
+      try {
+        if (run.child.exitCode === null && run.child.signalCode === null) {
+          recordEvent(run, "cleanup-sigkill");
+          run.child.kill("SIGKILL");
+        }
+        await bounded(run.exited, "cleanup native child", 5000);
+      } catch (error) { cleanupErrors.push(error); }
     }
-    await bounded(run.exited, "cleanup native child", 5000);
+  } finally {
+    children.clear();
   }
-  children.clear();
   const byDir = new Map<string, InterleavingEvent[]>();
   for (const event of interleavingEvents) {
     const list = byDir.get(event.directory) ?? [];
     list.push(event);
     byDir.set(event.directory, list);
   }
-  for (const [directory, events] of byDir) {
-    writeFileSync(join(directory, "interleaving-events.json"), JSON.stringify(events, null, 2));
-  }
   interleavingEvents.length = 0;
+  for (const [directory, events] of byDir) {
+    try { writeFileSync(join(directory, "interleaving-events.json"), JSON.stringify(events, null, 2)); }
+    catch (error) { cleanupErrors.push(error); }
+  }
+  if (cleanupErrors.length > 0) {
+    throw new Error(
+      `Native cleanup/write failures: ${cleanupErrors.map((e) => (e as Error)?.message ?? String(e)).join("; ")}`,
+      { cause: cleanupErrors },
+    );
+  }
 });
 const seedTemplates = new Map<string, { dbPath: string; seed: Seed }>();
 async function seed(directory: string, shape: string, scheduleType: string): Promise<{ dbPath: string; seed: Seed }> {
@@ -141,9 +156,12 @@ async function seed(directory: string, shape: string, scheduleType: string): Pro
     mkdirSync(templateRoot, { recursive: true });
     const templateDir = mkdtempSync(join(templateRoot, `${key}-`));
     const templateDbPath = join(templateDir, "native.db");
+    const buildRuns: ProcessRun[] = [];
     let db: InstanceType<typeof Database> | undefined;
     try {
-      const proof = await finish(start(templateDir, templateDbPath, "seed", { shape, scheduleType, caseName: `seed-template-${key}` }));
+      const run = start(templateDir, templateDbPath, "seed", { shape, scheduleType, caseName: `seed-template-${key}` });
+      buildRuns.push(run);
+      const proof = await finish(run);
       db = new Database(templateDbPath);
       // Match the checkpointed-template contract: a busy checkpoint must never cache an incomplete main-file copy.
       expect(db.pragma("wal_checkpoint(TRUNCATE)")).toEqual([expect.objectContaining({ busy: 0 })]);
@@ -157,8 +175,35 @@ async function seed(directory: string, shape: string, scheduleType: string): Pro
       seedTemplates.set(key, template);
     } catch (error) {
       seedTemplates.delete(key);
-      try { db?.close(); } catch { /* Preserve the checkpoint failure. */ }
-      if (dirname(templateDir) === templateRoot) rmSync(templateDir, { recursive: true, force: true });
+      try { db?.close(); } catch (closeError) { pendingWriteErrors.push(closeError); }
+      let allExited = true;
+      for (const run of buildRuns) {
+        try {
+          if (run.child.exitCode === null && run.child.signalCode === null) {
+            recordEvent(run, "cleanup-sigkill");
+            run.child.kill("SIGKILL");
+          }
+          await bounded(run.exited, "terminate failed template seed child", 5000);
+        } catch (cleanupError) {
+          allExited = false;
+          pendingWriteErrors.push(cleanupError);
+        }
+      }
+      // Remove the failed template directory only after every child that used it has exited.
+      if (allExited && dirname(templateDir) === templateRoot) {
+        try {
+          const failureDir = mkdtempSync(join(templateRoot, `${key}-failed-`));
+          for (const name of readdirSync(templateDir)) {
+            const src = join(templateDir, name);
+            if (statSync(src).isFile()) copyFileSync(src, join(failureDir, name));
+          }
+          for (const event of interleavingEvents) {
+            if (event.directory === templateDir) event.directory = failureDir;
+          }
+          for (const run of buildRuns) run.directory = failureDir;
+          rmSync(templateDir, { recursive: true, force: true });
+        } catch (cleanupError) { pendingWriteErrors.push(cleanupError); }
+      }
       throw error;
     }
   }
