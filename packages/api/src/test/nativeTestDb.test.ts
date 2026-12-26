@@ -94,6 +94,8 @@ describe("nativeTestDb helper", () => {
       const file1 = handle1.dbFile;
       expect(fs.existsSync(dir1)).toBe(true);
       expect(isDatabaseInitialized()).toBe(true);
+      await expect(openNativeTestDb({ foreignKeys: true })).rejects.toThrow(/already initialized/i);
+      expect(isDatabaseInitialized()).toBe(true);
 
       await handle1.close();
       await handle1.close();

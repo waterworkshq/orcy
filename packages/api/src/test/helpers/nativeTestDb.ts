@@ -11,7 +11,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { sql } from "drizzle-orm";
-import { closeDb, getDb, initDb } from "../../db/index.js";
+import { closeDb, getDb, initDb, isDatabaseInitialized } from "../../db/index.js";
 
 /** Options for opening an isolated native file-backed test database from the cached template. */
 export interface OpenNativeTestDbOptions {
@@ -31,6 +31,8 @@ export interface NativeTestDbHandle {
 
 let cachedTemplateBytes: Buffer | null = null;
 let buildingPromise: Promise<Buffer> | null = null;
+let activeHandleId = 0;
+let nextHandleId = 1;
 
 async function buildTemplateBytes(): Promise<Buffer> {
   const tplDir = fs.mkdtempSync(path.join(os.tmpdir(), "orcy-native-tpl-"));
@@ -59,8 +61,29 @@ async function buildTemplateBytes(): Promise<Buffer> {
       );
     }
 
-    // Close BEFORE reading bytes so SQLite checkpoints WAL pages into template.db.
+    // Checkpoint and close BEFORE reading bytes so WAL pages are flushed into template.db.
+    // closeDb() swallows close errors, so verify TRUNCATE checkpoint and absence of non-empty WAL.
+    const checkpointRows = getDb().all(sql.raw("PRAGMA wal_checkpoint(TRUNCATE)")) as Array<
+      Record<string, unknown>
+    >;
+    const firstCheckpointRow = checkpointRows[0];
+    const checkpointBusy = Number(
+      firstCheckpointRow?.["busy"] ??
+        (firstCheckpointRow ? Object.values(firstCheckpointRow)[0] : undefined),
+    );
+    if (checkpointRows.length !== 1 || checkpointBusy !== 0) {
+      throw new Error(
+        `Native template DB failed PRAGMA wal_checkpoint(TRUNCATE): ${JSON.stringify(checkpointRows)}`,
+      );
+    }
+
     closeDb();
+    const walPath = `${templateDbPath}-wal`;
+    if (fs.existsSync(walPath) && fs.statSync(walPath).size > 0) {
+      throw new Error(
+        `Native template DB WAL was not checkpointed on close (${walPath} is non-empty); refusing to cache incomplete template.db`,
+      );
+    }
     closed = true;
 
     const bytes = fs.readFileSync(templateDbPath);
@@ -97,10 +120,24 @@ async function getTemplateBytes(): Promise<Buffer> {
 export async function openNativeTestDb(
   options: OpenNativeTestDbOptions = {},
 ): Promise<NativeTestDbHandle> {
+  if (activeHandleId !== 0 || isDatabaseInitialized()) {
+    throw new Error(
+      "Cannot call openNativeTestDb() while a database connection is already initialized; close the active handle first.",
+    );
+  }
+
   const templateBytes = await getTemplateBytes();
+  if (activeHandleId !== 0 || isDatabaseInitialized()) {
+    throw new Error(
+      "Cannot call openNativeTestDb() while a database connection is already initialized; close the active handle first.",
+    );
+  }
+
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "orcy-native-test-"));
   const dbFile = path.join(tempDir, "orcy.db");
   const fkEnabled = options.foreignKeys !== false;
+  const handleId = nextHandleId++;
+  activeHandleId = handleId;
 
   try {
     fs.writeFileSync(dbFile, templateBytes);
@@ -116,10 +153,13 @@ export async function openNativeTestDb(
       );
     }
   } catch (err) {
-    try {
-      closeDb();
-    } catch {
-      // Best-effort close on failed open.
+    if (activeHandleId === handleId) {
+      activeHandleId = 0;
+      try {
+        closeDb();
+      } catch {
+        // Best-effort close on failed open.
+      }
     }
     fs.rmSync(tempDir, { recursive: true, force: true });
     throw err;
@@ -130,7 +170,10 @@ export async function openNativeTestDb(
     if (closed) return;
     closed = true;
     try {
-      closeDb();
+      if (activeHandleId === handleId) {
+        activeHandleId = 0;
+        closeDb();
+      }
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
