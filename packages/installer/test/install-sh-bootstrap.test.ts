@@ -650,6 +650,39 @@ function runInstallSh(s: Scenario, args: string[] = []) {
   });
 }
 
+/** Runs install.sh asynchronously under the scenario's fake clock (with `clock: true` and
+ *  `installer.clock` false, so only the test writes the clock file) and moves that clock past
+ *  the supervisor's 5 s settle deadline once the run has started settling and its leftover
+ *  worker is confirmed running. Asserts on clock reads and process state, not elapsed time. */
+async function runPastSettleDeadline(s: Scenario): Promise<{ status: number | null; output: string }> {
+  const start = Date.now();
+  fs.writeFileSync(s.clock, String(start));
+  const child = spawn(resolveBin("sh"), [INSTALL_SH], {
+    env: installerEnv(s),
+    cwd: s.home,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let text = "";
+  child.stdout!.on("data", (d) => (text += d));
+  child.stderr!.on("data", (d) => (text += d));
+  const done = onExit(child);
+  const workerFile = path.join(s.home, "child.pid");
+  try {
+    await until(() => clockReads(s).length > 0 && fs.existsSync(workerFile));
+    expect(clockReads(s).length).toBeGreaterThan(0);
+    expect(clockReads(s).every((read) => read.startsWith(`${start} `))).toBe(true);
+    const worker = Number(fs.readFileSync(workerFile, "utf8"));
+    expect(isRunning(worker)).toBe(true);
+    fs.writeFileSync(s.clock, String(start + 5001));
+    await done;
+    expect(clockReads(s).some((read) => Number(read.split(" ")[0]) >= start + 5001)).toBe(true);
+    expect(isRunning(worker)).toBe(true);
+    return { status: child.exitCode, output: text };
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+  }
+}
+
 const logLines = (s: Scenario): string[] => (fs.existsSync(s.logPath) ? readLog(s) : []);
 
 function readLog(s: Scenario): string[] {
@@ -1110,12 +1143,12 @@ describe("install.sh — one installer run at a time", () => {
     // signalled it, so it is still at work in the tree the next run would
     // replace: the lock must not be handed back over its head. Its name holds
     // a newline and a parenthesis, which /proc does not quote.
-    const s = buildScenario({ installer: { namedWorker: true } });
-    const r = runInstallSh(s);
+    const s = buildScenario({ clock: true, installer: { clock: false, namedWorker: true } });
+    const r = await runPastSettleDeadline(s);
     expect(r.status).toBe(1);
     expect(fs.existsSync(s.lockDir)).toBe(true);
-    expect(output(r)).toContain("still running, so the lock is kept");
-    expect(output(r)).toContain(`remove ${s.lockDir} and run this again.`);
+    expect(r.output).toContain("still running, so the lock is kept");
+    expect(r.output).toContain(`remove ${s.lockDir} and run this again.`);
     // The worker really was running all along, and is stopped here by hand.
     const worker = Number(fs.readFileSync(path.join(s.home, "child.pid"), "utf8"));
     // Its awkward name is the kernel's own record of it, newline included.
@@ -1128,16 +1161,16 @@ describe("install.sh — one installer run at a time", () => {
 
   it.each(["install", "build", "staging"] as const)(
     "keeps the lock, and says which one to remove, once a run whose %s left a worker behind has ended",
-    (step) => {
+    async (step) => {
       // The run itself went well: the installer ran and exited 0. Its worker is
       // still at work in the tree the next run would replace, so the lock is not
       // this run's to give back — whichever step started the worker.
-      const s = buildScenario({ workerAt: step });
-      const r = runInstallSh(s);
+      const s = buildScenario({ clock: true, installer: { clock: false }, workerAt: step });
+      const r = await runPastSettleDeadline(s);
       expect(fs.existsSync(s.markerPath)).toBe(true);
       expect(r.status).toBe(1);
-      expect(output(r)).toContain("still running, so the lock is kept");
-      expect(output(r)).toContain(`remove ${s.lockDir} and run this again.`);
+      expect(r.output).toContain("still running, so the lock is kept");
+      expect(r.output).toContain(`remove ${s.lockDir} and run this again.`);
       expect(fs.existsSync(s.lockDir)).toBe(true);
       const worker = Number(fs.readFileSync(path.join(s.home, "child.pid"), "utf8"));
       expect(isRunning(worker)).toBe(true);
@@ -1151,15 +1184,15 @@ describe("install.sh — one installer run at a time", () => {
     // The worker is still at work in the source tree, which a second run would
     // delete and extract anew under it — so the lock is not the failed run's to
     // give back while its worker is.
-    const s = buildScenario({ failDeploy: true, workerAt: "build" });
-    const first = runInstallSh(s);
+    const s = buildScenario({ clock: true, installer: { clock: false }, failDeploy: true, workerAt: "build" });
+    const first = await runPastSettleDeadline(s);
     expect(first.status).toBe(1);
-    expect(output(first)).toMatch(/failed to prepare the installer/i);
+    expect(first.output).toMatch(/failed to prepare the installer/i);
     const worker = Number(fs.readFileSync(path.join(s.home, "child.pid"), "utf8"));
     expect(worker).toBeGreaterThan(0);
     expect(isRunning(worker)).toBe(true);
     expect(fs.existsSync(s.lockDir)).toBe(true);
-    expect(output(first)).toContain("still running, so the lock is kept");
+    expect(first.output).toContain("still running, so the lock is kept");
     // The second run stops before it touches anything: the tree stays the first run's.
     const before = readLog(s);
     const second = runInstallSh(s);
