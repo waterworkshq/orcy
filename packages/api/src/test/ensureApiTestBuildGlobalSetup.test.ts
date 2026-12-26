@@ -15,12 +15,15 @@ import type { TestProject } from "vitest/node";
 import * as prerequisite from "./ensureApiTestBuildGlobalSetup.js";
 
 const TEST_DIR = import.meta.dirname;
-// Assembled at runtime so this file's own text never names the CLI package.
+// Built from parts so each case's exact spelling is visible in its title.
 const segments = (...parts: string[]) => parts.join("/");
+const quoted = (...parts: string[]) => parts.map((part) => JSON.stringify(part)).join(", ");
 const CLI_ENTRY = segments("packages", "cli", "dist", "index.js");
 const CLI_DIR = segments("..", "..", "..", "cli");
+const CLI_RELATIVE_ENTRY = segments("..", "..", "..", "cli", "dist", "index.js");
 const CLI_PACKAGE = segments("@orcy", "cli");
 const CLI_SOURCE = segments("packages", "cli", "src", "commands", "serve.ts");
+const CLI_RELATIVE_SOURCE = segments("..", "..", "cli", "src", "commands", "serve.ts");
 const UNIT_TEST = 'import { it } from "vitest";\nit("unit", () => {});\n';
 const CLI_WIRE_TEST = `import { join } from "node:path";\nconst cli = join(root, ${JSON.stringify(CLI_ENTRY)});\n`;
 
@@ -30,7 +33,7 @@ const WITH_CLI = [...SHARED_DAEMON_API, build("cli")];
 const leaf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 
 /** Builds the real prerequisite requests for a run that selects `sources`. */
-async function buildsFor(sources: Record<string, string>, argv: string[] = []): Promise<string[]> {
+async function buildsFor(sources: Record<string, string>, argv: string[] = [], scan: "lists" | "throws" = "lists"): Promise<string[]> {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "orcy-api-prerequisite-")));
   const testDir = join(root, "packages", "api", "src", "test");
   for (const name of ["shared", "daemon", "api", "cli"]) mkdirSync(join(root, "packages", name), { recursive: true });
@@ -44,11 +47,14 @@ async function buildsFor(sources: Record<string, string>, argv: string[] = []): 
   // vitest's own filter matching, reduced to its substring rule on file paths.
   const project = {
     config: { root: join(root, "packages", "api") },
-    globTestFiles: async (filters: string[]) => ({
-      testFiles: Object.keys(sources)
-        .filter((name) => filters.length === 0 || filters.some((filter) => name.includes(leaf(filter))))
-        .map((name) => join(testDir, name)),
-    }),
+    globTestFiles: async (filters: string[]) => {
+      if (scan === "throws") throw new Error("selection unavailable");
+      return {
+        testFiles: Object.keys(sources)
+          .filter((name) => filters.length === 0 || filters.some((filter) => name.includes(leaf(filter))))
+          .map((name) => join(testDir, name)),
+      };
+    },
   };
   const prior = { PATH: process.env.PATH, argv: process.argv };
   let recorded: string[] = [];
@@ -88,6 +94,12 @@ describe("missing-output prerequisite for an API test run", () => {
     // scan (a filter grammar it does not parse), so nothing is guessed away.
     expect(await buildsFor({ "unit.test.ts": UNIT_TEST }, ["run", "src/test/no-such.test.ts"])).toEqual(WITH_CLI);
   });
+
+  it("builds every package when the selection cannot be read", async () => {
+    // The selection only decides whether the CLI is needed. A scan that throws
+    // must leave that unknown, not abort the run before anything is built.
+    expect(await buildsFor({ "unit.test.ts": UNIT_TEST }, [], "throws")).toEqual(WITH_CLI);
+  });
 });
 
 describe("CLI consumer classification", () => {
@@ -97,7 +109,11 @@ describe("CLI consumer classification", () => {
     [`join(root, ${JSON.stringify(CLI_ENTRY)})`, true],
     [`import pkg from "${CLI_PACKAGE}"`, true],
     [`join(import.meta.dirname, ${JSON.stringify(CLI_DIR)})`, true],
+    [`join(root, ${JSON.stringify(CLI_RELATIVE_ENTRY)})`, true],
+    [`join(root, ${quoted("packages", "cli", "dist", "index.js")})`, true],
+    [`ensureWorkspaceBuild(root, ${JSON.stringify("cli")})`, true],
     [`readRootFile(${JSON.stringify(CLI_SOURCE)})`, false],
+    [`readRootFile(${JSON.stringify(CLI_RELATIVE_SOURCE)})`, false],
     ['import { getDb } from "../db/index.js"', false],
   ])("classifies %j as %j", (source, expected) => {
     expect(isCliConsumer, "prerequisite does not export isCliConsumer").toBeTypeOf("function");
@@ -122,7 +138,9 @@ describe("CLI consumer classification", () => {
         entry.isDirectory() ? walk(join(dir, entry.name)) : [join(dir, entry.name)],
       );
     const isTopLevelTest = (file: string) => /^[^/]+\.test\.ts$/.test(relative(TEST_DIR, file));
-    const mediated = walk(TEST_DIR).filter((file) => !isTopLevelTest(file) && isCliConsumer(file));
+    // The prerequisite's own module names every spelling by construction.
+    const itself = join(TEST_DIR, "ensureApiTestBuildGlobalSetup.ts");
+    const mediated = walk(TEST_DIR).filter((file) => file !== itself && !isTopLevelTest(file) && isCliConsumer(file));
     expect(mediated).toEqual([]);
   });
 });

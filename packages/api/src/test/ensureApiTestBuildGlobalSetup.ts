@@ -20,8 +20,15 @@ import { resolve } from "node:path";
 import { parseCLI, type TestProject } from "vitest/node";
 import { ensureWorkspaceBuild } from "../../../../scripts/ensure-workspace-build.mjs";
 
-/** A test file's own text names the CLI package — an import, its directory, or a bare relative path. */
-const CLI_CONSUMER = /@orcy\/cli|packages\/cli(?![\\/]+src)|\.\.\/cli["']/;
+/**
+ * A test file's own text names the CLI package: an import, its directory in any
+ * spelling (`packages/cli`, `../cli`, either separator, unless the `src` tree
+ * is what is being read), a segmented `join(..., "cli", "dist", ...)`, or a call
+ * that ensures it. Recognising too much costs one CLI build; too little costs a
+ * missing entry on a cold checkout.
+ */
+const CLI_CONSUMER =
+  /@orcy\/cli|(?:packages|\.\.)[\\/]cli(?![\\/]+src)|ensureWorkspaceBuild\([^)]*["']cli["']|["']cli["']\s*,\s*["']dist["']/;
 
 /** Whether a test file uses the built CLI. An unreadable file counts: it cannot be proven to go without. */
 export function isCliConsumer(file: string): boolean {
@@ -47,10 +54,15 @@ function cliFilters(): string[] {
 
 export default async function ensureApiTestBuild(project: TestProject): Promise<void> {
   const repoRoot = resolve(project.config.root, "..", "..");
-  const { testFiles } = await project.globTestFiles(cliFilters());
+  // The selection only decides whether the CLI is needed. A scan that fails
+  // leaves that unknown, so every package is built rather than none.
+  const selected = await project.globTestFiles(cliFilters()).catch(() => {
+    console.warn("[test-build] could not list the selected test files — building every package");
+    return { testFiles: [] as string[] };
+  });
   const packages = ["shared", "daemon", "api"];
   // An empty selection leaves what will run unknown to this scan, so the CLI is
   // built rather than guessed away.
-  if (testFiles.length === 0 || testFiles.some(isCliConsumer)) packages.push("cli");
+  if (selected.testFiles.length === 0 || selected.testFiles.some(isCliConsumer)) packages.push("cli");
   ensureWorkspaceBuild(repoRoot, ...packages);
 }
