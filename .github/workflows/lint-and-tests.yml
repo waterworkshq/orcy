@@ -17,7 +17,8 @@ name: lint-and-tests
 # - workspace-parts: Node 24 runs root scripts, the remaining workspace
 #   packages, the Chrome controls, and the serial concurrency proof as
 #   independent parallel legs. workspace-tests aggregates them under the
-#   required Workspace tests (Node 24) context.
+#   required Workspace tests (Node 24) context, and fails it unless every
+#   suite the workspace owes ran in exactly one successful leg.
 on:
   pull_request:
     branches: [main]
@@ -173,6 +174,11 @@ jobs:
     # Every matrix leg publishes a check run under this job name, so it must
     # never spell the required Workspace tests (Node 24) context: that name
     # belongs to the workspace-tests aggregate alone.
+    #
+    # `matrix.name` is a leg's contract: the package scripts it runs, as
+    # comma-separated `<package> <script>` pairs. scripts/workspace-gate.mjs
+    # reads it in the aggregate and matches it against the packages of the
+    # checkout, so a new leg needs no second list to keep in step.
     name: workspace-part (${{ matrix.name }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -182,29 +188,29 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: root scripts
+          - name: 'orcy test:scripts'
             build: pnpm --filter @orcy/shared build
             test: pnpm test:scripts
-          - name: ui
+          - name: '@orcy/ui test'
             build: pnpm --filter @orcy/shared build
             test: pnpm --filter @orcy/ui test
-          - name: cli
+          - name: '@orcy/cli test'
             # shared, daemon, cli in build order: the suite's own beforeAll
             # build then only refreshes an existing dist/.
             build: pnpm --filter @orcy/cli... build
             test: pnpm --filter @orcy/cli test
-          - name: installer
+          - name: '@orcy/installer test'
             build: pnpm --filter @orcy/shared build
             test: pnpm --filter @orcy/installer test
-          - name: mcp daemon shared
+          - name: '@orcy/mcp test, @orcy/daemon test, @orcy/shared test'
             # Topological order through pnpm, as the recursive run did. The
             # MCP wire globalSetup builds daemon, api and mcp itself.
             build: pnpm --filter @orcy/shared build
             test: pnpm --filter @orcy/mcp --filter @orcy/daemon --filter @orcy/shared test
-          - name: habitat controls
+          - name: '@orcy/ui test:e2e:habitat-controls'
             build: pnpm --filter @orcy/shared build
             test: pnpm --filter @orcy/ui test:e2e:habitat-controls
-          - name: extraction concurrency
+          - name: '@orcy/api test:extraction-concurrency'
             # Fork-worker proofs are load-sensitive under file parallelism
             # (the cold file DB boots the full migration chain); it keeps its
             # own serial vitest pass (the default suite excludes this file).
@@ -265,7 +271,34 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      # Reading the job listing of this run, which holds each leg's own
+      # conclusion — `needs` carries only the matrix-wide result.
+      actions: read
+      contents: read
     steps:
+      # `needs` cannot show a leg that never ran, a suite no leg claims, or a
+      # skipped command, so the gate also reads the run's own job listing and
+      # the packages of the checkout.
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      - name: List the jobs of this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # The default listing is the latest attempt, whole: after a re-run of
+        # failed jobs it still carries the jobs that were not re-run. One page
+        # holds 100 jobs; a run of this workflow has 13.
+        run: gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" > "$RUNNER_TEMP/jobs.json"
+
+      - name: Fail unless every suite the workspace owes ran in exactly one successful leg
+        run: node scripts/workspace-gate.mjs "$RUNNER_TEMP/jobs.json"
+
       - name: Fail unless every workspace leg succeeded
         # `needs` holds one entry per needed job, so the seven legs are the
         # single `workspace-parts` entry; `has()` keeps `all()` from passing

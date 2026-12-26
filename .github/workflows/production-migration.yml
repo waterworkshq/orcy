@@ -24,6 +24,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  # The policy of lint-and-tests: a newer push to a pull request cancels that
+  # request's superseded run. Push runs (main) keep a group per run, because
+  # GitHub replaces any PENDING run in a group even with cancel-in-progress
+  # false, and a shared main group would drop queued main runs in a burst.
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   gate:
     name: Production migration gate (Node ${{ matrix.node-version }})
