@@ -1,8 +1,8 @@
 /** Native WAL process-crash and first-claim races; service authorization is stubbed explicitly. */
 import { afterEach, describe, expect, it } from "vitest";
 import { spawn, type ChildProcess } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import Database from "better-sqlite3";
 import { useCompiledApi } from "./compiledApiFixture.js";
@@ -137,19 +137,30 @@ async function seed(directory: string, shape: string, scheduleType: string): Pro
   let template = seedTemplates.get(key);
   if (!template) {
     // Built once per (shape, scheduleType) by the real seed worker + production initDb; never mutated afterwards.
-    const templateDir = join(evidenceRoot, "_seed-templates", `${key}-${++sequence}`);
-    mkdirSync(templateDir, { recursive: true });
+    const templateRoot = join(evidenceRoot, "_seed-templates");
+    mkdirSync(templateRoot, { recursive: true });
+    const templateDir = mkdtempSync(join(templateRoot, `${key}-`));
     const templateDbPath = join(templateDir, "native.db");
-    const proof = await finish(start(templateDir, templateDbPath, "seed", { shape, scheduleType, caseName: `seed-template-${key}` }));
-    const db = new Database(templateDbPath);
+    let db: InstanceType<typeof Database> | undefined;
     try {
-      db.pragma("wal_checkpoint(TRUNCATE)");
+      const proof = await finish(start(templateDir, templateDbPath, "seed", { shape, scheduleType, caseName: `seed-template-${key}` }));
+      db = new Database(templateDbPath);
+      // Match the checkpointed-template contract: a busy checkpoint must never cache an incomplete main-file copy.
+      expect(db.pragma("wal_checkpoint(TRUNCATE)")).toEqual([expect.objectContaining({ busy: 0 })]);
       expect(db.pragma("integrity_check", { simple: true })).toBe("ok");
+      expect(db.pragma("foreign_key_check")).toEqual([]);
       expect(db.pragma("journal_mode", { simple: true })).toBe("wal");
-    } finally { db.close(); }
-    expect(existsSync(`${templateDbPath}-wal`)).toBe(false);
-    template = { dbPath: templateDbPath, seed: proof.result as unknown as Seed };
-    seedTemplates.set(key, template);
+      db.close();
+      db = undefined;
+      expect(!existsSync(`${templateDbPath}-wal`) || statSync(`${templateDbPath}-wal`).size === 0).toBe(true);
+      template = { dbPath: templateDbPath, seed: proof.result as unknown as Seed };
+      seedTemplates.set(key, template);
+    } catch (error) {
+      seedTemplates.delete(key);
+      try { db?.close(); } catch { /* Preserve the checkpoint failure. */ }
+      if (dirname(templateDir) === templateRoot) rmSync(templateDir, { recursive: true, force: true });
+      throw error;
+    }
   }
   // Each scenario owns an independent private copy; the immutable template itself is never opened by scenario children.
   copyFileSync(template.dbPath, dbPath);
