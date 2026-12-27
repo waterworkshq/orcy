@@ -451,7 +451,7 @@ Import paths in bullets below assume a test file directly in `packages/api/src/t
 
 - **Path & runner:**
   - API listening-socket tests: `packages/api/src/test/` (`app.listen({ port: 0, host: "127.0.0.1" })` or HTTP server on `127.0.0.1` port `0`) under `@orcy/api` Vitest.
-  - MCP tests: `packages/mcp/src/test/` (wire suites + `wireBuild.ts` + `wireGlobalSetup.ts`) and `packages/mcp/src/__tests__/` (dispatch/unit/doc suites) — both run under `@orcy/mcp` `vitest run`. `packages/mcp/vitest.config.ts` `globalSetup` runs `ensure-workspace-build.mjs` then `src/test/wireGlobalSetup.ts`, which compiles `shared`/`daemon`/`api`/`mcp` once per run **only when the selection includes wire consumers** and sets `WIRE_BUILD_DONE_ENV` so per-file `buildWireTargets` calls become no-ops.
+  - MCP tests: `packages/mcp/src/test/` (wire suites + `wireBuild.ts` + `wireGlobalSetup.ts`) and `packages/mcp/src/__tests__/` (dispatch/unit/doc suites) — both run under `@orcy/mcp` `vitest run`. `packages/mcp/vitest.config.ts` `globalSetup` is `src/test/wireGlobalSetup.ts` only: it ensures `@orcy/shared` via `ensureWorkspaceBuild` for a known non-wire selection, and compiles `shared`/`daemon`/`api`/`mcp` once per run (including `shared`, so cold wire runs do not build `shared` twice) when the selection includes wire consumers — or when the selection cannot be narrowed (listing fails or returns empty, which fails safe into the wire build) — setting `WIRE_BUILD_DONE_ENV` so per-file `buildWireTargets` calls become no-ops.
   - CLI tests: `packages/cli/test/` (`@orcy/cli` Vitest, `fileParallelism: false`).
 - **Nearest examples:**
   - Real TCP API: `packages/api/src/test/realtimeAuth.test.ts` (`.listen({ port: 0 ... })` auth cases over HTTP), `packages/api/src/test/httpAssemblyLifecycle.test.ts` and `packages/api/src/test/taskSuggestionCapabilitiesWire.test.ts` (listening-port wire calls).
@@ -463,7 +463,7 @@ Import paths in bullets below assume a test file directly in `packages/api/src/t
   - Standard Node primitives (`node:http` `createServer`, `node:net` `createServer` for free-port probing when needed, `child_process.spawn`/`fork`) — prefer binding port `0` and reading `server.address().port` instead of probe-then-bind races.
 - **Local focused commands:**
   - `corepack pnpm --filter @orcy/api test src/test/realtimeAuth.test.ts`
-  - `corepack pnpm --filter @orcy/mcp test src/test/mcpDispatchWire.test.ts` (selecting a wire file triggers the run-level `wireGlobalSetup` build once)
+  - `corepack pnpm --filter @orcy/mcp test src/test/mcpDispatchWire.test.ts` (`mcpDispatchWire.test.ts` runs the source entrypoint via `tsx` and only ensures `@orcy/shared`; selecting a `wireBuild.js` consumer such as `src/test/notificationSelfServiceWire.test.ts` triggers the run-level four-package `wireGlobalSetup` build once)
   - `corepack pnpm --filter @orcy/cli test test/entry.test.ts` (`corepack` must be on `PATH` — Node 24 contract provides it)
 - **CI reach:** API wire files in default `test` → API shards on Node 24 (required). MCP wire files → `workspace-part (mcp daemon shared)` (`test` is plain `vitest run` with no exclusions) under required `Workspace tests (Node 24)`. CLI `entry.test.ts` → `workspace-part (cli)` under required `Workspace tests (Node 24)` (CI pre-builds `pnpm --filter @orcy/cli... build` so `entry.test.ts`'s build refreshes existing `dist`).
 - **Isolation & teardown:**
@@ -834,7 +834,9 @@ It does **not** run:
 Workspace packages resolve each other through built `dist/` output (`exports` maps point at `dist/`, and TypeScript declarations resolve from `dist/*.d.ts`), not `src/`. The fresh-checkout paragraph above is the summary; per-package global setups add these specifics:
 
 - `@orcy/ui`, `@orcy/cli` and `@orcy/daemon` set `globalSetup` to `../../scripts/ensure-workspace-build.mjs`. Its default export calls `ensureWorkspaceBuild` with no package arguments, which defaults to building **only `@orcy/shared`** when its required outputs are missing.
-- `@orcy/mcp` `vitest.config.ts` `globalSetup` is `["../../scripts/ensure-workspace-build.mjs", "src/test/wireGlobalSetup.ts"]`: the shared build runs first, then `src/test/wireGlobalSetup.ts` compiles wire targets (`shared`/`daemon`/`api`/`mcp`) once per run when the selected run includes wire consumers.
+- `@orcy/mcp` `vitest.config.ts` `globalSetup` is `["src/test/wireGlobalSetup.ts"]` (the wire coordinator absorbs the shared prerequisite rather than running `ensure-workspace-build.mjs` separately):
+  - It deletes any inherited `WIRE_BUILD_DONE_ENV` first and never trusts an ambient/stale marker. A known, non-empty selection with no `wireBuild.js` import in file text calls `ensureWorkspaceBuild` for `@orcy/shared` only; a selection with a wire consumer — or an uncertain selection (listing rejects or returns empty) — builds `shared`/`daemon`/`api`/`mcp` once via `buildWireTargets` in one topological pnpm build. Vitest 5 itself skips `globalSetup` on `vitest run` when a filter matches zero files.
+  - Failure and watch policy: initial build failures abort before tests run and print compiler `stdout`/`stderr` diagnostics (`--noEmitOnError`). In watch sessions a failed rebuild keeps the previous `dist/` and still reruns tests against it (prior watch failure policy preserved, not changed here): its catch logs `error.stderr`, which is empty for `tsc` type diagnostics (written to `stdout`), so the failure line currently prints without compiler details.
 - `@orcy/api` `vitest.config.ts` `globalSetup` is `["src/test/ensureApiTestBuildGlobalSetup.ts", "src/test/compiledApiGlobalSetup.ts"]`, run in order:
   - `src/test/ensureApiTestBuildGlobalSetup.ts` calls `ensureWorkspaceBuild` for missing `dist/` outputs. It always includes `shared`, `daemon` and `api`; how it chooses whether `cli` is also built (always, or only when the selected run includes files that use the built CLI) is defined by that setup's own selection logic on your checkout — follow that file's logic rather than assuming unconditional or never CLI builds.
   - `src/test/compiledApiGlobalSetup.ts` compiles and atomically publishes one shared compiled-API artifact only when a selected file imports the compiled seam (and prepares SQL.js schema bytes for eligible multi-file runs).
@@ -880,7 +882,7 @@ corepack pnpm test:api                       # root alias for corepack pnpm --fi
 corepack pnpm --filter @orcy/mcp test
 ```
 
-Runs `vitest run` over both `packages/mcp/src/__tests__/` and `packages/mcp/src/test/` (including MCP wire files, triggering `wireGlobalSetup`'s shared build on a fresh checkout).
+Runs `vitest run` over both `packages/mcp/src/__tests__/` and `packages/mcp/src/test/` (selecting the `wireBuild` wire consumers triggers `wireGlobalSetup`'s four-package `shared`/`daemon`/`api`/`mcp` build on a fresh checkout).
 
 ### UI tests
 
