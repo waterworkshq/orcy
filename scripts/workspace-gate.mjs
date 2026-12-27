@@ -4,11 +4,13 @@
  *
  * `needs` holds one entry per job, so the `workspace-parts` matrix reaches the
  * aggregate as one result. A leg removed from the matrix, a package added
- * without a leg, or a skipped command all leave that result green. This reads
- * the run's own job listing instead.
+ * without a leg, or a skipped test command all leave that result green. This
+ * reads the run's own job listing instead.
  *
- * A leg's matrix `name` is its contract: comma-separated `<package> <script>`
- * pairs, such as `@orcy/mcp test, @orcy/daemon test, @orcy/shared test`.
+ * A job listing carries step names, not matrix values, so each leg ends with
+ * a `Covers <package> <script>, …` step named from its `matrix.covers`. Those
+ * are the suites the leg says it ran; workspace-gate.test.mjs binds each
+ * leg's command to them.
  *
  * Used two ways:
  *  - as `node scripts/workspace-gate.mjs <jobs.json> [repo root]`, where
@@ -21,12 +23,18 @@ import { fileURLToPath } from "node:url";
 
 const LEG = "workspace-part (";
 export const TEST_STEP = "Run leg tests";
+const COVERS_STEP = "Covers ";
 // What the workspace cannot say about itself: the root `test` script reruns the
 // whole workspace, the API shard job runs the API's default suite, and two
 // proofs sit outside the default suites.
 const ROOT_ENTRY = "orcy test:scripts";
 const DEFAULT_SUITE_ELSEWHERE = ["@orcy/api"];
 const REQUIRED = ["@orcy/ui test:e2e:habitat-controls", "@orcy/api test:extraction-concurrency"];
+
+/** The suites a leg's `Covers` step names, or null when the step is not one. */
+export function coversOf(stepName) {
+  return typeof stepName === "string" && stepName.startsWith(COVERS_STEP) ? stepName.slice(COVERS_STEP.length) : null;
+}
 
 /** Name and scripts of the root project and of every workspace package. */
 function manifests(root) {
@@ -60,10 +68,13 @@ export function gate(jobs, root) {
   const runs = new Map();
   const legs = jobs.filter(({ name }) => typeof name === "string" && name.startsWith(LEG));
   for (const leg of legs) {
-    const test = leg.steps?.find((step) => step.name === TEST_STEP)?.conclusion ?? "missing";
+    const steps = leg.steps ?? [];
+    const test = steps.find((step) => step.name === TEST_STEP)?.conclusion ?? "missing";
+    const covers = steps.map((step) => coversOf(step.name)).find((suites) => suites !== null);
     if (leg.conclusion !== "success") problems.push(`${leg.name}: ${leg.conclusion ?? leg.status ?? "no conclusion"}`);
     else if (test !== "success") problems.push(`${leg.name}: "${TEST_STEP}" is ${test}`);
-    for (const suite of leg.name.slice(LEG.length, -1).split(", ")) {
+    else if (covers === undefined) problems.push(`${leg.name}: names no suites`);
+    for (const suite of covers?.split(", ") ?? []) {
       if (!known.has(suite)) problems.push(`${leg.name}: "${suite}" is not a script of this checkout`);
       runs.set(suite, (runs.get(suite) ?? 0) + 1);
     }

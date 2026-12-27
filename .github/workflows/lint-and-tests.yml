@@ -175,10 +175,11 @@ jobs:
     # never spell the required Workspace tests (Node 24) context: that name
     # belongs to the workspace-tests aggregate alone.
     #
-    # `matrix.name` is a leg's contract: the package scripts it runs, as
-    # comma-separated `<package> <script>` pairs. scripts/workspace-gate.mjs
-    # reads it in the aggregate and matches it against the packages of the
-    # checkout, so a new leg needs no second list to keep in step.
+    # `matrix.covers` is what a leg runs, as comma-separated `<package>
+    # <script>` pairs. The aggregate's gate (scripts/workspace-gate.mjs) reads
+    # it back from the leg's `Covers` step and matches it against the packages
+    # of the checkout; scripts/workspace-gate.test.mjs binds it to the leg's
+    # command.
     name: workspace-part (${{ matrix.name }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -188,29 +189,36 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: 'orcy test:scripts'
+          - name: root scripts
+            covers: orcy test:scripts
             build: pnpm --filter @orcy/shared build
             test: pnpm test:scripts
-          - name: '@orcy/ui test'
+          - name: ui
+            covers: '@orcy/ui test'
             build: pnpm --filter @orcy/shared build
             test: pnpm --filter @orcy/ui test
-          - name: '@orcy/cli test'
+          - name: cli
+            covers: '@orcy/cli test'
             # shared, daemon, cli in build order: the suite's own beforeAll
             # build then only refreshes an existing dist/.
             build: pnpm --filter @orcy/cli... build
             test: pnpm --filter @orcy/cli test
-          - name: '@orcy/installer test'
+          - name: installer
+            covers: '@orcy/installer test'
             build: pnpm --filter @orcy/shared build
             test: pnpm --filter @orcy/installer test
-          - name: '@orcy/mcp test, @orcy/daemon test, @orcy/shared test'
+          - name: mcp daemon shared
+            covers: '@orcy/mcp test, @orcy/daemon test, @orcy/shared test'
             # Topological order through pnpm, as the recursive run did. The
             # MCP wire globalSetup builds daemon, api and mcp itself.
             build: pnpm --filter @orcy/shared build
             test: pnpm --filter @orcy/mcp --filter @orcy/daemon --filter @orcy/shared test
-          - name: '@orcy/ui test:e2e:habitat-controls'
+          - name: habitat controls
+            covers: '@orcy/ui test:e2e:habitat-controls'
             build: pnpm --filter @orcy/shared build
             test: pnpm --filter @orcy/ui test:e2e:habitat-controls
-          - name: '@orcy/api test:extraction-concurrency'
+          - name: extraction concurrency
+            covers: '@orcy/api test:extraction-concurrency'
             # Fork-worker proofs are load-sensitive under file parallelism
             # (the cold file DB boots the full migration chain); it keeps its
             # own serial vitest pass (the default suite excludes this file).
@@ -259,6 +267,11 @@ jobs:
 
       - name: Run leg tests
         run: ${{ matrix.test }}
+
+      # The job listing carries step names, not matrix values: this step puts
+      # what the leg was told to run where the aggregate's gate reads it.
+      - name: Covers ${{ matrix.covers }}
+        run: echo "${{ matrix.covers }}"
 
   # The one check run named Workspace tests (Node 24) — the context the
   # protect main ruleset requires. Not a matrix: every matrix leg would
