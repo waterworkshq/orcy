@@ -10,7 +10,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { join } from "node:path";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, existsSync } from "node:fs";
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, existsSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fork, spawnSync, type ChildProcess } from "node:child_process";
 import { createServer, type AddressInfo } from "node:net";
@@ -918,9 +918,7 @@ function forkCommandWorker(
   env?: Record<string, string>,
 ): {
   child: ChildProcess;
-  /** Last DRIVER line the worker printed (file/journal/fk receipt). */
-  driverReceipt: () => string | null;
-  /** True once the worker reported READY (post-initDb). */
+  /** True once the worker sent its module-load READY IPC banner (pre-initDb). */
   isReady: () => boolean;
   /** True once an admwait worker's HTTP server reported LISTENING. */
   isListening: () => boolean;
@@ -936,22 +934,14 @@ function forkCommandWorker(
     stdio: ["pipe", "pipe", "pipe", "ipc"],
     ...(env ? { env: { ...process.env, ...env } } : {}),
   });
-  let driverReceipt: string | null = null;
   let ready = false;
   let listening = false;
   const queue: WorkerMsg[] = [];
   const waiters: { resolve: (m: WorkerMsg) => void; reject: (e: Error) => void }[] = [];
   let exitInfo: { code: number | null } | null = null;
-  // Buffer across pipe chunk boundaries: keep the last partial line and
-  // only accept a receipt once the full "file=… journal=… fk=…" shape is
-  // present — a mid-line chunk boundary must not produce a truncated receipt.
-  let stdoutTail = "";
-  child.stdout?.on("data", (d: Buffer) => {
-    stdoutTail += d.toString();
-    const m = /DRIVER (file=\S+ journal=\S+ fk=\d)/.exec(stdoutTail);
-    if (m) driverReceipt = m[1]!;
-    if (stdoutTail.length > 4096) stdoutTail = stdoutTail.slice(-2048);
-  });
+  // Drain stdout so pipe buffers never backpressure; driver receipts for
+  // rosterwait travel on the private gate filesystem, never stdout timing.
+  child.stdout?.resume();
   child.on("message", (msg: WorkerMsg) => {
     if (msg.type === "READY") {
       ready = true;
@@ -983,9 +973,7 @@ function forkCommandWorker(
   });
   return {
     child,
-    /** Last DRIVER line the worker printed (file/journal/fk receipt). */
-    driverReceipt: () => driverReceipt,
-    /** True once the worker reported READY (post-initDb). */
+    /** True once the worker sent its module-load READY IPC banner (pre-initDb). */
     isReady: () => ready,
     /** True once an admwait worker's HTTP server reported LISTENING. */
     isListening: () => listening,
@@ -1108,11 +1096,22 @@ describe("A. cross-process GET-snapshot discriminator (reviewGovernanceCommands)
       },
     );
     try {
-      // Peer completes initDb (WAL/FK on the production file) before the GET
-      // opens its read transaction — handshake is READY, not a spawned guess.
-      await waitFor("peer READY after initDb", peer.isReady, 30_000);
+      // READY is the worker's module-load IPC banner, sent pre-initDb before
+      // GO. Post-initDb readiness comes from `entered`: the peer writes its
+      // exclusive receipt file after initDb BEFORE publishing `entered`, so
+      // observing `entered` guarantees complete receipt bytes on this FS.
+      await waitFor("peer READY banner", peer.isReady, 30_000);
       peer.send({ type: "GO" });
-      await waitFor("peer to block at its gate", () => existsSync(join(gateDirA, "entered")));
+      await waitFor("peer to block at its gate", () => {
+        if (existsSync(join(gateDirA, "entered"))) return true;
+        if (peer.child.exitCode !== null || peer.child.signalCode !== null) {
+          throw new Error(
+            `peer exited before gate entry (exitCode ${peer.child.exitCode}, signalCode ${peer.child.signalCode})`,
+          );
+        }
+        return false;
+      });
+      const peerReceipt = readFileSync(join(gateDirA, "driver-receipt"), "utf8");
 
       // TEST-OWNED seam, exactly-once: the GET's FIRST roster read
       // (listReviewersWithToken's first taskReviewers select) executes, then
@@ -1222,8 +1221,8 @@ describe("A. cross-process GET-snapshot discriminator (reviewGovernanceCommands)
 
         // Driver identity: both processes opened the SAME canonical file in
         // WAL with FK enforcement (production initDb configuration).
-        const peerReceipt = peer.driverReceipt();
         expect(peerReceipt).toMatch(/^file=\S+getsnap\.db journal=wal fk=1$/);
+        expect(peerReceipt).toBe(`file=${realpathSync(fileDbPath)} journal=wal fk=1`);
       } finally {
         db.select = originalSelect;
       }

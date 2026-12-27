@@ -72,13 +72,23 @@ test('spawn failure and early exit are visible', () => withHome((home) => {
   }
 }));
 
+// A launcher that hears nothing from its child gives up at one 15 s deadline.
+// Only "concurrent start and timeout preserve a tracked recovering child" waits
+// it out; these three have the child release that same deadline from a file
+// barrier once it is parked (fixtures/daemon-spawn.mjs), so each proves its
+// transition without the shipped wait and fails unless the barrier fired it.
+const released = (barrier: string) => existsSync(barrier) && readFileSync(barrier, 'utf8') === 'released';
+const NOT_RELEASED = 'the startup deadline was not released from the child barrier';
 test('an unreserved child is terminated at the deadline', () => withHome((home) => {
   const unrelated = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
   mkdirSync(join(home, '.orcy/run'), { recursive: true });
   writeFileSync(join(home, '.orcy/run/daemon.start.lock'), 'another-owner');
-  const result = run(home, ['start', '--detach'], synthetic('hang'));
-  const pid = Number(readFileSync(join(home, 'synthetic-child.pid'), 'utf8'));
+  // The synthetic child writes this file once it is up; it never reserves.
+  const barrier = join(home, 'unreserved.barrier');
+  const result = run(home, ['start', '--detach'], { ...synthetic('hang'), ORCY_TEST_DEADLINE_BARRIER: barrier });
   try {
+    assert.ok(released(barrier), NOT_RELEASED);
+    const pid = Number(readFileSync(join(home, 'synthetic-child.pid'), 'utf8'));
     assert.equal(result.status, 1);
     assert.match(result.stderr, /timed out before recovery after 15 seconds/);
     assert.throws(() => process.kill(pid, 0));
@@ -93,8 +103,11 @@ test('an unreserved child is terminated at the deadline', () => withHome((home) 
 test('timeout after reservation but before permission cannot enter recovery', () => withHome((home) => {
   mkdirSync(join(home, 'data'), { recursive: true });
   writeFileSync(join(home, 'data/credentials.json'), JSON.stringify({ daemonId: 'synthetic', daemonToken: 'synthetic', apiUrl: 'http://127.0.0.1:1', habitatIds: [], agents: [], registeredAt: 'test' }));
-  const result = run(home, ['start', '--detach'], { NODE_OPTIONS: `--import=${preload}`, ORCY_TEST_DELAY_RESERVED: '1', ORCY_TEST_RECORD_CHILD: recordedChild(home) });
+  // The child writes this file once it has reserved and is waiting for permission.
+  const barrier = join(home, 'reserved.barrier');
+  const result = run(home, ['start', '--detach'], { NODE_OPTIONS: `--import=${preload}`, ORCY_TEST_DELAY_RESERVED: '1', ORCY_TEST_RECORD_CHILD: recordedChild(home), ORCY_TEST_DEADLINE_BARRIER: barrier });
   const pid = Number(readFileSync(recordedChild(home), 'utf8'));
+  assert.ok(released(barrier), NOT_RELEASED);
   assert.equal(result.status, 1);
   assert.match(result.stderr, /timed out before recovery after 15 seconds/);
   assert.throws(() => process.kill(pid, 0));
@@ -103,8 +116,11 @@ test('timeout after reservation but before permission cannot enter recovery', ()
 }), 22000);
 
 test('timeout while acquiring the startup lock releases only that child lock', () => withHome((home) => {
-  const result = run(home, ['start', '--detach'], { NODE_OPTIONS: `--import=${preload}`, ORCY_TEST_DELAY_LOCK: '1', ORCY_TEST_RECORD_CHILD: recordedChild(home) });
+  // The child writes this file once its lock is published and before it parks mid-acquisition.
+  const barrier = join(home, 'acquiring.barrier');
+  const result = run(home, ['start', '--detach'], { NODE_OPTIONS: `--import=${preload}`, ORCY_TEST_DELAY_LOCK: '1', ORCY_TEST_RECORD_CHILD: recordedChild(home), ORCY_TEST_DEADLINE_BARRIER: barrier });
   const pid = Number(readFileSync(recordedChild(home), 'utf8'));
+  assert.ok(released(barrier), NOT_RELEASED);
   assert.equal(result.status, 1);
   assert.match(result.stderr, /timed out before recovery after 15 seconds/);
   assert.throws(() => process.kill(pid, 0));

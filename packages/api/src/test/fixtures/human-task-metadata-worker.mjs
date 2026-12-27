@@ -10,9 +10,10 @@
  * TEST_ONLY_SKIP_IN_TX_AUTHORITY bypass — the saver exercises real persisted
  * authority).
  *
- * Run via `child_process.fork(..., { execArgv: ["--import", "tsx"] })`.
+ * Forked with `execArgv: []` against `useCompiledApi().distDir` so workers
+ * skip `tsx` startup while exercising compiled production code.
  *
- * # Protocol (IPC) — argv: [dbPath, taskId, userId]
+ * # Protocol (IPC) — argv: [distDir, dbPath, taskId, userId]
  *
  *   1. WORKER: dynamic-imports the module graph BEFORE signaling READY (no
  *      import-time skew inside the overlap window).
@@ -40,44 +41,32 @@
  * transaction within a transaction" — so the payload performs the same
  * UPDATE + `task_events` insert via `createEventWithClient` directly.
  */
+import { statSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { eq, sql } from "drizzle-orm";
 
-const [dbPath, taskId, userId] = process.argv.slice(2);
+if (process.env.ORCY_API_WORKER_CHILD_ACTIVE === "1") {
+  throw new Error("Refusing recursive test worker execution");
+}
+process.env.ORCY_API_WORKER_CHILD_ACTIVE = "1";
 
+const [distDir, dbPath, taskId, userId] = process.argv.slice(2);
+if (!distDir || !statSync(distDir, { throwIfNoEntry: false })?.isDirectory()) {
+  throw new Error(`Invalid compiled API distDir: ${String(distDir)}`);
+}
+
+const moduleAt = (rel) => import(pathToFileURL(join(distDir, rel)).href);
 const send = typeof process.send === "function" ? process.send.bind(process) : null;
 
-/** The write the holder commits inside its still-open reservation (per case). */
-interface ReleasePayload {
-  kind: "none" | "mission_title" | "raw_save" | "membership_revoke" | "claim" | "mission_archive";
-  missionId?: string;
-  teamId?: string;
-  agentId?: string;
-  title?: string;
-}
-
-interface SaveInput {
-  expectedVersion: number;
-  expectedTaskIdentity: string;
-  title?: string;
-  description?: string;
-  priority?: "low" | "medium" | "high" | "critical";
-  expectedPriority?: "low" | "medium" | "high" | "critical";
-}
-
-interface WorkerMessage {
-  type: "READY" | "SHORT_TIMEOUT" | "HOLD" | "SAVE" | "RELEASE";
-  input?: SaveInput;
-  payload?: ReleasePayload;
-}
-
-async function main(): Promise<void> {
+async function main() {
   // Load the module graph before the connection opens so import time cannot
   // skew the overlap window.
-  const dbModule = await import("../../db/index.js");
-  const schema = await import("../../db/schema/index.js");
-  const { saveTaskMetadataWithClient } = await import("../../services/tasks/humanTaskMetadata.js");
-  const { createEventWithClient } = await import("../../repositories/events/event-crud.js");
-  const { removeMember } = await import("../../repositories/teamMember.js");
+  const dbModule = await moduleAt("db/index.js");
+  const schema = await moduleAt("db/schema/index.js");
+  const { saveTaskMetadataWithClient } = await moduleAt("services/tasks/humanTaskMetadata.js");
+  const { createEventWithClient } = await moduleAt("repositories/events/event-crud.js");
+  const { removeMember } = await moduleAt("repositories/teamMember.js");
 
   let opened = false;
   let shortTimeout = false;
@@ -90,14 +79,14 @@ async function main(): Promise<void> {
   };
 
   /** Executes the case's write on the holder's connection, inside the open reservation. */
-  const applyPayload = (payload: ReleasePayload): void => {
+  const applyPayload = (payload) => {
     const db = dbModule.getDb();
     if (payload.kind === "none") return;
     if (payload.kind === "mission_title") {
       // A non-Task write: must not affect the waiting save's fences.
       db.update(schema.missions)
-        .set({ title: payload.title! })
-        .where(eq(schema.missions.id, payload.missionId!))
+        .set({ title: payload.title })
+        .where(eq(schema.missions.id, payload.missionId))
         .run();
       return;
     }
@@ -108,7 +97,7 @@ async function main(): Promise<void> {
       // changedFields).
       const now = new Date().toISOString();
       db.update(schema.tasks)
-        .set({ title: payload.title!, updatedAt: now, version: sql`${schema.tasks.version} + 1` })
+        .set({ title: payload.title, updatedAt: now, version: sql`${schema.tasks.version} + 1` })
         .where(eq(schema.tasks.id, taskId))
         .run();
       createEventWithClient(db, {
@@ -123,12 +112,12 @@ async function main(): Promise<void> {
       return;
     }
     if (payload.kind === "membership_revoke") {
-      removeMember(payload.teamId!, userId, db); // authority write; task row untouched
+      removeMember(payload.teamId, userId, db); // authority write; task row untouched
       return;
     }
     if (payload.kind === "claim") {
       db.update(schema.tasks)
-        .set({ assignedAgentId: payload.agentId!, status: "claimed" })
+        .set({ assignedAgentId: payload.agentId, status: "claimed" })
         .where(eq(schema.tasks.id, taskId))
         .run();
       return;
@@ -136,12 +125,12 @@ async function main(): Promise<void> {
     // mission_archive
     db.update(schema.missions)
       .set({ isArchived: true })
-      .where(eq(schema.missions.id, payload.missionId!))
+      .where(eq(schema.missions.id, payload.missionId))
       .run();
   };
 
-  const fail = (stage: string, err: unknown): void => {
-    const e = err as Error & { code?: string; cause?: Error & { code?: string } };
+  const fail = (stage, err) => {
+    const e = err;
     if (send) {
       send({
         type: "WORKER_ERROR",
@@ -152,7 +141,7 @@ async function main(): Promise<void> {
     }
   };
 
-  process.on("message", (msg: WorkerMessage) => {
+  process.on("message", (msg) => {
     if (msg?.type === "SHORT_TIMEOUT") {
       shortTimeout = true;
       return;
@@ -176,7 +165,7 @@ async function main(): Promise<void> {
     }
     if (msg?.type === "RELEASE") {
       try {
-        applyPayload(msg.payload!);
+        applyPayload(msg.payload);
         dbModule.getDb().run(sql`COMMIT`); // RELEASED only after a successful commit
         if (send) send({ type: "RELEASED" });
       } catch (err) {
@@ -197,12 +186,16 @@ async function main(): Promise<void> {
           const result = saveTaskMetadataWithClient(dbModule.getDb(), {
             taskId,
             userId,
-            ...msg.input!,
+            ...msg.input,
           });
           // Outcome codes only — the Task row is not needed over IPC.
           const projected = result.ok
-            ? { ok: true as const, changed: result.changed }
-            : { ok: false as const, code: result.code, currentVersion: "currentVersion" in result ? result.currentVersion : undefined };
+            ? { ok: true, changed: result.changed }
+            : {
+                ok: false,
+                code: result.code,
+                currentVersion: "currentVersion" in result ? result.currentVersion : undefined,
+              };
           if (send) send({ type: "RESULT", result: projected });
         } catch (err) {
           fail("SAVE", err);
