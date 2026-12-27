@@ -605,9 +605,22 @@ export async function runOwnedCompiler(invocation: CompilerInvocation): Promise<
  * compiler processes instead of leaving them behind.
  */
 export async function compileApiInto(stagingDist: string): Promise<CompileOutcome> {
+  // Run tsc via package-scoped `pnpm exec` instead of the `build` script:
+  // `build` begins with `rm -rf dist/test`, which deletes live
+  // `packages/api/dist/test` even when `--outDir` points at staging.
   return runOwnedCompiler({
     command: "corepack",
-    args: ["pnpm", "--filter", "@orcy/api", "build", "--outDir", stagingDist],
+    args: [
+      "pnpm",
+      "--filter",
+      "@orcy/api",
+      "exec",
+      "tsc",
+      "-p",
+      "tsconfig.build.json",
+      "--outDir",
+      stagingDist,
+    ],
     cwd: WORKSPACE_ROOT,
     env: {
       ...process.env,
