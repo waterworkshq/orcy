@@ -3,7 +3,7 @@ Thanks for contributing! Keep your existing description, closing keyword line (f
 
 The test-impact section below is optional and advisory, not a merge gate. Delete it when there is no observable change, or write one line such as `No test impact: docs-only; validated by <command or CI job>`. If your PR already contains a `[test-evidence]` block or equivalent evidence, skip this section instead of repeating it.
 
-GitHub's web UI fills this template into new pull requests automatically once this file is on `main`. CLI-created PRs bypass it: start from `gh pr create --template .github/pull_request_template.md`, or paste the section below into `--body`/`--body-file` while keeping your closing keyword line.
+GitHub's web UI fills this template into new pull requests automatically once this file is on `main`. CLI-created PRs bypass it: use `gh pr create --template .github/pull_request_template.md` in an interactive shell, or paste the section below into `--body`/`--body-file` while keeping your closing keyword line.
 
 Guide: https://github.com/waterworkshq/orcy/blob/main/docs/TESTING.md#outcome-based-decision-table
 Reviewer prompt: https://github.com/waterworkshq/orcy/blob/main/docs/TESTING.md#advisory-reviewer-prompt
@@ -11,7 +11,7 @@ Reviewer prompt: https://github.com/waterworkshq/orcy/blob/main/docs/TESTING.md#
 
 ## Test impact (optional)
 
-- **Regression:** what observable failure does this change fix or add, and which named test catches it? Name existing preservation controls separately.
+- **Regression:** what observable failure does this change fix or add, and which named test catches it (with its location)? Name existing preservation controls separately.
 - **Reuse and run:** which existing owner suite or helper was reused (or why a new file), and which command or CI job ran the case?
 - **Cost (only for new app boots, processes, native DBs, browsers or real waits):** what would a cheaper test miss? One line is enough; no essay or per-case tag is required. For reliability or performance changes, include matched base/head evidence on named trees, or write `unmeasured`.
 
