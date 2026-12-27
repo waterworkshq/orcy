@@ -1,11 +1,11 @@
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createServer, type Server } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, expect, test } from "vitest";
+import { assertBuiltCliReady } from "./cliBuildReady.js";
 
-const repo = fileURLToPath(new URL("../../..", import.meta.url));
 const fixture = fileURLToPath(new URL("./fixtures/error-handler-exit.mjs", import.meta.url));
 const cliEntry = fileURLToPath(new URL("../dist/index.js", import.meta.url));
 const bigBody = "x".repeat(1024 * 1024);
@@ -13,7 +13,7 @@ let server: Server;
 let apiUrl = "";
 
 beforeAll(async () => {
-  execFileSync("corepack", ["pnpm", "--filter", "@orcy/cli...", "build"], { cwd: repo, stdio: "inherit" });
+  assertBuiltCliReady();
   server = createServer((_req, res) => { res.writeHead(400, { "content-type": "text/plain" }); res.end(bigBody); });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
@@ -21,7 +21,7 @@ beforeAll(async () => {
   apiUrl = `http://127.0.0.1:${address.port}`;
 }, 60_000);
 
-afterAll(() => { server.close(); });
+afterAll(() => { server?.close(); });
 
 async function runFailure(mode: "large" | "small") {
   const child = spawn(process.execPath, [fixture, mode], { stdio: ["ignore", "pipe", "pipe"] });

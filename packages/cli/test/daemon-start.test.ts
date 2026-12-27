@@ -1,5 +1,6 @@
 import { beforeAll, test } from 'vitest';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { assertBuiltCliReady } from './cliBuildReady.js';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
@@ -50,8 +51,8 @@ async function requestDeadline<T>(request: Promise<T>): Promise<T> {
 }
 
 beforeAll(() => {
-  execFileSync('corepack', ['pnpm', '--filter', '@orcy/cli...', 'build'], { cwd: fileURLToPath(new URL('../../..', import.meta.url)), stdio: 'inherit' });
-}, 60000);
+  assertBuiltCliReady();
+});
 
 test('missing credentials fail in the built child and leave no PID', () => withHome((home) => {
   const result = run(home, ['start', '--detach']);
