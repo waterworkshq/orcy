@@ -11,8 +11,9 @@
  *    it — the inode assertions below fail if the atomic-rename step is
  *    replaced by a copy-based fallback.
  */
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
 import {
   existsSync,
   mkdirSync,
@@ -20,11 +21,12 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { hostname } from "node:os";
 import {
   COMPILED_API_ARTIFACT_ENV,
   COMPILED_API_MARKER_FILE,
+  compileApiInto,
   createCompiledApiRun,
   publishStagedArtifact,
   reclaimAbandonedCompiledApiRuns,
@@ -32,6 +34,11 @@ import {
   runOwnedCompiler,
   type CompiledApiRun,
 } from "./compiledApiArtifact.js";
+
+vi.mock(import("node:child_process"), async (importOriginal) => {
+  const mod = await importOriginal();
+  return { ...mod, spawn: vi.fn(mod.spawn) as unknown as typeof mod.spawn };
+});
 
 let run: CompiledApiRun;
 let previousChannel: string | undefined;
@@ -141,6 +148,42 @@ describe("compiled artifact publication", () => {
 });
 
 describe("compiler process-group ownership", () => {
+  it("invokes package-scoped tsc directly instead of the build script", async () => {
+    const mockedSpawn = vi.mocked(spawn);
+    mockedSpawn.mockClear();
+    mockedSpawn.mockImplementationOnce((() => {
+      const fake = new EventEmitter();
+      queueMicrotask(() => fake.emit("error", new Error("intercepted")));
+      return fake;
+    }) as unknown as typeof spawn);
+
+    const stagingDist = join(run.runRoot, ".staging-invocation", "dist");
+    await expect(compileApiInto(stagingDist)).rejects.toThrow(/intercepted/);
+
+    expect(mockedSpawn).toHaveBeenCalledTimes(1);
+    expect(mockedSpawn).toHaveBeenCalledWith(
+      "corepack",
+      [
+        "pnpm",
+        "--filter",
+        "@orcy/api",
+        "exec",
+        "tsc",
+        "-p",
+        "tsconfig.build.json",
+        "--outDir",
+        stagingDist,
+      ],
+      expect.objectContaining({
+        cwd: resolve(import.meta.dirname, "../../../.."),
+        detached: true,
+        env: expect.objectContaining({
+          NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --max-old-space-size=2048`.trim(),
+        }),
+      }),
+    );
+  });
+
   it("never signals a process group when the compiler cannot be started", async () => {
     const signals: { pid: number; signal: unknown }[] = [];
     const originalKill = process.kill;
