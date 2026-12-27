@@ -58,11 +58,8 @@ const [dbPath, ruleId, mode, gateDir, gateRelease] = process.argv.slice(2);
 // the TASK id instead.
 const taskId = ruleId;
 
-/**
- * Pin the two connections' shared-file/WAL/FK facts to stdout so the parent
- * can assert both processes really opened the same canonical production DB.
- */
-function printDriverReceipt(): void {
+/** Live pragma facts from THIS process's open connection on its canonical DB path. */
+function driverReceiptText(): string {
   const raw = getDb() as unknown as {
     get: (q: unknown) => unknown;
   };
@@ -70,7 +67,15 @@ function printDriverReceipt(): void {
     ?.journal_mode;
   const fk = (raw.get(sql`pragma foreign_keys`) as { foreign_keys?: number })
     ?.foreign_keys;
-  console.log(`DRIVER file=${realpathSync(dbPath)} journal=${journal} fk=${fk}`);
+  return `file=${realpathSync(dbPath)} journal=${journal} fk=${fk}`;
+}
+
+/**
+ * Pin the two connections' shared-file/WAL/FK facts to stdout so the parent
+ * can assert both processes really opened the same canonical production DB.
+ */
+function printDriverReceipt(): void {
+  console.log(`DRIVER ${driverReceiptText()}`);
 }
 
 /**
@@ -196,18 +201,22 @@ async function go(): Promise<void> {
   }
 
   if (mode === "rosterwait") {
-    // A's peer writer, preinitialized: READY arrives after initDb with WAL/FK
-    // pragmas live on the production file. On GO, blocks on the shared
-    // filesystem gate (entered marker), then performs REAL authorized writes
-    // on this process's own connection:
+    // A's peer writer: initDb has completed above with WAL/FK live on the
+    // production file. (READY is sent at module load pre-initDb; post-initDb
+    // readiness is proven by `entered` plus the receipt file written below.)
+    // Write the observed receipt synchronously BEFORE blockUntilReleased()
+    // publishes `entered`, then block on the shared filesystem gate. After
+    // gate release, performs REAL authorized writes on its own connection:
     //   1. bumpReviewRoundWithClient — requirement reviewRound/requirementVersion
     //      change, which the token hashes but the roster rows do not carry;
     //   2. addReviewerCommand — a new roster row.
     // Both commit while the parent's GET read transaction holds its snapshot,
     // so a two-read GET (roster at T1, token at T2) would serve a stale roster
     // with a fresh token — the exact split the discriminator asserts against.
-    printDriverReceipt();
     mkdirSync(gateDir!, { recursive: true });
+    // Exclusive create ("wx") fails closed on a pre-existing file rather than
+    // leaving stale bytes that could be mistaken for a fresh receipt.
+    writeFileSync(join(gateDir!, "driver-receipt"), driverReceiptText(), { flag: "wx" });
     blockUntilReleased();
     const reviewerId = process.env.WORKER_REVIEWER_ID;
     if (!reviewerId) throw new Error("rosterwait mode requires WORKER_REVIEWER_ID");
