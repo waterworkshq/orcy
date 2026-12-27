@@ -15,7 +15,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { eq, and, sql } from "drizzle-orm";
 import path from "node:path";
-import { closeDb, getDb } from "../db/index.js";
+import { getDb } from "../db/index.js";
 import { openNativeTestDb, type NativeTestDbHandle } from "./helpers/nativeTestDb.js";
 import { tasks, taskEvents, effectReceipts } from "../db/schema/index.js";
 import * as habitatRepo from "../repositories/habitat.js";
@@ -46,14 +46,12 @@ vi.mock("../lib/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 
-let dbFile: string;
-  let dbHandle: NativeTestDbHandle | undefined;
+let dbHandle: NativeTestDbHandle | undefined;
 let habitatId: string;
 let missionId: string;
 
 beforeEach(async () => {
   dbHandle = await openNativeTestDb({ foreignKeys: true });
-  dbFile = dbHandle.dbFile;
   eventCrudState.failCreateWithClient = false;
   const h = habitatRepo.createHabitat({ name: "Plugin File DB Habitat" });
   habitatId = h.id;
@@ -62,7 +60,6 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  closeDb();
   await dbHandle?.close();
   dbHandle = undefined;
 });

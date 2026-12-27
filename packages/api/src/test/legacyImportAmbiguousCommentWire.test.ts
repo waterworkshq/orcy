@@ -4,15 +4,15 @@
  * entry points, before attempt reservation or Habitat state changes.
  *
  * Uses the real production HTTP assembly (`createHttpApplication` + empty
- * validated plugin catalog + `finalize`) backed by a disposable native
- * SQLite file (`initDb`), authenticated JWTs, and synthetic data.
+ * validated plugin catalog + `finalize`) backed by a private native
+ * SQLite file (`openNativeTestDb`), authenticated JWTs, and synthetic data.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { randomBytes, randomUUID } from "node:crypto";
 import jwt from "jsonwebtoken";
 import { eq } from "drizzle-orm";
 
-import { closeDb, getDb } from "../db/index.js";
+import { getDb } from "../db/index.js";
 import { openNativeTestDb, type NativeTestDbHandle } from "./helpers/nativeTestDb.js";
 import {
   habitats,
@@ -55,7 +55,6 @@ vi.mock("../services/importManifest/preflightImport.js", async (importOriginal) 
 const EXPORTED_AT = "2026-11-28T12:00:00.000Z";
 
 let app: HttpRuntimeHandle;
-let tempDir: string;
 let dbHandle: NativeTestDbHandle | undefined;
 
 const priorEnv = Object.fromEntries(
@@ -199,7 +198,6 @@ beforeEach(async () => {
   delete process.env.HOST;
 
   dbHandle = await openNativeTestDb({ foreignKeys: true });
-  tempDir = dbHandle.tempDir;
   app = await createHttpApplication({ logger: false });
   await app.installPluginRoutes([]);
   await app.finalize();
@@ -210,7 +208,6 @@ afterEach(async () => {
   try {
     await app?.close();
   } finally {
-    closeDb();
     await dbHandle?.close();
     dbHandle = undefined;
     for (const [key, value] of Object.entries(priorEnv)) {

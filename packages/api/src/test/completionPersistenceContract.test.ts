@@ -70,7 +70,14 @@ for (const driver of ["sqljs", "native"] as const) {
       else { dbHandle = await openNativeTestDb({ foreignKeys: true }); }
       resetRoundRobinCounter();
     }, 120_000);
-    afterEach(async () => { closeDb(); await dbHandle?.close(); dbHandle = undefined; });
+    afterEach(async () => {
+      if (dbHandle) {
+        await dbHandle.close();
+        dbHandle = undefined;
+      } else {
+        closeDb();
+      }
+    });
 
     // GROUND: PRD C4 (timing only after terminal CAS) + C2/C3 (independent evidence/effort); DESIGN §3 late-refusal RED-first correction.
     it("late finality refusal retains evidence/effort but does not stamp completion timing", () => {

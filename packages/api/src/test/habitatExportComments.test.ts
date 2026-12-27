@@ -4,14 +4,14 @@
  * v3 manifest exporter) and round-trip into a fresh Habitat.
  *
  * Uses the real production HTTP assembly (`createHttpApplication` + `finalize`)
- * backed by a disposable native SQLite file (`initDb`).
+ * backed by a private native SQLite file (`openNativeTestDb`).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { randomBytes, randomUUID } from "node:crypto";
 import jwt from "jsonwebtoken";
 import { eq } from "drizzle-orm";
 
-import { closeDb, getDb } from "../db/index.js";
+import { getDb } from "../db/index.js";
 import { openNativeTestDb, type NativeTestDbHandle } from "./helpers/nativeTestDb.js";
 import { missionComments, missions, taskComments, tasks, users } from "../db/schema/index.js";
 import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
@@ -26,7 +26,6 @@ import { createHabitat, type HabitatExportData } from "../services/habitatServic
 import { exportHabitatManifest } from "../services/habitatManifestExporter.js";
 
 let app: HttpRuntimeHandle;
-let tempDir: string;
 let dbHandle: NativeTestDbHandle | undefined;
 let adminId: string;
 let authHeader: { authorization: string };
@@ -111,7 +110,6 @@ beforeEach(async () => {
   delete process.env.HOST;
 
   dbHandle = await openNativeTestDb({ foreignKeys: true });
-  tempDir = dbHandle.tempDir;
 
   adminId = randomUUID();
   getDb()
@@ -135,7 +133,6 @@ afterEach(async () => {
   try {
     await app?.close();
   } finally {
-    closeDb();
     await dbHandle?.close();
     dbHandle = undefined;
     for (const [key, value] of Object.entries(priorEnv)) {

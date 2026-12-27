@@ -114,9 +114,12 @@ for (const driver of ["sqljs", "native"] as const) {
       }
     }, 120_000);
     afterEach(async () => {
-      closeDb();
-      await dbHandle?.close();
-      dbHandle = undefined;
+      if (dbHandle) {
+        await dbHandle.close();
+        dbHandle = undefined;
+      } else {
+        closeDb();
+      }
     });
 
     // GROUND: PRD E6/E7 + DESIGN §5 — one write changes exactly the submitted fields plus bookkeeping, once, and exactly one human `updated` event (changedFields = actual changes) commits with it.

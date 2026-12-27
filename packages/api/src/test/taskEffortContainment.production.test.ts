@@ -10,7 +10,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { eq, sql } from "drizzle-orm";
-import { closeDb, getDb } from "../db/index.js";
+import { getDb } from "../db/index.js";
 import { openNativeTestDb, type NativeTestDbHandle } from "./helpers/nativeTestDb.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as columnRepo from "../repositories/column.js";
@@ -22,8 +22,7 @@ import { effortEntries, tasks, missions, taskEvents } from "../db/schema/index.j
 import { sseBroadcaster } from "../sse/broadcaster.js";
 import { RepositoryError } from "../errors/repository.js";
 
-let dbFile: string;
-  let dbHandle: NativeTestDbHandle | undefined;
+let dbHandle: NativeTestDbHandle | undefined;
 let habitatId: string;
 let taskIdA: string;
 let taskIdB: string;
@@ -102,7 +101,6 @@ function enableAndAssertFk(): void {
 
 beforeEach(async () => {
   dbHandle = await openNativeTestDb({ foreignKeys: true });
-  dbFile = dbHandle.dbFile;
   enableAndAssertFk();
   habitatId = habitatRepo.createHabitat({ name: "tep-habitat" }).id;
   taskIdA = makeTask("tep-a");
@@ -110,7 +108,6 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  closeDb();
   await dbHandle?.close();
   dbHandle = undefined;
 });

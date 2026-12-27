@@ -11,7 +11,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { eq, and, sql } from "drizzle-orm";
-import { closeDb, getDb } from "../db/index.js";
+import { getDb } from "../db/index.js";
 import { openNativeTestDb, type NativeTestDbHandle } from "./helpers/nativeTestDb.js";
 import {
   tasks,
@@ -37,8 +37,7 @@ import type { Task } from "@orcy/shared";
 const T0 = "2026-01-01T00:00:00.000Z";
 const T1 = "2026-01-01T00:10:00.000Z";
 
-let dbFile: string;
-    let dbHandle: NativeTestDbHandle | undefined;
+let dbHandle: NativeTestDbHandle | undefined;
 
 function setupHabitat() {
   const h = boardRepo.createHabitat({ name: "File DB Habitat" });
@@ -70,10 +69,8 @@ function releasedEvents(taskId: string) {
 describe("automation release bundle — production file DB (better-sqlite3, WAL)", () => {
   beforeEach(async () => {
     dbHandle = await openNativeTestDb({ foreignKeys: true });
-    dbFile = dbHandle.dbFile;
   });
   afterEach(async () => {
-    closeDb();
     await dbHandle?.close();
     dbHandle = undefined;
   });

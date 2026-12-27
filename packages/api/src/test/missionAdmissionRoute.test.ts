@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 import jwt from "jsonwebtoken";
 import type { ExternalIssue } from "@orcy/shared";
-import { closeDb, getDb } from "../db/index.js";
+import { getDb } from "../db/index.js";
 import { openNativeTestDb, type NativeTestDbHandle } from "./helpers/nativeTestDb.js";
 import { users } from "../db/schema/index.js";
 import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
@@ -20,7 +20,6 @@ import * as agentRepo from "../repositories/agent.js";
 import { syncExternalIssue } from "../services/integrations/syncService.js";
 
 let app: HttpRuntimeHandle;
-let dir: string;
 let dbHandle: NativeTestDbHandle | undefined;
 const priorEnv = Object.fromEntries(["SLACK_SIGNING_SECRET", "DISCORD_PUBLIC_KEY", "ORCY_REGISTRATION_TOKEN", "HOST"].map((key) => [key, process.env[key]]));
 function user() {
@@ -59,7 +58,6 @@ beforeEach(async () => {
   process.env.ORCY_REGISTRATION_TOKEN = "admission-wire-reg-token";
   delete process.env.HOST;
   dbHandle = await openNativeTestDb({ foreignKeys: true });
-  dir = dbHandle.tempDir;
   app = await createHttpApplication({ logger: false });
   await app.installPluginRoutes([]);
   await app.finalize();
@@ -67,7 +65,6 @@ beforeEach(async () => {
 afterEach(async () => {
   try { await app?.close(); }
   finally {
-    closeDb();
     await dbHandle?.close();
     dbHandle = undefined;
     for (const [key, value] of Object.entries(priorEnv)) {

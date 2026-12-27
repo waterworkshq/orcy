@@ -12,7 +12,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { eq, sql } from "drizzle-orm";
-import { closeDb, getDb } from "../db/index.js";
+import { getDb } from "../db/index.js";
 import { openNativeTestDb, type NativeTestDbHandle } from "./helpers/nativeTestDb.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as columnRepo from "../repositories/column.js";
@@ -21,8 +21,7 @@ import * as commentRepo from "../repositories/featureComment.js";
 import * as commentMentionRepo from "../repositories/featureCommentMention.js";
 import { missionComments, missionCommentMentions } from "../db/schema/index.js";
 
-let dbFile: string;
-  let dbHandle: NativeTestDbHandle | undefined;
+let dbHandle: NativeTestDbHandle | undefined;
 let habitatId: string;
 let missionIdA: string;
 let missionIdB: string;
@@ -150,7 +149,6 @@ function enableFk(): void {
 
 beforeEach(async () => {
   dbHandle = await openNativeTestDb({ foreignKeys: true });
-  dbFile = dbHandle.dbFile;
   habitatId = habitatRepo.createHabitat({ name: "mcp-habitat" }).id;
   missionIdA = makeMission("a");
   missionIdB = makeMission("b");
@@ -158,7 +156,6 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  closeDb();
   await dbHandle?.close();
   dbHandle = undefined;
 });

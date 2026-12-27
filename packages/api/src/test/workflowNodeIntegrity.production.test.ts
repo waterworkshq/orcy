@@ -26,7 +26,7 @@ import Fastify, { type FastifyInstance } from "fastify";
 import { validatorCompiler, serializerCompiler } from "fastify-type-provider-zod";
 import jwt from "jsonwebtoken";
 import { eq, sql } from "drizzle-orm";
-import { closeDb, getDb } from "../db/index.js";
+import { getDb } from "../db/index.js";
 import { openNativeTestDb, type NativeTestDbHandle } from "./helpers/nativeTestDb.js";
 import { workflows, taskWorkflowGates, missionEvents, failureContexts, missions } from "../db/schema/index.js";
 import {
@@ -67,8 +67,7 @@ async function buildApp(): Promise<FastifyInstance> {
 }
 
 let app: FastifyInstance;
-let dbFile: string;
-  let dbHandle: NativeTestDbHandle | undefined;
+let dbHandle: NativeTestDbHandle | undefined;
 let habitatId: string;
 let missionId: string;
 let taskA: string;
@@ -129,7 +128,6 @@ function installDriftSeam(afterFirstGateInsert: () => void): void {
 
 beforeEach(async () => {
   dbHandle = await openNativeTestDb({ foreignKeys: true });
-  dbFile = dbHandle.dbFile;
   app = await buildApp();
 
   const habitat = habitatRepo.createHabitat({ name: "Prod Habitat" });
@@ -151,7 +149,6 @@ beforeEach(async () => {
 afterEach(async () => {
   restoreSeam?.();
   await app.close();
-  closeDb();
   await dbHandle?.close();
   dbHandle = undefined;
 });

@@ -11,7 +11,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { eq, sql } from "drizzle-orm";
-import { closeDb, getDb } from "../db/index.js";
+import { getDb } from "../db/index.js";
 import { openNativeTestDb, type NativeTestDbHandle } from "./helpers/nativeTestDb.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as columnRepo from "../repositories/column.js";
@@ -22,8 +22,7 @@ import { taskComments, taskCommentMentions } from "../db/schema/index.js";
 import * as commentMentionRepo from "../repositories/commentMention.js";
 import { RepositoryError } from "../errors/repository.js";
 
-let dbFile: string;
-  let dbHandle: NativeTestDbHandle | undefined;
+let dbHandle: NativeTestDbHandle | undefined;
 let habitatId: string;
 let taskIdA: string;
 let taskIdB: string;
@@ -145,14 +144,12 @@ function mentionsFor(commentId: string) {
 
 beforeEach(async () => {
   dbHandle = await openNativeTestDb({ foreignKeys: true });
-  dbFile = dbHandle.dbFile;
   habitatId = habitatRepo.createHabitat({ name: "tcp-habitat" }).id;
   taskIdA = makeTask("tcp-a");
   taskIdB = makeTask("tcp-b");
 });
 
 afterEach(async () => {
-  closeDb();
   await dbHandle?.close();
   dbHandle = undefined;
 });

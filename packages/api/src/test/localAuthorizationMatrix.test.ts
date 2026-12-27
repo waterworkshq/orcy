@@ -21,9 +21,7 @@
  * (`services/localAuthorization.ts`, `AuthorizationTarget`, `LocalPrincipal`,
  * `AuthorizationDenialReason`, `materialized`). Status: UNRUN.
  */
-import { describe, it, expect, beforeEach, afterEach, afterAll } from "vitest";
-import { join } from "node:path";
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { sql } from "drizzle-orm";
 import { closeDb, getDb } from "../db/index.js";
 import { openNativeTestDb, type NativeTestDbHandle } from "./helpers/nativeTestDb.js";
@@ -43,30 +41,10 @@ import { createTask } from "../repositories/taskCrud.js";
 import { createAgent } from "../repositories/agent.js";
 import { updateTaskFixtureForTests } from "./helpers/taskFixtures.js";
 
-const PACKAGE_ROOT = join(import.meta.dirname, "..", "..");
-// Per-invocation ownership (mkdtemp): two concurrent Vitest invocations of
-// this suite each get a unique temp directory, so neither can unlink the
-// other's live database. Torn down in afterAll — this invocation's dir only.
-const TEMP_DIR = mkdtempSync(join(PACKAGE_ROOT, ".test-local-authorization-"));
-afterAll(() => {
-  rmSync(TEMP_DIR, { recursive: true, force: true });
-});
-
 const BUILTIN_COORDINATOR_DEF = "builtin-role-coordinator";
 const BUILTIN_COORDINATOR_REV = "builtin-role-coordinator-rev-1";
 const BUILTIN_ASSIGN_DEF = "builtin-role-review-coordinator";
 const BUILTIN_ASSIGN_REV = "builtin-role-review-coordinator-rev-1";
-
-function tempDbPath(name: string): string {
-  if (!existsSync(TEMP_DIR)) mkdirSync(TEMP_DIR, { recursive: true });
-  return join(TEMP_DIR, `${name}.db`);
-}
-
-function cleanup(dbPath: string): void {
-  for (const suffix of ["", "-wal", "-shm"]) {
-    if (existsSync(`${dbPath}${suffix}`)) rmSync(`${dbPath}${suffix}`, { force: true });
-  }
-}
 
 function makeUser(role: "admin" | "editor" | "viewer"): { id: string } {
   const id = `u-${role}-${Math.random().toString(36).slice(2, 10)}`;
@@ -110,21 +88,18 @@ function makeOrganization(client: ReturnType<typeof getDb>): string {
 }
 
 describe("local authorization matrix (real production driver)", () => {
-  let dbPath: string;
   let dbHandle: NativeTestDbHandle | undefined;
   let db: ReturnType<typeof getDb>;
 
   beforeEach(async () => {
     await closeDb();
     dbHandle = await openNativeTestDb({ foreignKeys: true });
-    dbPath = dbHandle.dbFile;
     db = getDb();
   });
 
   afterEach(async () => {
     await dbHandle?.close();
     dbHandle = undefined;
-    closeDb();
   });
 
   /** A Team → Habitat → Mission → Task chain for downward-inheritance cases. */

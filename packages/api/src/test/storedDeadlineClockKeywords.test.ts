@@ -53,7 +53,6 @@ const DRIVERS: Driver[] = [
       dbHandle = await openNativeTestDb({ foreignKeys: true });
     },
     close: async () => {
-      closeDb();
       await dbHandle?.close();
       dbHandle = undefined;
     },

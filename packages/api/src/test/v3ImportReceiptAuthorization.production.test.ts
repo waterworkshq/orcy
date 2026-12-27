@@ -1,7 +1,7 @@
 import { eq, sql } from "drizzle-orm";
 import jwt from "jsonwebtoken";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { closeDb, getDb } from "../db/index.js";
+import { getDb } from "../db/index.js";
 import { openNativeTestDb, type NativeTestDbHandle } from "./helpers/nativeTestDb.js";
 import { columns, habitats, importAttempts, taskCreationAttempts } from "../db/schema/index.js";
 import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
@@ -22,14 +22,12 @@ const NOW = "2026-07-21T12:00:00.000Z";
 const ORIGINAL = "original-admin";
 const OTHER = "other-admin";
 let app: HttpRuntimeHandle;
-let directory: string;
 let dbHandle: NativeTestDbHandle | undefined;
 
 beforeEach(async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date(NOW));
   dbHandle = await openNativeTestDb({ foreignKeys: true });
-  directory = dbHandle.tempDir;
   app = await createHttpApplication({ logger: false });
   await app.installPluginRoutes([]);
   await app.finalize();
@@ -39,7 +37,6 @@ afterEach(async () => {
   await app?.close();
   await dbHandle?.close();
   dbHandle = undefined;
-  closeDb();
   vi.useRealTimers();
 });
 

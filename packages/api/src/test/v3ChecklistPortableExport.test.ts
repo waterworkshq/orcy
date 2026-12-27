@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { randomBytes, randomUUID } from "node:crypto";
 import jwt from "jsonwebtoken";
 
-import { closeDb, getDb } from "../db/index.js";
+import { getDb } from "../db/index.js";
 import { openNativeTestDb, type NativeTestDbHandle } from "./helpers/nativeTestDb.js";
 import { users } from "../db/schema/index.js";
 import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
@@ -50,7 +50,6 @@ const ITEM_TITLES = CHECKLIST.flatMap(({ items }) => items.map((item) => item.ti
 type Item = (typeof CHECKLIST)[number]["items"][number];
 
 let app: HttpRuntimeHandle;
-let tempDir: string;
 let dbHandle: NativeTestDbHandle | undefined;
 let adminId: string;
 let agentId: string;
@@ -145,7 +144,6 @@ beforeEach(async () => {
   process.env.ORCY_REGISTRATION_TOKEN ??= randomBytes(16).toString("hex");
   delete process.env.HOST;
   dbHandle = await openNativeTestDb({ foreignKeys: true });
-  tempDir = dbHandle.tempDir;
   adminId = randomUUID();
   getDb().insert(users).values({ id: adminId, username: `admin-${adminId}`, passwordHash: "x", role: "admin" }).run();
   human = { authorization: `Bearer ${jwt.sign({ sub: adminId, username: `admin-${adminId}`, role: "admin" }, getJwtSecret(), { issuer: "orcy", expiresIn: "1h" })}` };
@@ -161,7 +159,6 @@ afterEach(async () => {
   try {
     await app?.close();
   } finally {
-    closeDb();
     await dbHandle?.close();
     dbHandle = undefined;
     for (const [key, value] of Object.entries(priorEnv)) {
