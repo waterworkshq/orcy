@@ -5,6 +5,13 @@ import "@testing-library/jest-dom/vitest";
 import type { QueryClient } from "@tanstack/react-query";
 import App from "../../App.js";
 import { queryKeys } from "../../lib/queryKeys.js";
+import {
+  SSE_RECONNECT_DELAY_MS,
+  createControlledEventSource,
+  reconnectControlledStream,
+  withFakeTimeouts,
+  type ControlledEventSourceStub,
+} from "../../test/sseReconnectStub.js";
 import type { Pulse, ProjectInsight, Task } from "../../types/index.js";
 
 // Capture the app's real session QueryClient (created inside SessionStateProvider)
@@ -22,23 +29,7 @@ vi.mock("@tanstack/react-query", async (importOriginal) => {
   };
 });
 
-class Stream {
-  static instances: Stream[] = [];
-  handlers: Record<string, (event: any) => void> = {};
-  close = vi.fn();
-  constructor(public url: string) {
-    Stream.instances.push(this);
-  }
-  addEventListener(type: string, handler: (event: any) => void) {
-    this.handlers[type] = handler;
-  }
-  emit(type: string) {
-    this.handlers[type]?.({});
-  }
-  message(event: object) {
-    this.handlers.message?.({ data: JSON.stringify(event) });
-  }
-}
+let activeStreams: ControlledEventSourceStub | null = null;
 
 type SprintState = {
   id: string;
@@ -234,7 +225,9 @@ function installServer(initial: SprintState) {
   const maybeHoldHabitat = (body: unknown) => holdingHabitatReads ? new Promise<Response>((resolve) => heldHabitatReleasers.push(() => resolve(new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } })))) : null;
   const respond = (body: unknown, status = 200) =>
     new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
-  vi.stubGlobal("EventSource", Stream);
+  const streams = createControlledEventSource();
+  activeStreams = streams;
+  vi.stubGlobal("EventSource", streams.EventSource);
   vi.stubGlobal("matchMedia", (query: string) => ({
     matches: false,
     media: query,
@@ -331,6 +324,7 @@ function installServer(initial: SprintState) {
     totalListFetches: (path: string) =>
       requests.filter((r) => r.method === "GET" && new URL(r.url, "http://localhost").pathname === path).length,
     client: () => captured.client as QueryClient,
+    streams,
   };
 }
 
@@ -358,23 +352,28 @@ async function renderExpandedPanel() {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   localStorage.clear();
-  Stream.instances = [];
+  activeStreams?.closeAll();
+  activeStreams = null;
   captured.client = null;
 });
 
 // Table view mounts TaskTableView alongside Pulse/Insights panels.
-async function renderHabitatTable(path = "/habitats/h1?view=table") {
+async function renderHabitatTable(
+  streams: ControlledEventSourceStub,
+  path = "/habitats/h1?view=table",
+) {
   localStorage.setItem("orcy_token", "synthetic");
   history.replaceState({}, "", path);
   render(<App />);
   await screen.findByText("Pre-gap task title");
   await screen.findByText("Pre-gap pulse subject");
   await screen.findByText("Pre-gap insight subject");
-  await waitFor(() => expect(Stream.instances).toHaveLength(1));
+  await waitFor(() => expect(streams.instances).toHaveLength(1));
 }
 
 function ageQueries(client: QueryClient, prefix: readonly unknown[]) {
@@ -386,25 +385,19 @@ function ageQueries(client: QueryClient, prefix: readonly unknown[]) {
   });
 }
 
-async function dropAndReconnect() {
-  act(() => Stream.instances[0].emit("error"));
-  await waitFor(() => expect(Stream.instances).toHaveLength(2), { timeout: 2500 });
-  act(() => Stream.instances[1].emit("open"));
-}
-
 it("converges an open Sprint panel after a stream-only reconnect gap", async () => {
-  const { state, fetches } = installServer(makeSprint("active"));
+  const { state, fetches, streams } = installServer(makeSprint("active"));
   await renderOpenPanel();
-  await waitFor(() => expect(Stream.instances).toHaveLength(1));
+  await waitFor(() => expect(streams.instances).toHaveLength(1));
   const listBefore = fetches(sprintListPath);
   const activeBefore = fetches(activeSprintPath);
 
   // Stream drops; a peer completes the sprint during the gap (no event reaches us).
-  act(() => Stream.instances[0].emit("error"));
-  state.sprint = { ...state.sprint, status: "completed" };
-
-  await waitFor(() => expect(Stream.instances).toHaveLength(2), { timeout: 2500 });
-  act(() => Stream.instances[1].emit("open"));
+  await reconnectControlledStream(streams.instances, {
+    duringGap: () => {
+      state.sprint = { ...state.sprint, status: "completed" };
+    },
+  });
 
   await waitFor(() => expect(fetches(sprintListPath)).toBeGreaterThan(listBefore));
   await waitFor(() => expect(fetches(activeSprintPath)).toBeGreaterThan(activeBefore));
@@ -432,13 +425,13 @@ it("refreshes Sprint data when a stale Complete action is refused", async () => 
 });
 
 it("does not let a pre-gap in-flight Sprint read satisfy the reconnect invalidation", async () => {
-  const { state, fetches, holdSprintReads, releaseSprintReads } = installServer(makeSprint("active"));
+  const { state, fetches, holdSprintReads, releaseSprintReads, streams } = installServer(makeSprint("active"));
   holdSprintReads();
   localStorage.setItem("orcy_token", "synthetic");
   history.replaceState({}, "", "/habitats/h1");
   render(<App />);
   fireEvent.click(await screen.findByRole("button", { name: /Open sprint management/ }));
-  await waitFor(() => expect(Stream.instances).toHaveLength(1));
+  await waitFor(() => expect(streams.instances).toHaveLength(1));
   await waitFor(() => {
     expect(fetches(sprintListPath)).toBe(1);
     expect(fetches(activeSprintPath)).toBe(1);
@@ -446,10 +439,11 @@ it("does not let a pre-gap in-flight Sprint read satisfy the reconnect invalidat
 
   // Stream drops with the initial Sprint reads still in flight; a peer
   // completes the Sprint before those held responses are released.
-  act(() => Stream.instances[0].emit("error"));
-  state.sprint = { ...state.sprint, status: "completed" };
-  await waitFor(() => expect(Stream.instances).toHaveLength(2), { timeout: 2500 });
-  act(() => Stream.instances[1].emit("open"));
+  await reconnectControlledStream(streams.instances, {
+    duringGap: () => {
+      state.sprint = { ...state.sprint, status: "completed" };
+    },
+  });
   await act(async () => {
     await Promise.resolve();
   });
@@ -464,15 +458,15 @@ it("does not let a pre-gap in-flight Sprint read satisfy the reconnect invalidat
 });
 
 it("still refreshes after a normally delivered sprint.completed event (control)", async () => {
-  const { state, fetches } = installServer(makeSprint("active"));
+  const { state, fetches, streams } = installServer(makeSprint("active"));
   await renderOpenPanel();
-  await waitFor(() => expect(Stream.instances).toHaveLength(1));
+  await waitFor(() => expect(streams.instances).toHaveLength(1));
   const listBefore = fetches(sprintListPath);
   const activeBefore = fetches(activeSprintPath);
 
   state.sprint = { ...state.sprint, status: "completed" };
   act(() =>
-    Stream.instances[0].message({
+    streams.instances[0].message({
       type: "sprint.completed",
       data: { sprintId: "sprint-1", habitatId: "h1" },
     }),
@@ -490,13 +484,13 @@ it("still refreshes after a normally delivered sprint.completed event (control)"
 });
 
 it("does not let a pre-event held Sprint read satisfy a delivered sprint.completed invalidation", async () => {
-  const { state, fetches, holdSprintReads, releaseSprintReads } = installServer(makeSprint("active"));
+  const { state, fetches, holdSprintReads, releaseSprintReads, streams } = installServer(makeSprint("active"));
   holdSprintReads();
   localStorage.setItem("orcy_token", "synthetic");
   history.replaceState({}, "", "/habitats/h1");
   render(<App />);
   fireEvent.click(await screen.findByRole("button", { name: /Open sprint management/ }));
-  await waitFor(() => expect(Stream.instances).toHaveLength(1));
+  await waitFor(() => expect(streams.instances).toHaveLength(1));
   await waitFor(() => {
     expect(fetches(sprintListPath)).toBe(1);
     expect(fetches(activeSprintPath)).toBe(1);
@@ -504,7 +498,7 @@ it("does not let a pre-event held Sprint read satisfy a delivered sprint.complet
 
   state.sprint = { ...state.sprint, status: "completed" };
   act(() =>
-    Stream.instances[0].message({
+    streams.instances[0].message({
       type: "sprint.completed",
       data: { sprintId: "sprint-1", habitatId: "h1" },
     }),
@@ -530,16 +524,17 @@ it("does not let a pre-event held Sprint read satisfy a delivered sprint.complet
 });
 
 it("refreshes open Sprint panel Mission data after a stream-only reconnect gap", async () => {
-  const { state, fetches } = installServer(makeSprint("planning"));
+  const { state, fetches, streams } = installServer(makeSprint("planning"));
   const panel = await renderExpandedPanel();
   await panel.findByText("Mission Two");
-  await waitFor(() => expect(Stream.instances).toHaveLength(1));
+  await waitFor(() => expect(streams.instances).toHaveLength(1));
   const detailBefore = fetches(habitatPath);
 
-  act(() => Stream.instances[0].emit("error"));
-  state.missions = [{ ...mission, title: "Mission One Renamed" }];
-  await waitFor(() => expect(Stream.instances).toHaveLength(2), { timeout: 2500 });
-  act(() => Stream.instances[1].emit("open"));
+  await reconnectControlledStream(streams.instances, {
+    duringGap: () => {
+      state.missions = [{ ...mission, title: "Mission One Renamed" }];
+    },
+  });
 
   await waitFor(() => expect(fetches(habitatPath)).toBeGreaterThan(detailBefore));
   await panel.findByText("Mission One Renamed");
@@ -549,20 +544,21 @@ it("refreshes open Sprint panel Mission data after a stream-only reconnect gap",
 });
 
 it("does not let a pre-gap in-flight Habitat read satisfy the reconnect refresh", async () => {
-  const { state, fetches, holdHabitatReads, releaseHabitatReads } = installServer(makeSprint("planning"));
+  const { state, fetches, holdHabitatReads, releaseHabitatReads, streams } = installServer(makeSprint("planning"));
   holdHabitatReads();
   localStorage.setItem("orcy_token", "synthetic");
   history.replaceState({}, "", "/habitats/h1");
   render(<App />);
-  await waitFor(() => expect(Stream.instances).toHaveLength(1));
+  await waitFor(() => expect(streams.instances).toHaveLength(1));
   await waitFor(() => expect(fetches(habitatPath)).toBeGreaterThan(0));
   const detailBefore = fetches(habitatPath);
 
   // Cold first Habitat read still in flight (no data yet) when the stream drops.
-  act(() => Stream.instances[0].emit("error"));
-  state.missions = [{ ...mission, title: "Mission One Renamed" }];
-  await waitFor(() => expect(Stream.instances).toHaveLength(2), { timeout: 2500 });
-  act(() => Stream.instances[1].emit("open"));
+  await reconnectControlledStream(streams.instances, {
+    duringGap: () => {
+      state.missions = [{ ...mission, title: "Mission One Renamed" }];
+    },
+  });
   await act(async () => { await Promise.resolve(); });
   releaseHabitatReads();
 
@@ -573,17 +569,18 @@ it("does not let a pre-gap in-flight Habitat read satisfy the reconnect refresh"
 
 it("reconciles task, Pulse and Insights lists after a stream-only reconnect gap", async () => {
   const server = installServer(makeSprint("active"));
-  await renderHabitatTable();
+  await renderHabitatTable(server.streams);
   const tasksBefore = server.totalListFetches(tasksPath);
   const pulseBefore = server.totalListFetches(pulsePath);
   const insightsBefore = server.totalListFetches(insightsPath);
 
-  act(() => Stream.instances[0].emit("error"));
-  server.state.tasks = [{ ...baseTask, title: "Post-gap task title" }];
-  server.state.pulses = [makePulse("Post-gap pulse subject")];
-  server.state.insights = [makeInsight("Post-gap insight subject")];
-  await waitFor(() => expect(Stream.instances).toHaveLength(2), { timeout: 2500 });
-  act(() => Stream.instances[1].emit("open"));
+  await reconnectControlledStream(server.streams.instances, {
+    duringGap: () => {
+      server.state.tasks = [{ ...baseTask, title: "Post-gap task title" }];
+      server.state.pulses = [makePulse("Post-gap pulse subject")];
+      server.state.insights = [makeInsight("Post-gap insight subject")];
+    },
+  });
 
   await screen.findByText("Post-gap task title");
   await screen.findByText("Post-gap pulse subject");
@@ -598,14 +595,15 @@ it("reconciles task, Pulse and Insights lists after a stream-only reconnect gap"
 
 it("reconciles a filtered task-list variant after a stream-only reconnect gap", async () => {
   const server = installServer(makeSprint("active"));
-  await renderHabitatTable("/habitats/h1?view=table&search=alpha");
+  await renderHabitatTable(server.streams, "/habitats/h1?view=table&search=alpha");
   await waitFor(() => expect(server.fetchesMatching(tasksPath, "search=alpha")).toBeGreaterThan(0));
   const filteredBefore = server.fetchesMatching(tasksPath, "search=alpha");
 
-  act(() => Stream.instances[0].emit("error"));
-  server.state.tasks = [{ ...baseTask, title: "Post-gap alpha task" }];
-  await waitFor(() => expect(Stream.instances).toHaveLength(2), { timeout: 2500 });
-  act(() => Stream.instances[1].emit("open"));
+  await reconnectControlledStream(server.streams.instances, {
+    duringGap: () => {
+      server.state.tasks = [{ ...baseTask, title: "Post-gap alpha task" }];
+    },
+  });
 
   await screen.findByText("Post-gap alpha task");
   await waitFor(() =>
@@ -614,51 +612,54 @@ it("reconciles a filtered task-list variant after a stream-only reconnect gap", 
 });
 
 it("does not refetch task, Pulse or Insights lists without a stream gap (no-gap control)", async () => {
-  const server = installServer(makeSprint("active"));
-  await renderHabitatTable();
-  await waitFor(() => expect(server.client().isFetching()).toBe(0));
-  const before = {
-    tasks: server.totalListFetches(tasksPath),
-    pulse: server.totalListFetches(pulsePath),
-    insights: server.totalListFetches(insightsPath),
-    habitat: server.fetches(habitatPath),
-  };
-  await act(async () => {
-    await new Promise((r) => setTimeout(r, 1200));
-  });
-  expect(server.totalListFetches(tasksPath)).toBe(before.tasks);
-  expect(server.totalListFetches(pulsePath)).toBe(before.pulse);
-  expect(server.totalListFetches(insightsPath)).toBe(before.insights);
-  expect(server.fetches(habitatPath)).toBe(before.habitat);
+  await withFakeTimeouts(async (advance) => {
+    const server = installServer(makeSprint("active"));
+    await renderHabitatTable(server.streams);
+    await waitFor(() => expect(server.client().isFetching()).toBe(0));
+    const before = {
+      tasks: server.totalListFetches(tasksPath),
+      pulse: server.totalListFetches(pulsePath),
+      insights: server.totalListFetches(insightsPath),
+      habitat: server.fetches(habitatPath),
+    };
+    await advance(1200);
+    expect(server.totalListFetches(tasksPath)).toBe(before.tasks);
+    expect(server.totalListFetches(pulsePath)).toBe(before.pulse);
+    expect(server.totalListFetches(insightsPath)).toBe(before.insights);
+    expect(server.fetches(habitatPath)).toBe(before.habitat);
+  }, { shouldAdvanceTime: true });
 });
 
 it("does not self-heal at 32s stale, then reconciles all three families on reconnect", async () => {
-  const server = installServer(makeSprint("active"));
-  await renderHabitatTable();
-  await waitFor(() => expect(server.client().isFetching()).toBe(0));
-  const client = server.client();
-  // Simulate 32s age deterministically (staleTime is 30s): no refetch on age alone.
-  ageQueries(client, ["habitats", "tasks", "h1"]);
-  ageQueries(client, queryKeys.pulse.byHabitat("h1"));
-  ageQueries(client, queryKeys.insights.byHabitat("h1"));
-  const before = {
-    tasks: server.totalListFetches(tasksPath),
-    pulse: server.totalListFetches(pulsePath),
-    insights: server.totalListFetches(insightsPath),
-  };
-  await act(async () => {
-    await new Promise((r) => setTimeout(r, 400));
-  });
-  expect(server.totalListFetches(tasksPath)).toBe(before.tasks);
-  expect(server.totalListFetches(pulsePath)).toBe(before.pulse);
-  expect(server.totalListFetches(insightsPath)).toBe(before.insights);
+  const { server, before } = await withFakeTimeouts(async (advance) => {
+    const server = installServer(makeSprint("active"));
+    await renderHabitatTable(server.streams);
+    await waitFor(() => expect(server.client().isFetching()).toBe(0));
+    const client = server.client();
+    // Simulate 32s age deterministically (staleTime is 30s): no refetch on age alone.
+    ageQueries(client, ["habitats", "tasks", "h1"]);
+    ageQueries(client, queryKeys.pulse.byHabitat("h1"));
+    ageQueries(client, queryKeys.insights.byHabitat("h1"));
+    const before = {
+      tasks: server.totalListFetches(tasksPath),
+      pulse: server.totalListFetches(pulsePath),
+      insights: server.totalListFetches(insightsPath),
+    };
+    await advance(400);
+    expect(server.totalListFetches(tasksPath)).toBe(before.tasks);
+    expect(server.totalListFetches(pulsePath)).toBe(before.pulse);
+    expect(server.totalListFetches(insightsPath)).toBe(before.insights);
 
-  act(() => Stream.instances[0].emit("error"));
-  server.state.tasks = [{ ...baseTask, title: "Post-gap stale task" }];
-  server.state.pulses = [makePulse("Post-gap stale pulse")];
-  server.state.insights = [makeInsight("Post-gap stale insight")];
-  await waitFor(() => expect(Stream.instances).toHaveLength(2), { timeout: 2500 });
-  act(() => Stream.instances[1].emit("open"));
+    act(() => server.streams.instances[0].emit("error"));
+    server.state.tasks = [{ ...baseTask, title: "Post-gap stale task" }];
+    server.state.pulses = [makePulse("Post-gap stale pulse")];
+    server.state.insights = [makeInsight("Post-gap stale insight")];
+    await advance(SSE_RECONNECT_DELAY_MS);
+    return { server, before };
+  }, { shouldAdvanceTime: true });
+
+  await waitFor(() => expect(server.streams.instances).toHaveLength(2));
+  act(() => server.streams.instances[1].emit("open"));
 
   await screen.findByText("Post-gap stale task");
   await screen.findByText("Post-gap stale pulse");
@@ -684,7 +685,7 @@ it.each([
   localStorage.setItem("orcy_token", "synthetic");
   history.replaceState({}, "", "/habitats/h1?view=table");
   render(<App />);
-  await waitFor(() => expect(Stream.instances).toHaveLength(1));
+  await waitFor(() => expect(server.streams.instances).toHaveLength(1));
   await waitFor(() =>
     expect(server.heldListReads.some((r) => r.family === family)).toBe(true),
   );
@@ -696,7 +697,7 @@ it.each([
   else if (family === "pulse") server.state.pulses = [makePulse(postTitle)];
   else server.state.insights = [makeInsight(postTitle)];
 
-  await dropAndReconnect();
+  await reconnectControlledStream(server.streams.instances);
   await act(async () => {
     await Promise.resolve();
   });
@@ -711,13 +712,13 @@ it.each([
 
 it("still converges queued families on delivered task.updated and pulse.signal_posted events", async () => {
   const server = installServer(makeSprint("active"));
-  await renderHabitatTable();
+  await renderHabitatTable(server.streams);
   const tasksBefore = server.totalListFetches(tasksPath);
   const pulseBefore = server.totalListFetches(pulsePath);
 
   server.state.tasks = [{ ...baseTask, title: "Delivered task title", missionId: "m-1" }];
   act(() =>
-    Stream.instances[0].message({
+    server.streams.instances[0].message({
       type: "task.updated",
       data: { ...baseTask, title: "Delivered task title", missionId: "m-1" },
     }),
@@ -728,7 +729,7 @@ it("still converges queued families on delivered task.updated and pulse.signal_p
 
   server.state.pulses = [makePulse("Delivered pulse subject")];
   act(() =>
-    Stream.instances[0].message({
+    server.streams.instances[0].message({
       type: "pulse.signal_posted",
       data: { pulseId: "pulse-1", missionId: null, signalType: "context", fromType: "human", fromId: "user-1", subject: "Delivered pulse subject" },
     }),
@@ -739,7 +740,7 @@ it("still converges queued families on delivered task.updated and pulse.signal_p
 
 it("does not invalidate another Habitat's task, Pulse or Insights cache on reconnect", async () => {
   const server = installServer(makeSprint("active"));
-  await renderHabitatTable();
+  await renderHabitatTable(server.streams);
   const client = server.client();
   act(() => {
     client.setQueryData(queryKeys.habitats.tasks("h2", { status: "pending" }), { tasks: [], total: 0 });
@@ -752,7 +753,7 @@ it("does not invalidate another Habitat's task, Pulse or Insights cache on recon
     queryKeys.insights.byHabitat("h2"),
   ];
 
-  await dropAndReconnect();
+  await reconnectControlledStream(server.streams.instances);
   await screen.findByText("Pre-gap task title");
   await waitFor(() => expect(client.isFetching()).toBe(0));
 
