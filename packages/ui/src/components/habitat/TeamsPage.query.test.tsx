@@ -2,8 +2,62 @@ import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
-import { onlineManager } from '@tanstack/react-query';
+import { onlineManager, timeoutManager } from '@tanstack/react-query';
 import App from '../../App.js';
+
+/** Matches TanStack Query's default first retry delay (`Math.min(1000 * 2 ** 0, 30000)`). */
+const QUERY_RETRY_DELAY_MS = 1000;
+
+/**
+ * Capture at most one armed TanStack Query 1 s retry sleep on `timeoutManager`
+ * while keeping global timers, `QueryCache`, and `notifyManager` untouched.
+ * Call `arm()` only when the intended failure is returned/rejected; the first
+ * captured 1 s timer immediately disarms so unrelated or concurrent delays
+ * always delegate straight through.
+ */
+function captureQueryRetryTimers() {
+  let armed = false;
+  let nextId = -1;
+  let pending: { callback: (_: void) => void; id: number; cancelled: boolean } | null = null;
+  const originalSetTimeout = timeoutManager.setTimeout.bind(timeoutManager);
+  const originalClearTimeout = timeoutManager.clearTimeout.bind(timeoutManager);
+  const setSpy = vi.spyOn(timeoutManager, 'setTimeout').mockImplementation((callback, delay) => {
+    if (!armed || delay !== QUERY_RETRY_DELAY_MS) return originalSetTimeout(callback, delay);
+    armed = false;
+    pending = { callback, id: nextId--, cancelled: false };
+    return pending.id;
+  });
+  const clearSpy = vi.spyOn(timeoutManager, 'clearTimeout').mockImplementation((timeoutId) => {
+    if (pending && pending.id === timeoutId) { pending.cancelled = true; return; }
+    originalClearTimeout(timeoutId);
+  });
+  return {
+    arm: () => { armed = true; },
+    releaseNext: async (beforeRelease: () => void) => {
+      await waitFor(() => expect(pending).not.toBeNull());
+      const entry = pending!;
+      pending = null;
+      expect(armed).toBe(false);
+      expect(entry.cancelled).toBe(false);
+      beforeRelease();
+      entry.callback(undefined);
+    },
+    restore: (assertDrained = false) => {
+      const leftover = pending;
+      const stillArmed = armed;
+      pending = null;
+      armed = false;
+      clearSpy.mockRestore();
+      setSpy.mockRestore();
+      if (assertDrained) {
+        expect(stillArmed).toBe(false);
+        expect(leftover).toBeNull();
+      } else if (leftover) {
+        leftover.cancelled = true;
+      }
+    },
+  };
+}
 
 function makeToken(username: string): string {
   const header = btoa(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
@@ -51,40 +105,58 @@ describe('TeamsPage mounted route query feedback', () => {
 
   it('distinguishes organization 500 failure from empty state, preserves New Organization, and recovers on retry', async () => {
     let failOrgs = true;
-    vi.stubGlobal(
-      'fetch',
-      vi.fn((input: RequestInfo | URL) => {
-        const url = String(input);
-        if (url === '/api/agents') return Promise.resolve(json({ agents: [] }));
-        if (url === '/api/habitats') return Promise.resolve(json({ habitats: [] }));
-        if (url === '/api/users/me/teams') return Promise.resolve(json({ teams: [] }));
-        if (url === '/api/organizations') {
-          if (failOrgs) return Promise.resolve(json({ error: 'Orgs service down' }, 500));
-          return Promise.resolve(
-            json({
-              organizations: [
-                { id: 'org-1', name: 'Acme Corp', slug: 'acme-corp', createdAt: '2024-01-01T00:00:00Z' },
-              ],
-            }),
-          );
-        }
-        return Promise.resolve(json({ error: `Unexpected URL ${url}` }, 404));
-      }),
-    );
+    let orgAttempts = 0;
+    const retries = captureQueryRetryTimers();
+    let completed = false;
+    try {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((input: RequestInfo | URL) => {
+          const url = String(input);
+          if (url === '/api/agents') return Promise.resolve(json({ agents: [] }));
+          if (url === '/api/habitats') return Promise.resolve(json({ habitats: [] }));
+          if (url === '/api/users/me/teams') return Promise.resolve(json({ teams: [] }));
+          if (url === '/api/organizations') {
+            orgAttempts++;
+            if (failOrgs) {
+              if (orgAttempts === 1) retries.arm();
+              return Promise.resolve(json({ error: 'Orgs service down' }, 500));
+            }
+            return Promise.resolve(
+              json({
+                organizations: [
+                  { id: 'org-1', name: 'Acme Corp', slug: 'acme-corp', createdAt: '2024-01-01T00:00:00Z' },
+                ],
+              }),
+            );
+          }
+          return Promise.resolve(json({ error: `Unexpected URL ${url}` }, 404));
+        }),
+      );
 
-    mountTeamsRoute();
+      mountTeamsRoute();
+      await retries.releaseNext(() => {
+        expect(orgAttempts).toBe(1);
+        expect(screen.queryByRole('button', { name: /retry organizations/i })).toBeNull();
+        expect(screen.queryByRole('alert')).toBeNull();
+      });
 
-    const retryBtn = await screen.findByRole('button', { name: /retry organizations/i }, { timeout: 4000 });
-    expect(screen.getByRole('alert')).toHaveTextContent(/organizations/i);
-    expect(screen.getByRole('alert')).toHaveTextContent(/Orgs service down/);
-    expect(screen.queryByText('No organizations yet.')).toBeNull();
-    expect(screen.getByRole('button', { name: /New Organization/i })).toBeInTheDocument();
+      const retryBtn = await screen.findByRole('button', { name: /retry organizations/i }, { timeout: 4000 });
+      expect(orgAttempts).toBe(2);
+      expect(screen.getByRole('alert')).toHaveTextContent(/organizations/i);
+      expect(screen.getByRole('alert')).toHaveTextContent(/Orgs service down/);
+      expect(screen.queryByText('No organizations yet.')).toBeNull();
+      expect(screen.getByRole('button', { name: /New Organization/i })).toBeInTheDocument();
 
-    failOrgs = false;
-    fireEvent.click(retryBtn);
+      failOrgs = false;
+      fireEvent.click(retryBtn);
 
-    expect(await screen.findByText('Acme Corp')).toBeInTheDocument();
-    expect(screen.queryByRole('alert')).toBeNull();
+      expect(await screen.findByText('Acme Corp')).toBeInTheDocument();
+      expect(screen.queryByRole('alert')).toBeNull();
+      completed = true;
+    } finally {
+      retries.restore(completed);
+    }
   });
 
   it('distinguishes initial paused offline state from empty organizations and loads when back online', async () => {
@@ -220,200 +292,244 @@ describe('TeamsPage mounted route query feedback', () => {
     const team1Pending = deferred<Response>();
     let failOrg1Teams = true;
     let useDeferredForOrg1 = true;
+    let org1TeamAttempts = 0;
+    const retries = captureQueryRetryTimers();
+    let completed = false;
+    try {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((input: RequestInfo | URL) => {
+          const url = String(input);
+          if (url === '/api/agents') return Promise.resolve(json({ agents: [] }));
+          if (url === '/api/habitats') return Promise.resolve(json({ habitats: [] }));
+          if (url === '/api/users/me/teams') return Promise.resolve(json({ teams: [] }));
+          if (url === '/api/organizations') {
+            return Promise.resolve(
+              json({
+                organizations: [
+                  { id: 'org-1', name: 'Alpha Org', slug: 'alpha', createdAt: '2024-01-01T00:00:00Z' },
+                  { id: 'org-2', name: 'Beta Org', slug: 'beta', createdAt: '2024-01-01T00:00:00Z' },
+                ],
+              }),
+            );
+          }
+          if (url === '/api/organizations/org-1/teams') {
+            org1TeamAttempts++;
+            if (useDeferredForOrg1) return team1Pending.promise;
+            if (failOrg1Teams) {
+              if (org1TeamAttempts === 3) retries.arm();
+              return Promise.reject(new TypeError('Failed to fetch'));
+            }
+            return Promise.resolve(
+              json({
+                teams: [
+                  {
+                    id: 'team-1',
+                    organizationId: 'org-1',
+                    name: 'Core Platform',
+                    slug: 'core-platform',
+                    createdAt: '2024-01-01T00:00:00Z',
+                  },
+                ],
+              }),
+            );
+          }
+          if (url === '/api/organizations/org-2/teams') {
+            return Promise.resolve(
+              json({
+                teams: [
+                  {
+                    id: 'team-2',
+                    organizationId: 'org-2',
+                    name: 'Beta Squad',
+                    slug: 'beta-squad',
+                    createdAt: '2024-01-01T00:00:00Z',
+                  },
+                ],
+              }),
+            );
+          }
+          return Promise.resolve(json({ error: `Unexpected URL ${url}` }, 404));
+        }),
+      );
 
-    vi.stubGlobal(
-      'fetch',
-      vi.fn((input: RequestInfo | URL) => {
-        const url = String(input);
-        if (url === '/api/agents') return Promise.resolve(json({ agents: [] }));
-        if (url === '/api/habitats') return Promise.resolve(json({ habitats: [] }));
-        if (url === '/api/users/me/teams') return Promise.resolve(json({ teams: [] }));
-        if (url === '/api/organizations') {
-          return Promise.resolve(
-            json({
-              organizations: [
-                { id: 'org-1', name: 'Alpha Org', slug: 'alpha', createdAt: '2024-01-01T00:00:00Z' },
-                { id: 'org-2', name: 'Beta Org', slug: 'beta', createdAt: '2024-01-01T00:00:00Z' },
-              ],
-            }),
-          );
-        }
-        if (url === '/api/organizations/org-1/teams') {
-          if (useDeferredForOrg1) return team1Pending.promise;
-          if (failOrg1Teams) return Promise.reject(new TypeError('Failed to fetch'));
-          return Promise.resolve(
-            json({
-              teams: [
-                {
-                  id: 'team-1',
-                  organizationId: 'org-1',
-                  name: 'Core Platform',
-                  slug: 'core-platform',
-                  createdAt: '2024-01-01T00:00:00Z',
-                },
-              ],
-            }),
-          );
-        }
-        if (url === '/api/organizations/org-2/teams') {
-          return Promise.resolve(
-            json({
-              teams: [
-                {
-                  id: 'team-2',
-                  organizationId: 'org-2',
-                  name: 'Beta Squad',
-                  slug: 'beta-squad',
-                  createdAt: '2024-01-01T00:00:00Z',
-                },
-              ],
-            }),
-          );
-        }
-        return Promise.resolve(json({ error: `Unexpected URL ${url}` }, 404));
-      }),
-    );
+      mountTeamsRoute();
+      fireEvent.click(await screen.findByText('Alpha Org'));
 
-    mountTeamsRoute();
-    fireEvent.click(await screen.findByText('Alpha Org'));
+      expect(screen.getByText(/loading teams/i)).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /Add Team/i })).toBeNull();
 
-    expect(screen.getByText(/loading teams/i)).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Add Team/i })).toBeNull();
+      useDeferredForOrg1 = false;
+      await act(async () => {
+        retries.arm();
+        team1Pending.reject(new TypeError('Failed to fetch'));
+      });
+      await retries.releaseNext(() => {
+        expect(org1TeamAttempts).toBe(1);
+        expect(screen.queryByRole('button', { name: /retry teams/i })).toBeNull();
+      });
 
-    useDeferredForOrg1 = false;
-    await act(async () => {
-      team1Pending.reject(new TypeError('Failed to fetch'));
-    });
+      const retryTeams = await screen.findByRole('button', { name: /retry teams/i }, { timeout: 4000 });
+      expect(org1TeamAttempts).toBe(2);
+      expect(screen.getByRole('alert')).toHaveTextContent(/teams/i);
+      expect(screen.getByRole('alert')).toHaveTextContent(/Failed to fetch/);
+      expect(screen.queryByText('No teams yet.')).toBeNull();
+      expect(screen.queryByRole('button', { name: /Add Team/i })).toBeNull();
 
-    const retryTeams = await screen.findByRole('button', { name: /retry teams/i }, { timeout: 4000 });
-    expect(screen.getByRole('alert')).toHaveTextContent(/teams/i);
-    expect(screen.getByRole('alert')).toHaveTextContent(/Failed to fetch/);
-    expect(screen.queryByText('No teams yet.')).toBeNull();
-    expect(screen.queryByRole('button', { name: /Add Team/i })).toBeNull();
+      // Sibling org remains clickable and loads its teams cleanly
+      fireEvent.click(screen.getByText('Beta Org'));
+      expect(await screen.findByText('Beta Squad')).toBeInTheDocument();
 
-    // Sibling org remains clickable and loads its teams cleanly
-    fireEvent.click(screen.getByText('Beta Org'));
-    expect(await screen.findByText('Beta Squad')).toBeInTheDocument();
+      // Switching back to Alpha Org still shows distinct error and can retry to recover
+      fireEvent.click(screen.getByText('Alpha Org'));
+      await retries.releaseNext(() => {
+        expect(org1TeamAttempts).toBe(3);
+        expect(screen.queryByRole('button', { name: /retry teams/i })).toBeNull();
+      });
+      const retryBack = await screen.findByRole('button', { name: /retry teams/i }, { timeout: 4000 });
+      expect(org1TeamAttempts).toBe(4);
+      failOrg1Teams = false;
+      fireEvent.click(retryBack);
 
-    // Switching back to Alpha Org still shows distinct error and can retry to recover
-    fireEvent.click(screen.getByText('Alpha Org'));
-    const retryBack = await screen.findByRole('button', { name: /retry teams/i }, { timeout: 4000 });
-    failOrg1Teams = false;
-    fireEvent.click(retryBack);
-
-    expect(await screen.findByText('Core Platform')).toBeInTheDocument();
-    expect(screen.queryByRole('alert')).toBeNull();
-    expect(retryTeams).not.toBeInTheDocument();
+      expect(await screen.findByText('Core Platform')).toBeInTheDocument();
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(retryTeams).not.toBeInTheDocument();
+      completed = true;
+    } finally {
+      retries.restore(completed);
+    }
   });
 
   it('distinguishes members loading and 500 failure from empty, keeps siblings working, and recovers on retry', async () => {
     const membersPending = deferred<Response>();
     let useDeferredMembers = true;
     let failTeam1Members = true;
+    let team1MemberAttempts = 0;
+    const retries = captureQueryRetryTimers();
+    let completed = false;
+    try {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((input: RequestInfo | URL) => {
+          const url = String(input);
+          if (url === '/api/agents') return Promise.resolve(json({ agents: [] }));
+          if (url === '/api/habitats') return Promise.resolve(json({ habitats: [] }));
+          if (url === '/api/users/me/teams') return Promise.resolve(json({ teams: [] }));
+          if (url === '/api/organizations') {
+            return Promise.resolve(
+              json({
+                organizations: [
+                  { id: 'org-1', name: 'Acme Corp', slug: 'acme', createdAt: '2024-01-01T00:00:00Z' },
+                ],
+              }),
+            );
+          }
+          if (url === '/api/organizations/org-1/teams') {
+            return Promise.resolve(
+              json({
+                teams: [
+                  {
+                    id: 'team-1',
+                    organizationId: 'org-1',
+                    name: 'Engineering',
+                    slug: 'engineering',
+                    createdAt: '2024-01-01T00:00:00Z',
+                  },
+                  {
+                    id: 'team-2',
+                    organizationId: 'org-1',
+                    name: 'Design',
+                    slug: 'design',
+                    createdAt: '2024-01-01T00:00:00Z',
+                  },
+                ],
+              }),
+            );
+          }
+          if (url === '/api/teams/team-1/members') {
+            team1MemberAttempts++;
+            if (useDeferredMembers) return membersPending.promise;
+            if (failTeam1Members) {
+              if (team1MemberAttempts === 3) retries.arm();
+              return Promise.resolve(json({ error: 'Members backend unavailable' }, 500));
+            }
+            return Promise.resolve(
+              json({
+                members: [
+                  {
+                    id: 'mem-1',
+                    teamId: 'team-1',
+                    userId: 'alice-uuid',
+                    role: 'owner',
+                    joinedAt: '2024-01-01T00:00:00Z',
+                  },
+                ],
+              }),
+            );
+          }
+          if (url === '/api/teams/team-2/members') {
+            return Promise.resolve(
+              json({
+                members: [
+                  {
+                    id: 'mem-2',
+                    teamId: 'team-2',
+                    userId: 'bob-uuid',
+                    role: 'admin',
+                    joinedAt: '2024-01-01T00:00:00Z',
+                  },
+                ],
+              }),
+            );
+          }
+          return Promise.resolve(json({ error: `Unexpected URL ${url}` }, 404));
+        }),
+      );
 
-    vi.stubGlobal(
-      'fetch',
-      vi.fn((input: RequestInfo | URL) => {
-        const url = String(input);
-        if (url === '/api/agents') return Promise.resolve(json({ agents: [] }));
-        if (url === '/api/habitats') return Promise.resolve(json({ habitats: [] }));
-        if (url === '/api/users/me/teams') return Promise.resolve(json({ teams: [] }));
-        if (url === '/api/organizations') {
-          return Promise.resolve(
-            json({
-              organizations: [
-                { id: 'org-1', name: 'Acme Corp', slug: 'acme', createdAt: '2024-01-01T00:00:00Z' },
-              ],
-            }),
-          );
-        }
-        if (url === '/api/organizations/org-1/teams') {
-          return Promise.resolve(
-            json({
-              teams: [
-                {
-                  id: 'team-1',
-                  organizationId: 'org-1',
-                  name: 'Engineering',
-                  slug: 'engineering',
-                  createdAt: '2024-01-01T00:00:00Z',
-                },
-                {
-                  id: 'team-2',
-                  organizationId: 'org-1',
-                  name: 'Design',
-                  slug: 'design',
-                  createdAt: '2024-01-01T00:00:00Z',
-                },
-              ],
-            }),
-          );
-        }
-        if (url === '/api/teams/team-1/members') {
-          if (useDeferredMembers) return membersPending.promise;
-          if (failTeam1Members) return Promise.resolve(json({ error: 'Members backend unavailable' }, 500));
-          return Promise.resolve(
-            json({
-              members: [
-                {
-                  id: 'mem-1',
-                  teamId: 'team-1',
-                  userId: 'alice-uuid',
-                  role: 'owner',
-                  joinedAt: '2024-01-01T00:00:00Z',
-                },
-              ],
-            }),
-          );
-        }
-        if (url === '/api/teams/team-2/members') {
-          return Promise.resolve(
-            json({
-              members: [
-                {
-                  id: 'mem-2',
-                  teamId: 'team-2',
-                  userId: 'bob-uuid',
-                  role: 'admin',
-                  joinedAt: '2024-01-01T00:00:00Z',
-                },
-              ],
-            }),
-          );
-        }
-        return Promise.resolve(json({ error: `Unexpected URL ${url}` }, 404));
-      }),
-    );
+      mountTeamsRoute();
+      fireEvent.click(await screen.findByText('Acme Corp'));
+      fireEvent.click(await screen.findByText('Engineering'));
 
-    mountTeamsRoute();
-    fireEvent.click(await screen.findByText('Acme Corp'));
-    fireEvent.click(await screen.findByText('Engineering'));
+      expect(screen.getByText(/loading members/i)).toBeInTheDocument();
+      expect(screen.queryByText('No members yet.')).toBeNull();
 
-    expect(screen.getByText(/loading members/i)).toBeInTheDocument();
-    expect(screen.queryByText('No members yet.')).toBeNull();
+      useDeferredMembers = false;
+      await act(async () => {
+        retries.arm();
+        membersPending.resolve(json({ error: 'Members backend unavailable' }, 500));
+      });
+      await retries.releaseNext(() => {
+        expect(team1MemberAttempts).toBe(1);
+        expect(screen.queryByRole('button', { name: /retry members/i })).toBeNull();
+      });
 
-    useDeferredMembers = false;
-    await act(async () => {
-      membersPending.resolve(json({ error: 'Members backend unavailable' }, 500));
-    });
+      await screen.findByRole('button', { name: /retry members/i }, { timeout: 4000 });
+      expect(team1MemberAttempts).toBe(2);
+      expect(screen.getByRole('alert')).toHaveTextContent(/members/i);
+      expect(screen.getByRole('alert')).toHaveTextContent(/Members backend unavailable/);
+      expect(screen.queryByText('No members yet.')).toBeNull();
 
-    await screen.findByRole('button', { name: /retry members/i }, { timeout: 4000 });
-    expect(screen.getByRole('alert')).toHaveTextContent(/members/i);
-    expect(screen.getByRole('alert')).toHaveTextContent(/Members backend unavailable/);
-    expect(screen.queryByText('No members yet.')).toBeNull();
+      // Working sibling team loads its members cleanly
+      fireEvent.click(screen.getByText('Design'));
+      expect(await screen.findByText('bob-uuid')).toBeInTheDocument();
 
-    // Working sibling team loads its members cleanly
-    fireEvent.click(screen.getByText('Design'));
-    expect(await screen.findByText('bob-uuid')).toBeInTheDocument();
+      // Switch back to Engineering and retry
+      fireEvent.click(screen.getByText('Engineering'));
+      await retries.releaseNext(() => {
+        expect(team1MemberAttempts).toBe(3);
+        expect(screen.queryByRole('button', { name: /retry members/i })).toBeNull();
+      });
+      const retryMembers = await screen.findByRole('button', { name: /retry members/i }, { timeout: 4000 });
+      expect(team1MemberAttempts).toBe(4);
+      failTeam1Members = false;
+      fireEvent.click(retryMembers);
 
-    // Switch back to Engineering and retry
-    fireEvent.click(screen.getByText('Engineering'));
-    const retryMembers = await screen.findByRole('button', { name: /retry members/i }, { timeout: 4000 });
-    failTeam1Members = false;
-    fireEvent.click(retryMembers);
-
-    expect(await screen.findByText('alice-uuid')).toBeInTheDocument();
-    expect(screen.queryByRole('alert')).toBeNull();
+      expect(await screen.findByText('alice-uuid')).toBeInTheDocument();
+      expect(screen.queryByRole('alert')).toBeNull();
+      completed = true;
+    } finally {
+      retries.restore(completed);
+    }
   });
 
   it('honestly reports background refresh failures while preserving retained data and hierarchical selection', async () => {
@@ -551,129 +667,155 @@ describe('TeamsPage mounted route query feedback', () => {
     let failOrgs = false;
     let failTeams = false;
     let failMembers = false;
-
-    vi.stubGlobal(
-      'fetch',
-      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-        const url = String(input);
-        const method = init?.method ?? 'GET';
-        if (url === '/api/agents') return Promise.resolve(json({ agents: [] }));
-        if (url === '/api/organizations') {
-          if (failOrgs) return Promise.resolve(json({ error: 'Orgs refresh failed' }, 500));
-          return Promise.resolve(
-            json({
-              organizations: [
-                { id: 'org-1', name: 'Acme Corp', slug: 'acme', createdAt: '2024-01-01T00:00:00Z' },
-              ],
-            }),
-          );
-        }
-        if (url === '/api/organizations/org-1/teams' && method === 'GET') {
-          if (failTeams) return Promise.resolve(json({ error: 'Teams refresh failed' }, 500));
-          return Promise.resolve(
-            json({
-              teams: [
-                {
-                  id: 'team-1',
-                  organizationId: 'org-1',
-                  name: 'Engineering',
-                  slug: 'engineering',
-                  createdAt: '2024-01-01T00:00:00Z',
-                },
-              ],
-            }),
-          );
-        }
-        if (url === '/api/teams/team-1/members' && method === 'GET') {
-          if (failMembers) return Promise.resolve(json({ error: 'Members refresh failed' }, 500));
-          return Promise.resolve(
-            json({
-              members: [
-                {
-                  id: 'mem-1',
+    let failedMemberAttempts = 0;
+    let failedTeamAttempts = 0;
+    const retries = captureQueryRetryTimers();
+    let completed = false;
+    try {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input);
+          const method = init?.method ?? 'GET';
+          if (url === '/api/agents') return Promise.resolve(json({ agents: [] }));
+          if (url === '/api/organizations') {
+            if (failOrgs) return Promise.resolve(json({ error: 'Orgs refresh failed' }, 500));
+            return Promise.resolve(
+              json({
+                organizations: [
+                  { id: 'org-1', name: 'Acme Corp', slug: 'acme', createdAt: '2024-01-01T00:00:00Z' },
+                ],
+              }),
+            );
+          }
+          if (url === '/api/organizations/org-1/teams' && method === 'GET') {
+            if (failTeams) {
+              failedTeamAttempts++;
+              if (failedTeamAttempts === 1) retries.arm();
+              return Promise.resolve(json({ error: 'Teams refresh failed' }, 500));
+            }
+            return Promise.resolve(
+              json({
+                teams: [
+                  {
+                    id: 'team-1',
+                    organizationId: 'org-1',
+                    name: 'Engineering',
+                    slug: 'engineering',
+                    createdAt: '2024-01-01T00:00:00Z',
+                  },
+                ],
+              }),
+            );
+          }
+          if (url === '/api/teams/team-1/members' && method === 'GET') {
+            if (failMembers) {
+              failedMemberAttempts++;
+              if (failedMemberAttempts === 1) retries.arm();
+              return Promise.resolve(json({ error: 'Members refresh failed' }, 500));
+            }
+            return Promise.resolve(
+              json({
+                members: [
+                  {
+                    id: 'mem-1',
+                    teamId: 'team-1',
+                    userId: 'retained-user',
+                    role: 'owner',
+                    joinedAt: '2024-01-01T00:00:00Z',
+                  },
+                ],
+              }),
+            );
+          }
+          if (url === '/api/teams/team-1/members' && method === 'POST') {
+            return Promise.resolve(
+              json({
+                member: {
+                  id: 'mem-2',
                   teamId: 'team-1',
-                  userId: 'retained-user',
-                  role: 'owner',
-                  joinedAt: '2024-01-01T00:00:00Z',
+                  userId: 'new-user',
+                  role: 'member',
+                  joinedAt: '2024-01-02T00:00:00Z',
                 },
-              ],
-            }),
-          );
-        }
-        if (url === '/api/teams/team-1/members' && method === 'POST') {
-          return Promise.resolve(
-            json({
-              member: {
-                id: 'mem-2',
-                teamId: 'team-1',
-                userId: 'new-user',
-                role: 'member',
-                joinedAt: '2024-01-02T00:00:00Z',
-              },
-            }),
-          );
-        }
-        if (url === '/api/organizations/org-1/teams' && method === 'POST') {
-          return Promise.resolve(
-            json({
-              team: {
-                id: 'team-2',
-                organizationId: 'org-1',
-                name: 'QA',
-                slug: 'qa',
-                createdAt: '2024-01-02T00:00:00Z',
-              },
-            }),
-          );
-        }
-        return Promise.resolve(json({ error: `Unexpected URL ${url}` }, 404));
-      }),
-    );
+              }),
+            );
+          }
+          if (url === '/api/organizations/org-1/teams' && method === 'POST') {
+            return Promise.resolve(
+              json({
+                team: {
+                  id: 'team-2',
+                  organizationId: 'org-1',
+                  name: 'QA',
+                  slug: 'qa',
+                  createdAt: '2024-01-02T00:00:00Z',
+                },
+              }),
+            );
+          }
+          return Promise.resolve(json({ error: `Unexpected URL ${url}` }, 404));
+        }),
+      );
 
-    mountTeamsRoute();
+      mountTeamsRoute();
 
-    const orgButton = await screen.findByRole('button', { name: 'Acme Corp' });
-    fireEvent.click(orgButton);
-    const teamButton = await screen.findByRole('button', { name: 'Engineering' });
-    fireEvent.click(teamButton);
-    expect(await screen.findByText('retained-user')).toBeInTheDocument();
+      const orgButton = await screen.findByRole('button', { name: 'Acme Corp' });
+      fireEvent.click(orgButton);
+      const teamButton = await screen.findByRole('button', { name: 'Engineering' });
+      fireEvent.click(teamButton);
+      expect(await screen.findByText('retained-user')).toBeInTheDocument();
 
-    // Trigger background member refetch via Add Member invalidation while GET /members fails
-    failMembers = true;
-    fireEvent.click(screen.getByRole('button', { name: /Add Member/i }));
-    fireEvent.change(screen.getByPlaceholderText('User UUID'), { target: { value: 'new-user' } });
-    fireEvent.click(screen.getAllByRole('button', { name: 'Add' }).pop()!);
+      // Trigger background member refetch via Add Member invalidation while GET /members fails
+      failMembers = true;
+      fireEvent.click(screen.getByRole('button', { name: /Add Member/i }));
+      fireEvent.change(screen.getByPlaceholderText('User UUID'), { target: { value: 'new-user' } });
+      fireEvent.click(screen.getAllByRole('button', { name: 'Add' }).pop()!);
+      await retries.releaseNext(() => {
+        expect(failedMemberAttempts).toBe(1);
+        expect(screen.queryByRole('button', { name: /retry members/i })).toBeNull();
+      });
 
-    const memberRetry = await screen.findByRole('button', { name: /retry members/i }, { timeout: 4000 });
-    expect(screen.getByText('retained-user')).toBeInTheDocument();
-    expect(screen.getByText(/showing cached members/i)).toBeInTheDocument();
-    expect(screen.getByText(/Members refresh failed/)).toBeInTheDocument();
-    // Hierarchical selection remains preserved
-    expect(screen.getByRole('button', { name: 'Acme Corp' })).toHaveClass('bg-primary');
-    expect(screen.getByRole('button', { name: 'Engineering' })).toHaveClass('bg-primary');
+      const memberRetry = await screen.findByRole('button', { name: /retry members/i }, { timeout: 4000 });
+      expect(failedMemberAttempts).toBe(2);
+      expect(screen.getByText('retained-user')).toBeInTheDocument();
+      expect(screen.getByText(/showing cached members/i)).toBeInTheDocument();
+      expect(screen.getByText(/Members refresh failed/)).toBeInTheDocument();
+      // Hierarchical selection remains preserved
+      expect(screen.getByRole('button', { name: 'Acme Corp' })).toHaveClass('bg-primary');
+      expect(screen.getByRole('button', { name: 'Engineering' })).toHaveClass('bg-primary');
 
-    // Also trigger background team refetch via Add Team invalidation while GET /teams fails
-    failTeams = true;
-    fireEvent.click(screen.getByRole('button', { name: /Add Team/i }));
-    fireEvent.change(screen.getByPlaceholderText('Engineering'), { target: { value: 'QA' } });
-    fireEvent.click(screen.getAllByRole('button', { name: 'Create' }).pop()!);
+      // Also trigger background team refetch via Add Team invalidation while GET /teams fails
+      failTeams = true;
+      fireEvent.click(screen.getByRole('button', { name: /Add Team/i }));
+      fireEvent.change(screen.getByPlaceholderText('Engineering'), { target: { value: 'QA' } });
+      fireEvent.click(screen.getAllByRole('button', { name: 'Create' }).pop()!);
+      await retries.releaseNext(() => {
+        expect(failedTeamAttempts).toBe(1);
+        expect(screen.queryByRole('button', { name: /retry teams/i })).toBeNull();
+      });
 
-    const teamRetry = await screen.findByRole('button', { name: /retry teams/i }, { timeout: 4000 });
-    expect(screen.getByRole('button', { name: 'Engineering' })).toHaveClass('bg-primary');
-    expect(screen.getByText(/showing cached teams/i)).toBeInTheDocument();
-    expect(screen.getByText(/Teams refresh failed/)).toBeInTheDocument();
-    // Both distinct retries are visible simultaneously
-    expect(memberRetry).toBeInTheDocument();
+      const teamRetry = await screen.findByRole('button', { name: /retry teams/i }, { timeout: 4000 });
+      expect(failedTeamAttempts).toBe(2);
+      expect(screen.getByRole('button', { name: 'Engineering' })).toHaveClass('bg-primary');
+      expect(screen.getByText(/showing cached teams/i)).toBeInTheDocument();
+      expect(screen.getByText(/Teams refresh failed/)).toBeInTheDocument();
+      // Both distinct retries are visible simultaneously
+      expect(memberRetry).toBeInTheDocument();
 
-    // Recover teams only -> members alert stays until members retried
-    failTeams = false;
-    fireEvent.click(teamRetry);
-    await waitFor(() => expect(screen.queryByText(/showing cached teams/i)).toBeNull());
-    expect(screen.getByText(/showing cached members/i)).toBeInTheDocument();
+      // Recover teams only -> members alert stays until members retried
+      failTeams = false;
+      fireEvent.click(teamRetry);
+      await waitFor(() => expect(screen.queryByText(/showing cached teams/i)).toBeNull());
+      expect(screen.getByText(/showing cached members/i)).toBeInTheDocument();
 
-    failMembers = false;
-    fireEvent.click(screen.getByRole('button', { name: /retry members/i }));
-    await waitFor(() => expect(screen.queryByText(/showing cached members/i)).toBeNull());
+      failMembers = false;
+      fireEvent.click(screen.getByRole('button', { name: /retry members/i }));
+      await waitFor(() => expect(screen.queryByText(/showing cached members/i)).toBeNull());
+      completed = true;
+    } finally {
+      retries.restore(completed);
+    }
   });
 
   it('scopes organizations, teams, members, and errors to the active account on logout/login', async () => {
