@@ -6,12 +6,10 @@
  * fixed timestamp form. Covers both sql.js and better-sqlite3, plus the real
  * Habitat metric, scheduler scan, and wiki watermark consumers.
  */
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import { eq, sql } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { closeDb, getDb, initDb, initTestDb } from "../db/index.js";
+import { closeDb, getDb, initTestDb } from "../db/index.js";
+import { openNativeTestDb, type NativeTestDbHandle } from "./helpers/nativeTestDb.js";
 import { missions } from "../db/schema/index.js";
 import { storedDeadlineEpochMs, storedDeadlineJulianday } from "../lib/storedDeadline.js";
 import * as columnRepo from "../repositories/column.js";
@@ -45,19 +43,19 @@ function caseVariants(word: string): string[] {
   );
 }
 
-let tempDir = "";
-type Driver = { name: string; open: () => Promise<unknown>; close: () => void };
+let dbHandle: NativeTestDbHandle | undefined;
+type Driver = { name: string; open: () => Promise<unknown>; close: () => void | Promise<void> };
 const DRIVERS: Driver[] = [
   { name: "sql.js", open: () => initTestDb(), close: () => closeDb() },
   {
     name: "better-sqlite3",
     open: async () => {
-      tempDir = fs.mkdtempSync(path.join(process.env.TMPDIR ?? os.tmpdir(), "orcy-deadline-keywords-"));
-      await initDb(path.join(tempDir, "orcy.db"));
+      dbHandle = await openNativeTestDb({ foreignKeys: true });
     },
-    close: () => {
+    close: async () => {
       closeDb();
-      fs.rmSync(tempDir, { recursive: true, force: true });
+      await dbHandle?.close();
+      dbHandle = undefined;
     },
   },
 ];
@@ -160,8 +158,8 @@ describe.each(DRIVERS)("stored deadline clock keywords on $name", (driver) => {
   beforeEach(async () => {
     await driver.open();
   });
-  afterEach(() => {
-    driver.close();
+  afterEach(async () => {
+    await driver.close();
   });
 
   it.each(KEYWORDS)("returns SQL NULL for every ASCII casing of %s", (word) => {

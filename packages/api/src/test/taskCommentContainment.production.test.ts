@@ -10,11 +10,9 @@
  * results come from RETURNING rows only.
  */
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import { eq, sql } from "drizzle-orm";
-import { initDb, closeDb, getDb } from "../db/index.js";
+import { closeDb, getDb } from "../db/index.js";
+import { openNativeTestDb, type NativeTestDbHandle } from "./helpers/nativeTestDb.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as columnRepo from "../repositories/column.js";
 import * as missionRepo from "../repositories/mission.js";
@@ -25,6 +23,7 @@ import * as commentMentionRepo from "../repositories/commentMention.js";
 import { RepositoryError } from "../errors/repository.js";
 
 let dbFile: string;
+  let dbHandle: NativeTestDbHandle | undefined;
 let habitatId: string;
 let taskIdA: string;
 let taskIdB: string;
@@ -145,16 +144,17 @@ function mentionsFor(commentId: string) {
 }
 
 beforeEach(async () => {
-  dbFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "orcy-tcp-")), "orcy.db");
-  await initDb(dbFile);
+  dbHandle = await openNativeTestDb({ foreignKeys: true });
+  dbFile = dbHandle.dbFile;
   habitatId = habitatRepo.createHabitat({ name: "tcp-habitat" }).id;
   taskIdA = makeTask("tcp-a");
   taskIdB = makeTask("tcp-b");
 });
 
-afterEach(() => {
+afterEach(async () => {
   closeDb();
-  fs.rmSync(path.dirname(dbFile), { recursive: true, force: true });
+  await dbHandle?.close();
+  dbHandle = undefined;
 });
 
 describe("PRODUCTION DRIVER — required pair + typed author primitives", () => {

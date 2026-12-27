@@ -25,7 +25,8 @@ import { describe, it, expect, beforeEach, afterEach, afterAll } from "vitest";
 import { join } from "node:path";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { sql } from "drizzle-orm";
-import { closeDb, initDb, getDb } from "../db/index.js";
+import { closeDb, getDb } from "../db/index.js";
+import { openNativeTestDb, type NativeTestDbHandle } from "./helpers/nativeTestDb.js";
 import {
   evaluatePermissionsWithClient,
   getScopeStateWithClient,
@@ -110,19 +111,20 @@ function makeOrganization(client: ReturnType<typeof getDb>): string {
 
 describe("local authorization matrix (real production driver)", () => {
   let dbPath: string;
+  let dbHandle: NativeTestDbHandle | undefined;
   let db: ReturnType<typeof getDb>;
 
   beforeEach(async () => {
     await closeDb();
-    dbPath = tempDbPath("matrix");
-    cleanup(dbPath);
-    await initDb(dbPath);
+    dbHandle = await openNativeTestDb({ foreignKeys: true });
+    dbPath = dbHandle.dbFile;
     db = getDb();
   });
 
   afterEach(async () => {
-    await closeDb();
-    cleanup(dbPath);
+    await dbHandle?.close();
+    dbHandle = undefined;
+    closeDb();
   });
 
   /** A Team → Habitat → Mission → Task chain for downward-inheritance cases. */

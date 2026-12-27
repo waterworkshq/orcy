@@ -7,12 +7,11 @@
  * §7 (dual-driver persistence with RAISE(IGNORE)/RAISE(ABORT) triggers).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
-import { closeDb, getDb, initDb, initTestDb } from "../db/index.js";
+import { closeDb, getDb, initTestDb } from "../db/index.js";
+import { openNativeTestDb, type NativeTestDbHandle } from "./helpers/nativeTestDb.js";
 import { habitats, taskEvents, tasks, users } from "../db/schema/index.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as columnRepo from "../repositories/column.js";
@@ -107,18 +106,17 @@ function clientFailingOnNthRun(n: number, make: () => unknown): ReturnType<typeo
 
 for (const driver of ["sqljs", "native"] as const) {
   describe(`human task metadata persistence (${driver})`, () => {
-    let directory: string | undefined;
+    let dbHandle: NativeTestDbHandle | undefined;
     beforeEach(async () => {
       if (driver === "sqljs") await initTestDb();
       else {
-        directory = mkdtempSync(join(tmpdir(), "orcy-metadata-persistence-"));
-        await initDb(join(directory, "test.sqlite"));
+        dbHandle = await openNativeTestDb({ foreignKeys: true });
       }
     }, 120_000);
-    afterEach(() => {
+    afterEach(async () => {
       closeDb();
-      if (directory) rmSync(directory, { recursive: true, force: true });
-      directory = undefined;
+      await dbHandle?.close();
+      dbHandle = undefined;
     });
 
     // GROUND: PRD E6/E7 + DESIGN §5 — one write changes exactly the submitted fields plus bookkeeping, once, and exactly one human `updated` event (changedFields = actual changes) commits with it.

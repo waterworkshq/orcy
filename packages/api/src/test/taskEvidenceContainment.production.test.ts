@@ -19,11 +19,9 @@
  * the driver, and nothing else: same repository functions, same predicates.
  */
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import { eq, sql } from "drizzle-orm";
-import { initDb, closeDb, getDb } from "../db/index.js";
+import { closeDb, getDb } from "../db/index.js";
+import { openNativeTestDb, type NativeTestDbHandle } from "./helpers/nativeTestDb.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as columnRepo from "../repositories/column.js";
 import * as missionRepo from "../repositories/mission.js";
@@ -34,6 +32,7 @@ import { codeEvidenceLinks, codeEvidenceGaps } from "../db/schema/index.js";
 import { RepositoryError } from "../errors/repository.js";
 
 let dbFile: string;
+  let dbHandle: NativeTestDbHandle | undefined;
 let habitatId: string;
 let taskA: string;
 let taskB: string;
@@ -114,17 +113,18 @@ function enableAndAssertFk(): void {
 }
 
 beforeEach(async () => {
-  dbFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "orcy-tec-")), "orcy.db");
-  await initDb(dbFile);
+  dbHandle = await openNativeTestDb({ foreignKeys: true });
+  dbFile = dbHandle.dbFile;
   enableAndAssertFk();
   habitatId = habitatRepo.createHabitat({ name: "tec-habitat" }).id;
   taskA = makeTask("tec-a");
   taskB = makeTask("tec-b");
 });
 
-afterEach(() => {
+afterEach(async () => {
   closeDb();
-  fs.rmSync(path.dirname(dbFile), { recursive: true, force: true });
+  await dbHandle?.close();
+  dbHandle = undefined;
 });
 
 describe("PRODUCTION DRIVER — correctLink final predicate and RETURNING", () => {
