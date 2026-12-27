@@ -20,6 +20,7 @@ import * as agentRepo from "../repositories/agent.js";
 import * as taskStateMachine from "../repositories/taskStateMachine.js";
 import * as daemonEngine from "../services/daemonEngine.js";
 import * as pluginManager from "../plugins/pluginManager.js";
+import { assertBuiltCliReady } from "./helpers/builtCliReady.js";
 
 let app: HttpRuntimeHandle;
 let baseUrl: string;
@@ -69,7 +70,10 @@ describe("standalone CLI claim drain on stop", () => {
   const claimPath = "/api/v1/daemon/tasks/claim-next";
   const sessionsPath = "/api/v1/daemon/sessions";
 
-  beforeAll(() => ensureWorkspaceBuild(root, "cli"), 60_000);
+  beforeAll(() => {
+    assertBuiltCliReady();
+    ensureWorkspaceBuild(root, "cli");
+  }, 60_000);
 
   it.each(["overlap", "successor claim", "running", "no work", "no commit", "unavailable reply", "unavailable release"] as const)(
     "reconciles or reports %s from the authenticated claim path",

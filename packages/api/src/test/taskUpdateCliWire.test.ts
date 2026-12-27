@@ -12,12 +12,11 @@
  * an omitted option leaves the stored value alone, and a nonempty
  * comma-separated replacement still arrives as a list.
  */
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
@@ -28,6 +27,7 @@ import * as columnRepo from "../repositories/column.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as missionRepo from "../repositories/mission.js";
 import * as taskRepo from "../repositories/taskCrud.js";
+import { assertBuiltCliReady } from "./helpers/builtCliReady.js";
 
 const repoRoot = join(import.meta.dirname, "../../../..");
 const CLI_ENTRY = join(repoRoot, "packages/cli/dist/index.js");
@@ -96,12 +96,9 @@ const storedTask = (id: string) =>
   getDb().select().from(tasks).where(eq(tasks.id, id)).get();
 
 beforeAll(async () => {
-  // The wire cases drive the built entry, so build it from the current source
-  // first (the CLI suite's entry test does the same on a fresh checkout).
-  await promisify(execFile)("corepack", ["pnpm", "--filter", "@orcy/cli", "build"], {
-    cwd: repoRoot,
-  });
-
+  // `@orcy/cli` is rebuilt once before workers spawn by
+  // `ensureApiTestBuildGlobalSetup.ts`, avoiding parallel writes to live dist.
+  assertBuiltCliReady();
   await initTestDb();
   app = await createHttpApplication({ logger: false });
   await app.installPluginRoutes([]);

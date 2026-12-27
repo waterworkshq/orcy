@@ -8,11 +8,12 @@
  * suite's one belongs to `ensure-workspace-build.test.mjs` and is not exported.
  */
 import { describe, expect, it } from "vitest";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import type { TestProject } from "vitest/node";
+import type { OnTestsRerunHandler, TestProject } from "vitest/node";
 import * as prerequisite from "./ensureApiTestBuildGlobalSetup.js";
+import { CLI_BUILD_ERROR_KEY } from "./helpers/builtCliReady.js";
 
 const TEST_DIR = import.meta.dirname;
 // Built from parts so each case's exact spelling is visible in its title.
@@ -31,43 +32,125 @@ const build = (name: string) => `pnpm --filter @orcy/${name} build --noEmitOnErr
 const SHARED_DAEMON_API = ["shared", "daemon", "api"].map(build);
 const WITH_CLI = [...SHARED_DAEMON_API, build("cli")];
 const leaf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+type RerunSpecs = Parameters<OnTestsRerunHandler>[0];
 
-/** Builds the real prerequisite requests for a run that selects `sources`. */
-async function buildsFor(sources: Record<string, string>, argv: string[] = [], scan: "lists" | "throws" = "lists"): Promise<string[]> {
+interface SetupOptions {
+  argv?: string[];
+  scan?: "lists" | "throws";
+  watch?: boolean;
+  warmCli?: boolean;
+  failCli?: boolean;
+}
+
+/** Marks packages/cli/dist complete enough for ensureWorkspaceBuild to skip it. */
+function markCliWarm(root: string): void {
+  mkdirSync(join(root, "packages", "cli", "src"), { recursive: true });
+  mkdirSync(join(root, "packages", "cli", "dist"), { recursive: true });
+  writeFileSync(join(root, "packages", "cli", "src", "index.ts"), "export {};\n");
+  writeFileSync(join(root, "packages", "cli", "dist", "index.js"), "export {};\n");
+  writeFileSync(join(root, "packages", "cli", "dist", "index.d.ts"), "export {};\n");
+}
+
+/** Runs the real prerequisite against a throwaway root with a fake `corepack`. */
+async function withPrerequisiteSetup(
+  sources: Record<string, string>,
+  options: SetupOptions,
+  verify: (state: {
+    project: TestProject;
+    testDir: string;
+    calls: () => string[];
+    clearCalls: () => void;
+    rerunHandlers: OnTestsRerunHandler[];
+    provided: Record<string, unknown>;
+    error?: unknown;
+  }) => void | Promise<void>,
+): Promise<void> {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "orcy-api-prerequisite-")));
   const testDir = join(root, "packages", "api", "src", "test");
   for (const name of ["shared", "daemon", "api", "cli"]) mkdirSync(join(root, "packages", name), { recursive: true });
+  if (options.warmCli) markCliWarm(root);
   mkdirSync(join(root, "bin"));
   mkdirSync(testDir, { recursive: true });
-  const calls = join(root, "calls.log");
-  writeFileSync(join(root, "bin", "corepack"), `#!/bin/sh\necho "$PWD|$*" >> "${calls}"\n`);
+  const callsPath = join(root, "calls.log");
+  writeFileSync(
+    join(root, "bin", "corepack"),
+    [
+      "#!/bin/sh",
+      `echo "$PWD|$*" >> "${callsPath}"`,
+      '[ "${FAKE_CLI_FAIL:-}" != "1" ] || [ "$3" != "@orcy/cli" ] || exit 1',
+      "",
+    ].join("\n"),
+  );
   chmodSync(join(root, "bin", "corepack"), 0o755);
   for (const [name, source] of Object.entries(sources)) writeFileSync(join(testDir, name), source);
 
+  const rerunHandlers: OnTestsRerunHandler[] = [];
+  const provided: Record<string, unknown> = {};
   // vitest's own filter matching, reduced to its substring rule on file paths.
   const project = {
     config: { root: join(root, "packages", "api") },
+    globalConfig: { watch: options.watch ?? false },
+    provide: (key: string, value: unknown) => {
+      provided[key] = value;
+    },
     globTestFiles: async (filters: string[]) => {
-      if (scan === "throws") throw new Error("selection unavailable");
+      if (options.scan === "throws") throw new Error("selection unavailable");
       return {
         testFiles: Object.keys(sources)
           .filter((name) => filters.length === 0 || filters.some((filter) => name.includes(leaf(filter))))
           .map((name) => join(testDir, name)),
       };
     },
+    onTestsRerun: (handler: OnTestsRerunHandler) => {
+      rerunHandlers.push(handler);
+    },
+  } as unknown as TestProject;
+
+  const calls = (): string[] =>
+    existsSync(callsPath)
+      ? readFileSync(callsPath, "utf8")
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => line.slice(line.indexOf("|") + 1))
+      : [];
+  const clearCalls = (): void => {
+    if (existsSync(callsPath)) writeFileSync(callsPath, "");
   };
-  const prior = { PATH: process.env.PATH, argv: process.argv };
-  let recorded: string[] = [];
+
+  const prior = { PATH: process.env.PATH, argv: process.argv, FAKE_CLI_FAIL: process.env.FAKE_CLI_FAIL };
   process.env.PATH = `${join(root, "bin")}:${prior.PATH}`;
-  process.argv = [...prior.argv.slice(0, 2), ...argv];
+  process.argv = [...prior.argv.slice(0, 2), ...(options.argv ?? [])];
+  if (options.failCli) process.env.FAKE_CLI_FAIL = "1";
+  else delete process.env.FAKE_CLI_FAIL;
   try {
-    await prerequisite.default(project as unknown as TestProject);
-    recorded = readFileSync(calls, "utf8").trim().split("\n").map((line) => line.slice(line.indexOf("|") + 1));
+    let error: unknown;
+    try {
+      await prerequisite.default(project);
+    } catch (err) {
+      error = err;
+    }
+    await verify({ project, testDir, calls, clearCalls, rerunHandlers, provided, error });
   } finally {
     process.env.PATH = prior.PATH;
     process.argv = prior.argv;
+    if (prior.FAKE_CLI_FAIL === undefined) delete process.env.FAKE_CLI_FAIL;
+    else process.env.FAKE_CLI_FAIL = prior.FAKE_CLI_FAIL;
     rmSync(root, { recursive: true, force: true });
   }
+}
+
+/** Builds the real prerequisite requests for a run that selects `sources`. */
+async function buildsFor(
+  sources: Record<string, string>,
+  argv: string[] = [],
+  scan: "lists" | "throws" = "lists",
+  options: { warmCli?: boolean } = {},
+): Promise<string[]> {
+  let recorded: string[] = [];
+  await withPrerequisiteSetup(sources, { argv, scan, warmCli: options.warmCli }, ({ error, calls }) => {
+    if (error !== undefined) throw error;
+    recorded = calls();
+  });
   return recorded;
 }
 
@@ -75,6 +158,73 @@ describe("missing-output prerequisite for an API test run", () => {
   it("builds shared, daemon and api, and the CLI only for a selection that uses the built CLI", async () => {
     expect(await buildsFor({ "unit.test.ts": UNIT_TEST })).toEqual(SHARED_DAEMON_API);
     expect(await buildsFor({ "unit.test.ts": UNIT_TEST, "wire.test.ts": CLI_WIRE_TEST })).toEqual(WITH_CLI);
+  });
+
+  it("rebuilds the CLI once with --noEmitOnError even when packages/cli/dist already exists", async () => {
+    expect(await buildsFor({ "unit.test.ts": UNIT_TEST }, [], "lists", { warmCli: true })).toEqual(SHARED_DAEMON_API);
+    expect(await buildsFor({ "unit.test.ts": UNIT_TEST, "wire.test.ts": CLI_WIRE_TEST }, [], "lists", { warmCli: true })).toEqual(WITH_CLI);
+  });
+
+  it("propagates a CLI compiler failure instead of letting workers continue", async () => {
+    await withPrerequisiteSetup({ "wire.test.ts": CLI_WIRE_TEST }, { warmCli: true, failCli: true }, ({ error, calls }) => {
+      expect(error).toBeInstanceOf(Error);
+      expect(calls()).toEqual(WITH_CLI);
+    });
+  });
+
+  it("registers no watch rerun handler during one-shot runs", async () => {
+    await withPrerequisiteSetup({ "wire.test.ts": CLI_WIRE_TEST }, { watch: false }, ({ error, rerunHandlers }) => {
+      expect(error).toBeUndefined();
+      expect(rerunHandlers).toEqual([]);
+    });
+  });
+
+  it("rebuilds the CLI on watch reruns only for CLI consumers in this project, provides errors without throwing, and clears on recovery", async () => {
+    await withPrerequisiteSetup(
+      { "unit.test.ts": UNIT_TEST, "wire.test.ts": CLI_WIRE_TEST },
+      { watch: true, warmCli: true },
+      async ({ error, project, testDir, calls, clearCalls, rerunHandlers, provided }) => {
+        expect(error).toBeUndefined();
+        expect(calls()).toEqual(WITH_CLI);
+        expect(provided[CLI_BUILD_ERROR_KEY]).toBeNull();
+        expect(rerunHandlers).toHaveLength(1);
+        const rerun = rerunHandlers[0]!;
+        const foreignProject = { config: { root: "/other/package" } } as unknown as TestProject;
+
+        clearCalls();
+        await rerun([{ project, moduleId: join(testDir, "unit.test.ts") }] as unknown as RerunSpecs);
+        await rerun([{ project: foreignProject, moduleId: join(testDir, "wire.test.ts") }] as unknown as RerunSpecs);
+        expect(calls()).toEqual([]);
+
+        await rerun([
+          { project, moduleId: join(testDir, "unit.test.ts") },
+          { project, moduleId: join(testDir, "wire.test.ts") },
+        ] as unknown as RerunSpecs);
+        expect(calls()).toEqual([build("cli")]);
+        expect(provided[CLI_BUILD_ERROR_KEY]).toBeNull();
+
+        clearCalls();
+        process.env.FAKE_CLI_FAIL = "1";
+        await rerun([{ project, moduleId: join(testDir, "wire.test.ts") }] as unknown as RerunSpecs);
+        expect(calls()).toEqual([build("cli")]);
+        expect(provided[CLI_BUILD_ERROR_KEY]).toEqual(expect.stringContaining("failed to compile"));
+
+        clearCalls();
+        await rerun([{ project, moduleId: join(testDir, "unit.test.ts") }] as unknown as RerunSpecs);
+        expect(calls()).toEqual([]);
+
+        clearCalls();
+        await rerun([{ project, moduleId: join(testDir, "wire.test.ts") }] as unknown as RerunSpecs);
+        expect(calls()).toEqual([build("cli")]);
+        expect(provided[CLI_BUILD_ERROR_KEY]).toEqual(expect.stringContaining("failed to compile"));
+
+        clearCalls();
+        delete process.env.FAKE_CLI_FAIL;
+        await rerun([{ project, moduleId: join(testDir, "wire.test.ts") }] as unknown as RerunSpecs);
+        expect(calls()).toEqual([build("cli")]);
+        expect(provided[CLI_BUILD_ERROR_KEY]).toBeNull();
+      },
+    );
   });
 
   it("counts a line or line-range filter as selecting its file", async () => {
