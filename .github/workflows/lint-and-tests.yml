@@ -165,7 +165,15 @@ jobs:
 
       - name: Run API shard
         if: matrix.shard
-        run: pnpm --filter @orcy/api test --shard=${{ matrix.shard }} --maxWorkers=4
+        # Production migration files run unconditionally in all four
+        # production-migration.yml jobs (including floating Node 24 and exact
+        # floor Node 24.24.0). Derive --exclude from test:production-migration
+        # so CI shards exclude only that owned overlap while local `test` stays full.
+        run: |
+          migration_exclude_output="$(node scripts/production-migration-files.mjs --exclude-lines)"
+          test -n "$migration_exclude_output"
+          mapfile -t migration_excludes <<< "$migration_exclude_output"
+          pnpm --filter @orcy/api test --shard=${{ matrix.shard }} --maxWorkers=4 "${migration_excludes[@]}"
 
   # The legs of the old serial Workspace tests job, one runner each. Every
   # leg keeps that job's setup steps (install, better-sqlite3 rebuild and
