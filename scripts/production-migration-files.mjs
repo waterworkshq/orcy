@@ -9,7 +9,7 @@
  * a file that does not exist on disk (missing-file control).
  *
  * Usage:
- *   node scripts/production-migration-files.mjs [--exclude-lines] [--root <dir>]
+ *   node scripts/production-migration-files.mjs [--exclude-lines]
  */
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -68,20 +68,15 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
   try {
     const args = process.argv.slice(2);
     let excludeLines = false;
-    let root = fileURLToPath(new URL("..", import.meta.url));
-    for (let i = 0; i < args.length; i += 1) {
-      const arg = args[i];
+    for (const arg of args) {
       if (arg === "--exclude-lines") {
         excludeLines = true;
-      } else if (arg === "--root") {
-        const next = args[++i];
-        if (!next) throw new Error("missing value for --root");
-        root = next;
       } else {
         throw new Error(`unknown argument: ${arg}`);
       }
     }
 
+    const root = fileURLToPath(new URL("..", import.meta.url));
     const files = readProductionMigrationFiles(root);
     const lines = excludeLines ? excludeArgs(files) : files;
     process.stdout.write(`${lines.join("\n")}\n`);
