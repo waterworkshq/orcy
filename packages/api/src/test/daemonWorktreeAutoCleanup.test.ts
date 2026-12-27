@@ -29,6 +29,7 @@ import {
 } from "../daemon-wiring.js";
 import { logger } from "../lib/logger.js";
 import type { CliType } from "@orcy/shared/types";
+import { assertBuiltCliReady } from "./helpers/builtCliReady.js";
 
 const root = fileURLToPath(new URL("../../../..", import.meta.url));
 
@@ -58,6 +59,7 @@ describe("daemon worktree auto-cleanup across embedded and standalone wiring", (
   let scratchRoot: string;
 
   beforeAll(async () => {
+    assertBuiltCliReady();
     ensureWorkspaceBuild(root, "shared");
     ensureWorkspaceBuild(root, "daemon");
     ensureWorkspaceBuild(root, "cli");
