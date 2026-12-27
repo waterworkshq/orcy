@@ -8,7 +8,10 @@
  *  - sibling package tsconfig edits must be under the watcher (an unwatched
  *    productionInputs match silently schedules nothing);
  *  - a newly created production-input file must arm the rebuild flag (chokidar
- *    emits "add", not "change").
+ *    emits "add", not "change");
+ *  - a one-shot run (`vitest run`) must do none of the watch half: it has no
+ *    rerun, so its input snapshots, sibling watchers and rerun hook are dead
+ *    bookkeeping.
  *
  * Every test injects a THROWAWAY workspace root — a mkdtemp tree carrying the
  * packages/<pkg>/src layout — as the coordinator's resolved root, so the
@@ -91,6 +94,7 @@ type RerunSpy = ReturnType<typeof vi.fn>;
 
 interface FakeProject {
   config: { root: string };
+  globalConfig: { watch: boolean };
   vite: { watcher: EventEmitter & { add: (paths: string[]) => void } };
   vitest: {
     config: { watchTriggerPatterns?: unknown[] };
@@ -100,11 +104,13 @@ interface FakeProject {
   globTestFiles: (filters: string[]) => Promise<{ testFiles: string[] }>;
 }
 
-function makeFakeProject(configRoot: string, testFiles: string[]): FakeProject {
+/** `watch` defaults to true: a watch session, the mode the fixture was built for. */
+function makeFakeProject(configRoot: string, testFiles: string[], watch = true): FakeProject {
   const watcher = new EventEmitter() as EventEmitter & { add: (paths: string[]) => void };
   watcher.add = vi.fn();
   const project: FakeProject = {
     config: { root: configRoot },
+    globalConfig: { watch },
     vite: { watcher },
     vitest: { config: {}, watcher: { onFileChange: vi.fn() } },
     onTestsRerun: vi.fn(),
@@ -367,5 +373,41 @@ describe("wire coordinator watch gating", () => {
     rerun();
 
     expect(buildWireTargets).not.toHaveBeenCalled();
+  });
+});
+
+describe("wire coordinator one-shot runs", () => {
+  it("builds once and registers nothing watch-only", async () => {
+    const project = makeFakeProject(fixturePath("mcp"), [CONSUMER_FILE], false);
+    const teardown = await wireGlobalSetup(project as unknown as TestProject);
+
+    expect(buildWireTargets).toHaveBeenCalledTimes(1);
+    expect(buildWireTargets).toHaveBeenCalledWith(fixturePath("mcp"));
+    // Every line below is rerun bookkeeping, and a one-shot run has no rerun.
+    expect(project.vite.watcher.add).not.toHaveBeenCalled();
+    expect(project.vitest.config.watchTriggerPatterns).toBeUndefined();
+    expect(project.vitest.watcher.onFileChange).not.toHaveBeenCalled();
+    expect(project.onTestsRerun).not.toHaveBeenCalled();
+    for (const event of ["change", "add", "unlink"]) {
+      expect(project.vite.watcher.listenerCount(event)).toBe(0);
+    }
+    teardown();
+  });
+
+  it("takes no input snapshot", async () => {
+    const project = makeFakeProject(fixturePath("mcp"), [CONSUMER_FILE], false);
+    await wireGlobalSetup(project as unknown as TestProject);
+
+    // Only the consumer's own source is read, to classify it. A fingerprint
+    // scan would read every input under the four package roots — twice.
+    expect(vi.mocked(readFileSync).mock.calls.map(([path]) => String(path))).toEqual([CONSUMER_FILE]);
+  });
+
+  it("still builds nothing when no wire consumer is selected", async () => {
+    const project = makeFakeProject(fixturePath("mcp"), [], false);
+    const teardown = await wireGlobalSetup(project as unknown as TestProject);
+
+    expect(buildWireTargets).not.toHaveBeenCalled();
+    teardown();
   });
 });

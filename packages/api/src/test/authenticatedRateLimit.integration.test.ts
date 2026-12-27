@@ -1,11 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
-import { closeDb, getDb, initDb } from "../db/index.js";
+import { getDb } from "../db/index.js";
+import { openNativeTestDb, type NativeTestDbHandle } from "./helpers/nativeTestDb.js";
 import { users } from "../db/schema/index.js";
 import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
 import { getJwtSecret } from "../middleware/jwt-verification.js";
@@ -26,6 +24,7 @@ const priorEnv = Object.fromEntries(ENV_KEYS.map((key) => [key, process.env[key]
 
 let app: HttpRuntimeHandle;
 let dir: string;
+let dbHandle: NativeTestDbHandle | undefined;
 let fixtureNumber = 0;
 
 function inject(request: Exclude<Parameters<HttpRuntimeHandle["inject"]>[0], string>) {
@@ -93,8 +92,8 @@ beforeEach(async () => {
   process.env.ORCY_REGISTRATION_TOKEN = "rate-limit-synthetic-registration";
   process.env.JWT_SECRET = randomUUID();
   delete process.env.HOST;
-  dir = mkdtempSync(join(tmpdir(), "orcy-authenticated-rate-limit-"));
-  await initDb(join(dir, "http.sqlite"));
+  dbHandle = await openNativeTestDb({ foreignKeys: true });
+  dir = dbHandle.tempDir;
   app = await createHttpApplication({ logger: false });
   await app.installPluginRoutes([{
     pluginId: "rate-limit-fixture",
@@ -112,8 +111,8 @@ afterEach(async () => {
   try {
     await app?.close();
   } finally {
-    closeDb();
-    if (dir) rmSync(dir, { recursive: true, force: true });
+    await dbHandle?.close();
+    dbHandle = undefined;
     for (const key of ENV_KEYS) {
       const value = priorEnv[key];
       if (value === undefined) delete process.env[key];

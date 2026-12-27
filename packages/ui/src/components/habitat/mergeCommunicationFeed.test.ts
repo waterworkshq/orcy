@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { mergeCommunicationFeed } from "./mergeCommunicationFeed.js";
 import type { MissionComment, Pulse } from "../../types/index.js";

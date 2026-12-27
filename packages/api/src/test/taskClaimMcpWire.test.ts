@@ -33,6 +33,8 @@ import * as taskReviewerRepo from "../repositories/taskReviewer.js";
 import * as pluginManager from "../plugins/pluginManager.js";
 
 const MCP_ENTRY = join(import.meta.dirname, "..", "..", "..", "mcp", "src", "index.ts");
+const LOOKUP_RETRY_CLOCK = join(import.meta.dirname, "helpers", "mcpLookupRetryClock.mjs");
+const LOOKUP_503_ATTEMPTS = 4;
 
 let app: HttpRuntimeHandle;
 let baseUrl: string;
@@ -57,11 +59,17 @@ let proxy: Awaited<ReturnType<typeof startLookupFaultProxy>>;
 // test is the REAL served server, the frames are the real wire format.
 interface McpServer {
   child: ChildProcess;
+  close(): Promise<void>;
   callTool(args: Record<string, unknown>): Promise<any>;
 }
 
-async function connectMcp(url: string, agent: { id: string; apiKey: string }): Promise<McpServer> {
-  const child = spawn(process.execPath, ["--import", "tsx", MCP_ENTRY], {
+async function connectMcp(
+  url: string,
+  agent: { id: string; apiKey: string },
+  accelerateLookupRetries = false,
+): Promise<McpServer> {
+  const clock = accelerateLookupRetries ? ["--import", LOOKUP_RETRY_CLOCK] : [];
+  const child = spawn(process.execPath, [...clock, "--import", "tsx", MCP_ENTRY], {
     env: {
       ...process.env,
       ORCY_API_URL: url,
@@ -70,6 +78,21 @@ async function connectMcp(url: string, agent: { id: string; apiKey: string }): P
     },
     stdio: ["pipe", "pipe", "pipe"],
   });
+  const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
+  /** SIGTERM, then SIGKILL once a grace period passes: a wedged child can neither hold up cleanup nor hide the original error. */
+  const close = async () => {
+    child.kill("SIGTERM");
+    let grace: NodeJS.Timeout | undefined;
+    await Promise.race([
+      closed,
+      new Promise<undefined>((resolve) => { grace = setTimeout(() => resolve(undefined), 5_000); }),
+    ]);
+    clearTimeout(grace);
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill("SIGKILL");
+      await closed;
+    }
+  };
   let rpcId = 0;
   let buffer = "";
   const pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
@@ -117,12 +140,13 @@ async function connectMcp(url: string, agent: { id: string; apiKey: string }): P
     });
     expect(init?.serverInfo?.name).toBe("orcy-mcp-server");
   } catch (err) {
-    child.kill("SIGTERM");
+    await close();
     throw err;
   }
   send({ jsonrpc: "2.0", method: "notifications/initialized" });
   return {
     child,
+    close,
     callTool: (args) => request("tools/call", { name: "orcy_habitat_task", arguments: args }),
   };
 }
@@ -141,6 +165,7 @@ function formatProxyRecords(records: ProxyRecord[]): string {
  * Queued `approveFaults` statuses answer the next approval POSTs from the proxy itself. */
 interface LookupFaultProxy {
   url: string; armed: boolean; lookupStatus: number; approveFaults: number[];
+  useRealLookupBackoff: boolean;
   records: ProxyRecord[]; recordSeq: number; lookups: number; starts: number;
   updates: number; approvals: number; rejections: number; close: () => Promise<void>;
 }
@@ -151,6 +176,7 @@ async function startLookupFaultProxy(upstreamUrl: string = baseUrl): Promise<Loo
     url: "",
     armed: false,
     lookupStatus: 503,
+    useRealLookupBackoff: false,
     approveFaults: [],
     records: [],
     recordSeq: 0,
@@ -187,7 +213,12 @@ async function startLookupFaultProxy(upstreamUrl: string = baseUrl): Promise<Loo
     if (proxy.armed && req.method === "GET" && /^\/api\/agents\/[^/]+$/.test(req.url ?? "")) {
       req.resume();
       record("proxy", proxy.lookupStatus);
-      res.writeHead(proxy.lookupStatus, { "content-type": "application/json" });
+      res.writeHead(proxy.lookupStatus, {
+        "content-type": "application/json",
+        ...(proxy.lookupStatus === 503 && !proxy.useRealLookupBackoff
+          ? { "x-orcy-test-advance-lookup-retry": "1" }
+          : {}),
+      });
       res.end(JSON.stringify({ error: "Agent lookup unavailable" }));
       return;
     }
@@ -372,9 +403,9 @@ beforeAll(async () => {
   claimantMcp = await connectMcp(baseUrl, claimant);
   proxy = await startLookupFaultProxy();
   rival = seedAgent("claim-mcp-rival", "backend");
-  rivalMcp = await connectMcp(proxy.url, rival);
+  rivalMcp = await connectMcp(proxy.url, rival, true);
   reviewer2 = seedAgent("claim-mcp-reviewer-two", "backend");
-  reviewer2Mcp = await connectMcp(proxy.url, reviewer2);
+  reviewer2Mcp = await connectMcp(proxy.url, reviewer2, true);
 }, 120_000);
 
 // Tolerates a `beforeAll` that failed partway: only initialized resources are torn down.
@@ -404,6 +435,7 @@ describe("local MCP rework receipt — served MCP wire", () => {
       const taskId = seedTask(`rework-name-${action}-${lookupStatus}`);
       const oldToken: string = toolJson(await rivalMcp.callTool({ action: "claim", taskId })).task.executionToken;
       getDb().update(tasks).set({ status: "rejected" }).where(eq(tasks.id, taskId)).run();
+      const lookupsBefore = proxy.lookups;
       proxy.lookupStatus = lookupStatus;
       proxy.armed = lookupStatus === 404;
       try {
@@ -412,6 +444,7 @@ describe("local MCP rework receipt — served MCP wire", () => {
         expect(toolJson(result)).toMatchObject({ success: true, task: {
           status: "in_progress", assignedAgentName: lookupStatus === 200 ? "claim-mcp-rival" : null,
         } });
+        expect(proxy.lookups - lookupsBefore).toBe(1);
       } finally {
         proxy.armed = false;
         proxy.lookupStatus = 503;
@@ -446,7 +479,7 @@ describe("local MCP rework receipt — served MCP wire", () => {
       expect(currentToken).not.toBe(oldToken);
       expect(taskRow(taskId)).toMatchObject({ status: "in_progress", executionToken: currentToken });
       expect(proxy.starts - starts).toBe(2); // one refused, one successful, no replay
-      expect(proxy.lookups - lookups).toBeGreaterThan(0);
+      expect(proxy.lookups - lookups).toBe(LOOKUP_503_ATTEMPTS);
       const staleSubmit = await rivalMcp.callTool({ action: "submit", taskId, result: "done", executionToken: oldToken });
       expect(staleSubmit.isError).toBe(true);
       expect(staleSubmit.content[0].text).toContain("EPOCH_MISMATCH");
@@ -498,9 +531,11 @@ describe("local MCP Task claim — served MCP wire", () => {
     ).task.executionToken;
 
     // Another agent, same served route: a conflict, not a receipt.
+    const lookupsBefore = proxy.lookups;
     const rival = await rivalMcp.callTool({ action: "claim", taskId });
     expect(rival.isError).toBeFalsy();
     expect(toolJson(rival)).toMatchObject({ success: false, reason: "already_claimed" });
+    expect(proxy.lookups - lookupsBefore).toBe(0);
 
     // The holder's own repeat claim: the same conflict.
     const again = await claimantMcp.callTool({ action: "claim", taskId });
@@ -536,9 +571,18 @@ describe("local MCP Task claim — served MCP wire", () => {
 
   it("a failed display-name lookup after the commit still returns the receipt with its token", async () => {
     const taskId = seedTask("claim-mcp-lookup-failure");
+    // Exercise the same spawned client's default backoff on an unmarked 503.
+    const seqBefore = proxy.recordSeq;
+    const lookupsBefore = proxy.lookups;
+    proxy.useRealLookupBackoff = true;
     proxy.armed = true;
     try {
       const result = await rivalMcp.callTool({ action: "claim", taskId });
+      const claimPosts = proxy.records.filter((record) =>
+        record.seq > seqBefore && record.method === "POST" && record.route === `/api/tasks/${taskId}/claim`,
+      );
+      expect(claimPosts).toMatchObject([{ answeredBy: "api", status: 200 }]);
+      expect(proxy.lookups - lookupsBefore).toBe(LOOKUP_503_ATTEMPTS);
       expect(result.isError).toBeFalsy();
       const receipt = toolJson(result);
       expect(receipt).toMatchObject({
@@ -551,6 +595,7 @@ describe("local MCP Task claim — served MCP wire", () => {
       expect(claimedEventCount(taskId)).toBe(1);
     } finally {
       proxy.armed = false;
+      proxy.useRealLookupBackoff = false;
     }
   }, 60_000);
 
@@ -662,7 +707,7 @@ describe("local MCP Task metadata update — served MCP wire", () => {
         },
       });
       expect(proxy.updates - updatesBefore).toBe(1);
-      expect(proxy.lookups - lookupsBefore).toBeGreaterThan(0);
+      expect(proxy.lookups - lookupsBefore).toBe(LOOKUP_503_ATTEMPTS);
       expect(taskMetadataRow(taskId)).toMatchObject({
         title: "Updated Title After Lookup 503",
         status: "in_progress",
@@ -694,6 +739,7 @@ describe("local MCP Task metadata update — served MCP wire", () => {
     await rivalMcp.callTool({ action: "start", taskId: assignedTaskId, executionToken: token });
 
     const updatesBeforeHealthy = proxy.updates;
+    const lookupsBeforeHealthy = proxy.lookups;
     const healthy = await rivalMcp.callTool({
       action: "update",
       taskId: assignedTaskId,
@@ -713,6 +759,7 @@ describe("local MCP Task metadata update — served MCP wire", () => {
       },
     });
     expect(proxy.updates - updatesBeforeHealthy).toBe(1);
+    expect(proxy.lookups - lookupsBeforeHealthy).toBe(1);
     expect(taskMetadataRow(assignedTaskId)).toMatchObject({
       title: "Healthy Update",
       description: "Persisted description",
@@ -722,6 +769,7 @@ describe("local MCP Task metadata update — served MCP wire", () => {
 
     // Absent name via 404 agent lookup on the same assigned task.
     const updatesBefore404 = proxy.updates;
+    const lookupsBefore404 = proxy.lookups;
     proxy.lookupStatus = 404;
     proxy.armed = true;
     try {
@@ -740,6 +788,7 @@ describe("local MCP Task metadata update — served MCP wire", () => {
         },
       });
       expect(proxy.updates - updatesBefore404).toBe(1);
+      expect(proxy.lookups - lookupsBefore404).toBe(1);
     } finally {
       proxy.armed = false;
       proxy.lookupStatus = 503;
@@ -893,7 +942,7 @@ describe("local MCP Task approval receipts — served MCP wire", () => {
 
       // One observed approval mutation; only the optional read was faulted.
       expect(proxy.approvals - approvalsBefore).toBe(1);
-      expect(proxy.lookups - lookupsBefore).toBeGreaterThan(0);
+      expect(proxy.lookups - lookupsBefore).toBe(LOOKUP_503_ATTEMPTS);
       expect(reviewDecisionCount(taskId) - decisionsBefore).toBe(1);
       // Partial quorum: the decision is durable, proof is NOT stamped, and the
       // task stays submitted for the remaining reviewer.
@@ -946,7 +995,7 @@ describe("local MCP Task approval receipts — served MCP wire", () => {
       }
 
       expect(proxy.approvals - approvalsBefore).toBe(1);
-      expect(proxy.lookups - lookupsBefore).toBeGreaterThan(0);
+      expect(proxy.lookups - lookupsBefore).toBe(LOOKUP_503_ATTEMPTS);
       expect(reviewDecisionCount(taskId) - decisionsBefore).toBe(1);
       // Final quorum: the generation proof is stamped and the epoch retired.
       const after = requirementRow(taskId);
@@ -988,7 +1037,7 @@ describe("local MCP Task approval receipts — served MCP wire", () => {
       proxy.armed = false;
       proxy.lookupStatus = 503;
     }
-    expect(proxy.lookups - lookupsBefore).toBeGreaterThan(0);
+    expect(proxy.lookups - lookupsBefore).toBe(1);
     expect(taskRow(taskId).status).toBe("approved");
     expect(reviewDecisionCount(taskId)).toBe(2);
   }, 60_000);
@@ -1038,21 +1087,33 @@ describe("local MCP Task approval receipts — served MCP wire", () => {
   }, 60_000);
 
   it("records for the measured Task distinguish its approval POST from other counted traffic", async () => {
-    const taskId = seedTask("approval-measured-task"); const otherTaskId = seedTask("approval-other-task");
-    const { recordSeq: seqBefore, approvals: approvalsBefore } = proxy;
-    await fetch(`${proxy.url}/api/tasks/${otherTaskId}/approve`, {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-agent-api-key": rival.apiKey },
-      body: "{}",
-    });
-    await fetch(`${proxy.url}/api/agents/${rival.id}`, { headers: { "x-agent-api-key": rival.apiKey } });
-    const result = await rivalMcp.callTool({ action: "approve", taskId });
-    const since = proxy.records.filter((r) => r.seq > seqBefore);
-    const evidence = formatProxyRecords(since);
-    const measured = since.filter((r) => r.method === "POST" && r.route === `/api/tasks/${taskId}/approve`);
-    expect(result.isError, evidence).toBe(true);
-    expect(proxy.approvals - approvalsBefore, evidence).toBe(2);
-    expect(measured, evidence).toHaveLength(1);
+    const taskId = seedTask("approval-measured-task");
+    const otherTaskId = seedTask("approval-other-task");
+    // Keep this record check independent of the shared rival's rolling quota.
+    const reviewer = seedAgent("approval-record-mcp-reviewer", "backend");
+    const reviewerMcp = await connectMcp(proxy.url, reviewer);
+    try {
+      const { recordSeq: seqBefore, approvals: approvalsBefore } = proxy;
+      await fetch(`${proxy.url}/api/tasks/${otherTaskId}/approve`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-agent-api-key": reviewer.apiKey },
+        body: "{}",
+      });
+      await fetch(`${proxy.url}/api/agents/${reviewer.id}`, { headers: { "x-agent-api-key": reviewer.apiKey } });
+      const result = await reviewerMcp.callTool({ action: "approve", taskId });
+      const since = proxy.records.filter((record) => record.seq > seqBefore);
+      const evidence = formatProxyRecords(since);
+      expect(result.isError, evidence).toBe(true);
+      expect(result.content[0].text, evidence).toContain("403");
+      expect(proxy.approvals - approvalsBefore, evidence).toBe(2);
+      expect(since, evidence).toMatchObject([
+        { method: "POST", route: `/api/tasks/${otherTaskId}/approve`, answeredBy: "api", status: 403 },
+        { method: "GET", route: `/api/agents/${reviewer.id}`, answeredBy: "api", status: 200 },
+        { method: "POST", route: `/api/tasks/${taskId}/approve`, answeredBy: "api", status: 403 },
+      ]);
+    } finally {
+      await reviewerMcp.close();
+    }
   }, 60_000);
 
   it("records one transport error when the upstream refuses, and one status when it cuts the body", async () => {
@@ -1092,7 +1153,7 @@ describe("local MCP Task rejection receipts — served MCP wire", () => {
     rejectionOwner = seedAgent("rejection-mcp-owner");
     rejectionReviewer = seedAgent("rejection-mcp-reviewer", "backend");
     ownerMcp = await connectMcp(baseUrl, rejectionOwner);
-    reviewerMcp = await connectMcp(proxy.url, rejectionReviewer);
+    reviewerMcp = await connectMcp(proxy.url, rejectionReviewer, true);
   });
   afterAll(() => {
     ownerMcp?.child.kill("SIGTERM");
@@ -1121,7 +1182,7 @@ describe("local MCP Task rejection receipts — served MCP wire", () => {
       const result = await reviewerMcp.callTool({ action: "reject", taskId, reason });
 
       expect(proxy.rejections - rejectionsBefore).toBe(1);
-      expect(proxy.lookups - lookupsBefore).toBeGreaterThan(0);
+      expect(proxy.lookups - lookupsBefore).toBe(lookupStatus === 503 ? LOOKUP_503_ATTEMPTS : 1);
       const persisted = {
         id: taskId,
         status: "rejected",
