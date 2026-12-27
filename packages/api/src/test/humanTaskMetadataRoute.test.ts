@@ -1,11 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import jwt from "jsonwebtoken";
 import { eq } from "drizzle-orm";
-import { closeDb, getDb, initDb } from "../db/index.js";
+import { getDb } from "../db/index.js";
+import { openNativeTestDb, type NativeTestDbHandle } from "./helpers/nativeTestDb.js";
 import {
   habitats as habitatsTable,
   missions as missionsTable,
@@ -33,7 +31,7 @@ import { onTransition } from "../services/tasks/transition-emitter.js";
 import { createHash } from "node:crypto";
 
 let app: HttpRuntimeHandle;
-let dir: string;
+let dbHandle: NativeTestDbHandle | undefined;
 const priorEnv = Object.fromEntries(["SLACK_SIGNING_SECRET", "DISCORD_PUBLIC_KEY", "ORCY_REGISTRATION_TOKEN", "HOST"].map((key) => [key, process.env[key]]));
 
 function user(role: "admin" | "editor" | "viewer" = "editor") {
@@ -105,8 +103,7 @@ beforeEach(async () => {
   process.env.DISCORD_PUBLIC_KEY = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
   process.env.ORCY_REGISTRATION_TOKEN = "metadata-wire-reg-token";
   delete process.env.HOST;
-  dir = mkdtempSync(join(tmpdir(), "orcy-metadata-http-"));
-  await initDb(join(dir, "http.sqlite"));
+  dbHandle = await openNativeTestDb({ foreignKeys: true });
   app = await createHttpApplication({ logger: false });
   await app.installPluginRoutes([]);
   await app.finalize();
@@ -114,8 +111,8 @@ beforeEach(async () => {
 afterEach(async () => {
   try { await app?.close(); }
   finally {
-    closeDb();
-    if (dir) rmSync(dir, { recursive: true, force: true });
+    await dbHandle?.close();
+    dbHandle = undefined;
     for (const [key, value] of Object.entries(priorEnv)) {
       if (value === undefined) delete process.env[key]; else process.env[key] = value;
     }

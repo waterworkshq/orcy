@@ -8,12 +8,10 @@
 // - DESIGN §2/§3/§4: operation order, error/commit matrix, raw
 //   BEGIN IMMEDIATE/COMMIT/ROLLBACK on both sql.js and native drivers.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { sql } from "drizzle-orm";
 import type { ExternalIssue } from "@orcy/shared";
-import { closeDb, getDb, initDb, initTestDb } from "../db/index.js";
+import { closeDb, getDb, initTestDb } from "../db/index.js";
+import { openNativeTestDb, type NativeTestDbHandle } from "./helpers/nativeTestDb.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as columnRepo from "../repositories/column.js";
 import * as connectionRepo from "../repositories/integrationConnection.js";
@@ -52,12 +50,19 @@ function snapshot(habitatId: string) {
 
 for (const driver of ["sqljs", "native"] as const) {
   describe(`admission on ${driver}`, () => {
-    let dir: string | undefined;
+    let dbHandle: NativeTestDbHandle | undefined;
     beforeEach(async () => {
       if (driver === "sqljs") await initTestDb();
-      else { dir = mkdtempSync(join(tmpdir(), "orcy-admission-")); await initDb(join(dir, "test.sqlite")); }
+      else { dbHandle = await openNativeTestDb({ foreignKeys: true }); }
     }, 120_000);
-    afterEach(() => { closeDb(); if (dir) rmSync(dir, { recursive: true, force: true }); dir = undefined; });
+    afterEach(async () => {
+      if (dbHandle) {
+        await dbHandle.close();
+        dbHandle = undefined;
+      } else {
+        closeDb();
+      }
+    });
 
     // GROUND: PRD A1 — candidate UPDATE failure rolls back Mission+link; retry succeeds once.
     it("rolls back a later candidate write and succeeds on retry", () => {
