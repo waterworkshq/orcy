@@ -1,6 +1,4 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fork } from "node:child_process";
 import jwt from "jsonwebtoken";
@@ -14,6 +12,9 @@ vi.mock("../daemon-wiring.js", () => ({
 }));
 
 import { initDb, closeDb, getDb } from "../db/index.js";
+import { useCompiledApi } from "./compiledApiFixture.js";
+import { openNativeTestDb, type NativeTestDbHandle } from "./helpers/nativeTestDb.js";
+import { buildIsolatedWorkerEnv, stopOwnedWorkers, trackWorkerExit, waitForWorkerMessage, type TrackedWorker } from "./helpers/isolatedWorker.js";
 import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
 import { setJwtSecret } from "../middleware/jwt-verification.js";
 import * as repo from "../repositories/daemon.js";
@@ -27,41 +28,106 @@ import * as engine from "../services/daemonEngine.js";
 import * as taskStateMachine from "../repositories/taskStateMachine.js";
 import { daemonSessions, effectReceipts, taskEvents, tasks } from "../db/schema/index.js";
 
+const compiledApi = useCompiledApi();
 let app: HttpRuntimeHandle | undefined;
+let dbHandle: NativeTestDbHandle | undefined;
 let releasePending: (() => void) | undefined;
 let dir = "";
+let dbPath = "";
+const liveReaders: TrackedWorker[] = [];
 const secret = "durable-stop-synthetic-test-secret";
+const SYNTHETIC_READER_ENV = {
+  SLACK_SIGNING_SECRET: "synthetic-slack",
+  DISCORD_PUBLIC_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  ORCY_REGISTRATION_TOKEN: "synthetic-registration",
+};
 const priorEnv = Object.fromEntries(["SLACK_SIGNING_SECRET", "DISCORD_PUBLIC_KEY", "ORCY_REGISTRATION_TOKEN", "HOST"].map((key) => [key, process.env[key]]));
 
 async function independentApi(path: string, id: string, mode?: "start"): Promise<unknown> {
-  const child = fork(join(import.meta.dirname, "fixtures", "daemon-stop-reader.ts"), [path, id, ...(mode ? [mode] : [])], { execArgv: ["--import", "tsx"], stdio: ["ignore", "ignore", "pipe", "ipc"] });
-  const childExit = new Promise<void>((resolve, reject) => child.once("exit", (code) => code === 0 ? resolve() : reject(new Error(`reader exited ${code}`))));
-  void childExit.catch(() => {});
-  const childResult = await new Promise<unknown>((resolve, reject) => {
-    const timeout = setTimeout(() => { child.kill(); reject(new Error("reader timed out")); }, 30000);
-    child.once("message", (message) => { clearTimeout(timeout); resolve(message); });
-    child.once("error", (error) => { clearTimeout(timeout); reject(error); });
-    child.once("exit", (code) => { if (code !== 0) { clearTimeout(timeout); reject(new Error(`reader exited ${code}`)); } });
+  const child = fork(
+    join(import.meta.dirname, "fixtures", "daemon-stop-reader.mjs"),
+    [compiledApi.distDir, path, id, ...(mode ? [mode] : [])],
+    {
+      execArgv: [],
+      stdio: ["ignore", "ignore", "pipe", "ipc"],
+      env: buildIsolatedWorkerEnv(dir, path, { extra: SYNTHETIC_READER_ENV }),
+    },
+  );
+  const label = `daemon-stop-reader${mode ? `:${mode}` : ""}`;
+  const tracked = trackWorkerExit(child, label);
+  liveReaders.push(tracked);
+  let stderr = "";
+  child.stderr?.on("data", (chunk: Buffer) => {
+    if (stderr.length < 4096) stderr += chunk.toString("utf8").slice(0, 4096 - stderr.length);
   });
-  await childExit;
-  return childResult;
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const childResult = waitForWorkerMessage(child, label, (msg) => msg, 30_000);
+    const childExit = tracked.exited.then(() => {
+      if (child.exitCode !== 0) {
+        throw new Error(`${label} exited ${child.exitCode ?? child.signalCode}${stderr ? `: ${stderr}` : ""}`);
+      }
+    });
+    const deadline = new Promise<never>((_, reject) => {
+      timeout = setTimeout(() => reject(new Error(`${label} timed out${stderr ? `: ${stderr}` : ""}`)), 30_000);
+    });
+    const [message] = await Promise.race([Promise.all([childResult, childExit]), deadline]);
+    return message;
+  } catch (error) {
+    const withStderr = stderr && !String(error).includes(stderr) ? new Error(`${String(error)}: ${stderr}`, { cause: error }) : error;
+    try {
+      await stopOwnedWorkers([tracked]);
+    } catch (stopError) {
+      throw new AggregateError([withStderr, stopError], "reader failed and did not confirm exit", { cause: stopError });
+    }
+    throw withStderr;
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
-beforeEach(() => { wiring.shutdownAll.mockReset().mockResolvedValue(undefined); wiring.release.mockClear(); wiring.detect.mockReset().mockReturnValue([]); wiring.onPoll.mockReset(); wiring.sessions = []; });
+beforeEach(async () => {
+  wiring.shutdownAll.mockReset().mockResolvedValue(undefined);
+  wiring.release.mockClear();
+  wiring.detect.mockReset().mockReturnValue([]);
+  wiring.onPoll.mockReset();
+  wiring.sessions = [];
+  dbHandle = await openNativeTestDb({ foreignKeys: true });
+  dir = dbHandle.tempDir;
+  dbPath = dbHandle.dbFile;
+});
 
 afterEach(async () => {
   releasePending?.();
   releasePending = undefined;
   vi.restoreAllMocks();
-  await engine.shutdownAll();
-  await app?.close();
-  app = undefined;
-  closeDb();
-  vi.useRealTimers();
-  if (dir) rmSync(dir, { recursive: true, force: true });
-  for (const [key, value] of Object.entries(priorEnv)) {
-    if (value === undefined) delete process.env[key]; else process.env[key] = value;
+  let readersStopped = true;
+  let stopError: unknown;
+  const readers = liveReaders.splice(0);
+  if (readers.length > 0) {
+    try {
+      await stopOwnedWorkers(readers);
+    } catch (error) {
+      readersStopped = false;
+      stopError = new Error(`Refusing to delete ${dir}: ${String(error)}`, { cause: error });
+    }
   }
+  try {
+    await engine.shutdownAll();
+    await app?.close();
+  } finally {
+    app = undefined;
+    if (readersStopped && dbHandle) await dbHandle.close();
+    else closeDb();
+    dbHandle = undefined;
+    dir = "";
+    dbPath = "";
+    vi.useRealTimers();
+    for (const [key, value] of Object.entries(priorEnv)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+  }
+  if (stopError) throw stopError;
 });
 
 it("keeps a failed final offline write indeterminate across reopening, then honors a same-tick heartbeat", async () => {
@@ -69,9 +135,7 @@ it("keeps a failed final offline write indeterminate across reopening, then hono
   process.env.DISCORD_PUBLIC_KEY = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
   process.env.ORCY_REGISTRATION_TOKEN = "synthetic-registration";
   delete process.env.HOST;
-  dir = mkdtempSync(join(tmpdir(), "orcy-stop-durable-"));
-  const path = join(dir, "orcy.sqlite");
-  await initDb(path);
+  const path = dbPath;
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date("2026-11-28T00:00:00.000Z"));
   setJwtSecret(secret);
@@ -158,9 +222,7 @@ it("does not let an older completion overwrite an independently committed same-t
   process.env.DISCORD_PUBLIC_KEY = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
   process.env.ORCY_REGISTRATION_TOKEN = "synthetic-registration";
   delete process.env.HOST;
-  dir = mkdtempSync(join(tmpdir(), "orcy-stop-race-"));
-  const path = join(dir, "orcy.sqlite");
-  await initDb(path);
+  const path = dbPath;
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date("2026-11-28T00:00:00.000Z"));
   setJwtSecret(secret);
@@ -204,9 +266,6 @@ it("keeps legacy-schema reads and heartbeats available but refuses Stop before d
   process.env.DISCORD_PUBLIC_KEY = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
   process.env.ORCY_REGISTRATION_TOKEN = "synthetic-registration";
   delete process.env.HOST;
-  dir = mkdtempSync(join(tmpdir(), "orcy-stop-legacy-"));
-  const path = join(dir, "orcy.sqlite");
-  await initDb(path);
   getDb().run(sql.raw("ALTER TABLE daemon_instances DROP COLUMN stop_intent"));
   vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
   vi.setSystemTime(new Date("2026-11-28T00:00:00.000Z"));
@@ -247,8 +306,6 @@ it("keeps legacy-schema reads and heartbeats available but refuses Stop before d
 
 
 it("cleans only the starting daemon's old sessions and drives its Task before polling", async () => {
-  dir = mkdtempSync(join(tmpdir(), "orcy-start-preflight-"));
-  await initDb(join(dir, "orcy.sqlite"));
   const db = getDb();
   const habitat = habitatRepo.createHabitat({ name: "Valid start" });
   const column = columnRepo.createColumn({ habitatId: habitat.id, name: "Todo", order: 0 });
@@ -313,9 +370,7 @@ it("retains a completed drain retry when startup fails before launch, without ov
   process.env.DISCORD_PUBLIC_KEY = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
   process.env.ORCY_REGISTRATION_TOKEN = "synthetic-registration";
   delete process.env.HOST;
-  dir = mkdtempSync(join(tmpdir(), "orcy-start-retry-"));
-  const path = join(dir, "orcy.sqlite");
-  await initDb(path);
+  const path = dbPath;
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date("2026-11-28T00:00:00.000Z"));
   setJwtSecret(secret);
