@@ -28,6 +28,7 @@ import { addMember } from "../repositories/teamMember.js";
 import { setJwtSecret } from "../middleware/jwt-verification.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import { users } from "../db/schema/index.js";
+import { assertBuiltCliReady } from "./helpers/builtCliReady.js";
 
 const repoRoot = join(import.meta.dirname, "../../../..");
 const username = "fixture-operator";
@@ -44,6 +45,7 @@ let agent: ReturnType<typeof agentRepo.createAgent>;
 let serverLog = "";
 
 beforeAll(async () => {
+  assertBuiltCliReady();
   home = mkdtempSync(join(tmpdir(), "orcy-human-cli-"));
   nodeDir = join(home, "node-bin");
   mkdirSync(nodeDir);
@@ -54,7 +56,7 @@ beforeAll(async () => {
   mkdirSync(installedPackage, { recursive: true });
   const execSetup = promisify(execFile);
   const signal = AbortSignal.timeout(90_000);
-  await execSetup("corepack", ["pnpm", "--filter", "@orcy/cli", "build"], { cwd: repoRoot, signal });
+  // `@orcy/cli` is rebuilt once before workers spawn by `ensureApiTestBuildGlobalSetup.ts`.
   await execSetup("corepack", ["pnpm", "pack", "--pack-destination", home], { cwd: cliRoot, signal });
   const tarball = readdirSync(home).find((name) => name.endsWith(".tgz"))!;
   await execSetup("tar", ["-xzf", join(home, tarball), "-C", installedPackage, "--strip-components=1"], { signal });

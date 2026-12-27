@@ -40,6 +40,7 @@ import * as pluginManager from "../plugins/pluginManager.js";
 import { InProcessSessionUpdater } from "../services/inProcessSessionUpdater.js";
 import { processEffectReceipts } from "../services/effects/effectDeliverer.js";
 import type { EventAction } from "../models/index.js";
+import { assertBuiltCliReady } from "./helpers/builtCliReady.js";
 
 let app: HttpRuntimeHandle;
 let baseUrl: string;
@@ -521,7 +522,10 @@ describe("standalone CLI startup recovery", () => {
   const root = fileURLToPath(new URL("../../../..", import.meta.url));
   const cli = join(root, "packages/cli/dist/index.js");
 
-  beforeAll(() => ensureWorkspaceBuild(root, "cli"), 60_000);
+  beforeAll(() => {
+    assertBuiltCliReady();
+    ensureWorkspaceBuild(root, "cli");
+  }, 60_000);
 
   it.each(["GET", "PATCH"] as const)("exits on the first rejected recovery %s, then recovers on restart", async (fault) => {
     const registration = daemonEngine.registerHttpDaemon({
