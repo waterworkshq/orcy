@@ -1,67 +1,160 @@
 /**
  * Worker fixture for the Learning Loop fresh-rerun concurrency test (LL-TEST-1).
  *
- * Forked twice as separate OS processes to prove that concurrent fresh-reruns
- * against the same habitat + policy allocate distinct, monotonically increasing
- * `rerun_generation` numbers via `behavior: "immediate"` transactions without
- * collisions, deadlocks, or `SQLITE_BUSY` crashes.
+ * Forked twice as separate OS processes so concurrent fresh-reruns contend via
+ * `behavior: "immediate"` transactions against the same habitat + policy.
  *
  * Run via `child_process.fork(..., { execArgv: ["--import", "tsx"] })`.
  */
-import { closeDb, getDb, initDb } from "../../db/index.js";
-import { runExtraction } from "../../services/extractionRunLifecycle.js";
-import { getPolicyByIdWithClient } from "../../repositories/extraction/index.js";
+const RECURSION_GUARD_ENV = "ORCY_EXTRACTION_RERUN_WORKER";
+const GO_WAIT_TIMEOUT_MS = 10_000;
+const IPC_FLUSH_TIMEOUT_MS = 1_000;
 
-const [dbPath, habitatId, policyId, freshReason] = process.argv.slice(2);
+type WorkerStage =
+  | "guard" | "args" | "import" | "initDb" | "policyLookup"
+  | "ready" | "waitGo" | "runExtraction" | "closeDb" | "ipc";
+
+type WorkerMessage =
+  | { type: "READY"; pid: number; importMs: number; initDbMs: number }
+  | {
+      type: "RESULT";
+      pid: number;
+      outcome: string;
+      rerunGeneration: number | null;
+      workItemId: string | null;
+      supersedesWorkId: string | null;
+      runMs: number;
+    }
+  | { type: "ERROR"; pid: number; stage: WorkerStage; message: string };
 
 const send = typeof process.send === "function" ? process.send.bind(process) : null;
+const roundMs = (ms: number): number => Math.round(ms * 100) / 100;
+const formatErr = (err: unknown): string => (err instanceof Error ? (err.stack ?? err.message) : String(err));
 
-interface ExtractionRerunResultMessage {
-  type: "RESULT";
-  outcome: string;
-  rerunGeneration: number | null;
-  workItemId: string | null;
-  supersedesWorkId: string | null;
+function sendMsg(msg: WorkerMessage, cb?: (err: Error | null) => void): void {
+  if (!send || process.connected === false) {
+    cb?.(process.connected === false ? new Error("IPC channel disconnected") : null);
+    return;
+  }
+  try {
+    // Boolean return is backpressure, not failure; delivery reports via callback.
+    send(msg, (err) => cb?.(err ?? null));
+  } catch (err) {
+    cb?.(err instanceof Error ? err : new Error(String(err)));
+  }
 }
 
-interface ExtractionRerunErrorMessage {
-  type: "ERROR";
-  message: string;
+function finish(msg: WorkerMessage, exitCode: number): Promise<never> {
+  let wroteStderr = false;
+  const logOnce = (): void => {
+    if (wroteStderr || msg.type !== "ERROR") return;
+    wroteStderr = true;
+    process.stderr.write(`[extraction-rerun-worker:${msg.stage}] ${msg.message}\n`);
+  };
+  if (!send || process.connected === false) logOnce();
+  return new Promise(() => {
+    let done = false;
+    const exitNow = (code: number): void => {
+      if (done) return;
+      done = true;
+      process.exit(code);
+    };
+    const timer = setTimeout(() => exitNow(exitCode || 1), IPC_FLUSH_TIMEOUT_MS);
+    timer.unref();
+    sendMsg(msg, (err) => {
+      clearTimeout(timer);
+      if (err) logOnce();
+      exitNow(err ? (exitCode || 1) : exitCode);
+    });
+  });
 }
 
-type WorkerMessage = ExtractionRerunResultMessage | ExtractionRerunErrorMessage;
+function createGoWait(): { promise: Promise<void>; fail: (err: Error) => void } {
+  let settled = false;
+  let failFn = (_err: Error): void => {};
+  const promise = new Promise<void>((resolve, reject) => {
+    const settle = (fn: () => void): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      process.off("message", onMessage);
+      process.off("disconnect", onDisconnect);
+      fn();
+    };
+    const onMessage = (msg: { type?: string }): void => {
+      if (msg?.type === "GO") settle(resolve);
+    };
+    const onDisconnect = (): void => settle(() => reject(new Error("parent disconnected IPC before GO")));
+    const timer = setTimeout(
+      () => settle(() => reject(new Error(`timed out waiting for GO after ${GO_WAIT_TIMEOUT_MS}ms`))),
+      GO_WAIT_TIMEOUT_MS,
+    );
+    failFn = (err: Error) => settle(() => reject(err));
+    process.on("message", onMessage);
+    process.once("disconnect", onDisconnect);
+  });
+  return { promise, fail: (err) => failFn(err) };
+}
 
 async function runWorker(): Promise<void> {
-  let message: WorkerMessage = {
-    type: "ERROR",
-    message: "worker: unreachable — main() did not produce a message",
+  let stage: WorkerStage = "guard";
+  let closeDbRef: (() => void) | null = null;
+  let dbOpened = false;
+  const closeOwned = (): void => {
+    if (!dbOpened || !closeDbRef) return;
+    dbOpened = false;
+    closeDbRef();
   };
 
-  process.env.ORCY_LEARNING_LOOP_ENABLED = "true";
-
-  await initDb(dbPath);
-  const db = getDb();
-  const policy = getPolicyByIdWithClient(db, policyId);
-  if (!policy) {
-    throw new Error(`Worker could not find policy ${policyId}`);
-  }
-
   try {
-    // 1. Signal READY
-    if (send) send({ type: "READY" });
+    if (process.env[RECURSION_GUARD_ENV] === "1") {
+      await finish({ type: "ERROR", pid: process.pid, stage, message: "recursive worker invocation blocked" }, 125);
+      return;
+    }
+    process.env[RECURSION_GUARD_ENV] = "1";
 
-    // 2. Wait for GO from parent
-    await new Promise<void>((resolve) => {
-      const onMessage = (msg: { type: string }): void => {
-        if (msg?.type === "GO") {
-          process.off("message", onMessage);
-          resolve();
-        }
-      };
-      process.on("message", onMessage);
+    stage = "args";
+    const [dbPath, habitatId, policyId, freshReason] = process.argv.slice(2);
+    if (!dbPath || !habitatId || !policyId) {
+      await finish({ type: "ERROR", pid: process.pid, stage, message: "expected argv [dbPath, habitatId, policyId, freshReason?]" }, 2);
+      return;
+    }
+
+    // Dynamic imports keep recursive/invalid calls off SQLite and service modules.
+    stage = "import";
+    let t = performance.now();
+    const [{ closeDb, getDb, initDb }, { runExtraction }, { getPolicyByIdWithClient }] =
+      await Promise.all([
+        import("../../db/index.js"),
+        import("../../services/extractionRunLifecycle.js"),
+        import("../../repositories/extraction/index.js"),
+      ]);
+    const importMs = roundMs(performance.now() - t);
+    closeDbRef = closeDb;
+    process.env.ORCY_LEARNING_LOOP_ENABLED = "true";
+
+    stage = "initDb";
+    t = performance.now();
+    await initDb(dbPath);
+    dbOpened = true;
+    const initDbMs = roundMs(performance.now() - t);
+
+    stage = "policyLookup";
+    const policy = getPolicyByIdWithClient(getDb(), policyId);
+    if (!policy) throw new Error(`Worker could not find policy ${policyId}`);
+
+    // Register GO/disconnect handlers before READY so an immediate GO cannot be missed.
+    const goWait = createGoWait();
+    stage = "ready";
+    sendMsg({ type: "READY", pid: process.pid, importMs, initDbMs }, (err) => {
+      if (err) goWait.fail(new Error(`failed to send READY: ${err.message}`));
     });
 
-    // 3. Execute fresh-rerun
+    stage = "waitGo";
+    await goWait.promise;
+
+    stage = "runExtraction";
+    t = performance.now();
     const result = runExtraction({
       habitatId,
       policy,
@@ -71,35 +164,28 @@ async function runWorker(): Promise<void> {
       isFreshRerun: true,
       freshReason: freshReason || "concurrency test",
     });
-
+    const runMs = roundMs(performance.now() - t);
     const workItem = "workItem" in result ? result.workItem : null;
 
-    message = {
+    stage = "closeDb";
+    closeOwned();
+
+    stage = "ipc";
+    await finish({
       type: "RESULT",
+      pid: process.pid,
       outcome: result.kind,
       rerunGeneration: workItem?.rerunGeneration ?? null,
       workItemId: workItem?.id ?? null,
       supersedesWorkId: workItem?.supersedesWorkId ?? null,
-    };
+      runMs,
+    }, 0);
   } catch (err) {
-    message = {
-      type: "ERROR",
-      message: (err as Error).stack ?? (err as Error).message,
-    };
-  } finally {
-    closeDb();
-    if (send) send(message);
+    try { closeOwned(); } catch { /* preserve original stage error */ }
+    await finish({ type: "ERROR", pid: process.pid, stage, message: formatErr(err) }, 1);
   }
 }
 
-runWorker().catch((err) => {
-  if (send) {
-    send({
-      type: "ERROR",
-      message: `worker unhandled: ${(err as Error).stack ?? (err as Error).message}`,
-    });
-  }
-  process.exit(1);
-});
+runWorker().catch((err) => finish({ type: "ERROR", pid: process.pid, stage: "ipc", message: formatErr(err) }, 1));
 
 export const WORKER_MODULE_MARKER = true;
