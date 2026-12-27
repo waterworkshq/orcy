@@ -21,6 +21,7 @@ import { join } from "node:path";
 import { initDb, getDb, closeDb } from "../db/index.js";
 import { useCompiledApi } from "./compiledApiFixture.js";
 import { openNativeTestDb, type NativeTestDbHandle } from "./helpers/nativeTestDb.js";
+import { buildIsolatedWorkerEnv, stopOwnedWorkers, trackWorkerExit, waitForWorkerMessage, type TrackedWorker } from "./helpers/isolatedWorker.js";
 import { tasks } from "../db/schema/index.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as columnRepo from "../repositories/column.js";
@@ -32,7 +33,7 @@ import { eq } from "drizzle-orm";
 
 const compiledApi = useCompiledApi();
 const WORKER = join(import.meta.dirname, "fixtures", "epoch-guard-race-worker.mjs");
-const liveWorkers: Array<{ child: ChildProcess; exited: Promise<void> }> = [];
+const liveWorkers: TrackedWorker[] = [];
 
 type Msg = Record<string, unknown> & { type?: string };
 
@@ -42,49 +43,23 @@ function forkWorker(args: string[]): {
   result: Promise<Msg>;
   go: () => void;
 } {
+  if (!dbHandle) throw new Error("dbHandle must be initialized before forking worker");
   const child = fork(WORKER, [compiledApi.distDir, ...args], {
     execArgv: [],
-    stdio: ["pipe", "pipe", "pipe", "ipc"],
+    stdio: ["ignore", "ignore", "pipe", "ipc"],
+    env: buildIsolatedWorkerEnv(dbHandle.tempDir, dbPath),
   });
-  const exited = new Promise<void>((resolve) => {
-    child.once("exit", () => resolve());
-    child.once("error", () => resolve());
-  });
-  liveWorkers.push({ child, exited });
+  liveWorkers.push(trackWorkerExit(child, "epoch-guard-race-worker"));
   child.stderr?.on("data", (c: Buffer) => console.warn("[worker stderr]:", c.toString()));
-  const ready = new Promise<void>((resolve, reject) => {
-    const onMessage = (msg: Msg): void => {
-      if (msg?.type === "READY") {
-        child.off("message", onMessage);
-        child.off("exit", onExit);
-        resolve();
-      } else if (msg?.type === "ERROR") {
-        child.off("message", onMessage);
-        child.off("exit", onExit);
-        reject(new Error(`worker failed before READY: ${String(msg.message)}`));
-      }
-    };
-    const onExit = (code: number | null): void => {
-      child.off("message", onMessage);
-      reject(new Error(`worker exited before READY (code=${code})`));
-    };
-    child.on("message", onMessage);
-    child.on("exit", onExit);
-  });
-  const result = new Promise<Msg>((resolve, reject) => {
-    const onMessage = (msg: Msg): void => {
-      if (msg?.type === "RESULT" || msg?.type === "ERROR") {
-        child.off("message", onMessage);
-        child.off("exit", onExit);
-        resolve(msg);
-      }
-    };
-    const onExit = (code: number | null): void => {
-      child.off("message", onMessage);
-      reject(new Error(`worker exited before RESULT (code=${code})`));
-    };
-    child.on("message", onMessage);
-    child.on("exit", onExit);
+  const ready = waitForWorkerMessage<true>(child, "worker READY", (raw) => {
+    const msg = raw as Msg;
+    if (msg?.type === "READY") return true;
+    if (msg?.type === "ERROR") throw new Error(`worker failed before READY: ${String(msg.message)}`);
+    return undefined;
+  }).then(() => {});
+  const result = waitForWorkerMessage<Msg>(child, "worker RESULT", (raw) => {
+    const msg = raw as Msg;
+    return msg?.type === "RESULT" || msg?.type === "ERROR" ? msg : undefined;
   });
   result.catch(() => {});
   return { child, ready, result, go: () => child.send({ type: "GO" }) };
@@ -158,21 +133,20 @@ beforeEach(async () => {
 
 afterEach(async () => {
   const workers = liveWorkers.splice(0);
-  for (const { child } of workers) {
-    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+  const tempDir = dbHandle?.tempDir;
+  let workersStopped = true;
+  let stopError: unknown;
+  try {
+    await stopOwnedWorkers(workers);
+  } catch (error) {
+    workersStopped = false;
+    stopError = new Error(`Refusing to delete ${String(tempDir)}: ${String(error)}`, { cause: error });
   }
-  if (workers.length > 0) {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([
-      Promise.all(workers.map(({ exited }) => exited)),
-      new Promise<void>((resolve) => { timer = setTimeout(resolve, 2_000); }),
-    ]);
-    clearTimeout(timer);
-  }
-  if (dbHandle) await dbHandle.close();
+  if (workersStopped && dbHandle) await dbHandle.close();
   else closeDb();
   dbHandle = undefined;
   dbPath = "";
+  if (stopError) throw stopError;
 });
 
 const MUTATIONS: Mutation[] = ["start", "submit", "fail", "release"];

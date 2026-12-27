@@ -43,6 +43,7 @@ import { eq, sql } from "drizzle-orm";
 import { closeDb, getDb, initDb } from "../db/index.js";
 import { useCompiledApi } from "./compiledApiFixture.js";
 import { openNativeTestDb, type NativeTestDbHandle } from "./helpers/nativeTestDb.js";
+import { buildIsolatedWorkerEnv, stopOwnedWorkers, trackWorkerExit, waitForWorkerMessage, type TrackedWorker } from "./helpers/isolatedWorker.js";
 import { missions, taskEvents, tasks, users } from "../db/schema/index.js";
 import * as orgRepo from "../repositories/organization.js";
 import * as teamRepo from "../repositories/team.js";
@@ -79,112 +80,51 @@ interface WorkerMessage {
 interface Forked {
   child: ChildProcess;
   ready: Promise<void>;
-  exited: Promise<void>;
+  tracked: TrackedWorker;
 }
 
-const liveChildren: Array<{ child: ChildProcess; exited: Promise<void> }> = [];
-
-async function stopChildren(targets: Array<{ child: ChildProcess; exited: Promise<void> }>): Promise<void> {
-  for (const { child } of targets) {
-    if (child.exitCode === null && child.signalCode === null && !child.killed) child.kill("SIGKILL");
-  }
-  if (targets.length === 0) return;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  await Promise.race([
-    Promise.all(targets.map(({ exited }) => exited)),
-    new Promise<void>((resolve) => { timer = setTimeout(resolve, 2_000); }),
-  ]);
-  clearTimeout(timer);
-}
+const liveChildren: TrackedWorker[] = [];
 
 function forkWorker(label: string, argv: string[], order: string[]): Forked {
+  if (!dbHandle) throw new Error("dbHandle must be initialized before forking worker");
   const child = fork(WORKER, [compiledApi.distDir, ...argv], {
     execArgv: [],
-    stdio: ["pipe", "pipe", "pipe", "ipc"],
+    stdio: ["ignore", "ignore", "pipe", "ipc"],
+    env: buildIsolatedWorkerEnv(dbHandle.tempDir, dbPath),
   });
-  const exited = new Promise<void>((resolve) => {
-    child.once("exit", () => resolve());
-    child.once("error", () => resolve());
-  });
-  liveChildren.push({ child, exited });
+  const tracked = trackWorkerExit(child, `human-task-metadata-worker:${label}`);
+  liveChildren.push(tracked);
   child.stderr?.on("data", (chunk: Buffer) => {
     console.warn(`[metadata-overlap worker-${label} stderr]:`, chunk.toString());
   });
-  const ready = new Promise<void>((resolve, reject) => {
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      child.off("message", onMessage);
-      child.off("exit", onExit);
-      reject(new Error(`timeout (30000ms) waiting for worker-${label} READY`));
-    }, 30_000);
-    const onMessage = (msg: WorkerMessage): void => {
-      if (settled) return;
-      if (msg?.type === "READY") {
-        settled = true;
-        clearTimeout(timer);
-        child.off("message", onMessage);
-        child.off("exit", onExit);
-        resolve();
-      } else if (msg?.type === "WORKER_ERROR") {
-        settled = true;
-        clearTimeout(timer);
-        child.off("message", onMessage);
-        child.off("exit", onExit);
-        reject(new Error(`worker-${label} failed at boot: ${msg.message}`));
-      }
-    };
-    const onExit = (code: number | null, signal: string | null): void => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      reject(new Error(`worker-${label} exited (code=${code}, signal=${signal}) before READY`));
-    };
-    child.on("message", onMessage);
-    child.on("exit", onExit);
-  });
+  const ready = waitForWorkerMessage<true>(child, `worker-${label} READY`, (raw) => {
+    const msg = raw as WorkerMessage;
+    if (msg?.type === "READY") return true;
+    if (msg?.type === "WORKER_ERROR") throw new Error(`worker-${label} failed at boot: ${msg.message}`);
+    return undefined;
+  }).then(() => {});
   void order; // order is captured in waitFor below
-  return { child, ready, exited };
+  return { child, ready, tracked };
 }
 
 /** Waits for a worker message type with a hard IPC deadline; records arrival order. */
 function waitFor(child: ChildProcess, type: WorkerMessage["type"], label: string, order: string[], timeoutMs = 30_000): Promise<WorkerMessage> {
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      child.off("message", onMessage);
-      child.off("exit", onExit);
-      reject(new Error(`timeout (${timeoutMs}ms) waiting for worker-${label} ${type}`));
-    }, timeoutMs);
-    const onMessage = (msg: WorkerMessage): void => {
-      if (settled) return;
+  return waitForWorkerMessage(
+    child,
+    `worker-${label} ${type}`,
+    (raw) => {
+      const msg = raw as WorkerMessage;
       if (msg?.type === type) {
-        settled = true;
-        clearTimeout(timer);
-        child.off("message", onMessage);
-        child.off("exit", onExit);
         order.push(type);
-        resolve(msg);
-      } else if (msg?.type === "WORKER_ERROR") {
-        settled = true;
-        clearTimeout(timer);
-        child.off("message", onMessage);
-        child.off("exit", onExit);
-        reject(new Error(`worker-${label} error while waiting for ${type}: ${msg.message}`));
+        return msg;
       }
-    };
-    const onExit = (code: number | null, signal: string | null): void => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      reject(new Error(`worker-${label} exited (code=${code}, signal=${signal}) while waiting for ${type}`));
-    };
-    child.on("message", onMessage);
-    child.on("exit", onExit);
-  });
+      if (msg?.type === "WORKER_ERROR") {
+        throw new Error(`worker-${label} error while waiting for ${type}: ${msg.message}`);
+      }
+      return undefined;
+    },
+    timeoutMs,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -310,7 +250,7 @@ async function overlapCase(f: Fixture, options: OverlapCaseOptions): Promise<{ r
     const [msg] = await Promise.all([result, sequence]);
     return { result: msg.result!, order };
   } finally {
-    await stopChildren([holder, saver]);
+    await stopOwnedWorkers([holder.tracked, saver.tracked]);
   }
 }
 
@@ -331,12 +271,20 @@ beforeEach(async () => {
 }, 120_000);
 
 afterEach(async () => {
-  await stopChildren(liveChildren.splice(0));
+  const tempDir = dbHandle?.tempDir;
+  let childrenStopped = true;
+  let stopError: unknown;
+  try {
+    await stopOwnedWorkers(liveChildren.splice(0));
+  } catch (error) {
+    childrenStopped = false;
+    stopError = new Error(`Refusing to delete ${String(tempDir)}: ${String(error)}`, { cause: error });
+  }
   try {
     await app?.close();
   } finally {
     app = undefined;
-    if (dbHandle) await dbHandle.close();
+    if (childrenStopped && dbHandle) await dbHandle.close();
     else closeDb();
     dbHandle = undefined;
     dbPath = "";
@@ -345,6 +293,7 @@ afterEach(async () => {
       else process.env[key] = value;
     }
   }
+  if (stopError) throw stopError;
 });
 
 // Each case includes cold worker startup as well as SQLite overlap. Give the
@@ -526,7 +475,7 @@ describe("human task metadata save — real cross-process write overlap", { time
       expect(taskRow(f.taskId)).toMatchObject({ title: "Post-release holder committed", version: f.expectedVersion + 1 });
       expect(updatedEvents(f.taskId)).toHaveLength(1);
     } finally {
-      await stopChildren([holder, saver]);
+      await stopOwnedWorkers([holder.tracked, saver.tracked]);
     }
   });
 
@@ -577,7 +526,7 @@ describe("human task metadata save — real cross-process write overlap", { time
       expect(taskRow(f.taskId)).toMatchObject({ title: "Task", version: f.expectedVersion });
       expect(updatedEvents(f.taskId)).toHaveLength(0);
     } finally {
-      await stopChildren([holder]);
+      await stopOwnedWorkers([holder.tracked]);
     }
   });
 });

@@ -14,6 +14,7 @@ vi.mock("../daemon-wiring.js", () => ({
 import { initDb, closeDb, getDb } from "../db/index.js";
 import { useCompiledApi } from "./compiledApiFixture.js";
 import { openNativeTestDb, type NativeTestDbHandle } from "./helpers/nativeTestDb.js";
+import { buildIsolatedWorkerEnv, stopOwnedWorkers, trackWorkerExit, waitForWorkerMessage, type TrackedWorker } from "./helpers/isolatedWorker.js";
 import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
 import { setJwtSecret } from "../middleware/jwt-verification.js";
 import * as repo from "../repositories/daemon.js";
@@ -33,42 +34,53 @@ let dbHandle: NativeTestDbHandle | undefined;
 let releasePending: (() => void) | undefined;
 let dir = "";
 let dbPath = "";
+const liveReaders: TrackedWorker[] = [];
 const secret = "durable-stop-synthetic-test-secret";
+const SYNTHETIC_READER_ENV = {
+  SLACK_SIGNING_SECRET: "synthetic-slack",
+  DISCORD_PUBLIC_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  ORCY_REGISTRATION_TOKEN: "synthetic-registration",
+};
 const priorEnv = Object.fromEntries(["SLACK_SIGNING_SECRET", "DISCORD_PUBLIC_KEY", "ORCY_REGISTRATION_TOKEN", "HOST"].map((key) => [key, process.env[key]]));
 
 async function independentApi(path: string, id: string, mode?: "start"): Promise<unknown> {
   const child = fork(
     join(import.meta.dirname, "fixtures", "daemon-stop-reader.mjs"),
     [compiledApi.distDir, path, id, ...(mode ? [mode] : [])],
-    { execArgv: [], stdio: ["ignore", "ignore", "pipe", "ipc"] },
+    {
+      execArgv: [],
+      stdio: ["ignore", "ignore", "pipe", "ipc"],
+      env: buildIsolatedWorkerEnv(dir, path, { extra: SYNTHETIC_READER_ENV }),
+    },
   );
+  const label = `daemon-stop-reader${mode ? `:${mode}` : ""}`;
+  const tracked = trackWorkerExit(child, label);
+  liveReaders.push(tracked);
   let stderr = "";
   child.stderr?.on("data", (chunk: Buffer) => {
     if (stderr.length < 4096) stderr += chunk.toString("utf8").slice(0, 4096 - stderr.length);
   });
-  const childExit = new Promise<void>((resolve, reject) =>
-    child.once("exit", (code) => code === 0 ? resolve() : reject(new Error(`reader exited ${code}${stderr ? `: ${stderr}` : ""}`))),
-  );
-  void childExit.catch(() => {});
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
-    const childResult = await new Promise<unknown>((resolve, reject) => {
-      timeout = setTimeout(() => { child.kill("SIGKILL"); reject(new Error("reader timed out")); }, 30000);
-      child.once("message", (message) => { resolve(message); });
-      child.once("error", (error) => { reject(error); });
-      child.once("exit", (code) => { if (code !== 0) { reject(new Error(`reader exited ${code}${stderr ? `: ${stderr}` : ""}`)); } });
+    const childResult = waitForWorkerMessage(child, label, (msg) => msg, 30_000);
+    const childExit = tracked.exited.then(() => {
+      if (child.exitCode !== 0) {
+        throw new Error(`${label} exited ${child.exitCode ?? child.signalCode}${stderr ? `: ${stderr}` : ""}`);
+      }
     });
-    await childExit;
-    return childResult;
+    const deadline = new Promise<never>((_, reject) => {
+      timeout = setTimeout(() => reject(new Error(`${label} timed out${stderr ? `: ${stderr}` : ""}`)), 30_000);
+    });
+    const [message] = await Promise.race([Promise.all([childResult, childExit]), deadline]);
+    return message;
   } catch (error) {
-    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-    let killTimer: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([
-      childExit.catch(() => {}),
-      new Promise<void>((resolve) => { killTimer = setTimeout(resolve, 2_000); }),
-    ]);
-    clearTimeout(killTimer);
-    throw error;
+    const withStderr = stderr && !String(error).includes(stderr) ? new Error(`${String(error)}: ${stderr}`, { cause: error }) : error;
+    try {
+      await stopOwnedWorkers([tracked]);
+    } catch (stopError) {
+      throw new AggregateError([withStderr, stopError], "reader failed and did not confirm exit", { cause: stopError });
+    }
+    throw withStderr;
   } finally {
     clearTimeout(timeout);
   }
@@ -89,18 +101,33 @@ afterEach(async () => {
   releasePending?.();
   releasePending = undefined;
   vi.restoreAllMocks();
-  await engine.shutdownAll();
-  await app?.close();
-  app = undefined;
-  if (dbHandle) await dbHandle.close();
-  else closeDb();
-  dbHandle = undefined;
-  dir = "";
-  dbPath = "";
-  vi.useRealTimers();
-  for (const [key, value] of Object.entries(priorEnv)) {
-    if (value === undefined) delete process.env[key]; else process.env[key] = value;
+  let readersStopped = true;
+  let stopError: unknown;
+  const readers = liveReaders.splice(0);
+  if (readers.length > 0) {
+    try {
+      await stopOwnedWorkers(readers);
+    } catch (error) {
+      readersStopped = false;
+      stopError = new Error(`Refusing to delete ${dir}: ${String(error)}`, { cause: error });
+    }
   }
+  try {
+    await engine.shutdownAll();
+    await app?.close();
+  } finally {
+    app = undefined;
+    if (readersStopped && dbHandle) await dbHandle.close();
+    else closeDb();
+    dbHandle = undefined;
+    dir = "";
+    dbPath = "";
+    vi.useRealTimers();
+    for (const [key, value] of Object.entries(priorEnv)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+  }
+  if (stopError) throw stopError;
 });
 
 it("keeps a failed final offline write indeterminate across reopening, then honors a same-tick heartbeat", async () => {
