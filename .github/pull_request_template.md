@@ -1,9 +1,9 @@
 <!--
-Thanks for contributing! Keep your existing description, closing keyword line (for example the word `Closes` followed by the issue number), project checks and machine-generated evidence (such as `[test-evidence]` blocks or coverage comments) intact.
+Thanks for contributing! Keep your existing description, closing keyword line (for example the word `Closes` followed by the issue number), project checks and machine-generated evidence (such as the bracketed test-evidence block or coverage comments) intact.
 
-The test-impact section below is optional and advisory, not a merge gate. Delete it when there is no observable change, or write one line such as `No test impact: docs-only; validated by <command or CI job>`. If your PR already contains a `[test-evidence]` block or equivalent evidence, skip this section instead of repeating it.
+The test-impact section below is optional and advisory, not a merge gate. Delete it when there is no observable change, or write one line such as `No test impact: docs-only; validated by <command or CI job>`. If your PR already contains the bracketed test-evidence block or equivalent evidence, skip this section instead of repeating it.
 
-GitHub's web UI fills this template into new pull requests automatically once this file is on `main`. CLI-created PRs bypass it: use `gh pr create --template .github/pull_request_template.md` in an interactive shell, or paste the section below into `--body`/`--body-file` while keeping your closing keyword line.
+GitHub's web UI fills this template into new pull requests automatically once this file is on `main`. In an interactive shell, `gh pr create --template .github/pull_request_template.md` can start from this file. Non-interactive PR creation with explicit `--body` or `--body-file` bypasses the template (and `--template` cannot be combined with them): paste the section below into the body while keeping your closing keyword line.
 
 Guide: https://github.com/waterworkshq/orcy/blob/main/docs/TESTING.md#outcome-based-decision-table
 Reviewer prompt: https://github.com/waterworkshq/orcy/blob/main/docs/TESTING.md#advisory-reviewer-prompt
