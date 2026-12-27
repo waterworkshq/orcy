@@ -23,10 +23,8 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { eq } from "drizzle-orm";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import { closeDb, getDb, initDb } from "../db/index.js";
+import { getDb } from "../db/index.js";
+import { openNativeTestDb, type NativeTestDbHandle } from "./helpers/nativeTestDb.js";
 import {
   habitats,
   importAttempts,
@@ -64,17 +62,16 @@ vi.mock("../lib/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 
-let dbFile: string;
+let dbHandle: NativeTestDbHandle | undefined;
 
 beforeEach(async () => {
-  dbFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "orcy-import-reset-")), "orcy.db");
-  await initDb(dbFile);
+  dbHandle = await openNativeTestDb({ foreignKeys: true });
   eventCrudState.failCreateWithClient = false;
 });
 
 afterEach(async () => {
-  closeDb();
-  fs.rmSync(path.dirname(dbFile), { recursive: true, force: true });
+  await dbHandle?.close();
+  dbHandle = undefined;
 });
 
 interface DirtyFixture {

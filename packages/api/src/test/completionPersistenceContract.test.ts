@@ -1,10 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
-import { initDb, initTestDb, closeDb, getDb } from "../db/index.js";
+import { initTestDb, closeDb, getDb } from "../db/index.js";
+import { openNativeTestDb, type NativeTestDbHandle } from "./helpers/nativeTestDb.js";
 import { tasks, missions, taskEvents, taskReviewRequirements, habitats, users, organizations, teams, teamMembers } from "../db/schema/index.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as columnRepo from "../repositories/column.js";
@@ -65,13 +64,20 @@ function setup(required = false, reviewer = false) {
 }
 for (const driver of ["sqljs", "native"] as const) {
   describe(`completion persistence (${driver})`, () => {
-    let directory: string | undefined;
+    let dbHandle: NativeTestDbHandle | undefined;
     beforeEach(async () => {
       if (driver === "sqljs") await initTestDb();
-      else { directory = mkdtempSync(join(tmpdir(), "orcy-completion-contract-")); await initDb(join(directory, "test.sqlite")); }
+      else { dbHandle = await openNativeTestDb({ foreignKeys: true }); }
       resetRoundRobinCounter();
     }, 120_000);
-    afterEach(() => { closeDb(); if (directory) rmSync(directory, { recursive: true, force: true }); directory = undefined; });
+    afterEach(async () => {
+      if (dbHandle) {
+        await dbHandle.close();
+        dbHandle = undefined;
+      } else {
+        closeDb();
+      }
+    });
 
     // GROUND: PRD C4 (timing only after terminal CAS) + C2/C3 (independent evidence/effort); DESIGN §3 late-refusal RED-first correction.
     it("late finality refusal retains evidence/effort but does not stamp completion timing", () => {

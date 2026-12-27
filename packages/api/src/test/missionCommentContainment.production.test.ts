@@ -11,11 +11,9 @@
  * probe is invented here; the parent FK probe is the honest boundary probe.
  */
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import { eq, sql } from "drizzle-orm";
-import { initDb, closeDb, getDb } from "../db/index.js";
+import { getDb } from "../db/index.js";
+import { openNativeTestDb, type NativeTestDbHandle } from "./helpers/nativeTestDb.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as columnRepo from "../repositories/column.js";
 import * as missionRepo from "../repositories/mission.js";
@@ -23,7 +21,7 @@ import * as commentRepo from "../repositories/featureComment.js";
 import * as commentMentionRepo from "../repositories/featureCommentMention.js";
 import { missionComments, missionCommentMentions } from "../db/schema/index.js";
 
-let dbFile: string;
+let dbHandle: NativeTestDbHandle | undefined;
 let habitatId: string;
 let missionIdA: string;
 let missionIdB: string;
@@ -150,17 +148,16 @@ function enableFk(): void {
 }
 
 beforeEach(async () => {
-  dbFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "orcy-mcp-")), "orcy.db");
-  await initDb(dbFile);
+  dbHandle = await openNativeTestDb({ foreignKeys: true });
   habitatId = habitatRepo.createHabitat({ name: "mcp-habitat" }).id;
   missionIdA = makeMission("a");
   missionIdB = makeMission("b");
   enableFk();
 });
 
-afterEach(() => {
-  closeDb();
-  fs.rmSync(path.dirname(dbFile), { recursive: true, force: true });
+afterEach(async () => {
+  await dbHandle?.close();
+  dbHandle = undefined;
 });
 
 describe("PRODUCTION DRIVER — required Mission + typed author primitives", () => {

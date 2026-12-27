@@ -1,11 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import jwt from "jsonwebtoken";
 import type { ExternalIssue } from "@orcy/shared";
-import { closeDb, getDb, initDb } from "../db/index.js";
+import { getDb } from "../db/index.js";
+import { openNativeTestDb, type NativeTestDbHandle } from "./helpers/nativeTestDb.js";
 import { users } from "../db/schema/index.js";
 import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
 import { getJwtSecret } from "../middleware/jwt-verification.js";
@@ -22,7 +20,7 @@ import * as agentRepo from "../repositories/agent.js";
 import { syncExternalIssue } from "../services/integrations/syncService.js";
 
 let app: HttpRuntimeHandle;
-let dir: string;
+let dbHandle: NativeTestDbHandle | undefined;
 const priorEnv = Object.fromEntries(["SLACK_SIGNING_SECRET", "DISCORD_PUBLIC_KEY", "ORCY_REGISTRATION_TOKEN", "HOST"].map((key) => [key, process.env[key]]));
 function user() {
   const id = randomUUID();
@@ -59,8 +57,7 @@ beforeEach(async () => {
   process.env.DISCORD_PUBLIC_KEY = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
   process.env.ORCY_REGISTRATION_TOKEN = "admission-wire-reg-token";
   delete process.env.HOST;
-  dir = mkdtempSync(join(tmpdir(), "orcy-admission-http-"));
-  await initDb(join(dir, "http.sqlite"));
+  dbHandle = await openNativeTestDb({ foreignKeys: true });
   app = await createHttpApplication({ logger: false });
   await app.installPluginRoutes([]);
   await app.finalize();
@@ -68,8 +65,8 @@ beforeEach(async () => {
 afterEach(async () => {
   try { await app?.close(); }
   finally {
-    closeDb();
-    if (dir) rmSync(dir, { recursive: true, force: true });
+    await dbHandle?.close();
+    dbHandle = undefined;
     for (const [key, value] of Object.entries(priorEnv)) {
       if (value === undefined) delete process.env[key]; else process.env[key] = value;
     }

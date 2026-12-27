@@ -4,18 +4,16 @@
  * entry points, before attempt reservation or Habitat state changes.
  *
  * Uses the real production HTTP assembly (`createHttpApplication` + empty
- * validated plugin catalog + `finalize`) backed by a disposable native
- * SQLite file (`initDb`), authenticated JWTs, and synthetic data.
+ * validated plugin catalog + `finalize`) backed by a private native
+ * SQLite file (`openNativeTestDb`), authenticated JWTs, and synthetic data.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
 import jwt from "jsonwebtoken";
 import { eq } from "drizzle-orm";
 
-import { closeDb, getDb, initDb } from "../db/index.js";
+import { getDb } from "../db/index.js";
+import { openNativeTestDb, type NativeTestDbHandle } from "./helpers/nativeTestDb.js";
 import {
   habitats,
   importAttempts,
@@ -57,7 +55,7 @@ vi.mock("../services/importManifest/preflightImport.js", async (importOriginal) 
 const EXPORTED_AT = "2026-11-28T12:00:00.000Z";
 
 let app: HttpRuntimeHandle;
-let tempDir: string;
+let dbHandle: NativeTestDbHandle | undefined;
 
 const priorEnv = Object.fromEntries(
   ["SLACK_SIGNING_SECRET", "DISCORD_PUBLIC_KEY", "ORCY_REGISTRATION_TOKEN", "HOST"].map((k) => [
@@ -199,8 +197,7 @@ beforeEach(async () => {
   process.env.ORCY_REGISTRATION_TOKEN ??= randomBytes(16).toString("hex");
   delete process.env.HOST;
 
-  tempDir = mkdtempSync(join(tmpdir(), "orcy-legacy-import-ambig-"));
-  await initDb(join(tempDir, "orcy.sqlite"));
+  dbHandle = await openNativeTestDb({ foreignKeys: true });
   app = await createHttpApplication({ logger: false });
   await app.installPluginRoutes([]);
   await app.finalize();
@@ -211,10 +208,8 @@ afterEach(async () => {
   try {
     await app?.close();
   } finally {
-    closeDb();
-    if (tempDir) {
-      rmSync(tempDir, { recursive: true, force: true });
-    }
+    await dbHandle?.close();
+    dbHandle = undefined;
     for (const [key, value] of Object.entries(priorEnv)) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;

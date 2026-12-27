@@ -1,10 +1,8 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { eq, sql } from "drizzle-orm";
 import jwt from "jsonwebtoken";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { closeDb, getDb, initDb } from "../db/index.js";
+import { getDb } from "../db/index.js";
+import { openNativeTestDb, type NativeTestDbHandle } from "./helpers/nativeTestDb.js";
 import { columns, habitats, importAttempts, taskCreationAttempts } from "../db/schema/index.js";
 import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
 import { getJwtSecret } from "../middleware/jwt-verification.js";
@@ -24,13 +22,12 @@ const NOW = "2026-07-21T12:00:00.000Z";
 const ORIGINAL = "original-admin";
 const OTHER = "other-admin";
 let app: HttpRuntimeHandle;
-let directory: string;
+let dbHandle: NativeTestDbHandle | undefined;
 
 beforeEach(async () => {
-  directory = mkdtempSync(join(process.env.ORCY_TEST_DISPOSABLE_ROOT ?? tmpdir(), "orcy-v3-receipt-"));
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date(NOW));
-  await initDb(join(directory, "import.sqlite"));
+  dbHandle = await openNativeTestDb({ foreignKeys: true });
   app = await createHttpApplication({ logger: false });
   await app.installPluginRoutes([]);
   await app.finalize();
@@ -38,9 +35,9 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await app?.close();
-  closeDb();
+  await dbHandle?.close();
+  dbHandle = undefined;
   vi.useRealTimers();
-  rmSync(directory, { recursive: true, force: true });
 });
 
 function auth(actor: string) {

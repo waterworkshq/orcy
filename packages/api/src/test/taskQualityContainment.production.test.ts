@@ -13,11 +13,9 @@
  * item statement fault inside `createTemplate`.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import { eq, sql, getTableName } from "drizzle-orm";
-import { initDb, closeDb, getDb } from "../db/index.js";
+import { getDb } from "../db/index.js";
+import { openNativeTestDb, type NativeTestDbHandle } from "./helpers/nativeTestDb.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as columnRepo from "../repositories/column.js";
 import * as missionRepo from "../repositories/mission.js";
@@ -35,7 +33,7 @@ import { AppError } from "../errors.js";
 import { RepositoryError } from "../errors/repository.js";
 import { ATTACH_FAULT_MESSAGE, armAttachFault, disarmAttachFault, createChecklistSnapshot, ensureRequiredChecklists } from "./helpers/checklistAttachFault.js";
 
-let dbFile: string;
+let dbHandle: NativeTestDbHandle | undefined;
 let habitatId: string;
 let colA: ReturnType<typeof seed>;
 let colB: ReturnType<typeof seed>;
@@ -166,8 +164,7 @@ function armSeam(table: string, fire: () => void): void {
 }
 
 beforeEach(async () => {
-  dbFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "orcy-tqcp-")), "orcy.db");
-  await initDb(dbFile);
+  dbHandle = await openNativeTestDb({ foreignKeys: true });
   enableFk();
   habitatId = habitatRepo.createHabitat({ name: "tqcp-habitat" }).id;
   colA = seed("tqcp-a");
@@ -175,11 +172,11 @@ beforeEach(async () => {
   colASecond = createChecklistSnapshot(colA.task.id, colA.template.id).id;
 });
 
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
   armed = null;
-  closeDb();
-  fs.rmSync(path.dirname(dbFile), { recursive: true, force: true });
+  await dbHandle?.close();
+  dbHandle = undefined;
 });
 
 describe("PRODUCTION DRIVER — triple-scoped aggregate primitives", () => {

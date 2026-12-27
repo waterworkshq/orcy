@@ -26,10 +26,8 @@ import Fastify, { type FastifyInstance } from "fastify";
 import { validatorCompiler, serializerCompiler } from "fastify-type-provider-zod";
 import jwt from "jsonwebtoken";
 import { eq, sql } from "drizzle-orm";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import { initDb, closeDb, getDb } from "../db/index.js";
+import { getDb } from "../db/index.js";
+import { openNativeTestDb, type NativeTestDbHandle } from "./helpers/nativeTestDb.js";
 import { workflows, taskWorkflowGates, missionEvents, failureContexts, missions } from "../db/schema/index.js";
 import {
   buildRecoveryLinkageParticipant,
@@ -69,7 +67,7 @@ async function buildApp(): Promise<FastifyInstance> {
 }
 
 let app: FastifyInstance;
-let dbFile: string;
+let dbHandle: NativeTestDbHandle | undefined;
 let habitatId: string;
 let missionId: string;
 let taskA: string;
@@ -129,8 +127,7 @@ function installDriftSeam(afterFirstGateInsert: () => void): void {
 }
 
 beforeEach(async () => {
-  dbFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "orcy-wf-integrity-")), "orcy.db");
-  await initDb(dbFile);
+  dbHandle = await openNativeTestDb({ foreignKeys: true });
   app = await buildApp();
 
   const habitat = habitatRepo.createHabitat({ name: "Prod Habitat" });
@@ -152,8 +149,8 @@ beforeEach(async () => {
 afterEach(async () => {
   restoreSeam?.();
   await app.close();
-  closeDb();
-  fs.rmSync(path.dirname(dbFile), { recursive: true, force: true });
+  await dbHandle?.close();
+  dbHandle = undefined;
 });
 
 function attachBody(gates: Array<{ upstreamTaskKey: string; downstreamTaskKey: string }>) {
