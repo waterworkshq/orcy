@@ -17,10 +17,10 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { fork, type ChildProcess } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { initDb, getDb, closeDb } from "../db/index.js";
+import { useCompiledApi } from "./compiledApiFixture.js";
+import { openNativeTestDb, type NativeTestDbHandle } from "./helpers/nativeTestDb.js";
 import { tasks } from "../db/schema/index.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as columnRepo from "../repositories/column.js";
@@ -30,7 +30,9 @@ import * as agentRepo from "../repositories/agent.js";
 import * as taskStateMachine from "../repositories/taskStateMachine.js";
 import { eq } from "drizzle-orm";
 
-const WORKER = join(import.meta.dirname, "fixtures", "epoch-guard-race-worker.ts");
+const compiledApi = useCompiledApi();
+const WORKER = join(import.meta.dirname, "fixtures", "epoch-guard-race-worker.mjs");
+const liveWorkers: Array<{ child: ChildProcess; exited: Promise<void> }> = [];
 
 type Msg = Record<string, unknown> & { type?: string };
 
@@ -40,33 +42,55 @@ function forkWorker(args: string[]): {
   result: Promise<Msg>;
   go: () => void;
 } {
-  const child = fork(WORKER, args, {
-    execArgv: ["--import", "tsx"],
+  const child = fork(WORKER, [compiledApi.distDir, ...args], {
+    execArgv: [],
     stdio: ["pipe", "pipe", "pipe", "ipc"],
   });
+  const exited = new Promise<void>((resolve) => {
+    child.once("exit", () => resolve());
+    child.once("error", () => resolve());
+  });
+  liveWorkers.push({ child, exited });
   child.stderr?.on("data", (c: Buffer) => console.warn("[worker stderr]:", c.toString()));
   const ready = new Promise<void>((resolve, reject) => {
     const onMessage = (msg: Msg): void => {
       if (msg?.type === "READY") {
         child.off("message", onMessage);
+        child.off("exit", onExit);
         resolve();
+      } else if (msg?.type === "ERROR") {
+        child.off("message", onMessage);
+        child.off("exit", onExit);
+        reject(new Error(`worker failed before READY: ${String(msg.message)}`));
       }
     };
+    const onExit = (code: number | null): void => {
+      child.off("message", onMessage);
+      reject(new Error(`worker exited before READY (code=${code})`));
+    };
     child.on("message", onMessage);
-    child.on("exit", (code) => reject(new Error(`worker exited before READY (code=${code})`)));
+    child.on("exit", onExit);
   });
-  const result = new Promise<Msg>((resolve) => {
+  const result = new Promise<Msg>((resolve, reject) => {
     const onMessage = (msg: Msg): void => {
       if (msg?.type === "RESULT" || msg?.type === "ERROR") {
         child.off("message", onMessage);
+        child.off("exit", onExit);
         resolve(msg);
       }
     };
+    const onExit = (code: number | null): void => {
+      child.off("message", onMessage);
+      reject(new Error(`worker exited before RESULT (code=${code})`));
+    };
     child.on("message", onMessage);
+    child.on("exit", onExit);
   });
+  result.catch(() => {});
   return { child, ready, result, go: () => child.send({ type: "GO" }) };
 }
 
+let dbHandle: NativeTestDbHandle | undefined;
 let dbPath: string;
 let habitatId: string;
 let columnId: string;
@@ -119,8 +143,8 @@ function rollToE2(taskId: string): string {
 }
 
 beforeEach(async () => {
-  dbPath = join(await mkdtemp(join(tmpdir(), "epoch-race-")), "race.db");
-  await initDb(dbPath);
+  dbHandle = await openNativeTestDb({ foreignKeys: true });
+  dbPath = dbHandle.dbFile;
   const habitat = habitatRepo.createHabitat({ name: "IPC Habitat" });
   habitatId = habitat.id;
   columnId = columnRepo.createColumn({ habitatId, name: "T", order: 0, requiresClaim: false }).id;
@@ -133,8 +157,22 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  closeDb();
-  await rm(dbPath.slice(0, dbPath.lastIndexOf("/")), { recursive: true, force: true });
+  const workers = liveWorkers.splice(0);
+  for (const { child } of workers) {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+  }
+  if (workers.length > 0) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      Promise.all(workers.map(({ exited }) => exited)),
+      new Promise<void>((resolve) => { timer = setTimeout(resolve, 2_000); }),
+    ]);
+    clearTimeout(timer);
+  }
+  if (dbHandle) await dbHandle.close();
+  else closeDb();
+  dbHandle = undefined;
+  dbPath = "";
 });
 
 const MUTATIONS: Mutation[] = ["start", "submit", "fail", "release"];

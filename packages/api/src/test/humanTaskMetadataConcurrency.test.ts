@@ -36,13 +36,13 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { fork, type ChildProcess } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import jwt from "jsonwebtoken";
 import { eq, sql } from "drizzle-orm";
 import { closeDb, getDb, initDb } from "../db/index.js";
+import { useCompiledApi } from "./compiledApiFixture.js";
+import { openNativeTestDb, type NativeTestDbHandle } from "./helpers/nativeTestDb.js";
 import { missions, taskEvents, tasks, users } from "../db/schema/index.js";
 import * as orgRepo from "../repositories/organization.js";
 import * as teamRepo from "../repositories/team.js";
@@ -56,7 +56,8 @@ import { computeMetadataEditIdentityWithClient } from "../services/tasks/humanTa
 import { getJwtSecret } from "../middleware/jwt-verification.js";
 import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
 
-const WORKER = join(import.meta.dirname, "fixtures", "human-task-metadata-worker.ts");
+const compiledApi = useCompiledApi();
+const WORKER = join(import.meta.dirname, "fixtures", "human-task-metadata-worker.mjs");
 
 // ---------------------------------------------------------------------------
 // IPC harness — deadlines on every wait, cleanup on every failure path
@@ -78,16 +79,34 @@ interface WorkerMessage {
 interface Forked {
   child: ChildProcess;
   ready: Promise<void>;
+  exited: Promise<void>;
 }
 
-const liveChildren: ChildProcess[] = [];
+const liveChildren: Array<{ child: ChildProcess; exited: Promise<void> }> = [];
+
+async function stopChildren(targets: Array<{ child: ChildProcess; exited: Promise<void> }>): Promise<void> {
+  for (const { child } of targets) {
+    if (child.exitCode === null && child.signalCode === null && !child.killed) child.kill("SIGKILL");
+  }
+  if (targets.length === 0) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    Promise.all(targets.map(({ exited }) => exited)),
+    new Promise<void>((resolve) => { timer = setTimeout(resolve, 2_000); }),
+  ]);
+  clearTimeout(timer);
+}
 
 function forkWorker(label: string, argv: string[], order: string[]): Forked {
-  const child = fork(WORKER, argv, {
-    execArgv: ["--import", "tsx"],
+  const child = fork(WORKER, [compiledApi.distDir, ...argv], {
+    execArgv: [],
     stdio: ["pipe", "pipe", "pipe", "ipc"],
   });
-  liveChildren.push(child);
+  const exited = new Promise<void>((resolve) => {
+    child.once("exit", () => resolve());
+    child.once("error", () => resolve());
+  });
+  liveChildren.push({ child, exited });
   child.stderr?.on("data", (chunk: Buffer) => {
     console.warn(`[metadata-overlap worker-${label} stderr]:`, chunk.toString());
   });
@@ -126,7 +145,7 @@ function forkWorker(label: string, argv: string[], order: string[]): Forked {
     child.on("exit", onExit);
   });
   void order; // order is captured in waitFor below
-  return { child, ready };
+  return { child, ready, exited };
 }
 
 /** Waits for a worker message type with a hard IPC deadline; records arrival order. */
@@ -260,8 +279,8 @@ interface OverlapCaseOptions {
 async function overlapCase(f: Fixture, options: OverlapCaseOptions): Promise<{ result: SaverOutcome; order: string[] }> {
   closeDb(); // fork against a clean lock state; re-open post-race for assertions
   const order: string[] = [];
-  const holder = forkWorker("holder", [join(dir, "overlap.sqlite"), f.taskId, f.member], order);
-  const saver = forkWorker("saver", [join(dir, "overlap.sqlite"), f.taskId, f.member], order);
+  const holder = forkWorker("holder", [dbPath, f.taskId, f.member], order);
+  const saver = forkWorker("saver", [dbPath, f.taskId, f.member], order);
   try {
     await Promise.all([holder.ready, saver.ready]);
     const held = waitFor(holder.child, "HELD", "holder", order);
@@ -291,9 +310,7 @@ async function overlapCase(f: Fixture, options: OverlapCaseOptions): Promise<{ r
     const [msg] = await Promise.all([result, sequence]);
     return { result: msg.result!, order };
   } finally {
-    for (const w of [holder, saver]) {
-      if (w.child.exitCode === null && !w.child.killed) w.child.kill("SIGKILL");
-    }
+    await stopChildren([holder, saver]);
   }
 }
 
@@ -301,27 +318,28 @@ async function overlapCase(f: Fixture, options: OverlapCaseOptions): Promise<{ r
 // Suite lifecycle
 // ---------------------------------------------------------------------------
 
-let dir: string;
+let dbHandle: NativeTestDbHandle | undefined;
+let dbPath = "";
 let app: HttpRuntimeHandle | undefined;
 const priorEnv = Object.fromEntries(
   ["SLACK_SIGNING_SECRET", "DISCORD_PUBLIC_KEY", "ORCY_REGISTRATION_TOKEN", "HOST"].map((key) => [key, process.env[key]]),
 );
 
 beforeEach(async () => {
-  dir = mkdtempSync(join(tmpdir(), "orcy-metadata-overlap-"));
-  await initDb(join(dir, "overlap.sqlite"));
+  dbHandle = await openNativeTestDb({ foreignKeys: true });
+  dbPath = dbHandle.dbFile;
 }, 120_000);
 
 afterEach(async () => {
-  for (const child of liveChildren.splice(0)) {
-    if (child.exitCode === null && !child.killed) child.kill("SIGKILL");
-  }
+  await stopChildren(liveChildren.splice(0));
   try {
     await app?.close();
   } finally {
     app = undefined;
-    closeDb();
-    rmSync(dir, { recursive: true, force: true });
+    if (dbHandle) await dbHandle.close();
+    else closeDb();
+    dbHandle = undefined;
+    dbPath = "";
     for (const [key, value] of Object.entries(priorEnv)) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
@@ -341,7 +359,7 @@ describe("human task metadata save — real cross-process write overlap", { time
     });
     expect(order.indexOf("HELD")).toBeLessThan(order.indexOf("SAVING"));
     expect(result).toEqual({ ok: true, changed: true });
-    await initDb(join(dir, "overlap.sqlite"));
+    await initDb(dbPath);
     const task = taskRow(f.taskId);
     expect(task).toMatchObject({ title: "Saver title", version: f.expectedVersion + 1, status: "pending" });
     const events = updatedEvents(f.taskId);
@@ -358,7 +376,7 @@ describe("human task metadata save — real cross-process write overlap", { time
     });
     expect(order.indexOf("HELD")).toBeLessThan(order.indexOf("SAVING"));
     expect(result).toEqual({ ok: false, code: "VERSION_CONFLICT", currentVersion: f.expectedVersion + 1 });
-    await initDb(join(dir, "overlap.sqlite"));
+    await initDb(dbPath);
     const task = taskRow(f.taskId);
     expect(task).toMatchObject({ title: "Holder committed", version: f.expectedVersion + 1 });
     expect(updatedEvents(f.taskId)).toHaveLength(1); // the holder's write — the refused save added none
@@ -372,7 +390,7 @@ describe("human task metadata save — real cross-process write overlap", { time
     });
     expect(order.indexOf("HELD")).toBeLessThan(order.indexOf("SAVING"));
     expect(result).toEqual({ ok: false, code: "FORBIDDEN" });
-    await initDb(join(dir, "overlap.sqlite"));
+    await initDb(dbPath);
     expect(taskRow(f.taskId)).toMatchObject({ title: "Task", version: f.expectedVersion, status: "pending" });
     expect(updatedEvents(f.taskId)).toHaveLength(0);
     expect(memberRepo.getMember(f.teamId, f.member)).toBeNull(); // the revocation really committed
@@ -392,7 +410,7 @@ describe("human task metadata save — real cross-process write overlap", { time
     });
     expect(order.indexOf("HELD")).toBeLessThan(order.indexOf("SAVING"));
     expect(result).toEqual({ ok: false, code: "NOT_EDITABLE" });
-    await initDb(join(dir, "overlap.sqlite"));
+    await initDb(dbPath);
     expect(taskRow(f.taskId)).toMatchObject({ assignedAgentId: agent.id, status: "claimed" });
     expect(updatedEvents(f.taskId)).toHaveLength(0);
   });
@@ -405,7 +423,7 @@ describe("human task metadata save — real cross-process write overlap", { time
     });
     expect(order.indexOf("HELD")).toBeLessThan(order.indexOf("SAVING"));
     expect(result).toEqual({ ok: false, code: "NOT_EDITABLE" });
-    await initDb(join(dir, "overlap.sqlite"));
+    await initDb(dbPath);
     expect(getDb().select().from(missions).where(eq(missions.id, f.missionId)).get()).toMatchObject({ isArchived: true });
     expect(taskRow(f.taskId)).toMatchObject({ title: "Task", version: f.expectedVersion });
     expect(updatedEvents(f.taskId)).toHaveLength(0);
@@ -427,7 +445,7 @@ describe("human task metadata save — real cross-process write overlap", { time
     expect(order.indexOf("RESULT")).toBeLessThan(order.indexOf("RELEASED"));
     expect(meetsSqliteContentionProof(result, order)).toBe(true);
     expect(result).toEqual({ ok: false, code: "CONTENTION" });
-    await initDb(join(dir, "overlap.sqlite"));
+    await initDb(dbPath);
     expect(taskRow(f.taskId)).toMatchObject({ title: "Task", version: f.expectedVersion });
     expect(updatedEvents(f.taskId)).toHaveLength(0);
   });
@@ -445,7 +463,7 @@ describe("human task metadata save — real cross-process write overlap", { time
     });
     expect(meetsSqliteContentionProof(result, order)).toBe(true);
     expect(result).toEqual({ ok: false, code: "CONTENTION" });
-    await initDb(join(dir, "overlap.sqlite"));
+    await initDb(dbPath);
     if (label === "raw_save") {
       expect(taskRow(f.taskId)).toMatchObject({ title: "Holder committed", version: f.expectedVersion + 1 });
       expect(updatedEvents(f.taskId)).toHaveLength(1); // holder's event only — the refused saver added none
@@ -461,8 +479,8 @@ describe("human task metadata save — real cross-process write overlap", { time
     const f = setup();
     closeDb(); // same clean-lock fork protocol as overlapCase
     const order: string[] = [];
-    const holder = forkWorker("holder", [join(dir, "overlap.sqlite"), f.taskId, f.member], order);
-    const saver = forkWorker("saver", [join(dir, "overlap.sqlite"), f.taskId, f.member], order);
+    const holder = forkWorker("holder", [dbPath, f.taskId, f.member], order);
+    const saver = forkWorker("saver", [dbPath, f.taskId, f.member], order);
     try {
       await Promise.all([holder.ready, saver.ready]);
       const held = waitFor(holder.child, "HELD", "holder", order);
@@ -504,13 +522,11 @@ describe("human task metadata save — real cross-process write overlap", { time
       expect(meetsSqliteContentionProof(contention, ["HELD", "SAVING", "RELEASED"])).toBe(false); // RESULT missing
       expect(meetsSqliteContentionProof(contention, ["HELD", "SAVING", "RESULT"])).toBe(false); // RELEASED missing
       expect(meetsSqliteContentionProof(contention, [])).toBe(false); // all missing
-      await initDb(join(dir, "overlap.sqlite"));
+      await initDb(dbPath);
       expect(taskRow(f.taskId)).toMatchObject({ title: "Post-release holder committed", version: f.expectedVersion + 1 });
       expect(updatedEvents(f.taskId)).toHaveLength(1);
     } finally {
-      for (const w of [holder, saver]) {
-        if (w.child.exitCode === null && !w.child.killed) w.child.kill("SIGKILL");
-      }
+      await stopChildren([holder, saver]);
     }
   });
 
@@ -531,7 +547,7 @@ describe("human task metadata save — real cross-process write overlap", { time
     getDb().run(sql`PRAGMA busy_timeout = 300`);
 
     const order: string[] = [];
-    const holder = forkWorker("holder", [join(dir, "overlap.sqlite"), f.taskId, f.member], order);
+    const holder = forkWorker("holder", [dbPath, f.taskId, f.member], order);
     try {
       await holder.ready;
       holder.child.send({ type: "HOLD" });
@@ -561,7 +577,7 @@ describe("human task metadata save — real cross-process write overlap", { time
       expect(taskRow(f.taskId)).toMatchObject({ title: "Task", version: f.expectedVersion });
       expect(updatedEvents(f.taskId)).toHaveLength(0);
     } finally {
-      if (holder.child.exitCode === null && !holder.child.killed) holder.child.kill("SIGKILL");
+      await stopChildren([holder]);
     }
   });
 });

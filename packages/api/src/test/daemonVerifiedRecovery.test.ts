@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { fork, spawnSync, type ChildProcess } from "node:child_process";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import jwt from "jsonwebtoken";
 import Database from "better-sqlite3";
 import { sql } from "drizzle-orm";
-import { initDb, closeDb, getDb } from "../db/index.js";
+import { closeDb, getDb } from "../db/index.js";
+import { useCompiledApi } from "./compiledApiFixture.js";
+import { openNativeTestDb, type NativeTestDbHandle } from "./helpers/nativeTestDb.js";
 import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
 import { setJwtSecret } from "../middleware/jwt-verification.js";
 import * as repo from "../repositories/daemon.js";
@@ -17,7 +18,9 @@ import * as columnRepo from "../repositories/column.js";
 import * as missionRepo from "../repositories/mission.js";
 import * as taskRepo from "../repositories/task.js";
 
+const compiledApi = useCompiledApi();
 let app: HttpRuntimeHandle;
+let dbHandle: NativeTestDbHandle | undefined;
 let dir = "";
 let path = "";
 let daemonId = "";
@@ -34,7 +37,11 @@ async function startOwner(mode?: "reserve" | "start" | "register" | "external") 
   const binDir = join(dir, "bin");
   mkdirSync(binDir, { recursive: true });
   writeFileSync(join(binDir, "claude"), "#!/bin/sh\nprintf '1.0.0\\n'\n", { mode: 0o755 });
-  owner = fork(join(import.meta.dirname, "fixtures", "daemon-recovery-owner.ts"), [path, daemonId, ...(mode ? [mode] : [])], { execArgv: ["--import", "tsx"], stdio: ["ignore", "ignore", "ignore", "ipc"], env: { ...process.env, PATH: `${binDir}:/usr/bin:/bin` } });
+  owner = fork(
+    join(import.meta.dirname, "fixtures", "daemon-recovery-owner.mjs"),
+    [compiledApi.distDir, path, daemonId, ...(mode ? [mode] : [])],
+    { execArgv: [], stdio: ["ignore", "ignore", "ignore", "ipc"], env: { ...process.env, PATH: `${binDir}:/usr/bin:/bin` } },
+  );
   ownerExit = new Promise<void>((resolve) => owner!.once("exit", () => resolve()));
   const result = await new Promise<any>((resolve, reject) => {
     const timeout = setTimeout(() => reject(new Error("owner fixture timed out")), 30000);
@@ -62,9 +69,9 @@ beforeEach(async () => {
   process.env.DISCORD_PUBLIC_KEY = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
   process.env.ORCY_REGISTRATION_TOKEN = "synthetic-registration";
   delete process.env.HOST;
-  dir = mkdtempSync(join(tmpdir(), "orcy-verified-recovery-"));
-  path = join(dir, "orcy.sqlite");
-  await initDb(path);
+  dbHandle = await openNativeTestDb({ foreignKeys: true });
+  dir = dbHandle.tempDir;
+  path = dbHandle.dbFile;
   setJwtSecret(secret);
   app = await createHttpApplication({ logger: false });
   await app.installPluginRoutes([]);
@@ -75,11 +82,20 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.restoreAllMocks();
   vi.useRealTimers();
-  if (owner && owner.exitCode === null) { owner.kill("SIGKILL"); await ownerExit; }
+  if (owner && owner.exitCode === null) { owner.kill("SIGKILL"); }
+  if (ownerExit) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([ownerExit, new Promise<void>((resolve) => { timer = setTimeout(resolve, 2_000); })]);
+    clearTimeout(timer);
+  }
   owner = undefined;
+  ownerExit = undefined;
   await app?.close();
-  closeDb();
-  if (dir) rmSync(dir, { recursive: true, force: true });
+  if (dbHandle) await dbHandle.close();
+  else closeDb();
+  dbHandle = undefined;
+  dir = "";
+  path = "";
   for (const [key, value] of Object.entries(priorEnv)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
 });
 
@@ -269,7 +285,7 @@ linuxIt("does not overwrite an independent same-tick Start that races recovery",
     try { return realKill(pid, signal); }
     catch (error) {
       if (pid === ownerPid && (error as NodeJS.ErrnoException).code === "ESRCH" && startExit === undefined) {
-        const result = spawnSync(process.execPath, ["--import", "tsx", join(import.meta.dirname, "fixtures", "daemon-stop-reader.ts"), path, daemonId, "start"], { encoding: "utf8", timeout: 30000 });
+        const result = spawnSync(process.execPath, [join(import.meta.dirname, "fixtures", "daemon-stop-reader.mjs"), compiledApi.distDir, path, daemonId, "start"], { encoding: "utf8", timeout: 30000 });
         startExit = result.status;
       }
       throw error;
