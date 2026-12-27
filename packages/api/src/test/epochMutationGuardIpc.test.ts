@@ -17,10 +17,11 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { fork, type ChildProcess } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { initDb, getDb, closeDb } from "../db/index.js";
+import { useCompiledApi } from "./compiledApiFixture.js";
+import { openNativeTestDb, type NativeTestDbHandle } from "./helpers/nativeTestDb.js";
+import { buildIsolatedWorkerEnv, stopOwnedWorkers, trackWorkerExit, waitForWorkerMessage, type TrackedWorker } from "./helpers/isolatedWorker.js";
 import { tasks } from "../db/schema/index.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as columnRepo from "../repositories/column.js";
@@ -30,7 +31,9 @@ import * as agentRepo from "../repositories/agent.js";
 import * as taskStateMachine from "../repositories/taskStateMachine.js";
 import { eq } from "drizzle-orm";
 
-const WORKER = join(import.meta.dirname, "fixtures", "epoch-guard-race-worker.ts");
+const compiledApi = useCompiledApi();
+const WORKER = join(import.meta.dirname, "fixtures", "epoch-guard-race-worker.mjs");
+const liveWorkers: TrackedWorker[] = [];
 
 type Msg = Record<string, unknown> & { type?: string };
 
@@ -40,33 +43,29 @@ function forkWorker(args: string[]): {
   result: Promise<Msg>;
   go: () => void;
 } {
-  const child = fork(WORKER, args, {
-    execArgv: ["--import", "tsx"],
-    stdio: ["pipe", "pipe", "pipe", "ipc"],
+  if (!dbHandle) throw new Error("dbHandle must be initialized before forking worker");
+  const child = fork(WORKER, [compiledApi.distDir, ...args], {
+    execArgv: [],
+    stdio: ["ignore", "ignore", "pipe", "ipc"],
+    env: buildIsolatedWorkerEnv(dbHandle.tempDir, dbPath),
   });
+  liveWorkers.push(trackWorkerExit(child, "epoch-guard-race-worker"));
   child.stderr?.on("data", (c: Buffer) => console.warn("[worker stderr]:", c.toString()));
-  const ready = new Promise<void>((resolve, reject) => {
-    const onMessage = (msg: Msg): void => {
-      if (msg?.type === "READY") {
-        child.off("message", onMessage);
-        resolve();
-      }
-    };
-    child.on("message", onMessage);
-    child.on("exit", (code) => reject(new Error(`worker exited before READY (code=${code})`)));
+  const ready = waitForWorkerMessage<true>(child, "worker READY", (raw) => {
+    const msg = raw as Msg;
+    if (msg?.type === "READY") return true;
+    if (msg?.type === "ERROR") throw new Error(`worker failed before READY: ${String(msg.message)}`);
+    return undefined;
+  }).then(() => {});
+  const result = waitForWorkerMessage<Msg>(child, "worker RESULT", (raw) => {
+    const msg = raw as Msg;
+    return msg?.type === "RESULT" || msg?.type === "ERROR" ? msg : undefined;
   });
-  const result = new Promise<Msg>((resolve) => {
-    const onMessage = (msg: Msg): void => {
-      if (msg?.type === "RESULT" || msg?.type === "ERROR") {
-        child.off("message", onMessage);
-        resolve(msg);
-      }
-    };
-    child.on("message", onMessage);
-  });
+  result.catch(() => {});
   return { child, ready, result, go: () => child.send({ type: "GO" }) };
 }
 
+let dbHandle: NativeTestDbHandle | undefined;
 let dbPath: string;
 let habitatId: string;
 let columnId: string;
@@ -119,8 +118,8 @@ function rollToE2(taskId: string): string {
 }
 
 beforeEach(async () => {
-  dbPath = join(await mkdtemp(join(tmpdir(), "epoch-race-")), "race.db");
-  await initDb(dbPath);
+  dbHandle = await openNativeTestDb({ foreignKeys: true });
+  dbPath = dbHandle.dbFile;
   const habitat = habitatRepo.createHabitat({ name: "IPC Habitat" });
   habitatId = habitat.id;
   columnId = columnRepo.createColumn({ habitatId, name: "T", order: 0, requiresClaim: false }).id;
@@ -133,8 +132,21 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  closeDb();
-  await rm(dbPath.slice(0, dbPath.lastIndexOf("/")), { recursive: true, force: true });
+  const workers = liveWorkers.splice(0);
+  const tempDir = dbHandle?.tempDir;
+  let workersStopped = true;
+  let stopError: unknown;
+  try {
+    await stopOwnedWorkers(workers);
+  } catch (error) {
+    workersStopped = false;
+    stopError = new Error(`Refusing to delete ${String(tempDir)}: ${String(error)}`, { cause: error });
+  }
+  if (workersStopped && dbHandle) await dbHandle.close();
+  else closeDb();
+  dbHandle = undefined;
+  dbPath = "";
+  if (stopError) throw stopError;
 });
 
 const MUTATIONS: Mutation[] = ["start", "submit", "fail", "release"];

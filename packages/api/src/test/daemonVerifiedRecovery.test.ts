@@ -1,12 +1,14 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { fork, spawnSync, type ChildProcess } from "node:child_process";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { fork, spawnSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import jwt from "jsonwebtoken";
 import Database from "better-sqlite3";
 import { sql } from "drizzle-orm";
-import { initDb, closeDb, getDb } from "../db/index.js";
+import { closeDb, getDb } from "../db/index.js";
+import { useCompiledApi } from "./compiledApiFixture.js";
+import { openNativeTestDb, type NativeTestDbHandle } from "./helpers/nativeTestDb.js";
+import { buildIsolatedWorkerEnv, stopOwnedWorkers, trackWorkerExit, waitForWorkerMessage, type TrackedWorker } from "./helpers/isolatedWorker.js";
 import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
 import { setJwtSecret } from "../middleware/jwt-verification.js";
 import * as repo from "../repositories/daemon.js";
@@ -17,31 +19,44 @@ import * as columnRepo from "../repositories/column.js";
 import * as missionRepo from "../repositories/mission.js";
 import * as taskRepo from "../repositories/task.js";
 
+const compiledApi = useCompiledApi();
 let app: HttpRuntimeHandle;
+let dbHandle: NativeTestDbHandle | undefined;
 let dir = "";
 let path = "";
 let daemonId = "";
-let owner: ChildProcess | undefined;
-let ownerExit: Promise<void> | undefined;
+let owner: TrackedWorker | undefined;
+const liveOwners: TrackedWorker[] = [];
 const secret = "verified-recovery-synthetic-test-secret";
+const SYNTHETIC_READER_ENV = {
+  SLACK_SIGNING_SECRET: "synthetic-slack",
+  DISCORD_PUBLIC_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  ORCY_REGISTRATION_TOKEN: "synthetic-registration",
+};
 const priorEnv = Object.fromEntries(["SLACK_SIGNING_SECRET", "DISCORD_PUBLIC_KEY", "ORCY_REGISTRATION_TOKEN", "HOST"].map((key) => [key, process.env[key]]));
 const linuxIt = process.platform === "linux" ? it : it.skip;
 const token = (role: string) => `Bearer ${jwt.sign({ sub: role, username: role, role }, secret, { issuer: "orcy" })}`;
 const admin = () => ({ authorization: token("admin") });
 
 async function startOwner(mode?: "reserve" | "start" | "register" | "external") {
+  if (owner) throw new Error("owner worker is already running");
   if (!mode || mode === "register" || mode === "external") getDb().run(sql.raw("CREATE TRIGGER fail_offline BEFORE UPDATE OF status ON daemon_instances WHEN NEW.status = 'offline' BEGIN SELECT RAISE(FAIL, 'synthetic final failure'); END"));
   const binDir = join(dir, "bin");
   mkdirSync(binDir, { recursive: true });
   writeFileSync(join(binDir, "claude"), "#!/bin/sh\nprintf '1.0.0\\n'\n", { mode: 0o755 });
-  owner = fork(join(import.meta.dirname, "fixtures", "daemon-recovery-owner.ts"), [path, daemonId, ...(mode ? [mode] : [])], { execArgv: ["--import", "tsx"], stdio: ["ignore", "ignore", "ignore", "ipc"], env: { ...process.env, PATH: `${binDir}:/usr/bin:/bin` } });
-  ownerExit = new Promise<void>((resolve) => owner!.once("exit", () => resolve()));
-  const result = await new Promise<any>((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error("owner fixture timed out")), 30000);
-    owner!.once("message", (message) => { clearTimeout(timeout); resolve(message); });
-    owner!.once("error", (error) => { clearTimeout(timeout); reject(error); });
-    owner!.once("exit", (code) => { clearTimeout(timeout); reject(new Error(`owner exited early: ${code}`)); });
-  });
+  const child = fork(
+    join(import.meta.dirname, "fixtures", "daemon-recovery-owner.mjs"),
+    [compiledApi.distDir, path, daemonId, ...(mode ? [mode] : [])],
+    {
+      execArgv: [],
+      stdio: ["ignore", "ignore", "ignore", "ipc"],
+      env: buildIsolatedWorkerEnv(dir, path, { path: `${binDir}:/usr/bin:/bin` }),
+    },
+  );
+  const tracked = trackWorkerExit(child, "daemon-recovery-owner");
+  liveOwners.push(tracked);
+  owner = tracked;
+  const result = await waitForWorkerMessage<any>(child, "owner fixture", (msg) => msg);
   if (!mode || mode === "register") {
     expect(result).toEqual({ type: "ready", daemonId: expect.any(String) });
     daemonId = result.daemonId;
@@ -51,7 +66,27 @@ async function startOwner(mode?: "reserve" | "start" | "register" | "external") 
   }
   if (!mode || mode === "register" || mode === "external") getDb().run(sql.raw("DROP TRIGGER fail_offline"));
 }
-async function exitOwner() { owner!.send("exit"); await ownerExit; owner = undefined; }
+async function exitOwner() {
+  const current = owner;
+  if (!current) throw new Error("no owner worker to exit");
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    current.child.send("exit");
+    await Promise.race([
+      current.exited,
+      new Promise<never>((_, reject) => {
+        timeout = setTimeout(() => reject(new Error("owner did not exit after exit message")), 10_000);
+      }),
+    ]);
+    owner = undefined;
+  } catch (error) {
+    await stopOwnedWorkers([current]);
+    owner = undefined;
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
 async function detail() { return (await app.inject({ method: "GET", url: `/api/daemons/${daemonId}`, headers: admin() })).json().daemon; }
 async function recover(expectedIntent: string, headers = admin()) {
   return app.inject({ method: "POST", url: `/api/daemons/${daemonId}/recover`, headers, payload: { expectedIntent } });
@@ -62,9 +97,9 @@ beforeEach(async () => {
   process.env.DISCORD_PUBLIC_KEY = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
   process.env.ORCY_REGISTRATION_TOKEN = "synthetic-registration";
   delete process.env.HOST;
-  dir = mkdtempSync(join(tmpdir(), "orcy-verified-recovery-"));
-  path = join(dir, "orcy.sqlite");
-  await initDb(path);
+  dbHandle = await openNativeTestDb({ foreignKeys: true });
+  dir = dbHandle.tempDir;
+  path = dbHandle.dbFile;
   setJwtSecret(secret);
   app = await createHttpApplication({ logger: false });
   await app.installPluginRoutes([]);
@@ -75,12 +110,28 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.restoreAllMocks();
   vi.useRealTimers();
-  if (owner && owner.exitCode === null) { owner.kill("SIGKILL"); await ownerExit; }
-  owner = undefined;
-  await app?.close();
-  closeDb();
-  if (dir) rmSync(dir, { recursive: true, force: true });
-  for (const [key, value] of Object.entries(priorEnv)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+  const owners = liveOwners.splice(0);
+  let ownerStopped = true;
+  let stopError: unknown;
+  try {
+    await stopOwnedWorkers(owners);
+  } catch (error) {
+    ownerStopped = false;
+    stopError = new Error(`Refusing to delete ${dir}: ${String(error)}`, { cause: error });
+  } finally {
+    owner = undefined;
+  }
+  try {
+    await app?.close();
+  } finally {
+    if (ownerStopped && dbHandle) await dbHandle.close();
+    else closeDb();
+    dbHandle = undefined;
+    dir = "";
+    path = "";
+    for (const [key, value] of Object.entries(priorEnv)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+  }
+  if (stopError) throw stopError;
 });
 
 linuxIt("refuses a live owner and accepts a terminated owner with no active sessions", async () => {
@@ -91,8 +142,8 @@ linuxIt("refuses a live owner and accepts a terminated owner with no active sess
   expect(before.stopIntentRef).toEqual(expect.any(String));
   const intent = repo.getDaemonById(daemonId)!.stopIntent!;
   const witness = JSON.parse(Buffer.from(intent.slice("owner-v1:".length), "base64url").toString("utf8"));
-  expect(witness).toMatchObject({ pid: owner!.pid, nonce: before.stopIntentRef });
-  expect(process.kill(owner!.pid!, 0)).toBe(true);
+  expect(witness).toMatchObject({ pid: owner!.child.pid, nonce: before.stopIntentRef });
+  expect(process.kill(owner!.child.pid!, 0)).toBe(true);
   expect((await app.inject({ method: "POST", url: `/api/daemons/${daemonId}/recover`, payload: { expectedIntent: before.stopIntentRef } })).statusCode).toBe(401);
   expect((await recover(before.stopIntentRef, { authorization: token("viewer") })).statusCode).toBe(403);
   expect((await recover(before.stopIntentRef, { authorization: token("editor") })).statusCode).toBe(403);
@@ -141,7 +192,7 @@ linuxIt("refuses when owner visibility or namespace is ambiguous", async () => {
   await startOwner();
   const before = await detail();
   const intent = repo.getDaemonById(daemonId)!.stopIntent!;
-  const ownerPid = owner!.pid!;
+  const ownerPid = owner!.child.pid!;
   await exitOwner();
   const realKill = process.kill.bind(process);
   const kill = vi.spyOn(process, "kill").mockImplementation(((pid: number, signal?: NodeJS.Signals | number) => {
@@ -168,7 +219,7 @@ linuxIt.each(["heartbeat", "intent"] as const)("does not overwrite a newer same-
   await startOwner();
   const before = await detail();
   const old = repo.getDaemonById(daemonId)!;
-  const ownerPid = owner!.pid!;
+  const ownerPid = owner!.child.pid!;
   await exitOwner();
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date(old.lastHeartbeatAt!));
@@ -229,7 +280,7 @@ linuxIt("does not recover an older intent after an independent Start", async () 
 linuxIt("rechecks a newly committed active session inside the recovery transaction", async () => {
   await startOwner();
   const before = await detail();
-  const ownerPid = owner!.pid!;
+  const ownerPid = owner!.child.pid!;
   await exitOwner();
   const agent = agentRepo.createAgent({ name: "late", type: "claude-code", domain: "fullstack", capabilities: [] });
   const habitat = habitatRepo.createHabitat({ name: "late" });
@@ -259,7 +310,7 @@ linuxIt("does not overwrite an independent same-tick Start that races recovery",
   await startOwner();
   const before = await detail();
   const old = repo.getDaemonById(daemonId)!;
-  const ownerPid = owner!.pid!;
+  const ownerPid = owner!.child.pid!;
   await exitOwner();
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date(old.lastHeartbeatAt!));
@@ -269,7 +320,16 @@ linuxIt("does not overwrite an independent same-tick Start that races recovery",
     try { return realKill(pid, signal); }
     catch (error) {
       if (pid === ownerPid && (error as NodeJS.ErrnoException).code === "ESRCH" && startExit === undefined) {
-        const result = spawnSync(process.execPath, ["--import", "tsx", join(import.meta.dirname, "fixtures", "daemon-stop-reader.ts"), path, daemonId, "start"], { encoding: "utf8", timeout: 30000 });
+        const result = spawnSync(
+          process.execPath,
+          [join(import.meta.dirname, "fixtures", "daemon-stop-reader.mjs"), compiledApi.distDir, path, daemonId, "start"],
+          {
+            encoding: "utf8",
+            timeout: 30000,
+            killSignal: "SIGKILL",
+            env: buildIsolatedWorkerEnv(dir, path, { extra: SYNTHETIC_READER_ENV }),
+          },
+        );
         startExit = result.status;
       }
       throw error;
@@ -323,7 +383,7 @@ it("creates an ownerless intent on unsupported platforms and keeps it unrecovera
 linuxIt("refuses a contradictory absent-PID signal while the owner is visible in proc", async () => {
   await startOwner();
   const before = await detail();
-  const ownerPid = owner!.pid!;
+  const ownerPid = owner!.child.pid!;
   const realKill = process.kill.bind(process);
   const kill = vi.spyOn(process, "kill").mockImplementation(((pid: number, signal?: NodeJS.Signals | number) => {
     if (pid === ownerPid && signal === 0) throw Object.assign(new Error("contradictory"), { code: "ESRCH" });
