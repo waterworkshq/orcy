@@ -38,26 +38,18 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  ui-probe:
-    name: ui-probe (${{ matrix.label }})
+  ui-vm-pair:
+    name: ui-vm-pair (${{ matrix.label }})
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
         include:
-          - label: "default 1"
-            test: pnpm --filter @orcy/ui test
-          - label: "default 2"
-            test: pnpm --filter @orcy/ui test
-          - label: "default 3"
-            test: pnpm --filter @orcy/ui test
-          - label: "w4 1"
-            test: pnpm --filter @orcy/ui exec vitest run --passWithNoTests --maxWorkers=4
-          - label: "w4 2"
-            test: pnpm --filter @orcy/ui exec vitest run --passWithNoTests --maxWorkers=4
-          - label: "w4 3"
-            test: pnpm --filter @orcy/ui exec vitest run --passWithNoTests --maxWorkers=4
+          - label: "1"
+          - label: "2"
+          - label: "3"
+          - label: "4"
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -98,10 +90,10 @@ jobs:
 
       - name: Build what this leg's tests load
         run: pnpm --filter @orcy/shared build
-      - name: Print CPU context
-        run: node -e 'const os=require("node:os"); console.log("availableParallelism=" + os.availableParallelism() + " cpus=" + os.cpus().length)'
-      - name: Run probe tests
-        run: ${{ matrix.test }}
+
+      - name: Run VM-paired A/B probe
+        timeout-minutes: 22
+        run: python3 scripts/_tmp_ui_vm_pair_probe.py "${{ matrix.label }}"
 
   typecheck:
     name: Typecheck (all packages)
