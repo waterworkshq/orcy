@@ -291,7 +291,7 @@ function renderWithProviders(
 
 describe("MissionDetailPage", () => {
   beforeEach(() => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    // Date-only pin: a fake clock advancing with real time adds ~20 ms per timer step.
     vi.setSystemTime(new Date("2024-06-15T14:30:00Z"));
     mockCommentsList.mockResolvedValue({ comments: [], total: 0 });
     mockMissionLinks.mockResolvedValue({ externalLinks: [] });
@@ -947,7 +947,7 @@ describe("MissionDetailPage", () => {
 
 describe("MissionDetailPage integration", () => {
   beforeEach(() => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    // Date-only pin: a fake clock advancing with real time adds ~20 ms per timer step.
     vi.setSystemTime(new Date("2024-06-15T14:30:00Z"));
     mockCommentsList.mockResolvedValue({ comments: [], total: 0 });
     mockMissionLinks.mockResolvedValue({ externalLinks: [] });
