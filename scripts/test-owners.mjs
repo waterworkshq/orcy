@@ -135,6 +135,25 @@ function readValueAt(lines, i, rhs) {
   return r ? { ...r, end: i } : null;
 }
 
+function braceDepths(text) {
+  const out = Array.from({ length: text.length });
+  let d = 0, q = null;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]; out[i] = d;
+    if (q) { if (c === q && text[i - 1] !== "\\") q = null; continue; }
+    if (c === '"' || c === "'" || c === "`") { q = c; continue; }
+    if (c === "{") d++; else if (c === "}") d--;
+  }
+  return out;
+}
+
+function vitestFieldMatches(text) {
+  const depths = braceDepths(`{${text}`);
+  return [...text.matchAll(/\b(include|exclude|environment|root|dir|projects)\s*:\s*/g)]
+    .filter((m) => depths[m.index + 1] === 1)
+    .map((m) => ({ key: m[1], rhs: text.slice(m.index + m[0].length) }));
+}
+
 function readVitestConfig(source) {
   const lines = source.split("\n");
   const out = { include: V_INC, exclude: V_EXC, environment: "node", ok: true, unknown: [] };
@@ -151,23 +170,24 @@ function readVitestConfig(source) {
   const start = lines.findIndex((l) => /\btest\s*:\s*\{/.test(stripComment(l)));
   if (start === -1) { if (/\btest\s*:/.test(source)) fail("test block not in `test: {` shape"); return out; }
   const afterOpen = stripComment(lines[start]).replace(/^.*?\btest\s*:\s*\{/, "{");
-  const scalarRe = /\b(include|exclude|environment|root|dir|projects)\s*:\s*/g;
-  if (braceDelta(afterOpen) === 0) {
-    for (const m of afterOpen.matchAll(scalarRe)) field(m[1], afterOpen.slice(m.index + m[0].length), start);
-    return out;
-  }
-  for (const m of afterOpen.matchAll(scalarRe)) field(m[1], afterOpen.slice(m.index + m[0].length), start);
-  let depth = braceDelta(afterOpen);
-  for (let i = start + 1; i < lines.length && depth > 0; i++) {
-    const clean = stripComment(lines[i]);
-    const m = depth === 1 && /^\s*(include|exclude|environment|root|dir|projects)\s*:\s*(.*)$/.exec(clean);
-    if (m) {
-      const end = field(m[1], m[2], i);
+  const applyLine = (text, i) => {
+    let end = i;
+    for (const f of vitestFieldMatches(text)) end = Math.max(end, field(f.key, f.rhs, i));
+    return end;
+  };
+  const afterBody = afterOpen.replace(/^\{\s*/, "");
+  if (braceDelta(afterOpen) === 0) { applyLine(afterBody, start); return out; }
+  const endOpen = applyLine(afterBody, start);
+  let depth = 0;
+  for (let k = start; k <= endOpen; k++) depth += braceDelta(lines[k]);
+  for (let i = endOpen + 1; i < lines.length && depth > 0; i++) {
+    if (depth === 1) {
+      const end = applyLine(stripComment(lines[i]), i);
       for (let k = i; k <= end; k++) depth += braceDelta(lines[k]);
       i = end;
       continue;
     }
-    depth += braceDelta(clean);
+    depth += braceDelta(lines[i]);
   }
   return out;
 }
@@ -187,8 +207,10 @@ function readPlaywrightConfig(source, configRel) {
       const r = readValueAt(lines, i, rhs);
       if (r && !r.append) { out[m[1]] = r.items; if (r.end !== i) { i = r.end; break; } } else fail(m[1]);
     }
-    const a = /^\s*config\.(testMatch|testIgnore)\s*=\s*(.+);\s*$/.exec(lines[i]);
-    if (a) { const r = readList(a[2], `config.${a[1]}`); if (r) out[a[1]] = r.append ? [...out[a[1]], ...r.items] : r.items; else fail(a[1]); }
+    const a = /^\s*config\.(testMatch|testIgnore)\s*=\s*(.+);\s*$/.exec(clean);
+    if (a) { const r = readList(a[2], `config.${a[1]}`); if (r) out[a[1]] = r.append ? [...out[a[1]], ...r.items] : r.items; else fail(a[1]); continue; }
+    const badA = /config\.(testMatch|testIgnore|testDir)\b\s*(?:=(?![=>])|\.push\s*\()/.exec(clean);
+    if (badA) fail(badA[1]);
   }
   return out;
 }
@@ -248,8 +270,16 @@ function parsePnpm(words) {
   return script ? { filters, recursive, script, extra: words.slice(runForm ? i + 2 : i + 1) } : null;
 }
 
-const runnerKind = (w) => (w[0] === "vitest" && (w[1] === "run" || w.includes("--run")) ? "vitest"
-  : w[0] === "playwright" && w[1] === "test" ? "playwright" : w[0] === "node" && w.includes("--test") ? "node" : null);
+const runnerKind = (w) => {
+  if (w[0] === "vitest" && (w[1] === "run" || w.includes("--run"))) return "vitest";
+  if (w[0] === "playwright" && w[1] === "test") return "playwright";
+  if (w[0] === "node") {
+    const tIdx = w.indexOf("--test");
+    const scriptIdx = w.findIndex((t, i) => i > 0 && !t.startsWith("-"));
+    if (tIdx > 0 && (scriptIdx === -1 || tIdx < scriptIdx)) return "node";
+  }
+  return null;
+};
 
 const isTestSegment = (seg) => {
   const w = seg.split(/\s+/);
@@ -287,6 +317,49 @@ function parseVitest(argv) {
     }
     bad(`unmodeled vitest flag '${flag}'`);
     if (inline === undefined && a[i + 1] && !a[i + 1].startsWith("-")) i++;
+  }
+  return out;
+}
+
+function parsePlaywrightArgs(argv) {
+  const a = argv[0] === "test" ? argv.slice(1) : argv;
+  const out = { config: null, filters: [], bad: null };
+  const bad = (m) => { if (!out.bad) out.bad = m; };
+  for (let i = 0; i < a.length; i++) {
+    const t = a[i];
+    if (t === "--") { out.filters.push(...a.slice(i + 1)); break; }
+    if (t === "--passWithNoTests") continue;
+    if (!t.startsWith("-")) { out.filters.push(t); continue; }
+    const eq = t.indexOf("=");
+    const flag = eq === -1 ? t : t.slice(0, eq);
+    const inline = eq === -1 ? undefined : t.slice(eq + 1);
+    if (flag === "--config" || flag === "-c") {
+      const val = inline !== undefined ? inline : a[++i];
+      if (typeof val !== "string" || !val || val.startsWith("-")) bad(`missing value for ${flag}`);
+      else out.config = val;
+      continue;
+    }
+    bad(`unmodeled playwright flag '${flag}'`);
+    if (inline === undefined && a[i + 1] && !a[i + 1].startsWith("-")) i++;
+  }
+  return out;
+}
+
+function parseNodeTestArgs(argv) {
+  const a = argv[0] === "--test" ? argv.slice(1) : argv;
+  const out = { patterns: [], bad: null };
+  const bad = (m) => { if (!out.bad) out.bad = m; };
+  for (let i = 0; i < a.length; i++) {
+    const t = a[i];
+    if (t === "--") { out.patterns.push(...a.slice(i + 1)); break; }
+    if (t.startsWith("-")) {
+      const flag = t.includes("=") ? t.slice(0, t.indexOf("=")) : t;
+      bad(`unmodeled node --test flag '${flag}'`);
+      if (!t.includes("=") && a[i + 1] && !a[i + 1].startsWith("-")) i++;
+      continue;
+    }
+    if (t.endsWith("/")) { bad(`node --test directory argument '${t}' outside subset`); continue; }
+    out.patterns.push(t);
   }
   return out;
 }
@@ -353,6 +426,7 @@ function gitSnapshot(repoRoot, sha) {
   const files = [];
   const allPaths = new Set();
   const symlinkPaths = new Set();
+  const symlinkDirs = [];
   const seedUnknowns = [];
   const fetchList = [];
   for (const rec of String(ls.stdout).split("\0").filter(Boolean)) {
@@ -365,6 +439,10 @@ function gitSnapshot(repoRoot, sha) {
     if (mode === "120000") {
       symlinkPaths.add(rel);
       if (isSelectorInput(rel) || isCandidatePath(rel)) { files.push(rel); seedUnknowns.push({ source: rel, reason: "symlink entry (mode 120000) not followed" }); }
+      else if (rel === ".github" || rel.startsWith(".github/") || rel === "packages" || rel.startsWith("packages/") || rel === "scripts" || rel.startsWith("scripts/")) {
+        symlinkDirs.push(rel);
+        seedUnknowns.push({ source: rel, reason: "symlink path under selector/package root not followed (possible subtree)" });
+      }
       continue;
     }
     if (type !== "blob" || (mode !== "100644" && mode !== "100755")) {
@@ -392,33 +470,36 @@ function gitSnapshot(repoRoot, sha) {
       accepted.push(item);
     }
     if (accepted.length) {
+      const oids = [...new Set(accepted.map((i) => i.oid))];
       const r = spawnSync("git", [...GIT_FLAGS, "cat-file", "--batch"], {
-        cwd: repoRoot, input: Buffer.from(`${accepted.map((i) => i.oid).join("\n")}\n`, "utf8"),
-        maxBuffer: total + accepted.length * 128 + 4096, timeout: 30_000, killSignal: "SIGKILL", env: GIT_ENV,
+        cwd: repoRoot, input: Buffer.from(`${oids.join("\n")}\n`, "utf8"),
+        maxBuffer: total + oids.length * 128 + 4096, timeout: 30_000, killSignal: "SIGKILL", env: GIT_ENV,
       });
       if (r.status !== 0 || r.error || !Buffer.isBuffer(r.stdout)) throw new Error(`git cat-file --batch failed: ${r.error?.message ?? r.stderr?.toString("utf8").slice(0, 200) ?? `status ${r.status}`}`);
       const buf = r.stdout;
+      const byOid = new Map();
       let off = 0;
-      for (const item of accepted) {
+      for (const oid of oids) {
         const nl = buf.indexOf(10, off);
         if (nl === -1) throw new Error("truncated git cat-file --batch output");
         const parts = buf.subarray(off, nl).toString("utf8").split(" ");
         off = nl + 1;
         const size = Number(parts[2]);
-        if (parts[0] !== item.oid || parts[1] !== "blob" || size !== item.size || size < 0 || off + size >= buf.length || buf[off + size] !== 10) {
-          throw new Error(`unexpected git cat-file --batch record for ${item.oid}`);
+        if (parts[0] !== oid || parts[1] !== "blob" || !Number.isInteger(size) || size < 0 || size > MAX_SELECTOR_BYTES || off + size >= buf.length || buf[off + size] !== 10) {
+          throw new Error(`unexpected git cat-file --batch record for ${oid}`);
         }
-        mirror.write(item.rel, buf.subarray(off, off + size));
+        byOid.set(oid, buf.subarray(off, off + size));
         off += size + 1;
       }
       if (off !== buf.length) throw new Error("trailing bytes in git cat-file --batch output");
+      for (const item of accepted) mirror.write(item.rel, byOid.get(item.oid));
     }
     writeMigrationMarkers(mirror, allPaths, symlinkPaths);
   } catch (e) {
     try { mirror.cleanup(); } catch { /* keep original error */ }
     throw e;
   }
-  return { kind: "git", root: mirror.tmp, sha, files: files.sort(), allPaths, symlinkPaths, seedUnknowns, walkIncomplete: false, cleanup: mirror.cleanup };
+  return { kind: "git", root: mirror.tmp, sha, files: files.sort(), allPaths, symlinkPaths, symlinkDirs, seedUnknowns, walkIncomplete: false, cleanup: mirror.cleanup };
 }
 
 /** Worktree snapshot via lstat walk (no link following) into a confined regular-file mirror. */
@@ -430,6 +511,8 @@ function worktreeSnapshot(rootDirAbs) {
   const allPaths = new Set();
   const symlinkPaths = new Set();
   const seedUnknowns = [];
+  const symlinkDirs = [];
+  let totalSelBytes = 0;
   let walkIncomplete = false;
   const walk = (dir, relDir) => {
     let names;
@@ -453,6 +536,9 @@ function worktreeSnapshot(rootDirAbs) {
         if (isSelectorInput(rel) || isCandidatePath(rel)) {
           files.push(rel);
           seedUnknowns.push({ source: rel, reason: "symlink input/candidate not followed" });
+        } else if (rel === ".github" || rel.startsWith(".github/") || rel === "packages" || rel.startsWith("packages/") || rel === "scripts" || rel.startsWith("scripts/")) {
+          symlinkDirs.push(rel);
+          seedUnknowns.push({ source: rel, reason: "symlink path under selector/package root not followed (possible subtree)" });
         }
         continue;
       }
@@ -472,6 +558,8 @@ function worktreeSnapshot(rootDirAbs) {
           const fst = fs.fstatSync(fd);
           if (!fst.isFile()) throw new Error("not a regular file");
           if (fst.size > MAX_SELECTOR_BYTES) throw new Error(`exceeds ${MAX_SELECTOR_BYTES} byte bound`);
+          if (totalSelBytes + fst.size > MAX_BATCH_BYTES) throw new Error(`exceeds ${MAX_BATCH_BYTES} batch byte budget`);
+          totalSelBytes += fst.size;
           buf = fs.readFileSync(fd);
         } finally { fs.closeSync(fd); }
         mirror.write(rel, buf);
@@ -487,7 +575,7 @@ function worktreeSnapshot(rootDirAbs) {
     try { mirror.cleanup(); } catch { /* keep original error */ }
     throw e;
   }
-  return { kind: "worktree", root: mirror.tmp, sha: null, files: files.sort(), allPaths, symlinkPaths, seedUnknowns, walkIncomplete, cleanup: mirror.cleanup };
+  return { kind: "worktree", root: mirror.tmp, sha: null, files: files.sort(), allPaths, symlinkPaths, symlinkDirs, seedUnknowns, walkIncomplete, cleanup: mirror.cleanup };
 }
 
 // --- Matrix and step `if` subset ---
@@ -533,8 +621,13 @@ function stepIf(cond, ctx) {
 }
 
 function hasTestPotential(run) {
-  return typeof run === "string" && (run.includes("matrix.test") || run.includes("migration_excludes") || run.split("\n").flatMap((l) => l.split("&&")).some((s) => isTestSegment(s.trim())));
+  if (typeof run !== "string") return false;
+  if (run.includes("matrix.test")) return true;
+  if (run.split("\n").some((l) => l.split("&&").some((s) => isTestSegment(s.trim())))) return true;
+  return /\bvitest\b|\bplaywright\s+test\b|\bnode\s+--test\b/.test(run) || /(?:^|[\s;|])(?:corepack\s+)?pnpm\b[^;&|\n]*\s(?:run\s+)?(?:test(?::[\w:-]*)?|e2e[\w:-]*)(?=\s|$)/.test(run);
 }
+
+const stepsOf = (j) => (Array.isArray(j?.steps) ? j.steps : []);
 
 const needsListOf = (j) => (Array.isArray(j?.needs) ? j.needs : j?.needs ? [j.needs] : []);
 
@@ -555,8 +648,9 @@ function mainTriggerStatus(on, ev) {
   const b = cfg.branches;
   if (b === undefined) return ev === "push" && cfg.tags !== undefined ? "skip" : keys.length === 0 ? "allow" : "unknown";
   if (!Array.isArray(b) || !b.every((s) => typeof s === "string")) return "unknown";
-  if (b.includes("main")) return "allow";
-  return b.some((s) => /[*?[\]]/.test(s)) ? "unknown" : "skip";
+  if (b.some((s) => s.includes("!") || s.includes("\\"))) return "unknown"; // negation or escaped selectors can exclude main even alongside literal 'main'
+  if (b.includes("main")) return "allow"; // only positive patterns remain after negation check: union entries cannot exclude 'main'
+  return b.some((s) => /[*?[\]{}()!+@\\]/.test(s)) ? "unknown" : "skip";
 }
 
 // --- Snapshot model ---
@@ -565,7 +659,7 @@ function buildModel(snap) {
   const root = snap.root;
   const unknowns = [...snap.seedUnknowns];
   const addUnknown = (source, reason) => unknowns.push({ source, reason });
-  const allFiles = snap.files.filter((f) => !f.includes("/node_modules/") && !f.startsWith("node_modules/"));
+  const allFiles = snap.files.filter((f) => !f.split("/").slice(0, -1).some((d) => SKIP_DIRS.has(d)));
   const candidates = new Set(allFiles.filter(isCandidatePath));
 
   const pkgDirSet = new Set();
@@ -629,10 +723,14 @@ function buildModel(snap) {
       if (p.recursive) return [...manifests.values()].filter((m) => m.dirRel !== "");
       return [manifests.get(cwd) ?? manifests.get("")].filter(Boolean);
     }
+    if (p.filters.some((f) => f.includes("...") || /[*?{}]/.test(f))) {
+      addUnknown("pnpm --filter", `dependency/glob filter outside exact package subset: ${p.filters.join(" ")}`);
+      return [];
+    }
     const neg = p.filters.filter((f) => f.startsWith("!")).map((f) => f.slice(1));
     const found = new Map();
     for (const f of p.filters.filter((x) => !x.startsWith("!"))) {
-      const clean = f.replace(/\.\.\.$/, "").replace(/^\.\//, "");
+      const clean = f.replace(/^\.\//, "");
       const m = byName.get(clean) ?? manifests.get(clean);
       if (m && m.dirRel !== "") found.set(m.dirRel, m); else addUnknown("pnpm --filter", `unsupported filter '${f}'`);
     }
@@ -643,11 +741,11 @@ function buildModel(snap) {
   const selectedByFile = new Map();
   const ciHitsByFile = new Map();
   const uncertainCi = new Set();
-  const uncertainDirs = [];
+  const uncertainDirs = [...snap.symlinkDirs];
   const dangling = new Map();
   const coveredPw = new Set();
   const vitestDirs = new Set();
-  for (const [configRel, c] of playwrightConfigs) {
+  for (const [configRel, c] of [...vitestConfigs, ...playwrightConfigs]) {
     if (!c.ok) { const d = path.posix.dirname(configRel); uncertainDirs.push(d === "." ? "" : d); }
   }
 
@@ -687,14 +785,10 @@ function buildModel(snap) {
       const fl = [p.serial ? "--fileParallelism=false serial files" : "", p.workers1 ? "--maxWorkers=1 single worker" : ""].filter(Boolean);
       if (dedicatedReason && fl.length) dedicatedReason = `dedicated script '${script}' (${fl.join(", ")})`;
     } else if (runner === "playwright") {
-      const args = argv[0] === "test" ? argv.slice(1) : [...argv];
-      let configArg = null;
-      const filters = [];
-      for (let i = 0; i < args.length; i++) {
-        if (args[i] === "-c" || args[i] === "--config") configArg = args[++i] ?? null;
-        else if (args[i].startsWith("--config=")) configArg = args[i].slice(9);
-        else if (!args[i].startsWith("-")) filters.push(args[i]);
-      }
+      const p = parsePlaywrightArgs(argv);
+      const configArg = p.config;
+      const filters = p.filters;
+      if (p.bad) { addUnknown(origin, p.bad); unknownSel = true; if (ci) uncertainDirs.push(pkgDir); }
       const configRel = configArg !== null ? relJoin(pkgDir, configArg) : defaultConfigIn(P_NAMES, playwrightConfigs, pkgDir);
       if (configRel && !ci) coveredPw.add(configRel);
       const cfg = configRel ? playwrightConfigs.get(configRel) : null;
@@ -703,10 +797,11 @@ function buildModel(snap) {
       explicitTarget = filters.length > 0 && filters.every((q) => /\.(?:test|spec)\./.test(q) && !/[*?{}[\]]/.test(q));
       groupKey = `p|${pkgDir}|${configRel}|${filters.join(",")}`;
     } else {
-      const patterns = argv.slice(argv.indexOf("--test") + 1).filter((t) => !t.startsWith("-"));
-      const eff = patterns.length ? patterns : ["**/*.test.mjs"];
+      const p = parseNodeTestArgs(argv);
+      if (p.bad) { addUnknown(origin, p.bad); unknownSel = true; if (ci) uncertainDirs.push(pkgDir); }
+      const eff = p.patterns.length ? p.patterns : ["**/*.test.mjs"];
       selected = new Set(allFiles.filter((f) => isUnder(pkgDir, f) && eff.some((g) => path.matchesGlob(pkgDir ? f.slice(pkgDir.length + 1) : f, g))));
-      groupKey = `n|${pkgDir}|${patterns.join(",")}`;
+      groupKey = `n|${pkgDir}|${p.patterns.join(",")}`;
     }
 
     const groupType = script === "test" ? "test" : script ? "script" : "exec";
@@ -724,24 +819,36 @@ function buildModel(snap) {
     }
   }
 
-  function noteCiUnknown(source, reason, text = "") {
+  function noteCiUnknown(source, reason, text = "", pkgDirFallback = "") {
     addUnknown(source, reason);
+    const str = String(text);
+    if (str.includes("matrix.test")) { uncertainDirs.push(""); return; }
     const pos = new Set(), neg = new Set();
-    let sawFilter = false;
-    for (const m of String(text).matchAll(/(?:--filter|-F)(?:=|\s+)['"]?([^\s'"]+)/g)) {
+    let sawFilter = false, unresolved = false;
+    const recursive = /(?:^|\s)(?:-r|--recursive)(?=\s|$)/.test(str);
+    for (const m of str.matchAll(/(?:--filter|-F)(?:=|\s+)['"]?([^\s'"]+)/g)) {
       sawFilter = true;
-      const negated = m[1].startsWith("!");
-      const clean = (negated ? m[1].slice(1) : m[1]).replace(/\.\.\.$/, "").replace(/^\.\//, "");
+      const raw = m[1];
+      const negated = raw.startsWith("!");
+      const clean = (negated ? raw.slice(1) : raw).replace(/^\.\//, "");
+      if (clean.includes("...") || /[*?{}]/.test(clean)) { unresolved = true; continue; }
       const mp = byName.get(clean) ?? manifests.get(clean);
       if (mp) (negated ? neg : pos).add(mp.dirRel);
+      else unresolved = true;
+    }
+    if (unresolved) {
+      const pool = new Set(manifests.keys());
+      if (!recursive) pool.add("");
+      for (const d of pool) if ((!recursive || d !== "") && !neg.has(d)) uncertainDirs.push(d);
+      return;
     }
     if (pos.size) uncertainDirs.push(...pos);
-    else if (sawFilter) uncertainDirs.push(...[...manifests.keys()].filter((d) => d !== "" && !neg.has(d)));
-    else uncertainDirs.push("");
+    else if (sawFilter) uncertainDirs.push(...[...manifests.keys()].filter((d) => !neg.has(d)));
+    else uncertainDirs.push(pkgDirFallback || "");
   }
 
   function runLine(line, ctx) {
-    const failLine = (reason) => { if (ctx.ci) noteCiUnknown(ctx.origin, reason, line); else addUnknown(ctx.origin, reason); };
+    const failLine = (reason) => { if (ctx.ci) noteCiUnknown(ctx.origin, reason, line, ctx.pkgDir); else addUnknown(ctx.origin, reason); };
     if (ctx.depth > 6) { failLine("script recursion depth > 6"); return; }
     if (/['"`]/.test(line)) { failLine(`quoted shell syntax in test command not modeled: ${line.slice(0, 60)}`); return; }
     const w = line.split(/\s+/).filter(Boolean);
@@ -751,9 +858,10 @@ function buildModel(snap) {
       return;
     }
     const p = parsePnpm(w);
-    if (!p) { if (ctx.ci) noteCiUnknown(ctx.origin, `unmodeled pnpm test command: ${line.slice(0, 80)}`, line); return; }
+    if (!p) { if (ctx.ci) noteCiUnknown(ctx.origin, `unmodeled pnpm test command: ${line.slice(0, 80)}`, line, ctx.pkgDir); return; }
+    if (!p.exec && p.extra.includes("--")) { failLine("ambiguous pnpm '--' argument forwarding in test command outside subset"); return; }
     const targets = targetPkgs(p, ctx.pkgDir);
-    if (ctx.ci && !targets.length) { noteCiUnknown(ctx.origin, "no resolvable target packages for CI command", line); return; }
+    if (ctx.ci && !targets.length) { noteCiUnknown(ctx.origin, "no resolvable target packages for CI command", line, ctx.pkgDir); return; }
     for (const t of targets) {
       if (p.exec) { runLine(p.exec.join(" "), { ...ctx, pkgDir: t.dirRel, script: null, extra: [], depth: ctx.depth + 1 }); continue; }
       const st = t.scripts[p.script];
@@ -793,6 +901,7 @@ function buildModel(snap) {
       if (raw === null || (raw.trim() !== "" && (!wf || typeof wf !== "object"))) workflowUnknown = true;
       continue;
     }
+    if (typeof wf.jobs !== "object" || Array.isArray(wf.jobs)) { addUnknown(wfRel, "workflow jobs must be a mapping (outside subset)"); continue; }
     const events = pushEvents(wf.on);
     if (!events.length) continue;
     const tStates = events.map((ev) => mainTriggerStatus(wf.on, ev));
@@ -801,14 +910,16 @@ function buildModel(snap) {
     if (triggerUnknown) addUnknown(wfRel, "trigger paths/paths-ignore/branches filter outside literal main subset");
     for (const [jobId, job] of Object.entries(wf.jobs)) {
       if (!job || typeof job !== "object") continue;
+      if (job.steps !== undefined && job.steps !== null && !Array.isArray(job.steps)) addUnknown(`${wfRel}#${jobId}`, "job.steps is not an array (outside subset)");
+      const jSteps = stepsOf(job);
       const legs = expandMatrix(job.strategy?.matrix, `${wfRel}#${jobId}`, unknowns);
-      const jobHasTest = (job.steps ?? []).some((s) => s && hasTestPotential(s.run));
+      const jobHasTest = jSteps.some((s) => s && hasTestPotential(s.run));
       if (job.strategy?.matrix && !legs.length && jobHasTest) {
-        noteCiUnknown(`${wfRel}#${jobId}`, `job matrix outside subset for job '${jobId}'`, (job.steps ?? []).map((s) => s?.run ?? "").join("\n"));
+        noteCiUnknown(`${wfRel}#${jobId}`, `job matrix outside subset for job '${jobId}'`, jSteps.filter((s) => s && hasTestPotential(s.run)).map((s) => s.run).join("\n"));
         continue;
       }
       const agg = Object.values(wf.jobs).find((j) => j && typeof j === "object" && needsListOf(j).includes(jobId) && typeof j.name === "string" && !j.name.includes("${{"));
-      const setupNode = (job.steps ?? []).find((s) => s?.with?.["node-version"] !== undefined);
+      const setupNode = jSteps.find((s) => s?.with?.["node-version"] !== undefined);
       legs.forEach((ctx, legIndex) => {
         const jobCond = stepIf(job.if, ctx);
         if (jobCond === "skip") return; // disabled job leg never runs on CI
@@ -818,14 +929,17 @@ function buildModel(snap) {
         const ciBase = { legName, nodeVersion, jobLegKey: `${wfRel}::${jobId}::${legIndex}`, aggregateCheckName: agg ? renderMx(agg.name, ctx) : null, isWorkspacePartLeg: legName.startsWith("workspace-part (") };
         const jobIfUnknown = jobHasTest && jobCond === "unknown";
         if (jobIfUnknown) addUnknown(`${wfRel}#${legName}`, `job if outside subset: ${String(job.if)}`);
-        (job.steps ?? []).forEach((step, stepIdx) => {
-          if (!step || typeof step.run !== "string" || stepIf(step.if, ctx) === "skip") return;
-          const run = renderMx(step.run, ctx);
-          const mxSub = (seg) => seg.replace(/"?\$\{migration_excludes\[@\]\}"?/g, migration.excludeArgs.join(" "));
-          const lines = run.split("\n").flatMap((l) => l.split("&&").map((s) => s.trim())).map((seg) => (seg.includes("migration_excludes") ? mxSub(seg) : seg)).filter((seg) => isTestSegment(seg));
-          if (!lines.length) return;
+        jSteps.forEach((step, stepIdx) => {
+          if (!step || typeof step !== "object" || typeof step.run !== "string" || stepIf(step.if, ctx) === "skip") return;
           const stepName = renderMx(step.name ?? `step#${stepIdx}`, ctx);
           const origin = `${wfRel} job '${legName}' step '${stepName}'`;
+          const run = renderMx(step.run, ctx);
+          const rawLines = run.split("\n");
+          if (rawLines.some((l) => l.trimEnd().endsWith("\\")) && rawLines.some((l) => hasTestPotential(l.trim()))) {
+            noteCiUnknown(origin, "shell line continuation (\\) in CI test run not modeled", run);
+            return;
+          }
+          const mxSub = (seg) => seg.replace(/"?\$\{migration_excludes\[@\]\}"?/g, migration.excludeArgs.join(" "));
           const hasMx = run.includes("migration_excludes");
           const canonicalMx = hasMx && run.includes("production-migration-files.mjs --exclude-lines") && migration.ok;
           const cond = stepIf(step.if, ctx);
@@ -834,7 +948,17 @@ function buildModel(snap) {
           if (cond === "unknown") addUnknown(`${wfRel}#${legName}`, `step if outside subset: ${String(step.if)}`);
           if (hasMx && !canonicalMx) addUnknown(`${wfRel}#${legName}`, "migration_excludes not derived from production-migration-files.mjs");
           if (exprUnknown) addUnknown(`${wfRel}#${legName}`, "non-matrix GitHub expression in test command");
-          for (const line of lines) runLine(line, { pkgDir: "", script: null, origin, ci: { ...ciBase, stepName, selectionUnknown: shellUnknown }, extra: [], depth: 0 });
+          for (const rawSeg of rawLines.flatMap((l) => l.split("&&"))) {
+            const seg0 = rawSeg.trim();
+            if (!seg0) continue;
+            const seg = seg0.includes("migration_excludes") ? mxSub(seg0) : seg0;
+            if (!hasTestPotential(seg)) continue;
+            const w0 = seg.split(/\s+/)[0] ?? "";
+            if (/[|;<>]/.test(seg)) { noteCiUnknown(origin, "unsupported shell operator in CI test segment", seg); continue; }
+            if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w0) || w0 === "env") { noteCiUnknown(origin, "env prefix assignment in CI test command not modeled", seg); continue; }
+            if (!isTestSegment(seg)) { noteCiUnknown(origin, "test-potential CI segment outside supported command subset", seg); continue; }
+            runLine(seg, { pkgDir: "", script: null, origin, ci: { ...ciBase, stepName, selectionUnknown: shellUnknown }, extra: [], depth: 0 });
+          }
         });
       });
     }
@@ -848,8 +972,10 @@ function buildModel(snap) {
 
   // Reuse workspace-gate on a synthetic green listing of this tree's legs
   const lintWf = parsedWfs.get(".github/workflows/lint-and-tests.yml");
-  const gateRuns = Boolean(lintWf?.jobs && Object.values(lintWf.jobs).some((j) => (j?.steps ?? []).some((s) => typeof s?.run === "string" && s.run.includes("scripts/workspace-gate.mjs"))));
+  const gateRuns = Boolean(lintWf?.jobs && Object.values(lintWf.jobs).some((j) => stepsOf(j).some((s) => typeof s?.run === "string" && s.run.includes("scripts/workspace-gate.mjs"))));
   let wg = { applicable: false, ok: null, problems: [], reason: "lint-and-tests.yml does not invoke scripts/workspace-gate.mjs in this tree" };
+  const lintEv = lintWf ? pushEvents(lintWf.on) : [];
+  const lintSt = lintEv.map((ev) => mainTriggerStatus(lintWf.on, ev));
   if (gateRuns) {
     const synth = [];
     const wgErrors = [];
@@ -864,7 +990,7 @@ function buildModel(snap) {
         const legOk = jobCond === "allow";
         synth.push({
           name: renderMx(job.name ?? jobId, ctx), status: "completed", conclusion: legOk ? "success" : "skipped",
-          steps: (job.steps ?? []).filter((s) => stepIf(s?.if, ctx) !== "skip").map((s) => ({ name: renderMx(s?.name ?? "", ctx), conclusion: stepIf(s?.if, ctx) === "allow" ? "success" : "skipped" })),
+          steps: stepsOf(job).filter((s) => stepIf(s?.if, ctx) !== "skip").map((s) => ({ name: renderMx(s?.name ?? "", ctx), conclusion: stepIf(s?.if, ctx) === "allow" ? "success" : "skipped" })),
         });
       }
     }
@@ -874,9 +1000,14 @@ function buildModel(snap) {
       catch (e) { wg = { applicable: true, ok: false, problems: [`workspace-gate error: ${e.message}`] }; }
     }
   }
+  const mainTrigger = !gateRuns ? "not-applicable" : lintSt.includes("allow") ? "runs" : lintSt.length === 0 || !lintSt.includes("unknown") ? "does-not-run" : "uncertain";
+  wg = {
+    ...wg, scope: "structural-leg-check", runsOnMainStatus: mainTrigger,
+    runsOnMain: mainTrigger === "runs" ? true : mainTrigger === "does-not-run" ? false : null,
+    note: "ok/problems check only static leg coverage, names and gate structure — not proof the gate ran or that it runs on main CI",
+  };
 
-  const pkgUnknownV = new Set([...vitestConfigs.values()].filter((c) => !c.ok).map((c) => c.pkgDir));
-  return { workflows: parsedWfs, manifests, pkgDirs, badPkgDirs: [...badPkgDirs], workflowUnknown: workflowUnknown || snap.walkIncomplete, uncertainDirs, symlinkPaths: snap.symlinkPaths, unknowns, migration, candidates, discoveredByFile, selectedByFile, ciHitsByFile, uncertainCi, pkgUnknownV, workspaceGate: wg, vitestConfigs, playwrightConfigs, dangling };
+  return { workflows: parsedWfs, manifests, pkgDirs, badPkgDirs: [...badPkgDirs], workflowUnknown: workflowUnknown || snap.walkIncomplete, uncertainDirs, symlinkPaths: snap.symlinkPaths, unknowns, migration, candidates, discoveredByFile, selectedByFile, ciHitsByFile, uncertainCi, workspaceGate: wg, vitestConfigs, playwrightConfigs, dangling };
 }
 
 // --- Per-snapshot reconciliation and overlap classification ---
@@ -909,7 +1040,7 @@ function buildSnapshotReport(model) {
         const vb = ciNodeVersions(gl[j]);
         const A = gl[i][0];
         const B = gl[j][0];
-        if (va.size && vb.size && [...va].every((v) => !vb.has(v))) overlaps.expected.push(`'${A.commandText}' and '${B.commandText}' on disjoint Node versions`);
+        if (va.size === gl[i].length && vb.size === gl[j].length && va.size > 0 && [...va].every((v) => !vb.has(v))) overlaps.expected.push(`'${A.commandText}' and '${B.commandText}' on disjoint Node versions`);
         else if (isIntentionalProofHit(A) !== isIntentionalProofHit(B)) overlaps.expected.push(`also selected by targeted proof step '${(isIntentionalProofHit(A) ? A : B).ci.stepName}'`);
         else overlaps.unexpected.push(`selected by distinct CI commands '${A.label}' and '${B.label}' at overlapping runtimes`);
       }
@@ -917,12 +1048,13 @@ function buildSnapshotReport(model) {
 
     const scriptSels = sels.filter((s) => s.script);
     const configSels = sels.filter((s) => s.kind === "local-config");
-    const isUncertain = model.symlinkPaths.has(rel) || model.workflowUnknown || model.uncertainCi.has(rel) ||
-      model.uncertainDirs.some((d) => d === "" || isUnder(d, rel)) || model.badPkgDirs.some((d) => d === "" || isUnder(d, rel)) || model.pkgUnknownV.has(pkgDir);
+    const isUncertain = model.workflowUnknown || model.uncertainCi.has(rel) ||
+      model.uncertainDirs.some((d) => d === "" || isUnder(d, rel)) || model.badPkgDirs.some((d) => d === "" || isUnder(d, rel));
 
     let category = "ci";
     let optInReason = null;
-    if (!normalCiOwners.length) {
+    if (model.symlinkPaths.has(rel)) category = "unknown";
+    else if (!normalCiOwners.length) {
       const ded = scriptSels.length > 0 && scriptSels.every((s) => s.dedicatedReason) && configSels.length === 0;
       const cfgOnly = scriptSels.length === 0 && configSels.length > 0;
       if (isUncertain) category = "unknown";
@@ -986,8 +1118,8 @@ function selectorSummary(model) {
   for (const [rel, wf] of model.workflows) {
     if (!wf || typeof wf !== "object") { out[`workflow ${rel}`] = "UNREADABLE_OR_NON_OBJECT"; continue; }
     out[`${rel} on`] = JSON.stringify(wf.on ?? null);
-    for (const [jobId, j] of Object.entries(wf.jobs ?? {})) {
-      const steps = (j?.steps ?? []).filter((s) => s && (hasTestPotential(s.run) || s.run?.includes?.("migration_excludes") || (typeof s.if === "string" && /matrix\.[A-Za-z0-9_-]+/.test(s.if)))).map((s) => [s.name ?? null, s.if ?? null, s.run ?? null]);
+    for (const [jobId, j] of (wf.jobs && typeof wf.jobs === "object" && !Array.isArray(wf.jobs) ? Object.entries(wf.jobs) : [])) {
+      const steps = stepsOf(j).filter((s) => s && (hasTestPotential(s.run) || s.with?.["node-version"] !== undefined || s.run?.includes?.("migration_excludes") || (typeof s.if === "string" && /matrix\.[A-Za-z0-9_-]+/.test(s.if)))).map((s) => [s.name ?? null, s.if ?? null, s.run ?? null, s.with?.["node-version"] ?? null]);
       if (steps.length || j?.strategy?.matrix || j?.if) out[`${rel} job ${jobId}`] = JSON.stringify({ name: j?.name ?? null, if: j?.if ?? null, matrix: j?.strategy?.matrix ?? null, steps });
     }
   }
@@ -1030,6 +1162,8 @@ export function reconcile(options = {}) {
     cleanups.push(() => headSnap.cleanup());
     const headModel = buildModel(headSnap);
     const headReport = buildSnapshotReport(headModel);
+    let headShaCache = headSnap.sha ?? null;
+    const resolveHeadSha = () => headShaCache ?? (headShaCache = resolveCommitSha(rootDir, "HEAD", "HEAD"));
     let comparison = null;
     let transitions;
     let newFindings;
@@ -1044,7 +1178,7 @@ export function reconcile(options = {}) {
       else {
         try {
           const baseSha = resolveCommitSha(rootDir, options.base, "--base");
-          const headSha = headSnap.sha ?? resolveCommitSha(rootDir, "HEAD", "HEAD");
+          const headSha = resolveHeadSha();
           const mb = runGit(rootDir, ["merge-base", "--", baseSha, headSha]);
           const mbOut = String(mb.stdout).trim();
           if (mb.status === 0 && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(mbOut.split("\n")[0])) mergeBase = mbOut.split("\n")[0];
@@ -1069,10 +1203,11 @@ export function reconcile(options = {}) {
           .map((k) => `${k} ${a[k] === undefined ? "added" : b[k] === undefined ? "removed" : "changed"}`);
         comparison = {
           status: diff.ok ? "ok" : "unknown", baseRef: options.base, mergeBase,
-          headSha: headSnap.sha ?? resolveCommitSha(rootDir, "HEAD", "HEAD"),
+          headSha: resolveHeadSha(),
           shallowRepository: shallow, reason: diff.ok ? null : diff.error, transitionsComplete: diff.ok, selectorChanges, baseSummary: baseReport.summary,
         };
 
+        if (diff.ok) {
         const bMap = new Map(baseReport.files.map((f) => [f.path, f]));
         const hMap = new Map(headReport.files.map((f) => [f.path, f]));
         const toOld = new Map();
@@ -1102,6 +1237,7 @@ export function reconcile(options = {}) {
         allHeadFindings = [...headReport.findings, ...lostCiOwner];
         const baseKeys = new Set(baseReport.findings.map(findingKey));
         newFindings = allHeadFindings.filter((f) => !baseKeys.has(findingKey(f)));
+        }
       }
     }
 
@@ -1153,7 +1289,7 @@ export function formatHuman(report) {
     `summary: ${s.totalCandidates} candidates — ci: ${s.ci}, opt-in: ${s.optIn}, unowned: ${s.unowned} (${s.zeroOwnerFiles} zero-owner), unknown: ${s.unknown}; unexpected-overlap files: ${s.unexpectedOverlapFiles}; findings: ${s.findings}${s.newFindings !== undefined ? ` (new vs base: ${s.newFindings})` : ""}`,
     "discovery != selection != execution != case coverage (execution not observed here; skips / --passWithNoTests never imply execution).",
     `migration selector: ${report.migrationSelector.ok ? `ok (${report.migrationSelector.files.length} files)` : `ERROR/UNKNOWN — ${report.migrationSelector.error}`}`,
-    `workspace-gate: ${report.workspaceGate.applicable === false ? `n/a (${report.workspaceGate.reason})` : report.workspaceGate.ok ? "ok" : `PROBLEMS: ${report.workspaceGate.problems.join("; ")}`}`,
+    `workspace-gate: ${report.workspaceGate.applicable === false ? `n/a (${report.workspaceGate.reason})` : `${report.workspaceGate.ok ? "ok" : `PROBLEMS: ${report.workspaceGate.problems.join("; ")}`} — structural leg check only; main-branch trigger: ${report.workspaceGate.runsOnMainStatus}`}`,
   ];
   if (report.unknowns?.length) {
     lines.push(`Selector unknowns (${report.unknowns.length} — audit incomplete in these areas, not clean):`);
