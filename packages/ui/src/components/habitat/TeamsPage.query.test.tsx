@@ -2,62 +2,9 @@ import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
-import { onlineManager, timeoutManager } from '@tanstack/react-query';
+import { onlineManager } from '@tanstack/react-query';
 import App from '../../App.js';
-
-/** Matches TanStack Query's default first retry delay (`Math.min(1000 * 2 ** 0, 30000)`). */
-const QUERY_RETRY_DELAY_MS = 1000;
-
-/**
- * Capture at most one armed TanStack Query 1 s retry sleep on `timeoutManager`
- * while keeping global timers, `QueryCache`, and `notifyManager` untouched.
- * Call `arm()` only when the intended failure is returned/rejected; the first
- * captured 1 s timer immediately disarms so unrelated or concurrent delays
- * always delegate straight through.
- */
-function captureQueryRetryTimers() {
-  let armed = false;
-  let nextId = -1;
-  let pending: { callback: (_: void) => void; id: number; cancelled: boolean } | null = null;
-  const originalSetTimeout = timeoutManager.setTimeout.bind(timeoutManager);
-  const originalClearTimeout = timeoutManager.clearTimeout.bind(timeoutManager);
-  const setSpy = vi.spyOn(timeoutManager, 'setTimeout').mockImplementation((callback, delay) => {
-    if (!armed || delay !== QUERY_RETRY_DELAY_MS) return originalSetTimeout(callback, delay);
-    armed = false;
-    pending = { callback, id: nextId--, cancelled: false };
-    return pending.id;
-  });
-  const clearSpy = vi.spyOn(timeoutManager, 'clearTimeout').mockImplementation((timeoutId) => {
-    if (pending && pending.id === timeoutId) { pending.cancelled = true; return; }
-    originalClearTimeout(timeoutId);
-  });
-  return {
-    arm: () => { armed = true; },
-    releaseNext: async (beforeRelease: () => void) => {
-      await waitFor(() => expect(pending).not.toBeNull());
-      const entry = pending!;
-      pending = null;
-      expect(armed).toBe(false);
-      expect(entry.cancelled).toBe(false);
-      beforeRelease();
-      entry.callback(undefined);
-    },
-    restore: (assertDrained = false) => {
-      const leftover = pending;
-      const stillArmed = armed;
-      pending = null;
-      armed = false;
-      clearSpy.mockRestore();
-      setSpy.mockRestore();
-      if (assertDrained) {
-        expect(stillArmed).toBe(false);
-        expect(leftover).toBeNull();
-      } else if (leftover) {
-        leftover.cancelled = true;
-      }
-    },
-  };
-}
+import { captureQueryRetryTimers } from '../../test/queryRetryTimers.js';
 
 function makeToken(username: string): string {
   const header = btoa(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
