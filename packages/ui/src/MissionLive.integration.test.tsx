@@ -8,6 +8,8 @@ import { MissionDetailPage } from "./pages/MissionDetailPage.js";
 import { useMissionDetails } from "./lib/useHabitatData.js";
 import { queryKeys } from "./lib/queryKeys.js";
 import { SessionStateProvider, useAccountSession } from "./lib/sessionState.js";
+import { captureQueryRetryTimers } from "./test/queryRetryTimers.js";
+import { reconnectControlledStream } from "./test/sseReconnectStub.js";
 
 class Stream {
   static instances: Stream[] = [];
@@ -250,59 +252,87 @@ it("keeps the Mission stream through a transient details failure and heals on a 
   let fail = false;
   let title = task.title;
   let failures = 0;
-  vi.stubGlobal("EventSource", Stream);
-  vi.stubGlobal("fetch", vi.fn(async (input: string) => {
-    const path = new URL(input, "http://localhost").pathname;
-    if (path === "/api/missions/m1/details" && fail) {
-      failures++;
-      return { ok: false, status: 503, headers: new Headers(), json: async () => ({ error: "Unavailable" }) };
-    }
-    const body = path === "/api/auth/stream-token" ? { token: "stream" }
-      : path === "/api/missions/m1/details" ? { mission, tasks: [{ ...task, title }], events: [], progress: { completed: 0, total: 1, percentage: 0, byStatus: {} }, dependencies: { dependsOn: [], blocks: [] } }
-      : path === "/api/agents" ? { agents: [] } : {};
-    return { ok: true, status: 200, headers: new Headers(), json: async () => body };
-  }));
-  localStorage.setItem("orcy_token", "synthetic");
-  history.replaceState({}, "", "/missions/m1");
-  render(<App />);
-  await screen.findAllByText("Before update");
-  await waitFor(() => expect(Stream.instances).toHaveLength(1));
-  const stream = Stream.instances[0];
-  fail = true;
-  act(() => stream.message({ type: "task.updated", data: task }));
-  await waitFor(() => expect(failures).toBe(2), { timeout: 4000 });
-  await waitFor(() => expect(screen.getAllByText("Before update").length).toBeGreaterThan(0));
-  expect(stream.close).not.toHaveBeenCalled();
-  fail = false;
-  title = "Recovered task";
-  act(() => stream.message({ type: "task.updated", data: { ...task, title } }));
-  expect(await screen.findAllByText("Recovered task")).not.toHaveLength(0);
+  const retries = captureQueryRetryTimers();
+  let completed = false;
+  try {
+    vi.stubGlobal("EventSource", Stream);
+    vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+      const path = new URL(input, "http://localhost").pathname;
+      if (path === "/api/missions/m1/details" && fail) {
+        failures++;
+        if (failures === 1) retries.arm();
+        return { ok: false, status: 503, headers: new Headers(), json: async () => ({ error: "Unavailable" }) };
+      }
+      const body = path === "/api/auth/stream-token" ? { token: "stream" }
+        : path === "/api/missions/m1/details" ? { mission, tasks: [{ ...task, title }], events: [], progress: { completed: 0, total: 1, percentage: 0, byStatus: {} }, dependencies: { dependsOn: [], blocks: [] } }
+        : path === "/api/agents" ? { agents: [] } : {};
+      return { ok: true, status: 200, headers: new Headers(), json: async () => body };
+    }));
+    localStorage.setItem("orcy_token", "synthetic");
+    history.replaceState({}, "", "/missions/m1");
+    render(<App />);
+    await screen.findAllByText("Before update");
+    await waitFor(() => expect(Stream.instances).toHaveLength(1));
+    const stream = Stream.instances[0];
+    fail = true;
+    act(() => stream.message({ type: "task.updated", data: task }));
+    await retries.releaseNext(() => {
+      expect(failures).toBe(1);
+      expect(screen.getAllByText("Before update").length).toBeGreaterThan(0);
+      expect(stream.close).not.toHaveBeenCalled();
+    });
+    await waitFor(() => expect(failures).toBe(2), { timeout: 4000 });
+    await waitFor(() => expect(screen.getAllByText("Before update").length).toBeGreaterThan(0));
+    expect(stream.close).not.toHaveBeenCalled();
+    fail = false;
+    title = "Recovered task";
+    act(() => stream.message({ type: "task.updated", data: { ...task, title } }));
+    expect(await screen.findAllByText("Recovered task")).not.toHaveLength(0);
+    completed = true;
+  } finally {
+    retries.restore(completed);
+  }
 });
 
 it.each([401, 403, 404])("retires previously displayed Mission data after a %i response", async (status) => {
   let denied = false;
-  vi.stubGlobal("EventSource", Stream);
-  vi.stubGlobal("fetch", vi.fn(async (input: string) => {
-    const path = new URL(input, "http://localhost").pathname;
-    if (path === "/api/missions/m1/details" && denied) {
-      return { ok: false, status, headers: new Headers(), json: async () => ({ error: "Denied" }) };
-    }
-    const body = path === "/api/auth/stream-token" ? { token: "stream" }
-      : path === "/api/missions/m1/details" ? { mission, tasks: [task], events: [], progress: { completed: 0, total: 1, percentage: 0, byStatus: {} }, dependencies: { dependsOn: [], blocks: [] } }
-      : path === "/api/agents" ? { agents: [] } : {};
-    return { ok: true, status: 200, headers: new Headers(), json: async () => body };
-  }));
-  localStorage.setItem("orcy_token", "synthetic");
-  history.replaceState({}, "", "/missions/m1");
-  render(<App />);
-  await screen.findAllByText("Before update");
-  await waitFor(() => expect(Stream.instances).toHaveLength(1));
-  const stream = Stream.instances[0];
-  denied = true;
-  act(() => stream.message({ type: "task.updated", data: task }));
-  await screen.findByText(status === 404 ? "Mission not found" : "Failed to load mission", {}, { timeout: 4000 });
-  expect(screen.queryAllByText("Before update")).toHaveLength(0);
-  await waitFor(() => expect(stream.close).toHaveBeenCalled());
+  let deniedAttempts = 0;
+  const retries = captureQueryRetryTimers();
+  let completed = false;
+  try {
+    vi.stubGlobal("EventSource", Stream);
+    vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+      const path = new URL(input, "http://localhost").pathname;
+      if (path === "/api/missions/m1/details" && denied) {
+        deniedAttempts++;
+        if (deniedAttempts === 1) retries.arm();
+        return { ok: false, status, headers: new Headers(), json: async () => ({ error: "Denied" }) };
+      }
+      const body = path === "/api/auth/stream-token" ? { token: "stream" }
+        : path === "/api/missions/m1/details" ? { mission, tasks: [task], events: [], progress: { completed: 0, total: 1, percentage: 0, byStatus: {} }, dependencies: { dependsOn: [], blocks: [] } }
+        : path === "/api/agents" ? { agents: [] } : {};
+      return { ok: true, status: 200, headers: new Headers(), json: async () => body };
+    }));
+    localStorage.setItem("orcy_token", "synthetic");
+    history.replaceState({}, "", "/missions/m1");
+    render(<App />);
+    await screen.findAllByText("Before update");
+    await waitFor(() => expect(Stream.instances).toHaveLength(1));
+    const stream = Stream.instances[0];
+    denied = true;
+    act(() => stream.message({ type: "task.updated", data: task }));
+    await retries.releaseNext(() => {
+      expect(deniedAttempts).toBe(1);
+      expect(screen.getAllByText("Before update").length).toBeGreaterThan(0);
+      expect(stream.close).not.toHaveBeenCalled();
+    });
+    await screen.findByText(status === 404 ? "Mission not found" : "Failed to load mission", {}, { timeout: 4000 });
+    expect(screen.queryAllByText("Before update")).toHaveLength(0);
+    await waitFor(() => expect(stream.close).toHaveBeenCalled());
+    completed = true;
+  } finally {
+    retries.restore(completed);
+  }
 });
 
 it("reconciles Mission changes made while its stream is disconnected", async () => {
@@ -323,10 +353,11 @@ it("reconciles Mission changes made while its stream is disconnected", async () 
   const first = Stream.instances[0];
   act(() => first.emit("open"));
   await waitFor(() => expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes("/missions/m1/details")).length).toBe(2));
-  act(() => first.emit("error"));
-  title = "Changed during disconnect";
-  await waitFor(() => expect(Stream.instances).toHaveLength(2), { timeout: 2500 });
-  act(() => Stream.instances[1].emit("open"));
+  await reconnectControlledStream(Stream.instances, {
+    duringGap: () => {
+      title = "Changed during disconnect";
+    },
+  });
   expect(await screen.findAllByText("Changed during disconnect")).not.toHaveLength(0);
 });
 
