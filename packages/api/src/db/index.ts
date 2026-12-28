@@ -7,7 +7,7 @@ import { createHash } from "crypto";
 import { setDriver } from "./dialect-helpers.js";
 import bcrypt from "bcryptjs";
 import { v4 as uuidv4 } from "uuid";
-import { seedGlobalTemplates } from "../repositories/template.js";
+import { seedGlobalTemplates } from "./seedGlobalTemplates.js";
 import { sql } from "drizzle-orm";
 import { logger } from "../lib/logger.js";
 import { runStagedProductionMigrations, type DeferredEnforcement } from "./stagedMigrations.js";
@@ -357,7 +357,7 @@ export async function initDb(dbPath?: string) {
   if (process.env.NODE_ENV !== "production") {
     await seedDefaultUser();
   }
-  seedGlobalTemplates();
+  seedGlobalTemplates(getDb());
 
   return _drizzleDb;
 }
@@ -435,7 +435,7 @@ export async function initTestDb() {
   testSqlite.run("PRAGMA foreign_keys = OFF");
 
   await seedDefaultUser();
-  seedGlobalTemplates();
+  seedGlobalTemplates(getDb());
 
   _snapshot = testSqlite.export();
   return _drizzleDb;
