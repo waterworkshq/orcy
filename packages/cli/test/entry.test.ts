@@ -1,10 +1,11 @@
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createServer, type Server } from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { SKILL_CATEGORIES } from "@orcy/shared";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { assertBuiltCliReady } from "./cliBuildReady.js";
 
 describe("built CLI entry", () => {
   let home: string;
@@ -13,10 +14,7 @@ describe("built CLI entry", () => {
   const requests: Array<{ method: string | undefined; url: string | undefined; body: unknown }> = [];
 
   beforeAll(async () => {
-    execFileSync("corepack", ["pnpm", "--filter", "@orcy/cli...", "build"], {
-      cwd: resolve(import.meta.dirname, "../../.."),
-      stdio: "inherit",
-    });
+    assertBuiltCliReady();
     home = mkdtempSync(join(tmpdir(), "orcy-cli-entry-"));
     server = createServer((req, res) => {
       let body = "";

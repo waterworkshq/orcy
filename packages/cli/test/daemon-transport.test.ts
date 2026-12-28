@@ -7,8 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "vitest";
+import { assertBuiltCliReady } from "./cliBuildReady.js";
 
-const repo = fileURLToPath(new URL("../../..", import.meta.url));
 const cli = fileURLToPath(new URL("../dist/index.js", import.meta.url));
 const preload = fileURLToPath(new URL("./fixtures/daemon-transport.mjs", import.meta.url));
 const registrationToken = "fixture-registration-secret";
@@ -52,7 +52,7 @@ async function bind(server: ReturnType<typeof createHttpServer> | ReturnType<typ
 }
 
 beforeAll(async () => {
-  execFileSync("corepack", ["pnpm", "--filter", "@orcy/cli...", "build"], { cwd: repo, stdio: "inherit" });
+  assertBuiltCliReady();
   root = mkdtempSync(join(tmpdir(), "orcy-daemon-transport-"));
   const key = join(root, "key.pem");
   cert = join(root, "cert.pem");

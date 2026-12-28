@@ -30,7 +30,8 @@ function makeRepo() {
       'mkdir -p "packages/$name/dist" && echo built > "packages/$name/dist/index.js" || exit 1',
       'if [ "$name" = "shared" ]; then',
       '  mkdir -p "packages/$name/dist/types" || exit 1',
-      '  touch "packages/$name/dist/index.d.ts" "packages/$name/dist/types/index.js" "packages/$name/dist/types/index.d.ts"',
+      '  echo built > "packages/$name/dist/types/index.js" || exit 1',
+      '  touch "packages/$name/dist/index.d.ts" "packages/$name/dist/types/index.d.ts"',
       'fi',
       'if [ "$name" = "cli" ]; then',
       '  mkdir -p "packages/$name/dist/commands" || exit 1',
@@ -108,6 +109,46 @@ test("builds only the packages whose dist entry is absent, in the given order", 
 test("builds nothing when every dist entry already exists", () => {
   inRepo((root) => {
     markBuilt(root, "shared");
+    withFakeCorepack(root, () => ensureWorkspaceBuild(root, "shared"));
+    assert.deepEqual(buildsRequested(root), []);
+  });
+});
+
+test("a cold build followed by a warm check requests the shared build once", () => {
+  inRepo((root) => {
+    const source = join(root, "packages/shared/src");
+    mkdirSync(source, { recursive: true });
+    writeFileSync(join(source, "index.ts"), "export {};\n");
+    withFakeCorepack(root, () => {
+      ensureWorkspaceBuild(root, "shared");
+      ensureWorkspaceBuild(root, "shared");
+    });
+    assert.deepEqual(buildsRequested(root), [SHARED_BUILD(root)]);
+  });
+});
+
+test("rebuilds a package whose required JS entry is empty", () => {
+  for (const name of ["shared", "installer"]) {
+    inRepo((root) => {
+      markBuilt(root, name);
+      writeFileSync(join(root, "packages", name, "dist", "index.js"), "");
+      withFakeCorepack(root, () => ensureWorkspaceBuild(root, name));
+      assert.deepEqual(buildsRequested(root), [
+        `${root}|pnpm --filter @orcy/${name} build --noEmitOnError`,
+      ]);
+    });
+  }
+});
+
+test("does not rebuild for legitimately empty declarations or module outputs", () => {
+  inRepo((root) => {
+    markBuilt(root, "shared");
+    const shared = join(root, "packages/shared");
+    writeFileSync(join(shared, "dist", "index.d.ts"), "");
+    writeFileSync(join(shared, "dist", "types", "index.d.ts"), "");
+    writeFileSync(join(shared, "src", "comment-only.ts"), "");
+    writeFileSync(join(shared, "dist", "comment-only.js"), "");
+    writeFileSync(join(shared, "dist", "comment-only.d.ts"), "");
     withFakeCorepack(root, () => ensureWorkspaceBuild(root, "shared"));
     assert.deepEqual(buildsRequested(root), []);
   });

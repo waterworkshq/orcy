@@ -25,6 +25,7 @@ import * as taskStateMachine from "../repositories/taskStateMachine.js";
 import * as daemonEngine from "../services/daemonEngine.js";
 import type { EventAction } from "../models/index.js";
 import { createDaemonFaultProxy, createWorkerHabitat, waitingWorkerSource } from "./helpers/standaloneDaemonFixture.js";
+import { assertBuiltCliReady } from "./helpers/builtCliReady.js";
 
 let app: HttpRuntimeHandle;
 let baseUrl: string;
@@ -128,7 +129,10 @@ async function cliDaemon(name: string) {
 }
 
 describe("standalone CLI terminal outcome", () => {
-  beforeAll(() => ensureWorkspaceBuild(repoRoot, "cli"), 60_000);
+  beforeAll(() => {
+    assertBuiltCliReady();
+    ensureWorkspaceBuild(repoRoot, "cli");
+  }, 60_000);
 
   it("replays the recorded outcome at the next start, and a refused replay fails startup and keeps it", async () => {
     const f = await cliDaemon("cli-replay");

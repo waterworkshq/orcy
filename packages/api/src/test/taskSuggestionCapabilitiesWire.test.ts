@@ -19,6 +19,7 @@ import { createMission } from "../repositories/mission.js";
 import { createTask, getTaskById, updateTask } from "../repositories/task.js";
 import { registerHttpDaemon } from "../services/daemonEngine.js";
 import type { SuggestionResult } from "../services/taskSuggestion.js";
+import { assertBuiltCliReady } from "./helpers/builtCliReady.js";
 
 const root = fileURLToPath(new URL("../../../..", import.meta.url));
 let app: HttpRuntimeHandle;
@@ -213,6 +214,8 @@ describe("capability eligibility in bounded Task recommendations", () => {
 });
 
 describe("standalone daemon capability eligibility", () => {
+  beforeAll(() => assertBuiltCliReady());
+
   it("allows the standalone daemon to claim the Task at the same bounded limit", async () => {
     const { habitatId, compatible, incompatible } = seedBoundedQueue("Daemon", []);
     const home = mkdtempSync(join(tmpdir(), "orcy-suggestion-daemon-"));
