@@ -209,6 +209,42 @@ function initGitRepo(root) {
   return git(root, ["rev-parse", "HEAD"]);
 }
 
+function snapshotFiles(root) {
+  const files = new Map();
+  const dirs = new Set();
+  const walk = (dir, relBase) => {
+    for (const name of fs.readdirSync(dir).sort()) {
+      const rel = relBase ? `${relBase}/${name}` : name;
+      const p = path.join(dir, name);
+      const st = fs.lstatSync(p);
+      if (st.isSymbolicLink()) files.set(rel, { link: fs.readlinkSync(p) });
+      else if (st.isDirectory()) { dirs.add(rel); walk(p, rel); }
+      else files.set(rel, { text: fs.readFileSync(p) });
+    }
+  };
+  walk(root, "");
+  return { files, dirs };
+}
+
+function restoreSnapshot(root, snap) {
+  const now = snapshotFiles(root);
+  for (const rel of [...now.dirs].sort((a, b) => b.length - a.length)) {
+    if (!snap.dirs.has(rel)) fs.rmSync(path.join(root, rel), { recursive: true, force: true });
+  }
+  for (const rel of now.files.keys()) if (!snap.files.has(rel)) fs.rmSync(path.join(root, rel), { force: true });
+  for (const [rel, v] of snap.files) {
+    const p = path.join(root, rel);
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    if (v.link !== undefined) { fs.rmSync(p, { force: true }); fs.symlinkSync(v.link, p); }
+    else fs.writeFileSync(p, v.text);
+  }
+}
+
+function runWithRestoredFixture(root, body) {
+  const snap = snapshotFiles(root);
+  try { return body(); } finally { restoreSnapshot(root, snap); }
+}
+
 test("clean ownership: shard partition, 4-node migration matrix expected repeat, opt-in reason, no execution claim", () => {
   const r = reconcile({ root: makeFixture() });
   assert.deepEqual([r.summary.unowned, r.summary.unknown, r.summary.unexpectedOverlapFiles], [0, 0, 0]);
@@ -311,9 +347,8 @@ test("safe snapshots never follow or overwrite symlinks to disposable outside ta
 });
 
 test("option-like refs, oversized selector blobs and unreadable inputs are explicit, never silently accepted", (t) => {
-  const root = makeFixture();
-  assert.throws(() => reconcile({ root, base: "--all" }), /option-like/i);
-  assert.throws(() => reconcile({ root, head: "--output=/tmp/x" }), /option-like/i);
+  assert.throws(() => reconcile({ root: TMP_ROOT, base: "--all" }), /option-like/i);
+  assert.throws(() => reconcile({ root: TMP_ROOT, head: "--output=/tmp/x" }), /option-like/i);
   assert.ok(parseArgs(["--base=--all"]).error);
   assert.ok(parseArgs(["--strict"]).error);
   const nonGit = path.join(TMP_ROOT, `nongit-${seq++}`);
@@ -352,103 +387,136 @@ test("option-like refs, oversized selector blobs and unreadable inputs are expli
 });
 
 test("job if and trigger paths: disabled jobs skipped, unknown conditions not counted, gate never synthesizes green", () => {
-  // Non-test job with if: always() is ignored (real repo workspace-tests pattern)
+  const root = makeFixture();
   const alwaysWf = `${workflow()}  workspace-tests:\n    name: Workspace tests (Node 24)\n    needs: workspace-parts\n    if: always()\n    steps:\n      - run: node scripts/workspace-gate.mjs\n`;
   assert.ok(alwaysWf.includes("  workspace-tests:\n    name: Workspace tests (Node 24)\n") && alwaysWf.includes("    if: always()\n"), "alwaysWf fixture must really add non-test job with if: always()");
-  const rAlways = reconcile({ root: makeFixture({ workflowText: alwaysWf }) });
-  assert.equal(rAlways.unknowns.length, 0);
-
-  const disabledRoot = makeFixture({ workflowText: workflow().replace("    steps:\n      - uses: actions/setup-node@v7\n        with:\n          node-version: ${{ matrix.node-version }}", "    if: false\n    steps:\n      - uses: actions/setup-node@v7\n        with:\n          node-version: ${{ matrix.node-version }}") });
-  const rOff = reconcile({ root: disabledRoot });
-  assert.ok(!rOff.unknowns.some((u) => /job if/.test(u.reason)), "if: false is deterministic skip, not unknown");
-  assert.ok(byPath(rOff, "packages/api/src/test/a.test.ts").normalCiOwners.every((o) => !o.startsWith("API shard")), "disabled job not a CI owner");
-
-  const condWf = workflow().replace("  test:\n    name:", "  test:\n    if: ${{ github.event_name == 'schedule' }}\n    name:");
-  const rCond = reconcile({ root: makeFixture({ workflowText: condWf }) });
-  assert.ok(rCond.unknowns.some((u) => /job if outside subset/.test(u.reason)));
-  const condRow = byPath(rCond, "packages/api/src/test/a.test.ts");
-  assert.equal(condRow.category, "unknown");
-  assert.ok(condRow.normalCiOwners.every((o) => !o.startsWith("API shard")));
-
-  const pathsWf = workflow().replace("on:\n  pull_request:\n  push:\n", "on:\n  pull_request:\n    paths: ['docs/**']\n");
-  const rPaths = reconcile({ root: makeFixture({ workflowText: pathsWf }) });
-  assert.ok(rPaths.unknowns.some((u) => /trigger paths/.test(u.reason)));
-  assert.equal(byPath(rPaths, "packages/api/src/test/a.test.ts").category, "unknown");
-  assert.ok(byPath(rPaths, "packages/api/src/test/a.test.ts").normalCiOwners.every((o) => !o.startsWith("API shard")));
+  const rows = [
+    {
+      id: "always-non-test",
+      wf: alwaysWf,
+      check: (r) => assert.equal(r.unknowns.length, 0),
+    },
+    {
+      id: "job-if-false",
+      wf: workflow().replace("    steps:\n      - uses: actions/setup-node@v7\n        with:\n          node-version: ${{ matrix.node-version }}", "    if: false\n    steps:\n      - uses: actions/setup-node@v7\n        with:\n          node-version: ${{ matrix.node-version }}"),
+      check: (r) => {
+        assert.ok(!r.unknowns.some((u) => /job if/.test(u.reason)), "if: false is deterministic skip, not unknown");
+        assert.ok(byPath(r, "packages/api/src/test/a.test.ts").normalCiOwners.every((o) => !o.startsWith("API shard")), "disabled job not a CI owner");
+      },
+    },
+    {
+      id: "job-if-schedule",
+      wf: workflow().replace("  test:\n    name:", "  test:\n    if: ${{ github.event_name == 'schedule' }}\n    name:"),
+      check: (r) => {
+        assert.ok(r.unknowns.some((u) => /job if outside subset/.test(u.reason)));
+        const condRow = byPath(r, "packages/api/src/test/a.test.ts");
+        assert.equal(condRow.category, "unknown");
+        assert.ok(condRow.normalCiOwners.every((o) => !o.startsWith("API shard")));
+      },
+    },
+    {
+      id: "trigger-paths-docs",
+      wf: workflow().replace("on:\n  pull_request:\n  push:\n", "on:\n  pull_request:\n    paths: ['docs/**']\n"),
+      check: (r) => {
+        assert.ok(r.unknowns.some((u) => /trigger paths/.test(u.reason)));
+        assert.equal(byPath(r, "packages/api/src/test/a.test.ts").category, "unknown");
+        assert.ok(byPath(r, "packages/api/src/test/a.test.ts").normalCiOwners.every((o) => !o.startsWith("API shard")));
+      },
+    },
+  ];
+  for (const row of rows) {
+    runWithRestoredFixture(root, () => {
+      write(root, ".github/workflows/lint-and-tests.yml", row.wf);
+      row.check(reconcile({ root }));
+    });
+  }
 
   const gateWf = gateWfText();
-  const okRoot = makeGateFixture(gateWf);
-  const rOkGate = reconcile({ root: okRoot });
-  assert.equal(rOkGate.workspaceGate.ok, true);
-  assert.equal(rOkGate.workspaceGate.runsOnMainStatus, 'runs');
+  const gateRoot = makeGateFixture(gateWf);
   const stepOffWf = gateWf.replace("      - name: Run leg tests\n", "      - name: Run leg tests\n        if: false\n");
-  const rStepOff = reconcile({ root: makeGateFixture(stepOffWf) });
-  assert.equal(rStepOff.workspaceGate.ok, false);
-  assert.ok(rStepOff.workspaceGate.problems.some((p) => /Run leg tests/.test(p)));
   const jobOffWf = gateWf.replace("    name: workspace-part (${{ matrix.name }})\n", "    name: workspace-part (${{ matrix.name }})\n    if: false\n");
-  assert.equal(reconcile({ root: makeGateFixture(jobOffWf) }).workspaceGate.ok, false);
+  runWithRestoredFixture(gateRoot, () => {
+    const rOkGate = reconcile({ root: gateRoot });
+    assert.equal(rOkGate.workspaceGate.ok, true);
+    assert.equal(rOkGate.workspaceGate.runsOnMainStatus, "runs");
+  });
+  for (const wf of [stepOffWf, jobOffWf]) {
+    runWithRestoredFixture(gateRoot, () => {
+      write(gateRoot, ".github/workflows/lint-and-tests.yml", wf);
+      assert.equal(reconcile({ root: gateRoot }).workspaceGate.ok, false);
+    });
+  }
 });
 
 test("uncertain CI selections scope unknown to affected scope: Playwright config, missing -c, quotes, matrix.exclude, opt-in", () => {
+  const root = makeFixture();
+
   // Bad Playwright config (project-level testMatch) -> Playwright-only file unknown, confirmed API shards stay ci
-  const pwRoot = makeFixture();
-  write(pwRoot, "packages/ui/vitest.config.ts", "export default defineConfig({ test: { exclude: ['e2e/**', 'node_modules/**'] } });\n");
-  write(pwRoot, "packages/ui/playwright.bad.config.ts", "export default defineConfig({\n  testDir: './e2e',\n  projects: [{ testMatch: ['p.spec.ts'] }],\n});\n");
-  write(pwRoot, "packages/ui/e2e/p.spec.ts", "// p\n");
-  const rPw = reconcile({ root: pwRoot });
-  assert.equal(byPath(rPw, "packages/ui/e2e/p.spec.ts").category, "unknown");
-  assert.ok(!rPw.findings.some((f) => f.path === "packages/ui/e2e/p.spec.ts" && f.kind === "zero-owners"));
-  assert.equal(byPath(rPw, "packages/api/src/test/a.test.ts").category, "ci");
+  runWithRestoredFixture(root, () => {
+    write(root, "packages/ui/vitest.config.ts", "export default defineConfig({ test: { exclude: ['e2e/**', 'node_modules/**'] } });\n");
+    write(root, "packages/ui/playwright.bad.config.ts", "export default defineConfig({\n  testDir: './e2e',\n  projects: [{ testMatch: ['p.spec.ts'] }],\n});\n");
+    write(root, "packages/ui/e2e/p.spec.ts", "// p\n");
+    const rPw = reconcile({ root });
+    assert.equal(byPath(rPw, "packages/ui/e2e/p.spec.ts").category, "unknown");
+    assert.ok(!rPw.findings.some((f) => f.path === "packages/ui/e2e/p.spec.ts" && f.kind === "zero-owners"));
+    assert.equal(byPath(rPw, "packages/api/src/test/a.test.ts").category, "ci");
+  });
 
   // Missing vitest -c target in CI exec step -> uncertain scope, not silently unowned
-  const missCi = "name: extra\non: [push, pull_request]\njobs:\n  j:\n    name: extra vitest\n    steps:\n      - run: pnpm --filter @orcy/ui exec vitest run -c missing-vitest.ts\n";
-  const missRoot = makeFixture({ extraWorkflows: { "extra-ci.yml": missCi } });
-  write(missRoot, "packages/ui/vitest.config.ts", "export default defineConfig({ test: { exclude: ['e2e/**', 'node_modules/**'] } });\n");
-  write(missRoot, "packages/ui/e2e/miss-pw.spec.ts", "// m\n");
-  const rMiss = reconcile({ root: missRoot });
-  assert.ok(rMiss.unknowns.some((u) => /vitest discovery unknown|vitest config|missing-vitest/.test(u.reason)));
-  assert.equal(byPath(rMiss, "packages/ui/e2e/miss-pw.spec.ts").category, "unknown");
+  runWithRestoredFixture(root, () => {
+    write(root, ".github/workflows/extra-ci.yml", "name: extra\non: [push, pull_request]\njobs:\n  j:\n    name: extra vitest\n    steps:\n      - run: pnpm --filter @orcy/ui exec vitest run -c missing-vitest.ts\n");
+    write(root, "packages/ui/vitest.config.ts", "export default defineConfig({ test: { exclude: ['e2e/**', 'node_modules/**'] } });\n");
+    write(root, "packages/ui/e2e/miss-pw.spec.ts", "// m\n");
+    const rMiss = reconcile({ root });
+    assert.ok(rMiss.unknowns.some((u) => /vitest discovery unknown|vitest config|missing-vitest/.test(u.reason)));
+    assert.equal(byPath(rMiss, "packages/ui/e2e/miss-pw.spec.ts").category, "unknown");
+  });
 
   // Quoted pnpm --filter in CI -> scoped to that package; unrelated confirmed CI files stay ci
-  const quoteWf = "name: q\non: [push, pull_request]\njobs:\n  q:\n    name: qjob\n    steps:\n      - run: pnpm --filter '@orcy/ui' test:e2e:only\n";
-  const qRoot = makeFixture({ extraWorkflows: { "quote-ci.yml": quoteWf } });
-  const qp = JSON.parse(fs.readFileSync(path.join(qRoot, "packages/ui/package.json"), "utf8"));
-  qp.scripts["test:e2e:only"] = "vitest run --config vitest.q.config.ts";
-  fs.writeFileSync(path.join(qRoot, "packages/ui/package.json"), JSON.stringify(qp));
-  write(qRoot, "packages/ui/vitest.q.config.ts", 'export default defineConfig({ test: { include: ["qonly.test.ts"] } });\n');
-  write(qRoot, "packages/ui/vitest.config.ts", "export default defineConfig({ test: { exclude: ['qonly.test.ts', 'node_modules/**'] } });\n");
-  write(qRoot, "packages/ui/qonly.test.ts", "// q\n");
-  const rQ = reconcile({ root: qRoot });
-  assert.ok(rQ.unknowns.some((u) => /quoted shell syntax/.test(u.reason)));
-  assert.equal(byPath(rQ, "packages/ui/qonly.test.ts").category, "unknown");
-  assert.equal(byPath(rQ, "packages/api/src/test/a.test.ts").category, "ci");
+  runWithRestoredFixture(root, () => {
+    write(root, ".github/workflows/quote-ci.yml", "name: q\non: [push, pull_request]\njobs:\n  q:\n    name: qjob\n    steps:\n      - run: pnpm --filter '@orcy/ui' test:e2e:only\n");
+    const qp = JSON.parse(fs.readFileSync(path.join(root, "packages/ui/package.json"), "utf8"));
+    qp.scripts["test:e2e:only"] = "vitest run --config vitest.q.config.ts";
+    fs.writeFileSync(path.join(root, "packages/ui/package.json"), JSON.stringify(qp));
+    write(root, "packages/ui/vitest.q.config.ts", 'export default defineConfig({ test: { include: ["qonly.test.ts"] } });\n');
+    write(root, "packages/ui/vitest.config.ts", "export default defineConfig({ test: { exclude: ['qonly.test.ts', 'node_modules/**'] } });\n");
+    write(root, "packages/ui/qonly.test.ts", "// q\n");
+    const rQ = reconcile({ root });
+    assert.ok(rQ.unknowns.some((u) => /quoted shell syntax/.test(u.reason)));
+    assert.equal(byPath(rQ, "packages/ui/qonly.test.ts").category, "unknown");
+    assert.equal(byPath(rQ, "packages/api/src/test/a.test.ts").category, "ci");
+  });
 
   // matrix.exclude on a CI job with filters -> scoped uncertainty, matrix unknown visible
-  const mxWf = "name: m\non: [push, pull_request]\njobs:\n  m:\n    name: mjob\n    strategy:\n      matrix:\n        node: ['24']\n        exclude:\n          - node: '24'\n    steps:\n      - run: pnpm --filter @orcy/ui exec vitest run --config vitest.mx.config.ts\n";
-  const mRoot = makeFixture({ extraWorkflows: { "mx-ci.yml": mxWf } });
-  write(mRoot, "packages/ui/vitest.mx.config.ts", 'export default defineConfig({ test: { include: ["mxonly.test.ts"] } });\n');
-  write(mRoot, "packages/ui/vitest.config.ts", "export default defineConfig({ test: { exclude: ['mxonly.test.ts', 'node_modules/**'] } });\n");
-  write(mRoot, "packages/ui/mxonly.test.ts", "// m\n");
-  const rMx = reconcile({ root: mRoot });
-  assert.ok(rMx.unknowns.some((u) => /matrix shape/.test(u.reason)));
-  assert.equal(byPath(rMx, "packages/ui/mxonly.test.ts").category, "unknown");
+  runWithRestoredFixture(root, () => {
+    write(root, ".github/workflows/mx-ci.yml", "name: m\non: [push, pull_request]\njobs:\n  m:\n    name: mjob\n    strategy:\n      matrix:\n        node: ['24']\n        exclude:\n          - node: '24'\n    steps:\n      - run: pnpm --filter @orcy/ui exec vitest run --config vitest.mx.config.ts\n");
+    write(root, "packages/ui/vitest.mx.config.ts", 'export default defineConfig({ test: { include: ["mxonly.test.ts"] } });\n');
+    write(root, "packages/ui/vitest.config.ts", "export default defineConfig({ test: { exclude: ['mxonly.test.ts', 'node_modules/**'] } });\n");
+    write(root, "packages/ui/mxonly.test.ts", "// m\n");
+    const rMx = reconcile({ root });
+    assert.ok(rMx.unknowns.some((u) => /matrix shape/.test(u.reason)));
+    assert.equal(byPath(rMx, "packages/ui/mxonly.test.ts").category, "unknown");
+  });
 
   // Opt-in file under path-filtered CI that selects it -> unknown (not opt-in claiming no CI leg runs it)
-  const optWf = "name: p\non:\n  pull_request:\n    paths: ['docs/**']\njobs:\n  p:\n    name: pjob\n    steps:\n      - run: pnpm --filter @orcy/api run test:local\n";
-  const rOpt = reconcile({ root: makeFixture({ extraWorkflows: { "paths-ci.yml": optWf } }) });
-  const optRow = byPath(rOpt, "packages/api/src/test/local.test.ts");
-  assert.equal(optRow.category, "unknown");
-  assert.match(optRow.optInReason, /CI state uncertain/);
+  runWithRestoredFixture(root, () => {
+    write(root, ".github/workflows/paths-ci.yml", "name: p\non:\n  pull_request:\n    paths: ['docs/**']\njobs:\n  p:\n    name: pjob\n    steps:\n      - run: pnpm --filter @orcy/api run test:local\n");
+    const optRow = byPath(reconcile({ root }), "packages/api/src/test/local.test.ts");
+    assert.equal(optRow.category, "unknown");
+    assert.match(optRow.optInReason, /CI state uncertain/);
+  });
 });
 
 test("numeric setup-node version and config.testMatch overwrite vs self-reference append", () => {
-  const numWf = "name: n\non: [push]\njobs:\n  n:\n    name: numnode\n    steps:\n      - uses: actions/setup-node@v7\n        with:\n          node-version: 24\n      - run: pnpm --filter @orcy/ui test\n";
-  const rNum = reconcile({ root: makeFixture({ extraWorkflows: { "num-ci.yml": numWf } }) });
-  assert.ok(rNum.unknowns.every((u) => !u.source.includes("num-ci.yml")), "numeric node-version 24 must not crash or become unknown");
-  const uiRow = byPath(rNum, "packages/ui/test/ui.test.ts");
-  assert.ok(uiRow.ciSelections.some((c) => c.leg === "numnode" && c.nodeVersion === "24"));
-
   const root = makeFixture();
+  runWithRestoredFixture(root, () => {
+    write(root, ".github/workflows/num-ci.yml", "name: n\non: [push]\njobs:\n  n:\n    name: numnode\n    steps:\n      - uses: actions/setup-node@v7\n        with:\n          node-version: 24\n      - run: pnpm --filter @orcy/ui test\n");
+    const rNum = reconcile({ root });
+    assert.ok(rNum.unknowns.every((u) => !u.source.includes("num-ci.yml")), "numeric node-version 24 must not crash or become unknown");
+    const uiRow = byPath(rNum, "packages/ui/test/ui.test.ts");
+    assert.ok(uiRow.ciSelections.some((c) => c.leg === "numnode" && c.nodeVersion === "24"));
+  });
+
   write(root, "packages/ui/e2e/only-one.spec.ts", "// 1\n");
   write(root, "packages/ui/e2e/other.spec.ts", "// 2\n");
   write(root, "packages/ui/e2e/base.spec.ts", "// b\n");
@@ -463,19 +531,23 @@ test("numeric setup-node version and config.testMatch overwrite vs self-referenc
 });
 
 test("vitest unmodeled flags, missing trailing --exclude and negated --exclude surface unknown instead of silent pool changes", () => {
-  const r1 = reconcile({ root: makeFixture({ apiTest: "vitest run --reporter dot src/test --exclude src/test/mig.test.ts" }) });
-  assert.ok(r1.unknowns.some((u) => /unmodeled vitest flag '--reporter'/.test(u.reason)));
-  const row1 = byPath(r1, "packages/api/src/test/a.test.ts");
-  assert.equal(row1.category, "unknown");
-  assert.equal(byPath(r1, "packages/api/src/test/mig.test.ts").category, "ci", "migration files confirmed by separate clean workflow stay ci");
-
-  const r2 = reconcile({ root: makeFixture({ apiTest: "vitest run src/test --exclude src/test/b.test.ts --exclude" }) });
-  assert.ok(r2.unknowns.some((u) => /missing value for --exclude/.test(u.reason)));
-  assert.equal(byPath(r2, "packages/api/src/test/a.test.ts").category, "unknown");
-
-  const r3 = reconcile({ root: makeFixture({ apiTest: "vitest run src/test --exclude=!src/test/a.test.ts" }) });
-  assert.ok(r3.unknowns.some((u) => /negated --exclude/.test(u.reason)));
-  assert.equal(byPath(r3, "packages/api/src/test/a.test.ts").category, "unknown");
+  const rows = [
+    { apiTest: "vitest run --reporter dot src/test --exclude src/test/mig.test.ts", re: /unmodeled vitest flag '--reporter'/, migCi: true },
+    { apiTest: "vitest run src/test --exclude src/test/b.test.ts --exclude", re: /missing value for --exclude/ },
+    { apiTest: "vitest run src/test --exclude=!src/test/a.test.ts", re: /negated --exclude/ },
+    { apiTest: "vitest run src/test --passWithNoTests=false", re: /unmodeled vitest flag '--passWithNoTests'/ },
+    { apiTest: "vitest run --config -c src/test/a.test.ts", re: /missing value for --config/ },
+  ];
+  const root = makeFixture();
+  for (const row of rows) {
+    runWithRestoredFixture(root, () => {
+      setApiScript(root, "test", row.apiTest);
+      const r = reconcile({ root });
+      assert.ok(r.unknowns.some((u) => row.re.test(u.reason)), `${row.apiTest}: expected ${row.re}`);
+      assert.equal(byPath(r, "packages/api/src/test/a.test.ts").category, "unknown");
+      if (row.migCi) assert.equal(byPath(r, "packages/api/src/test/mig.test.ts").category, "ci", "migration files confirmed by separate clean workflow stay ci");
+    });
+  }
 });
 
 test("findingKey detail uniqueness, --path unknown visibility, selectorSummary accuracy, copy labels and exec overlap tightening", () => {
@@ -524,6 +596,10 @@ test("findingKey detail uniqueness, --path unknown visibility, selectorSummary a
   assert.ok(filtered.unknowns.length > 0);
   assert.ok(filtered.findings.some((f) => f.path === null && f.kind === "selector-unknown"), "--path keeps global selector-unknown findings");
   assert.ok(formatHuman(filtered).includes("Selector unknowns ("), "human output lists unknowns with --path");
+  assert.equal(filtered.summary.totalCandidates, filtered.files.length);
+  assert.equal(filtered.summary.ci + filtered.summary.optIn + filtered.summary.unowned + filtered.summary.unknown, filtered.files.length);
+  const cappedText = formatHuman({ ...filtered, files: [], findings: [], unknowns: Array.from({ length: 17 }, (_, i) => ({ source: `u${i}`, reason: "r" })) });
+  assert.ok(cappedText.includes("... 2 more omitted (use --json for full list)"), "capped list reports omitted count");
 
   // exec overlap tightening: two non-proof exec commands covering one file on same Node -> unexpected; named proof step -> expected
   const execRoot = makeFixture();
@@ -544,47 +620,58 @@ jobs:
 });
 
 test("matrix.<key> truthiness conditions and negated --filter uncertainty scoping do not blanket unrelated scopes", () => {
-  const wf = workflow().replace("          - name: API shard 1/2\n            node-version: '24'\n            shard: '1/2'", "          - name: API shard 1/2\n            node-version: '24'\n            shard: '1/2'\n          - name: workspace only leg\n            node-version: '24'\n            workspace: true");
-  const wf2 = wf.replace("      - name: Run API shard\n", "      - name: Workspace extra\n        if: matrix.workspace\n        run: pnpm --filter @orcy/api run test:local\n      - name: Run API shard\n");
-  const r1 = reconcile({ root: makeFixture({ workflowText: wf2 }) });
-  assert.ok(!r1.unknowns.some((u) => u.reason.includes("matrix.workspace")), "matrix.workspace condition is modeled");
-  assert.ok(byPath(r1, "packages/api/src/test/local.test.ts").normalCiOwners.some((o) => o.includes("workspace only leg")));
+  const root = makeFixture();
+  runWithRestoredFixture(root, () => {
+    const wf = workflow().replace("          - name: API shard 1/2\n            node-version: '24'\n            shard: '1/2'", "          - name: API shard 1/2\n            node-version: '24'\n            shard: '1/2'\n          - name: workspace only leg\n            node-version: '24'\n            workspace: true");
+    write(root, ".github/workflows/lint-and-tests.yml", wf.replace("      - name: Run API shard\n", "      - name: Workspace extra\n        if: matrix.workspace\n        run: pnpm --filter @orcy/api run test:local\n      - name: Run API shard\n"));
+    const r1 = reconcile({ root });
+    assert.ok(!r1.unknowns.some((u) => u.reason.includes("matrix.workspace")), "matrix.workspace condition is modeled");
+    assert.ok(byPath(r1, "packages/api/src/test/local.test.ts").normalCiOwners.some((o) => o.includes("workspace only leg")));
+  });
 
-  const qNeg = "name: n\non: [push]\njobs:\n  q:\n    name: qneg\n    steps:\n      - run: pnpm -r --filter '!@orcy/api' --filter '!orcy' run test:orphan\n";
-  const root = makeFixture({ extraWorkflows: { "qneg.yml": qNeg } });
-  write(root, "scripts/local-only.test.mjs", "// root script local-only\n");
-  const pkgRoot = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
-  pkgRoot.scripts["test:local-scripts"] = "node --test scripts/local-only.test.mjs";
-  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify(pkgRoot));
-  const apiPkg = JSON.parse(fs.readFileSync(path.join(root, "packages/api/package.json"), "utf8"));
-  apiPkg.scripts["test:local-api-only"] = "vitest run --config vitest.local-only.config.ts";
-  fs.writeFileSync(path.join(root, "packages/api/package.json"), JSON.stringify(apiPkg));
-  write(root, "packages/api/vitest.local-only.config.ts", 'export default defineConfig({ test: { include: ["src/local-only-api.test.ts"] } });\n');
-  write(root, "packages/api/src/local-only-api.test.ts", "// api local only\n");
-  write(root, "packages/ui/vitest.config.ts", "export default defineConfig({ test: { exclude: ['orphan/**', 'node_modules/**'] } });\n");
-  write(root, "packages/ui/orphan/orphan-ui.test.ts", "// ui orphan\n");
+  runWithRestoredFixture(root, () => {
+    write(root, ".github/workflows/qneg.yml", "name: n\non: [push]\njobs:\n  q:\n    name: qneg\n    steps:\n      - run: pnpm -r --filter '!@orcy/api' --filter '!orcy' run test:orphan\n");
+    write(root, "scripts/local-only.test.mjs", "// root script local-only\n");
+    const pkgRoot = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
+    pkgRoot.scripts["test:local-scripts"] = "node --test scripts/local-only.test.mjs";
+    fs.writeFileSync(path.join(root, "package.json"), JSON.stringify(pkgRoot));
+    const apiPkg = JSON.parse(fs.readFileSync(path.join(root, "packages/api/package.json"), "utf8"));
+    apiPkg.scripts["test:local-api-only"] = "vitest run --config vitest.local-only.config.ts";
+    fs.writeFileSync(path.join(root, "packages/api/package.json"), JSON.stringify(apiPkg));
+    write(root, "packages/api/vitest.local-only.config.ts", 'export default defineConfig({ test: { include: ["src/local-only-api.test.ts"] } });\n');
+    write(root, "packages/api/src/local-only-api.test.ts", "// api local only\n");
+    write(root, "packages/ui/vitest.config.ts", "export default defineConfig({ test: { exclude: ['orphan/**', 'node_modules/**'] } });\n");
+    write(root, "packages/ui/orphan/orphan-ui.test.ts", "// ui orphan\n");
 
-  const r = reconcile({ root });
-  assert.ok(r.unknowns.some((u) => /quoted shell syntax/.test(u.reason)));
-  assert.equal(byPath(r, "scripts/local-only.test.mjs").category, "opt-in", "root orcy-excluded script is NOT blanketed unknown");
-  assert.equal(byPath(r, "packages/api/src/local-only-api.test.ts").category, "opt-in", "@orcy/api-excluded file is NOT blanketed unknown");
-  assert.equal(byPath(r, "packages/ui/orphan/orphan-ui.test.ts").category, "unknown", "non-excluded @orcy/ui file IS in the uncertain scope");
+    const r = reconcile({ root });
+    assert.ok(r.unknowns.some((u) => /quoted shell syntax/.test(u.reason)));
+    assert.equal(byPath(r, "scripts/local-only.test.mjs").category, "opt-in", "root orcy-excluded script is NOT blanketed unknown");
+    assert.equal(byPath(r, "packages/api/src/local-only-api.test.ts").category, "opt-in", "@orcy/api-excluded file is NOT blanketed unknown");
+    assert.equal(byPath(r, "packages/ui/orphan/orphan-ui.test.ts").category, "unknown", "non-excluded @orcy/ui file IS in the uncertain scope");
+  });
 });
 
 test("matrix leg cap (256) bounds before expansion: 256 legs modeled, excess yields scoped unknown and never green gate", () => {
-  const r256 = reconcile({ root: makeFixture({ extraWorkflows: { "mx256.yml": matrixCapWf(16, 16, "cap-exact-256") } }) });
-  assert.ok(!r256.unknowns.some((u) => /256-leg modeled cap/.test(u.reason)), "exactly 256 legs is within cap");
-  assert.ok(byPath(r256, "packages/api/src/test/local.test.ts").normalCiOwners.some((o) => o.includes("cap-exact-256")));
+  const root = makeFixture();
+  runWithRestoredFixture(root, () => {
+    write(root, ".github/workflows/mx256.yml", matrixCapWf(16, 16, "cap-exact-256"));
+    const r256 = reconcile({ root });
+    assert.ok(!r256.unknowns.some((u) => /256-leg modeled cap/.test(u.reason)), "exactly 256 legs is within cap");
+    assert.ok(byPath(r256, "packages/api/src/test/local.test.ts").normalCiOwners.some((o) => o.includes("cap-exact-256")));
+  });
 
-  const rOver = reconcile({ root: makeFixture({ extraWorkflows: { "mx400.yml": matrixCapWf(20, 20, "cap-over-400") } }) });
-  assert.ok(rOver.unknowns.some((u) => /matrix exceeds 256-leg modeled cap/.test(u.reason)), "cap unknown recorded");
-  const rowA = byPath(rOver, "packages/api/src/test/local.test.ts");
-  assert.equal(rowA.category, "unknown", "affected package file without other clean CI becomes unknown, not ci from excess job");
-  assert.ok(rowA.normalCiOwners.every((o) => !o.includes("cap-over-400")), "excess job never contributes confirmed CI owners");
-  assert.equal(byPath(rOver, "packages/ui/test/ui.test.ts").category, "ci", "unrelated confirmed package stays ci");
+  runWithRestoredFixture(root, () => {
+    write(root, ".github/workflows/mx400.yml", matrixCapWf(20, 20, "cap-over-400"));
+    const rOver = reconcile({ root });
+    assert.ok(rOver.unknowns.some((u) => /matrix exceeds 256-leg modeled cap/.test(u.reason)), "cap unknown recorded");
+    const rowA = byPath(rOver, "packages/api/src/test/local.test.ts");
+    assert.equal(rowA.category, "unknown", "affected package file without other clean CI becomes unknown, not ci from excess job");
+    assert.ok(rowA.normalCiOwners.every((o) => !o.includes("cap-over-400")), "excess job never contributes confirmed CI owners");
+    assert.equal(byPath(rOver, "packages/ui/test/ui.test.ts").category, "ci", "unrelated confirmed package stays ci");
+  });
 
-  // workspaceGate synthesis with oversized workspace-part matrix must fail closed, never synthesize green
-  const baseGateWf = `name: ci
+  runWithRestoredFixture(root, () => {
+    const baseGateWf = `name: ci
 on: [push, pull_request]
 jobs:
   workspace-parts:
@@ -607,46 +694,60 @@ jobs:
     steps:
       - run: node scripts/workspace-gate.mjs
 `;
-  const rGate = reconcile({ root: makeFixture({ workflowText: baseGateWf }) });
-  assert.equal(rGate.workspaceGate.ok, false);
-  assert.ok(rGate.workspaceGate.problems.some((p) => /matrix not statically expandable/.test(p)));
+    write(root, ".github/workflows/lint-and-tests.yml", baseGateWf);
+    const rGate = reconcile({ root });
+    assert.equal(rGate.workspaceGate.ok, false);
+    assert.ok(rGate.workspaceGate.problems.some((p) => /matrix not statically expandable/.test(p)));
+  });
 });
 
 test("trigger main-branch subset: non-main literal branches and tag-only pushes skipped; unfamiliar filters uncertain unless independent main trigger", () => {
-  const rNonMain = reconcile({ root: makeFixture({ extraWorkflows: { "dev-only.yml": triggerTestWf("on:\n  push:\n    branches: [develop, staging]\n  pull_request:\n    branches: [develop]\n", "dev-only-leg") } }) });
-  assert.ok(rNonMain.unknowns.every((u) => !u.source.includes("dev-only.yml")), "literal non-main branches are deterministic skip, not unknown");
-  assert.ok(byPath(rNonMain, "packages/api/src/test/local.test.ts").normalCiOwners.every((o) => !o.includes("dev-only-leg")));
-  assert.equal(byPath(rNonMain, "packages/api/src/test/local.test.ts").category, "opt-in", "file not claimed owned by non-main workflow");
+  const root = makeFixture();
+  const runWf = (fname, text, fn) => runWithRestoredFixture(root, () => {
+    write(root, `.github/workflows/${fname}`, text);
+    fn(reconcile({ root }));
+  });
 
-  const rTagOnly = reconcile({ root: makeFixture({ extraWorkflows: { "tags.yml": triggerTestWf("on:\n  push:\n    tags: ['v*']\n", "tag-only-leg") } }) });
-  assert.ok(rTagOnly.unknowns.every((u) => !u.source.includes("tags.yml")), "tag-only push produces no trigger unknown");
-  assert.ok(byPath(rTagOnly, "packages/api/src/test/local.test.ts").normalCiOwners.every((o) => !o.includes("tag-only-leg")));
+  runWf("dev-only.yml", triggerTestWf("on:\n  push:\n    branches: [develop, staging]\n  pull_request:\n    branches: [develop]\n", "dev-only-leg"), (rNonMain) => {
+    assert.ok(rNonMain.unknowns.every((u) => !u.source.includes("dev-only.yml")), "literal non-main branches are deterministic skip, not unknown");
+    assert.ok(byPath(rNonMain, "packages/api/src/test/local.test.ts").normalCiOwners.every((o) => !o.includes("dev-only-leg")));
+    assert.equal(byPath(rNonMain, "packages/api/src/test/local.test.ts").category, "opt-in", "file not claimed owned by non-main workflow");
+  });
+
+  runWf("tags.yml", triggerTestWf("on:\n  push:\n    tags: ['v*']\n", "tag-only-leg"), (rTagOnly) => {
+    assert.ok(rTagOnly.unknowns.every((u) => !u.source.includes("tags.yml")), "tag-only push produces no trigger unknown");
+    assert.ok(byPath(rTagOnly, "packages/api/src/test/local.test.ts").normalCiOwners.every((o) => !o.includes("tag-only-leg")));
+  });
 
   for (const [fname, onBlock] of [
     ["br-pat.yml", "on:\n  pull_request:\n    branches: ['release/*']\n"],
     ["br-ign.yml", "on:\n  pull_request:\n    branches-ignore: [main]\n"],
   ]) {
-    const r = reconcile({ root: makeFixture({ extraWorkflows: { [fname]: triggerTestWf(onBlock, "restricted-leg") } }) });
-    assert.ok(r.unknowns.some((u) => u.source.includes(fname) && /outside literal main subset/.test(u.reason)), `${fname} reported unknown`);
-    const row = byPath(r, "packages/api/src/test/local.test.ts");
-    assert.ok(row.normalCiOwners.every((o) => !o.includes("restricted-leg")), `${fname} not credited as confirmed owner`);
-    assert.equal(row.category, "unknown", `${fname} restricted-only selection leaves file uncertain`);
+    runWf(fname, triggerTestWf(onBlock, "restricted-leg"), (r) => {
+      assert.ok(r.unknowns.some((u) => u.source.includes(fname) && /outside literal main subset/.test(u.reason)), `${fname} reported unknown`);
+      const row = byPath(r, "packages/api/src/test/local.test.ts");
+      assert.ok(row.normalCiOwners.every((o) => !o.includes("restricted-leg")), `${fname} not credited as confirmed owner`);
+      assert.equal(row.category, "unknown", `${fname} restricted-only selection leaves file uncertain`);
+    });
   }
 
   // Independent supported main trigger alongside tag-only push or non-main pull_request -> credited on main, no trigger unknown
-  const rIndep = reconcile({ root: makeFixture({ extraWorkflows: { "indep.yml": triggerTestWf("on:\n  push:\n    tags: ['v*']\n  pull_request:\n    branches: [main]\n", "indep-leg") } }) });
-  assert.ok(rIndep.unknowns.every((u) => !u.source.includes("indep.yml")));
-  assert.ok(byPath(rIndep, "packages/api/src/test/local.test.ts").normalCiOwners.some((o) => o.includes("indep-leg")));
-  assert.equal(byPath(rIndep, "packages/api/src/test/local.test.ts").category, "ci");
+  runWf("indep.yml", triggerTestWf("on:\n  push:\n    tags: ['v*']\n  pull_request:\n    branches: [main]\n", "indep-leg"), (rIndep) => {
+    assert.ok(rIndep.unknowns.every((u) => !u.source.includes("indep.yml")));
+    assert.ok(byPath(rIndep, "packages/api/src/test/local.test.ts").normalCiOwners.some((o) => o.includes("indep-leg")));
+    assert.equal(byPath(rIndep, "packages/api/src/test/local.test.ts").category, "ci");
+  });
 
   // Main has branches: [main] already covered by makeFixture clean baseline; literal ['main', 'feat-*'] union also reaches main
-  const rUnion = reconcile({ root: makeFixture({ extraWorkflows: { "union.yml": triggerTestWf("on:\n  push:\n    branches: [main, 'feat-*']\n", "union-leg") } }) });
-  assert.ok(rUnion.unknowns.every((u) => !u.source.includes("union.yml")), "exact 'main' entry reaches main despite other glob entries in union list");
-  assert.ok(byPath(rUnion, "packages/api/src/test/local.test.ts").normalCiOwners.some((o) => o.includes("union-leg")));
+  runWf("union.yml", triggerTestWf("on:\n  push:\n    branches: [main, 'feat-*']\n", "union-leg"), (rUnion) => {
+    assert.ok(rUnion.unknowns.every((u) => !u.source.includes("union.yml")), "exact 'main' entry reaches main despite other glob entries in union list");
+    assert.ok(byPath(rUnion, "packages/api/src/test/local.test.ts").normalCiOwners.some((o) => o.includes("union-leg")));
+  });
   // paths filter on pull_request WITH an independent unconditional push-to-main trigger is credited (brief clause)
-  const rMixed = reconcile({ root: makeFixture({ extraWorkflows: { "mixed.yml": triggerTestWf("on:\n  pull_request:\n    paths: ['docs/**']\n  push:\n    branches: [main]\n", "mixed-leg") } }) });
-  assert.ok(rMixed.unknowns.every((u) => !u.source.includes("mixed.yml")));
-  assert.ok(byPath(rMixed, "packages/api/src/test/local.test.ts").normalCiOwners.some((o) => o.includes("mixed-leg")));
+  runWf("mixed.yml", triggerTestWf("on:\n  pull_request:\n    paths: ['docs/**']\n  push:\n    branches: [main]\n", "mixed-leg"), (rMixed) => {
+    assert.ok(rMixed.unknowns.every((u) => !u.source.includes("mixed.yml")));
+    assert.ok(byPath(rMixed, "packages/api/src/test/local.test.ts").normalCiOwners.some((o) => o.includes("mixed-leg")));
+  });
 
   // Negation/escape patterns fail closed to unknown BEFORE crediting literal 'main' (no glob parser)
   for (const [tag, list] of [
@@ -659,38 +760,49 @@ test("trigger main-branch subset: non-main literal branches and tag-only pushes 
     ["escaped", ["m\\ain"]],
     ["escaped-with-main", ["main", "m\\ain"]],
   ]) {
-    const r = reconcile({ root: makeFixture({ extraWorkflows: { [`${tag}.yml`]: triggerTestWf(branchListOn(list), `${tag}-leg`) } }) });
-    assert.ok(r.unknowns.some((u) => u.source.includes(`${tag}.yml`) && /outside literal main subset/.test(u.reason)), `${tag}: expected trigger unknown for ${JSON.stringify(list)}`);
-    const row = byPath(r, "packages/api/src/test/local.test.ts");
-    assert.ok(row.normalCiOwners.every((o) => !o.includes(`${tag}-leg`)), `${tag}: must not be credited as confirmed owner`);
-    assert.equal(row.category, "unknown", `${tag}: row must be unknown, not opt-in/unowned/ci`);
+    runWf(`${tag}.yml`, triggerTestWf(branchListOn(list), `${tag}-leg`), (r) => {
+      assert.ok(r.unknowns.some((u) => u.source.includes(`${tag}.yml`) && /outside literal main subset/.test(u.reason)), `${tag}: expected trigger unknown for ${JSON.stringify(list)}`);
+      const row = byPath(r, "packages/api/src/test/local.test.ts");
+      assert.ok(row.normalCiOwners.every((o) => !o.includes(`${tag}-leg`)), `${tag}: must not be credited as confirmed owner`);
+      assert.equal(row.category, "unknown", `${tag}: row must be unknown, not opt-in/unowned/ci`);
+    });
   }
 
   // Negated pull_request branches but independent unconditional push [main] on SAME workflow -> still credited via push main trigger
-  const rNegIndep = reconcile({ root: makeFixture({ extraWorkflows: { "neg-indep.yml": triggerTestWf("on:\n  pull_request:\n    branches: [main, '!ma*']\n  push:\n    branches: [main]\n", "neg-indep-leg") } }) });
-  assert.ok(rNegIndep.unknowns.every((u) => !u.source.includes("neg-indep.yml")), "independent unconditional push [main] keeps workflow credited");
-  assert.ok(byPath(rNegIndep, "packages/api/src/test/local.test.ts").normalCiOwners.some((o) => o.includes("neg-indep-leg")));
+  runWf("neg-indep.yml", triggerTestWf("on:\n  pull_request:\n    branches: [main, '!ma*']\n  push:\n    branches: [main]\n", "neg-indep-leg"), (rNegIndep) => {
+    assert.ok(rNegIndep.unknowns.every((u) => !u.source.includes("neg-indep.yml")), "independent unconditional push [main] keeps workflow credited");
+    assert.ok(byPath(rNegIndep, "packages/api/src/test/local.test.ts").normalCiOwners.some((o) => o.includes("neg-indep-leg")));
+  });
 
   // workspaceGate reporting distinguishes structural check from whether it runs on main
-  const wgRuns = reconcile({ root: makeGateFixture(gateWfText()) });
-  assert.equal(wgRuns.workspaceGate.runsOnMain, true);
-  assert.equal(wgRuns.workspaceGate.runsOnMainStatus, "runs");
-  assert.equal(wgRuns.workspaceGate.scope, "structural-leg-check");
-  assert.ok(formatHuman(wgRuns).includes("structural leg check only; main-branch trigger: runs"));
+  const gateRoot = makeGateFixture(gateWfText());
+  runWithRestoredFixture(gateRoot, () => {
+    const wgRuns = reconcile({ root: gateRoot });
+    assert.equal(wgRuns.workspaceGate.runsOnMain, true);
+    assert.equal(wgRuns.workspaceGate.runsOnMainStatus, "runs");
+    assert.equal(wgRuns.workspaceGate.scope, "structural-leg-check");
+    assert.ok(formatHuman(wgRuns).includes("structural leg check only; main-branch trigger: runs"));
+  });
 
-  const wgNoMain = reconcile({ root: makeGateFixture(gateWfText("  pull_request:\n    branches: [develop]\n  push:\n    branches: [develop]\n")) });
-  assert.equal(wgNoMain.workspaceGate.applicable, true, "structurally invokes workspace-gate");
-  assert.equal(wgNoMain.workspaceGate.ok, true, "structural leg coverage is consistent");
-  assert.equal(wgNoMain.workspaceGate.runsOnMain, false, "never runs on main for develop-only literal branches");
-  assert.equal(wgNoMain.workspaceGate.runsOnMainStatus, "does-not-run");
-  assert.ok(formatHuman(wgNoMain).includes("main-branch trigger: does-not-run"));
-  assert.ok(wgNoMain.files.every((f) => !f.normalCiOwners.some((o) => o.includes("workspace-part"))), "branch-only lint workflow must not contribute CI owners");
+  runWithRestoredFixture(gateRoot, () => {
+    write(gateRoot, ".github/workflows/lint-and-tests.yml", gateWfText("  pull_request:\n    branches: [develop]\n  push:\n    branches: [develop]\n"));
+    const wgNoMain = reconcile({ root: gateRoot });
+    assert.equal(wgNoMain.workspaceGate.applicable, true, "structurally invokes workspace-gate");
+    assert.equal(wgNoMain.workspaceGate.ok, true, "structural leg coverage is consistent");
+    assert.equal(wgNoMain.workspaceGate.runsOnMain, false, "never runs on main for develop-only literal branches");
+    assert.equal(wgNoMain.workspaceGate.runsOnMainStatus, "does-not-run");
+    assert.ok(formatHuman(wgNoMain).includes("main-branch trigger: does-not-run"));
+    assert.ok(wgNoMain.files.every((f) => !f.normalCiOwners.some((o) => o.includes("workspace-part"))), "branch-only lint workflow must not contribute CI owners");
+  });
 
-  const wgUncMain = reconcile({ root: makeGateFixture(gateWfText("  pull_request:\n    branches: ['rel/*']\n")) });
-  assert.equal(wgUncMain.workspaceGate.ok, true, "structural check independent of trigger uncertainty");
-  assert.equal(wgUncMain.workspaceGate.runsOnMain, null);
-  assert.equal(wgUncMain.workspaceGate.runsOnMainStatus, "uncertain");
-  assert.ok(formatHuman(wgUncMain).includes("main-branch trigger: uncertain"));
+  runWithRestoredFixture(gateRoot, () => {
+    write(gateRoot, ".github/workflows/lint-and-tests.yml", gateWfText("  pull_request:\n    branches: ['rel/*']\n"));
+    const wgUncMain = reconcile({ root: gateRoot });
+    assert.equal(wgUncMain.workspaceGate.ok, true, "structural check independent of trigger uncertainty");
+    assert.equal(wgUncMain.workspaceGate.runsOnMain, null);
+    assert.equal(wgUncMain.workspaceGate.runsOnMainStatus, "uncertain");
+    assert.ok(formatHuman(wgUncMain).includes("main-branch trigger: uncertain"));
+  });
 });
 
 function ciRunWf(runText, { name = "edge-leg", jobExtra = "" } = {}) {
@@ -721,32 +833,64 @@ function makeUiOrphan(root) {
 
 test("table: unsupported CI shell continuations/operators/prefixes, pnpm -- and non-test scripts abstain; app --test and build-only are not candidates", () => {
   const A = "packages/api/src/test/local.test.ts";
-  const rows = [
-    { id: "line-continuation", run: "pnpm --filter @orcy/api run test:local \\\n  --maxWorkers=1", re: /shell line continuation/, expectUnknown: true },
-    { id: "or-true", run: "pnpm --filter @orcy/api run test:local || true", re: /unsupported shell operator/, expectUnknown: true },
-    { id: "pipe-tee", run: "pnpm --filter @orcy/api run test:local | tee out.log", re: /unsupported shell operator/, expectUnknown: true },
-    { id: "semicolon-set", run: "set -e; pnpm --filter @orcy/api run test:local", re: /unsupported shell operator/, expectUnknown: true },
-    { id: "redirect", run: "pnpm --filter @orcy/api run test:local > out.log", re: /unsupported shell operator/, expectUnknown: true },
-    { id: "env-prefix", run: "CI=true pnpm --filter @orcy/api run test:local", re: /env prefix assignment/, expectUnknown: true },
-    { id: "non-test-e2e-script", run: "pnpm --filter @orcy/api run e2e", re: /outside supported command subset/, expectUnknown: true, setup: (root) => setApiScript(root, "e2e", "vitest run src/test/local.test.ts") },
-    { id: "pnpm-dashdash", run: "pnpm --filter @orcy/api run test:local -- --shard=1/2", re: /ambiguous pnpm '--'/, expectUnknown: true },
-    { id: "app-node-test", run: "node scripts/tool.mjs --test", re: null, expectUnknown: false, setup: (root) => write(root, "scripts/tool.mjs", "// app\n") },
-    { id: "build-only", run: "pnpm --filter '@orcy/api...' build", re: null, expectUnknown: false },
+  const unknownRows = [
+    { id: "line-continuation", run: "pnpm --filter @orcy/api run test:local \\\n  --maxWorkers=1", re: /shell line continuation/ },
+    { id: "line-continuation-split-before-run", run: "pnpm --filter @orcy/api \\\n  run test:local", re: /shell line continuation/ },
+    { id: "or-true", run: "pnpm --filter @orcy/api run test:local || true", re: /unsupported shell operator/ },
+    { id: "pipe-tee", run: "pnpm --filter @orcy/api run test:local | tee out.log", re: /unsupported shell operator/ },
+    { id: "semicolon-set", run: "set -e; pnpm --filter @orcy/api run test:local", re: /unsupported shell operator/ },
+    { id: "redirect", run: "pnpm --filter @orcy/api run test:local > out.log", re: /unsupported shell operator/ },
+    { id: "env-prefix", run: "CI=true pnpm --filter @orcy/api run test:local", re: /env prefix assignment/ },
+    { id: "non-test-e2e-script", script: "e2e", run: "pnpm --filter @orcy/api run e2e", re: /outside supported command subset/, scriptBody: "vitest run src/test/local.test.ts" },
+    { id: "script-body-env-prefix", script: "test:body-env", run: "pnpm --filter @orcy/api run test:body-env", re: /env prefix assignment/, scriptBody: "CI=true vitest run src/test/local.test.ts" },
+    { id: "script-body-or-true", script: "test:body-or", run: "pnpm --filter @orcy/api run test:body-or", re: /unsupported shell operator/, scriptBody: "vitest run src/test/local.test.ts || true" },
+    { id: "pnpm-dashdash", run: "pnpm --filter @orcy/api run test:local -- --shard=1/2", re: /ambiguous pnpm '--'/ },
   ];
-  for (const row of rows) {
-    const root = makeFixture({ extraWorkflows: { "edge.yml": ciRunWf(row.run) } });
-    row.setup?.(root);
-    const r = reconcile({ root });
-    const edgeUnknowns = r.unknowns.filter((u) => u.source.includes("edge.yml"));
-    if (row.re) assert.ok(edgeUnknowns.some((u) => row.re.test(u.reason)), `${row.id}: expected ${row.re} in ${JSON.stringify(edgeUnknowns)}`);
-    else assert.equal(edgeUnknowns.length, 0, `${row.id}: non-candidate must add no unknowns: ${JSON.stringify(edgeUnknowns)}`);
-    const rowA = byPath(r, A);
-    assert.ok(rowA.normalCiOwners.every((o) => !o.includes("edge-leg")), `${row.id}: edge job never a confirmed owner`);
-    assert.equal(rowA.category, row.expectUnknown ? "unknown" : "opt-in", `${row.id}: category got ${rowA.category}`);
+
+  // Distinct workflow filenames and distinct script names per row -> one batch audit, per-filename attribution asserted
+  const rootU = makeFixture();
+  for (const row of unknownRows) {
+    row.leg = `edge-leg-${row.id}`;
+    row.fname = `edge-${row.id}.yml`;
+    if (row.script) setApiScript(rootU, row.script, row.scriptBody);
+    write(rootU, `.github/workflows/${row.fname}`, ciRunWf(row.run, { name: row.leg }));
   }
+  const rU = reconcile({ root: rootU });
+  for (const row of unknownRows) {
+    const ownUnknowns = rU.unknowns.filter((u) => u.source.includes(row.fname));
+    assert.ok(ownUnknowns.some((u) => row.re.test(u.reason)), `${row.id}: expected ${row.re} in ${JSON.stringify(ownUnknowns)}`);
+  }
+  const rowAU = byPath(rU, A);
+  assert.ok(rowAU.normalCiOwners.every((o) => !o.startsWith("edge-leg-")), "no abstaining edge job becomes a confirmed owner of A");
+  assert.equal(rowAU.category, "unknown", "abstaining CI test commands leave unconfirmed A unknown");
+
+  // Non-candidate / modeled-clean commands neither add unknowns nor disturb A's opt-in baseline
+  const rootN = makeFixture();
+  const cleanRows = [
+    { id: "node-preload-before-test", run: "node --import tsx --test scripts/preload-node.test.mjs", setup: (rt) => write(rt, "scripts/preload-node.test.mjs", "// n\n"),
+      check: (r, leg) => assert.ok(byPath(r, "scripts/preload-node.test.mjs").normalCiOwners.some((o) => o.includes(leg)), "node --import tsx --test modeled and CI-owned") },
+    { id: "app-node-test", run: "node scripts/tool.mjs --test", setup: (rt) => write(rt, "scripts/tool.mjs", "// app\n") },
+    { id: "build-only", run: "pnpm --filter @orcy/api build" },
+  ];
+  for (const row of cleanRows) {
+    row.leg = `clean-leg-${row.id}`;
+    row.setup?.(rootN);
+    write(rootN, `.github/workflows/clean-${row.id}.yml`, ciRunWf(row.run, { name: row.leg }));
+  }
+  const rN = reconcile({ root: rootN });
+  assert.equal(rN.unknowns.length, 0, `non-candidate/modeled batch adds zero unknowns: ${JSON.stringify(rN.unknowns)}`);
+  for (const row of cleanRows) row.check?.(rN, row.leg);
+  assert.equal(byPath(rN, A).category, "opt-in", "clean non-overlapping commands leave baseline opt-in file opt-in");
 });
 
 test("table: Playwright and node --test unmodeled flags/directory args fail closed to unknown", () => {
+  const target = "packages/ui/e2e/pw-only.spec.ts";
+  const root = makeFixture();
+  write(root, "packages/ui/playwright.pw.config.ts", "export default defineConfig({ testDir: './e2e', testMatch: ['pw-only.spec.ts'] });\n");
+  write(root, "packages/ui/vitest.config.ts", "export default defineConfig({ test: { exclude: ['e2e/**', 'node_modules/**'] } });\n");
+  write(root, target, "// pw\n");
+  assert.equal(byPath(reconcile({ root }), target).category, "opt-in", "shared baseline is opt-in from local PW config");
+
   const rows = [
     { id: "pw-project", run: "pnpm --filter @orcy/ui exec playwright test -c playwright.pw.config.ts --project chromium", re: /unmodeled playwright flag '--project'/ },
     { id: "pw-grep-inline", run: "pnpm --filter @orcy/ui exec playwright test -c playwright.pw.config.ts --grep=@smoke", re: /unmodeled playwright flag '--grep'/ },
@@ -754,49 +898,48 @@ test("table: Playwright and node --test unmodeled flags/directory args fail clos
     { id: "pw-workers", run: "pnpm --filter @orcy/ui exec playwright test -c playwright.pw.config.ts --workers 1", re: /unmodeled playwright flag '--workers'/ },
   ];
   for (const row of rows) {
-    const root = makeFixture();
-    write(root, "packages/ui/playwright.pw.config.ts", "export default defineConfig({ testDir: './e2e', testMatch: ['pw-only.spec.ts'] });\n");
-    write(root, "packages/ui/vitest.config.ts", "export default defineConfig({ test: { exclude: ['e2e/**', 'node_modules/**'] } });\n");
-    const target = "packages/ui/e2e/pw-only.spec.ts";
-    write(root, target, "// pw\n");
-    assert.equal(byPath(reconcile({ root }), target).category, "opt-in", `${row.id}: baseline is opt-in from local PW config`);
-    write(root, ".github/workflows/pw-edge.yml", ciRunWf(row.run));
-    const r = reconcile({ root });
-    assert.ok(r.unknowns.some((u) => u.source.includes("pw-edge.yml") && row.re.test(u.reason)), `${row.id}: expected ${row.re}`);
-    assert.equal(byPath(r, target).category, "unknown", `${row.id}: target must be unknown`);
+    runWithRestoredFixture(root, () => {
+      write(root, ".github/workflows/pw-edge.yml", ciRunWf(row.run));
+      const r = reconcile({ root });
+      assert.ok(r.unknowns.some((u) => u.source.includes("pw-edge.yml") && row.re.test(u.reason)), `${row.id}: expected ${row.re}`);
+      assert.equal(byPath(r, target).category, "unknown", `${row.id}: target must be unknown`);
+    });
   }
 
+  const nodeRoot = makeFixture();
+  writeRootLocalOnly(nodeRoot);
+  assert.equal(byPath(reconcile({ root: nodeRoot }), "scripts/root-local-only.test.mjs").category, "opt-in", "shared node baseline opt-in");
   const nodeRows = [
     { id: "node-reporter", run: "node --test --test-reporter spec scripts/*.test.mjs", re: /unmodeled node --test flag '--test-reporter'/ },
     { id: "node-import", run: "node --test --import tsx scripts/*.test.mjs", re: /unmodeled node --test flag '--import'/ },
     { id: "node-dir-arg", run: "node --test scripts/", re: /directory argument 'scripts\/'/ },
   ];
   for (const row of nodeRows) {
-    const root = makeFixture();
-    writeRootLocalOnly(root);
-    assert.equal(byPath(reconcile({ root }), "scripts/root-local-only.test.mjs").category, "opt-in");
-    write(root, ".github/workflows/node-edge.yml", ciRunWf(row.run));
-    const r = reconcile({ root });
-    assert.ok(r.unknowns.some((u) => u.source.includes("node-edge.yml") && row.re.test(u.reason)), `${row.id}: expected ${row.re} in ${JSON.stringify(r.unknowns.filter((u) => u.source.includes("node-edge.yml")))}`);
-    assert.equal(byPath(r, "scripts/root-local-only.test.mjs").category, "unknown", `${row.id}: unconfirmed root file becomes unknown`);
+    runWithRestoredFixture(nodeRoot, () => {
+      write(nodeRoot, ".github/workflows/node-edge.yml", ciRunWf(row.run));
+      const r = reconcile({ root: nodeRoot });
+      assert.ok(r.unknowns.some((u) => u.source.includes("node-edge.yml") && row.re.test(u.reason)), `${row.id}: expected ${row.re} in ${JSON.stringify(r.unknowns.filter((u) => u.source.includes("node-edge.yml")))}`);
+      assert.equal(byPath(r, "scripts/root-local-only.test.mjs").category, "unknown", `${row.id}: unconfirmed root file becomes unknown`);
+    });
   }
 });
 
 test("table: noteCiUnknown scopes to ctx.pkgDir, falls back on unresolved/dep filters, and ignores build steps in matrix-fail text", () => {
   const A = "packages/api/src/test/local.test.ts";
+  const root = makeFixture();
 
   // Inner quoted exec failure loses --filter in inner line -> falls back to ctx.pkgDir (packages/ui), not root ""
-  {
-    const root = makeFixture({ extraWorkflows: { "inner-q.yml": ciRunWf('pnpm --filter @orcy/ui exec vitest run "src/a.test.ts"') } });
+  runWithRestoredFixture(root, () => {
+    write(root, ".github/workflows/inner-q.yml", ciRunWf('pnpm --filter @orcy/ui exec vitest run "src/a.test.ts"'));
     const orphan = makeUiOrphan(root);
     const r = reconcile({ root });
     assert.equal(byPath(r, orphan).category, "unknown", "UI orphan in failing package becomes unknown");
     assert.equal(byPath(r, A).category, "opt-in", "unrelated API package is NOT blanketed unknown by inner CI failure");
-  }
+  });
 
   // Unquoted CI step invoking a quoted script inside packages/ui/package.json -> inner seg lacks --filter -> pkgDirFallback applies
-  {
-    const root = makeFixture({ extraWorkflows: { "inner-s.yml": ciRunWf("pnpm --filter @orcy/ui run test:qscript") } });
+  runWithRestoredFixture(root, () => {
+    write(root, ".github/workflows/inner-s.yml", ciRunWf("pnpm --filter @orcy/ui run test:qscript"));
     const pkgF = path.join(root, "packages/ui/package.json");
     const uj = JSON.parse(fs.readFileSync(pkgF, "utf8"));
     uj.scripts["test:qscript"] = 'vitest run "src/q-target.test.ts"';
@@ -806,72 +949,128 @@ test("table: noteCiUnknown scopes to ctx.pkgDir, falls back on unresolved/dep fi
     assert.ok(r.unknowns.some((u) => u.source.includes("inner-s.yml") && /quoted shell syntax/.test(u.reason)), "inner quoted script body unknown recorded");
     assert.equal(byPath(r, orphan).category, "unknown", "UI package scope uncertain");
     assert.equal(byPath(r, A).category, "opt-in", "API package NOT blanketed when inner script body lacks --filter (pkgDirFallback)");
-  }
+  });
 
   // Unresolved glob filter alongside resolved filter -> fallback across all workspace packages (not narrowed to packages/ui)
-  {
-    const root = makeFixture({ extraWorkflows: { "mix-f.yml": ciRunWf("pnpm --filter @orcy/ui --filter @orcy/* exec vitest run") } });
+  runWithRestoredFixture(root, () => {
+    write(root, ".github/workflows/mix-f.yml", ciRunWf("pnpm --filter @orcy/ui --filter @orcy/* exec vitest run"));
     const orphan = makeUiOrphan(root);
     const r = reconcile({ root });
     assert.equal(byPath(r, orphan).category, "unknown");
     assert.equal(byPath(r, A).category, "unknown", "unresolved @orcy/* must not narrow uncertainty to only packages/ui");
-  }
+  });
 
   // Dependency filter trailing ... rejected, never stripped and credited
-  {
-    const root = makeFixture({ extraWorkflows: { "dots.yml": ciRunWf("pnpm --filter @orcy/api... run test:local") } });
+  runWithRestoredFixture(root, () => {
+    write(root, ".github/workflows/dots.yml", ciRunWf("pnpm --filter @orcy/api... run test:local"));
     const r = reconcile({ root });
     assert.ok(r.unknowns.some((u) => u.source.includes("dots.yml") || /filter/.test(u.reason)));
     assert.equal(byPath(r, A).category, "unknown");
     assert.ok(byPath(r, A).normalCiOwners.every((o) => !o.includes("edge-leg")));
-  }
+  });
 
   // Matrix failure text uses ONLY test-potential steps (build step --filter must not narrow uncertainty away from root test step)
-  {
-    const wf = `name: mfail\non: [push]\njobs:\n  m:\n    name: mf-job\n    strategy:\n      matrix:\n        node: ['24']\n        exclude:\n          - node: '24'\n    steps:\n      - run: pnpm --filter @orcy/shared build\n      - run: node --test scripts/*.test.mjs\n`;
-    const root = makeFixture({ extraWorkflows: { "mfail.yml": wf } });
+  runWithRestoredFixture(root, () => {
+    write(root, ".github/workflows/mfail.yml", "name: mfail\non: [push]\njobs:\n  m:\n    name: mf-job\n    strategy:\n      matrix:\n        node: ['24']\n        exclude:\n          - node: '24'\n    steps:\n      - run: pnpm --filter @orcy/shared build\n      - run: node --test scripts/*.test.mjs\n");
     writeRootLocalOnly(root);
     const r = reconcile({ root });
     assert.ok(r.unknowns.some((u) => /matrix shape/.test(u.reason)));
     assert.equal(byPath(r, "scripts/root-local-only.test.mjs").category, "unknown", "root test step without --filter marks root scope uncertain");
     assert.equal(byPath(r, "packages/ui/test/ui.test.ts").category, "ci", "confirmed UI file stays ci");
+  });
+
+  // Line continuation mixing build line with filtered test line: uncertainty from test segment only (not build --filter)
+  runWithRestoredFixture(root, () => {
+    write(root, ".github/workflows/cont-mix.yml", ciRunWf("pnpm --filter @orcy/ui build \\\n  && pnpm --filter @orcy/api run test:local"));
+    const orphan = makeUiOrphan(root);
+    const r = reconcile({ root });
+    assert.ok(r.unknowns.some((u) => u.source.includes("cont-mix.yml") && /shell line continuation/.test(u.reason)));
+    assert.equal(byPath(r, A).category, "unknown", "filtered test segment on continued line marks its package unknown");
+    assert.equal(byPath(r, orphan).category, "unowned", "build-only --filter @orcy/ui must NOT make unrelated UI unowned file unknown");
+  });
+
+
+  // Negated filter ./ path normalization and mixed valid+invalid filter must never credit filtered targets as confirmed CI
+  for (const [fname, cmd] of [
+    ["neg-dot.yml", "pnpm --filter @orcy/api --filter=!./packages/api run test:local"],
+    ["mix-bad.yml", "pnpm --filter @orcy/api --filter @orcy/missing-pkg run test:local"],
+  ]) {
+    runWithRestoredFixture(root, () => {
+      write(root, `.github/workflows/${fname}`, ciRunWf(cmd));
+      const r = reconcile({ root });
+      assert.ok(r.unknowns.some((u) => u.source.includes(fname)), `${fname} records unknown`);
+      assert.equal(byPath(r, A).category, "unknown", `${fname}: target must be unknown`);
+      assert.ok(byPath(r, A).normalCiOwners.every((o) => !o.includes("edge-leg")), `${fname}: never credited as confirmed CI owner`);
+    });
   }
 });
 
 test("table: config reader edge shapes, symlink candidate in intact CI, malformed steps, missing nodeVersion overlap and setup-node drift", () => {
-  // Vitest same-line fields and deps.include depth
-  {
-    const r1 = reconcile({ root: makeFixture({ apiConfig: 'export default defineConfig({\n  test: {\n    environment: "node", exclude: ["src/test/b.test.ts"],\n  },\n});\n' }) });
+  const cfgRoot = makeFixture();
+  const runApiCfg = (text, fn) => runWithRestoredFixture(cfgRoot, () => {
+    write(cfgRoot, "packages/api/vitest.config.ts", text);
+    fn(reconcile({ root: cfgRoot }));
+  });
+
+  runApiCfg('export default defineConfig({\n  test: {\n    environment: "node", exclude: ["src/test/b.test.ts"],\n  },\n});\n', (r1) => {
     assert.ok(byPath(r1, "packages/api/src/test/a.test.ts").discoveredBy.includes("packages/api/vitest.config.ts"));
     assert.ok(!byPath(r1, "packages/api/src/test/b.test.ts").discoveredBy.includes("packages/api/vitest.config.ts"), "second key exclude on same line not dropped");
-    const r2 = reconcile({ root: makeFixture({ apiConfig: 'export default defineConfig({ test: { deps: { include: ["src/test/onlyB.test.ts"] }, exclude: ["src/test/b.test.ts"] } });\n' }) });
+  });
+  runApiCfg('export default defineConfig({ test: { deps: { include: ["src/test/onlyB.test.ts"] }, exclude: ["src/test/b.test.ts"] } });\n', (r2) => {
     assert.ok(byPath(r2, "packages/api/src/test/a.test.ts").discoveredBy.includes("packages/api/vitest.config.ts"), "deps.include not misread as test.include");
     assert.ok(!byPath(r2, "packages/api/src/test/b.test.ts").discoveredBy.includes("packages/api/vitest.config.ts"));
-  }
+  });
 
-  // Playwright config.<key> assignment shapes table
-  {
-    const shapes = [
-      { id: "trailing-comment-ok", body: "config.testMatch = ['one.spec.ts']; // temp note\n", ok: true },
-      { id: "missing-semicolon-fails", body: "config.testMatch = ['one.spec.ts']\n", ok: false },
-      { id: "push-fails", body: "config.testMatch.push('one.spec.ts');\n", ok: false },
-      { id: "testdir-assign-fails", body: "config.testDir = './other';\n", ok: false },
-    ];
-    for (const sh of shapes) {
-      const root = makeFixture();
-      write(root, "packages/ui/vitest.config.ts", "export default defineConfig({ test: { exclude: ['e2e/**', 'node_modules/**'] } });\n");
-      write(root, "packages/ui/playwright.shape.config.ts", `const config = defineConfig({ testDir: './e2e', testMatch: ['base.spec.ts'] });\n${sh.body}export default config;\n`);
-      write(root, "packages/ui/e2e/one.spec.ts", "// 1\n");
-      write(root, "packages/ui/e2e/base.spec.ts", "// b\n");
-      const r = reconcile({ root });
+  // Playwright config.<key> assignment shapes table on one shared root (only config body varies per row)
+  const pwRoot = makeFixture();
+  write(pwRoot, "packages/ui/vitest.config.ts", "export default defineConfig({ test: { exclude: ['e2e/**', 'node_modules/**'] } });\n");
+  write(pwRoot, "packages/ui/e2e/one.spec.ts", "// 1\n");
+  write(pwRoot, "packages/ui/e2e/base.spec.ts", "// b\n");
+  const shapes = [
+    { id: "trailing-comment-ok", body: "config.testMatch = ['one.spec.ts']; // temp note\n", ok: true },
+    { id: "missing-semicolon-fails", body: "config.testMatch = ['one.spec.ts']\n", ok: false },
+    { id: "push-fails", body: "config.testMatch.push('one.spec.ts');\n", ok: false },
+    { id: "testdir-assign-fails", body: "config.testDir = './other';\n", ok: false },
+  ];
+  for (const sh of shapes) {
+    runWithRestoredFixture(pwRoot, () => {
+      write(pwRoot, "packages/ui/playwright.shape.config.ts", `const config = defineConfig({ testDir: './e2e', testMatch: ['base.spec.ts'] });\n${sh.body}export default config;\n`);
+      const r = reconcile({ root: pwRoot });
       if (sh.ok) {
         assert.ok(r.unknowns.every((u) => !u.source.includes("playwright.shape.config.ts")), `${sh.id}: comment after ; is supported`);
         assert.ok(byPath(r, "packages/ui/e2e/one.spec.ts").discoveredBy.includes("packages/ui/playwright.shape.config.ts"));
       } else {
         assert.ok(r.unknowns.some((u) => u.source.includes("playwright.shape.config.ts") && /unsupported literal shape/.test(u.reason)), `${sh.id}: expected fail unknown`);
       }
-    }
+    });
   }
+
+  // Malformed job.steps non-array never crashes
+  runWithRestoredFixture(cfgRoot, () => {
+    write(cfgRoot, ".github/workflows/badsteps.yml", "name: badsteps\non: [push]\njobs:\n  b:\n    name: badsteps\n    steps: todo-not-array\n");
+    const r = reconcile({ root: cfgRoot });
+    assert.ok(r.unknowns.some((u) => /job.steps is not an array/.test(u.reason)));
+    assert.ok(r.findings.some((f) => f.kind === "selector-unknown" && f.detail.includes("badsteps.yml")));
+  });
+
+  // Overlap across groups where one group mixes Node 24 and unknown (null) nodeVersion must NOT be expected disjoint
+  runWithRestoredFixture(cfgRoot, () => {
+    const wf = `name: ov\non: [push]\njobs:\n  j1:\n    name: known24\n    steps:\n      - uses: actions/setup-node@v7\n        with:\n          node-version: '24'\n      - run: pnpm --filter @orcy/api run test:local\n  j2:\n    name: unknown-node\n    steps:\n      - uses: actions/setup-node@v7\n        with:\n          node-version: \${{ github.event_name }}\n      - run: pnpm --filter @orcy/api run test:local\n  j3:\n    name: known26-other-cmd\n    steps:\n      - uses: actions/setup-node@v7\n        with:\n          node-version: '26'\n      - run: pnpm --filter @orcy/api exec vitest run src/test/local.test.ts\n`;
+    write(cfgRoot, ".github/workflows/ov.yml", wf);
+    const r = reconcile({ root: cfgRoot });
+    const row = byPath(r, "packages/api/src/test/local.test.ts");
+    assert.ok(row.overlaps.expected.every((s) => !s.includes("disjoint Node versions")), `expected no disjoint claim with unknown Node: ${JSON.stringify(row.overlaps)}`);
+    assert.ok(row.overlaps.unexpected.length > 0, "mixed known/unknown Node overlap marked unexpected");
+  });
+
+  // YAML null node-version stays null (not string "null") in ciSelections
+  runWithRestoredFixture(cfgRoot, () => {
+    write(cfgRoot, ".github/workflows/null-node.yml", "name: nn\non: [push]\njobs:\n  nn:\n    name: null-node-leg\n    steps:\n      - uses: actions/setup-node@v7\n        with:\n          node-version:\n      - run: pnpm --filter @orcy/api run test:local\n");
+    const r = reconcile({ root: cfgRoot });
+    const sel = byPath(r, "packages/api/src/test/local.test.ts").ciSelections.find((c) => c.leg === "null-node-leg");
+    assert.ok(sel && sel.nodeVersion === null, `null node-version must remain null, got ${JSON.stringify(sel)}`);
+  });
+
 
   // Symlinked candidate inside intact CI glob (package.json regular!) is unknown, not category ci; symlinked dir under packages reported
   {
@@ -889,23 +1088,6 @@ test("table: config reader edge shapes, symlink candidate in intact CI, malforme
     assert.equal(fs.readFileSync(path.join(outsideDir, "decoy.test.ts"), "utf8"), "// decoy\n", "target never written through");
   }
 
-  // Malformed job.steps non-array never crashes
-  {
-    const wf = "name: badsteps\non: [push]\njobs:\n  b:\n    name: badsteps\n    steps: todo-not-array\n";
-    const r = reconcile({ root: makeFixture({ extraWorkflows: { "badsteps.yml": wf } }) });
-    assert.ok(r.unknowns.some((u) => /job.steps is not an array/.test(u.reason)));
-    assert.ok(r.findings.some((f) => f.kind === "selector-unknown" && f.detail.includes("badsteps.yml")));
-  }
-
-  // Overlap across groups where one group mixes Node 24 and unknown (null) nodeVersion must NOT be expected disjoint
-  {
-    const wf = `name: ov\non: [push]\njobs:\n  j1:\n    name: known24\n    steps:\n      - uses: actions/setup-node@v7\n        with:\n          node-version: '24'\n      - run: pnpm --filter @orcy/api run test:local\n  j2:\n    name: unknown-node\n    steps:\n      - uses: actions/setup-node@v7\n        with:\n          node-version: \${{ github.event_name }}\n      - run: pnpm --filter @orcy/api run test:local\n  j3:\n    name: known26-other-cmd\n    steps:\n      - uses: actions/setup-node@v7\n        with:\n          node-version: '26'\n      - run: pnpm --filter @orcy/api exec vitest run src/test/local.test.ts\n`;
-    const r = reconcile({ root: makeFixture({ extraWorkflows: { "ov.yml": wf } }) });
-    const row = byPath(r, "packages/api/src/test/local.test.ts");
-    assert.ok(row.overlaps.expected.every((s) => !s.includes("disjoint Node versions")), `expected no disjoint claim with unknown Node: ${JSON.stringify(row.overlaps)}`);
-    assert.ok(row.overlaps.unexpected.length > 0, "mixed known/unknown Node overlap marked unexpected");
-  }
-
   // selectorSummary tracks setup-node with.node-version edits even without run changes
   {
     const root = makeFixture();
@@ -920,31 +1102,39 @@ test("table: config reader edge shapes, symlink candidate in intact CI, malforme
 });
 
 test("table: #1253 acceptance fixtures — shallow checkout, deleted transition, new package, forgotten directory, nested suite", () => {
+  // One base repo + one shallow clone + one grouped commit covering the four independent git transitions
+  const root = makeFixture();
+  const base = initGitRepo(root);
+  write(root, "packages/api/src/test/second.test.ts", "// 2\n");
+  commitAllFixtures(root, "second");
+  const shallowDir = path.join(TMP_ROOT, `shallow-clone-${seq++}`);
+  git(TMP_ROOT, ["clone", "-q", "--depth", "1", `file://${root}`, shallowDir]);
+  const rShallow = reconcile({ root: shallowDir, base });
+
+  git(root, ["checkout", "-q", "-b", "grouped", base]);
+  git(root, ["rm", "-q", "packages/api/src/test/b.test.ts"]);
+  write(root, "packages/web/package.json", JSON.stringify({ name: "@orcy/web", scripts: { test: "vitest run" } }));
+  write(root, "packages/web/vitest.config.ts", 'export default defineConfig({ test: { include: ["test/**/*.test.ts"] } });\n');
+  write(root, "packages/web/test/new.test.ts", "// w\n");
+  write(root, ".github/workflows/web-ci.yml", "name: web\non: [push, pull_request]\njobs:\n  w:\n    name: web leg\n    steps:\n      - run: pnpm --filter @orcy/web test\n");
+  write(root, "packages/api/orphan-dir/forgotten.test.ts", "// forgotten\n");
+  write(root, "packages/api/src/test/nested/deep/newNested.test.ts", "// nested\n");
+  commitAllFixtures(root, "grouped");
+  const r = reconcile({ root, base, head: "HEAD" });
+
   const cases = [
     {
       name: "shallow checkout gives unknown comparison with complete head audit",
-      run: () => {
-        const root = makeFixture();
-        const base = initGitRepo(root);
-        write(root, "packages/api/src/test/second.test.ts", "// 2\n");
-        commitAllFixtures(root, "second");
-        const shallowDir = path.join(TMP_ROOT, `shallow-clone-${seq++}`);
-        git(TMP_ROOT, ["clone", "-q", "--depth", "1", `file://${root}`, shallowDir]);
-        const r = reconcile({ root: shallowDir, base });
-        assert.equal(r.comparison.status, "unknown");
-        assert.equal(r.comparison.shallowRepository, true);
-        assert.equal(r.transitions, undefined);
-        assert.ok(r.summary.totalCandidates > 0 && /shallow/i.test(r.comparison.reason));
+      check: () => {
+        assert.equal(rShallow.comparison.status, "unknown");
+        assert.equal(rShallow.comparison.shallowRepository, true);
+        assert.equal(rShallow.transitions, undefined);
+        assert.ok(rShallow.summary.totalCandidates > 0 && /shallow/i.test(rShallow.comparison.reason));
       },
     },
     {
       name: "deleted test file reports deleted transition",
-      run: () => {
-        const root = makeFixture();
-        const base = initGitRepo(root);
-        git(root, ["rm", "-q", "packages/api/src/test/b.test.ts"]);
-        git(root, ["commit", "-qm", "del"]);
-        const r = reconcile({ root, base, head: "HEAD" });
+      check: () => {
         const t = r.transitions.find((x) => x.path === "packages/api/src/test/b.test.ts");
         assert.ok(t && t.change === "deleted" && t.headCategory === "deleted", JSON.stringify(t));
         assert.ok(!r.newFindings.some((f) => f.kind === "lost-ci-owner" && f.path === t.path));
@@ -952,15 +1142,7 @@ test("table: #1253 acceptance fixtures — shallow checkout, deleted transition,
     },
     {
       name: "new workspace package added and owned by CI reports added ci",
-      run: () => {
-        const root = makeFixture();
-        const base = initGitRepo(root);
-        write(root, "packages/web/package.json", JSON.stringify({ name: "@orcy/web", scripts: { test: "vitest run" } }));
-        write(root, "packages/web/vitest.config.ts", 'export default defineConfig({ test: { include: ["test/**/*.test.ts"] } });\n');
-        write(root, "packages/web/test/new.test.ts", "// w\n");
-        write(root, ".github/workflows/web-ci.yml", "name: web\non: [push, pull_request]\njobs:\n  w:\n    name: web leg\n    steps:\n      - run: pnpm --filter @orcy/web test\n");
-        commitAllFixtures(root, "web");
-        const r = reconcile({ root, base, head: "HEAD" });
+      check: () => {
         const row = byPath(r, "packages/web/test/new.test.ts");
         assert.equal(row.category, "ci");
         assert.equal(row.package, "@orcy/web");
@@ -969,13 +1151,8 @@ test("table: #1253 acceptance fixtures — shallow checkout, deleted transition,
     },
     {
       name: "forgotten directory outside config include reports unowned zero-owners new finding",
-      run: () => {
-        const root = makeFixture();
-        const base = initGitRepo(root);
+      check: () => {
         const p = "packages/api/orphan-dir/forgotten.test.ts";
-        write(root, p, "// forgotten\n");
-        commitAllFixtures(root, "forgot");
-        const r = reconcile({ root, base, head: "HEAD" });
         assert.equal(byPath(r, p).category, "unowned");
         assert.ok(r.newFindings.some((f) => f.path === p && f.kind === "zero-owners"));
         assert.ok(r.transitions.some((x) => x.path === p && x.change === "added" && x.headCategory === "unowned"));
@@ -983,13 +1160,8 @@ test("table: #1253 acceptance fixtures — shallow checkout, deleted transition,
     },
     {
       name: "nested suite inside include glob is discovered and CI owned",
-      run: () => {
-        const root = makeFixture();
-        const base = initGitRepo(root);
+      check: () => {
         const p = "packages/api/src/test/nested/deep/newNested.test.ts";
-        write(root, p, "// nested\n");
-        commitAllFixtures(root, "nested");
-        const r = reconcile({ root, base, head: "HEAD" });
         const row = byPath(r, p);
         assert.equal(row.category, "ci");
         assert.ok(row.discoveredBy.includes("packages/api/vitest.config.ts"));
@@ -998,6 +1170,6 @@ test("table: #1253 acceptance fixtures — shallow checkout, deleted transition,
     },
   ];
   for (const c of cases) {
-    try { c.run(); } catch (e) { e.message = `${c.name}: ${e.message}`; throw e; }
+    try { c.check(); } catch (e) { e.message = `${c.name}: ${e.message}`; throw e; }
   }
 });

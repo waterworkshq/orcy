@@ -183,8 +183,8 @@ function readVitestConfig(source) {
   for (let i = endOpen + 1; i < lines.length && depth > 0; i++) {
     if (depth === 1) {
       const end = applyLine(stripComment(lines[i]), i);
-      for (let k = i; k <= end; k++) depth += braceDelta(lines[k]);
-      i = end;
+      if (end > i) { for (let k = i; k < end; k++) depth += braceDelta(lines[k]); i = end - 1; continue; }
+      depth += braceDelta(lines[i]);
       continue;
     }
     depth += braceDelta(lines[i]);
@@ -270,16 +270,35 @@ function parsePnpm(words) {
   return script ? { filters, recursive, script, extra: words.slice(runForm ? i + 2 : i + 1) } : null;
 }
 
+const NODE_PRELOAD_FLAGS = new Set(["--import", "--require", "-r", "--loader", "--experimental-loader", "--input-type", "--env-file", "--conditions", "-C"]);
+
 const runnerKind = (w) => {
   if (w[0] === "vitest" && (w[1] === "run" || w.includes("--run"))) return "vitest";
   if (w[0] === "playwright" && w[1] === "test") return "playwright";
   if (w[0] === "node") {
-    const tIdx = w.indexOf("--test");
-    const scriptIdx = w.findIndex((t, i) => i > 0 && !t.startsWith("-"));
-    if (tIdx > 0 && (scriptIdx === -1 || tIdx < scriptIdx)) return "node";
+    for (let i = 1; i < w.length; i++) {
+      const t = w[i];
+      if (t === "--test") return "node";
+      if (NODE_PRELOAD_FLAGS.has(t)) { i++; continue; }
+      if (!t.startsWith("-")) return null;
+    }
   }
   return null;
 };
+
+function hasNodeTestToken(seg) {
+  const w = seg.split(/\s+/);
+  for (let i = 0; i < w.length; i++) {
+    if (w[i] !== "node") continue;
+    for (let j = i + 1; j < w.length; j++) {
+      const t = w[j];
+      if (t === "--test") return true;
+      if (/[|;<>]/.test(t)) break;
+      if (!t.startsWith("-") && /\.[cm]?[jt]s$/.test(t)) break;
+    }
+  }
+  return false;
+}
 
 const isTestSegment = (seg) => {
   const w = seg.split(/\s+/);
@@ -296,7 +315,7 @@ function parseVitest(argv) {
   for (let i = 0; i < a.length; i++) {
     const t = a[i];
     if (t === "--") { out.filters.push(...a.slice(i + 1)); break; }
-    if (t === "--run" || t.startsWith("--passWithNoTests")) continue;
+    if (t === "--run" || t === "--passWithNoTests") continue;
     if (!t.startsWith("-")) { out.filters.push(t); continue; }
     const eq = t.indexOf("=");
     const flag = eq === -1 ? t : t.slice(0, eq);
@@ -308,7 +327,7 @@ function parseVitest(argv) {
     }
     if (["--config", "-c", "--exclude", "--shard", "--maxWorkers", "-t", "--testNamePattern"].includes(flag)) {
       const val = inline !== undefined ? inline : a[++i];
-      if (typeof val !== "string" || !val || val.startsWith("--")) { bad(`missing value for ${flag}`); continue; }
+      if (typeof val !== "string" || !val || val.startsWith("-")) { bad(`missing value for ${flag}`); continue; }
       if (flag === "--config" || flag === "-c") out.config = val;
       else if (flag === "--exclude") { if (val.startsWith("!")) bad(`negated --exclude '${val}' outside subset`); else out.exclude.push(val); }
       else if (flag === "--shard") out.shard = val;
@@ -623,8 +642,20 @@ function stepIf(cond, ctx) {
 function hasTestPotential(run) {
   if (typeof run !== "string") return false;
   if (run.includes("matrix.test")) return true;
-  if (run.split("\n").some((l) => l.split("&&").some((s) => isTestSegment(s.trim())))) return true;
-  return /\bvitest\b|\bplaywright\s+test\b|\bnode\s+--test\b/.test(run) || /(?:^|[\s;|])(?:corepack\s+)?pnpm\b[^;&|\n]*\s(?:run\s+)?(?:test(?::[\w:-]*)?|e2e[\w:-]*)(?=\s|$)/.test(run);
+  return run.split("\n").some((l) => l.split("&&").some((s) => {
+    const seg = s.trim();
+    return isTestSegment(seg) || hasNodeTestToken(seg) || /\bvitest\b|\bplaywright\s+test\b/.test(seg) ||
+      /(?:^|[\s;|])(?:corepack\s+)?pnpm\b[^;&|\n]*\s(?:run\s+)?(?:test(?::[\w:-]*)?|e2e[\w:-]*)(?=\s|$)/.test(seg);
+  }));
+}
+
+function segmentGuard(seg) {
+  if (!hasTestPotential(seg)) return "skip";
+  if (/[|;<>]/.test(seg)) return "unsupported shell operator in test segment";
+  const w0 = seg.split(/\s+/)[0] ?? "";
+  if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w0) || w0 === "env") return "env prefix assignment in test command not modeled";
+  if (!isTestSegment(seg)) return "test-potential segment outside supported command subset";
+  return null;
 }
 
 const stepsOf = (j) => (Array.isArray(j?.steps) ? j.steps : []);
@@ -725,16 +756,22 @@ function buildModel(snap) {
     }
     if (p.filters.some((f) => f.includes("...") || /[*?{}]/.test(f))) {
       addUnknown("pnpm --filter", `dependency/glob filter outside exact package subset: ${p.filters.join(" ")}`);
-      return [];
+      return null;
     }
-    const neg = p.filters.filter((f) => f.startsWith("!")).map((f) => f.slice(1));
+    const negDirs = new Set();
+    for (const f of p.filters.filter((x) => x.startsWith("!"))) {
+      const clean = f.slice(1).replace(/^\.\//, "");
+      const mp = byName.get(clean) ?? manifests.get(clean);
+      negDirs.add(mp ? mp.dirRel : clean);
+    }
     const found = new Map();
+    let bad = false;
     for (const f of p.filters.filter((x) => !x.startsWith("!"))) {
       const clean = f.replace(/^\.\//, "");
       const m = byName.get(clean) ?? manifests.get(clean);
-      if (m && m.dirRel !== "") found.set(m.dirRel, m); else addUnknown("pnpm --filter", `unsupported filter '${f}'`);
+      if (m && m.dirRel !== "") found.set(m.dirRel, m); else { bad = true; addUnknown("pnpm --filter", `unsupported filter '${f}'`); }
     }
-    return [...found.values()].filter((m) => !neg.includes(m.name) && !neg.includes(m.dirRel));
+    return bad ? null : [...found.values()].filter((m) => !negDirs.has(m.dirRel));
   }
 
   const discoveredByFile = new Map();
@@ -822,7 +859,7 @@ function buildModel(snap) {
   function noteCiUnknown(source, reason, text = "", pkgDirFallback = "") {
     addUnknown(source, reason);
     const str = String(text);
-    if (str.includes("matrix.test")) { uncertainDirs.push(""); return; }
+    if (str.includes("matrix.test") || /[;|]/.test(str)) { uncertainDirs.push(""); return; }
     const pos = new Set(), neg = new Set();
     let sawFilter = false, unresolved = false;
     const recursive = /(?:^|\s)(?:-r|--recursive)(?=\s|$)/.test(str);
@@ -843,7 +880,7 @@ function buildModel(snap) {
       return;
     }
     if (pos.size) uncertainDirs.push(...pos);
-    else if (sawFilter) uncertainDirs.push(...[...manifests.keys()].filter((d) => !neg.has(d)));
+    else if (sawFilter) uncertainDirs.push(...[...manifests.keys()].filter((d) => !neg.has(d) && (!recursive || d !== "")));
     else uncertainDirs.push(pkgDirFallback || "");
   }
 
@@ -861,14 +898,20 @@ function buildModel(snap) {
     if (!p) { if (ctx.ci) noteCiUnknown(ctx.origin, `unmodeled pnpm test command: ${line.slice(0, 80)}`, line, ctx.pkgDir); return; }
     if (!p.exec && p.extra.includes("--")) { failLine("ambiguous pnpm '--' argument forwarding in test command outside subset"); return; }
     const targets = targetPkgs(p, ctx.pkgDir);
-    if (ctx.ci && !targets.length) { noteCiUnknown(ctx.origin, "no resolvable target packages for CI command", line, ctx.pkgDir); return; }
+    if (!targets || !targets.length) { if (ctx.ci) noteCiUnknown(ctx.origin, "no resolvable target packages for CI command", line, ctx.pkgDir); return; }
     for (const t of targets) {
       if (p.exec) { runLine(p.exec.join(" "), { ...ctx, pkgDir: t.dirRel, script: null, extra: [], depth: ctx.depth + 1 }); continue; }
       const st = t.scripts[p.script];
       if (typeof st !== "string") { if (!p.recursive) failLine(`script '${p.script}' missing on ${t.name}`); continue; }
       const extra = [...p.extra, ...ctx.extra];
-      const segs = st.split("&&").map((s) => s.trim()).filter((s) => isTestSegment(s));
-      segs.forEach((seg, i) => runLine(seg, { ...ctx, pkgDir: t.dirRel, script: p.script, extra: i === segs.length - 1 ? extra : [], depth: ctx.depth + 1 }));
+      const segs = st.split("&&").map((s) => s.trim()).filter((s) => (ctx.ci ? hasTestPotential(s) : isTestSegment(s)));
+      segs.forEach((seg, i) => {
+        if (ctx.ci) {
+          const g = segmentGuard(seg);
+          if (g) { noteCiUnknown(ctx.origin, g, seg, t.dirRel); return; }
+        }
+        runLine(seg, { ...ctx, pkgDir: t.dirRel, script: p.script, extra: i === segs.length - 1 ? extra : [], depth: ctx.depth + 1 });
+      });
     }
   }
 
@@ -888,6 +931,19 @@ function buildModel(snap) {
     const origin = `corepack pnpm --filter ${manifests.get(ownerDir)?.name ?? ownerDir} exec playwright test -c ${rel}`;
     addRunner({ pkgDir: ownerDir, runner: "playwright", argv: ["test", "-c", rel], origin });
   }
+
+  const matrixLegsCache = new Map();
+  const matrixLegsFor = (job, source, sinkUnknowns) => {
+    if (!matrixLegsCache.has(job)) {
+      const tmp = [];
+      const legs = expandMatrix(job.strategy?.matrix, source, tmp);
+      const entry = { legs, hadUnknown: tmp.length > 0 };
+      matrixLegsCache.set(job, entry);
+      if (sinkUnknowns) sinkUnknowns.push(...tmp);
+      return entry;
+    }
+    return matrixLegsCache.get(job);
+  };
 
   const parsedWfs = new Map();
   let workflowUnknown = false;
@@ -912,10 +968,10 @@ function buildModel(snap) {
       if (!job || typeof job !== "object") continue;
       if (job.steps !== undefined && job.steps !== null && !Array.isArray(job.steps)) addUnknown(`${wfRel}#${jobId}`, "job.steps is not an array (outside subset)");
       const jSteps = stepsOf(job);
-      const legs = expandMatrix(job.strategy?.matrix, `${wfRel}#${jobId}`, unknowns);
+      const { legs } = matrixLegsFor(job, `${wfRel}#${jobId}`, unknowns);
       const jobHasTest = jSteps.some((s) => s && hasTestPotential(s.run));
       if (job.strategy?.matrix && !legs.length && jobHasTest) {
-        noteCiUnknown(`${wfRel}#${jobId}`, `job matrix outside subset for job '${jobId}'`, jSteps.filter((s) => s && hasTestPotential(s.run)).map((s) => s.run).join("\n"));
+        for (const s of jSteps) if (s && hasTestPotential(s.run)) noteCiUnknown(`${wfRel}#${jobId}`, `job matrix outside subset for job '${jobId}'`, s.run, "");
         continue;
       }
       const agg = Object.values(wf.jobs).find((j) => j && typeof j === "object" && needsListOf(j).includes(jobId) && typeof j.name === "string" && !j.name.includes("${{"));
@@ -924,8 +980,8 @@ function buildModel(snap) {
         const jobCond = stepIf(job.if, ctx);
         if (jobCond === "skip") return; // disabled job leg never runs on CI
         const legName = renderMx(typeof job.name === "string" ? job.name : jobId, ctx);
-        let nodeVersion = ctx["node-version"] !== undefined ? String(ctx["node-version"]) : null;
-        if (nodeVersion === null && setupNode) { const nv = String(renderMx(setupNode.with["node-version"], ctx)); if (!nv.includes("${{")) nodeVersion = nv; }
+        let nodeVersion = ctx["node-version"] != null ? String(ctx["node-version"]) : null;
+        if (nodeVersion === null && setupNode && setupNode.with["node-version"] != null) { const nv = String(renderMx(setupNode.with["node-version"], ctx)); if (!nv.includes("${{")) nodeVersion = nv; }
         const ciBase = { legName, nodeVersion, jobLegKey: `${wfRel}::${jobId}::${legIndex}`, aggregateCheckName: agg ? renderMx(agg.name, ctx) : null, isWorkspacePartLeg: legName.startsWith("workspace-part (") };
         const jobIfUnknown = jobHasTest && jobCond === "unknown";
         if (jobIfUnknown) addUnknown(`${wfRel}#${legName}`, `job if outside subset: ${String(job.if)}`);
@@ -935,11 +991,15 @@ function buildModel(snap) {
           const origin = `${wfRel} job '${legName}' step '${stepName}'`;
           const run = renderMx(step.run, ctx);
           const rawLines = run.split("\n");
-          if (rawLines.some((l) => l.trimEnd().endsWith("\\")) && rawLines.some((l) => hasTestPotential(l.trim()))) {
-            noteCiUnknown(origin, "shell line continuation (\\) in CI test run not modeled", run);
-            return;
-          }
           const mxSub = (seg) => seg.replace(/"?\$\{migration_excludes\[@\]\}"?/g, migration.excludeArgs.join(" "));
+          const subMx = (seg) => (seg.includes("migration_excludes") ? mxSub(seg) : seg);
+          if (rawLines.some((l) => l.trimEnd().endsWith("\\"))) {
+            const testSegs = run.replace(/\\\r?\n/g, " ").split("\n").flatMap((l) => l.split("&&")).map((s) => subMx(s.trim())).filter((s) => hasTestPotential(s));
+            if (testSegs.length) {
+              for (const seg of testSegs) noteCiUnknown(origin, "shell line continuation (\\) in CI test run not modeled", seg, "");
+              return;
+            }
+          }
           const hasMx = run.includes("migration_excludes");
           const canonicalMx = hasMx && run.includes("production-migration-files.mjs --exclude-lines") && migration.ok;
           const cond = stepIf(step.if, ctx);
@@ -949,14 +1009,10 @@ function buildModel(snap) {
           if (hasMx && !canonicalMx) addUnknown(`${wfRel}#${legName}`, "migration_excludes not derived from production-migration-files.mjs");
           if (exprUnknown) addUnknown(`${wfRel}#${legName}`, "non-matrix GitHub expression in test command");
           for (const rawSeg of rawLines.flatMap((l) => l.split("&&"))) {
-            const seg0 = rawSeg.trim();
-            if (!seg0) continue;
-            const seg = seg0.includes("migration_excludes") ? mxSub(seg0) : seg0;
-            if (!hasTestPotential(seg)) continue;
-            const w0 = seg.split(/\s+/)[0] ?? "";
-            if (/[|;<>]/.test(seg)) { noteCiUnknown(origin, "unsupported shell operator in CI test segment", seg); continue; }
-            if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w0) || w0 === "env") { noteCiUnknown(origin, "env prefix assignment in CI test command not modeled", seg); continue; }
-            if (!isTestSegment(seg)) { noteCiUnknown(origin, "test-potential CI segment outside supported command subset", seg); continue; }
+            const seg = subMx(rawSeg.trim());
+            const g = segmentGuard(seg);
+            if (g === "skip") continue;
+            if (g) { noteCiUnknown(origin, g, seg, ""); continue; }
             runLine(seg, { pkgDir: "", script: null, origin, ci: { ...ciBase, stepName, selectionUnknown: shellUnknown }, extra: [], depth: 0 });
           }
         });
@@ -981,9 +1037,8 @@ function buildModel(snap) {
     const wgErrors = [];
     for (const [jobId, job] of Object.entries(lintWf.jobs)) {
       if (!job || typeof job !== "object") continue;
-      const jobMxUnknowns = [];
-      const legs = expandMatrix(job.strategy?.matrix, `${jobId}`, jobMxUnknowns);
-      if (jobMxUnknowns.length && String(renderMx(job.name ?? jobId, {})).startsWith("workspace-part (")) wgErrors.push(`matrix not statically expandable for job '${jobId}'`);
+      const { legs, hadUnknown: mxBad } = matrixLegsFor(job, `${jobId}`, null);
+      if (mxBad && String(renderMx(job.name ?? jobId, {})).startsWith("workspace-part (")) wgErrors.push(`matrix not statically expandable for job '${jobId}'`);
       for (const ctx of legs) {
         const jobCond = stepIf(job.if, ctx);
         if (jobCond === "skip") continue; // disabled job is not in the run listing at all
@@ -1031,7 +1086,7 @@ function buildSnapshotReport(model) {
       const vs = ciNodeVersions(group);
       const legs = new Set(group.map((h) => h.ci.jobLegKey));
       if (vs.size === group.length && legs.size === group.length && vs.size > 0) overlaps.expected.push(`runtime matrix repeat on Node ${[...vs].sort().join(", ")}`);
-      else overlaps.unexpected.push(`command '${group[0].commandText}' repeats across ${group.length} CI legs at overlapping Node versions`);
+      else overlaps.unexpected.push(`command '${group[0].commandText}' repeats ${group.length} times across ${legs.size} CI leg(s) at overlapping Node versions`);
     }
     const gl = [...groups.values()];
     for (let i = 0; i < gl.length; i++) {
@@ -1246,7 +1301,15 @@ export function reconcile(options = {}) {
       if (newFindings) newFindings = newFindings.filter((f) => !f.path || pathFilter.has(f.path));
       allHeadFindings = allHeadFindings.filter((f) => !f.path || pathFilter.has(f.path));
     }
-    const summary = { ...headReport.summary, findings: allHeadFindings.length };
+    const outFiles = pathFilter ? headReport.files.filter((f) => pathFilter.has(f.path)) : headReport.files;
+    let summary = { ...headReport.summary, findings: allHeadFindings.length };
+    if (pathFilter) {
+      summary = { totalCandidates: outFiles.length, ci: 0, optIn: 0, unowned: 0, unknown: 0, zeroOwnerFiles: 0, unexpectedOverlapFiles: 0, findings: allHeadFindings.length };
+      for (const f of outFiles) {
+        if (f.category === "ci") summary.ci++; else if (f.category === "opt-in") summary.optIn++; else if (f.category === "unowned") { summary.unowned++; if (!f.selectedBy.length) summary.zeroOwnerFiles++; } else summary.unknown++;
+        if (f.overlaps.unexpected.length) summary.unexpectedOverlapFiles++;
+      }
+    }
     if (newFindings) summary.newFindings = newFindings.length;
     return {
       tool: "test-owners", advisory: true,
@@ -1256,7 +1319,7 @@ export function reconcile(options = {}) {
       migrationSelector: headReport.migrationSelector, workspaceGate: headReport.workspaceGate,
       unknowns: headReport.unknowns, findings: allHeadFindings,
       ...(transitions ? { transitions, newFindings } : {}),
-      files: pathFilter ? headReport.files.filter((f) => pathFilter.has(f.path)) : headReport.files,
+      files: outFiles,
     };
   } finally {
     for (const fn of cleanups.toReversed()) { try { fn(); } catch { /* best-effort owned temp cleanup */ } }
@@ -1291,29 +1354,33 @@ export function formatHuman(report) {
     `migration selector: ${report.migrationSelector.ok ? `ok (${report.migrationSelector.files.length} files)` : `ERROR/UNKNOWN — ${report.migrationSelector.error}`}`,
     `workspace-gate: ${report.workspaceGate.applicable === false ? `n/a (${report.workspaceGate.reason})` : `${report.workspaceGate.ok ? "ok" : `PROBLEMS: ${report.workspaceGate.problems.join("; ")}`} — structural leg check only; main-branch trigger: ${report.workspaceGate.runsOnMainStatus}`}`,
   ];
+  const capped = (arr, n, fmt) => {
+    for (const x of arr.slice(0, n)) lines.push(fmt(x));
+    if (arr.length > n) lines.push(`  ... ${arr.length - n} more omitted (use --json for full list)`);
+  };
   if (report.unknowns?.length) {
     lines.push(`Selector unknowns (${report.unknowns.length} — audit incomplete in these areas, not clean):`);
-    for (const u of report.unknowns.slice(0, 15)) lines.push(`  ? ${u.source}: ${u.reason}`);
+    capped(report.unknowns, 15, (u) => `  ? ${u.source}: ${u.reason}`);
   }
   if (report.comparison) {
     const c = report.comparison;
     lines.push(c.status === "ok" ? `comparison: merge-base ${c.mergeBase.slice(0, 12)} -> ${String(c.headSha).slice(0, 12)}; ${report.transitions.length} transitions, ${c.selectorChanges.length} selector change(s)` : `comparison: UNKNOWN — ${c.reason} (head audit below is complete; not a clean pass)`);
-    for (const sc of c.selectorChanges.slice(0, 40)) lines.push(`  selector: ${sc}`);
+    capped(c.selectorChanges, 40, (sc) => `  selector: ${sc}`);
   }
-  const findingLines = (list, title) => { lines.push(`${title} (${list.length}):`); for (const f of list.slice(0, 60)) lines.push(`  ! [${f.kind}] ${f.detail}`); if (!list.length) lines.push("  (none)"); };
+  const findingLines = (list, title) => { lines.push(`${title} (${list.length}):`); capped(list, 60, (f) => `  ! [${f.kind}] ${f.detail}`); if (!list.length) lines.push("  (none)"); };
   if (report.transitions) {
     lines.push(`Changed-path / selector transitions: ${report.transitions.length}`);
-    for (const t of report.transitions.slice(0, 100)) {
+    capped(report.transitions, 100, (t) => {
       const p = t.oldPath && t.oldPath !== t.path ? `${t.oldPath} -> ${t.path}` : t.path;
-      lines.push(`  [${t.change}] ${p}: ${t.baseCategory} -> ${t.headCategory}${t.headCategory === "ci" ? ` (${t.headCiOwners.join(", ")})` : ""}`);
-    }
+      return `  [${t.change}] ${p}: ${t.baseCategory} -> ${t.headCategory}${t.headCategory === "ci" ? ` (${t.headCiOwners.join(", ")})` : ""}`;
+    });
     findingLines(report.newFindings, "New findings vs base");
   } else {
     findingLines(report.findings, "Findings");
     const nonCi = report.files.filter((f) => f.category !== "ci");
     if (nonCi.length) {
-      lines.push(`Non-CI-owned candidates (up to 40 of ${nonCi.length}):`);
-      for (const f of nonCi.slice(0, 40)) lines.push(`  [${f.category}] ${f.path} — selected: ${f.selectedBy.join(", ") || "none"}${f.optInReason ? `; ${f.optInReason}` : ""}`);
+      lines.push(`Non-CI-owned candidates (${nonCi.length} total, showing up to 40):`);
+      capped(nonCi, 40, (f) => `  [${f.category}] ${f.path} — selected: ${f.selectedBy.join(", ") || "none"}${f.optInReason ? `; ${f.optInReason}` : ""}`);
     }
   }
   return `${lines.join("\n")}\n`;
