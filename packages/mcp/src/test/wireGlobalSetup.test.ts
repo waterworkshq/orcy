@@ -33,8 +33,8 @@ vi.mock(import("node:fs"), async (importOriginal) => {
   return { ...fs, readFileSync: vi.fn(fs.readFileSync) };
 });
 
-vi.mock("./wireBuild.js", () => ({
-  WIRE_BUILD_DONE_ENV: "ORCY_MCP_WIRE_BUILD_DONE",
+vi.mock("./wireBuild.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./wireBuild.js")>()),
   buildWireTargets: vi.fn(),
 }));
 
@@ -100,6 +100,7 @@ interface FakeProject {
     watcher: { onFileChange: (file: string) => void };
   };
   onTestsRerun: RerunSpy;
+  provide: ReturnType<typeof vi.fn>;
   globTestFiles: (filters: string[]) => Promise<{ testFiles: string[] }>;
 }
 
@@ -113,6 +114,7 @@ function makeFakeProject(configRoot: string, testFiles: string[], watch = true):
     vite: { watcher },
     vitest: { config: {}, watcher: { onFileChange: vi.fn() } },
     onTestsRerun: vi.fn(),
+    provide: vi.fn(),
     globTestFiles: vi.fn().mockResolvedValue({ testFiles }),
   };
   return project;
@@ -493,5 +495,69 @@ describe("wire consumer census", () => {
       return !file.endsWith(".test.ts") || !isWireConsumer(file);
     });
     expect(mediated.map((file) => relative(srcRoot, file))).toEqual([]);
+  });
+});
+
+describe("wire coordinator fail-closed watch recovery", () => {
+  const BUILD_ERR_KEY = "orcyMcpWireBuildError";
+
+  it("initializes provided wire error state to null for both wire and non-wire selections", async () => {
+    for (const files of [[CONSUMER_FILE], [UNIT_TEST_FILE]]) {
+      const project = makeFakeProject(fixturePath("mcp"), files, true);
+      (await wireGlobalSetup(project as unknown as TestProject))();
+      expect(project.provide).toHaveBeenCalledWith(BUILD_ERR_KEY, null);
+    }
+  });
+
+  it("publishes stdout+stderr on failed watch rebuild without throwing and clears only after a successful rebuild", async () => {
+    const { project, watcher, rerun, teardown } = await armedSetup();
+    project.provide.mockClear();
+
+    watcher.emit("change", fixturePath("shared", "src", "index.ts"));
+    buildWireTargets.mockImplementationOnce(() => {
+      throw Object.assign(new Error("Command failed"), {
+        stdout: Buffer.from("src/a.ts(1,5): error TS2322: watch-broken\n"),
+        stderr: Buffer.from("stderr-detail-line\n"),
+      });
+    });
+    expect(() => rerun()).not.toThrow();
+
+    expect(project.provide.mock.lastCall?.[0]).toBe(BUILD_ERR_KEY);
+    const failMsg = String(project.provide.mock.lastCall?.[1]);
+    expect(failMsg).toContain("refusing to run against stale output");
+    expect(failMsg).toContain("TS2322: watch-broken");
+    expect(failMsg).toContain("stderr-detail-line");
+    expect(process.env[DONE_ENV]).toBe("1"); // seam fallback stays a no-op
+
+    // Unchanged/manual rerun and test-only rerun must neither rebuild nor clear the error.
+    buildWireTargets.mockClear();
+    project.provide.mockClear();
+    rerun();
+    watcher.emit("change", fixturePath("mcp", "src", "test", "code-evidence.test.ts"));
+    rerun();
+    expect(buildWireTargets).not.toHaveBeenCalled();
+    expect(project.provide).not.toHaveBeenCalled();
+
+    // Repair rebuild succeeds and clears the provided error.
+    watcher.emit("change", fixturePath("shared", "src", "index.ts"));
+    rerun();
+    expect(buildWireTargets).toHaveBeenCalledTimes(1);
+    expect(project.provide).toHaveBeenLastCalledWith(BUILD_ERR_KEY, null);
+    teardown();
+  });
+
+  it("never publishes an empty error string when failed watch rebuild streams are empty", async () => {
+    const { project, watcher, rerun, teardown } = await armedSetup();
+    watcher.emit("change", fixturePath("daemon", "src", "index.ts"));
+    buildWireTargets.mockImplementationOnce(() => {
+      throw Object.assign(new Error("Command failed: wire build"), {
+        stdout: Buffer.alloc(0),
+        stderr: Buffer.alloc(0),
+      });
+    });
+    rerun();
+    const failMsg = String(project.provide.mock.lastCall?.[1]);
+    expect(failMsg).toContain("Command failed: wire build");
+    teardown();
   });
 });

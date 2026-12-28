@@ -13,20 +13,23 @@
  *     parallel wire files never rebuild the same dist/ trees concurrently
  *     (a spawned API child linking a dist/ that another worker's `tsc` is
  *     still rewriting boots into "does not provide an export named ...");
- *  3. in a watch session it then keeps that output current across reruns. A
- *     one-shot run (`vitest run`) has no rerun and stops after the build: its
- *     input snapshots, sibling watchers and rerun hook would be dead work.
+ *  3. in a watch session it then rebuilds after production input changes; after
+ *     a failed rebuild both compiled wire consumers fail closed via
+ *     `assertWireBuildReady` until a rebuild succeeds. A one-shot run
+ *     (`vitest run`) has no rerun and stops after the build: its input
+ *     snapshots, sibling watchers and rerun hook would be dead work.
  *
  * Completion is handed to the workers through the environment channel
  * (workers inherit the main process env after global setup); the wire files'
- * `buildWireTargets` call becomes a no-op.
+ * `buildWireTargets` call becomes a no-op. Watch build errors are published via
+ * `project.provide` (`WIRE_BUILD_ERROR_KEY`) rather than thrown from the rerun hook.
  */
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { parseCLI, type TestProject } from "vitest/node";
 import { ensureWorkspaceBuild } from "../../../../scripts/ensure-workspace-build.mjs";
-import { buildWireTargets, WIRE_BUILD_DONE_ENV } from "./wireBuild.js";
+import { buildWireTargets, formatBuildFailureDetail, WIRE_BUILD_DONE_ENV, WIRE_BUILD_ERROR_KEY } from "./wireBuild.js";
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -94,6 +97,7 @@ export default async function setup(project: TestProject): Promise<() => void> {
   // dist. Clear it before any build so the initial build never skips, and so
   // workers inherit only this run's handshake (never a stale shell value).
   delete process.env[WIRE_BUILD_DONE_ENV];
+  project.provide(WIRE_BUILD_ERROR_KEY, null);
 
   const repoRoot = resolve(project.config.root, "..", "..");
   const listed = await project
@@ -160,15 +164,11 @@ export default async function setup(project: TestProject): Promise<() => void> {
   const baselineInputs = project.globalConfig.watch ? snapshotInputsPrecedingRun() : undefined;
   try {
     buildWireTargets(project.config.root);
+    project.provide(WIRE_BUILD_ERROR_KEY, null);
   } catch (error) {
-    // An initial build failure aborts the run (unlike a watch rebuild). tsc
-    // writes diagnostics to stdout (piped by wireBuild), which execSync omits
-    // from its message — surface both streams so the error is readable.
-    const e = error as { stdout?: Buffer; stderr?: Buffer };
-    const detail =
-      [e.stdout?.toString(), e.stderr?.toString()].map((s) => (s ?? "").trim()).filter(Boolean).join("\n") ||
-      String(error);
-    throw new Error(`[mcp-wire] initial wire target build failed:\n${detail}`, { cause: error });
+    // An initial build failure aborts the run (unlike a watch rebuild), with
+    // compiler stdout/stderr diagnostics surfaced as readable text.
+    throw new Error(`[mcp-wire] initial wire target build failed:\n${formatBuildFailureDetail(error)}`, { cause: error });
   }
   console.log(`[mcp-wire] compiled wire targets once for ${consumers.length} consumer(s): ${consumers.join(", ")}`);
   if (!baselineInputs) return () => {};
@@ -251,25 +251,29 @@ export default async function setup(project: TestProject): Promise<() => void> {
   // Watch contract — vitest never re-runs global setup on reruns, and the
   // workers' env handshake would keep serving the initial build. Rebuild
   // before the rerun dispatches (vitest awaits this hook), but only when a
-  // production input actually changed. buildWireTargets passes
-  // --noEmitOnError, so a failed rebuild leaves the previous dist in place
-  // and the rerun below runs against the last good output.
+  // production input actually changed. --noEmitOnError only suppresses emit for
+  // the failing tsc invocation (earlier packages may already have written dist);
+  // after a failed rebuild both compiled wire consumers are blocked from running
+  // any wire dist until a rebuild succeeds.
   project.onTestsRerun(() => {
     if (!productionInputChanged) return;
     productionInputChanged = false;
     delete process.env[WIRE_BUILD_DONE_ENV];
     try {
       buildWireTargets(project.config.root);
+      project.provide(WIRE_BUILD_ERROR_KEY, null);
       console.log("[mcp-wire] rebuilt wire targets for watch rerun");
     } catch (error) {
-      // A failed rebuild (e.g. a compile error mid-watch) must not abort the
-      // rerun. execSync's message is a bare "Command failed" — the compiler
-      // diagnostics live in stderr, so surface those. The flag is restored so
-      // consumers keep the last good dist (noEmitOnError left it untouched):
-      // worker fallback rebuilds would only race and re-fail.
-      const detail = ((error as { stderr?: Buffer }).stderr?.toString() ?? String(error)).trim();
+      // A failed watch rebuild keeps watch alive while both compiled wire
+      // consumers fail closed: publish combined compiler diagnostics (tsc
+      // writes them to stdout, so stderr alone was blank). assertWireBuildReady
+      // throws in their beforeAll before wire spawns or fallback rebuilds. The
+      // error clears only on a later successful build (unchanged/manual/test-only
+      // reruns keep it). Done env stays "1" so seam calls run no worker builds.
       process.env[WIRE_BUILD_DONE_ENV] = "1";
-      console.error(`[mcp-wire] wire target rebuild failed — keeping the previous dist:\n${detail}`);
+      const message = `[mcp-wire] wire target rebuild failed — refusing to run against stale output. Fix the compiler error and rerun.\n${formatBuildFailureDetail(error)}`;
+      project.provide(WIRE_BUILD_ERROR_KEY, message);
+      console.error(message);
     }
   });
 
