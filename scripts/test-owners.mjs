@@ -272,32 +272,38 @@ function parsePnpm(words) {
 
 const NODE_PRELOAD_FLAGS = new Set(["--import", "--require", "-r", "--loader", "--experimental-loader", "--input-type", "--env-file", "--conditions", "-C"]);
 
+function nodeTestIndex(w) {
+  if (w[0] !== "node") return -1;
+  for (let i = 1; i < w.length; i++) {
+    const t = w[i];
+    if (t === "--test") return i;
+    if (NODE_PRELOAD_FLAGS.has(t)) { i++; continue; }
+    if (t.includes("=") && NODE_PRELOAD_FLAGS.has(t.slice(0, t.indexOf("=")))) continue;
+    if (!t.startsWith("-")) return -1;
+  }
+  return -1;
+}
+
 const runnerKind = (w) => {
   if (w[0] === "vitest" && (w[1] === "run" || w.includes("--run"))) return "vitest";
   if (w[0] === "playwright" && w[1] === "test") return "playwright";
-  if (w[0] === "node") {
-    for (let i = 1; i < w.length; i++) {
-      const t = w[i];
-      if (t === "--test") return "node";
-      if (NODE_PRELOAD_FLAGS.has(t)) { i++; continue; }
-      if (!t.startsWith("-")) return null;
-    }
-  }
-  return null;
+  return nodeTestIndex(w) !== -1 ? "node" : null;
 };
 
 function hasNodeTestToken(seg) {
   const w = seg.split(/\s+/);
-  for (let i = 0; i < w.length; i++) {
-    if (w[i] !== "node") continue;
-    for (let j = i + 1; j < w.length; j++) {
-      const t = w[j];
-      if (t === "--test") return true;
-      if (/[|;<>]/.test(t)) break;
-      if (!t.startsWith("-") && /\.[cm]?[jt]s$/.test(t)) break;
-    }
-  }
+  for (let i = 0; i < w.length; i++) if (w[i] === "node" && nodeTestIndex(w.slice(i)) !== -1) return true;
   return false;
+}
+
+function badNodePreFlag(w, ti) {
+  for (let i = 1; i < ti; i++) {
+    const t = w[i];
+    if (NODE_PRELOAD_FLAGS.has(t)) { i++; continue; }
+    if (t.includes("=") && NODE_PRELOAD_FLAGS.has(t.slice(0, t.indexOf("=")))) continue;
+    return t;
+  }
+  return null;
 }
 
 const isTestSegment = (seg) => {
@@ -891,7 +897,8 @@ function buildModel(snap) {
     const w = line.split(/\s+/).filter(Boolean);
     const rk = runnerKind(w);
     if (rk) {
-      addRunner({ pkgDir: ctx.pkgDir, script: ctx.script, runner: rk, argv: [...(rk === "node" ? w.slice(w.indexOf("--test")) : w.slice(1)), ...ctx.extra], origin: ctx.origin, ci: ctx.ci });
+      if (rk === "node") { const badPre = badNodePreFlag(w, nodeTestIndex(w)); if (badPre) { failLine(`unmodeled node option before --test '${badPre}'`); return; } }
+      addRunner({ pkgDir: ctx.pkgDir, script: ctx.script, runner: rk, argv: [...(rk === "node" ? w.slice(nodeTestIndex(w)) : w.slice(1)), ...ctx.extra], origin: ctx.origin, ci: ctx.ci });
       return;
     }
     const p = parsePnpm(w);

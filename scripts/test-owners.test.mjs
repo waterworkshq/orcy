@@ -435,17 +435,28 @@ test("job if and trigger paths: disabled jobs skipped, unknown conditions not co
   const gateRoot = makeGateFixture(gateWf);
   const stepOffWf = gateWf.replace("      - name: Run leg tests\n", "      - name: Run leg tests\n        if: false\n");
   const jobOffWf = gateWf.replace("    name: workspace-part (${{ matrix.name }})\n", "    name: workspace-part (${{ matrix.name }})\n    if: false\n");
-  runWithRestoredFixture(gateRoot, () => {
-    const rOkGate = reconcile({ root: gateRoot });
-    assert.equal(rOkGate.workspaceGate.ok, true);
-    assert.equal(rOkGate.workspaceGate.runsOnMainStatus, "runs");
+  const rOkGate = runWithRestoredFixture(gateRoot, () => {
+    const r = reconcile({ root: gateRoot });
+    assert.equal(r.workspaceGate.ok, true);
+    assert.equal(r.workspaceGate.runsOnMainStatus, "runs");
+    return r;
   });
-  for (const wf of [stepOffWf, jobOffWf]) {
-    runWithRestoredFixture(gateRoot, () => {
-      write(gateRoot, ".github/workflows/lint-and-tests.yml", wf);
-      assert.equal(reconcile({ root: gateRoot }).workspaceGate.ok, false);
-    });
-  }
+  assert.ok(rOkGate.workspaceGate.problems.length === 0, "clean gate baseline reports zero problems");
+
+  const rStepOff = runWithRestoredFixture(gateRoot, () => {
+    write(gateRoot, ".github/workflows/lint-and-tests.yml", stepOffWf);
+    return reconcile({ root: gateRoot });
+  });
+  assert.equal(rStepOff.workspaceGate.ok, false);
+  assert.ok(rStepOff.workspaceGate.problems.some((p) => /Run leg tests/.test(p) && /is missing/.test(p)), `stepOff reports Run leg tests missing: ${JSON.stringify(rStepOff.workspaceGate.problems)}`);
+
+  const rJobOff = runWithRestoredFixture(gateRoot, () => {
+    write(gateRoot, ".github/workflows/lint-and-tests.yml", jobOffWf);
+    return reconcile({ root: gateRoot });
+  });
+  assert.equal(rJobOff.workspaceGate.ok, false);
+  assert.ok(rJobOff.workspaceGate.problems.some((p) => p === "no workspace leg ran orcy test:scripts"), `jobOff reports missing root leg: ${JSON.stringify(rJobOff.workspaceGate.problems)}`);
+  assert.ok(rJobOff.workspaceGate.problems.every((p) => p.startsWith("no workspace leg ran ")), `jobOff problems are missing-leg failures, not unrelated/caught errors: ${JSON.stringify(rJobOff.workspaceGate.problems)}`);
 });
 
 test("uncertain CI selections scope unknown to affected scope: Playwright config, missing -c, quotes, matrix.exclude, opt-in", () => {
@@ -833,54 +844,56 @@ function makeUiOrphan(root) {
 
 test("table: unsupported CI shell continuations/operators/prefixes, pnpm -- and non-test scripts abstain; app --test and build-only are not candidates", () => {
   const A = "packages/api/src/test/local.test.ts";
-  const unknownRows = [
-    { id: "line-continuation", run: "pnpm --filter @orcy/api run test:local \\\n  --maxWorkers=1", re: /shell line continuation/ },
-    { id: "line-continuation-split-before-run", run: "pnpm --filter @orcy/api \\\n  run test:local", re: /shell line continuation/ },
-    { id: "or-true", run: "pnpm --filter @orcy/api run test:local || true", re: /unsupported shell operator/ },
-    { id: "pipe-tee", run: "pnpm --filter @orcy/api run test:local | tee out.log", re: /unsupported shell operator/ },
-    { id: "semicolon-set", run: "set -e; pnpm --filter @orcy/api run test:local", re: /unsupported shell operator/ },
-    { id: "redirect", run: "pnpm --filter @orcy/api run test:local > out.log", re: /unsupported shell operator/ },
-    { id: "env-prefix", run: "CI=true pnpm --filter @orcy/api run test:local", re: /env prefix assignment/ },
-    { id: "non-test-e2e-script", script: "e2e", run: "pnpm --filter @orcy/api run e2e", re: /outside supported command subset/, scriptBody: "vitest run src/test/local.test.ts" },
-    { id: "script-body-env-prefix", script: "test:body-env", run: "pnpm --filter @orcy/api run test:body-env", re: /env prefix assignment/, scriptBody: "CI=true vitest run src/test/local.test.ts" },
-    { id: "script-body-or-true", script: "test:body-or", run: "pnpm --filter @orcy/api run test:body-or", re: /unsupported shell operator/, scriptBody: "vitest run src/test/local.test.ts || true" },
-    { id: "pnpm-dashdash", run: "pnpm --filter @orcy/api run test:local -- --shard=1/2", re: /ambiguous pnpm '--'/ },
+  const preTestTarget = "scripts/pre-test-glob.test.mjs";
+  const addTarget = (rt) => write(rt, preTestTarget, "// g\n");
+  const checkTargetNotOwned = (r) => {
+    const row = byPath(r, preTestTarget);
+    assert.ok(row.normalCiOwners.every((o) => !o.includes("edge-leg")), `${preTestTarget} must NOT be credited to edge-leg`);
+    assert.equal(row.category, "unknown", `${preTestTarget} must be unknown, not confirmed clean`);
+  };
+  const rows = [
+    { id: "line-continuation", run: "pnpm --filter @orcy/api run test:local \\\n  --maxWorkers=1", re: /shell line continuation/, expectUnknown: true },
+    { id: "line-continuation-split-before-run", run: "pnpm --filter @orcy/api \\\n  run test:local", re: /shell line continuation/, expectUnknown: true },
+    { id: "or-true", run: "pnpm --filter @orcy/api run test:local || true", re: /unsupported shell operator/, expectUnknown: true },
+    { id: "pipe-tee", run: "pnpm --filter @orcy/api run test:local | tee out.log", re: /unsupported shell operator/, expectUnknown: true },
+    { id: "semicolon-set", run: "set -e; pnpm --filter @orcy/api run test:local", re: /unsupported shell operator/, expectUnknown: true },
+    { id: "redirect", run: "pnpm --filter @orcy/api run test:local > out.log", re: /unsupported shell operator/, expectUnknown: true },
+    { id: "env-prefix", run: "CI=true pnpm --filter @orcy/api run test:local", re: /env prefix assignment/, expectUnknown: true },
+    { id: "non-test-e2e-script", run: "pnpm --filter @orcy/api run e2e", re: /outside supported command subset/, expectUnknown: true, setup: (root) => setApiScript(root, "e2e", "vitest run src/test/local.test.ts") },
+    { id: "script-body-env-prefix", run: "pnpm --filter @orcy/api run test:body", re: /env prefix assignment/, expectUnknown: true, setup: (root) => setApiScript(root, "test:body", "CI=true vitest run src/test/local.test.ts") },
+    { id: "script-body-or-true", run: "pnpm --filter @orcy/api run test:body", re: /unsupported shell operator/, expectUnknown: true, setup: (root) => setApiScript(root, "test:body", "vitest run src/test/local.test.ts || true") },
+    { id: "pnpm-dashdash", run: "pnpm --filter @orcy/api run test:local -- --shard=1/2", re: /ambiguous pnpm '--'/, expectUnknown: true },
+    // Prefixed node commands with preload flags before --test: intent detected, then env/operator guard abstains (never skipped silently)
+    { id: "node-ci-env-import", run: "CI=true node --import ./preload.mjs --test scripts/a.test.mjs", re: /env prefix assignment/, expectUnknown: true },
+    { id: "node-set-e-import", run: "set -e; node --import ./preload.mjs --test scripts/a.test.mjs", re: /unsupported shell operator/, expectUnknown: true },
+    { id: "node-env-r", run: "env FOO=1 node -r ./setup.cjs --test scripts/a.test.mjs", re: /env prefix assignment/, expectUnknown: true },
+    { id: "node-ci-env-cont-import", run: "CI=true node \\\n  --import ./preload.mjs \\\n  --test scripts/a.test.mjs", re: /shell line continuation/, expectUnknown: true },
+    // Pre---test Node test-filtering flags must abstain, never be stripped into selecting all glob pool
+    { id: "node-pre-test-shard", run: "node --test-shard=1/2 --test scripts/*.test.mjs", re: /unmodeled node option before --test/, expectUnknown: true, setup: addTarget, check: checkTargetNotOwned },
+    { id: "node-pre-test-name-pattern", run: "node --test-name-pattern=foo --test scripts/*.test.mjs", re: /unmodeled node option before --test/, expectUnknown: true, setup: addTarget, check: checkTargetNotOwned },
+    { id: "node-pre-test-only", run: "node --test-only --test scripts/*.test.mjs", re: /unmodeled node option before --test/, expectUnknown: true, setup: addTarget, check: checkTargetNotOwned },
+    // Clean non-candidates and modeled-clean commands: independent rows, zero unknowns, A stays opt-in
+    { id: "node-preload-before-test", run: "node --import tsx --test scripts/preload-node.test.mjs", re: null, expectUnknown: false, setup: (root) => write(root, "scripts/preload-node.test.mjs", "// n\n"),
+      check: (r) => assert.ok(byPath(r, "scripts/preload-node.test.mjs").normalCiOwners.some((o) => o.includes("edge-leg")), "node --import tsx --test modeled and CI-owned") },
+    { id: "app-node-test", run: "node scripts/tool.mjs --test", re: null, expectUnknown: false, setup: (root) => write(root, "scripts/tool.mjs", "// app\n") },
+    { id: "build-only", run: "pnpm --filter '@orcy/api...' build", re: null, expectUnknown: false },
   ];
-
-  // Distinct workflow filenames and distinct script names per row -> one batch audit, per-filename attribution asserted
-  const rootU = makeFixture();
-  for (const row of unknownRows) {
-    row.leg = `edge-leg-${row.id}`;
-    row.fname = `edge-${row.id}.yml`;
-    if (row.script) setApiScript(rootU, row.script, row.scriptBody);
-    write(rootU, `.github/workflows/${row.fname}`, ciRunWf(row.run, { name: row.leg }));
+  // One shared root restored per row in finally: one workflow at a time so no sibling can mask category/scope
+  const root = makeFixture();
+  for (const row of rows) {
+    runWithRestoredFixture(root, () => {
+      write(root, ".github/workflows/edge.yml", ciRunWf(row.run));
+      row.setup?.(root);
+      const r = reconcile({ root });
+      const edgeUnknowns = r.unknowns.filter((u) => u.source.includes("edge.yml"));
+      if (row.re) assert.ok(edgeUnknowns.some((u) => row.re.test(u.reason)), `${row.id}: expected ${row.re} in ${JSON.stringify(edgeUnknowns)}`);
+      else assert.equal(edgeUnknowns.length, 0, `${row.id}: non-candidate/modeled row must add no unknowns: ${JSON.stringify(edgeUnknowns)}`);
+      const rowA = byPath(r, A);
+      assert.ok(rowA.normalCiOwners.every((o) => !o.includes("edge-leg")), `${row.id}: edge job never a confirmed owner of baseline opt-in A`);
+      assert.equal(rowA.category, row.expectUnknown ? "unknown" : "opt-in", `${row.id}: category got ${rowA.category}`);
+      row.check?.(r);
+    });
   }
-  const rU = reconcile({ root: rootU });
-  for (const row of unknownRows) {
-    const ownUnknowns = rU.unknowns.filter((u) => u.source.includes(row.fname));
-    assert.ok(ownUnknowns.some((u) => row.re.test(u.reason)), `${row.id}: expected ${row.re} in ${JSON.stringify(ownUnknowns)}`);
-  }
-  const rowAU = byPath(rU, A);
-  assert.ok(rowAU.normalCiOwners.every((o) => !o.startsWith("edge-leg-")), "no abstaining edge job becomes a confirmed owner of A");
-  assert.equal(rowAU.category, "unknown", "abstaining CI test commands leave unconfirmed A unknown");
-
-  // Non-candidate / modeled-clean commands neither add unknowns nor disturb A's opt-in baseline
-  const rootN = makeFixture();
-  const cleanRows = [
-    { id: "node-preload-before-test", run: "node --import tsx --test scripts/preload-node.test.mjs", setup: (rt) => write(rt, "scripts/preload-node.test.mjs", "// n\n"),
-      check: (r, leg) => assert.ok(byPath(r, "scripts/preload-node.test.mjs").normalCiOwners.some((o) => o.includes(leg)), "node --import tsx --test modeled and CI-owned") },
-    { id: "app-node-test", run: "node scripts/tool.mjs --test", setup: (rt) => write(rt, "scripts/tool.mjs", "// app\n") },
-    { id: "build-only", run: "pnpm --filter @orcy/api build" },
-  ];
-  for (const row of cleanRows) {
-    row.leg = `clean-leg-${row.id}`;
-    row.setup?.(rootN);
-    write(rootN, `.github/workflows/clean-${row.id}.yml`, ciRunWf(row.run, { name: row.leg }));
-  }
-  const rN = reconcile({ root: rootN });
-  assert.equal(rN.unknowns.length, 0, `non-candidate/modeled batch adds zero unknowns: ${JSON.stringify(rN.unknowns)}`);
-  for (const row of cleanRows) row.check?.(rN, row.leg);
-  assert.equal(byPath(rN, A).category, "opt-in", "clean non-overlapping commands leave baseline opt-in file opt-in");
 });
 
 test("table: Playwright and node --test unmodeled flags/directory args fail closed to unknown", () => {
