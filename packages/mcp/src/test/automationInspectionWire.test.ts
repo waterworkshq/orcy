@@ -36,7 +36,7 @@ import { createServer } from "node:net";
 import { createRequire } from "node:module";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { buildWireTargets } from "./wireBuild.js";
+import { assertWireBuildReady, buildWireTargets } from "./wireBuild.js";
 
 const MCP_PKG = join(import.meta.dirname, "..", "..");
 const API_DIST = join(MCP_PKG, "..", "api", "dist", "index.js");
@@ -136,6 +136,7 @@ function expectNoWireSecrets(payload: unknown) {
 }
 
 beforeAll(async () => {
+  assertWireBuildReady();
   buildWireTargets(MCP_PKG);
 
   apiPort = await getFreePort();

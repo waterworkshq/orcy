@@ -4,25 +4,32 @@
  *
  * It runs once per vitest process, before any worker is spawned:
  *
- *  1. it decides whether this run selects a wire consumer at all — a
- *     focused unit-test command that selects none must not build;
+ *  1. it decides whether this run selects a wire consumer at all — a known,
+ *     non-empty selection of non-wire tests only ensures `@orcy/shared` (via
+ *     `ensureWorkspaceBuild`, when missing) and compiles no wire targets;
+ *     a selection that cannot be listed or comes back empty is uncertain and
+ *     fails safe into the wire build;
  *  2. when a consumer is selected it builds shared/daemon/api/mcp ONCE, so
  *     parallel wire files never rebuild the same dist/ trees concurrently
  *     (a spawned API child linking a dist/ that another worker's `tsc` is
  *     still rewriting boots into "does not provide an export named ...");
- *  3. in a watch session it then keeps that output current across reruns. A
- *     one-shot run (`vitest run`) has no rerun and stops after the build: its
- *     input snapshots, sibling watchers and rerun hook would be dead work.
+ *  3. in a watch session it then rebuilds after production input changes; after
+ *     a failed rebuild both compiled wire consumers fail closed via
+ *     `assertWireBuildReady` until a rebuild succeeds. A one-shot run
+ *     (`vitest run`) has no rerun and stops after the build: its input
+ *     snapshots, sibling watchers and rerun hook would be dead work.
  *
  * Completion is handed to the workers through the environment channel
  * (workers inherit the main process env after global setup); the wire files'
- * `buildWireTargets` call becomes a no-op.
+ * `buildWireTargets` call becomes a no-op. Watch build errors are published via
+ * `project.provide` (`WIRE_BUILD_ERROR_KEY`) rather than thrown from the rerun hook.
  */
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { parseCLI, type TestProject } from "vitest/node";
-import { buildWireTargets, WIRE_BUILD_DONE_ENV } from "./wireBuild.js";
+import { ensureWorkspaceBuild } from "../../../../scripts/ensure-workspace-build.mjs";
+import { buildWireTargets, formatBuildFailureDetail, WIRE_BUILD_DONE_ENV, WIRE_BUILD_ERROR_KEY } from "./wireBuild.js";
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -58,14 +65,16 @@ function inputFingerprint(file: string): string {
  * A test file is a wire consumer when it imports the shared build seam. The
  * check is anchored to actual import statements — a file that merely
  * MENTIONS the module name in a comment or string is not a consumer.
+ * An unreadable file cannot be proven to go without the wire build, so it
+ * counts as a consumer (fails safe).
  */
 const WIRE_CONSUMER_IMPORT = /from\s*["'][^"']*wireBuild\.js["']/;
 
-function isWireConsumer(file: string): boolean {
+export function isWireConsumer(file: string): boolean {
   try {
     return WIRE_CONSUMER_IMPORT.test(readFileSync(file, "utf8"));
   } catch {
-    return false;
+    return true;
   }
 }
 
@@ -84,13 +93,33 @@ function cliFilters(): string[] {
 }
 
 export default async function setup(project: TestProject): Promise<() => void> {
-  const { testFiles } = await project.globTestFiles(cliFilters());
+  // A marker inherited from outside this run proves nothing about this run's
+  // dist. Clear it before any build so the initial build never skips, and so
+  // workers inherit only this run's handshake (never a stale shell value).
+  delete process.env[WIRE_BUILD_DONE_ENV];
+  project.provide(WIRE_BUILD_ERROR_KEY, null);
+
+  const repoRoot = resolve(project.config.root, "..", "..");
+  const listed = await project
+    .globTestFiles(cliFilters())
+    .then((result) => result?.testFiles ?? null)
+    .catch(() => null);
+  const testFiles = listed ?? [];
   const consumerFiles = testFiles.filter(isWireConsumer);
   const consumers = consumerFiles.map((file) => relative(project.config.root, file)).toSorted();
 
-  if (consumers.length === 0) {
-    console.log("[mcp-wire] no wire consumer selected — nothing was compiled");
+  // Non-wire is taken only on a known, non-empty selection with no consumer.
+  // A failed listing or an empty result (e.g. a filter mismatch, or filters
+  // passed to vitest programmatically rather than on process.argv) leaves
+  // what runs unknown — fail safe by building the wire targets once (which
+  // already includes shared) instead of skipping it or guessing.
+  if (listed !== null && listed.length > 0 && consumerFiles.length === 0) {
+    ensureWorkspaceBuild(repoRoot);
+    console.log("[mcp-wire] no wire consumer selected — ensured @orcy/shared only");
     return () => {};
+  }
+  if (consumers.length === 0) {
+    console.warn("[mcp-wire] selected test files unknown — building wire targets to fail safe");
   }
 
   // Vitest's source-import graph does not know the wire consumers depend on
@@ -98,7 +127,7 @@ export default async function setup(project: TestProject): Promise<() => void> {
   // Route the four built packages' inputs to the selected consumers (mirrors
   // the api coordinator's watch trigger). Vitest ids use forward slashes —
   // normalize the workspace root so the anchored pattern matches on Windows.
-  const workspaceRoot = resolve(project.config.root, "..", "..").replace(/\\/g, "/");
+  const workspaceRoot = repoRoot.replace(/\\/g, "/");
   const snapshotInputsPrecedingRun = (): Map<string, string> => {
     const known = new Map<string, string>();
     const walk = (directory: string): void => {
@@ -133,7 +162,14 @@ export default async function setup(project: TestProject): Promise<() => void> {
   // The baseline has that reader in a watch session only; its absence is what
   // ends a one-shot run after the build instead of arming the watch half.
   const baselineInputs = project.globalConfig.watch ? snapshotInputsPrecedingRun() : undefined;
-  buildWireTargets(project.config.root);
+  try {
+    buildWireTargets(project.config.root);
+    project.provide(WIRE_BUILD_ERROR_KEY, null);
+  } catch (error) {
+    // An initial build failure aborts the run (unlike a watch rebuild), with
+    // compiler stdout/stderr diagnostics surfaced as readable text.
+    throw new Error(`[mcp-wire] initial wire target build failed:\n${formatBuildFailureDetail(error)}`, { cause: error });
+  }
   console.log(`[mcp-wire] compiled wire targets once for ${consumers.length} consumer(s): ${consumers.join(", ")}`);
   if (!baselineInputs) return () => {};
 
@@ -215,25 +251,29 @@ export default async function setup(project: TestProject): Promise<() => void> {
   // Watch contract — vitest never re-runs global setup on reruns, and the
   // workers' env handshake would keep serving the initial build. Rebuild
   // before the rerun dispatches (vitest awaits this hook), but only when a
-  // production input actually changed. buildWireTargets passes
-  // --noEmitOnError, so a failed rebuild leaves the previous dist in place
-  // and the rerun below runs against the last good output.
+  // production input actually changed. --noEmitOnError only suppresses emit for
+  // the failing tsc invocation (earlier packages may already have written dist);
+  // after a failed rebuild both compiled wire consumers are blocked from running
+  // any wire dist until a rebuild succeeds.
   project.onTestsRerun(() => {
     if (!productionInputChanged) return;
     productionInputChanged = false;
     delete process.env[WIRE_BUILD_DONE_ENV];
     try {
       buildWireTargets(project.config.root);
+      project.provide(WIRE_BUILD_ERROR_KEY, null);
       console.log("[mcp-wire] rebuilt wire targets for watch rerun");
     } catch (error) {
-      // A failed rebuild (e.g. a compile error mid-watch) must not abort the
-      // rerun. execSync's message is a bare "Command failed" — the compiler
-      // diagnostics live in stderr, so surface those. The flag is restored so
-      // consumers keep the last good dist (noEmitOnError left it untouched):
-      // worker fallback rebuilds would only race and re-fail.
-      const detail = ((error as { stderr?: Buffer }).stderr?.toString() ?? String(error)).trim();
+      // A failed watch rebuild keeps watch alive while both compiled wire
+      // consumers fail closed: publish combined compiler diagnostics (tsc
+      // writes them to stdout, so stderr alone was blank). assertWireBuildReady
+      // throws in their beforeAll before wire spawns or fallback rebuilds. The
+      // error clears only on a later successful build (unchanged/manual/test-only
+      // reruns keep it). Done env stays "1" so seam calls run no worker builds.
       process.env[WIRE_BUILD_DONE_ENV] = "1";
-      console.error(`[mcp-wire] wire target rebuild failed — keeping the previous dist:\n${detail}`);
+      const message = `[mcp-wire] wire target rebuild failed — refusing to run against stale output. Fix the compiler error and rerun.\n${formatBuildFailureDetail(error)}`;
+      project.provide(WIRE_BUILD_ERROR_KEY, message);
+      console.error(message);
     }
   });
 
