@@ -396,17 +396,45 @@ async function getAdminHash(): Promise<string> {
   return _adminHash;
 }
 
-export async function initTestDb() {
+/** Options for opening an isolated in-memory sql.js test database. */
+export interface InitTestDbOptions {
+  /** Whether to enforce `PRAGMA foreign_keys = ON` on the opened connection. Defaults to `true`. */
+  foreignKeys?: boolean;
+}
+
+function applyTestDbForeignKeys(testSqlite: any, foreignKeys: boolean): void {
+  const pragma = foreignKeys ? "ON" : "OFF";
+  const expected = foreignKeys ? 1 : 0;
+  testSqlite.run(`PRAGMA foreign_keys = ${pragma}`);
+  // Read by position rather than column name so driver row-key differences cannot mask a missed pin.
+  const rows = testSqlite.exec("PRAGMA foreign_keys");
+  const actual = Number(rows?.[0]?.values?.[0]?.[0]);
+  if (actual !== expected) {
+    throw new Error(`initTestDb: PRAGMA foreign_keys = ${pragma} did not take (read back ${String(actual)})`);
+  }
+}
+
+export async function initTestDb(options: InitTestDbOptions = {}) {
+  const foreignKeys = options.foreignKeys !== false;
   const { drizzle } = await import("drizzle-orm/sql-js");
   // Fast path: restore a previously snapshotted schema+seed DB. `new SQL.Database(bytes)`
   // copies the bytes, so each test gets an isolated mutable copy.
   if (_snapshot) {
     const SQL = await getSqlFactory();
     const testSqlite = new SQL.Database(_snapshot);
-    // foreign_keys is a connection-level pragma (NOT persisted in the DB file), so it must
-    // be re-enabled on every restored connection — otherwise ON DELETE CASCADE rules silently
-    // stop firing. The original migrations set it, but snapshot restore skips migrations.
-    testSqlite.run("PRAGMA foreign_keys = ON");
+    try {
+      // foreign_keys is a connection-level pragma (NOT persisted in snapshot bytes), so it
+      // must be applied and verified on every restored connection.
+      applyTestDbForeignKeys(testSqlite, foreignKeys);
+    } catch (err) {
+      try {
+        testSqlite.close();
+      } catch {
+        // Preserve the pragma error if closing the rejected connection also fails.
+      }
+      throw err;
+    }
+    if (_sqlite) closeDb();
     _sqlite = testSqlite as any;
     _drizzleDb = drizzle(testSqlite, { schema }) as any;
     setDriver("sqlite");
@@ -420,24 +448,28 @@ export async function initTestDb() {
   const testSqlite = schemaPath
     ? new SQL.Database(new Uint8Array(readFileSync(schemaPath)))
     : createSqlJsTestSchema(SQL, join(getWorkspaceRoot(), "packages", "api", "drizzle"));
+  if (_sqlite) closeDb();
   _sqlite = testSqlite as any;
   _drizzleDb = drizzle(testSqlite, { schema }) as any;
   setDriver("sqlite");
 
-  // The migration table-rebuilds toggle `PRAGMA foreign_keys` OFF/ON, and the
-  // toggle semantics of multi-statement chunks differ across sql.js builds:
-  // 1.14.x left the connection with FK OFF after the chain, while 1.16.0
-  // honors every toggle and leaves it ON. Tests were written against the
-  // cold-build state (FK OFF — wire-test bootstraps insert FK children for
-  // JWT-minted identities that have no row), so pin it explicitly instead of
-  // inheriting driver-dependent residue. The restore path above re-enables FK
-  // per connection for the cascade-dependent tests.
-  testSqlite.run("PRAGMA foreign_keys = OFF");
+  try {
+    // Migration table rebuilds toggle `PRAGMA foreign_keys` with driver-dependent residue
+    // across sql.js builds, so pin and verify explicitly on both cold and restore paths.
+    applyTestDbForeignKeys(testSqlite, foreignKeys);
 
-  await seedDefaultUser();
-  seedGlobalTemplates();
+    await seedDefaultUser();
+    seedGlobalTemplates();
 
-  _snapshot = testSqlite.export();
+    const snapshot = testSqlite.export();
+    // Re-apply and verify after export() so a sql.js build that resets connection-level
+    // PRAGMAs during export cannot leave the cold handle out of sync with snapshot restores.
+    applyTestDbForeignKeys(testSqlite, foreignKeys);
+    _snapshot = snapshot;
+  } catch (err) {
+    closeDb();
+    throw err;
+  }
   return _drizzleDb;
 }
 

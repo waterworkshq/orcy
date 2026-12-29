@@ -106,7 +106,7 @@ it("seeds a private copy of the run schema and resets to that file's seed", asyn
     const admin = sql`SELECT id FROM users WHERE username = 'admin'`;
     const id = first.get<{ id: string }>(admin)?.id;
     expect(id).toEqual(expect.any(String));
-    expect(first.get(sql`PRAGMA foreign_keys`)).toEqual({ foreign_keys: 0 });
+    expect(first.get(sql`PRAGMA foreign_keys`)).toEqual({ foreign_keys: 1 });
     first.run(sql`INSERT INTO schema_probe VALUES (1)`);
     closeDb();
 

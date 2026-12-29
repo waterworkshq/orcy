@@ -188,7 +188,7 @@ function toolText(result: any): string {
 }
 
 beforeAll(async () => {
-  await initTestDb();
+  await initTestDb({ foreignKeys: false });
   app = await createHttpApplication({ logger: false });
   await app.installPluginRoutes(pluginManager.getPluginRouteCatalog());
   await app.finalize();
