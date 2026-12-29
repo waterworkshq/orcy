@@ -49,6 +49,8 @@ function getFreePort(): Promise<number> {
 }
 
 let apiChild: ChildProcessWithoutNullStreams;
+let apiChildClose: Promise<{ code: number | null; signal: NodeJS.Signals | null }> | undefined;
+let apiChildError: Error | undefined;
 let apiPort: number;
 let dbDir: string;
 let client: Client;
@@ -112,6 +114,13 @@ beforeAll(async () => {
     },
     stdio: ["pipe", "pipe", "pipe"],
   }) as ChildProcessWithoutNullStreams;
+  apiChildError = undefined;
+  apiChild.once("error", (err) => {
+    apiChildError = err;
+  });
+  apiChildClose = new Promise((resolve) => {
+    apiChild.once("close", (code, signal) => resolve({ code, signal }));
+  });
   let stderr = "";
   apiChild.stderr.on("data", (d: Buffer) => (stderr += d.toString()));
 
@@ -199,8 +208,28 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await client?.close().catch(() => {});
-  apiChild?.kill("SIGTERM");
-  await rm(dbDir, { recursive: true, force: true }).catch(() => {});
+  if (apiChild && apiChildClose) {
+    let killError: unknown;
+    if (apiChild.exitCode === null && apiChild.signalCode === null) {
+      try { apiChild.kill("SIGTERM"); } catch (err) { killError = err; }
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const outcome = await Promise.race([
+      apiChildClose,
+      new Promise<"timeout">((resolve) => {
+        timer = setTimeout(() => resolve("timeout"), 8_000);
+      }),
+    ]).finally(() => clearTimeout(timer));
+    if (outcome === "timeout") {
+      throw new Error(`API child did not close within 8000ms (pid=${apiChild.pid}, error=${String(apiChildError ?? killError ?? "none")}); preserving dbDir=${dbDir}`);
+    }
+    if (dbDir) await rm(dbDir, { recursive: true, force: true }).catch(() => {});
+    if (apiChildError || outcome.code !== 0 || outcome.signal !== null) {
+      throw new Error(`API child exited unsuccessfully (pid=${apiChild.pid}, code=${outcome.code}, signal=${outcome.signal}, error=${String(apiChildError ?? killError ?? "none")})`);
+    }
+  } else if (dbDir) {
+    await rm(dbDir, { recursive: true, force: true }).catch(() => {});
+  }
 });
 
 describe("orcy_notification over the real stdio MCP wire (agent principal)", () => {
