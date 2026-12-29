@@ -885,6 +885,17 @@ corepack pnpm --filter @orcy/mcp test
 
 Runs `vitest run` over both `packages/mcp/src/__tests__/` and `packages/mcp/src/test/` (selecting the `wireBuild` wire consumers triggers `wireGlobalSetup`'s four-package `shared`/`daemon`/`api`/`mcp` build on a fresh checkout).
 
+### Opt-in isolated focused tests
+
+For one-shot focused runs that may overlap other test invocations, use:
+
+```bash
+node scripts/isolated-test.mjs --package <daemon|installer|mcp|api|cli> -- <test file...>
+corepack pnpm test:isolated -- --package <daemon|installer|mcp|api|cli> -- <test file...>
+```
+
+It copies bounded tracked package/public inputs (plus untracked non-ignored package source/test edits) into a private workspace whose `dist/` starts empty; the existing package global setups build privately, and the runner removes its own `run-*` root on exit. Prerequisites: installed `node_modules`, a git checkout, POSIX process groups (Windows refused), and explicit `.test.ts` file filters from the selected package (package-relative, cwd-relative, or absolute; package path wins collisions). Ordinary focused/full/watch commands and `.npmrc` are unchanged; watch sessions, unsupported packages (`ui`/`shared`/root), special nested/perf/install suites, and concurrent runs that rely on live `dist/` remain serialized (`workspace-concurrency=1`). Default work base is an owner-checked directory under `os.tmpdir()`; an explicit `ORCY_ISOLATED_WORK_BASE` must be outside the checkout, not under `dist`/`node_modules`, and free of symlink redirects. Tracked symlinks and non-regular inputs are refused, and filters accept exact `.test.ts` paths only (line-suffixed filters, globs and arbitrary flags are refused).
+
 ### UI tests
 
 ```bash
