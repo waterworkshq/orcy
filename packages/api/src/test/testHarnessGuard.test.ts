@@ -104,8 +104,8 @@ function stripTypeOnlyHttpApp(code: string): string {
 const alt = (names: Set<string>): string => [...names].sort().map((s) => s.replace(/\$/g, "\\$")).join("|");
 // Module regexes below are used ONLY with String#matchAll, which clones the RegExp and never advances its lastIndex.
 const HTTP_FROM_G = /from\s+["'][^"']*httpApp\.js["']/g;
-const HTTP_DYN_G = /import\s*\(\s*["'`][^"'`]*httpApp\.js["'`]/g;
-const HTTP_BARE_G = /import\s*["'][^"']*httpApp\.js["']/g;
+const HTTP_DYN_G = /(?<![\w$.])import\s*\(\s*["'`][^"'`]*httpApp\.js["'`]/g;
+const HTTP_BARE_G = /(?<![\w$.])import\s*["'][^"']*httpApp\.js["']/g;
 const signReCache = new Map<string, RegExp>();
 function cachedSignRe(prefix: string, names: Set<string>, tail: string): RegExp {
   const key = prefix + [...names].sort().join(",");
@@ -206,6 +206,7 @@ it("Check A rejects new jsonwebtoken signing outside legacy baseline and self-te
   expect(jwt('import jwt from "jsonwebtoken";\njwt.sign({ sub: "x" }, "s");\n', rel, sampleBase)).toEqual([]);
   const cases: Array<[string, number]> = [
     ['import j from "jsonwebtoken";\nj . sign ({ sub: "x" }, "s");', 1],
+    ['import jwt from "jsonwebtoken";\njwt\n  .sign\n  ({ sub: "x" }, "s");', 1],
     ['import * as ns from "jsonwebtoken";\nns.sign({}, "s");', 1],
     ['import jwt, { type SignOptions } from "jsonwebtoken";\njwt.sign({}, "s");', 1],
     ['import { sign as s } from "jsonwebtoken";\ns({ a: 1 }, "s");', 1],
@@ -251,6 +252,9 @@ it("Check B rejects direct httpApp imports outside legacy baseline and enforces 
     ['const a = await import("../httpApp.js");\nconst b = await import(`../httpApp.js`);', 2],
     ['import "../httpApp.js";', 1],
     ['// harness-exception: shim — explicit side-effect boot module fixture\nimport "../httpApp.js";', 0],
+    ['const myimport = (p: unknown) => p;\nmyimport("../httpApp.js");', 0],
+    ['const obj = { import: (p: unknown) => p };\nobj.import("../httpApp.js");', 0],
+    ['const ps = Promise.all([import("../httpApp.js")]);', 1],
   ];
   for (const [text, count] of dynExtra) expect(http(text), text).toHaveLength(count);
 
