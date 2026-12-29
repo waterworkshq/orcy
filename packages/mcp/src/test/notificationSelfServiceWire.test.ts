@@ -209,23 +209,51 @@ beforeAll(async () => {
 afterAll(async () => {
   await client?.close().catch(() => {});
   if (apiChild && apiChildClose) {
+    const child = apiChild;
+    const closed = apiChildClose;
     let killError: unknown;
-    if (apiChild.exitCode === null && apiChild.signalCode === null) {
-      try { apiChild.kill("SIGTERM"); } catch (err) { killError = err; }
-    }
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const outcome = await Promise.race([
-      apiChildClose,
-      new Promise<"timeout">((resolve) => {
-        timer = setTimeout(() => resolve("timeout"), 8_000);
-      }),
-    ]).finally(() => clearTimeout(timer));
-    if (outcome === "timeout") {
-      throw new Error(`API child did not close within 8000ms (pid=${apiChild.pid}, error=${String(apiChildError ?? killError ?? "none")}); preserving dbDir=${dbDir}`);
+    const signalIfRunning = (signal: NodeJS.Signals): boolean => {
+      // exitCode/signalCode flip on 'exit' before stdio 'close', so open pipes
+      // never cause a signal to an already-exited child.
+      if (child.exitCode !== null || child.signalCode !== null) return false;
+      try {
+        return child.kill(signal);
+      } catch (err) {
+        killError ??= err;
+        return false;
+      }
+    };
+    // client.close() is bounded at ~4s by StdioClientTransport; 2.5s grace +
+    // 1.5s post-escalation wait keep total afterAll under the default 10s hookTimeout.
+    const waitClose = (ms: number) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      return Promise.race([
+        closed.then((outcome) => ({ outcome, timedOut: false as const })),
+        new Promise<{ timedOut: true }>((resolve) => {
+          timer = setTimeout(() => resolve({ timedOut: true }), ms);
+        }),
+      ]).finally(() => clearTimeout(timer));
+    };
+
+    signalIfRunning("SIGTERM");
+    const first = await waitClose(2_500);
+    let outcome: { code: number | null; signal: NodeJS.Signals | null };
+    if (!first.timedOut) {
+      outcome = first.outcome;
+    } else {
+      const forced = signalIfRunning("SIGKILL");
+      const second = await waitClose(1_500);
+      if (second.timedOut) {
+        throw new Error(`API child close unconfirmed (pid=${child.pid}, exitCode=${child.exitCode}, signalCode=${child.signalCode}, error=${String(apiChildError ?? killError ?? "none")}); preserving dbDir=${dbDir}`);
+      }
+      if (forced) {
+        throw new Error(`API child close forced by SIGKILL (pid=${child.pid}, code=${second.outcome.code}, signal=${second.outcome.signal}, error=${String(apiChildError ?? killError ?? "none")}); preserving dbDir=${dbDir}`);
+      }
+      outcome = second.outcome;
     }
     if (dbDir) await rm(dbDir, { recursive: true, force: true }).catch(() => {});
     if (apiChildError || outcome.code !== 0 || outcome.signal !== null) {
-      throw new Error(`API child exited unsuccessfully (pid=${apiChild.pid}, code=${outcome.code}, signal=${outcome.signal}, error=${String(apiChildError ?? killError ?? "none")})`);
+      throw new Error(`API child exited unsuccessfully (pid=${child.pid}, code=${outcome.code}, signal=${outcome.signal}, error=${String(apiChildError ?? killError ?? "none")})`);
     }
   } else if (dbDir) {
     await rm(dbDir, { recursive: true, force: true }).catch(() => {});
