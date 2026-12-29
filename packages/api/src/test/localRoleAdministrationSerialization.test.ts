@@ -31,8 +31,9 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { join } from "node:path";
-import { mkdtempSync, rmSync, existsSync, writeFileSync, mkdirSync } from "node:fs";
+import { mkdtempSync, rmSync, existsSync, writeFileSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { fork, type ChildProcess } from "node:child_process";
 import { eq, and } from "drizzle-orm";
 import { v4 as uuid } from "uuid";
@@ -50,9 +51,25 @@ import * as agentRepo from "../repositories/agent.js";
 import { organizations, teams } from "../db/schema/index.js";
 import { createCustomDefinition } from "../services/localRoleAdministration.js";
 import { listRevisionsForDefinitionWithClient } from "../repositories/roleFoundation.js";
+import { useCompiledApi } from "./compiledApiFixture.js";
 
-const WORKER = join(import.meta.dirname, "fixtures", "role-admin-race-worker.ts");
+const WORKER = join(import.meta.dirname, "fixtures", "role-admin-race-worker.mjs");
+const WORKER_REAL = realpathSync(WORKER);
+if (WORKER_REAL === realpathSync(fileURLToPath(import.meta.url)) || !statSync(WORKER_REAL).isFile()) {
+  throw new Error(`Invalid worker target: ${WORKER_REAL}`);
+}
 const EXIT_WORKER = join(import.meta.dirname, "fixtures", "role-admin-exit-worker.mjs");
+const compiledApi = useCompiledApi();
+const workerImports: number[] = [];
+const workerDbs = new Set<string>();
+let workerForks = 0;
+
+afterAll(() => {
+  const meanImportMs = workerImports.length
+    ? Math.round(workerImports.reduce((a, b) => a + b, 0) / workerImports.length)
+    : null;
+  console.log(`[compiled-fork-cohort] ${JSON.stringify({ cohort: "localRoleAdministrationSerialization", forks: workerForks, meanImportMs, dbs: [...workerDbs] })}`);
+});
 
 interface WorkerMsg {
   type?: string;
@@ -158,7 +175,14 @@ function forkOwnedWorker(entrypoint: string, args: string[], execArgv: string[] 
 }
 
 function forkWorker(dbPath: string, args: string[]): OwnedWorker {
-  return forkOwnedWorker(WORKER, [dbPath, ...args], ["--import", "tsx"]);
+  const worker = forkOwnedWorker(WORKER, [compiledApi.distDir, dbPath, ...args], []);
+  workerForks += 1;
+  worker.child.on("message", (msg: { type?: string; importMs?: number; loadedDb?: string } | null) => {
+    if (msg?.type !== "READY") return;
+    if (typeof msg.importMs === "number") workerImports.push(msg.importMs);
+    if (msg.loadedDb) workerDbs.add(msg.loadedDb);
+  });
+  return worker;
 }
 
 async function waitForMarker(worker: OwnedWorker, marker: string, timeoutMs = 30_000): Promise<void> {
@@ -265,8 +289,8 @@ describe("R1 — cross-connection serialization of REAL governance commands", ()
     ["exit-code", /code 17.*forced worker failure/s],
     ["exit-signal", /SIGTERM.*forced worker failure/s],
   ])("reports %s promptly while waiting for a marker and reaps the worker", async (mode, message) => {
-    // This test exercises the IPC and cleanup harness. The race fixture's
-    // TypeScript startup and database setup can exhaust its deadline before GO.
+    // This test exercises the IPC and cleanup harness. It uses the dedicated
+    // fast-exit worker rather than the race fixture's database setup.
     const worker = forkOwnedWorker(EXIT_WORKER, [mode as string]);
     const pid = worker.child.pid!;
     try {

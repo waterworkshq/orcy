@@ -1,8 +1,13 @@
 /**
  * Local role administration — forked-worker race fixture (R1).
  *
- * argv: <dbPath> <mode> <actorUserId> <assignmentId> <revisionId> <scopeKind>
+ * argv: <distDir> <dbPath> <mode> <actorUserId> <assignmentId> <revisionId> <scopeKind>
  *       <scopeId> <scopeIncarnation> <expectedScopeVersion> [gateDir] [gateRelease]
+ *
+ * Forked with `execArgv: []` from the run-scoped compiled API artifact
+ * (`useCompiledApi().distDir`); loads production output from `<distDir>` with
+ * plain Node (no `--import tsx` in this worker's execArgv). Child `NODE_OPTIONS`
+ * in `env` is still inherited unchanged.
  *
  * `assignmentId` carries the agent registry id in the issuing modes (the
  * typed principal must exist or the command 404s before its audit write) and
@@ -53,13 +58,19 @@
  * between waits still observes the parent's release promptly.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, writeFileSync, mkdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
-import { initDb, closeDb, getDb } from "../../db/index.js";
-import { createAssignment, revokeAssignment } from "../../services/localRoleAdministration.js";
-import { deleteHabitat } from "../../services/habitatService.js";
+import { pathToFileURL, fileURLToPath } from "node:url";
+
+const RECURSION_GUARD_ENV = "ORCY_ROLE_ADMIN_RACE_WORKER_ACTIVE";
+if (process.env[RECURSION_GUARD_ENV] === "1") {
+  process.stderr.write("role-admin-race-worker: recursive worker invocation blocked\n");
+  process.exit(125);
+}
+process.env[RECURSION_GUARD_ENV] = "1";
 
 const [
+  distDir,
   dbPath,
   mode,
   actorUserId,
@@ -76,10 +87,22 @@ const [
 const scopeIncarnation = Number(scopeIncarnationRaw);
 const expectedScopeVersion = Number(expectedScopeVersionRaw);
 
+const tImport = performance.now();
+const dbUrl = pathToFileURL(join(distDir, "db/index.js")).href;
+const { closeDb, getDb, initDb } = await import(dbUrl);
+const { createAssignment, revokeAssignment } = await import(
+  pathToFileURL(join(distDir, "services/localRoleAdministration.js")).href
+);
+const { deleteHabitat } = await import(
+  pathToFileURL(join(distDir, "services/habitatService.js")).href
+);
+const importMs = Math.round((performance.now() - tImport) * 100) / 100;
+const loadedDb = realpathSync(fileURLToPath(dbUrl));
+
 /** Synchronous, wakeable filesystem barrier (see module docstring). */
-function blockUntilReleased(): void {
-  writeFileSync(join(gateDir!, "entered"), String(process.pid));
-  const releasePath = join(gateDir!, gateRelease!);
+function blockUntilReleased() {
+  writeFileSync(join(gateDir, "entered"), String(process.pid));
+  const releasePath = join(gateDir, gateRelease);
   const deadline = Date.now() + 60_000;
   while (!existsSync(releasePath)) {
     if (Date.now() > deadline) throw new Error("gate release timeout after 60s");
@@ -91,14 +114,14 @@ function blockUntilReleased(): void {
   }
 }
 
-async function go(): Promise<void> {
+async function go() {
   if (mode === "issue") {
     const assignment = createAssignment({
       actorUserId,
       principalType: "agent",
-      principalId: assignmentId!,
+      principalId: assignmentId,
       revisionId,
-      scopeKind: scopeKind as "habitat",
+      scopeKind,
       scopeId,
       scopeIncarnation,
       expectedScopeVersion,
@@ -111,7 +134,7 @@ async function go(): Promise<void> {
   if (mode === "revoke") {
     const row = revokeAssignment({
       actorUserId,
-      assignmentId: assignmentId!,
+      assignmentId,
       scopeIncarnation,
       expectedScopeVersion,
       expectedAssignmentVersion: 1,
@@ -130,34 +153,12 @@ async function go(): Promise<void> {
   }
 
   if (mode === "issue-seam") {
-    mkdirSync(gateDir!, { recursive: true });
+    mkdirSync(gateDir, { recursive: true });
     // TEST-OWNED seam interception, placed BEFORE the command opens its
-    // reservation.
-    //
-    // Placement is load-bearing and was established empirically: every command
-    // opens `BEGIN IMMEDIATE`, which acquires SQLite's single write lock at
-    // BEGIN — not at first write. Blocking anywhere INSIDE the callback
-    // therefore still holds the write lock, and the peer writer can only
-    // commit once this worker's reservation ends. With the barrier inside the
-    // transaction the two sides deadlock until the gate deadline (an earlier
-    // run of this test demonstrated exactly that).
-    //
-    // Blocking here instead means: this command has NOT yet opened its
-    // reservation, the peer commits freely, and then the SAME real command
-    // runs start to finish with the peer's committed state already in the
-    // database. Every read it makes — scope existence, governor authority, and
-    // the ledger CAS expectation — is therefore evaluated inside its own fresh
-    // reservation against the peer's committed version, which is exactly the
-    // serialization property under proof.
-    //
-    // Production source is untouched; the swap is confined to this worker
-    // process's own db client object.
-    type TxFn = (tx: unknown) => unknown;
-    const holder = getDb() as unknown as {
-      transaction: (cb: TxFn, cfg?: unknown) => unknown;
-    };
+    // reservation (see header docstring for placement rationale).
+    const holder = getDb();
     const originalTransaction = holder.transaction;
-    holder.transaction = function blockingTransaction(cb: TxFn, cfg?: unknown) {
+    holder.transaction = function blockingTransaction(cb, cfg) {
       blockUntilReleased();
       return originalTransaction.call(holder, cb, cfg);
     };
@@ -167,9 +168,9 @@ async function go(): Promise<void> {
     const assignment = createAssignment({
       actorUserId,
       principalType: "agent",
-      principalId: assignmentId!,
+      principalId: assignmentId,
       revisionId,
-      scopeKind: scopeKind as "habitat",
+      scopeKind,
       scopeId,
       scopeIncarnation,
       expectedScopeVersion,
@@ -189,17 +190,17 @@ async function go(): Promise<void> {
 }
 
 await initDb(dbPath);
-process.on("message", (msg: { type: string }) => {
+process.on("message", (msg) => {
   if (msg.type === "GO") {
     go().catch((err) => {
       process.send?.({
         kind: "error",
         message: String(err),
-        statusCode: err.statusCode,
-        code: err.code,
+        statusCode: err?.statusCode,
+        code: err?.code,
       });
       process.exit(1);
     });
   }
 });
-process.send?.({ type: "READY" });
+process.send?.({ type: "READY", importMs, loadedDb });

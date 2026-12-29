@@ -2,51 +2,58 @@
  * Agent review decision race worker — REAL cross-process concurrency.
  *
  * Forked (as its own OS process, own better-sqlite3 file connection via the
- * production `initDb`) by `agentReviewDecisionRace.test.ts`. Two synchronous
- * better-sqlite3 connections on ONE event loop serialize by construction —
- * only separate processes produce genuine overlapping write-lock ownership
- * (f4BusyTimeout / lifecycle-route-worker precedents).
+ * production `initDb`) by `agentReviewDecisionRace.test.ts` from the run-scoped
+ * compiled API artifact (`useCompiledApi().distDir`) with `execArgv: []`.
+ * Two synchronous better-sqlite3 connections on ONE event loop serialize by
+ * construction — only separate processes produce genuine overlapping
+ * write-lock ownership (f4BusyTimeout / lifecycle-route-worker precedents).
  *
  * Protocol (IPC):
- *   1. WORKER: dynamic-imports the service modules so the module graph loads
- *      BEFORE the race window (no import-time skew), then emits READY.
+ *   1. WORKER: loads the compiled service modules from `<distDir>` so the
+ *      module graph loads BEFORE the race window (no import-time skew), then
+ *      emits READY.
  *   2. PARENT: waits for every worker's READY, sends GO to each
  *      back-to-back.
  *   3. WORKER: on GO, runs `taskService.approveTask` / `rejectTask` for its
  *      reviewer and reports { outcome, mode, ok, error? }.
  *
- * Usage: forked with argv [dbPath, mode, taskId, reviewerId, reason?].
+ * Usage: forked with argv [<distDir>, dbPath, mode, taskId, reviewerId, reason?].
  */
-import type { ChildProcess } from "node:child_process";
 
-/** `ok` (produced a result) | `refused` (production returned null, no throw) | `error` (a real throw, carries `error`). */
-export type RaceOutcome = "ok" | "refused" | "error";
+import { realpathSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL, fileURLToPath } from "node:url";
 
-export interface RaceResultMessage {
-  type: "RESULT";
-  outcome: RaceOutcome;
-  mode: string;
-  ok: boolean;
-  error?: string;
+const RECURSION_GUARD_ENV = "ORCY_AGENT_REVIEW_RACE_WORKER_ACTIVE";
+if (process.env[RECURSION_GUARD_ENV] === "1") {
+  process.stderr.write("agentReviewDecisionRaceWorker: recursive worker invocation blocked\n");
+  process.exit(125);
 }
+process.env[RECURSION_GUARD_ENV] = "1";
 
-async function main(): Promise<void> {
-  const [dbPath, mode, taskId, reviewerId, reason = "race reject"] = process.argv.slice(2);
+async function main() {
+  const [distDir, dbPath, mode, taskId, reviewerId, reason = "race reject"] = process.argv.slice(2);
   if (!dbPath || !mode || !taskId || !reviewerId) {
     process.exitCode = 2;
     return;
   }
 
-  // Load the module graph (and run idempotent migrations) before READY so the
-  // race window contains only the decision call itself.
-  const { initDb, closeDb } = await import("../../db/index.js");
-  const taskService = await import("../../services/tasks/index.js");
+  // Load the compiled module graph (and run idempotent migrations) before
+  // READY so the race window contains only the decision call itself.
+  const tImport = performance.now();
+  const dbUrl = pathToFileURL(join(distDir, "db/index.js")).href;
+  const [{ initDb, closeDb }, taskService] = await Promise.all([
+    import(dbUrl),
+    import(pathToFileURL(join(distDir, "services/tasks/index.js")).href),
+  ]);
+  const importMs = Math.round((performance.now() - tImport) * 100) / 100;
+  const loadedDb = realpathSync(fileURLToPath(dbUrl));
 
   // Production init against the shared file: own better-sqlite3 connection,
   // migrations already applied by the seeding parent (idempotent no-op here).
   await initDb(dbPath);
 
-  process.on("message", (msg: { type?: string }) => {
+  process.on("message", (msg) => {
     if (msg?.type !== "GO") return;
     // Harness-cleanup hook: wedge mode swallows GO — no result, no exit.
     // Used by the bounded-cleanup tests to prove the parent kills wedged racers.
@@ -82,7 +89,7 @@ async function main(): Promise<void> {
     }
   });
 
-  process.send?.({ type: "READY" });
+  process.send?.({ type: "READY", importMs, loadedDb });
 }
 
 /** Sends the outcome and exits from the send callback — process.send is NOT
@@ -92,7 +99,7 @@ async function main(): Promise<void> {
  *  is. Exit code stays 0 on every outcome path (failure semantics travel in
  *  the message; the racing parent never asserts the code) except a send
  *  error or synchronous throw (1). */
-function report(m: RaceResultMessage, done: () => void): void {
+function report(m, done) {
   done();
   // The open IPC channel holds the event loop alive — the racing parent
   // awaits process exit — so exit explicitly once delivery is confirmed.
@@ -108,6 +115,3 @@ function report(m: RaceResultMessage, done: () => void): void {
 }
 
 void main();
-
-// Type-only reference (kept for the protocol doc above).
-export type { ChildProcess };
