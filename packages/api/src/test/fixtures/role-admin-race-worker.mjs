@@ -155,7 +155,26 @@ async function go() {
   if (mode === "issue-seam") {
     mkdirSync(gateDir, { recursive: true });
     // TEST-OWNED seam interception, placed BEFORE the command opens its
-    // reservation (see header docstring for placement rationale).
+    // reservation.
+    //
+    // Placement is load-bearing and was established empirically: every command
+    // opens `BEGIN IMMEDIATE`, which acquires SQLite's single write lock at
+    // BEGIN — not at first write. Blocking anywhere INSIDE the callback
+    // therefore still holds the write lock, and the peer writer can only
+    // commit once this worker's reservation ends. With the barrier inside the
+    // transaction the two sides deadlock until the gate deadline (an earlier
+    // run of this test demonstrated exactly that).
+    //
+    // Blocking here instead means: this command has NOT yet opened its
+    // reservation, the peer commits freely, and then the SAME real command
+    // runs start to finish with the peer's committed state already in the
+    // database. Every read it makes — scope existence, governor authority, and
+    // the ledger CAS expectation — is therefore evaluated inside its own fresh
+    // reservation against the peer's committed version, which is exactly the
+    // serialization property under proof.
+    //
+    // Production source is untouched; the swap is confined to this worker
+    // process's own db client object.
     const holder = getDb();
     const originalTransaction = holder.transaction;
     holder.transaction = function blockingTransaction(cb, cfg) {

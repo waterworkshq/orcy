@@ -57,30 +57,43 @@ async function main() {
     if (process.env.ORCY_RACE_WORKER_HANG === "1") return;
     try {
       const result = reviewAssignment.assignReviewers(taskId, habitatId);
-      const m = {
-        type: "RESULT",
-        ok: true,
-        assignedCount: result.assigned.length,
-        skipped: result.skipped,
-        reason: result.reason,
-      };
-      process.send?.(m);
+      report(
+        {
+          type: "RESULT",
+          ok: true,
+          assignedCount: result.assigned.length,
+          skipped: result.skipped,
+          reason: result.reason,
+        },
+        closeDb,
+      );
     } catch (err) {
-      const m = {
-        type: "RESULT",
-        ok: false,
-        error: err instanceof Error ? err.message : String(err),
-      };
-      process.send?.(m);
-    } finally {
-      closeDb();
-      // The open IPC channel holds the event loop alive — exit explicitly
-      // once the result is out.
-      process.exit(0);
+      report(
+        {
+          type: "RESULT",
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        },
+        closeDb,
+      );
     }
   });
 
   process.send?.({ type: "READY", importMs, loadedDb });
+}
+
+/** Closes this worker's DB and sends the outcome, exiting only from the send delivery callback (mirrors agentReviewDecisionRaceWorker.mjs). */
+function report(m, done) {
+  done();
+  if (process.send) {
+    try {
+      process.send(m, (err) => process.exit(err ? 1 : 0));
+    } catch {
+      process.exit(1);
+    }
+  } else {
+    process.exit(0);
+  }
 }
 
 void main();
