@@ -281,6 +281,16 @@ test("private workspace copies bounded inputs, links manifest deps, and cleans u
     assert.equal(readFileSync(join(mcpRun.path, "packages/api/src/index.ts"), "utf8"), "source edit\n");
     assert.equal(existsSync(join(mcpRun.path, ".env.example")), false);
     removeOwnedPrivateRoot(mcpRun, preparedWorkBase, sourceRoot);
+
+    const guardedRun = createOwnedRunDir(preparedWorkBase);
+    const sentinel = join(root, "sentinel.txt");
+    writeFileSync(sentinel, "outside\n");
+    const guardedDest = join(guardedRun.path, "packages/api/src/index.ts");
+    mkdirSync(dirname(guardedDest), { recursive: true });
+    symlinkSync(sentinel, guardedDest);
+    assert.throws(() => materializePrivateWorkspace(sourceRoot, guardedRun.path, "api"), /EEXIST|file already exists/);
+    assert.equal(readFileSync(sentinel, "utf8"), "outside\n");
+    removeOwnedPrivateRoot(guardedRun, preparedWorkBase, sourceRoot);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

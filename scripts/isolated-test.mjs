@@ -8,7 +8,7 @@
  */
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { constants as fsConstants, chmodSync, closeSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, rmdirSync, rmSync, statSync, symlinkSync, writeSync } from "node:fs";
+import { constants as fsConstants, closeSync, existsSync, fchmodSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, rmdirSync, rmSync, statSync, symlinkSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -293,18 +293,29 @@ function copyWorkspaceFiles(sourceRoot, privateRoot, files) {
       const stat = fstatSync(fd);
       if (!stat.isFile() || stat.dev !== checked.dev || stat.ino !== checked.ino) throw new Error(`source input changed before copy: ${rel}`);
       mkdirSync(dirname(dest), { recursive: true });
-      const destFd = openSync(dest, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC, stat.mode & 0o777);
+      const destFd = openSync(dest, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW ?? 0), 0o600);
       try {
-        for (let position = 0;;) {
-          const bytes = readSync(fd, chunk, 0, chunk.length, position);
-          if (bytes === 0) break;
+        let position = 0;
+        while (position < stat.size) {
+          const bytes = readSync(fd, chunk, 0, Math.min(chunk.length, stat.size - position), position);
+          if (bytes === 0) throw new Error(`source input changed before copy: ${rel}`);
           for (let written = 0; written < bytes;) written += writeSync(destFd, chunk, written, bytes - written);
           position += bytes;
         }
+        const rechecked = fstatSync(fd);
+        if (
+          position !== stat.size ||
+          !rechecked.isFile() ||
+          rechecked.dev !== stat.dev ||
+          rechecked.ino !== stat.ino ||
+          rechecked.size !== stat.size
+        ) {
+          throw new Error(`source input changed before copy: ${rel}`);
+        }
+        fchmodSync(destFd, stat.mode & 0o777);
       } finally {
         closeSync(destFd);
       }
-      chmodSync(dest, stat.mode & 0o777);
     } finally {
       closeSync(fd);
     }
