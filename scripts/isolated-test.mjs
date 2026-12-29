@@ -7,7 +7,8 @@
  * simultaneous invocations use their own package resolution.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { constants as fsConstants, chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
+import { constants as fsConstants, chmodSync, closeSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -23,6 +24,12 @@ const GIT_TIMEOUT_MS = 30_000;
 // Root files imported by the target suites' configs/global setups.
 const ROOT_FILES = ["package.json", "pnpm-workspace.yaml", "pnpm-lock.yaml", ".npmrc", "tsconfig.json", "scripts/ensure-workspace-build.mjs"];
 const ROOT_FILE_SET = new Set(ROOT_FILES);
+const PUBLIC_DOCS = [
+  "docs/API-ROUTES.md", "docs/API.md", "docs/ARCHITECTURE.md", "docs/CAPABILITIES.md", "docs/COMPARISON.md",
+  "docs/CONFIGURATION.md", "docs/DATABASE.md", "docs/DEPLOYMENT.md", "docs/HUMAN-GUIDE.md", "docs/INSTALL.md",
+  "docs/PROJECT-STRUCTURE.md", "docs/ROADMAP.md", "docs/SECURITY.md", "docs/SKILL.md", "docs/TESTING.md",
+  "docs/TROUBLESHOOTING.md",
+];
 const PACKAGE_CLOSURES = {
   daemon: ["shared", "daemon"],
   installer: ["shared", "installer"],
@@ -30,12 +37,22 @@ const PACKAGE_CLOSURES = {
   mcp: ["shared", "daemon", "api", "mcp"],
   api: ["shared", "daemon", "api", "mcp", "cli", "installer"],
 };
+// Public tracked root/data inputs read by accepted focused suites (per package).
+const PACKAGE_TRACKED_INPUTS = {
+  daemon: [],
+  cli: [],
+  installer: ["install.sh"],
+  mcp: ["README.md", "docs/SKILL.md", "docs/INSTALL.md", "docs/ARCHITECTURE.md", "packages/installer/skills", "packages/installer/src/markdown-injector.ts"],
+  api: ["README.md", "CONTRIBUTING.md", ".env.example", "scripts/dev-db-path.mjs", "scripts/generate-route-index.mjs", "plugins", ...PUBLIC_DOCS],
+};
 const SKIPPED_SEGMENTS = new Set(["node_modules", "dist", ".compiled-api", "coverage", ".cache", ".turbo", ".git", ".gitnexus", ".claude", ".codex", ".serena", ".orcy"]);
+const SKIPPED_PREFIXES = ["docs/plans/", "docs/deferred/", "docs/archive/", "docs/superpowers/"];
 const NM_SKIP = new Set([".modules.yaml", ".cache"]);
 const USAGE = "Usage: node scripts/isolated-test.mjs --package <daemon|installer|mcp|api|cli> -- <test file...>";
 
 export function parseArgs(argv) {
   if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) return { help: true };
+  if (argv.length === 2 && argv[0] === "--" && (argv[1] === "--help" || argv[1] === "-h")) return { help: true };
   // `corepack pnpm test:isolated -- --package ...` forwards the separator literally.
   if (argv[0] === "--" && argv[1]?.startsWith("--package")) argv = argv.slice(1);
   let pkg;
@@ -45,6 +62,7 @@ export function parseArgs(argv) {
   if (!pkg || !SUPPORTED.has(pkg)) throw new Error(`package '${pkg ?? ""}' is not supported (supported: ${[...SUPPORTED].join(", ")}); keep unsupported sets on the ordinary serialized test commands`);
   if (argv[0] !== "--") throw new Error("missing '--' before test files");
   const filters = argv.slice(1);
+  if (filters.length === 1 && (filters[0] === "--help" || filters[0] === "-h")) return { help: true };
   if (filters.length === 0) throw new Error("at least one test file is required after '--'");
   for (const filter of filters) {
     if (!filter || filter.startsWith("-") || /[\0\r\n]/.test(filter)) {
@@ -65,7 +83,7 @@ export function assertSupportedPlatform(platform = process.platform) {
 
 function isInside(child, parent) {
   const rel = relative(parent, child);
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 }
 
 function findSourceRoot(start = process.cwd()) {
@@ -78,21 +96,77 @@ function findSourceRoot(start = process.cwd()) {
   }
 }
 
+function prospectiveRealPath(lexical) {
+  let current = lexical;
+  const missing = [];
+  for (;;) {
+    const stat = lstatSync(current, { throwIfNoEntry: false });
+    if (stat) {
+      if (stat.isSymbolicLink()) throw new Error(`isolated work base must not traverse symlink redirect: ${current}`);
+      if (!stat.isDirectory()) throw new Error(`isolated work base ancestor is not a directory: ${current}`);
+      const real = realpathSync(current);
+      if (real !== current) throw new Error(`isolated work base must not traverse symlink redirect: ${current}`);
+      return resolve(real, ...missing.toReversed());
+    }
+    const parent = dirname(current);
+    if (parent === current) throw new Error(`isolated work base has no existing ancestor: ${lexical}`);
+    missing.push(basename(current));
+    current = parent;
+  }
+}
+
+function assertWorkBaseSafe(path, sourceRoot) {
+  if (isInside(path, sourceRoot) || isInside(sourceRoot, path)) throw new Error(`isolated work base must be outside the checkout: ${path}`);
+  if (path.split(sep).some((part) => part === "node_modules" || part === "dist")) throw new Error(`isolated work base must not contain node_modules or dist: ${path}`);
+}
+
+function defaultWorkBase() {
+  const lexical = resolve(tmpdir());
+  const stat = lstatSync(lexical, { throwIfNoEntry: false });
+  if (!stat || !stat.isDirectory() || stat.isSymbolicLink()) throw new Error(`validated temp directory required: ${lexical}`);
+  const real = prospectiveRealPath(lexical);
+  const uid = typeof process.getuid === "function" ? process.getuid() : "user";
+  return join(real, `orcy-isolated-work-${uid}`);
+}
+
 export function prepareWorkBase(sourceRoot, requested = process.env.ORCY_ISOLATED_WORK_BASE) {
-  const candidate = resolve(requested ?? join(dirname(sourceRoot), ".orcy-isolated-work"));
-  mkdirSync(candidate, { recursive: true });
-  const workBase = realpathSync(candidate);
-  if (isInside(workBase, sourceRoot) || isInside(sourceRoot, workBase)) throw new Error(`isolated work base must be outside the checkout: ${workBase}`);
-  if (workBase.split(sep).some((part) => part === "node_modules" || part === "dist")) throw new Error(`isolated work base must not contain node_modules or dist: ${workBase}`);
-  return workBase;
+  const source = realpathSync(sourceRoot);
+  const lexical = resolve(requested ?? defaultWorkBase());
+  const prospective = prospectiveRealPath(lexical);
+  assertWorkBaseSafe(lexical, source);
+  assertWorkBaseSafe(prospective, source);
+  const existing = lstatSync(lexical, { throwIfNoEntry: false });
+  if (existing && typeof process.getuid === "function" && existing.uid !== process.getuid()) {
+    throw new Error(`isolated work base is not owned by current user: ${lexical}`);
+  }
+  mkdirSync(lexical, { recursive: true, mode: 0o700 });
+  const real = realpathSync(lexical);
+  const rechecked = prospectiveRealPath(lexical);
+  const created = lstatSync(lexical);
+  if (!created.isDirectory() || created.isSymbolicLink()) throw new Error(`isolated work base is not a directory: ${lexical}`);
+  if (typeof process.getuid === "function" && created.uid !== process.getuid()) {
+    throw new Error(`isolated work base is not owned by current user: ${lexical}`);
+  }
+  if (real !== prospective || rechecked !== prospective) throw new Error(`isolated work base changed during creation: ${lexical}`);
+  assertWorkBaseSafe(lexical, source);
+  assertWorkBaseSafe(real, source);
+  return real;
 }
 
 export function createOwnedRunDir(workBase) {
   const path = mkdtempSync(join(workBase, "run-"));
-  chmodSync(path, 0o700);
-  const stat = lstatSync(path);
-  if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error(`created run root is not a directory: ${path}`);
-  return { path, dev: stat.dev, ino: stat.ino };
+  try {
+    const stat = lstatSync(path);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error(`created run root is not a directory: ${path}`);
+    return { path, dev: stat.dev, ino: stat.ino };
+  } catch (error) {
+    try {
+      rmdirSync(path);
+    } catch (cleanupError) {
+      if (error && typeof error === "object" && error.cause === undefined) error.cause = cleanupError;
+    }
+    throw error;
+  }
 }
 
 export function removeOwnedPrivateRoot(owned, workBase, sourceRoot) {
@@ -112,7 +186,7 @@ export function removeOwnedPrivateRoot(owned, workBase, sourceRoot) {
 export function resolveGitExecutable(env = process.env) {
   assertSupportedPlatform();
   for (const dir of (env.PATH ?? "").split(delimiter)) {
-    if (!dir) continue;
+    if (!dir || !isAbsolute(dir)) continue;
     const candidate = join(dir, "git");
     let stat;
     try { stat = statSync(candidate); } catch { continue; }
@@ -126,9 +200,11 @@ export function resolveGitExecutable(env = process.env) {
 }
 
 function shouldSkipRel(rel) {
+  if (SKIPPED_PREFIXES.some((prefix) => rel.startsWith(prefix))) return true;
   const segments = rel.split("/");
   if (segments.some((s) => SKIPPED_SEGMENTS.has(s) || s.startsWith(".vite") || s.startsWith(".vitest") || s.startsWith(".pnpm-workspace-state"))) return true;
   const base = segments.at(-1);
+  if (base === ".env.example") return false;
   if (base === ".npmrc") return rel !== ".npmrc";
   return /^(?:\.env(?:\..*)?|.*\.(?:db|db-wal|db-shm|sqlite|sqlite3|log)|\.DS_Store)$/.test(base);
 }
@@ -148,14 +224,23 @@ function regularFileAt(root, rel) {
   return null;
 }
 
-function listWorkspaceFiles(sourceRoot, closure, env) {
-  const git = resolveGitExecutable(env);
+export function safeGitEnvironment(env = process.env) {
+  const safe = {};
+  for (const [key, value] of Object.entries(env)) if (!key.startsWith("GIT_")) safe[key] = value;
+  return { ...safe, GIT_OPTIONAL_LOCKS: "0", GIT_PAGER: "cat", PAGER: "cat", GIT_TERMINAL_PROMPT: "0", [NESTED_ENV]: "1" };
+}
+
+function matchesInputPath(rel, paths) {
+  return paths.some((path) => rel === path || rel.startsWith(`${path}/`));
+}
+
+function gitLsFiles(git, sourceRoot, env, extraArgs, pathspecs) {
   const result = spawnSync(
     git,
-    ["--no-pager", "-c", "core.quotepath=false", "--literal-pathspecs", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...ROOT_FILES, ...closure.map((name) => `packages/${name}`)],
+    ["--no-pager", "-c", "core.quotepath=false", "--literal-pathspecs", "ls-files", "-z", ...extraArgs, "--", ...pathspecs],
     {
       cwd: sourceRoot,
-      env: { ...env, GIT_OPTIONAL_LOCKS: "0", GIT_PAGER: "cat", PAGER: "cat", GIT_TERMINAL_PROMPT: "0", [NESTED_ENV]: "1" },
+      env: safeGitEnvironment(env),
       stdio: ["ignore", "pipe", "pipe"],
       encoding: "utf8",
       timeout: GIT_TIMEOUT_MS,
@@ -165,15 +250,28 @@ function listWorkspaceFiles(sourceRoot, closure, env) {
   );
   if (result.error) throw new Error(`git ls-files failed: ${result.error.message}`);
   if (result.status !== 0) throw new Error(`git ls-files failed (${result.status}): ${(result.stderr ?? "").trim() || "no diagnostics"}`);
+  return result.stdout.split("\0").filter(Boolean);
+}
+
+function listWorkspaceFiles(sourceRoot, selectedPackage, closure, env) {
+  const git = resolveGitExecutable(env);
+  const extraInputs = PACKAGE_TRACKED_INPUTS[selectedPackage] ?? [];
+  const packagePaths = closure.map((name) => `packages/${name}`);
+  const tracked = gitLsFiles(git, sourceRoot, env, ["--cached"], [...ROOT_FILES, ...extraInputs, ...packagePaths]);
+  const untracked = gitLsFiles(git, sourceRoot, env, ["--others", "--exclude-standard"], packagePaths);
   const files = new Set();
-  for (const rel of result.stdout.split("\0")) {
-    if (!rel) continue;
-    if (rel.startsWith("/") || rel.includes("\\") || rel.split("/").some((p) => !p || p === "." || p === "..")) throw new Error(`unsafe path from git ls-files: ${rel}`);
-    if (!ROOT_FILE_SET.has(rel) && !closure.some((name) => rel.startsWith(`packages/${name}/`))) continue;
-    if (shouldSkipRel(rel)) continue;
-    if (!regularFileAt(sourceRoot, rel)) continue; // tracked but deleted in the working tree
-    files.add(rel);
-  }
+  const collect = (candidates, untrackedInput) => {
+    for (const rel of candidates) {
+      if (!rel) continue;
+      if (rel.startsWith("/") || rel.includes("\\") || rel.split("/").some((p) => !p || p === "." || p === "..")) throw new Error(`unsafe path from git ls-files: ${rel}`);
+      if (!ROOT_FILE_SET.has(rel) && !matchesInputPath(rel, extraInputs) && !closure.some((name) => rel.startsWith(`packages/${name}/`))) continue;
+      if (untrackedInput && shouldSkipRel(rel)) continue;
+      if (!regularFileAt(sourceRoot, rel)) continue; // tracked but deleted in the working tree
+      files.add(rel);
+    }
+  };
+  collect(tracked, false);
+  collect(untracked, true);
   return [...files].toSorted();
 }
 
@@ -181,11 +279,19 @@ function copyWorkspaceFiles(sourceRoot, privateRoot, files) {
   for (const rel of files) {
     const dest = join(privateRoot, ...rel.split("/"));
     if (!isInside(dest, privateRoot) || dest === privateRoot) throw new Error(`refusing copy outside private root: ${rel}`);
-    const stat = regularFileAt(sourceRoot, rel);
-    if (!stat) throw new Error(`source input vanished before copy: ${rel}`);
-    mkdirSync(dirname(dest), { recursive: true });
-    copyFileSync(join(sourceRoot, ...rel.split("/")), dest, fsConstants.COPYFILE_FICLONE);
-    chmodSync(dest, stat.mode & 0o777);
+    const checked = regularFileAt(sourceRoot, rel);
+    if (!checked) throw new Error(`source input vanished before copy: ${rel}`);
+    const sourcePath = join(sourceRoot, ...rel.split("/"));
+    const fd = openSync(sourcePath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+    try {
+      const stat = fstatSync(fd);
+      if (!stat.isFile() || stat.dev !== checked.dev || stat.ino !== checked.ino) throw new Error(`source input changed before copy: ${rel}`);
+      mkdirSync(dirname(dest), { recursive: true });
+      writeFileSync(dest, readFileSync(fd), { mode: stat.mode & 0o777 });
+      chmodSync(dest, stat.mode & 0o777);
+    } finally {
+      closeSync(fd);
+    }
   }
 }
 
@@ -210,11 +316,11 @@ function linkThirdPartyNodeModules(sourceNodeModules, destNodeModules) {
 
 export function materializePrivateWorkspace(sourceRoot, privateRoot, selectedPackage, env = process.env) {
   const closure = PACKAGE_CLOSURES[selectedPackage];
-  copyWorkspaceFiles(sourceRoot, privateRoot, listWorkspaceFiles(sourceRoot, closure, env));
+  copyWorkspaceFiles(sourceRoot, privateRoot, listWorkspaceFiles(sourceRoot, selectedPackage, closure, env));
   const packages = new Set();
   const workspaceDependencyMap = new Map();
   for (const name of closure) {
-    const manifestPath = join(sourceRoot, "packages", name, "package.json");
+    const manifestPath = join(privateRoot, "packages", name, "package.json");
     if (!existsSync(manifestPath)) continue;
     packages.add(name);
     workspaceDependencyMap.set(name, workspaceDeps(JSON.parse(readFileSync(manifestPath, "utf8"))));
@@ -265,17 +371,19 @@ export function resolveTestFilters(packageRoot, sourceRoot, cwd, filters) {
   const root = realpathSync(packageRoot);
   return filters.map((filter) => {
     if (filter.startsWith("-") || /[\0\r\n]/.test(filter)) throw new Error(`refusing injected flag or control character in test filter: ${filter}`);
-    for (const candidate of [resolve(cwd, filter), resolve(sourceRoot, filter), resolve(packageRoot, filter)]) {
+    let outside = false;
+    for (const candidate of [resolve(packageRoot, filter), resolve(cwd, filter), resolve(sourceRoot, filter)]) {
       const stat = lstatSync(candidate, { throwIfNoEntry: false });
       if (!stat) continue;
       if (stat.isSymbolicLink()) throw new Error(`refusing symlink test file: ${filter}`);
       if (!stat.isFile()) continue;
       const real = realpathSync(candidate);
-      if (!isInside(real, root) || real === root) throw new Error(`test file must be inside packages/${basename(root)}: ${filter}`);
+      if (!isInside(real, root) || real === root) { outside = true; continue; }
       const rel = relative(root, real).split(sep).join("/");
       if (!rel.endsWith(".test.ts")) throw new Error(`not a test file: ${filter}`);
       return rel;
     }
+    if (outside) throw new Error(`test file must be inside packages/${basename(root)}: ${filter}`);
     throw new Error(`test file not found: ${filter}`);
   });
 }
