@@ -823,7 +823,7 @@ Activation stanza (`t3-orchestrate` `dispatch.md` Phase 2): this section is the 
   - `packages/api/src/test/helpers/routeTestHarness.ts` — exports `startRouteTestApp` (sequential one-open-handle-per-file lifecycle, explicit `foreignKeys` pin defaulting to `true` and verified by read-back).
 - **Discovery command (run from repo root):** `node scripts/test-helpers.mjs <query words> --json` (e.g. `node scripts/test-helpers.mjs http auth --json`, `node scripts/test-helpers.mjs route app --json`).
 - **Guard file and command:** `packages/api/src/test/testHarnessGuard.test.ts`, executed by `corepack pnpm --filter @orcy/api test` and normal CI API shards (`API shard 1/2 (Node 24)`, `API shard 2/2 (Node 24)`).
-- **Baseline ratchet:** `packages/api/src/test/fixtures/test-harness-legacy-baseline.json` lists grandfathered legacy files only (`jwtSignLegacyFiles`, `httpAppLegacyFiles`, `helperFiles`); exemptions must shrink — never add new files to baseline.
+- **Baseline ratchet:** `packages/api/src/test/fixtures/test-harness-legacy-baseline.json` lists grandfathered legacy files only (`jwtSignLegacyFiles`, `httpAppLegacyFiles`, `helperFiles`); listed files stay exempt (including any new calls they add) until migrated off — never add new files to baseline (shrink-only, and growth is review-enforced only).
 - **Exact line-scoped marker syntax:** `// harness-exception: <token> — <reason>` on the offending line or immediately above it.
   - `<token>` is one of `auth-failure`, `pure-unit`, `alternate-runtime`, `benchmark`, `shim`.
   - Delimiter is ` — ` (em-dash with spaces only — ` - ` hyphen is rejected); `<reason>` has ≥10 non-whitespace characters (trailing `*/` ignored).
@@ -841,7 +841,7 @@ Decision map by test class (full contracts in the [Boundary reference](#boundary
 
 `factories/*` (`packages/api/src/test/factories/`) build plain TypeScript structs with placeholder foreign keys — never DB seed rows for FK-enforced tables (insert parent/child rows via repositories).
 Run discovery before writing local setup: only exported symbols returned by `node scripts/test-helpers.mjs` are shared reuse — never copy non-exported helpers from sibling test files.
-Cross-process workers and wire children are outside the `startRouteTestApp` requirement by construction, but unmarked `jsonwebtoken` signing or `httpApp.js` imports in `.test.ts` files still fail `testHarnessGuard.test.ts` outside baseline.
+Cross-process workers and wire children are outside the `startRouteTestApp` requirement by construction, but unmarked `jsonwebtoken` signing or `httpApp.js` imports in `.test.ts` files still fail `testHarnessGuard.test.ts` outside baseline (the guard walks `.test.ts` files only — helper and worker `.ts`/`.mjs` modules are outside its walk).
 
 ## Running Tests
 

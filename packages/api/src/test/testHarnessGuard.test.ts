@@ -8,21 +8,32 @@
  * blank) on the offending line or the immediately preceding line BEFORE matching
  * code. Check B blanks type-only `httpApp.js` imports (newlines kept) inside this
  * same predicate, so base generation and Checks A/B/C share one exact matcher.
+ * Necessary-token prefilters on raw text (`jsonwebtoken` for Check A, `httpApp.js`
+ * for Check B) skip non-candidates before comment stripping; line arrays are
+ * allocated only when raw hits exist. Tree timing covers the full recursive walk,
+ * every file read and both predicate passes (one memoized pass per process).
  *
  * Subset & documented residuals:
  * - Check A parses static ESM default (`import D from`), namespace (`import * as N
  *   from`) and named `sign`/`sign as s` bindings from `"jsonwebtoken"` (plus combined
  *   default+named, skipping `type` imports/specifiers). `import jwt = require(...)`,
  *   `require("jsonwebtoken")` and dynamic `import("jsonwebtoken")` are outside subset.
- * - Only `<D|N>.sign(` and `<s>(` match: local alias copies (`const k = jwt`) and
- *   non-literal `import(spec)` specifiers for `httpApp.js` are not chased (dataflow).
+ * - Only `<D|N>.sign(` and `<s>(` match for `jwt` (mandated grammar): local alias
+ *   copies (`const k = jwt`), optional-chain `jwt.sign?.(`, bracket `jwt["sign"](`
+ *   and dynamic `import("jsonwebtoken")` are not chased (explicit residuals).
+ *   Check B matches literal single/double-quoted and plain backtick specifiers in
+ *   static `from`, side-effect `import "…httpApp.js"` and dynamic `import(...)`
+ *   (multiline `import(` included); extensionless or `.ts` `httpApp` specifiers,
+ *   interpolated templates and non-literal `import(spec)` arguments are outside
+ *   the `httpApp.js` subset (not chased — documented residuals).
  * - Token context in string/regex literals is not modelled: call/import-shaped text
  *   inside ordinary strings fails closed (this file is self-excluded by exact path
  *   for that reason); `//` or `/*` inside a regex literal can confuse comment
  *   stripping, and template `${…}` interiors are opaque (nested backticks not lexed).
- * - A multiline static `httpApp.js` import matches on its `from` line (marker goes
- *   there or immediately above). Importing `routeTestHarness` never exempts a direct
- *   `httpApp.js` import. Legacy baseline is shrinking-only (ratchet).
+ * - A finding is reported at the line where the match starts (`from` for static,
+ *   `import(` for dynamic): marker goes on that line or immediately above it.
+ *   Importing `routeTestHarness` never exempts a direct `httpApp.js` import.
+ *   Legacy baseline is a shrinking-only ratchet (arrays may shrink to empty).
  */
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
@@ -41,8 +52,6 @@ const EXPECTED_HELPERS = [
 ];
 const EMPTY_BASELINE: Baseline = { jwtSignLegacyFiles: [], httpAppLegacyFiles: [], helperFiles: [...EXPECTED_HELPERS] };
 const TOKENS = new Set(["auth-failure", "pure-unit", "alternate-runtime", "benchmark", "shim"]);
-const HTTP_FROM_RE = /from\s+["'][^"']*httpApp\.js["']/;
-const HTTP_DYN_RE = /import\s*\(\s*["'][^"']*httpApp\.js["']/;
 
 const LEX_RE = /"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`|\/\/[^\n]*|\/\*[\s\S]*?\*\//g;
 function stripComments(source: string): string {
@@ -55,7 +64,9 @@ function hasValidMarker(rawLines: string[], codeLines: string[], line: number): 
     const raw = rawLines[idx], code = codeLines[idx];
     for (let at = raw.indexOf("//"); at >= 0; at = raw.indexOf("//", at + 2)) {
       if (code[at] !== " ") continue; // `//` inside a string literal, not a comment
-      const m = /^\/\/ harness-exception: ([a-z-]+) — (.*)$/.exec(raw.slice(at).trimEnd());
+      const sub = raw.slice(at).trimEnd();
+      if (!sub.startsWith("// harness-exception: ")) continue;
+      const m = /^\/\/ harness-exception: ([a-z-]+) — (.*)$/.exec(sub);
       if (m && TOKENS.has(m[1]) && m[2].replace(/\*\/\s*$/, "").replace(/\s/g, "").length >= 10) return true;
     }
   }
@@ -90,27 +101,47 @@ function stripTypeOnlyHttpApp(code: string): string {
     });
 }
 
-const alt = (names: Set<string>): string => [...names].map((s) => s.replace(/\$/g, "\\$")).join("|");
+const alt = (names: Set<string>): string => [...names].sort().map((s) => s.replace(/\$/g, "\\$")).join("|");
+// Module regexes below are used ONLY with String#matchAll, which clones the RegExp and never advances its lastIndex.
+const HTTP_FROM_G = /from\s+["'][^"']*httpApp\.js["']/g;
+const HTTP_DYN_G = /import\s*\(\s*["'`][^"'`]*httpApp\.js["'`]/g;
+const HTTP_BARE_G = /import\s*["'][^"']*httpApp\.js["']/g;
+const signReCache = new Map<string, RegExp>();
+function cachedSignRe(prefix: string, names: Set<string>, tail: string): RegExp {
+  const key = prefix + [...names].sort().join(",");
+  let re = signReCache.get(key);
+  if (!re) { re = new RegExp(`(?<![\\w$.])(?:${alt(names)})${tail}`, "g"); signReCache.set(key, re); }
+  return re;
+}
 
 /** Shared pure predicate used by tree checks, the shrinking ratchet and in-memory self-tests. */
 export function findUnjustifiedHarnessUsage(fileText: string, relPath: string, baseline: Baseline, kind: Kind): string[] {
   const legacy = kind === "jwt" ? baseline.jwtSignLegacyFiles : baseline.httpAppLegacyFiles;
   if (legacy.includes(relPath)) return [];
+  // Conservative necessary-token prefilter: an unescaped "jsonwebtoken" / "httpApp.js" literal is required by the match grammar.
+  if (!fileText.includes(kind === "jwt" ? "jsonwebtoken" : "httpApp.js")) return [];
   const code = kind === "httpApp" ? stripTypeOnlyHttpApp(stripComments(fileText)) : stripComments(fileText);
-  const codeLines = code.split("\n"), rawLines = fileText.split("\n");
-  let isOffending: (line: string) => boolean;
+  const lineHits = new Set<number>();
+  const collect = (re: RegExp): void => {
+    for (const m of code.matchAll(re)) {
+      if (m[0].includes("`") && m[0].includes("${")) continue; // interpolated template, not a literal specifier
+      lineHits.add(code.slice(0, m.index ?? 0).split("\n").length - 1);
+    }
+  };
   if (kind === "jwt") {
     const { members, named } = jwtBindings(code);
-    const res: RegExp[] = [];
-    if (members.size > 0) res.push(new RegExp(`(?<![\\w$.])(?:${alt(members)})\\s*\\.\\s*sign\\s*\\(`));
-    if (named.size > 0) res.push(new RegExp(`(?<![\\w$.])(?:${alt(named)})\\s*\\(`));
-    isOffending = (line) => res.some((re) => re.test(line));
+    if (members.size > 0) collect(cachedSignRe("m:", members, "\\s*\\.\\s*sign\\s*\\("));
+    if (named.size > 0) collect(cachedSignRe("n:", named, "\\s*\\("));
   } else {
-    isOffending = (line) => HTTP_FROM_RE.test(line) || HTTP_DYN_RE.test(line);
+    collect(HTTP_FROM_G);
+    collect(HTTP_DYN_G);
+    collect(HTTP_BARE_G);
   }
+  if (lineHits.size === 0) return [];
+  const codeLines = code.split("\n"), rawLines = fileText.split("\n");
   const findings: string[] = [];
-  for (let i = 0; i < codeLines.length; i += 1) {
-    if (isOffending(codeLines[i]) && !hasValidMarker(rawLines, codeLines, i)) {
+  for (const i of [...lineHits].sort((a, b) => a - b)) {
+    if (!hasValidMarker(rawLines, codeLines, i)) {
       const what = kind === "jwt"
         ? `jsonwebtoken signing (use httpAuth helpers in ${baseline.helperFiles[0]})`
         : `direct httpApp.js boot (use startRouteTestApp from ${baseline.helperFiles[1]}: ./helpers/routeTestHarness.js / ../helpers/routeTestHarness.js)`;
@@ -168,11 +199,11 @@ it("Check A rejects new jsonwebtoken signing outside legacy baseline and self-te
   const { jwt: treeJwt, baseline } = treeScan();
   expect(treeJwt).toEqual([]);
   const rel = "packages/api/src/test/synthetic-jwt.test.ts";
-  expect(baseline.jwtSignLegacyFiles.length).toBeGreaterThan(0);
   expect(baseline.jwtSignLegacyFiles).not.toContain(rel);
   const jwt = (text: string, r = rel, b = EMPTY_BASELINE) => findUnjustifiedHarnessUsage(text, r, b, "jwt");
+  const sampleBase: Baseline = { ...EMPTY_BASELINE, jwtSignLegacyFiles: [rel] };
   expect(jwt('import jwt from "jsonwebtoken";\njwt.sign({ sub: "x" }, "s");\n')).toHaveLength(1);
-  expect(jwt('import jwt from "jsonwebtoken";\njwt.sign({ sub: "x" }, "s");\n', baseline.jwtSignLegacyFiles[0], baseline)).toEqual([]);
+  expect(jwt('import jwt from "jsonwebtoken";\njwt.sign({ sub: "x" }, "s");\n', rel, sampleBase)).toEqual([]);
   const cases: Array<[string, number]> = [
     ['import j from "jsonwebtoken";\nj . sign ({ sub: "x" }, "s");', 1],
     ['import * as ns from "jsonwebtoken";\nns.sign({}, "s");', 1],
@@ -210,6 +241,18 @@ it("Check B rejects direct httpApp imports outside legacy baseline and enforces 
   checkMarkerMatrix("httpApp", "", 'import { createHttpApplication } from "../httpApp.js";');
   expect(http('const m = await import("../httpApp.js");')).toHaveLength(1);
   expect(http('// harness-exception: shim — dynamic wire fixture module loading\nconst m = await import("../httpApp.js");')).toEqual([]);
+  const dynExtra: Array<[string, number]> = [
+    ['const m = await import(`../httpApp.js`);', 1],
+    ['const m = await import(`../${dir}/httpApp.js`);', 0],
+    ['// harness-exception: shim — backtick dynamic wire module load\nconst m = await import(`../httpApp.js`);', 0],
+    ['const m = await import(\n  "../httpApp.js"\n);', 1],
+    ['// harness-exception: shim — multiline dynamic wire module load\nconst m = await import(\n  "../httpApp.js"\n);', 0],
+    ['const m = await import("../httpApp.js"), n = await import(`../httpApp.js`);', 1],
+    ['const a = await import("../httpApp.js");\nconst b = await import(`../httpApp.js`);', 2],
+    ['import "../httpApp.js";', 1],
+    ['// harness-exception: shim — explicit side-effect boot module fixture\nimport "../httpApp.js";', 0],
+  ];
+  for (const [text, count] of dynExtra) expect(http(text), text).toHaveLength(count);
 
   const rawOnly: Baseline = { ...baseline, jwtSignLegacyFiles: [], httpAppLegacyFiles: [] };
   const groups: Array<[string[], Kind]> = [[baseline.jwtSignLegacyFiles, "jwt"], [baseline.httpAppLegacyFiles, "httpApp"]];
