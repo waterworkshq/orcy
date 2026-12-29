@@ -93,6 +93,7 @@ function makeWorkspace() {
   write("packages/api/src/test/fixtures/tracked.db", "tracked db\n");
   write("packages/api/src/test/fixtures/.env", "TRACKED=fixture\n");
   write("packages/api/src/test/fixtures/dist/tracked.txt", "tracked dist fixture\n");
+  write("packages/api/src/test/fixtures/large.txt", `${"x".repeat(200_000)}\n`);
   write(".gitnexus/secret.json", '{"ignored":true}\n');
   write(".claude/secret.json", '{"ignored":true}\n');
   write("node_modules/third-party/index.js", "export {};\n");
@@ -200,6 +201,10 @@ test("private workspace copies bounded inputs, links manifest deps, and cleans u
     ]) {
       assert.equal(existsSync(join(privateRoot, publicInput)), true, publicInput);
     }
+    assert.equal(
+      readFileSync(join(privateRoot, "packages/api/src/test/fixtures/large.txt"), "utf8"),
+      `${"x".repeat(200_000)}\n`,
+    );
     assert.equal(
       realpathSync(join(privateRoot, "packages/api/node_modules/@orcy/shared")),
       realpathSync(join(privateRoot, "packages/shared")),
@@ -351,6 +356,42 @@ test("rejected work bases have no side effects and inherited git redirects are s
     assert.equal(existsSync(join(outside, "work")), false);
     assert.throws(() => prepareWorkBase(sourceRoot, linked), /symlink redirect/);
     assert.equal(lstatSync(linked).isSymbolicLink(), true);
+
+    const tempReal = join(root, "temp-real");
+    const tempDir = join(tempReal, "temp");
+    mkdirSync(tempDir, { recursive: true });
+    const tempLink = join(root, "temp-link");
+    symlinkSync(tempReal, tempLink, "dir");
+    const savedTmpdir = process.env.TMPDIR;
+    const savedWorkBase = process.env.ORCY_ISOLATED_WORK_BASE;
+    delete process.env.ORCY_ISOLATED_WORK_BASE;
+    process.env.TMPDIR = join(tempLink, "temp");
+    try {
+      const uid = typeof process.getuid === "function" ? process.getuid() : "user";
+      const stableBase = join(realpathSync(tempDir), `orcy-isolated-work-${uid}`);
+      assert.equal(prepareWorkBase(sourceRoot), stableBase);
+      assert.equal(prepareWorkBase(sourceRoot), stableBase);
+      const explicitLinked = join(tempLink, "explicit-work");
+      assert.throws(() => prepareWorkBase(sourceRoot, explicitLinked), /symlink redirect/);
+      assert.equal(existsSync(join(tempReal, "explicit-work")), false);
+
+      const collisionReal = join(root, "temp-collision");
+      mkdirSync(collisionReal, { recursive: true });
+      const blocked = join(realpathSync(collisionReal), `orcy-isolated-work-${uid}`);
+      writeFileSync(blocked, "occupied\n");
+      process.env.TMPDIR = join(collisionReal);
+      const fallback = prepareWorkBase(sourceRoot);
+      assert.notEqual(fallback, blocked);
+      assert.equal(fallback.startsWith(`${join(realpathSync(collisionReal), `orcy-isolated-work-${uid}-`)}`), true);
+      assert.equal(lstatSync(fallback).isDirectory(), true);
+      assert.equal(readFileSync(blocked, "utf8"), "occupied\n");
+      rmSync(fallback, { recursive: true, force: true });
+    } finally {
+      if (savedTmpdir === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = savedTmpdir;
+      if (savedWorkBase === undefined) delete process.env.ORCY_ISOLATED_WORK_BASE;
+      else process.env.ORCY_ISOLATED_WORK_BASE = savedWorkBase;
+    }
 
     const fakeBin = join(root, "fake-bin");
     mkdirSync(fakeBin);

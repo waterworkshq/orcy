@@ -7,7 +7,8 @@
  * simultaneous invocations use their own package resolution.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { constants as fsConstants, chmodSync, closeSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { constants as fsConstants, chmodSync, closeSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, rmdirSync, rmSync, statSync, symlinkSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -121,12 +122,16 @@ function assertWorkBaseSafe(path, sourceRoot) {
 }
 
 function defaultWorkBase() {
-  const lexical = resolve(tmpdir());
+  const lexical = realpathSync(resolve(tmpdir()));
   const stat = lstatSync(lexical, { throwIfNoEntry: false });
   if (!stat || !stat.isDirectory() || stat.isSymbolicLink()) throw new Error(`validated temp directory required: ${lexical}`);
   const real = prospectiveRealPath(lexical);
   const uid = typeof process.getuid === "function" ? process.getuid() : "user";
-  return join(real, `orcy-isolated-work-${uid}`);
+  const candidate = join(real, `orcy-isolated-work-${uid}`);
+  const existing = lstatSync(candidate, { throwIfNoEntry: false });
+  const own = typeof process.getuid !== "function" || existing?.uid === process.getuid();
+  if (!existing || (existing.isDirectory() && !existing.isSymbolicLink() && own)) return candidate;
+  return join(real, `orcy-isolated-work-${uid}-${randomBytes(8).toString("hex")}`);
 }
 
 export function prepareWorkBase(sourceRoot, requested = process.env.ORCY_ISOLATED_WORK_BASE) {
@@ -276,6 +281,7 @@ function listWorkspaceFiles(sourceRoot, selectedPackage, closure, env) {
 }
 
 function copyWorkspaceFiles(sourceRoot, privateRoot, files) {
+  const chunk = Buffer.allocUnsafe(64 * 1024);
   for (const rel of files) {
     const dest = join(privateRoot, ...rel.split("/"));
     if (!isInside(dest, privateRoot) || dest === privateRoot) throw new Error(`refusing copy outside private root: ${rel}`);
@@ -287,7 +293,17 @@ function copyWorkspaceFiles(sourceRoot, privateRoot, files) {
       const stat = fstatSync(fd);
       if (!stat.isFile() || stat.dev !== checked.dev || stat.ino !== checked.ino) throw new Error(`source input changed before copy: ${rel}`);
       mkdirSync(dirname(dest), { recursive: true });
-      writeFileSync(dest, readFileSync(fd), { mode: stat.mode & 0o777 });
+      const destFd = openSync(dest, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC, stat.mode & 0o777);
+      try {
+        for (let position = 0;;) {
+          const bytes = readSync(fd, chunk, 0, chunk.length, position);
+          if (bytes === 0) break;
+          for (let written = 0; written < bytes;) written += writeSync(destFd, chunk, written, bytes - written);
+          position += bytes;
+        }
+      } finally {
+        closeSync(destFd);
+      }
       chmodSync(dest, stat.mode & 0o777);
     } finally {
       closeSync(fd);
