@@ -166,4 +166,84 @@ describe("initTestDb PRAGMA foreign_keys parity", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("serializes overlapping cold calls without cross-closing mid-seed and honors the second caller's foreignKeys mode", async () => {
+    vi.resetModules();
+    const bcrypt = (await import("bcryptjs")).default;
+    const origHash = bcrypt.hash.bind(bcrypt);
+    let enteredResolve!: () => void;
+    const entered = new Promise<void>((resolve) => { enteredResolve = resolve; });
+    let releaseResolve!: () => void;
+    const release = new Promise<void>((resolve) => { releaseResolve = resolve; });
+
+    const hashSpy = vi.spyOn(bcrypt, "hash").mockImplementationOnce(async (data, salt) => {
+      enteredResolve();
+      await release;
+      return origHash(String(data), salt);
+    });
+
+    const dbMod = await import("../db/index.js");
+    try {
+      const first = dbMod.initTestDb({ foreignKeys: false });
+      await entered;
+      const firstHandle = rawSqliteHandle(dbMod.getDb());
+      expect(firstHandle.db).not.toBeNull();
+
+      const second = dbMod.initTestDb({ foreignKeys: true });
+      for (let i = 0; i < 5; i += 1) await Promise.resolve();
+      // The waiting caller must not close the first caller's live handle while seedDefaultUser is suspended.
+      expect(firstHandle.db).not.toBeNull();
+
+      releaseResolve();
+      const [dbFirst, dbSecond] = await Promise.all([first, second]);
+      expect(hashSpy).toHaveBeenCalledTimes(1);
+      // Singleton replacement closes the first handle cleanly once the second caller restores `_snapshot`.
+      expect(rawSqliteHandle(dbFirst as unknown as ReturnType<DbModule["getDb"]>).db).toBeNull();
+      expect(dbSecond).toBe(dbMod.getDb());
+      expect(rawSqliteHandle(dbMod.getDb()).db).not.toBeNull();
+      assertFkBehavior(dbMod.getDb(), true, "overlap-second");
+    } finally {
+      releaseResolve();
+      hashSpy.mockRestore();
+      dbMod.closeDb();
+    }
+  });
+
+  it("clears the in-flight cold-build promise and closes only its own handle when seeding fails, allowing retry", async () => {
+    vi.resetModules();
+    const bcrypt = (await import("bcryptjs")).default;
+    let enteredResolve!: () => void;
+    const entered = new Promise<void>((resolve) => { enteredResolve = resolve; });
+    let rejectSeed!: (err: Error) => void;
+    const gate = new Promise<string>((_resolve, reject) => { rejectSeed = reject; });
+
+    const hashSpy = vi.spyOn(bcrypt, "hash").mockImplementationOnce(async () => {
+      enteredResolve();
+      return gate;
+    });
+
+    const dbMod = await import("../db/index.js");
+    try {
+      const first = dbMod.initTestDb({ foreignKeys: false });
+      await entered;
+      const firstHandle = rawSqliteHandle(dbMod.getDb());
+      expect(firstHandle.db).not.toBeNull();
+
+      const second = dbMod.initTestDb({ foreignKeys: true });
+      for (let i = 0; i < 5; i += 1) await Promise.resolve();
+      expect(firstHandle.db).not.toBeNull();
+
+      rejectSeed(new Error("seed-boom"));
+      await expect(first).rejects.toThrow("seed-boom");
+      expect(firstHandle.db).toBeNull();
+
+      const dbSecond = await second;
+      expect(hashSpy).toHaveBeenCalledTimes(2);
+      expect(dbSecond).toBe(dbMod.getDb());
+      assertFkBehavior(dbMod.getDb(), true, "retry-after-fail");
+    } finally {
+      hashSpy.mockRestore();
+      dbMod.closeDb();
+    }
+  });
 });
