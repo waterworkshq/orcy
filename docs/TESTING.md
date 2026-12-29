@@ -808,6 +808,41 @@ Use this prompt when reviewing a PR that adds or changes tests (paste into a rev
 
 ---
 
+## Canonical test harness rules
+
+Activation stanza (`t3-orchestrate` `dispatch.md` Phase 2): this section is the repository's committed harness activation rule.
+
+- **Activated scope:** full-app API route/auth tests — new or modified `.test.ts` files under `packages/api/src/test/` that construct a full `createHttpApplication` app.
+- **Required harness:** for this activated scope and test class, the required harness is `startRouteTestApp` + `httpAuth`, with line-scoped exceptions only via the marker below and only for the 5 documented categories.
+- **Non-activated carve-outs (never pushed onto full-app boot unnecessarily):**
+  - Bare-`Fastify` plugin-slice tests: local minimal `Fastify` slice `buildApp()` with `validatorCompiler`/`serializerCompiler` (and root `registerErrorHandler` for `AppError` mapping) — see [bare-Fastify plugin slice](#http-injection-bare-fastify-plugin-slice-and-handler-capture).
+  - DB-only / service integration tests without an HTTP app: local `initTestDb`/`closeDb` or `openNativeTestDb` — see [`initTestDb`](#sqljs-in-memory-database-inittestdb) and [native SQLite](#private-native-sqlite-opennativetestdb-and-native-initdb).
+  - Pure unit tests: pure in-memory `factories/*` structs and plain objects — never `factories/*` structs for DB FK rows.
+- **Canonical helper modules:**
+  - `packages/api/src/test/helpers/httpAuth.ts` — exports `humanJwt`, `bearer`, `humanHeaders`, `agentHeaders`.
+  - `packages/api/src/test/helpers/routeTestHarness.ts` — exports `startRouteTestApp` (sequential one-open-handle-per-file lifecycle, explicit `foreignKeys` pin defaulting to `true` and verified by read-back).
+- **Discovery command (run from repo root):** `node scripts/test-helpers.mjs <query words> --json` (e.g. `node scripts/test-helpers.mjs http auth --json`, `node scripts/test-helpers.mjs route app --json`).
+- **Guard file and command:** `packages/api/src/test/testHarnessGuard.test.ts`, executed by `corepack pnpm --filter @orcy/api test` and normal CI API shards (`API shard 1/2 (Node 24)`, `API shard 2/2 (Node 24)`).
+- **Baseline ratchet:** `packages/api/src/test/fixtures/test-harness-legacy-baseline.json` lists grandfathered legacy files only (`jwtSignLegacyFiles`, `httpAppLegacyFiles`, `helperFiles`); exemptions must shrink — never add new files to baseline.
+- **Exact line-scoped marker syntax:** `// harness-exception: <token> — <reason>` on the offending line or immediately above it.
+  - `<token>` is one of `auth-failure`, `pure-unit`, `alternate-runtime`, `benchmark`, `shim`.
+  - Delimiter is ` — ` (em-dash with spaces only — ` - ` hyphen is rejected); `<reason>` has ≥10 non-whitespace characters (trailing `*/` ignored).
+  - Exceptions are line-scoped only (same line or immediately above), never file-wide; a file-level exemption array or a marker 5 lines away exempts nothing.
+
+Decision map by test class (full contracts in the [Boundary reference](#boundary-reference)):
+
+| Test class | Activated (`startRouteTestApp` + `httpAuth` required)? | Canonical helpers / local-setup rule | Discovery command (from repo root) |
+| --- | --- | --- | --- |
+| Pure unit | No | Pure functions + in-memory `factories/*` structs (`makeTask` etc.) — placeholder FK ids, **not DB seeds** | `node scripts/test-helpers.mjs make task --json` |
+| DB/service integration (no HTTP app) | No | `initTestDb`/`closeDb` or `openNativeTestDb`; seed FK rows via repositories, never `factories/*` | `node scripts/test-helpers.mjs native db --json` |
+| Bare-`Fastify` plugin slice | No | Local `Fastify` `buildApp()` slice + root `registerErrorHandler` + `httpAuth` headers (`effortRoutes.test.ts` pattern) | `node scripts/test-helpers.mjs http auth --json` |
+| Full-app route/wire (`createHttpApplication`) | **Yes** | `startRouteTestApp` + `humanJwt`/`bearer`/`humanHeaders`/`agentHeaders`; line-scoped marker only for the 5 tokens above | `node scripts/test-helpers.mjs route app --json` |
+| Cross-process / E2E (forks, real TCP, CLI/MCP wire) | Only if a file constructs full `createHttpApplication` | Owned temp `DB_PATH`/`HOME`, port `0`, bounded kill + awaited `exit` in `finally` ([concurrency](#crash-concurrency-and-multi-process-lock-ownership), [wire](#real-tcp-mcp-stdio-and-built-cli-processes)) | `node scripts/test-helpers.mjs standalone --json` |
+
+`factories/*` (`packages/api/src/test/factories/`) build plain TypeScript structs with placeholder foreign keys — never DB seed rows for FK-enforced tables (insert parent/child rows via repositories).
+Run discovery before writing local setup: only exported symbols returned by `node scripts/test-helpers.mjs` are shared reuse — never copy non-exported helpers from sibling test files.
+Cross-process workers and wire children are outside the `startRouteTestApp` requirement by construction, but unmarked `jsonwebtoken` signing or `httpApp.js` imports in `.test.ts` files still fail `testHarnessGuard.test.ts` outside baseline.
+
 ## Running Tests
 
 On a fresh checkout, the root test scripts and the CLI, UI, Daemon, MCP, and API test entry points build missing Shared output. The API suite also checks the Daemon and API builds, and the CLI build when a selected test file uses the built CLI. The helper checks compiled JavaScript and declarations for production TypeScript sources before reusing output. After editing `@orcy/shared` or `@orcy/daemon`, rebuild it (`corepack pnpm --filter @orcy/shared build`, likewise for `@orcy/daemon`) before running tests in a package that consumes it.
