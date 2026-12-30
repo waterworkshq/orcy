@@ -1,14 +1,10 @@
-import { execFile } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
-import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
-import { closeDb, getDb, initTestDb } from "../db/index.js";
+import { getDb } from "../db/index.js";
 import { habitatSkillSignals, missionComments, missions, pulses, tasks } from "../db/schema/index.js";
 import * as agentRepo from "../repositories/agent.js";
 import * as columnRepo from "../repositories/column.js";
@@ -21,30 +17,17 @@ import * as credentialService from "../services/remoteCredentialService.js";
 import { runDispatchWorkerPass } from "../services/creationDispatchWorker.js";
 import { registerCreationDispatchAdapters } from "../services/taskCreationDispatchAdapters.js";
 import * as taskRepo from "../repositories/taskCrud.js";
+import { startCliWireServer, type CliWireServer } from "./helpers/cliWire.js";
 
 const CLI_ROOT = join(import.meta.dirname, "../../../cli");
 const MCP_ROOT = join(import.meta.dirname, "../../../mcp");
-let app: HttpRuntimeHandle;
-let apiUrl: string;
-let home: string;
+let server: CliWireServer;
 let habitatId: string;
 let apiKey: string;
 let agentId: string;
 
 beforeAll(async () => {
-  await initTestDb();
-  app = await createHttpApplication({ logger: false });
-  await app.installPluginRoutes([]);
-  await app.finalize();
-  // The runtime does not expose its bound address. Reserve a loopback port
-  // with the same setup as the Task publication CLI wire tests.
-  const reservation = createServer().listen(0, "127.0.0.1");
-  await once(reservation, "listening");
-  const { port } = reservation.address() as AddressInfo;
-  await new Promise<void>((resolve) => reservation.close(() => resolve()));
-  await app.listen({ port, host: "127.0.0.1" });
-  apiUrl = `http://127.0.0.1:${port}`;
-  home = mkdtempSync(join(tmpdir(), "orcy-client-replay-"));
+  server = await startCliWireServer();
   const agent = agentRepo.createAgent({
     name: "client-replay-wire",
     type: "claude-code",
@@ -57,26 +40,10 @@ beforeAll(async () => {
   columnRepo.createColumn({ habitatId, name: "todo" });
 });
 
-afterAll(async () => {
-  await app?.close();
-  await closeDb();
-  if (home) rmSync(home, { recursive: true, force: true });
-});
+afterAll(() => server?.close());
 
 function runNode(cwd: string, args: string[], env: Record<string, string>) {
-  return new Promise<{ code: number; stdout: string; stderr: string }>((resolve, reject) => {
-    execFile(process.execPath, ["--import", "tsx", ...args], {
-      cwd,
-      env: { PATH: process.env.PATH, HOME: home, ...env },
-      timeout: 15_000,
-    }, (error, stdout, stderr) => {
-      if (error && typeof error.code !== "number") {
-        reject(error);
-        return;
-      }
-      resolve({ code: Number(error?.code ?? 0), stdout, stderr });
-    });
-  });
+  return server.run(process.execPath, ["--import", "tsx", ...args], { cwd, env, timeout: 15_000 });
 }
 
 function cli(url: string, args: string[], key = apiKey, deferStderr = false) {
@@ -133,7 +100,7 @@ async function throughProxy<T>(
       };
       requests.push(entry);
       const first = requests.length === 1;
-      const upstream = await fetch(new URL(req.url!, apiUrl), {
+      const upstream = await fetch(new URL(req.url!, server.baseUrl), {
         method,
         headers: {
           ...(body ? { "Content-Type": "application/json" } : {}),
@@ -238,7 +205,7 @@ it.each([
   expect(result).toMatchObject({ code: 1, stdout: "" });
   expect(result.stderr).toMatch(/outcome is uncertain.*check.*before retrying/i);
 
-  const denied = await cli(apiUrl, command(`Refused ${name}`), "synthetic-invalid-key");
+  const denied = await cli(server.baseUrl, command(`Refused ${name}`), "synthetic-invalid-key");
   expect(denied).toMatchObject({ code: 1, stdout: "" });
   expect(denied.stderr).toContain(`${refusal}: API 401:`);
   expect(denied.stderr).not.toContain("outcome is uncertain");

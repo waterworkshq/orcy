@@ -12,15 +12,11 @@
  * an omitted option leaves the stored value alone, and a nonempty
  * comma-separated replacement still arrives as a list.
  */
-import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import net from "node:net";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
-import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
-import { closeDb, getDb, initTestDb } from "../db/index.js";
+import { getDb } from "../db/index.js";
 import { tasks } from "../db/schema/index.js";
 import * as agentRepo from "../repositories/agent.js";
 import * as columnRepo from "../repositories/column.js";
@@ -28,6 +24,7 @@ import * as habitatRepo from "../repositories/habitat.js";
 import * as missionRepo from "../repositories/mission.js";
 import * as taskRepo from "../repositories/taskCrud.js";
 import { assertBuiltCliReady } from "./helpers/builtCliReady.js";
+import { startCliWireServer, type CliWireServer, type WireChild } from "./helpers/cliWire.js";
 
 const repoRoot = join(import.meta.dirname, "../../../..");
 const CLI_ENTRY = join(repoRoot, "packages/cli/dist/index.js");
@@ -36,48 +33,15 @@ const CLI_GUIDE = join(
   "packages/installer/skills/orcy-cli-usage/SKILL.md",
 );
 
-let app: HttpRuntimeHandle;
-let baseUrl: string;
-let home: string;
+let server: CliWireServer;
 let apiKey: string;
 let missionId: string;
 
-async function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const server = net.createServer();
-    server.on("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const port = (server.address() as net.AddressInfo).port;
-      server.close(() => resolve(port));
-    });
-  });
-}
-
-type Run = { code: number | null; stdout: string; stderr: string };
-
 /** Runs one `orcy` invocation through the built CLI entry against the live API. */
-function cli(args: string[]): Promise<Run> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [CLI_ENTRY, ...args], {
-      cwd: repoRoot,
-      // Disposable home: the CLI reads fallback credentials from $HOME/.orcy/.env.
-      env: {
-        PATH: process.env.PATH,
-        HOME: home,
-        ORCY_API_URL: baseUrl,
-        ORCY_API_KEY: apiKey,
-      },
-    });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (data) => {
-      stdout += data;
-    });
-    child.stderr.on("data", (data) => {
-      stderr += data;
-    });
-    child.on("error", reject);
-    child.on("close", (code) => resolve({ code, stdout, stderr }));
+function cli(args: string[]): Promise<WireChild> {
+  return server.run(process.execPath, [CLI_ENTRY, ...args], {
+    cwd: repoRoot,
+    env: { ORCY_API_KEY: apiKey },
   });
 }
 
@@ -99,15 +63,7 @@ beforeAll(async () => {
   // `@orcy/cli` is rebuilt once before workers spawn by
   // `ensureApiTestBuildGlobalSetup.ts`, avoiding parallel writes to live dist.
   assertBuiltCliReady();
-  await initTestDb();
-  app = await createHttpApplication({ logger: false });
-  await app.installPluginRoutes([]);
-  await app.finalize();
-  const port = await freePort();
-  await app.listen({ port, host: "127.0.0.1" });
-  baseUrl = `http://127.0.0.1:${port}`;
-  home = mkdtempSync(join(tmpdir(), "orcy-cli-task-update-"));
-
+  server = await startCliWireServer();
   apiKey = agentRepo.createAgent({
     name: "task-update-cli",
     type: "claude-code",
@@ -124,11 +80,7 @@ beforeAll(async () => {
   }).id;
 }, 180_000);
 
-afterAll(async () => {
-  await app?.close();
-  await closeDb();
-  if (home) rmSync(home, { recursive: true, force: true });
-});
+afterAll(() => server?.close());
 
 describe("orcy task update through the served PATCH route", () => {
   it("persists an explicit description clear and advances the version once", async () => {

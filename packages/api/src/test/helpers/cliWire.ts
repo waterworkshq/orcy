@@ -1,0 +1,140 @@
+/**
+ * Serves the assembled API on an OS-assigned loopback port for CLI wire tests,
+ * and runs the child processes that talk to it.
+ *
+ * The runtime handle exposes no bound address, so the application binds
+ * `127.0.0.1:0` itself and this reads the address back from Fastify's own
+ * "Server listening at …" line, as `taskSuggestionCapabilitiesWire` and
+ * `humanSessionRevocation` do. No port is probed and closed before the
+ * application binds, so files starting together cannot choose one port.
+ *
+ * The app boots through `startRouteTestApp`, which opens the test DB once per
+ * file and closes it with the app. Reading the address needs a logger, so the
+ * application logs at `info`: `onLog` receives every line, and a line nobody
+ * reads is dropped.
+ *
+ * `run()` builds nothing. Each test file names the entry it runs, because the
+ * run-scoped build decides from a file's own text whether the entry is needed;
+ * this module must stay free of that spelling or it hides the need.
+ */
+import { execFile, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { startRouteTestApp, type RouteTestAppHandle } from "./routeTestHarness.js";
+
+const LISTENING = "Server listening at ";
+
+/** How one child ended and what it printed. */
+export interface WireChild {
+  /** Exit status. A child that died by signal rejects instead of resolving. */
+  code: number;
+  stdout: string;
+  stderr: string;
+}
+
+export interface CliWireServer {
+  /** The runtime handle: `inject` without a socket, `onClose`, `log`. */
+  readonly app: RouteTestAppHandle["app"];
+  /** Where the application listens: `http://127.0.0.1:<port>`. */
+  readonly baseUrl: string;
+  /**
+   * Disposable `HOME` for children, removed on close. A client reads fallback
+   * credentials from `$HOME/.orcy/.env`, so it must never see the real one.
+   */
+  readonly home: string;
+  /**
+   * Runs `command` once. `env` is merged over a minimal `PATH`, `HOME` and
+   * `ORCY_API_URL`; `timeout` `SIGTERM`s the child; `stdin` is written and
+   * closed; `onStderr` receives its output so far.
+   */
+  run(command: string, args: readonly string[], options: {
+    cwd: string;
+    env?: Record<string, string>;
+    timeout?: number;
+    stdin?: string;
+    onStderr?: (output: string) => void;
+  }): Promise<WireChild>;
+  /** Ends children still running, removes `home`, then closes the app and the test DB. Safe to repeat. */
+  close(): Promise<void>;
+}
+
+/**
+ * Serves the assembled API on an OS-assigned loopback port for one CLI wire
+ * test file. `home` is a directory the caller made to use as the disposable
+ * `HOME` (`close()` removes it either way); by default one is created. `onLog`
+ * receives every line the application logs.
+ */
+export async function startCliWireServer(
+  options: { home?: string; onLog?: (line: string) => void } = {},
+): Promise<CliWireServer> {
+  let address: string | undefined;
+  let handle: RouteTestAppHandle | undefined;
+  const home = options.home ?? mkdtempSync(join(tmpdir(), "orcy-cli-wire-"));
+  /** Each child that has not ended, with the promise its caller holds. */
+  const running = new Map<ChildProcess, Promise<WireChild>>();
+
+  const close = async (): Promise<void> => {
+    for (const [child, ended] of running) {
+      // `close()` ended this child; a caller that is not awaiting it must not see an unhandled rejection.
+      ended.catch(() => {});
+      child.kill();
+      // A child that ignores `SIGTERM` is killed five seconds later.
+      const kill = setTimeout(() => child.kill("SIGKILL"), 5_000);
+      await once(child, "close");
+      clearTimeout(kill);
+    }
+    rmSync(home, { recursive: true, force: true });
+    await handle?.close();
+  };
+
+  try {
+    handle = await startRouteTestApp({
+      appOptions: {
+        logger: {
+          level: "info",
+          stream: {
+            write(line: string) {
+              options.onLog?.(line);
+              const { msg } = JSON.parse(line) as { msg?: string };
+              if (msg?.startsWith(LISTENING)) address = msg.slice(LISTENING.length);
+            },
+          },
+        },
+      },
+    });
+    await handle.app.listen({ port: 0, host: "127.0.0.1" });
+    if (!address) throw new Error("Fastify did not report its listening address");
+    return {
+      app: handle.app,
+      baseUrl: address,
+      home,
+      run(command, args, { cwd, env, timeout, stdin, onStderr }) {
+        const { promise, resolve, reject } = Promise.withResolvers<WireChild>();
+        const child = execFile(
+          command,
+          args,
+          // Scrubbed: nothing inherited that points at a real home or server.
+          { cwd, env: { PATH: process.env.PATH, HOME: home, ORCY_API_URL: address, ...env }, timeout },
+          (error, stdout, stderr) => {
+            running.delete(child);
+            if (error && typeof error.code !== "number") reject(error);
+            else resolve({ code: Number(error?.code ?? 0), stdout, stderr });
+          },
+        );
+        running.set(child, promise);
+        if (onStderr) {
+          let output = "";
+          child.stderr?.on("data", (chunk: Buffer) => onStderr(output += chunk.toString()));
+        }
+        child.stdin?.end(stdin);
+        return promise;
+      },
+      close,
+    };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
