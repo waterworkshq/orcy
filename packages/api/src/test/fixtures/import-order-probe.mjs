@@ -8,6 +8,7 @@ import { isAbsolute, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const RECURSION_ENV = "ORCY_IMPORT_ORDER_PROBE_ACTIVE";
+const RESULT_PREFIX = "__ORCY_IMPORT_PROBE__:";
 if (process.env[RECURSION_ENV] === "1") {
   process.stderr.write("import-order-probe: recursive invocation rejected\n");
   process.exit(125);
@@ -56,7 +57,6 @@ const deadline = setTimeout(() => {
   process.stderr.write("import-order-probe: timeout after 15000ms\n");
   process.exit(124);
 }, 15_000);
-deadline.unref();
 
 const loadedUrls = [];
 let unregister = null;
@@ -76,6 +76,8 @@ if (forbidden.length > 0) {
 
 const imported = [];
 const summaries = {};
+let exitCode = 1;
+let payload = { ok: false, imported, error: { name: "Error", message: "Probe did not complete" } };
 try {
   for (const target of targets) {
     const mod = await import(target.url);
@@ -102,24 +104,25 @@ try {
   }
   const violated = forbidden.filter((needle) => loadedUrls.some((url) => url.includes(needle)));
   if (violated.length > 0) {
-    process.stdout.write(
-      JSON.stringify({ ok: false, imported, summaries, violated, loadedCount: loadedUrls.length }) + "\n",
-    );
-    process.exitCode = 1;
+    payload = { ok: false, imported, summaries, violated, loadedCount: loadedUrls.length };
+    exitCode = 1;
   } else {
-    process.stdout.write(
-      JSON.stringify({ ok: true, imported, summaries, loadedCount: loadedUrls.length }) + "\n",
-    );
-    process.exitCode = 0;
+    payload = { ok: true, imported, summaries, loadedCount: loadedUrls.length };
+    exitCode = 0;
   }
 } catch (err) {
   const error =
     err instanceof Error
       ? { name: err.name, message: err.message }
       : { name: typeof err, message: String(err) };
-  process.stdout.write(JSON.stringify({ ok: false, imported, failedAt: specifiers[imported.length], error }) + "\n");
-  process.exitCode = 1;
+  payload = { ok: false, imported, failedAt: specifiers[imported.length], error };
+  exitCode = 1;
 } finally {
-  clearTimeout(deadline);
   if (unregister) unregister();
 }
+// Keep the ref'd deadline active until stdout accepts the marked summary, then
+// exit explicitly so leaked ref'd handles from imported modules cannot hang.
+process.stdout.write(`${RESULT_PREFIX}${JSON.stringify(payload)}\n`, (err) => {
+  clearTimeout(deadline);
+  process.exit(err ? 1 : exitCode);
+});

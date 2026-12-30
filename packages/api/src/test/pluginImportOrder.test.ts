@@ -10,6 +10,7 @@ import { useCompiledApi } from "./compiledApiFixture.js";
 
 const fixture = useCompiledApi();
 const probePath = realpathSync(join(import.meta.dirname, "fixtures", "import-order-probe.mjs"));
+const RESULT_PREFIX = "__ORCY_IMPORT_PROBE__:";
 const activeChildren: ChildProcess[] = [];
 
 afterEach(async () => {
@@ -61,10 +62,18 @@ async function runImportProbe(args: string[]): Promise<ProbeResult> {
     const [code, signal] = await new Promise<[number | null, NodeJS.Signals | null]>(
       (resolve, reject) => {
         child.once("error", reject);
-        child.once("exit", (exitCode, exitSignal) => resolve([exitCode, exitSignal]));
+        child.once("close", (exitCode, exitSignal) => resolve([exitCode, exitSignal]));
       },
     );
-    const body = stdout.trim() ? (JSON.parse(stdout.trim()) as Record<string, unknown>) : {};
+    const markerLine = stdout
+      .split(/\r?\n/)
+      .findLast((line) => line.startsWith(RESULT_PREFIX));
+    if (!markerLine) {
+      throw new Error(
+        `import-order-probe exited (${code}, signal=${signal}) without ${RESULT_PREFIX} summary; stdout=${JSON.stringify(stdout)} stderr=${JSON.stringify(stderr)}`,
+      );
+    }
+    const body = JSON.parse(markerLine.slice(RESULT_PREFIX.length)) as Record<string, unknown>;
     return { code, signal, stderr, body };
   } finally {
     clearTimeout(timer);
@@ -106,7 +115,7 @@ describe("compiled module initialization order", () => {
     }
   }, 30_000);
 
-  it("keeps automation condition depth as a dependency-free leaf and schema free of evaluator/plugin runtime imports", async () => {
+  it("keeps automation condition depth as a dependency-free leaf", async () => {
     const depthProbe = await runImportProbe([
       "models/automationConditionDepth.js",
       "--forbid",
@@ -117,13 +126,16 @@ describe("compiled module initialization order", () => {
       "/zod/",
     ]);
     expect(depthProbe.stderr).toBe("");
+    expect(depthProbe.signal).toBeNull();
     expect(depthProbe.code).toBe(0);
     expect(depthProbe.body).toMatchObject({
       ok: true,
       loadedCount: 1,
       summaries: { leafMaxDepth: 5 },
     });
+  }, 30_000);
 
+  it("keeps automation condition schema free of evaluator and plugin runtime imports", async () => {
     const schemaProbe = await runImportProbe([
       "models/automationConditionSchema.js",
       "--forbid",
@@ -132,11 +144,15 @@ describe("compiled module initialization order", () => {
       "/plugins/pluginManager.js",
     ]);
     expect(schemaProbe.stderr).toBe("");
+    expect(schemaProbe.signal).toBeNull();
     expect(schemaProbe.code).toBe(0);
     expect(schemaProbe.body).toMatchObject({ ok: true });
+  }, 30_000);
 
+  it("re-exports MAX_CONDITION_DEPTH from automation evaluator", async () => {
     const evaluatorProbe = await runImportProbe(["services/automationEvaluator.js"]);
     expect(evaluatorProbe.stderr).toBe("");
+    expect(evaluatorProbe.signal).toBeNull();
     expect(evaluatorProbe.code).toBe(0);
     expect(evaluatorProbe.body).toMatchObject({
       ok: true,
