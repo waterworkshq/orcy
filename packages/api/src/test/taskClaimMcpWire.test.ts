@@ -180,8 +180,12 @@ function stripHopByHopHeaders(
   headers: Record<string, string | string[] | undefined>,
 ): Record<string, string | string[] | undefined> {
   const drop = new Set(HOP_BY_HOP_HEADERS);
-  const connection = headers.connection;
-  const lines = typeof connection === "string" ? [connection] : Array.isArray(connection) ? connection : [];
+  const lines: string[] = [];
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() !== "connection" || value === undefined) continue;
+    if (typeof value === "string") lines.push(value);
+    else lines.push(...value);
+  }
   for (const line of lines) {
     for (const token of line.split(",")) {
       const name = token.trim().toLowerCase();
@@ -1209,6 +1213,7 @@ describe("local MCP Task approval receipts — served MCP wire", () => {
       "x-e2e": "preserved",
     });
     expect(stripHopByHopHeaders({ connection: "close", "x-keep": "ok" })).toEqual({ "x-keep": "ok" });
+    expect(stripHopByHopHeaders({ Connection: "X-Hop-Three", "X-Hop-Three": "secret-3", "x-keep": "ok" })).toEqual({ "x-keep": "ok" });
 
     // Real proxy check: proxy advertises its own configured keep-alive lifetime
     // rather than relaying the upstream server's keep-alive header.
