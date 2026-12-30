@@ -266,7 +266,8 @@ async function main() {
     }
     case "error": {
       console.error(action.message);
-      process.exit(1);
+      process.exitCode = 1;
+      return;
     }
   }
 }
@@ -276,8 +277,8 @@ async function main() {
 // A malformed-manifest refusal is mapped here, the one place every command
 // path ends: one short line naming the manifest and the repair advice, exit 1,
 // no stack trace — so no entry point (wizard, service, future commands) can
-// forget the mapping.
-main().catch((e) => {
+// forget the mapping. Exported so in-process tests can await completion.
+export const cliDone = main().catch((e) => {
   if (e instanceof MalformedManifestError) {
     console.error(e.message);
     process.exitCode = 1;
