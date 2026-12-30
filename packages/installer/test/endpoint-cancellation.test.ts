@@ -19,6 +19,8 @@ const state = vi.hoisted(() => {
     installPackagesCalls: 0,
     registerAgentCalls: 0,
     journalIntents: [] as Array<Record<string, unknown>>,
+    installHold: null as Promise<void> | null,
+    markInstallStarted: null as (() => void) | null,
   };
 });
 
@@ -152,6 +154,8 @@ vi.mock("../src/journal.js", async (original) => {
 vi.mock("../src/install-packages.js", () => ({
   installPackages: async (ctx: { orcyHome: string }) => {
     state.installPackagesCalls += 1;
+    state.markInstallStarted?.();
+    await state.installHold;
     fs.mkdirSync(path.join(ctx.orcyHome, "bin"), { recursive: true });
   },
 }));
@@ -201,6 +205,8 @@ beforeEach(() => {
   state.installPackagesCalls = 0;
   state.registerAgentCalls = 0;
   state.journalIntents = [];
+  state.installHold = null;
+  state.markInstallStarted = null;
   Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: true });
   log = vi.spyOn(console, "log").mockImplementation(() => {});
   errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -224,14 +230,48 @@ afterAll(() => {
 
 async function runCli(args: string[], terminalMessage: string) {
   process.argv = [process.execPath, "/disposable/orcy-install", ...args];
-  await import("../src/index.js");
-  await vi.waitFor(() => {
-    if (errorLog.mock.calls.length > 0) {
-      const details = errorLog.mock.calls.map((c: unknown[]) => c.map(String).join(" ")).join("\n");
-      throw new Error(`CLI logged error instead of reaching "${terminalMessage}":\n${details}`);
-    }
-    expect(log.mock.calls.some((callArgs: unknown[]) => String(callArgs[0]).includes(terminalMessage))).toBe(true);
+  const { cliDone } = await import("../src/index.js");
+  await cliDone;
+  if (errorLog.mock.calls.length > 0) {
+    const details = errorLog.mock.calls.map((c: unknown[]) => c.map(String).join(" ")).join("\n");
+    throw new Error(`CLI logged error instead of reaching "${terminalMessage}":\n${details}`);
+  }
+  expect(log.mock.calls.some((callArgs: unknown[]) => String(callArgs[0]).includes(terminalMessage))).toBe(true);
+}
+
+async function runCliWithHeldInstall(args: string[], terminalMessage: string) {
+  let releaseInstall!: () => void;
+  const installStarted = new Promise<void>((resolve) => {
+    state.markInstallStarted = () => resolve();
   });
+  state.installHold = new Promise<void>((resolve) => {
+    releaseInstall = () => resolve();
+  });
+  const cli = runCli(args, terminalMessage);
+  let settled = false;
+  const settle = () => {
+    settled = true;
+    return "settled" as const;
+  };
+  let failure: unknown;
+  try {
+    const reached = await Promise.race([
+      installStarted.then(() => "started" as const),
+      cli.then(settle, settle),
+    ]);
+    expect(reached).toBe("started");
+    expect(settled).toBe(false);
+  } catch (error) {
+    failure = error;
+  } finally {
+    releaseInstall();
+  }
+  try {
+    await cli;
+  } catch (error) {
+    if (failure === undefined) throw error;
+  }
+  if (failure !== undefined) throw failure;
 }
 
 function expectNoInstallSideEffects() {
@@ -275,18 +315,20 @@ describe("API endpoint prompt cancellation", () => {
     expectNoInstallSideEffects();
   });
 
-  it.each([
-    ["0", "Must be between 1 and 65535"],
-    ["65536", "Must be between 1 and 65535"],
-    ["99999", "Must be between 1 and 65535"],
-    ["abc", "Must be a number"],
-  ])("rejects port %s with validation feedback and re-prompts", async (invalid, message) => {
+  const invalidPortCases: Array<[invalid: string, message: string, holdInstall: boolean]> = [
+    ["0", "Must be between 1 and 65535", true],
+    ["65536", "Must be between 1 and 65535", false],
+    ["99999", "Must be between 1 and 65535", false],
+    ["abc", "Must be a number", false],
+  ];
+  it.each(invalidPortCases)("rejects port %s with validation feedback and re-prompts", async (invalid, message, holdInstall) => {
     state.portAnswer = [`${invalid}\r`, "5050\r"];
     state.hostAnswer = "127.0.0.1\r";
     state.autostartAnswer = "n\r";
     state.finalAnswer = "y\r";
 
-    await runCli([], "Installation complete");
+    if (holdInstall) await runCliWithHeldInstall([], "Installation complete");
+    else await runCli([], "Installation complete");
 
     const output = state.promptOutput;
     const errorIndex = output.indexOf(message);
@@ -382,6 +424,26 @@ describe("API endpoint prompt cancellation", () => {
     expect(state.prompts).not.toContain("API host?");
     expect(state.prompts).not.toContain("Proceed with installation?");
     expectNoInstallSideEffects();
+  });
+
+  it("settles the entry promise on usage errors instead of exiting", async () => {
+    await expect(runCli(["--bogus"], "Installation complete")).rejects.toThrow(
+      /Unknown command or flag: --bogus/,
+    );
+    const logged = errorLog.mock.calls
+      .map((callArgs: unknown[]) => callArgs.map(String).join(" "))
+      .join("\n");
+    expect(logged).toContain("Unknown command or flag: --bogus");
+    expect(logged).not.toContain("process.exit unexpectedly called");
+    expect(process.exitCode).toBe(1);
+  });
+
+  it("reports a thrown CLI error after the entry promise settles", async () => {
+    fs.writeFileSync(path.join(state.orcyHome, "install-manifest.json"), "{");
+    await expect(runCli([], "Installation complete")).rejects.toThrow(
+      /malformed or unreadable installation manifest/,
+    );
+    expect(process.exitCode).toBe(1);
   });
 
   it("preserves noninteractive defaults (port 4000, host 127.0.0.1, autostart on)", async () => {
