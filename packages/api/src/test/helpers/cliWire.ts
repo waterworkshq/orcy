@@ -56,7 +56,11 @@ export interface CliWireServer {
     stdin?: string;
     onStderr?: (output: string) => void;
   }): Promise<WireChild>;
-  /** Ends children still running, removes `home`, then closes the app and the test DB. Safe to repeat. */
+  /**
+   * Ends children still running, removes `home`, then closes the app and the
+   * test DB. Every step runs even when an earlier one fails, and `close()`
+   * then rejects with that first error. Safe to repeat.
+   */
   close(): Promise<void>;
 }
 
@@ -75,18 +79,33 @@ export async function startCliWireServer(
   /** Each child that has not ended, with the promise its caller holds. */
   const running = new Map<ChildProcess, Promise<WireChild>>();
 
+  // Every step runs even when an earlier one threw; the first error surfaces last.
   const close = async (): Promise<void> => {
+    let firstError: unknown;
     for (const [child, ended] of running) {
       // `close()` ended this child; a caller that is not awaiting it must not see an unhandled rejection.
       ended.catch(() => {});
-      child.kill();
       // A child that ignores `SIGTERM` is killed five seconds later.
       const kill = setTimeout(() => child.kill("SIGKILL"), 5_000);
-      await once(child, "close");
-      clearTimeout(kill);
+      try {
+        child.kill();
+        // Wait for the process to end, not for its pipes: a grandchild that inherited them can hold `close` indefinitely.
+        if (child.exitCode === null && child.signalCode === null) await once(child, "exit");
+      } catch (error) {
+        firstError ??= error;
+      } finally {
+        clearTimeout(kill);
+      }
     }
-    rmSync(home, { recursive: true, force: true });
-    await handle?.close();
+    // The app is released even when `home` cannot be removed: one route-test app per file.
+    for (const step of [() => rmSync(home, { recursive: true, force: true }), () => handle?.close()]) {
+      try {
+        await step();
+      } catch (error) {
+        firstError ??= error;
+      }
+    }
+    if (firstError !== undefined) throw firstError;
   };
 
   try {
@@ -128,13 +147,16 @@ export async function startCliWireServer(
           let output = "";
           child.stderr?.on("data", (chunk: Buffer) => onStderr(output += chunk.toString()));
         }
+        // A child that exits before reading its stdin answers the write with `EPIPE`; its exit status is what the caller reads.
+        child.stdin?.on("error", () => {});
         child.stdin?.end(stdin);
         return promise;
       },
       close,
     };
   } catch (error) {
-    await close();
+    // Cleanup is best effort here: the boot error is the one worth reporting.
+    await close().catch(() => {});
     throw error;
   }
 }
