@@ -10,26 +10,27 @@
  * 200 text-order behavior from #699.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import jwt from "jsonwebtoken";
-import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
-import { closeDb, getDb, initTestDb } from "../db/index.js";
+import { getDb } from "../db/index.js";
 import { taskEvents, users } from "../db/schema/index.js";
-import { getJwtSecret } from "../middleware/jwt-verification.js";
 import * as habitatService from "../services/habitatService.js";
 import * as missionRepo from "../repositories/mission.js";
 import * as taskRepo from "../repositories/task.js";
+import { humanHeaders } from "./helpers/httpAuth.js";
+import { startRouteTestApp } from "./helpers/routeTestHarness.js";
 
 const PREFIXES = ["/api/v1", "/api"] as const;
 const SINCE = "2020-01-01T00:05:00.000Z";
 const UNTIL = "2020-01-01T00:05:00.000Z";
 const OTHER = "2020-01-01T00:07:00.000Z";
 
-let app: HttpRuntimeHandle;
+let handle: Awaited<ReturnType<typeof startRouteTestApp>> | undefined;
+let app: NonNullable<typeof handle>["app"];
 let habitatId: string;
 let headers: Record<string, string>;
 
 beforeAll(async () => {
-  await initTestDb();
+  handle = await startRouteTestApp({ catalog: [], env: {}, foreignKeys: true });
+  app = handle.app;
   const now = new Date().toISOString();
   getDb().insert(users).values({
     id: "summary-user",
@@ -65,21 +66,11 @@ beforeAll(async () => {
       timestamp,
     }).run();
   }
-  headers = {
-    authorization: `Bearer ${jwt.sign(
-      { sub: "summary-user", username: "summary-user", role: "admin" },
-      getJwtSecret(),
-      { expiresIn: "1h", issuer: "orcy" },
-    )}`,
-  };
-  app = await createHttpApplication({ logger: false });
-  await app.installPluginRoutes([]);
-  await app.finalize();
+  headers = humanHeaders({ sub: "summary-user", username: "summary-user", role: "admin", expiresIn: "1h" });
 });
 
 afterAll(async () => {
-  await app?.close();
-  closeDb();
+  await handle?.close();
 });
 
 function summaryUrl(prefix: string, query = ""): string {
