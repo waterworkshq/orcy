@@ -5,7 +5,7 @@ export default defineConfig({
     environment: "node",
     globals: true,
     include: ["test/**/*.test.ts"],
-    globalSetup: ["../../scripts/ensure-workspace-build.mjs"],
+    globalSetup: ["test/cliBuildGlobalSetup.ts"],
     fileParallelism: false,
   },
 });

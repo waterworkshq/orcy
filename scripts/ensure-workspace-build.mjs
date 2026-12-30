@@ -15,13 +15,24 @@
  *  - as `node scripts/ensure-workspace-build.mjs` ahead of `test:scripts`.
  */
 import { execSync } from "node:child_process";
-import { existsSync, readdirSync, realpathSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const REPO_ROOT = fileURLToPath(new URL("..", import.meta.url));
 const REQUIRES_SOURCE_OUTPUT = new Set(["shared", "daemon", "api", "cli"]);
 const SHARED_EXPORTS = ["index.js", "index.d.ts", "types/index.js", "types/index.d.ts"];
+
+// A required entry truncated to zero bytes (an interrupted write) must not pass
+// as complete. Declarations stay existence-only: an empty .d.ts can be legitimate.
+function hasRequiredEntry(distDir, entry) {
+  try {
+    const stat = statSync(resolve(distDir, entry));
+    return stat.isFile() && (entry.endsWith(".d.ts") || stat.size > 0);
+  } catch {
+    return false;
+  }
+}
 
 function hasSourceOutput(sourceDir, distDir) {
   return readdirSync(sourceDir, { recursive: true, withFileTypes: true }).every((entry) => {
@@ -50,7 +61,7 @@ export function ensureWorkspaceBuild(repoRoot, ...packages) {
     const distDir = resolve(packageDir, "dist");
     const entries = name === "shared" ? SHARED_EXPORTS : ["index.js"];
     if (
-      entries.every((entry) => existsSync(resolve(distDir, entry))) &&
+      entries.every((entry) => hasRequiredEntry(distDir, entry)) &&
       (!REQUIRES_SOURCE_OUTPUT.has(name) || hasSourceOutput(resolve(packageDir, "src"), distDir))
     ) continue;
     console.log(`[test-build] packages/${name}/dist is missing required output — building @orcy/${name}`);

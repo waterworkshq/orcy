@@ -16,11 +16,12 @@
  * agentReviewDecision.test.ts — this suite is the interleaving evidence the
  * contract requires for the concurrent guarantees.
  */
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { afterAll, describe, it, expect, beforeEach, afterEach } from "vitest";
 import { fork, type ChildProcess } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { rmSync } from "node:fs";
+import { rmSync, realpathSync, statSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { initDb, closeDb, getDb } from "../db/index.js";
 import * as agentRepo from "../repositories/agent.js";
 import * as habitatRepo from "../repositories/habitat.js";
@@ -29,9 +30,26 @@ import * as missionRepo from "../repositories/mission.js";
 import * as taskRepo from "../repositories/task.js";
 import * as taskReviewerRepo from "../repositories/taskReviewer.js";
 import { taskEvents } from "../db/schema/index.js";
-import type { RaceOutcome } from "./fixtures/agentReviewDecisionRaceWorker.js";
+import { useCompiledApi } from "./compiledApiFixture.js";
 
-const WORKER = join(import.meta.dirname, "fixtures", "agentReviewDecisionRaceWorker.ts");
+type RaceOutcome = "ok" | "refused" | "error";
+
+const WORKER = join(import.meta.dirname, "fixtures", "agentReviewDecisionRaceWorker.mjs");
+const WORKER_REAL = realpathSync(WORKER);
+if (WORKER_REAL === realpathSync(fileURLToPath(import.meta.url)) || !statSync(WORKER_REAL).isFile()) {
+  throw new Error(`Invalid worker target: ${WORKER_REAL}`);
+}
+const compiledApi = useCompiledApi();
+const workerImports: number[] = [];
+const workerDbs = new Set<string>();
+let workerForks = 0;
+
+afterAll(() => {
+  const meanImportMs = workerImports.length
+    ? Math.round(workerImports.reduce((a, b) => a + b, 0) / workerImports.length)
+    : null;
+  console.log(`[compiled-fork-cohort] ${JSON.stringify({ cohort: "agentReviewDecisionRace", forks: workerForks, meanImportMs, dbs: [...workerDbs] })}`);
+});
 
 interface RaceSpec {
   mode: "approve" | "reject";
@@ -186,10 +204,16 @@ function forkRacer(
   spec: RaceSpec & { taskId: string },
   env: NodeJS.ProcessEnv = {},
 ): { child: ChildProcess; done: WaitHandle<WorkerOutcome> } {
-  const child = fork(WORKER, [dbPath, spec.mode, spec.taskId, spec.reviewerId, "race reject"], {
-    execArgv: ["--import", "tsx"],
+  const child = fork(WORKER, [compiledApi.distDir, dbPath, spec.mode, spec.taskId, spec.reviewerId, "race reject"], {
+    execArgv: [],
     stdio: ["pipe", "pipe", "pipe", "ipc"],
     env: { ...process.env, ...env },
+  });
+  workerForks += 1;
+  child.on("message", (msg: { type?: string; importMs?: number; loadedDb?: string } | null) => {
+    if (msg?.type !== "READY") return;
+    if (typeof msg.importMs === "number") workerImports.push(msg.importMs);
+    if (msg.loadedDb) workerDbs.add(msg.loadedDb);
   });
   child.stderr?.on("data", () => {
     /* worker noise must not fail the parent */

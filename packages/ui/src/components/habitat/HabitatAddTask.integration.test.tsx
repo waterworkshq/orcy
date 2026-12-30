@@ -8,6 +8,7 @@ import { notify } from "../../lib/toast.js";
 import { SessionStateProvider, useAccountSession } from "../../lib/sessionState.js";
 import { useHabitatStore } from "../../store/habitatStore.js";
 import { invalidateHabitatRepresentations } from "../../lib/habitatMutations.js";
+import { withFakeTimeouts } from "../../test/sseReconnectStub.js";
 import type { MissionWithProgress, Column, PublicHabitat } from "../../types/index.js";
 
 const columns: Column[] = [
@@ -289,6 +290,7 @@ function openAddTask(isMobile: boolean) {
 
 const optionLabels = (selector: HTMLSelectElement) => [...selector.options].map((option) => option.textContent);
 const posts = () => fetchMock.mock.calls.filter(([, options]) => options?.method === "POST");
+const attemptReads = () => fetchMock.mock.calls.filter(([url]) => url === "/api/task-creation-attempts/a1");
 const respond = (body: unknown, status: number) =>
   Promise.resolve(new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } }));
 
@@ -477,14 +479,22 @@ describe("Habitat Add Task publication", () => {
     const selector = await screen.findByLabelText("Mission *") as HTMLSelectElement;
     fireEvent.change(selector, { target: { value: "m1" } });
     fireEvent.change(screen.getByPlaceholderText("Task title"), { target: { value: "New Task" } });
-    fireEvent.click(screen.getByRole("button", { name: "Create Task" }));
-    await screen.findByText("Checking publication status…");
-    expect(selector.disabled).toBe(true);
-    const dialog = screen.getByRole("dialog");
-    expect(dialog.querySelector(".tiptap")?.getAttribute("contenteditable")).toBe("false");
-    expect(screen.getByPlaceholderText<HTMLInputElement>("Task title").disabled).toBe(true);
-    fireEvent.submit(dialog.querySelector("form")!);
-    expect(posts()).toHaveLength(1);
+    await withFakeTimeouts(async (advance) => {
+      fireEvent.click(screen.getByRole("button", { name: "Create Task" }));
+      await advance(0);
+      expect(screen.getByText("Checking publication status…")).toBeTruthy();
+      expect(selector.disabled).toBe(true);
+      const dialog = screen.getByRole("dialog");
+      expect(dialog.querySelector(".tiptap")?.getAttribute("contenteditable")).toBe("false");
+      expect(screen.getByPlaceholderText<HTMLInputElement>("Task title").disabled).toBe(true);
+      fireEvent.submit(dialog.querySelector("form")!);
+      expect(posts()).toHaveLength(1);
+      expect(attemptReads()).toHaveLength(0);
+      await advance(1499);
+      expect(attemptReads()).toHaveLength(0);
+      expect(screen.getByRole("dialog")).toBeTruthy();
+      await advance(1);
+    });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull(), { timeout: 4000 });
     expect(fetchMock.mock.calls.filter(([, options]) => options?.method === "POST")).toHaveLength(1);
     expect(fetchMock.mock.calls.some(([url]) => url === "/api/task-creation-attempts/a1")).toBe(true);
@@ -503,7 +513,22 @@ describe("Habitat Add Task publication", () => {
     const title = screen.getByPlaceholderText<HTMLInputElement>("Task title");
     fireEvent.change(selector, { target: { value: "m1" } });
     fireEvent.change(title, { target: { value: "New Task" } });
-    fireEvent.click(screen.getByRole("button", { name: "Create Task" }));
+    await withFakeTimeouts(async (advance) => {
+      fireEvent.click(screen.getByRole("button", { name: "Create Task" }));
+      await advance(0);
+      expect(screen.getByText("Checking publication status…")).toBeTruthy();
+      expect(attemptReads()).toHaveLength(0);
+      await advance(1499);
+      expect(attemptReads()).toHaveLength(0);
+      await advance(1);
+      await advance(0);
+      expect(screen.getByRole("button", { name: "Check again" })).toBeTruthy();
+      expect(attemptReads()).toHaveLength(1);
+      expect(posts()).toHaveLength(1);
+      await advance(1500);
+      expect(attemptReads()).toHaveLength(1);
+      expect(posts()).toHaveLength(1);
+    });
     await screen.findByRole("button", { name: "Check again" }, { timeout: 4000 });
     expect(title.disabled).toBe(true);
     fireEvent.submit(screen.getByRole("dialog").querySelector("form")!);
@@ -512,17 +537,17 @@ describe("Habitat Add Task publication", () => {
     fireEvent.click(screen.getByRole("button", { name: "Close for now" }));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(posts()).toHaveLength(1);
-    expect(fetchMock.mock.calls.filter(([url]) => url === "/api/task-creation-attempts/a1")).toHaveLength(1);
+    expect(attemptReads()).toHaveLength(1);
     const reopenedSelector = await openAddTask(false);
     expect(reopenedSelector.value).toBe("m1");
     expect(screen.queryByRole("button", { name: "Retry publication" })).toBeNull();
-    expect(fetchMock.mock.calls.filter(([url]) => url === "/api/task-creation-attempts/a1")).toHaveLength(1);
+    expect(attemptReads()).toHaveLength(1);
 
     fetchMock.mockImplementation(original);
     fireEvent.click(screen.getByRole("button", { name: "Check again" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(posts()).toHaveLength(1);
-    const reads = fetchMock.mock.calls.filter(([url]) => url === "/api/task-creation-attempts/a1");
+    const reads = attemptReads();
     expect(reads).toHaveLength(2);
     expect(reads.every(([, options]) => (options?.method ?? "GET") === "GET")).toBe(true);
   });

@@ -1,5 +1,5 @@
 /** Native WAL process-crash and first-claim races; service authorization is stubbed explicitly. */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { spawn, type ChildProcess } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -12,6 +12,11 @@ const workerPath = join(import.meta.dirname, "fixtures", "reserved-occurrence-na
 // Retain raw barriers/results (including failures) for the owner to archive.
 const evidenceRoot = process.env.ORCY_NATIVE_EVIDENCE_DIR ?? mkdtempSync(join(tmpdir(), "orcy-reserved-native-"));
 mkdirSync(evidenceRoot, { recursive: true });
+// Bytecode cache shared by this suite's cold child processes; module evaluation, DBs and PIDs stay per-process.
+// Created lazily on the first child spawn so skipped/empty discovery creates nothing to clean up.
+// Disabled under V8 coverage or Node's compile-cache disable flag; ambient NODE_COMPILE_CACHE never leaks to child.
+const compileCacheOptOut = Boolean(process.env.NODE_V8_COVERAGE || process.env.NODE_DISABLE_COMPILE_CACHE);
+let compileCacheDir: string | undefined;
 let sequence = 0;
 interface Proof {
   pid: number; workerId: string; journalMode: string; busyTimeout: number; error?: string;
@@ -42,12 +47,17 @@ function recordEvent(run: { directory: string; action: string; child: ChildProce
 }
 const children = new Set<ProcessRun>();
 function start(directory: string, dbPath: string, action: string, options: Record<string, unknown> = {}): ProcessRun {
+  if (!compileCacheOptOut) compileCacheDir ??= mkdtempSync(join(tmpdir(), "orcy-native-cc-"));
+  const childEnv: NodeJS.ProcessEnv = { ...process.env };
+  delete childEnv.NODE_COMPILE_CACHE;
+  if (compileCacheDir) childEnv.NODE_COMPILE_CACHE = compileCacheDir;
+  childEnv.JWT_SECRET = "native-recovery-test-secret-0123456789abcdef0123456789abcdef";
   const prefix = join(directory, `${++sequence}-${action}`);
   const output = `${prefix}-result.json`, marker = `${prefix}-barrier.json`, release = `${prefix}-release`;
   const spawnedAtEpochMs = Date.now();
   const child = spawn(process.execPath, [workerPath, compiled.distDir, dbPath, action,
     JSON.stringify({ ...options, output, marker, release, spawnEpochMs: spawnedAtEpochMs })], {
-    env: { ...process.env, JWT_SECRET: "native-recovery-test-secret-0123456789abcdef0123456789abcdef" },
+    env: childEnv,
     stdio: ["ignore", "pipe", "pipe"],
   });
   let diagnostics = "";
@@ -151,6 +161,9 @@ afterEach(async () => {
       { cause: cleanupErrors },
     );
   }
+});
+afterAll(() => {
+  if (compileCacheDir) rmSync(compileCacheDir, { recursive: true, force: true });
 });
 const seedTemplates = new Map<string, { dbPath: string; seed: Seed }>();
 async function seed(directory: string, shape: string, scheduleType: string): Promise<{ dbPath: string; seed: Seed }> {

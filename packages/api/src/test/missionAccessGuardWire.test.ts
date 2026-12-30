@@ -126,7 +126,7 @@ function rowsByTitle(table: typeof missions | typeof tasks, title: string): numb
 }
 
 beforeAll(async () => {
-  await initTestDb();
+  await initTestDb({ foreignKeys: false });
   app = await createHttpApplication({ logger: false });
   await app.installPluginRoutes(pluginManager.getPluginRouteCatalog());
   await app.finalize();
