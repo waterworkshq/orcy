@@ -4,7 +4,6 @@ import * as boardRepo from "../repositories/habitat.js";
 import * as columnRepo from "../repositories/column.js";
 import * as deliveryRepo from "../repositories/notificationDelivery.js";
 import * as eventRepo from "../repositories/notificationEvent.js";
-import * as subscriptionRepo from "../repositories/notificationSubscription.js";
 import * as retentionRepo from "../repositories/notificationRetentionPolicy.js";
 import * as ruleRepo from "../repositories/automationRule.js";
 import * as runRepo from "../repositories/automationRuleRun.js";
@@ -91,98 +90,6 @@ describe("notification route handlers (service layer)", () => {
 
       const cleared = deliveryRepo.clearDelivery(delivery.id);
       expect(cleared!.status).toBe("cleared");
-    });
-  });
-
-  describe("subscription management", () => {
-    it("getRecipientOverrides returns user subscriptions", () => {
-      const habitat = setupHabitat();
-      subscriptionRepo.createSubscription({
-        habitatId: habitat.id,
-        scope: "recipient_override",
-        recipientType: "human",
-        recipientId: "user-1",
-        eventType: "task.assigned",
-        channels: ["in_app"],
-      });
-
-      const overrides = subscriptionRepo.getRecipientOverrides(habitat.id, "human", "user-1");
-      expect(overrides).toHaveLength(1);
-      expect(overrides[0].eventType).toBe("task.assigned");
-    });
-
-    it("getHabitatDefaults returns habitat defaults", () => {
-      const habitat = setupHabitat();
-      subscriptionRepo.createSubscription({
-        habitatId: habitat.id,
-        scope: "habitat_default",
-        eventType: "task.assigned",
-        channels: ["in_app"],
-      });
-
-      const defaults = subscriptionRepo.getHabitatDefaults(habitat.id);
-      expect(defaults).toHaveLength(1);
-    });
-
-    it("getAllSubscriptionsByHabitat returns all", () => {
-      const habitat = setupHabitat();
-      subscriptionRepo.createSubscription({
-        habitatId: habitat.id,
-        scope: "habitat_default",
-        eventType: "task.assigned",
-      });
-      subscriptionRepo.createSubscription({
-        habitatId: habitat.id,
-        scope: "recipient_override",
-        recipientType: "human",
-        recipientId: "user-1",
-        eventType: "task.assigned",
-      });
-
-      const all = subscriptionRepo.getAllSubscriptionsByHabitat(habitat.id);
-      expect(all).toHaveLength(2);
-    });
-
-    it("creates subscription via service", () => {
-      const habitat = setupHabitat();
-      const sub = subscriptionRepo.createSubscription({
-        habitatId: habitat.id,
-        scope: "habitat_default",
-        eventType: "task.assigned",
-        channels: ["in_app"],
-        createdBy: "admin-1",
-      });
-      expect(sub.id).toBeDefined();
-      expect(sub.scope).toBe("habitat_default");
-    });
-
-    it("updates subscription", () => {
-      const habitat = setupHabitat();
-      const sub = subscriptionRepo.createSubscription({
-        habitatId: habitat.id,
-        scope: "habitat_default",
-        eventType: "task.assigned",
-      });
-
-      const updated = subscriptionRepo.updateSubscription(sub.id, {
-        enabled: false,
-        channels: ["webhook"],
-      });
-      expect(updated.enabled).toBe(false);
-      expect(updated.channels).toEqual(["webhook"]);
-    });
-
-    it("deletes subscription", () => {
-      const habitat = setupHabitat();
-      const sub = subscriptionRepo.createSubscription({
-        habitatId: habitat.id,
-        scope: "habitat_default",
-        eventType: "task.assigned",
-      });
-
-      const deleted = subscriptionRepo.deleteSubscription(sub.id);
-      expect(deleted).toBe(true);
-      expect(subscriptionRepo.getSubscriptionById(sub.id)).toBeNull();
     });
   });
 

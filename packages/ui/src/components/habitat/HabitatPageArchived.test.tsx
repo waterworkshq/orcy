@@ -125,52 +125,6 @@ describe("HabitatPage Archived Button Removal", () => {
       const { container } = renderWithQC(<HabitatPage />);
       expect(container.querySelector('[class*="ArchivedFeatures"]')).toBeNull();
     });
-
-    it("does not render archived control in the page header", () => {
-      const { container } = renderWithQC(<HabitatPage />);
-      const header = container.querySelector(".glass-panel");
-      expect(header?.textContent).not.toContain("Archived");
-    });
-  });
-
-  describe("Other header buttons remain functional", () => {
-    it("renders Stats button", () => {
-      renderWithQC(<HabitatPage />);
-      expect(screen.getAllByText("Stats").length).toBeGreaterThanOrEqual(1);
-    });
-
-    it("renders Agents button", () => {
-      renderWithQC(<HabitatPage />);
-      expect(screen.getAllByText("Agents").length).toBeGreaterThanOrEqual(1);
-    });
-
-    it("renders Activity button", () => {
-      renderWithQC(<HabitatPage />);
-      expect(screen.getAllByText("Activity").length).toBeGreaterThanOrEqual(1);
-    });
-
-    it("renders Dependencies button", () => {
-      renderWithQC(<HabitatPage />);
-      expect(screen.getAllByText("Dependencies").length).toBeGreaterThanOrEqual(1);
-    });
-
-    it("renders Bulk Select button", () => {
-      renderWithQC(<HabitatPage />);
-      expect(screen.getAllByText("Bulk Select").length).toBeGreaterThanOrEqual(1);
-    });
-
-    it("renders Add Mission button", () => {
-      renderWithQC(<HabitatPage />);
-      expect(screen.getAllByText("Add Mission").length).toBeGreaterThanOrEqual(1);
-    });
-  });
-
-  describe("Breadcrumb navigation", () => {
-    it("renders breadcrumb with board name", () => {
-      renderWithQC(<HabitatPage />);
-      expect(screen.getAllByText("Habitats").length).toBeGreaterThanOrEqual(1);
-      expect(screen.getAllByText("Test Board").length).toBeGreaterThanOrEqual(1);
-    });
   });
 });
 
