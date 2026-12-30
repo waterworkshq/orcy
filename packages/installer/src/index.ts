@@ -266,7 +266,8 @@ async function main() {
     }
     case "error": {
       console.error(action.message);
-      process.exit(1);
+      process.exitCode = 1;
+      return;
     }
   }
 }

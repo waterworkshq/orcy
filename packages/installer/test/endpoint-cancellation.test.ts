@@ -19,8 +19,8 @@ const state = vi.hoisted(() => {
     installPackagesCalls: 0,
     registerAgentCalls: 0,
     journalIntents: [] as Array<Record<string, unknown>>,
-    replyDelayMs: 0,
-    delayedPromptMessage: "",
+    installHold: null as Promise<void> | null,
+    markInstallStarted: null as (() => void) | null,
   };
 });
 
@@ -48,13 +48,9 @@ vi.mock("@clack/prompts", async (original) => {
     else if (message === "Install as a system service (auto-start on login)?") reply = state.autostartAnswer;
     else if (message === "Proceed with installation?") reply = state.finalAnswer;
     const replies = Array.isArray(reply) ? reply : [reply];
-    const writeReply = () =>
-      input.write(replies.map((r, i) => (i === 0 ? r : `\x15${r}`)).join(""));
-    if (state.replyDelayMs > 0 && message === state.delayedPromptMessage) {
-      setTimeout(writeReply, state.replyDelayMs);
-    } else {
-      setImmediate(writeReply);
-    }
+    setImmediate(() =>
+      input.write(replies.map((r, i) => (i === 0 ? r : `\x15${r}`)).join("")),
+    );
     return result;
   };
   return {
@@ -158,6 +154,8 @@ vi.mock("../src/journal.js", async (original) => {
 vi.mock("../src/install-packages.js", () => ({
   installPackages: async (ctx: { orcyHome: string }) => {
     state.installPackagesCalls += 1;
+    state.markInstallStarted?.();
+    await state.installHold;
     fs.mkdirSync(path.join(ctx.orcyHome, "bin"), { recursive: true });
   },
 }));
@@ -207,8 +205,8 @@ beforeEach(() => {
   state.installPackagesCalls = 0;
   state.registerAgentCalls = 0;
   state.journalIntents = [];
-  state.replyDelayMs = 0;
-  state.delayedPromptMessage = "";
+  state.installHold = null;
+  state.markInstallStarted = null;
   Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: true });
   log = vi.spyOn(console, "log").mockImplementation(() => {});
   errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -239,6 +237,33 @@ async function runCli(args: string[], terminalMessage: string) {
     throw new Error(`CLI logged error instead of reaching "${terminalMessage}":\n${details}`);
   }
   expect(log.mock.calls.some((callArgs: unknown[]) => String(callArgs[0]).includes(terminalMessage))).toBe(true);
+}
+
+async function runCliWithHeldInstall(args: string[], terminalMessage: string) {
+  let releaseInstall!: () => void;
+  const installStarted = new Promise<void>((resolve) => {
+    state.markInstallStarted = () => resolve();
+  });
+  state.installHold = new Promise<void>((resolve) => {
+    releaseInstall = () => resolve();
+  });
+  const cli = runCli(args, terminalMessage);
+  let settled = false;
+  const settle = () => {
+    settled = true;
+    return "settled" as const;
+  };
+  try {
+    const reached = await Promise.race([
+      installStarted.then(() => "started" as const),
+      cli.then(settle, settle),
+    ]);
+    expect(reached).toBe("started");
+    expect(settled).toBe(false);
+  } finally {
+    releaseInstall();
+  }
+  await cli;
 }
 
 function expectNoInstallSideEffects() {
@@ -282,18 +307,20 @@ describe("API endpoint prompt cancellation", () => {
     expectNoInstallSideEffects();
   });
 
-  it.each([
-    ["0", "Must be between 1 and 65535"],
-    ["65536", "Must be between 1 and 65535"],
-    ["99999", "Must be between 1 and 65535"],
-    ["abc", "Must be a number"],
-  ])("rejects port %s with validation feedback and re-prompts", async (invalid, message) => {
+  const invalidPortCases: Array<[invalid: string, message: string, holdInstall: boolean]> = [
+    ["0", "Must be between 1 and 65535", true],
+    ["65536", "Must be between 1 and 65535", false],
+    ["99999", "Must be between 1 and 65535", false],
+    ["abc", "Must be a number", false],
+  ];
+  it.each(invalidPortCases)("rejects port %s with validation feedback and re-prompts", async (invalid, message, holdInstall) => {
     state.portAnswer = [`${invalid}\r`, "5050\r"];
     state.hostAnswer = "127.0.0.1\r";
     state.autostartAnswer = "n\r";
     state.finalAnswer = "y\r";
 
-    await runCli([], "Installation complete");
+    if (holdInstall) await runCliWithHeldInstall([], "Installation complete");
+    else await runCli([], "Installation complete");
 
     const output = state.promptOutput;
     const errorIndex = output.indexOf(message);
@@ -391,26 +418,24 @@ describe("API endpoint prompt cancellation", () => {
     expectNoInstallSideEffects();
   });
 
-  it("keeps validation feedback and re-prompts after a slow port answer", async () => {
-    const message = "Must be between 1 and 65535";
-    state.portAnswer = ["0\r", "5050\r"];
-    state.hostAnswer = "127.0.0.1\r";
-    state.autostartAnswer = "n\r";
-    state.finalAnswer = "y\r";
-    state.delayedPromptMessage = "API port?";
-    state.replyDelayMs = 1_200;
+  it("settles the entry promise on usage errors instead of exiting", async () => {
+    await expect(runCli(["--bogus"], "Installation complete")).rejects.toThrow(
+      /Unknown command or flag: --bogus/,
+    );
+    const logged = errorLog.mock.calls
+      .map((callArgs: unknown[]) => callArgs.map(String).join(" "))
+      .join("\n");
+    expect(logged).toContain("Unknown command or flag: --bogus");
+    expect(logged).not.toContain("process.exit unexpectedly called");
+    expect(process.exitCode).toBe(1);
+  });
 
-    await runCli([], "Installation complete");
-
-    const output = state.promptOutput;
-    const errorIndex = output.indexOf(message);
-    expect(errorIndex).toBeGreaterThanOrEqual(0);
-    expect(output.indexOf("API port?", errorIndex)).toBeGreaterThan(errorIndex);
-    expect(state.journalIntents[0]?.apiConfig).toEqual({
-      port: 5050,
-      host: "127.0.0.1",
-      autostart: false,
-    });
+  it("reports a thrown CLI error after the entry promise settles", async () => {
+    fs.writeFileSync(path.join(state.orcyHome, "install-manifest.json"), "{");
+    await expect(runCli([], "Installation complete")).rejects.toThrow(
+      /malformed or unreadable installation manifest/,
+    );
+    expect(process.exitCode).toBe(1);
   });
 
   it("preserves noninteractive defaults (port 4000, host 127.0.0.1, autostart on)", async () => {
