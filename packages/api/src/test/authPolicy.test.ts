@@ -69,7 +69,7 @@ function slackSign(bytes: string): { ts: string; sig: string } {
 
 describe("auth policy registry and installer", () => {
   beforeAll(async () => {
-    await initTestDb();
+    await initTestDb({ foreignKeys: false });
     setJwtSecret(JWT_SECRET);
     adminToken = jwt.sign({ sub: "admin-1", username: "admin", role: "admin" }, JWT_SECRET, {
       issuer: "orcy",
