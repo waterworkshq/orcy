@@ -59,8 +59,9 @@ const deadline = setTimeout(() => {
 }, 15_000);
 
 const loadedUrls = [];
+const trackLoads = forbidden.length > 0;
 let unregister = null;
-if (forbidden.length > 0) {
+if (trackLoads) {
   const { registerHooks } = await import("node:module");
   const handle = registerHooks({
     load(url, context, nextLoad) {
@@ -103,11 +104,12 @@ try {
     }
   }
   const violated = forbidden.filter((needle) => loadedUrls.some((url) => url.includes(needle)));
+  const loadMeta = trackLoads ? { loadedCount: loadedUrls.length } : {};
   if (violated.length > 0) {
-    payload = { ok: false, imported, summaries, violated, loadedCount: loadedUrls.length };
+    payload = { ok: false, imported, summaries, violated, ...loadMeta };
     exitCode = 1;
   } else {
-    payload = { ok: true, imported, summaries, loadedCount: loadedUrls.length };
+    payload = { ok: true, imported, summaries, ...loadMeta };
     exitCode = 0;
   }
 } catch (err) {
