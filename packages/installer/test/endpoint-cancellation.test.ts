@@ -253,6 +253,7 @@ async function runCliWithHeldInstall(args: string[], terminalMessage: string) {
     settled = true;
     return "settled" as const;
   };
+  let failure: unknown;
   try {
     const reached = await Promise.race([
       installStarted.then(() => "started" as const),
@@ -260,10 +261,17 @@ async function runCliWithHeldInstall(args: string[], terminalMessage: string) {
     ]);
     expect(reached).toBe("started");
     expect(settled).toBe(false);
+  } catch (error) {
+    failure = error;
   } finally {
     releaseInstall();
   }
-  await cli;
+  try {
+    await cli;
+  } catch (error) {
+    if (failure === undefined) throw error;
+  }
+  if (failure !== undefined) throw failure;
 }
 
 function expectNoInstallSideEffects() {
