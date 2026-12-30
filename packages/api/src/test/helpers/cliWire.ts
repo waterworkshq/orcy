@@ -25,6 +25,21 @@ import { join } from "node:path";
 import { startRouteTestApp, type RouteTestAppHandle } from "./routeTestHarness.js";
 
 const LISTENING = "Server listening at ";
+/**
+ * How long `close()` waits for an ended child's pipes. They usually close at
+ * once, and `run()` reports for the child when they do; a grandchild that
+ * inherited them can hold them indefinitely.
+ */
+const PIPES_GRACE_MS = 100;
+
+/** Resolves when `promise` settles or `ms` passes, whichever comes first. Never rejects, and leaves no timer behind. */
+function within<T>(promise: Promise<T>, ms: number): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    const done = () => { clearTimeout(timer); resolve(); };
+    promise.then(done, done);
+  });
+}
 
 /** How one child ended and what it printed. */
 export interface WireChild {
@@ -57,9 +72,9 @@ export interface CliWireServer {
     onStderr?: (output: string) => void;
   }): Promise<WireChild>;
   /**
-   * Ends children still running, removes `home`, then closes the app and the
-   * test DB. Every step runs even when an earlier one fails, and `close()`
-   * then rejects with that first error. Safe to repeat.
+   * Ends children still running and waits for each to exit, removes `home`,
+   * then closes the app and the test DB. Every step runs even when an earlier
+   * one fails, and `close()` then rejects with that first error. Safe to repeat.
    */
   close(): Promise<void>;
 }
@@ -89,8 +104,11 @@ export async function startCliWireServer(
       const kill = setTimeout(() => child.kill("SIGKILL"), 5_000);
       try {
         child.kill();
-        // Wait for the process to end, not for its pipes: a grandchild that inherited them can hold `close` indefinitely.
-        if (child.exitCode === null && child.signalCode === null) await once(child, "exit");
+        // A child that failed to spawn never ran: `run()` reports that, and there is nothing to wait for.
+        if (child.pid !== undefined) {
+          if (child.exitCode === null && child.signalCode === null) await once(child, "exit");
+          await within(once(child, "close"), PIPES_GRACE_MS);
+        }
       } catch (error) {
         firstError ??= error;
       } finally {

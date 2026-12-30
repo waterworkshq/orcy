@@ -4,11 +4,11 @@
  *
  * Every child is the Node binary running an inline script, so no child can
  * re-enter this file. Each is bounded by `timeout` or ended by `close()`, and
- * the one grandchild by its own timer; every server is closed before its test
- * returns. Two cases make a directory read-only to make its removal fail,
- * which root is allowed to ignore.
+ * the one grandchild by a release file and its own watchdog. Every server is
+ * closed before its test returns. Two cases make a directory read-only to make
+ * its removal fail; root and Windows skip those.
  */
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -16,14 +16,21 @@ import { startCliWireServer, type WireChild } from "./helpers/cliWire.js";
 
 /** A child that never ends on its own. */
 const FOREVER = "setInterval(() => {}, 1_000)";
-/** A child that exits at once, leaves a grandchild holding its stdio for three seconds, and says so in a file. */
+/** The grandchild's script: hold the inherited stdio until `release` exists, five seconds at most. */
+const PIPE_HOLDER = `
+  const { existsSync } = require("node:fs");
+  const wait = () => { if (existsSync("release")) process.exit(0); setTimeout(wait, 10); };
+  setTimeout(() => process.exit(0), 5000);
+  wait();
+`;
+/** A child that exits at once and leaves a grandchild running `PIPE_HOLDER` on its stdio, then says so in a file. */
 const PIPES_HELD = `
   const { spawn } = require("node:child_process");
   const { writeFileSync } = require("node:fs");
-  spawn(process.execPath, ["-e", "setTimeout(() => {}, 3000)"], { stdio: "inherit" }).unref();
+  spawn(process.execPath, ["-e", ${JSON.stringify(PIPE_HOLDER)}], { stdio: "inherit" }).unref();
   writeFileSync("exited", "");
 `;
-/** A directory whose removal fails for everyone but root: read-only, holding one subdirectory. */
+/** A directory whose removal fails everywhere but on Windows and for root: read-only, holding one subdirectory. */
 function lock(directory: string): void {
   mkdirSync(join(directory, "kept"));
   chmodSync(directory, 0o500);
@@ -56,7 +63,7 @@ describe("cliWire server", () => {
   it("ends a child that overruns its timeout", async () => {
     const server = await startCliWireServer();
     try {
-      await expect(server.run(process.execPath, ["-e", FOREVER], { cwd: server.home, timeout: 200 }))
+      await expect(server.run(process.execPath, ["-e", FOREVER], { cwd: server.home, timeout: 100 }))
         .rejects.toMatchObject({ killed: true });
     } finally {
       await server.close();
@@ -71,8 +78,8 @@ describe("cliWire server", () => {
       // Nobody awaits this child: `close()` is what ends it and what takes responsibility for it.
       const running: Promise<WireChild> = server.run(process.execPath, ["-e", FOREVER], { cwd: server.home });
       await server.close();
-      // `close()` waits for the child's exit; its rejection arrives with the later `close`, so give that time to surface.
-      await new Promise<void>((resolve) => setTimeout(resolve, 500));
+      // One turn and no timer: `close()` waited for the child's pipes, so a rejection nobody took is reported by now.
+      await new Promise<void>((resolve) => setImmediate(resolve));
       expect(existsSync(server.home)).toBe(false);
       expect(unhandled).not.toHaveBeenCalled();
       await expect(running).rejects.toMatchObject({ killed: true, signal: "SIGTERM" });
@@ -82,7 +89,7 @@ describe("cliWire server", () => {
     }
   }, 20_000);
 
-  it.skipIf(process.getuid?.() === 0)("closes the app even when home cannot be removed, and reports that", async () => {
+  it.skipIf(process.getuid?.() === 0 || process.platform === "win32")("closes the app even when home cannot be removed, and reports that", async () => {
     const server = await startCliWireServer();
     lock(server.home);
     try {
@@ -97,7 +104,7 @@ describe("cliWire server", () => {
     }
   }, 20_000);
 
-  it.skipIf(process.getuid?.() === 0)("reports a failed boot, not the cleanup failure behind it", async () => {
+  it.skipIf(process.getuid?.() === 0 || process.platform === "win32")("reports a failed boot, not the cleanup failure behind it", async () => {
     const open = await startCliWireServer();
     // A second open fails in `startRouteTestApp`; removing this `home` then fails too.
     const locked = mkdtempSync(join(tmpdir(), "orcy-cli-wire-locked-"));
@@ -111,18 +118,26 @@ describe("cliWire server", () => {
     }
   }, 20_000);
 
-  it("waits for a child's exit, not for a grandchild that keeps its pipes open", async () => {
+  it("does not wait on a grandchild that keeps a child's pipes open", async () => {
     const server = await startCliWireServer();
+    const signals = mkdtempSync(join(tmpdir(), "orcy-cli-wire-pipes-"));
+    let held: Promise<WireChild> | undefined;
     try {
-      const held: Promise<WireChild> = server.run(process.execPath, ["-e", PIPES_HELD], { cwd: server.home, timeout: 10_000 });
-      await vi.waitFor(() => expect(existsSync(join(server.home, "exited"))).toBe(true), { timeout: 5_000 });
+      held = server.run(process.execPath, ["-e", PIPES_HELD], { cwd: signals, timeout: 10_000 });
+      await vi.waitFor(() => expect(existsSync(join(signals, "exited"))).toBe(true), { timeout: 5_000, interval: 10 });
       let settled = false;
       held.then(() => { settled = true; }, () => { settled = true; });
-      // The child has exited; `run` still waits on its `close`, which the grandchild holds.
+      // The child has exited and its pipes are still held, so `run` has not reported yet.
       await server.close();
       expect(settled).toBe(false);
+      // Let the grandchild go: `run` reports once the pipes close.
+      writeFileSync(join(signals, "release"), "");
       expect(await held).toMatchObject({ code: 0 });
     } finally {
+      // The holder is released even when an assertion failed, and waited for before its directory goes.
+      writeFileSync(join(signals, "release"), "");
+      await held?.catch(() => {});
+      rmSync(signals, { recursive: true, force: true });
       await server.close();
     }
   }, 20_000);
@@ -141,6 +156,18 @@ describe("cliWire server", () => {
       expect(uncaught).not.toHaveBeenCalled();
     } finally {
       process.off("uncaughtException", uncaught);
+      await server.close();
+    }
+  }, 20_000);
+
+  it("leaves a child that failed to spawn to run(), and closes without waiting on it", async () => {
+    const server = await startCliWireServer();
+    try {
+      // Not awaited first: `close()` runs while the failed spawn is still tracked.
+      const failed = server.run(join(server.home, "no-such-binary"), [], { cwd: server.home });
+      await expect(server.close()).resolves.toBeUndefined();
+      await expect(failed).rejects.toThrow(/ENOENT/);
+    } finally {
       await server.close();
     }
   }, 20_000);
