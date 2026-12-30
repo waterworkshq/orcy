@@ -1,16 +1,15 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import jwt from "jsonwebtoken";
-import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
-import { initTestDb, closeDb } from "../db/index.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as organizationRepo from "../repositories/organization.js";
 import * as teamRepo from "../repositories/team.js";
 import * as teamMemberRepo from "../repositories/teamMember.js";
 import { createAgent } from "../repositories/agent.js";
-import { getJwtSecret } from "../middleware/jwt-verification.js";
 import { createTemplate, getTemplateById, getTemplatesByHabitatId } from "../repositories/template.js";
+import { agentHeaders as buildAgentHeaders, bearer, humanJwt } from "./helpers/httpAuth.js";
+import { startRouteTestApp } from "./helpers/routeTestHarness.js";
 
-let app: HttpRuntimeHandle;
+let handle: Awaited<ReturnType<typeof startRouteTestApp>> | undefined;
+let app: NonNullable<typeof handle>["app"];
 let habitatId: string;
 let personalHabitatId: string;
 let member: string;
@@ -19,17 +18,9 @@ let outsider: string;
 let outsiderAdmin: string;
 let agentKey: string;
 
-function token(id: string, role = "editor") {
-  return jwt.sign({ sub: id, username: id, role }, getJwtSecret(), {
-    expiresIn: "1h", issuer: "orcy",
-  });
-}
-
 beforeAll(async () => {
-  await initTestDb({ foreignKeys: false });
-  app = await createHttpApplication({ logger: false });
-  await app.installPluginRoutes([]);
-  await app.finalize();
+  handle = await startRouteTestApp({ catalog: [], env: {}, foreignKeys: false });
+  app = handle.app;
   const org = organizationRepo.createOrganization({ name: "Test", slug: "test-org" });
   const team = teamRepo.createTeam({ organizationId: org.id, name: "Team", slug: "test-team" });
   const other = teamRepo.createTeam({ organizationId: org.id, name: "Other Team", slug: "other-team" });
@@ -38,16 +29,15 @@ beforeAll(async () => {
   teamMemberRepo.addMember({ teamId: other.id, userId: "outsider", role: "member" });
   habitatId = habitatRepo.createHabitat({ name: "Private team", teamId: team.id }).id;
   personalHabitatId = habitatRepo.createHabitat({ name: "Personal" }).id;
-  member = token("member");
-  memberAdmin = token("member-admin", "admin");
-  outsider = token("outsider");
-  outsiderAdmin = token("outsider-admin", "admin");
+  member = humanJwt({ sub: "member", username: "member", role: "editor", expiresIn: "1h" });
+  memberAdmin = humanJwt({ sub: "member-admin", username: "member-admin", role: "admin", expiresIn: "1h" });
+  outsider = humanJwt({ sub: "outsider", username: "outsider", role: "editor", expiresIn: "1h" });
+  outsiderAdmin = humanJwt({ sub: "outsider-admin", username: "outsider-admin", role: "admin", expiresIn: "1h" });
   agentKey = createAgent({ name: "Template agent", type: "claude-code", domain: "fullstack" }).plainApiKey;
 });
 
 afterAll(async () => {
-  await app?.close();
-  await closeDb();
+  await handle?.close();
 });
 
 describe.each(["/api/v1", "/api"])("Template access at %s", (prefix) => {
@@ -59,7 +49,7 @@ describe.each(["/api/v1", "/api"])("Template access at %s", (prefix) => {
   ) {
     return app.inject({
       url: prefix + path, method, payload,
-      headers: { authorization: `Bearer ${auth}` },
+      headers: bearer(auth),
     });
   }
 
@@ -106,7 +96,7 @@ describe.each(["/api/v1", "/api"])("Template access at %s", (prefix) => {
     expect(memberDelete.json().code).toBe("INSUFFICIENT_PERMISSIONS");
     expect(getTemplateById(template.id)).toEqual(template);
 
-    const agentHeaders = { "x-agent-api-key": agentKey };
+    const agentHeaders = buildAgentHeaders(agentKey);
     const memberList = await send(listPath, member, "GET");
     const agentList = await app.inject({ method: "GET", url: prefix + listPath, headers: agentHeaders });
     for (const response of [memberList, agentList]) {
