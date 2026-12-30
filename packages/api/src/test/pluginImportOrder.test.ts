@@ -106,4 +106,41 @@ describe("compiled module initialization order", () => {
     }
   }, 30_000);
 
+  it("keeps automation condition depth as a dependency-free leaf and schema free of evaluator/plugin runtime imports", async () => {
+    const depthProbe = await runImportProbe([
+      "models/automationConditionDepth.js",
+      "--forbid",
+      "/models/automationConditionSchema.js",
+      "--forbid",
+      "/services/automationEvaluator.js",
+      "--forbid",
+      "/zod/",
+    ]);
+    expect(depthProbe.stderr).toBe("");
+    expect(depthProbe.code).toBe(0);
+    expect(depthProbe.body).toMatchObject({
+      ok: true,
+      loadedCount: 1,
+      summaries: { leafMaxDepth: 5 },
+    });
+
+    const schemaProbe = await runImportProbe([
+      "models/automationConditionSchema.js",
+      "--forbid",
+      "/services/automationEvaluator.js",
+      "--forbid",
+      "/plugins/pluginManager.js",
+    ]);
+    expect(schemaProbe.stderr).toBe("");
+    expect(schemaProbe.code).toBe(0);
+    expect(schemaProbe.body).toMatchObject({ ok: true });
+
+    const evaluatorProbe = await runImportProbe(["services/automationEvaluator.js"]);
+    expect(evaluatorProbe.stderr).toBe("");
+    expect(evaluatorProbe.code).toBe(0);
+    expect(evaluatorProbe.body).toMatchObject({
+      ok: true,
+      summaries: { evaluatorMaxDepth: 5 },
+    });
+  }, 30_000);
 });
