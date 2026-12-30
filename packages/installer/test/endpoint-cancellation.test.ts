@@ -19,6 +19,8 @@ const state = vi.hoisted(() => {
     installPackagesCalls: 0,
     registerAgentCalls: 0,
     journalIntents: [] as Array<Record<string, unknown>>,
+    replyDelayMs: 0,
+    delayedPromptMessage: "",
   };
 });
 
@@ -46,9 +48,13 @@ vi.mock("@clack/prompts", async (original) => {
     else if (message === "Install as a system service (auto-start on login)?") reply = state.autostartAnswer;
     else if (message === "Proceed with installation?") reply = state.finalAnswer;
     const replies = Array.isArray(reply) ? reply : [reply];
-    setImmediate(() =>
-      input.write(replies.map((r, i) => (i === 0 ? r : `\x15${r}`)).join("")),
-    );
+    const writeReply = () =>
+      input.write(replies.map((r, i) => (i === 0 ? r : `\x15${r}`)).join(""));
+    if (state.replyDelayMs > 0 && message === state.delayedPromptMessage) {
+      setTimeout(writeReply, state.replyDelayMs);
+    } else {
+      setImmediate(writeReply);
+    }
     return result;
   };
   return {
@@ -201,6 +207,8 @@ beforeEach(() => {
   state.installPackagesCalls = 0;
   state.registerAgentCalls = 0;
   state.journalIntents = [];
+  state.replyDelayMs = 0;
+  state.delayedPromptMessage = "";
   Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: true });
   log = vi.spyOn(console, "log").mockImplementation(() => {});
   errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -224,14 +232,13 @@ afterAll(() => {
 
 async function runCli(args: string[], terminalMessage: string) {
   process.argv = [process.execPath, "/disposable/orcy-install", ...args];
-  await import("../src/index.js");
-  await vi.waitFor(() => {
-    if (errorLog.mock.calls.length > 0) {
-      const details = errorLog.mock.calls.map((c: unknown[]) => c.map(String).join(" ")).join("\n");
-      throw new Error(`CLI logged error instead of reaching "${terminalMessage}":\n${details}`);
-    }
-    expect(log.mock.calls.some((callArgs: unknown[]) => String(callArgs[0]).includes(terminalMessage))).toBe(true);
-  });
+  const { cliDone } = await import("../src/index.js");
+  await cliDone;
+  if (errorLog.mock.calls.length > 0) {
+    const details = errorLog.mock.calls.map((c: unknown[]) => c.map(String).join(" ")).join("\n");
+    throw new Error(`CLI logged error instead of reaching "${terminalMessage}":\n${details}`);
+  }
+  expect(log.mock.calls.some((callArgs: unknown[]) => String(callArgs[0]).includes(terminalMessage))).toBe(true);
 }
 
 function expectNoInstallSideEffects() {
@@ -382,6 +389,28 @@ describe("API endpoint prompt cancellation", () => {
     expect(state.prompts).not.toContain("API host?");
     expect(state.prompts).not.toContain("Proceed with installation?");
     expectNoInstallSideEffects();
+  });
+
+  it("keeps validation feedback and re-prompts after a slow port answer", async () => {
+    const message = "Must be between 1 and 65535";
+    state.portAnswer = ["0\r", "5050\r"];
+    state.hostAnswer = "127.0.0.1\r";
+    state.autostartAnswer = "n\r";
+    state.finalAnswer = "y\r";
+    state.delayedPromptMessage = "API port?";
+    state.replyDelayMs = 1_200;
+
+    await runCli([], "Installation complete");
+
+    const output = state.promptOutput;
+    const errorIndex = output.indexOf(message);
+    expect(errorIndex).toBeGreaterThanOrEqual(0);
+    expect(output.indexOf("API port?", errorIndex)).toBeGreaterThan(errorIndex);
+    expect(state.journalIntents[0]?.apiConfig).toEqual({
+      port: 5050,
+      host: "127.0.0.1",
+      autostart: false,
+    });
   });
 
   it("preserves noninteractive defaults (port 4000, host 127.0.0.1, autostart on)", async () => {
