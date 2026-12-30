@@ -21,11 +21,12 @@
  * synchronous and cannot interleave on one event loop — only real forked
  * processes produce the overlapping read/insert window this suite proves.
  */
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { afterAll, describe, it, expect, beforeEach, afterEach } from "vitest";
 import { fork, type ChildProcess } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { rmSync } from "node:fs";
+import { rmSync, realpathSync, statSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { initDb, closeDb } from "../db/index.js";
 import * as agentRepo from "../repositories/agent.js";
 import * as habitatRepo from "../repositories/habitat.js";
@@ -34,8 +35,24 @@ import * as missionRepo from "../repositories/mission.js";
 import * as taskRepo from "../repositories/task.js";
 import * as reviewRuleRepo from "../repositories/reviewRule.js";
 import * as taskReviewerRepo from "../repositories/taskReviewer.js";
+import { useCompiledApi } from "./compiledApiFixture.js";
 
-const WORKER = join(import.meta.dirname, "fixtures", "domainAssignmentRaceWorker.ts");
+const WORKER = join(import.meta.dirname, "fixtures", "domainAssignmentRaceWorker.mjs");
+const WORKER_REAL = realpathSync(WORKER);
+if (WORKER_REAL === realpathSync(fileURLToPath(import.meta.url)) || !statSync(WORKER_REAL).isFile()) {
+  throw new Error(`Invalid worker target: ${WORKER_REAL}`);
+}
+const compiledApi = useCompiledApi();
+const workerImports: number[] = [];
+const workerDbs = new Set<string>();
+let workerForks = 0;
+
+afterAll(() => {
+  const meanImportMs = workerImports.length
+    ? Math.round(workerImports.reduce((a, b) => a + b, 0) / workerImports.length)
+    : null;
+  console.log(`[compiled-fork-cohort] ${JSON.stringify({ cohort: "domainAssignmentRace", forks: workerForks, meanImportMs, dbs: [...workerDbs] })}`);
+});
 
 /** Wide pool: the pending-count compute phase between the rows-read and the insert widens the interleaving window. */
 const POOL_SIZE = 80;
@@ -174,10 +191,16 @@ function waitForExit(child: ChildProcess, timeoutMs = 30000): WaitHandle<void> {
 }
 
 function forkWorker(args: string[], env: NodeJS.ProcessEnv = {}): ChildProcess {
-  const child = fork(WORKER, args, {
-    execArgv: ["--import", "tsx"],
+  const child = fork(WORKER, [compiledApi.distDir, ...args], {
+    execArgv: [],
     stdio: ["pipe", "pipe", "pipe", "ipc"],
     env: { ...process.env, ...env },
+  });
+  workerForks += 1;
+  child.on("message", (msg: { type?: string; importMs?: number; loadedDb?: string } | null) => {
+    if (msg?.type !== "READY") return;
+    if (typeof msg.importMs === "number") workerImports.push(msg.importMs);
+    if (msg.loadedDb) workerDbs.add(msg.loadedDb);
   });
   child.stderr?.on("data", (d: Buffer) => {
     if (process.env.RACE_DEBUG) console.error("[worker]", String(d));
