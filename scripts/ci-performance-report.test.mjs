@@ -13,6 +13,7 @@ import {
   buildReport,
   DEFAULT_CONFIG,
   loadInput,
+  normalizeSnapshot,
   parseJobLog,
   REPORT_SCHEMA,
   renderMarkdown,
@@ -333,6 +334,7 @@ test("run-level elapsed and runner regressions explained by coverage stay covera
   const wf = getWorkflow(report);
   assert.equal(wf.run_metrics.elapsed_required_s.status, "coverage_change");
   assert.equal(wf.run_metrics.elapsed_required_s.current_median, 115);
+  assert.equal(wf.run_metrics.runner_seconds.status, "coverage_change");
   assert.equal(wf.findings.filter((finding) => finding.kind === "timing_regression").length, 0);
   assert.ok(wf.findings.some((finding) => finding.scope === "run" && finding.kind === "coverage_change" && finding.attribution === "coverage"));
   assert.equal(wf.status, "coverage_changes");
@@ -642,6 +644,16 @@ test("report defaults stay bounded and advisory without timing assertions", () =
   assert.equal(DEFAULT_CONFIG.maxLogBytes, 5 * 1024 * 1024);
   assert.equal(DEFAULT_CONFIG.maxInputBytes, 32 * 1024 * 1024);
   assert.equal(DEFAULT_CONFIG.maxRuns, 200);
+  assert.equal(DEFAULT_CONFIG.maxJobsPerRun, 100);
+  assert.throws(
+    () =>
+      normalizeSnapshot({
+        schema: SNAPSHOT_SCHEMA,
+        runs: [{ run: { id: 1, name: "lint-and-tests", event: "push" }, jobs: Array.from({ length: 101 }, () => ({ name: "job" })), logs: {} }],
+      }),
+    /limit 100/,
+  );
+  assert.throws(() => buildReport({ snapshots: [baselineSnapshot()], options: { maxRuns: 2 } }), /limit 2/);
   assert.equal(DEFAULT_CONFIG.maxReportEntries, 500);
   assert.equal(DEFAULT_CONFIG.maxFileFindings, 20);
   assert.equal(DEFAULT_CONFIG.maxBaselineFiles, 2000);

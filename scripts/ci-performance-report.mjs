@@ -48,6 +48,7 @@ export const DEFAULT_CONFIG = {
   maxLogBytes: 5 * 1024 * 1024,
   maxInputBytes: 32 * 1024 * 1024,
   maxRuns: 200,
+  maxJobsPerRun: 100,
   maxBaselineFiles: 2000,
   maxReportEntries: 500,
   noise: {
@@ -302,12 +303,18 @@ const normalizeJobMeta = (raw = {}) => ({
     : [],
 });
 
-export function normalizeSnapshot(raw) {
+export function normalizeSnapshot(raw, options = {}) {
   if (!raw || typeof raw !== "object" || !Array.isArray(raw.runs)) throw new Error("snapshot must contain a runs array");
-  if (raw.runs.length > DEFAULT_CONFIG.maxRuns) throw new Error(`snapshot has ${raw.runs.length} runs (limit ${DEFAULT_CONFIG.maxRuns})`);
-  const runs = raw.runs.map((item) => {
+  const maxRuns = options.maxRuns ?? DEFAULT_CONFIG.maxRuns;
+  const maxJobsPerRun = options.maxJobsPerRun ?? DEFAULT_CONFIG.maxJobsPerRun;
+  if (raw.runs.length > maxRuns) throw new Error(`snapshot has ${raw.runs.length} runs (limit ${maxRuns})`);
+  const runs = raw.runs.map((item, index) => {
     if (!item || typeof item !== "object") throw new Error("snapshot run entry must be an object");
     const runRaw = item.run && typeof item.run === "object" ? item.run : item;
+    const jobsRaw = Array.isArray(item.jobs) ? item.jobs : [];
+    if (jobsRaw.length > maxJobsPerRun) {
+      throw new Error(`run entry ${index} has ${jobsRaw.length} jobs (limit ${maxJobsPerRun})`);
+    }
     const logs = {};
     for (const [key, value] of Object.entries(item.logs && typeof item.logs === "object" && !Array.isArray(item.logs) ? item.logs : {})) {
       const jobId = safeId(key);
@@ -315,7 +322,7 @@ export function normalizeSnapshot(raw) {
     }
     return {
       run: normalizeRunMeta({ ...runRaw, jobs_total: item.jobs_total ?? runRaw.jobs_total }),
-      jobs: (Array.isArray(item.jobs) ? item.jobs : []).map(normalizeJobMeta),
+      jobs: jobsRaw.map(normalizeJobMeta),
       logs,
     };
   });
@@ -328,7 +335,18 @@ export function normalizeSnapshot(raw) {
   return snapshot;
 }
 
-const asSnapshot = (value) => (value?._normalized ? value : normalizeSnapshot(value));
+const asSnapshot = (value, config = DEFAULT_CONFIG) => {
+  const maxRuns = config.maxRuns ?? DEFAULT_CONFIG.maxRuns;
+  const maxJobsPerRun = config.maxJobsPerRun ?? DEFAULT_CONFIG.maxJobsPerRun;
+  if (value?._normalized) {
+    if (value.runs.length > maxRuns) throw new Error(`snapshot has ${value.runs.length} runs (limit ${maxRuns})`);
+    if (value.runs.some((run) => run.jobs.length > maxJobsPerRun)) {
+      throw new Error(`snapshot run has more than ${maxJobsPerRun} jobs`);
+    }
+    return value;
+  }
+  return normalizeSnapshot(value, { maxRuns, maxJobsPerRun });
+};
 
 const readLogText = (filePath, maxBytes) => {
   const stat = fs.statSync(filePath);
@@ -354,11 +372,13 @@ const readJsonBounded = (filePath, maxBytes, label) => {
 export function loadInput(inputPath, options = {}) {
   const maxBytes = options.maxInputBytes ?? DEFAULT_CONFIG.maxInputBytes;
   const maxLogBytes = options.maxLogBytes ?? DEFAULT_CONFIG.maxLogBytes;
+  const maxRuns = options.maxRuns ?? DEFAULT_CONFIG.maxRuns;
+  const maxJobsPerRun = options.maxJobsPerRun ?? DEFAULT_CONFIG.maxJobsPerRun;
   const stat = fs.statSync(inputPath);
   if (stat.isFile()) {
     const raw = readJsonBounded(inputPath, maxBytes, "input");
     if (raw?.schema && raw.schema !== SNAPSHOT_SCHEMA) throw new Error(`unsupported snapshot schema: ${String(raw.schema)}`);
-    return normalizeSnapshot(raw);
+    return normalizeSnapshot(raw, { maxRuns, maxJobsPerRun });
   }
   if (!stat.isDirectory()) throw new Error("input must be a snapshot JSON file or directory");
   const runFiles = fs
@@ -367,7 +387,7 @@ export function loadInput(inputPath, options = {}) {
     .map((entry) => entry.name)
     .sort();
   if (!runFiles.length) throw new Error("snapshot directory has no run-*.json files");
-  if (runFiles.length > DEFAULT_CONFIG.maxRuns) throw new Error(`snapshot directory has ${runFiles.length} runs (limit ${DEFAULT_CONFIG.maxRuns})`);
+  if (runFiles.length > maxRuns) throw new Error(`snapshot directory has ${runFiles.length} runs (limit ${maxRuns})`);
   const logsDir = path.join(inputPath, "logs");
   const hasLogs = fs.existsSync(logsDir) && fs.statSync(logsDir).isDirectory();
   const runs = runFiles.map((runFile) => {
@@ -377,19 +397,22 @@ export function loadInput(inputPath, options = {}) {
     const jobsRaw = readJsonBounded(path.join(inputPath, `jobs-${runId}.json`), maxBytes, "jobs file");
     const jobs = Array.isArray(jobsRaw) ? jobsRaw : Array.isArray(jobsRaw.jobs) ? jobsRaw.jobs : null;
     if (!jobs) throw new Error(`jobs file has no jobs array: jobs-${runId}.json`);
+    if (jobs.length > maxJobsPerRun) throw new Error(`jobs file has ${jobs.length} jobs (limit ${maxJobsPerRun}): jobs-${runId}.json`);
     const jobsTotal = !Array.isArray(jobsRaw) && Number.isInteger(jobsRaw.total_count) ? jobsRaw.total_count : jobs.length;
     const logs = {};
     if (hasLogs) {
+      const seenJobIds = new Set();
       for (const job of jobs) {
         const jobId = safeId(job?.id);
-        if (!jobId) continue;
+        if (!jobId || seenJobIds.has(jobId)) continue;
+        seenJobIds.add(jobId);
         const found = [`job-${jobId}.log`, `${jobId}.log`].map((name) => path.join(logsDir, name)).find((candidate) => fs.existsSync(candidate));
         if (found) logs[jobId] = readLogText(found, maxLogBytes);
       }
     }
     return { run: { ...runRaw, jobs_total: jobsTotal }, jobs, logs };
   });
-  return normalizeSnapshot({ schema: SNAPSHOT_SCHEMA, runs });
+  return normalizeSnapshot({ schema: SNAPSHOT_SCHEMA, runs }, { maxRuns, maxJobsPerRun });
 }
 
 const resolveRequiredContexts = (snapshots, baseline) => {
@@ -533,8 +556,13 @@ const analyzeRun = (rawRun, { requiredSet, expectedJobs, config }) => {
       exclusion.extra_jobs = extra;
     }
   }
-  const duplicates = jobNames.filter((name, index) => jobNames.indexOf(name) !== index);
-  if (duplicates.length) incomplete.push("duplicate_jobs");
+  const seenNames = new Set();
+  let hasDuplicates = false;
+  for (const name of jobNames) {
+    if (seenNames.has(name)) hasDuplicates = true;
+    else seenNames.add(name);
+  }
+  if (hasDuplicates) incomplete.push("duplicate_jobs");
   for (const job of jobs) {
     if (job.status !== "completed") incomplete.push(`job_not_completed:${job.name}`);
     else if (!job.conclusion) incomplete.push(`job_missing_conclusion:${job.name}`);
@@ -994,11 +1022,19 @@ const compareGroup = ({ runs, cohort, workflow, baseline, config, requiredSet })
     run.jobs.filter((job) => job.exec_s != null).sort((a, b) => b.exec_s - a.exec_s)[0]?.name ?? null;
   const coverageExplains = (metric) => {
     if (!coverageJobs.size || serviceJobs.size > 0 || queueJobs.size > 0) return false;
-    if (metric === "runner_seconds") return true;
-    if (metric === "elapsed_required_s") return selectedCurrent.some((run) => coverageJobs.has(run.critical_path_job));
-    if (metric === "elapsed_full_s") return selectedCurrent.some((run) => coverageJobs.has(lastFinishingJob(run)));
-    if (metric === "max_job_exec_s") return selectedCurrent.some((run) => coverageJobs.has(longestJob(run)));
-    return false;
+    const majority = (pickJob) =>
+      selectedCurrent.length > 0 && selectedCurrent.filter((run) => coverageJobs.has(pickJob(run))).length * 2 > selectedCurrent.length;
+    if (metric === "elapsed_required_s") return majority((run) => run.critical_path_job);
+    if (metric === "elapsed_full_s") return majority(lastFinishingJob);
+    if (metric === "max_job_exec_s") return majority(longestJob);
+    if (metric !== "runner_seconds") return false;
+    const coverageExecGrowth = [...coverageJobs].reduce((sum, name) => {
+      const delta = result.jobs.find((entry) => entry.name === name)?.metrics?.exec_s?.delta;
+      return sum + (typeof delta === "number" && delta > 0 ? delta : 0);
+    }, 0);
+    const runnerCmp = result.run_metrics.runner_seconds;
+    const runnerDelta = (runnerCmp?.current_median ?? 0) - (runnerCmp?.baseline_median ?? 0);
+    return runnerDelta > 0 && coverageExecGrowth > 0 && coverageExecGrowth >= runnerDelta / 2;
   };
   for (const metric of RUN_METRICS) {
     const cmp = compareMetric(metric, baselineWorkflow.metrics?.run?.[metric], statsFor(metric, currentRunValues.get(metric) ?? []), config);
@@ -1087,7 +1123,9 @@ const summarizeWorkflowGroup = ({ cleanRuns, jobNames, config }) => {
 
 export function buildBaseline(snapshotOrSnapshots, options = {}) {
   const config = mergeConfig(options);
-  const snapshots = (Array.isArray(snapshotOrSnapshots) ? snapshotOrSnapshots : [snapshotOrSnapshots]).map(asSnapshot);
+  const snapshots = (Array.isArray(snapshotOrSnapshots) ? snapshotOrSnapshots : [snapshotOrSnapshots]).map((snapshot) =>
+    asSnapshot(snapshot, config),
+  );
   const requiredContexts = resolveRequiredContexts(snapshots, null);
   const expectedJobs = inferExpectedJobs(snapshots);
   const requiredSet = new Set(requiredContexts);
@@ -1153,7 +1191,7 @@ const addExcluded = (lists, run) => {
 export function buildReport({ snapshots, baseline: baselineInput = null, options = {} } = {}) {
   if (!Array.isArray(snapshots) || !snapshots.length) throw new Error("buildReport requires snapshots");
   const config = mergeConfig(options);
-  const normalized = snapshots.map(asSnapshot);
+  const normalized = snapshots.map((snapshot) => asSnapshot(snapshot, config));
   const baseline = baselineInput ? validateBaseline(baselineInput) : null;
   const requiredContexts = resolveRequiredContexts(normalized, baseline);
   const expectedJobs = resolveExpectedJobs(normalized, baseline);
@@ -1400,7 +1438,7 @@ export function runCli(argv, io = { stdout: process.stdout, stderr: process.stde
     const currentWindow = positiveInt(values["current-window"], "--current-window");
     if (topFiles != null) options.topFiles = topFiles;
     if (currentWindow != null) options.currentWindow = currentWindow;
-    const snapshots = values.input.map((inputPath) => loadInput(inputPath));
+    const snapshots = values.input.map((inputPath) => loadInput(inputPath, options));
     const maxInputBytes = options.maxInputBytes ?? DEFAULT_CONFIG.maxInputBytes;
     let baseline = values.baseline ? validateBaseline(readJsonBounded(values.baseline, maxInputBytes, "baseline")) : null;
     if (values["write-baseline"]) {
