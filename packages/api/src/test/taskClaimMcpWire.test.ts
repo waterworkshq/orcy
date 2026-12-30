@@ -160,20 +160,59 @@ function formatProxyRecords(records: ProxyRecord[]): string {
   return records.map((r) => `#${r.seq} ${r.method} ${r.route} ${r.answeredBy} ${[r.status ?? "", r.error ?? ""].filter(Boolean).join(" ")}`.trimEnd()).join("\n") || "(no proxy records)";
 }
 
+// RFC 9110 §7.6.1 hop-by-hop headers belong to a single TCP leg and must not
+// be relayed across the proxy. Forwarding Fastify's `keep-alive: timeout=72`
+// verbatim over Node's default 5 s proxy server causes undici to pool sockets
+// for 70 s past the proxy's own 5 s (+ 1 s buffer) idle close.
+const HOP_BY_HOP_HEADERS = new Set([
+  "connection",
+  "keep-alive",
+  "proxy-authenticate",
+  "proxy-authorization",
+  "proxy-connection",
+  "te",
+  "trailer",
+  "transfer-encoding",
+  "upgrade",
+]);
+
+function stripHopByHopHeaders(headers: http.IncomingHttpHeaders): http.IncomingHttpHeaders {
+  const drop = new Set(HOP_BY_HOP_HEADERS);
+  const connection = headers.connection;
+  const lines = typeof connection === "string" ? [connection] : Array.isArray(connection) ? connection : [];
+  for (const line of lines) {
+    for (const token of line.split(",")) {
+      const name = token.trim().toLowerCase();
+      if (name) drop.add(name);
+    }
+  }
+  const filtered: http.IncomingHttpHeaders = {};
+  for (const [key, value] of Object.entries(headers)) {
+    if (value !== undefined && !drop.has(key.toLowerCase())) {
+      filtered[key] = value;
+    }
+  }
+  return filtered;
+}
+
 /** Forwards every request to the served API; while `armed`, agent lookups
  * (`GET /api/agents/:id` — the optional display-name read) answer `lookupStatus`.
  * Queued `approveFaults` statuses answer the next approval POSTs from the proxy itself. */
 interface LookupFaultProxy {
-  url: string; armed: boolean; lookupStatus: number; approveFaults: number[];
+  url: string; keepAliveTimeoutMs: number; armed: boolean; lookupStatus: number; approveFaults: number[];
   useRealLookupBackoff: boolean;
   records: ProxyRecord[]; recordSeq: number; lookups: number; starts: number;
   updates: number; approvals: number; rejections: number; close: () => Promise<void>;
 }
 
-async function startLookupFaultProxy(upstreamUrl: string = baseUrl): Promise<LookupFaultProxy> {
+async function startLookupFaultProxy(
+  upstreamUrl: string = baseUrl,
+  options: { keepAliveTimeoutMs?: number; onClientSocket?: (socket: net.Socket) => void } = {},
+): Promise<LookupFaultProxy> {
   const { hostname, port } = new URL(upstreamUrl);
   const proxy: LookupFaultProxy = {
     url: "",
+    keepAliveTimeoutMs: 0,
     armed: false,
     lookupStatus: 503,
     useRealLookupBackoff: false,
@@ -234,17 +273,30 @@ async function startLookupFaultProxy(upstreamUrl: string = baseUrl): Promise<Loo
       res.end(JSON.stringify({ error: "Proxy upstream unavailable" }));
     };
     const upstream = http.request(
-      { hostname, port: Number(port), method: req.method, path: req.url, headers: req.headers },
+      {
+        hostname,
+        port: Number(port),
+        method: req.method,
+        path: req.url,
+        headers: stripHopByHopHeaders(req.headers),
+      },
       (up) => {
         apiRecord = record("api", up.statusCode ?? 502);
         up.on("error", onUpstreamError);
-        res.writeHead(up.statusCode ?? 502, up.headers);
+        res.writeHead(up.statusCode ?? 502, stripHopByHopHeaders(up.headers));
         up.pipe(res);
       },
     );
     upstream.on("error", onUpstreamError);
     req.pipe(upstream);
   });
+  if (options.keepAliveTimeoutMs !== undefined) {
+    server.keepAliveTimeout = options.keepAliveTimeoutMs;
+  }
+  if (options.onClientSocket) {
+    server.on("connection", options.onClientSocket);
+  }
+  proxy.keepAliveTimeoutMs = server.keepAliveTimeout;
   await new Promise<void>((resolve, reject) => {
     server.on("error", reject);
     server.listen(0, "127.0.0.1", () => resolve());
@@ -1135,6 +1187,139 @@ describe("local MCP Task approval receipts — served MCP wire", () => {
       expect(formatProxyRecords(badProxy.records)).toContain(`200 ${String(badProxy.records[1]?.error)}`);
     } finally {
       await badProxy.close();
+      upstream.closeAllConnections();
+      await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    }
+  }, 60_000);
+
+  it("does not forward hop-by-hop headers or an upstream keep-alive timeout longer than the proxy's", async () => {
+    // 1) Real upstream Fastify advertises its 72 s keep-alive timeout, while the
+    // default proxy keeps Node's 5 s server timeout and must advertise its own.
+    const direct = await fetch(`${baseUrl}/health`);
+    expect(direct.status).toBe(200);
+    await direct.text();
+    expect(direct.headers.get("keep-alive")).toBe("timeout=72");
+
+    const viaProxy = await fetch(`${proxy.url}/health`);
+    expect(viaProxy.status).toBe(200);
+    await viaProxy.text();
+    expect(proxy.keepAliveTimeoutMs).toBe(5_000);
+    expect(viaProxy.headers.get("keep-alive")).toBe(`timeout=${Math.floor(proxy.keepAliveTimeoutMs / 1000)}`);
+
+    // 2) Verify both directions strip RFC 9110 hop-by-hop headers (including
+    // Connection-nominated names), preserve end-to-end headers and chunked
+    // bodies, and let undici close a socket when the proxy's timeout is 1 s.
+    let seenReqHeaders: http.IncomingHttpHeaders = {};
+    const upstream = http.createServer((req, res) => {
+      seenReqHeaders = req.headers;
+      req.resume();
+      req.on("end", () => {
+        res.writeHead(200, {
+          "content-type": "application/json",
+          connection: "keep-alive, x-orcy-res-hop",
+          "keep-alive": "timeout=72",
+          "proxy-connection": "keep-alive",
+          "x-orcy-res-hop": "secret-res-hop",
+          "x-orcy-res-e2e": "preserved-res",
+        });
+        res.write('{"ok":');
+        res.end("true}");
+      });
+    });
+    upstream.keepAliveTimeout = 72_000;
+    await new Promise<void>((resolve, reject) => {
+      upstream.on("error", reject);
+      upstream.listen(0, "127.0.0.1", () => resolve());
+    });
+
+    const sockets: net.Socket[] = [];
+    const testProxy = await startLookupFaultProxy(
+      `http://127.0.0.1:${(upstream.address() as net.AddressInfo).port}`,
+      { keepAliveTimeoutMs: 1_000, onClientSocket: (socket) => sockets.push(socket) },
+    );
+    try {
+      const first = await new Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string }>((resolve, reject) => {
+        const req = http.request(
+          `${testProxy.url}/probe`,
+          {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              connection: "Keep-Alive, X-Orcy-Req-Hop",
+              "keep-alive": "timeout=99",
+              "proxy-connection": "keep-alive",
+              "x-orcy-req-hop": "secret-req-hop",
+              "x-orcy-req-e2e": "preserved-req",
+            },
+          },
+          (res) => {
+            let body = "";
+            res.setEncoding("utf8");
+            res.on("data", (chunk) => { body += chunk; });
+            res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body }));
+          },
+        );
+        req.on("error", reject);
+        req.end("{}");
+      });
+      expect(first.status).toBe(200);
+      expect(first.body).toBe('{"ok":true}');
+      expect(first.headers["keep-alive"]).toBe("timeout=1");
+      expect(first.headers["x-orcy-res-hop"]).toBeUndefined();
+      expect(first.headers["proxy-connection"]).toBeUndefined();
+      expect(first.headers["x-orcy-res-e2e"]).toBe("preserved-res");
+      expect(seenReqHeaders["x-orcy-req-hop"]).toBeUndefined();
+      expect(seenReqHeaders["proxy-connection"]).toBeUndefined();
+      expect(seenReqHeaders["keep-alive"]).toBeUndefined();
+      expect(seenReqHeaders["x-orcy-req-e2e"]).toBe("preserved-req");
+
+      // Fetch (undici) honors the proxy's truthful timeout=1 (< 2 s threshold)
+      // and closes its socket immediately instead of keeping it pooled for 70 s.
+      sockets.length = 0;
+      const fetched = await fetch(`${testProxy.url}/probe-fetch`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      });
+      expect(fetched.status).toBe(200);
+      expect(await fetched.text()).toBe('{"ok":true}');
+      expect(fetched.headers.get("keep-alive")).toBe("timeout=1");
+      expect(sockets).toHaveLength(1);
+      const closeState = await new Promise<"closed" | "still-open">((resolve) => {
+        const sock = sockets[0]!;
+        if (sock.destroyed || sock.closed) {
+          resolve("closed");
+          return;
+        }
+        const timer = setTimeout(() => resolve("still-open"), 500);
+        timer.unref();
+        sock.once("close", () => {
+          clearTimeout(timer);
+          resolve("closed");
+        });
+      });
+      expect(closeState).toBe("closed");
+
+      // Client Connection: close is still honored by the proxy's HTTP server.
+      const closedResp = await new Promise<{ status: number; connection: string | undefined; keepAlive: string | string[] | undefined }>((resolve, reject) => {
+        const req = http.request(
+          `${testProxy.url}/probe-close`,
+          { method: "GET", headers: { connection: "close" } },
+          (res) => {
+            res.resume();
+            res.on("end", () => resolve({
+              status: res.statusCode ?? 0,
+              connection: res.headers.connection,
+              keepAlive: res.headers["keep-alive"],
+            }));
+          },
+        );
+        req.on("error", reject);
+        req.end();
+      });
+      expect(closedResp).toEqual({ status: 200, connection: "close", keepAlive: undefined });
+    } finally {
+      await testProxy.close();
       upstream.closeAllConnections();
       await new Promise<void>((resolve) => upstream.close(() => resolve()));
     }
