@@ -2,7 +2,7 @@
 // No wall-clock timing assertions and no subprocesses: every fixture is a
 // synthetic, redacted run/log with fixed timestamps. Run: node --test scripts/
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, ftruncateSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -106,9 +106,7 @@ const makeRun = ({
   logsOptions = {},
   extraJobs = [],
 }) => {
-  const jobs = specs.map((spec, index) =>
-    makeJob(spec, baseMs, id, index, { ...(jobOverrides[spec.name] ?? {}), ...(spec.name === "API shard" && conclusion === "failure" ? {} : {}) }),
-  );
+  const jobs = specs.map((spec, index) => makeJob(spec, baseMs, id, index, jobOverrides[spec.name] ?? {}));
   const jobIds = Object.fromEntries(jobs.map((job) => [job.name, job.id]));
   for (const extra of extraJobs) {
     jobs.push({
@@ -313,6 +311,33 @@ test("test-count increase is coverage, not service slowdown, and exposes the del
   assert.equal(wf.status, "coverage_changes");
 });
 
+test("run-level elapsed and runner regressions explained by coverage stay coverage changes", () => {
+  const baseline = buildBaseline(baselineSnapshot());
+  const current = snapshotOf([
+    makeRun({
+      id: 9031,
+      baseMs: T0 + 10 * 86_400_000,
+      jobOverrides: { "API shard": { test: 90, setup: 20, queue: 5 } },
+      logs: (base, ids) =>
+        defaultLogs(base, ids, {
+          apiDurationS: 90,
+          apiTests: 102,
+          apiFiles: [
+            { file: "src/test/a.test.ts", tests: 62, ms: 1000 },
+            { file: "src/test/b.test.ts", tests: 40, ms: 500 },
+          ],
+        }),
+    }),
+  ]);
+  const report = buildReport({ snapshots: [current], baseline });
+  const wf = getWorkflow(report);
+  assert.equal(wf.run_metrics.elapsed_required_s.status, "coverage_change");
+  assert.equal(wf.run_metrics.elapsed_required_s.current_median, 115);
+  assert.equal(wf.findings.filter((finding) => finding.kind === "timing_regression").length, 0);
+  assert.ok(wf.findings.some((finding) => finding.scope === "run" && finding.kind === "coverage_change" && finding.attribution === "coverage"));
+  assert.equal(wf.status, "coverage_changes");
+});
+
 test("missing job, missing log and insufficient suite baseline are exposed, not treated as speedup", () => {
   const baseline = buildBaseline(baselineSnapshot());
   const missingJob = snapshotOf([
@@ -366,7 +391,34 @@ test("missing job, missing log and insufficient suite baseline are exposed, not 
     options: { maxLogBytes: 80 },
   });
   assert.ok(truncatedReport.missing_telemetry.entries.some((entry) => entry.reason === "log_truncated"));
+  assert.equal(truncatedReport.missing_telemetry.entries.filter((entry) => entry.reason === "log_truncated").length, 2);
   assert.equal(getWorkflow(truncatedReport).findings.filter((finding) => finding.kind === "timing_regression").length, 0);
+
+  const baseMs = T0 + 10 * 86_400_000;
+  const renamedStep = snapshotOf([
+    makeRun({
+      id: 908,
+      baseMs,
+      jobOverrides: {
+        "API shard": {
+          steps: [
+            {
+              name: "Renamed step",
+              conclusion: "success",
+              started_at: iso(baseMs + 25_000),
+              completed_at: iso(baseMs + 85_000),
+            },
+          ],
+        },
+      },
+    }),
+  ]);
+  const renamedReport = buildReport({ snapshots: [renamedStep], baseline });
+  const renamedJob = getWorkflow(renamedReport).jobs.find((job) => job.name === "API shard");
+  assert.equal(renamedJob.metrics.test_s.status, "missing");
+  assert.equal(renamedJob.metrics.setup_s.status, "missing");
+  assert.equal(renamedJob.metrics.exec_s.status, "ok");
+  assert.equal(renamedReport.excluded.incomplete.length, 0);
 });
 
 test("failed, cancelled and rerun runs stay separate and first failure distinguishes actionable vs required", () => {
@@ -407,6 +459,23 @@ test("failed, cancelled and rerun runs stay separate and first failure distingui
   const wf = getWorkflow(report);
   assert.deepEqual(wf.current_run_ids, ["913"]);
   assert.equal(report.excluded.incomplete.some((entry) => entry.run_id === "910"), false);
+
+  const crossLogs = (base, ids) => ({
+    ...failedLog(base, ids),
+    [ids.Lint]: `${iso(base + 10_000)} ✖ unit failure`,
+  });
+  const cross = makeRun({
+    id: 914,
+    baseMs: T0 + 14 * 86_400_000,
+    conclusion: "failure",
+    jobOverrides: { Lint: { conclusion: "failure" }, "API shard": { conclusion: "failure", test: 175 } },
+    logs: crossLogs,
+  });
+  const crossReport = buildReport({ snapshots: [snapshotOf([cross, clean])], baseline });
+  const crossFailure = crossReport.excluded.failed.find((entry) => entry.run_id === "914");
+  assert.equal(crossFailure.first_failure.first_actionable_failure.job, "Lint");
+  assert.equal(crossFailure.first_failure.first_failure_summary.job, "API shard");
+  assert.equal(crossFailure.first_failure.marker_to_summary_lag_s, null);
 });
 
 test("main and pull_request cohorts compare separately and baseline topology mismatch is explicit", () => {
@@ -452,11 +521,13 @@ test("baseline build enforces minimum samples, is deterministic, and CLI refresh
     const baselinePath = join(dir, "baseline.json");
     writeFileSync(snapshotPath, JSON.stringify(full));
     const baselineBefore = JSON.stringify(buildBaseline(full));
-    const io = { out: "" };
+    const io = { out: "", err: "" };
     const stdout = { write: (text) => { io.out += text; return true; } };
     const stderr = { write: (text) => { io.err += text; return true; } };
     assert.equal(runCli(["--help"], { stdout, stderr }), 0);
     assert.equal(runCli([], { stdout, stderr }), 1);
+    assert.match(io.err, /Error: at least one --input is required/);
+    assert.match(io.err, /Usage: node scripts\/ci-performance-report\.mjs/);
     assert.equal(runCli(["--input", snapshotPath, "--write-baseline", baselinePath, "--format", "json"], { stdout, stderr }), 0);
     assert.equal(readFileSync(baselinePath, "utf8").trim(), `${JSON.stringify(JSON.parse(baselineBefore), null, 2)}`);
     const currentPath = join(dir, "current.json");
@@ -469,6 +540,16 @@ test("baseline build enforces minimum samples, is deterministic, and CLI refresh
     assert.match(io.out, /CI performance report \(advisory\)/);
     assert.match(io.out, /Baseline refresh: explicit only/);
     assert.equal(readFileSync(baselinePath, "utf8").trim(), `${JSON.stringify(JSON.parse(baselineBefore), null, 2)}`);
+    const sparsePath = join(dir, "huge-baseline.json");
+    const fd = openSync(sparsePath, "w");
+    try {
+      ftruncateSync(fd, DEFAULT_CONFIG.maxInputBytes + 1);
+    } finally {
+      closeSync(fd);
+    }
+    io.err = "";
+    assert.equal(runCli(["--input", snapshotPath, "--baseline", sparsePath], { stdout, stderr }), 1);
+    assert.match(io.err, /baseline exceeds/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -532,8 +613,45 @@ test("directory input, redaction and report bounds keep sensitive log text out a
   }
 });
 
+test("label-keyed dictionaries keep __proto__ and redact workflow/job label secrets", () => {
+  const evilWorkflow = "__proto__";
+  const evilJob = "API shard ghp_SECRET https://evil.example user@example.com";
+  const evilRun = (id) =>
+    makeRun({
+      id,
+      workflow: evilWorkflow,
+      baseMs: T0 + id * 1000,
+      specs: [{ name: evilJob, step: "Run API shard", queue: 5, setup: 20, test: 60 }],
+      logs: () => ({}),
+    });
+  const baseline = buildBaseline(snapshotOf(Array.from({ length: 5 }, (_, index) => evilRun(800 + index))));
+  const report = buildReport({ snapshots: [snapshotOf([evilRun(805)])], baseline });
+  assert.equal(Object.hasOwn(baseline.cohorts.main.workflows, evilWorkflow), true);
+  assert.equal(Object.hasOwn(report.cohorts.main.workflows, evilWorkflow), true);
+  const wf = report.cohorts.main.workflows[evilWorkflow];
+  const jobName = wf.jobs[0].name;
+  assert.ok(jobName.includes("[redacted]"));
+  assert.equal(Object.hasOwn(baseline.cohorts.main.workflows[evilWorkflow].metrics.jobs, jobName), true);
+  const serialized = JSON.stringify(report);
+  assert.ok(!serialized.includes("ghp_SECRET"));
+  assert.ok(!serialized.includes("https://evil.example"));
+  assert.ok(!serialized.includes("user@example.com"));
+});
+
 test("report defaults stay bounded and advisory without timing assertions", () => {
-  assert.equal(DEFAULT_CONFIG.maxLogBytes > 0, true);
-  assert.equal(DEFAULT_CONFIG.maxRuns < 10000, true);
-  assert.equal(DEFAULT_CONFIG.noise.relative > 0, true);
+  assert.equal(DEFAULT_CONFIG.maxLogBytes, 5 * 1024 * 1024);
+  assert.equal(DEFAULT_CONFIG.maxInputBytes, 32 * 1024 * 1024);
+  assert.equal(DEFAULT_CONFIG.maxRuns, 200);
+  assert.equal(DEFAULT_CONFIG.maxReportEntries, 500);
+  assert.equal(DEFAULT_CONFIG.maxFileFindings, 20);
+  assert.equal(DEFAULT_CONFIG.maxBaselineFiles, 2000);
+  assert.equal(DEFAULT_CONFIG.topFiles, 10);
+  assert.equal(DEFAULT_CONFIG.currentWindow, 5);
+  assert.equal(DEFAULT_CONFIG.minBaselineSamples, 5);
+  assert.equal(DEFAULT_CONFIG.minSuiteBaselineSamples, 3);
+  assert.equal(DEFAULT_CONFIG.minCurrentSamples, 1);
+  assert.equal(DEFAULT_CONFIG.noise.relative, 0.15);
+  assert.equal(DEFAULT_CONFIG.noise.multiplier, 1.5);
+  assert.equal(DEFAULT_CONFIG.noise.absFloor.ms, 1000);
+  assert.equal(DEFAULT_CONFIG.noise.absFloor.queue_s, 15);
 });
