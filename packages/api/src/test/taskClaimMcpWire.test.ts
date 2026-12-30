@@ -176,7 +176,9 @@ const HOP_BY_HOP_HEADERS = new Set([
   "upgrade",
 ]);
 
-function stripHopByHopHeaders(headers: http.IncomingHttpHeaders): http.IncomingHttpHeaders {
+function stripHopByHopHeaders(
+  headers: Record<string, string | string[] | undefined>,
+): Record<string, string | string[] | undefined> {
   const drop = new Set(HOP_BY_HOP_HEADERS);
   const connection = headers.connection;
   const lines = typeof connection === "string" ? [connection] : Array.isArray(connection) ? connection : [];
@@ -186,7 +188,7 @@ function stripHopByHopHeaders(headers: http.IncomingHttpHeaders): http.IncomingH
       if (name) drop.add(name);
     }
   }
-  const filtered: http.IncomingHttpHeaders = {};
+  const filtered: Record<string, string | string[] | undefined> = {};
   for (const [key, value] of Object.entries(headers)) {
     if (value !== undefined && !drop.has(key.toLowerCase())) {
       filtered[key] = value;
