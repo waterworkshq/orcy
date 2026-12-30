@@ -260,6 +260,21 @@ describe("runRecoveryReconciliationPass", () => {
 
     publication.fn.mockImplementation((input: { runId: string }) => {
       const recoveryTaskId = `recovery-${input.runId}`;
+      const now = new Date().toISOString();
+      getDb()
+        .insert(tasks)
+        .values({
+          id: recoveryTaskId,
+          missionId,
+          title: "Recovery",
+          status: "pending",
+          priority: "medium",
+          labels: [],
+          createdBy: "workflow-recovery",
+          createdAt: now,
+          updatedAt: now,
+        })
+        .run();
       seedAttempt(input.runId, "published_pending_observation");
       getDb()
         .update(taskWorkflowGates)

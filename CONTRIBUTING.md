@@ -240,6 +240,7 @@ corepack pnpm db:seed        # Write sample data to canonical packages/api/orcy-
 ```
 
 For test selection, placement and focused commands beyond the root scripts above, see [docs/TESTING.md](docs/TESTING.md) — start at the [outcome-based decision table](docs/TESTING.md#outcome-based-decision-table) and [Continuous Integration](docs/TESTING.md#continuous-integration) to confirm which named CI job runs a test.
+For full-app route/auth harness rules and line-scoped exceptions, see [Canonical test harness rules](docs/TESTING.md#canonical-test-harness-rules).
 
 ---
 

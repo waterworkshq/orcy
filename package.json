@@ -28,6 +28,7 @@
     "test": "corepack pnpm test:scripts && corepack pnpm -r test",
     "test:scripts": "node scripts/ensure-workspace-build.mjs && node --test scripts/*.test.mjs",
     "test:api": "corepack pnpm --filter @orcy/api test",
+    "test:isolated": "node scripts/isolated-test.mjs",
     "typecheck": "corepack pnpm -r typecheck",
     "lint": "oxlint packages/*/src",
     "db:seed": "tsx scripts/seed.ts",

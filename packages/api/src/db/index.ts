@@ -380,6 +380,7 @@ export async function initDb(dbPath?: string) {
 let _sqlFactory: any = null;
 let _adminHash: string | null = null;
 let _snapshot: Uint8Array | null = null;
+let _coldBuildPromise: Promise<void> | null = null;
 
 async function getSqlFactory(): Promise<any> {
   if (!_sqlFactory) {
@@ -396,49 +397,120 @@ async function getAdminHash(): Promise<string> {
   return _adminHash;
 }
 
-export async function initTestDb() {
-  const { drizzle } = await import("drizzle-orm/sql-js");
+/** Options for opening an isolated in-memory sql.js test database. */
+export interface InitTestDbOptions {
+  /** Whether to enforce `PRAGMA foreign_keys = ON` on the opened connection. Defaults to `true`. */
+  foreignKeys?: boolean;
+}
+
+function closeSqliteQuietly(sqlite: { close: () => void }): void {
+  try {
+    sqlite.close();
+  } catch {
+    // Preserve the primary error if closing a rejected connection also fails.
+  }
+}
+
+function applyTestDbForeignKeys(testSqlite: any, foreignKeys: boolean): void {
+  const pragma = foreignKeys ? "ON" : "OFF";
+  const expected = foreignKeys ? 1 : 0;
+  testSqlite.run(`PRAGMA foreign_keys = ${pragma}`);
+  // Read by position rather than column name so driver row-key differences cannot mask a missed pin.
+  const rows = testSqlite.exec("PRAGMA foreign_keys");
+  const actual = Number(rows?.[0]?.values?.[0]?.[0]);
+  if (actual !== expected) {
+    throw new Error(`initTestDb: PRAGMA foreign_keys = ${pragma} did not take (read back ${String(actual)})`);
+  }
+}
+
+/**
+ * Opens an isolated in-memory sql.js test database backing the process-wide
+ * `getDb()` singleton (concurrent distinct live handles are not supported).
+ * Overlapping cold calls wait on the first cold build before restoring from
+ * `_snapshot` with their own `foreignKeys` setting.
+ */
+export async function initTestDb(options: InitTestDbOptions = {}) {
+  const foreignKeys = options.foreignKeys !== false;
+
+  // Serialize before any `await` so overlapping cold calls cannot pass the
+  // first async gap together and close each other's handle mid-seed.
+  for (;;) {
+    if (_snapshot || !_coldBuildPromise) break;
+    try {
+      await _coldBuildPromise;
+    } catch {
+      // A failed cold build leaves `_snapshot` null so the next waiter may retry.
+    }
+  }
+
   // Fast path: restore a previously snapshotted schema+seed DB. `new SQL.Database(bytes)`
   // copies the bytes, so each test gets an isolated mutable copy.
   if (_snapshot) {
-    const SQL = await getSqlFactory();
+    const [{ drizzle }, SQL] = await Promise.all([import("drizzle-orm/sql-js"), getSqlFactory()]);
     const testSqlite = new SQL.Database(_snapshot);
-    // foreign_keys is a connection-level pragma (NOT persisted in the DB file), so it must
-    // be re-enabled on every restored connection — otherwise ON DELETE CASCADE rules silently
-    // stop firing. The original migrations set it, but snapshot restore skips migrations.
-    testSqlite.run("PRAGMA foreign_keys = ON");
+    try {
+      // foreign_keys is a connection-level pragma (NOT persisted in snapshot bytes), so it
+      // must be applied and verified on every restored connection.
+      applyTestDbForeignKeys(testSqlite, foreignKeys);
+    } catch (err) {
+      closeSqliteQuietly(testSqlite);
+      throw err;
+    }
+    if (_sqlite) closeDb();
     _sqlite = testSqlite as any;
     _drizzleDb = drizzle(testSqlite, { schema }) as any;
     setDriver("sqlite");
     return _drizzleDb;
   }
 
-  // The run image includes migration-owned data (such as the built-in roles).
-  // Each file still seeds its own admin ID, timestamps and global templates.
-  const SQL = await getSqlFactory();
-  const schemaPath = process.env[TEST_SCHEMA_PATH_ENV];
-  const testSqlite = schemaPath
-    ? new SQL.Database(new Uint8Array(readFileSync(schemaPath)))
-    : createSqlJsTestSchema(SQL, join(getWorkspaceRoot(), "packages", "api", "drizzle"));
-  _sqlite = testSqlite as any;
-  _drizzleDb = drizzle(testSqlite, { schema }) as any;
-  setDriver("sqlite");
+  let resolveColdBuild!: () => void;
+  let rejectColdBuild!: (err: unknown) => void;
+  const coldBuildPromise = new Promise<void>((resolve, reject) => {
+    resolveColdBuild = resolve;
+    rejectColdBuild = reject;
+  });
+  // Keep rejections handled when no waiter is suspended on this promise.
+  coldBuildPromise.catch(() => {});
+  _coldBuildPromise = coldBuildPromise;
 
-  // The migration table-rebuilds toggle `PRAGMA foreign_keys` OFF/ON, and the
-  // toggle semantics of multi-statement chunks differ across sql.js builds:
-  // 1.14.x left the connection with FK OFF after the chain, while 1.16.0
-  // honors every toggle and leaves it ON. Tests were written against the
-  // cold-build state (FK OFF — wire-test bootstraps insert FK children for
-  // JWT-minted identities that have no row), so pin it explicitly instead of
-  // inheriting driver-dependent residue. The restore path above re-enables FK
-  // per connection for the cascade-dependent tests.
-  testSqlite.run("PRAGMA foreign_keys = OFF");
+  let testSqlite: any = null;
+  try {
+    const [{ drizzle }, SQL] = await Promise.all([import("drizzle-orm/sql-js"), getSqlFactory()]);
+    // The run image includes migration-owned data (such as the built-in roles).
+    // Each file still seeds its own admin ID, timestamps and global templates.
+    const schemaPath = process.env[TEST_SCHEMA_PATH_ENV];
+    testSqlite = schemaPath
+      ? new SQL.Database(new Uint8Array(readFileSync(schemaPath)))
+      : createSqlJsTestSchema(SQL, join(getWorkspaceRoot(), "packages", "api", "drizzle"));
+    if (_sqlite) closeDb();
+    _sqlite = testSqlite;
+    _drizzleDb = drizzle(testSqlite, { schema }) as any;
+    setDriver("sqlite");
 
-  await seedDefaultUser();
-  seedGlobalTemplates();
+    // Migration table rebuilds toggle `PRAGMA foreign_keys` with driver-dependent residue
+    // across sql.js builds, so pin and verify explicitly on both cold and restore paths.
+    applyTestDbForeignKeys(testSqlite, foreignKeys);
 
-  _snapshot = testSqlite.export();
-  return _drizzleDb;
+    await seedDefaultUser();
+    seedGlobalTemplates();
+
+    const snapshot = testSqlite.export();
+    // Re-apply and verify after export() so a sql.js build that resets connection-level
+    // PRAGMAs during export cannot leave the cold handle out of sync with snapshot restores.
+    applyTestDbForeignKeys(testSqlite, foreignKeys);
+    _snapshot = snapshot;
+    resolveColdBuild();
+    return _drizzleDb;
+  } catch (err) {
+    if (testSqlite) {
+      if (_sqlite === testSqlite) closeDb();
+      else closeSqliteQuietly(testSqlite);
+    }
+    rejectColdBuild(err);
+    throw err;
+  } finally {
+    if (_coldBuildPromise === coldBuildPromise) _coldBuildPromise = null;
+  }
 }
 
 async function seedDefaultUser(): Promise<void> {

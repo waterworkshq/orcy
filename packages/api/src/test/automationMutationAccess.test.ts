@@ -21,7 +21,7 @@ function token(id: string) {
 }
 
 beforeAll(async () => {
-  await initTestDb();
+  await initTestDb({ foreignKeys: false });
   app = await createHttpApplication({ logger: false });
   await app.installPluginRoutes([]);
   await app.finalize();
