@@ -8,20 +8,15 @@
  * Habitat registrar alone, and through the full CLI entry whose startup #272
  * unblocked.
  */
-import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
-import net from "node:net";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
-import { initTestDb, closeDb } from "../db/index.js";
 import * as agentRepo from "../repositories/agent.js";
 import * as columnRepo from "../repositories/column.js";
 import * as eventRepo from "../repositories/event.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as missionRepo from "../repositories/mission.js";
+import { startCliWireServer, type CliWireServer, type WireChild } from "./helpers/cliWire.js";
 
 const CLI_ROOT = join(import.meta.dirname, "..", "..", "..", "cli");
 // The root entry registers every command group before parsing, so an
@@ -42,46 +37,22 @@ const ENTRIES = {
 } as const;
 const MISSING_HABITAT = "00000000-0000-4000-8000-000000000000";
 
-let app: HttpRuntimeHandle;
-let baseUrl: string;
-let home: string;
+let server: CliWireServer;
 let apiKey: string;
 let sprintId: string;
 let platformId: string;
 
-async function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const server = net.createServer();
-    server.on("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const port = (server.address() as net.AddressInfo).port;
-      server.close(() => resolve(port));
-    });
-  });
-}
-
-type Run = { code: number | null; stdout: string; stderr: string };
-
 /** Runs one `orcy` invocation; `key` omitted means no credential is sent. */
-function cli(entry: readonly string[], args: string[], key?: string): Promise<Run> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ["--import", "tsx", ...entry, ...args], {
-      cwd: CLI_ROOT,
-      // Disposable home: the CLI reads fallback credentials from $HOME/.orcy/.env.
-      env: { PATH: process.env.PATH, HOME: home, ORCY_API_URL: baseUrl, ...(key ? { ORCY_API_KEY: key } : {}) },
-    });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (data) => { stdout += data; });
-    child.stderr.on("data", (data) => { stderr += data; });
-    child.on("error", reject);
-    child.on("close", (code) => resolve({ code, stdout, stderr }));
+function cli(entry: readonly string[], args: string[], key?: string): Promise<WireChild> {
+  return server.run(process.execPath, ["--import", "tsx", ...entry, ...args], {
+    cwd: CLI_ROOT,
+    env: key ? { ORCY_API_KEY: key } : {},
   });
 }
 
 /** What the same agent gets from the served route directly. */
 async function served(path: string): Promise<any> {
-  const response = await fetch(`${baseUrl}${path}`, { headers: { "x-agent-api-key": apiKey } });
+  const response = await fetch(`${server.baseUrl}${path}`, { headers: { "x-agent-api-key": apiKey } });
   expect(response.status).toBe(200);
   return response.json();
 }
@@ -113,14 +84,7 @@ const narratives = (summary: any) => summary.recentActivity.flatMap((period: any
 const ids = (body: { habitats: Array<{ id: string }> }) => body.habitats.map((habitat) => habitat.id);
 
 beforeAll(async () => {
-  await initTestDb();
-  app = await createHttpApplication({ logger: false });
-  await app.installPluginRoutes([]);
-  await app.finalize();
-  const port = await freePort();
-  await app.listen({ port, host: "127.0.0.1" });
-  baseUrl = `http://127.0.0.1:${port}`;
-  home = mkdtempSync(join(tmpdir(), "orcy-cli-habitat-"));
+  server = await startCliWireServer();
 
   apiKey = agentRepo.createAgent({
     name: "habitat-read-agent",
@@ -149,11 +113,7 @@ beforeAll(async () => {
   }
 });
 
-afterAll(async () => {
-  await app?.close();
-  await closeDb();
-  if (home) rmSync(home, { recursive: true, force: true });
-});
+afterAll(() => server?.close());
 
 describe.each(Object.entries(ENTRIES))("Habitat reads through the %s", (_name, entry) => {
   it("list returns the served habitats", async () => {
@@ -206,7 +166,7 @@ describe.each(Object.entries(ENTRIES))("Habitat reads through the %s", (_name, e
   }, 30_000);
 
   it("reports a missing habitat for metrics", async () => {
-    const response = await fetch(`${baseUrl}/api/habitats/${MISSING_HABITAT}/metrics`, {
+    const response = await fetch(`${server.baseUrl}/api/habitats/${MISSING_HABITAT}/metrics`, {
       headers: { "x-agent-api-key": apiKey },
     });
     expect(response.status).toBe(404);

@@ -5,14 +5,12 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { createServer, type RequestListener } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { Writable } from "node:stream";
 import { promisify } from "node:util";
 import { delimiter, join } from "node:path";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
-import { closeDb, getDb, initTestDb } from "../db/index.js";
+import { getDb } from "../db/index.js";
 import { getWebhookSubscriptions } from "../services/webhookDispatcher.js";
 import * as templateRepo from "../repositories/template.js";
 import * as connectionRepo from "../repositories/integrationConnection.js";
@@ -29,14 +27,14 @@ import { setJwtSecret } from "../middleware/jwt-verification.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import { users } from "../db/schema/index.js";
 import { assertBuiltCliReady } from "./helpers/builtCliReady.js";
+import { startCliWireServer, type CliWireServer } from "./helpers/cliWire.js";
 
 const repoRoot = join(import.meta.dirname, "../../../..");
 const username = "fixture-operator";
 const editor = "fixture-editor";
 const jwtSecret = randomBytes(32).toString("hex");
 const password = randomBytes(18).toString("base64url");
-let app: HttpRuntimeHandle;
-let apiUrl: string;
+let server: CliWireServer;
 let home: string;
 let sessionHome: string;
 let cliBin: string;
@@ -68,7 +66,7 @@ beforeAll(async () => {
   `], { cwd: join(repoRoot, "packages/api"), env: { HOME: home, PATH: process.env.PATH }, signal });
   cliBin = join(installRoot, "bin/orcy");
 
-  await initTestDb();
+  server = await startCliWireServer({ home, onLog: (line) => { serverLog += line; } });
   setJwtSecret(jwtSecret);
   getDb().insert(users).values({
     id: "fixture-operator-id",
@@ -83,25 +81,6 @@ beforeAll(async () => {
     role: "editor",
   }).run();
   agent = agentRepo.createAgent({ name: "operator wire agent", type: "claude-code", domain: "fullstack", capabilities: [] });
-  app = await createHttpApplication({
-    logger: {
-      level: "info",
-      stream: new Writable({
-        write(chunk, _encoding, done) {
-          serverLog += String(chunk);
-          done();
-        },
-      }),
-    },
-  });
-  await app.installPluginRoutes([]);
-  await app.finalize();
-  const reservation = createServer().listen(0, "127.0.0.1");
-  await once(reservation, "listening");
-  const { port } = reservation.address() as AddressInfo;
-  await new Promise<void>((resolve) => reservation.close(() => resolve()));
-  await app.listen({ port, host: "127.0.0.1" });
-  apiUrl = `http://127.0.0.1:${port}`;
 }, 120_000);
 
 beforeEach(() => {
@@ -113,36 +92,25 @@ beforeEach(() => {
 });
 
 afterAll(async () => {
-  await app?.close();
-  await closeDb();
-  if (home) rmSync(home, { recursive: true, force: true });
+  await server?.close();
+  // A fixture that failed before the server started leaves `home` to this hook.
+  if (!server && home) rmSync(home, { recursive: true, force: true });
 });
 
 function cli(
   args: string[],
   options: { stdin?: string; env?: Record<string, string>; onStderr?: (output: string) => void } = {},
 ) {
-  return new Promise<{ code: number; stdout: string; stderr: string }>((resolve, reject) => {
-    const child = execFile(cliBin, args, {
-      cwd: sessionHome,
-      env: { PATH: nodeDir, HOME: sessionHome, ORCY_API_URL: apiUrl, ...options.env },
-      timeout: 8_000,
-    }, (error, stdout, stderr) => {
-      if (error && typeof error.code !== "number") return reject(error);
-      resolve({ code: Number(error?.code ?? 0), stdout, stderr });
-    });
-    if (options.onStderr) {
-      let stderr = "";
-      child.stderr?.on("data", (chunk: Buffer) => {
-        stderr += chunk.toString();
-        options.onStderr?.(stderr);
-      });
-    }
-    child.stdin?.end(options.stdin);
+  return server.run(cliBin, args, {
+    cwd: sessionHome,
+    env: { PATH: nodeDir, HOME: sessionHome, ...options.env },
+    timeout: 8_000,
+    stdin: options.stdin,
+    onStderr: options.onStderr,
   });
 }
 
-function login(account = username, secret = password, url = apiUrl) {
+function login(account = username, secret = password, url = server.baseUrl) {
   return cli(["auth", "login", account, "--password-stdin"], {
     stdin: secret + "\n",
     env: { ORCY_API_URL: url },
@@ -191,7 +159,7 @@ it("isolates sign-in, expiry, recovery, and local sign-out by API and account", 
   expect(serverLog).not.toContain(token);
   expect((await humanRead(editor, { ORCY_API_KEY: agent.plainApiKey })).stderr).toContain("No human session");
 
-  const otherApi = apiUrl.replace("127.0.0.1", "localhost");
+  const otherApi = server.baseUrl.replace("127.0.0.1", "localhost");
   expect((await humanRead(username, { ORCY_API_URL: otherApi, ORCY_API_KEY: agent.plainApiKey })).stderr)
     .toContain("No human session");
 
@@ -199,7 +167,7 @@ it("isolates sign-in, expiry, recovery, and local sign-out by API and account", 
     expiresIn: -60, issuer: "orcy",
   });
   writeFileSync(file, JSON.stringify(oldToken));
-  expect((await app.inject({ method: "GET", url: "/api/auth/me", headers: { authorization: `Bearer ${oldToken}` } })).statusCode).toBe(401);
+  expect((await server.app.inject({ method: "GET", url: "/api/auth/me", headers: { authorization: `Bearer ${oldToken}` } })).statusCode).toBe(401);
   const expired = await humanRead(username, { ORCY_API_KEY: agent.plainApiKey });
   expect(expired.code).toBe(1);
   expect(expired.stderr).toContain("Human session expired");
@@ -220,8 +188,8 @@ it("isolates sign-in, expiry, recovery, and local sign-out by API and account", 
   expect((await humanRead(username, { ORCY_API_URL: otherApi })).code).toBe(0);
 
   const headers = { authorization: `Bearer ${recovered}` };
-  expect((await app.inject({ method: "POST", url: "/api/auth/logout", headers })).statusCode).toBe(200);
-  expect((await app.inject({ method: "GET", url: "/api/auth/me", headers })).statusCode).toBe(200);
+  expect((await server.app.inject({ method: "POST", url: "/api/auth/logout", headers })).statusCode).toBe(200);
+  expect((await server.app.inject({ method: "GET", url: "/api/auth/me", headers })).statusCode).toBe(200);
 }, 20_000);
 
 it("updates only name and description through the served Habitat PATCH", async () => {
@@ -534,7 +502,7 @@ it.each(["lost", "invalid JSON"] as const)("does not replay a human mutation aft
     try {
       const chunks: Buffer[] = [];
       for await (const chunk of req) chunks.push(chunk);
-      const upstream = await fetch(new URL(req.url!, apiUrl), {
+      const upstream = await fetch(new URL(req.url!, server.baseUrl), {
         method: req.method,
         headers: {
           ...(req.headers.authorization ? { Authorization: req.headers.authorization } : {}),
@@ -582,7 +550,7 @@ it("uses the candidate ID when a successful promotion receipt omits the Mission 
     try {
       const chunks: Buffer[] = [];
       for await (const chunk of req) chunks.push(chunk);
-      const upstream = await fetch(new URL(req.url!, apiUrl), {
+      const upstream = await fetch(new URL(req.url!, server.baseUrl), {
         method: req.method,
         headers: {
           ...(req.headers.authorization ? { Authorization: req.headers.authorization } : {}),

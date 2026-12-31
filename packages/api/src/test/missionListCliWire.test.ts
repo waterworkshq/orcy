@@ -1,48 +1,25 @@
-import { execFile } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
-import net from "node:net";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { promisify } from "node:util";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
-import { closeDb, initTestDb } from "../db/index.js";
 import * as agentRepo from "../repositories/agent.js";
 import * as columnRepo from "../repositories/column.js";
 import * as habitatRepo from "../repositories/habitat.js";
 import * as missionRepo from "../repositories/mission.js";
+import { startCliWireServer, type CliWireServer } from "./helpers/cliWire.js";
 
 const cliRoot = join(import.meta.dirname, "..", "..", "..", "cli");
-let app: HttpRuntimeHandle, baseUrl: string, home: string, apiKey: string, habitatId: string;
+let server: CliWireServer, apiKey: string, habitatId: string;
 const ids: string[] = [];
 
-async function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const server = net.createServer();
-    server.on("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const port = (server.address() as net.AddressInfo).port;
-      server.close(() => resolve(port));
-    });
-  });
-}
-
 async function list(...flags: string[]) {
-  const { stdout } = await promisify(execFile)(process.execPath, ["--import", "tsx", join(cliRoot, "src/index.ts"), "mission", "list", habitatId, ...flags], {
-    cwd: cliRoot, env: { PATH: process.env.PATH, HOME: home, ORCY_API_URL: baseUrl, ORCY_API_KEY: apiKey },
+  const { code, stdout, stderr } = await server.run(process.execPath, ["--import", "tsx", join(cliRoot, "src/index.ts"), "mission", "list", habitatId, ...flags], {
+    cwd: cliRoot, env: { ORCY_API_KEY: apiKey },
   });
+  expect(code, stderr).toBe(0);
   return JSON.parse(stdout);
 }
 
 beforeAll(async () => {
-  await initTestDb();
-  app = await createHttpApplication({ logger: false });
-  await app.installPluginRoutes([]);
-  await app.finalize();
-  const port = await freePort();
-  await app.listen({ port, host: "127.0.0.1" });
-  baseUrl = `http://127.0.0.1:${port}`;
-  home = mkdtempSync(join(tmpdir(), "orcy-cli-mission-list-"));
+  server = await startCliWireServer();
   apiKey = agentRepo.createAgent({ name: "paging", type: "claude-code", domain: "fullstack", capabilities: [] }).plainApiKey;
   habitatId = habitatRepo.createHabitat({ name: "paging" }).id;
   const columnId = columnRepo.createColumn({ habitatId, name: "done" }).id;
@@ -52,7 +29,7 @@ beforeAll(async () => {
     ids.push(m.id);
   }
 }, 120_000);
-afterAll(async () => { await app?.close(); await closeDb(); if (home) rmSync(home, { recursive: true, force: true }); });
+afterAll(() => server?.close());
 
 it("pages archived missions with --offset", async () => {
   const page = (b: any) => [b.total, b.missions.map((m: { id: string }) => m.id)];

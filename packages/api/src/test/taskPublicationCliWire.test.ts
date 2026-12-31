@@ -10,15 +10,13 @@
  * a child process against the REAL assembled API on a TCP socket (no mocks) and
  * then reads the persisted rows.
  */
-import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
-import { createHttpApplication, type HttpRuntimeHandle } from "../httpApp.js";
-import { closeDb, getDb, initTestDb } from "../db/index.js";
+import { getDb } from "../db/index.js";
 import { taskCreationAttempts, tasks } from "../db/schema/index.js";
 import * as agentRepo from "../repositories/agent.js";
 import * as columnRepo from "../repositories/column.js";
@@ -28,14 +26,13 @@ import * as missionRepo from "../repositories/mission.js";
 import * as pluginManager from "../plugins/pluginManager.js";
 import { runDispatchWorkerPass } from "../services/creationDispatchWorker.js";
 import { registerCreationDispatchAdapters } from "../services/taskCreationDispatchAdapters.js";
+import { startCliWireServer, type CliWireServer, type WireChild } from "./helpers/cliWire.js";
 
 const CLI_ROOT = join(import.meta.dirname, "..", "..", "..", "cli");
 const CLI_GUIDE = join(import.meta.dirname, "..", "..", "..", "installer", "skills", "orcy-cli-usage", "SKILL.md");
 const MISSING_MISSION = "00000000-0000-4000-8000-000000000000";
 
-let app: HttpRuntimeHandle;
-let baseUrl: string;
-let home: string;
+let server: CliWireServer;
 let pluginDir: string;
 let apiKey: string;
 let missionId: string;
@@ -45,6 +42,7 @@ let archivedMissionId: string;
 let validationMissionId: string;
 let vetoMissionId: string;
 
+/** A loopback port nothing listens on: the unreachable API for the pre-request validation case. */
 async function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const server = net.createServer();
@@ -56,27 +54,11 @@ async function freePort(): Promise<number> {
   });
 }
 
-type Run = { code: number | null; stdout: string; stderr: string };
-
 /** Runs one `orcy` invocation; `key` omitted means no credential, `url` omitted means the live API. */
-function cli(args: string[], options: { key?: string; url?: string } = {}): Promise<Run> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ["--import", "tsx", join(CLI_ROOT, "src", "index.ts"), ...args], {
-      cwd: CLI_ROOT,
-      // Disposable home: the CLI reads fallback credentials from $HOME/.orcy/.env.
-      env: {
-        PATH: process.env.PATH,
-        HOME: home,
-        ORCY_API_URL: options.url ?? baseUrl,
-        ...(options.key ? { ORCY_API_KEY: options.key } : {}),
-      },
-    });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (data) => { stdout += data; });
-    child.stderr.on("data", (data) => { stderr += data; });
-    child.on("error", reject);
-    child.on("close", (code) => resolve({ code, stdout, stderr }));
+function cli(args: string[], options: { key?: string; url?: string } = {}): Promise<WireChild> {
+  return server.run(process.execPath, ["--import", "tsx", join(CLI_ROOT, "src", "index.ts"), ...args], {
+    cwd: CLI_ROOT,
+    env: { ORCY_API_URL: options.url ?? server.baseUrl, ...(options.key ? { ORCY_API_KEY: options.key } : {}) },
   });
 }
 
@@ -93,10 +75,10 @@ async function relayRequests(answerFor: (request: number) => Answer): Promise<{
   close: () => Promise<void>;
 }> {
   let requests = 0;
-  const server = net.createServer((client) => {
+  const relay = net.createServer((client) => {
     client.on("error", () => {});
     const request = ++requests;
-    const upstream = net.connect(Number(new URL(baseUrl).port), "127.0.0.1");
+    const upstream = net.connect(Number(new URL(server.baseUrl).port), "127.0.0.1");
     upstream.on("error", () => client.destroy());
     client.pipe(upstream);
     client.on("close", () => upstream.destroy());
@@ -112,17 +94,17 @@ async function relayRequests(answerFor: (request: number) => Answer): Promise<{
       else client.end("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 8\r\nConnection: close\r\n\r\nnot json");
     });
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  await new Promise<void>((resolve) => relay.listen(0, "127.0.0.1", resolve));
   return {
-    url: `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`,
+    url: `http://127.0.0.1:${(relay.address() as net.AddressInfo).port}`,
     requests: () => requests,
-    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+    close: () => new Promise<void>((resolve) => relay.close(() => resolve())),
   };
 }
 
 /** What the served route answers the same agent for one publication. */
 async function publish(mission: string, body: Record<string, unknown>): Promise<{ status: number; body: any }> {
-  const response = await fetch(`${baseUrl}/api/missions/${mission}/task-publications`, {
+  const response = await fetch(`${server.baseUrl}/api/missions/${mission}/task-publications`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-agent-api-key": apiKey },
     body: JSON.stringify(body),
@@ -144,14 +126,7 @@ function mission(habitatId: string, columnId: string, title: string): string {
 }
 
 beforeAll(async () => {
-  await initTestDb();
-  app = await createHttpApplication({ logger: false });
-  await app.installPluginRoutes([]);
-  await app.finalize();
-  const port = await freePort();
-  await app.listen({ port, host: "127.0.0.1" });
-  baseUrl = `http://127.0.0.1:${port}`;
-  home = mkdtempSync(join(tmpdir(), "orcy-cli-publication-"));
+  server = await startCliWireServer();
 
   apiKey = agentRepo.createAgent({
     name: "task-publication-cli",
@@ -201,9 +176,8 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await app?.close();
-  await closeDb();
-  for (const dir of [home, pluginDir]) if (dir) rmSync(dir, { recursive: true, force: true });
+  await server?.close();
+  if (pluginDir) rmSync(pluginDir, { recursive: true, force: true });
 });
 
 describe("orcy task create-in-mission through the served publication route", () => {
