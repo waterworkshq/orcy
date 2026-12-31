@@ -614,6 +614,7 @@ describe("notificationSubscription repository", () => {
       eventType: "task.assigned",
       channels: ["in_app"],
       cadence: "immediate",
+      createdBy: "admin-1",
     });
 
     expect(sub.id).toBeDefined();
@@ -707,6 +708,7 @@ describe("notificationSubscription repository", () => {
 
     const overrides = subscriptionRepo.getRecipientOverrides(habitat.id, "human", "user-1");
     expect(overrides).toHaveLength(1);
+    expect(overrides[0].eventType).toBe("task.assigned");
     expect(overrides[0].cadence).toBe("weekly");
   });
 
@@ -720,11 +722,13 @@ describe("notificationSubscription repository", () => {
     });
 
     const updated = subscriptionRepo.updateSubscription(sub.id, {
+      enabled: false,
       channels: ["in_app", "slack"],
       cadence: "daily",
       muteUntil: "2026-12-31T00:00:00Z",
     });
 
+    expect(updated.enabled).toBe(false);
     expect(updated.channels).toEqual(["in_app", "slack"]);
     expect(updated.cadence).toBe("daily");
     expect(updated.muteUntil).toBe("2026-12-31T00:00:00Z");
