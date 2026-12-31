@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, type Mock } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { TASK_DISPATCH_HANDLER } from "../../tools/index.js";
 import { TASK_DISPATCH_TOOL } from "../../tools/task-dispatch.js";
 import { TASK_UPDATE_STATUSES } from "../../tools/constants.js";
@@ -508,13 +508,14 @@ describe("task dispatch update — status transitions", () => {
   it.each(TASK_UPDATE_STATUSES)("treats a null completion as omitted beside status %s", async (status) => {
     const outcome = async (fields: Record<string, unknown>) => {
       const client = createMockClient();
-      for (const name of ["startTask", "submitTask", "approveTask", "completeTask", "failTask"]) {
-        (client[name as keyof typeof client] as Mock).mockResolvedValue({
-          success: true, task: { id: "task-1", assignedAgentId: null },
-        });
-      }
+      const task = { task: makeTask({ id: "task-1", assignedAgentId: null }) };
+      client.startTask.mockResolvedValue(task);
+      client.submitTask.mockResolvedValue(makeSubmitResponse({ id: "task-1" }));
+      client.approveTask.mockResolvedValue(task);
+      client.completeTask.mockResolvedValue(makeCompleteResponse({ id: "task-1" }));
+      client.failTask.mockResolvedValue(task);
       const raw = await TASK_DISPATCH_HANDLER(client, { action: "update", taskId: "task-1", status, ...fields });
-      return [raw.isError, raw.content[0].text, Object.values(client).flatMap((fn) => (fn as Mock).mock.calls)];
+      return [raw.isError, raw.content[0].text, Object.values(client).flatMap((fn) => fn.mock.calls)];
     };
 
     // Same answer and the same client calls as a status transition that omits completion.
