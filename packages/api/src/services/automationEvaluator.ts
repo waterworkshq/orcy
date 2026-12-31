@@ -8,9 +8,10 @@ import type {
 import type { AutomationEvaluationContext } from "./automationContextBuilder.js";
 import * as pluginManager from "../plugins/pluginManager.js";
 import { storedDeadlineEpochMs } from "../lib/storedDeadline.js";
+import { MAX_CONDITION_DEPTH } from "../models/automationConditionDepth.js";
 
 /** Maximum nesting depth allowed for recursive AND/OR/NOT condition trees before {@link ConditionDepthExceededError} is thrown. */
-export const MAX_CONDITION_DEPTH = 5;
+export { MAX_CONDITION_DEPTH };
 
 /** Error thrown when a condition tree is nested deeper than {@link MAX_CONDITION_DEPTH}. */
 export class ConditionDepthExceededError extends Error {

@@ -41,7 +41,7 @@
  *     — the rest of the tree is closed by the discriminated union.
  */
 import { z } from "zod";
-import { MAX_CONDITION_DEPTH } from "../services/automationEvaluator.js";
+import { MAX_CONDITION_DEPTH } from "./automationConditionDepth.js";
 import type {
   AutomationCondition,
   AutomationConditionComparison,

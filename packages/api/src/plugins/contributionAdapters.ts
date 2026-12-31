@@ -6,8 +6,8 @@
  * write) behind a single record adapter table. The factory receives the
  * 7 module-level registry Maps plus the plugin route catalog from
  * `pluginManager.ts`, so this file imports no Maps and no `pluginManager`
- * (only `./types.js`, `@orcy/shared`, and validators from
- * `./pluginHttpRoutes.js`) → no circular dependency.
+ * (only `./types.js`, `@orcy/shared`, and pure validators from
+ * `./pluginHttpRouteValidation.js`) → no circular dependency.
  *
  * Unconsumed by `pluginManager.ts` in this ticket (T4 wires it in). Acceptable
  * foundation state: typechecks, behavior-equivalent by construction to the
@@ -44,7 +44,7 @@ import {
   normalizePluginRouteMethod,
   validatePluginRouteId,
   validatePluginRoutePath,
-} from "./pluginHttpRoutes.js";
+} from "./pluginHttpRouteValidation.js";
 
 /**
  * The 9 contribution kinds a plugin may declare
