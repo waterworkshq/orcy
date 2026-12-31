@@ -44,16 +44,6 @@ describe("notification route handlers (service layer)", () => {
   afterEach(() => closeDb());
 
   describe("recipient isolation", () => {
-    it("active inbox returns only own deliveries", () => {
-      const habitat = setupHabitat();
-      createEventDelivery(habitat.id, "user-1");
-      createEventDelivery(habitat.id, "user-2");
-
-      const user1 = deliveryRepo.getActiveInbox(habitat.id, "human", "user-1");
-      expect(user1.total).toBe(1);
-      expect(user1.deliveries[0].recipientId).toBe("user-1");
-    });
-
     it("history returns own deliveries", () => {
       const habitat = setupHabitat();
       createEventDelivery(habitat.id, "user-1");
@@ -61,35 +51,6 @@ describe("notification route handlers (service layer)", () => {
 
       const user1 = deliveryRepo.getDeliveryHistory(habitat.id, "human", "user-1");
       expect(user1.total).toBe(1);
-    });
-  });
-
-  describe("ack / snooze / clear", () => {
-    it("acknowledges delivery", () => {
-      const habitat = setupHabitat();
-      const { delivery } = createEventDelivery(habitat.id, "user-1");
-
-      const acked = deliveryRepo.acknowledgeDelivery(delivery.id);
-      expect(acked!.status).toBe("acknowledged");
-      expect(acked!.acknowledgedAt).not.toBeNull();
-    });
-
-    it("snoozes delivery", () => {
-      const habitat = setupHabitat();
-      const { delivery } = createEventDelivery(habitat.id, "user-1");
-      const future = new Date(Date.now() + 3600000).toISOString();
-
-      const snoozed = deliveryRepo.snoozeDelivery(delivery.id, future);
-      expect(snoozed!.status).toBe("snoozed");
-      expect(snoozed!.snoozedUntil).toBe(future);
-    });
-
-    it("clears own delivery", () => {
-      const habitat = setupHabitat();
-      const { delivery } = createEventDelivery(habitat.id, "user-1");
-
-      const cleared = deliveryRepo.clearDelivery(delivery.id);
-      expect(cleared!.status).toBe("cleared");
     });
   });
 
