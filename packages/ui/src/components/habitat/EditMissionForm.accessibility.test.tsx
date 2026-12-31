@@ -31,7 +31,15 @@ const baseMission = {
   progress: { total: 0, pending: 0, claimed: 0, inProgress: 0, submitted: 0, approved: 0, done: 0, failed: 0, rejected: 0, percentage: 0 },
 } as MissionWithProgress;
 
-let expectedEditors = 0;
+type TipTapElement = HTMLElement & { editor?: { destroy(): void } };
+
+const renderedEditors = new Set<{ destroy(): void }>();
+let renderHandleIssue = false;
+
+function readEditorHandle(el: Element): { destroy(): void } | null {
+  const editor = (el as TipTapElement).editor;
+  return editor && typeof editor.destroy === "function" ? editor : null;
+}
 
 function renderForm(overrides: Partial<MissionWithProgress> = {}, onClose = vi.fn()) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -40,13 +48,17 @@ function renderForm(overrides: Partial<MissionWithProgress> = {}, onClose = vi.f
       <EditMissionForm open onClose={onClose} mission={{ ...baseMission, ...overrides }} />
     </QueryClientProvider>,
   );
-  expectedEditors += 1;
+  const nodes = view.container.querySelectorAll(".tiptap");
+  const editor = nodes.length === 1 ? readEditorHandle(nodes[0]) : null;
+  if (!editor || renderedEditors.has(editor)) renderHandleIssue = true;
+  else renderedEditors.add(editor);
   return view;
 }
 
 describe("EditMissionForm visible labels as accessible names (#256)", () => {
   beforeEach(() => {
-    expectedEditors = 0;
+    renderedEditors.clear();
+    renderHandleIssue = false;
     vi.clearAllMocks();
     mockMutateAsync.mockResolvedValue({});
     habitatMode.value = "release";
@@ -54,22 +66,32 @@ describe("EditMissionForm visible labels as accessible names (#256)", () => {
   afterEach(() => {
     // @tiptap/react defers destruction via a 1 ms setTimeout, which can outlive
     // unmount and remove window listeners after jsdom teardown. Destroy the
-    // mounted real editors synchronously here without altering RichTextEditor.
-    const nodes = Array.from(document.querySelectorAll<HTMLElement>(".tiptap"));
-    const editors: Array<{ destroy(): void }> = [];
-    let missingHandle = false;
+    // exact real editors captured at render synchronously here without altering
+    // RichTextEditor, and verify the live DOM matches those exact handles.
+    const nodes = Array.from(document.querySelectorAll(".tiptap"));
+    const liveEditors = new Set<{ destroy(): void }>();
+    let invalidLiveHandle = false;
     for (const el of nodes) {
-      const editor = (el as HTMLElement & { editor?: { destroy(): void } }).editor;
-      if (!editor || typeof editor.destroy !== "function") missingHandle = true;
-      else editors.push(editor);
+      const editor = readEditorHandle(el);
+      if (!editor || liveEditors.has(editor)) invalidLiveHandle = true;
+      else liveEditors.add(editor);
     }
+    const capturedCount = renderedEditors.size;
+    const mismatch =
+      renderHandleIssue ||
+      invalidLiveHandle ||
+      liveEditors.size !== capturedCount ||
+      [...renderedEditors].some((editor) => !liveEditors.has(editor));
+    const toDestroy = new Set([...renderedEditors, ...liveEditors]);
+    renderedEditors.clear();
+    renderHandleIssue = false;
     let firstError: unknown;
     try {
       cleanup();
     } catch (err) {
       firstError = err;
     } finally {
-      for (const editor of editors) {
+      for (const editor of toDestroy) {
         try {
           editor.destroy();
         } catch (err) {
@@ -78,9 +100,9 @@ describe("EditMissionForm visible labels as accessible names (#256)", () => {
       }
     }
     if (firstError !== undefined) throw firstError;
-    if (missingHandle || editors.length < expectedEditors) {
+    if (mismatch) {
       throw new Error(
-        `Expected ${expectedEditors} real TipTap editor handle(s) for teardown, found ${editors.length} (${nodes.length} .tiptap node(s))`,
+        `TipTap teardown handle mismatch: captured ${capturedCount} rendered handle(s), found ${liveEditors.size} unique live handle(s) across ${nodes.length} .tiptap node(s)`,
       );
     }
   });
