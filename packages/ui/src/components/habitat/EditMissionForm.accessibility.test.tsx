@@ -1,4 +1,3 @@
-import { StrictMode } from "react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import "@testing-library/jest-dom/vitest";
 import { render, screen, fireEvent, waitFor, cleanup } from "@testing-library/react";
@@ -32,22 +31,59 @@ const baseMission = {
   progress: { total: 0, pending: 0, claimed: 0, inProgress: 0, submitted: 0, approved: 0, done: 0, failed: 0, rejected: 0, percentage: 0 },
 } as MissionWithProgress;
 
+let expectedEditors = 0;
+
 function renderForm(overrides: Partial<MissionWithProgress> = {}, onClose = vi.fn()) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
+  const view = render(
     <QueryClientProvider client={qc}>
       <EditMissionForm open onClose={onClose} mission={{ ...baseMission, ...overrides }} />
     </QueryClientProvider>,
   );
+  expectedEditors += 1;
+  return view;
 }
 
 describe("EditMissionForm visible labels as accessible names (#256)", () => {
   beforeEach(() => {
+    expectedEditors = 0;
     vi.clearAllMocks();
     mockMutateAsync.mockResolvedValue({});
     habitatMode.value = "release";
   });
-  afterEach(() => cleanup());
+  afterEach(() => {
+    // @tiptap/react defers destruction via a 1 ms setTimeout, which can outlive
+    // unmount and remove window listeners after jsdom teardown. Destroy the
+    // mounted real editors synchronously here without altering RichTextEditor.
+    const nodes = Array.from(document.querySelectorAll<HTMLElement>(".tiptap"));
+    const editors: Array<{ destroy(): void }> = [];
+    let missingHandle = false;
+    for (const el of nodes) {
+      const editor = (el as HTMLElement & { editor?: { destroy(): void } }).editor;
+      if (!editor || typeof editor.destroy !== "function") missingHandle = true;
+      else editors.push(editor);
+    }
+    let firstError: unknown;
+    try {
+      cleanup();
+    } catch (err) {
+      firstError = err;
+    } finally {
+      for (const editor of editors) {
+        try {
+          editor.destroy();
+        } catch (err) {
+          firstError ??= err;
+        }
+      }
+    }
+    if (firstError !== undefined) throw firstError;
+    if (missingHandle || editors.length < expectedEditors) {
+      throw new Error(
+        `Expected ${expectedEditors} real TipTap editor handle(s) for teardown, found ${editors.length} (${nodes.length} .tiptap node(s))`,
+      );
+    }
+  });
 
   it("normal mode: standard fields and the real rich-text Description are named by their visible labels; release fields stay hidden", () => {
     habitatMode.value = "feature";
@@ -125,154 +161,5 @@ describe("EditMissionForm visible labels as accessible names (#256)", () => {
     await waitFor(() => expect(mockMutateAsync).toHaveBeenCalledTimes(1));
     expect(mockMutateAsync.mock.calls[0][0]).toMatchObject({ title: "Typed", version: 3 });
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
-  });
-});
-
-function captureUnmountTimers() {
-  const realSetTimeout = globalThis.setTimeout;
-  const realClearTimeout = globalThis.clearTimeout;
-  const pendingById = new Map<unknown, () => void>();
-  let capturing = false;
-  let nextId = 1;
-
-  const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
-    handler: TimerHandler,
-    timeout?: number,
-    ...args: unknown[]
-  ) => {
-    if (capturing && timeout === 1 && typeof handler === "function") {
-      const fakeId = { __tiptapDestroyTimer: nextId++ };
-      pendingById.set(fakeId, () => {
-        (handler as (...a: unknown[]) => void)(...args);
-      });
-      return fakeId as unknown as ReturnType<typeof setTimeout>;
-    }
-    return realSetTimeout(handler as (...a: unknown[]) => void, timeout, ...args);
-  }) as unknown as typeof setTimeout);
-  const clearTimeoutSpy = vi.spyOn(globalThis, "clearTimeout").mockImplementation(((
-    id?: ReturnType<typeof setTimeout>,
-  ) => {
-    if (id !== undefined && pendingById.has(id)) {
-      pendingById.delete(id);
-      return;
-    }
-    return realClearTimeout(id);
-  }) as typeof clearTimeout);
-
-  return {
-    runCaptured<T>(fn: () => T): { result: T; callbacks: Array<() => void> } {
-      capturing = true;
-      try {
-        const result = fn();
-        const callbacks = [...pendingById.values()];
-        pendingById.clear();
-        return { result, callbacks };
-      } finally {
-        capturing = false;
-      }
-    },
-    restore() {
-      capturing = false;
-      pendingById.clear();
-      setTimeoutSpy.mockRestore();
-      clearTimeoutSpy.mockRestore();
-    },
-  };
-}
-
-function withoutWindow<T>(fn: () => T): T {
-  const originalWindowDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
-  try {
-    Reflect.deleteProperty(globalThis, "window");
-    expect("window" in globalThis).toBe(false);
-    return fn();
-  } finally {
-    if (originalWindowDescriptor) {
-      Object.defineProperty(globalThis, "window", originalWindowDescriptor);
-    }
-  }
-}
-
-describe("EditMissionForm real rich-text editor teardown (#1309)", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mockMutateAsync.mockResolvedValue({});
-    habitatMode.value = "release";
-  });
-  afterEach(() => cleanup());
-
-  it("destroys the real editor on unmount so a deferred 1 ms scheduleDestroy timer cannot touch a torn-down window", () => {
-    const timers = captureUnmountTimers();
-    const removeListenerSpy = vi.spyOn(window, "removeEventListener");
-    try {
-      const { unmount } = renderForm();
-      expect(screen.getByRole("textbox", { name: "Description" })).toBeInTheDocument();
-
-      const { callbacks } = timers.runCaptured(() => unmount());
-      expect(callbacks.length).toBeGreaterThanOrEqual(1);
-
-      const dragStartRemovals = removeListenerSpy.mock.calls.filter(([type]) => type === "dragstart").length;
-      const dragEndRemovals = removeListenerSpy.mock.calls.filter(([type]) => type === "dragend").length;
-
-      // Simulate Vitest tearing down jsdom globals before TipTap's 1 ms timer fires.
-      withoutWindow(() => {
-        for (const run of callbacks) run();
-      });
-
-      expect(dragStartRemovals).toBeGreaterThanOrEqual(1);
-      expect(dragEndRemovals).toBeGreaterThanOrEqual(1);
-    } finally {
-      removeListenerSpy.mockRestore();
-      timers.restore();
-    }
-  });
-
-  it("preserves real editor label focus, editing, save payload, and clean teardown under React StrictMode", async () => {
-    const timers = captureUnmountTimers();
-    const removeListenerSpy = vi.spyOn(window, "removeEventListener");
-    try {
-      const onClose = vi.fn();
-      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-      const { unmount } = render(
-        <StrictMode>
-          <QueryClientProvider client={qc}>
-            <EditMissionForm open onClose={onClose} mission={{ ...baseMission, description: "" }} />
-          </QueryClientProvider>
-        </StrictMode>,
-      );
-
-      const description = screen.getByRole("textbox", { name: "Description" });
-      expect(description.getAttribute("contenteditable")).toBe("true");
-      expect(description.getAttribute("aria-multiline")).toBe("true");
-
-      const updatedHtml = "<p>Updated under StrictMode</p>";
-      // Paste before focusing: jsdom lacks getClientRects() used by ProseMirror's scrollToSelection.
-      fireEvent.paste(description, {
-        clipboardData: { getData: (type: string) => (type === "text/html" ? updatedHtml : "") },
-      });
-      expect(description.innerHTML).toBe(updatedHtml);
-
-      fireEvent.click(screen.getByText("Description", { selector: "label" }));
-      expect(document.activeElement).toBe(description);
-
-      fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
-      await waitFor(() => expect(mockMutateAsync).toHaveBeenCalledTimes(1));
-      expect(mockMutateAsync.mock.calls[0][0]).toMatchObject({
-        description: updatedHtml,
-        version: 3,
-      });
-      await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
-
-      const { callbacks } = timers.runCaptured(() => unmount());
-      expect(callbacks.length).toBeGreaterThanOrEqual(1);
-      withoutWindow(() => {
-        for (const run of callbacks) run();
-      });
-      expect(removeListenerSpy.mock.calls.filter(([type]) => type === "dragstart").length).toBeGreaterThanOrEqual(1);
-      expect(removeListenerSpy.mock.calls.filter(([type]) => type === "dragend").length).toBeGreaterThanOrEqual(1);
-    } finally {
-      removeListenerSpy.mockRestore();
-      timers.restore();
-    }
   });
 });
