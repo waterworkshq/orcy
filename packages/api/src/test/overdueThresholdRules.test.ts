@@ -10,9 +10,10 @@
  * against the disposable test database with a fixed clock. The rules' `notify`
  * has no recipients, so nothing is delivered.
  */
-import { eq, sql } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import type { AutomationCondition, AutomationRule } from "@orcy/shared";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import initSqlJs, { type Database } from "sql.js";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeDb, getDb, initTestDb } from "../db/index.js";
 import { tasks } from "../db/schema/index.js";
 import { logger } from "../lib/logger.js";
@@ -147,21 +148,21 @@ const pass = (attempted: number, executed: number, failed = 0) => ({
 
 let owner: { habitatId: string; columnId: string };
 
-beforeEach(async () => {
+async function setupRuleTest() {
   await initTestDb();
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(NOW);
   clearParkedOverdueThresholds();
   const { habitat, columns } = createHabitat({ name: "Overdue threshold", defaultColumns: true });
   owner = { habitatId: habitat.id, columnId: columns[0].id };
-});
+}
 
-afterEach(() => {
+function teardownRuleTest() {
   vi.restoreAllMocks();
   vi.useRealTimers();
   clearParkedOverdueThresholds();
   closeDb();
-});
+}
 
 const at = (minutesFromNow: number) => new Date(+NOW + minutesFromNow * MINUTE);
 
@@ -238,6 +239,25 @@ function statusesOf(rule: AutomationRule): string[] {
 }
 
 describe("storedDeadlineEpochMs", () => {
+  let scalarDb: Database | null = null;
+
+  beforeAll(async () => {
+    const SQL = await initSqlJs();
+    const db = new SQL.Database();
+    try {
+      db.run("PRAGMA query_only = ON");
+    } catch (err) {
+      db.close();
+      throw err;
+    }
+    scalarDb = db;
+  });
+
+  afterAll(() => {
+    scalarDb?.close();
+    scalarDb = null;
+  });
+
   // One instant in each form the import routes can store, then text SQLite
   // rejects or reads loosely, rollover, and early years.
   const TEXTS = [
@@ -291,9 +311,11 @@ describe("storedDeadlineEpochMs", () => {
   it.each(TEXTS)("reads %j the way the overdue scan does", (text) => {
     // The scan's `julianday()` call gives a trailing `±HHMM` its colon first.
     const withColon = text.replace(/([+-]\d{2})(\d{2})$/, "$1:$2");
-    const { jd } = getDb().all(sql`SELECT julianday(${withColon}) AS jd`)[0] as {
-      jd: number | null;
-    };
+    if (!scalarDb) throw new Error("scalar SQLite database was not initialized");
+    const [{ values }] = scalarDb.exec("SELECT julianday(?) AS jd", [withColon]) as Array<{
+      values: Array<[number | null]>;
+    }>;
+    const jd = values[0][0];
     expect(storedDeadlineEpochMs(text)).toBe(
       jd === null ? null : Math.round((jd - 2440587.5) * 86_400_000),
     );
@@ -301,6 +323,9 @@ describe("storedDeadlineEpochMs", () => {
 });
 
 describe("a task.overdue rule", () => {
+  beforeEach(setupRuleTest);
+  afterEach(teardownRuleTest);
+
   it("without a threshold runs once, at its event", async () => {
     openTask({ dueAt: DEADLINE });
     const ordinary = overdueRule();
@@ -710,6 +735,9 @@ describe("a task.overdue rule", () => {
 });
 
 describe("a rule edited while its wait is parked", () => {
+  beforeEach(setupRuleTest);
+  afterEach(teardownRuleTest);
+
   it("waits for a lowered threshold from the edit on", async () => {
     openTask({ dueAt: DEADLINE });
     const threshold = overdueRule({ type: "overdue_by", minutes: 120 });
@@ -822,6 +850,9 @@ describe("a rule edited while its wait is parked", () => {
 });
 
 describe("an attempt that throws", () => {
+  beforeEach(setupRuleTest);
+  afterEach(teardownRuleTest);
+
   it("is tried on the next pass, and leaves the other waits to this pass", async () => {
     openTask({ dueAt: DEADLINE });
     openTask({ dueAt: DEADLINE });
@@ -921,6 +952,9 @@ describe("an attempt that throws", () => {
 });
 
 describe("a guard that skips the attempt at the threshold", () => {
+  beforeEach(setupRuleTest);
+  afterEach(teardownRuleTest);
+
   /** Why each run stopped; `ran` for a run that reached its actions. */
   const outcomesOf = (rule: AutomationRule) =>
     listRunsByRule(rule.id).runs.map((run) => run.skipReason ?? "ran").sort();
@@ -990,6 +1024,9 @@ describe("a guard that skips the attempt at the threshold", () => {
 });
 
 describe("a read that fails before an attempt", () => {
+  beforeEach(setupRuleTest);
+  afterEach(teardownRuleTest);
+
   /** Two due waits on one rule; `breakFirstRead` makes the pass's read for the first of them fail. */
   async function firstReadFailing(breakFirstRead: () => void) {
     openTask({ dueAt: DEADLINE });
