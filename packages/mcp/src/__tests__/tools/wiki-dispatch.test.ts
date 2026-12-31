@@ -345,6 +345,7 @@ describe("wiki action handlers — delegation to WikiClient", () => {
       targetType: "nonsense",
       targetId: "x",
     });
+    if (!("error" in result)) throw new Error("expected an error result");
     expect(result.error).toMatch(/Invalid targetType/);
     expect(client.addWikiPageLink).not.toHaveBeenCalled();
   });

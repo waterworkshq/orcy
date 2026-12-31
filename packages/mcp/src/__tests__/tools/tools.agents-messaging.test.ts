@@ -4,39 +4,40 @@ import {
   MESSAGE_DISPATCH_HANDLER,
 } from '../../tools/index.js';
 import { createMockClient } from '../__fixtures__/mock-client.js';
+import { makeAgent } from '../../test/builders.js';
 
 describe('agent dispatch list', () => {
   it('returns agents with current task titles', async () => {
     const client = createMockClient();
     const mockAgents = [
       {
-        agent: {
+        agent: makeAgent({
           id: 'agent-1',
           name: 'coding-agent',
-          type: 'claude-code' as const,
+          type: 'claude-code',
           domain: 'backend',
           capabilities: ['typescript', 'node'],
-          status: 'working' as const,
+          status: 'working',
           currentTaskId: 'task-1',
           createdAt: '2026-04-01T00:00:00Z',
           lastHeartbeat: '2026-04-10T10:00:00Z',
           metadata: {},
-        },
+        }),
         currentTaskTitle: 'Fix login bug',
       },
       {
-        agent: {
+        agent: makeAgent({
           id: 'agent-2',
           name: 'review-agent',
-          type: 'opencode' as const,
+          type: 'opencode',
           domain: 'frontend',
           capabilities: ['react'],
-          status: 'idle' as const,
+          status: 'idle',
           currentTaskId: null,
           createdAt: '2026-04-01T00:00:00Z',
           lastHeartbeat: '2026-04-10T10:00:00Z',
           metadata: {},
-        },
+        }),
         currentTaskTitle: null,
       },
     ];
@@ -112,8 +113,8 @@ describe('message dispatch send', () => {
   it('resolves toAgentName to toAgentId', async () => {
     const client = createMockClient();
     const agents = [
-      { id: 'agent-1', name: 'coding-agent', type: 'claude-code' as const, domain: 'backend', capabilities: [], status: 'idle' as const, currentTaskId: null, createdAt: '', lastHeartbeat: '', metadata: {} },
-      { id: 'agent-2', name: 'review-agent', type: 'opencode' as const, domain: 'frontend', capabilities: [], status: 'idle' as const, currentTaskId: null, createdAt: '', lastHeartbeat: '', metadata: {} },
+      makeAgent({ id: 'agent-1', name: 'coding-agent', type: 'claude-code', domain: 'backend', capabilities: [], status: 'idle', currentTaskId: null, createdAt: '', lastHeartbeat: '', metadata: {} }),
+      makeAgent({ id: 'agent-2', name: 'review-agent', type: 'opencode', domain: 'frontend', capabilities: [], status: 'idle', currentTaskId: null, createdAt: '', lastHeartbeat: '', metadata: {} }),
     ];
     client.listAgents.mockResolvedValue({ agents });
     const mockMessage = {
@@ -231,7 +232,7 @@ describe('message dispatch get-messages', () => {
       },
     ];
     client.getMessages.mockResolvedValue({ messages: mockMessages, total: 1, unreadCount: 1 });
-    client.getAgentById.mockResolvedValue({ agent: { id: 'agent-2', name: 'coding-agent' } });
+    client.getAgentById.mockResolvedValue({ agent: makeAgent({ id: 'agent-2', name: 'coding-agent' }) });
 
     const raw = await MESSAGE_DISPATCH_HANDLER(client, { action: 'get-messages' });
     const result = JSON.parse(raw.content[0].text);
@@ -287,7 +288,7 @@ describe('agent dispatch get-stats', () => {
   it('returns agent stats', async () => {
     const client = createMockClient();
     client.getAgent.mockResolvedValue({
-      agent: {
+      agent: makeAgent({
         id: 'agent-1',
         name: 'coding-agent',
         type: 'claude-code',
@@ -298,7 +299,7 @@ describe('agent dispatch get-stats', () => {
         createdAt: '2026-04-01T00:00:00Z',
         lastHeartbeat: '2026-04-10T10:00:00Z',
         metadata: {},
-      },
+      }),
     });
     const mockStats = {
       agentId: 'agent-1',
@@ -333,19 +334,19 @@ describe('agent dispatch register', () => {
   it('does not duplicate API key in free-text message', async () => {
     const client = createMockClient();
     const mockApiKey = 'test-api-key-abc123';
-    const mockAgent = {
+    const mockAgent = makeAgent({
       id: 'agent-reg-1',
       name: 'secure-agent',
-      type: 'claude-code' as const,
+      type: 'claude-code',
       domain: 'backend',
       capabilities: ['typescript'],
-      status: 'idle' as const,
+      status: 'idle',
       currentTaskId: null,
       createdAt: '2026-04-01T00:00:00Z',
       lastHeartbeat: '2026-04-10T10:00:00Z',
       metadata: {},
-    };
-    client.registerAgent = async () => ({ agent: mockAgent, apiKey: mockApiKey });
+    });
+    client.registerAgent.mockResolvedValue({ agent: mockAgent, apiKey: mockApiKey });
 
     const raw = await AGENT_DISPATCH_HANDLER(client, {
       action: 'register',

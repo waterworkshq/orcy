@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { toolProperties } from "../../test/builders.js";
 import * as habitat from "../../tools/habitat.js";
 import * as lifecycleGaps from "../../tools/lifecycle-gaps.js";
 import { HABITAT_DISPATCH_TOOL, HABITAT_ACTIONS } from "../../tools/habitat-dispatch.js";
@@ -9,7 +10,7 @@ describe("HABITAT_DISPATCH_TOOL", () => {
   });
 
   it("includes all actions in the enum", () => {
-    const actionProp = HABITAT_DISPATCH_TOOL.inputSchema.properties.action as {
+    const actionProp = toolProperties(HABITAT_DISPATCH_TOOL).action as {
       enum?: string[];
     };
     expect(actionProp.enum).toEqual([

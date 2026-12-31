@@ -3,6 +3,13 @@ import { TASK_DISPATCH_HANDLER } from "../../tools/index.js";
 import { TASK_DISPATCH_TOOL } from "../../tools/task-dispatch.js";
 import { TASK_UPDATE_STATUSES } from "../../tools/constants.js";
 import { createMockClient } from "../__fixtures__/mock-client.js";
+import {
+  makeAgent,
+  makeCompleteResponse,
+  makeSubmitResponse,
+  makeSubtask,
+  makeTask,
+} from "../../test/builders.js";
 import { ApiClientError } from "@orcy/shared";
 
 /** Every mock on the client except `except` is uncalled: a refusal sent nothing. */
@@ -72,7 +79,7 @@ describe("task dispatch get-comments", () => {
       },
     ];
     client.getTaskComments.mockResolvedValue({ comments: mockComments, total: 1 });
-    client.getAgentById.mockResolvedValue({ agent: { id: "agent-1", name: "coding-agent" } });
+    client.getAgentById.mockResolvedValue({ agent: makeAgent({ id: "agent-1", name: "coding-agent" }) });
 
     const raw = await TASK_DISPATCH_HANDLER(client, { action: "get-comments", taskId: "task-1" });
     const result = JSON.parse(raw.content[0].text);
@@ -302,7 +309,7 @@ describe("task dispatch create-subtask", () => {
 describe("task dispatch update — status transitions", () => {
   it("calls startTask when status is in_progress", async () => {
     const client = createMockClient();
-    const mockTask = { id: "task-1", status: "in_progress" as const, assignedAgentId: null };
+    const mockTask = makeTask({ id: "task-1", status: "in_progress", assignedAgentId: null });
     client.startTask.mockResolvedValue({ task: mockTask });
     client.getAgentById.mockResolvedValue(null);
 
@@ -319,7 +326,7 @@ describe("task dispatch update — status transitions", () => {
 
   it("calls failTask when status is failed", async () => {
     const client = createMockClient();
-    const mockTask = { id: "task-1", status: "failed" as const, assignedAgentId: null };
+    const mockTask = makeTask({ id: "task-1", status: "failed", assignedAgentId: null });
     client.failTask.mockResolvedValue({ task: mockTask });
     client.getAgentById.mockResolvedValue(null);
 
@@ -337,16 +344,11 @@ describe("task dispatch update — status transitions", () => {
 
   it("calls submitTask when status is submitted", async () => {
     const client = createMockClient();
-    const mockResponse = {
-      success: true,
-      task: {
-        id: "task-1",
-        status: "submitted" as const,
-        columnId: "col-review",
-        submittedAt: "2026-04-20T00:00:00Z",
-      },
-      message: "Task submitted for review.",
-    };
+    const mockResponse = makeSubmitResponse({
+      id: "task-1",
+      status: "submitted",
+      submittedAt: "2026-04-20T00:00:00Z",
+    });
     client.submitTask.mockResolvedValue(mockResponse);
 
     const raw = await TASK_DISPATCH_HANDLER(client, {
@@ -363,16 +365,11 @@ describe("task dispatch update — status transitions", () => {
 
   it("calls submitTask with empty result when not provided", async () => {
     const client = createMockClient();
-    client.submitTask.mockResolvedValue({
-      success: true,
-      task: {
-        id: "task-1",
-        status: "submitted" as const,
-        columnId: "col-review",
-        submittedAt: "2026-04-20T00:00:00Z",
-      },
-      message: "Task submitted for review.",
-    });
+    client.submitTask.mockResolvedValue(makeSubmitResponse({
+      id: "task-1",
+      status: "submitted",
+      submittedAt: "2026-04-20T00:00:00Z",
+    }));
 
     await TASK_DISPATCH_HANDLER(client, {
       action: "update",
@@ -385,7 +382,7 @@ describe("task dispatch update — status transitions", () => {
 
   it("calls approveTask (canonical review decision) when status is approved", async () => {
     const client = createMockClient();
-    const mockTask = { id: "task-1", status: "approved" as const, assignedAgentId: null };
+    const mockTask = makeTask({ id: "task-1", status: "approved", assignedAgentId: null });
     client.approveTask.mockResolvedValue({ task: mockTask });
     client.getAgentById.mockResolvedValue(null);
 
@@ -403,18 +400,11 @@ describe("task dispatch update — status transitions", () => {
 
   it("calls completeTask when status is done", async () => {
     const client = createMockClient();
-    const mockResponse = {
-      success: true,
-      task: {
-        id: "task-1",
-        status: "done" as const,
-        columnId: "col-done",
-        completedAt: "2026-04-20T00:00:00Z",
-        result: null,
-        artifacts: [],
-      },
-      message: "Task completed.",
-    };
+    const mockResponse = makeCompleteResponse({
+      id: "task-1",
+      status: "done",
+      completedAt: "2026-04-20T00:00:00Z",
+    });
     client.completeTask.mockResolvedValue(mockResponse);
 
     const raw = await TASK_DISPATCH_HANDLER(client, {
@@ -431,18 +421,11 @@ describe("task dispatch update — status transitions", () => {
 
   it("calls completeTask without reviewNote when not provided", async () => {
     const client = createMockClient();
-    client.completeTask.mockResolvedValue({
-      success: true,
-      task: {
-        id: "task-1",
-        status: "done" as const,
-        columnId: "col-done",
-        completedAt: "2026-04-20T00:00:00Z",
-        result: null,
-        artifacts: [],
-      },
-      message: "Task completed.",
-    });
+    client.completeTask.mockResolvedValue(makeCompleteResponse({
+      id: "task-1",
+      status: "done",
+      completedAt: "2026-04-20T00:00:00Z",
+    }));
 
     await TASK_DISPATCH_HANDLER(client, { action: "update", taskId: "task-1", status: "done" });
 
@@ -500,7 +483,7 @@ describe("task dispatch update — status transitions", () => {
 
   it.each([false, null].map((deleteSubtask) => ({ deleteSubtask })))("treats a $deleteSubtask delete flag as absent alongside a supported status", async ({ deleteSubtask }) => {
     const client = createMockClient();
-    client.completeTask.mockResolvedValue({ success: true });
+    client.completeTask.mockResolvedValue(makeCompleteResponse());
     const raw = await TASK_DISPATCH_HANDLER(client, {
       action: "update", taskId: "task-1", status: "done", deleteSubtask,
     });
@@ -525,13 +508,14 @@ describe("task dispatch update — status transitions", () => {
   it.each(TASK_UPDATE_STATUSES)("treats a null completion as omitted beside status %s", async (status) => {
     const outcome = async (fields: Record<string, unknown>) => {
       const client = createMockClient();
-      for (const name of ["startTask", "submitTask", "approveTask", "completeTask", "failTask"]) {
-        (client[name as keyof typeof client] as vi.Mock).mockResolvedValue({
-          success: true, task: { id: "task-1", assignedAgentId: null },
-        });
-      }
+      const task = { task: makeTask({ id: "task-1", assignedAgentId: null }) };
+      client.startTask.mockResolvedValue(task);
+      client.submitTask.mockResolvedValue(makeSubmitResponse({ id: "task-1" }));
+      client.approveTask.mockResolvedValue(task);
+      client.completeTask.mockResolvedValue(makeCompleteResponse({ id: "task-1" }));
+      client.failTask.mockResolvedValue(task);
       const raw = await TASK_DISPATCH_HANDLER(client, { action: "update", taskId: "task-1", status, ...fields });
-      return [raw.isError, raw.content[0].text, Object.values(client).flatMap((fn) => (fn as vi.Mock).mock.calls)];
+      return [raw.isError, raw.content[0].text, Object.values(client).flatMap((fn) => fn.mock.calls)];
     };
 
     // Same answer and the same client calls as a status transition that omits completion.
@@ -541,8 +525,8 @@ describe("task dispatch update — status transitions", () => {
   it.each([true, false])("refuses subtaskCompleted=%s together with deleteSubtask=true before any client call, metadata present", async (subtaskCompleted) => {
     const client = createMockClient();
     // A resolving Task PATCH: on the base tree a string flag reported success.
-    client.updateTask.mockResolvedValue({ task: { id: "task-1", assignedAgentId: null } });
-    client.updateSubtask.mockResolvedValue({ subtask: { id: "sub-1" } });
+    client.updateTask.mockResolvedValue({ task: makeTask({ id: "task-1", assignedAgentId: null }) });
+    client.updateSubtask.mockResolvedValue({ subtask: makeSubtask({ id: "sub-1" }) });
     const raw = await TASK_DISPATCH_HANDLER(client, {
       action: "update",
       taskId: "task-1",
@@ -561,8 +545,8 @@ describe("task dispatch update — status transitions", () => {
 
   it.each(["true", "false", "", 1, {}])("rejects non-boolean subtaskCompleted %j before any client call", async (subtaskCompleted) => {
     const client = createMockClient();
-    client.updateTask.mockResolvedValue({ task: { id: "task-1", assignedAgentId: null } });
-    client.updateSubtask.mockResolvedValue({ subtask: { id: "sub-1" } });
+    client.updateTask.mockResolvedValue({ task: makeTask({ id: "task-1", assignedAgentId: null }) });
+    client.updateSubtask.mockResolvedValue({ subtask: makeSubtask({ id: "sub-1" }) });
     for (const fields of [{ title: "Renamed" }, { subtaskId: "sub-1" }, { subtaskId: "sub-1", deleteSubtask: true }]) {
       const raw = await TASK_DISPATCH_HANDLER(client, {
         action: "update",
@@ -585,10 +569,10 @@ describe("task dispatch update — status transitions", () => {
     { fields: { subtaskId: "sub-1", subtaskCompleted: true, artifacts: [artifact] } },
   ])("rejects artifacts on update %j before any client call", async ({ fields }) => {
     const client = createMockClient();
-    client.submitTask.mockResolvedValue({ success: true });
-    client.completeTask.mockResolvedValue({ success: true });
-    client.updateTask.mockResolvedValue({ task: { id: "task-1", assignedAgentId: null } });
-    client.updateSubtask.mockResolvedValue({ subtask: { id: "sub-1" } });
+    client.submitTask.mockResolvedValue(makeSubmitResponse());
+    client.completeTask.mockResolvedValue(makeCompleteResponse());
+    client.updateTask.mockResolvedValue({ task: makeTask({ id: "task-1", assignedAgentId: null }) });
+    client.updateSubtask.mockResolvedValue({ subtask: makeSubtask({ id: "sub-1" }) });
     const raw = await TASK_DISPATCH_HANDLER(client, { action: "update", taskId: "task-1", ...fields });
     expect(raw.isError).toBe(true);
     expect(raw.content[0].text).toContain("action=submit");
@@ -679,7 +663,7 @@ describe("task dispatch update — status transitions", () => {
 
   it("treats null reviewNote and failureReason as absent on a status-free update, while null result is invalid", async () => {
     const client = createMockClient();
-    client.updateTask.mockResolvedValue({ task: { id: "task-1", assignedAgentId: null } });
+    client.updateTask.mockResolvedValue({ task: makeTask({ id: "task-1", assignedAgentId: null }) });
     const raw = await TASK_DISPATCH_HANDLER(client, {
       action: "update", taskId: "task-1", title: "Renamed", reviewNote: null, failureReason: null,
     });
@@ -696,7 +680,7 @@ describe("task dispatch update — status transitions", () => {
 
   it("still clears requiredCapabilities when sent alone", async () => {
     const client = createMockClient();
-    client.updateTask.mockResolvedValue({ task: { id: "task-1", assignedAgentId: null } });
+    client.updateTask.mockResolvedValue({ task: makeTask({ id: "task-1", assignedAgentId: null }) });
     const raw = await TASK_DISPATCH_HANDLER(client, {
       action: "update", taskId: "task-1", requiredCapabilities: [],
     });
@@ -717,8 +701,8 @@ describe("task dispatch update — status transitions", () => {
     { fields: { subtaskId: null, subtaskCompleted: null, title: "Renamed" }, callsTask: true, callsSubtask: false },
   ])("keeps status-free update %j working", async ({ fields, callsTask, callsSubtask }) => {
     const client = createMockClient();
-    client.updateTask.mockResolvedValue({ task: { id: "task-1", assignedAgentId: null } });
-    client.updateSubtask.mockResolvedValue({ subtask: { id: "sub-1" } });
+    client.updateTask.mockResolvedValue({ task: makeTask({ id: "task-1", assignedAgentId: null }) });
+    client.updateSubtask.mockResolvedValue({ subtask: makeSubtask({ id: "sub-1" }) });
 
     const raw = await TASK_DISPATCH_HANDLER(client, { action: "update", taskId: "task-1", ...fields });
 
@@ -733,8 +717,8 @@ describe("task dispatch update — subtask operations", () => {
   const refusal = async (fields: Record<string, unknown>, ...fragments: string[]) => {
     const client = createMockClient();
     // Resolving writes: on the base tree these requests reported success.
-    client.updateTask.mockResolvedValue({ task: { id: "task-1", assignedAgentId: null } });
-    client.updateSubtask.mockResolvedValue({ subtask: { id: "sub-1" } });
+    client.updateTask.mockResolvedValue({ task: makeTask({ id: "task-1", assignedAgentId: null }) });
+    client.updateSubtask.mockResolvedValue({ subtask: makeSubtask({ id: "sub-1" }) });
     const raw = await TASK_DISPATCH_HANDLER(client, { action: "update", taskId: "task-1", ...fields });
     expect(raw.isError).toBe(true);
     for (const fragment of fragments) expect(raw.content[0].text, fragment).toContain(fragment);
@@ -776,7 +760,7 @@ describe("task dispatch update — subtask operations", () => {
 
   it.each(OPERATIONS.map(([name, operation, request]) => ({ name, operation, request })))("applies $name $operation with a valid target as one request carrying only that operation", async ({ operation, request }) => {
     const client = createMockClient();
-    client.updateSubtask.mockResolvedValue({ subtask: { id: "sub-1" } });
+    client.updateSubtask.mockResolvedValue({ subtask: makeSubtask({ id: "sub-1" }) });
     const raw = await TASK_DISPATCH_HANDLER(client, { action: "update", taskId: "task-1", subtaskId: "sub-1", ...operation });
 
     expect(raw.isError).toBeUndefined();
@@ -823,7 +807,7 @@ describe("task dispatch update — subtask operations", () => {
 
   it.each([false, null].map((deleteSubtask) => ({ deleteSubtask })))("applies a completion beside a $deleteSubtask delete flag without deleting", async ({ deleteSubtask }) => {
     const client = createMockClient();
-    client.updateSubtask.mockResolvedValue({ subtask: { id: "sub-1" } });
+    client.updateSubtask.mockResolvedValue({ subtask: makeSubtask({ id: "sub-1" }) });
     const raw = await TASK_DISPATCH_HANDLER(client, { action: "update", taskId: "task-1", subtaskId: "sub-1", subtaskCompleted: true, deleteSubtask });
 
     expect(raw.isError).toBeUndefined();
@@ -891,7 +875,7 @@ describe("task dispatch update — subtask operations", () => {
       return;
     }
     const client = createMockClient();
-    client.updateTask.mockResolvedValue({ task: { id: "task-1", assignedAgentId: null } });
+    client.updateTask.mockResolvedValue({ task: makeTask({ id: "task-1", assignedAgentId: null }) });
     const raw = await TASK_DISPATCH_HANDLER(client, { action: "update", taskId: "task-1", [name]: null });
 
     expect(raw.isError).toBeUndefined();
@@ -903,7 +887,7 @@ describe("task dispatch update — subtask operations", () => {
 
   it.each([["sub-1"], ["  "], [null]])("sends no Subtask request beside Task metadata when subtaskId is %j", async (subtaskId) => {
     const client = createMockClient();
-    client.updateTask.mockResolvedValue({ task: { id: "task-1", assignedAgentId: null } });
+    client.updateTask.mockResolvedValue({ task: makeTask({ id: "task-1", assignedAgentId: null }) });
     const raw = await TASK_DISPATCH_HANDLER(client, { action: "update", taskId: "task-1", subtaskId, title: "Renamed" });
 
     expect(raw.isError).toBeUndefined();
@@ -918,7 +902,7 @@ describe("task dispatch update — subtask operations", () => {
     ["deleteSubtask", { deleteSubtask: null }, { title: "Renamed" }],
   ] as const)("never forwards a null $name beside a rename", async (_name, fields, body) => {
     const client = createMockClient();
-    client.updateSubtask.mockResolvedValue({ subtask: { id: "sub-1" } });
+    client.updateSubtask.mockResolvedValue({ subtask: makeSubtask({ id: "sub-1" }) });
     const raw = await TASK_DISPATCH_HANDLER(client, { action: "update", taskId: "task-1", subtaskId: "sub-1", subtaskTitle: "Renamed", ...fields });
 
     expect(raw.isError).toBeUndefined();
@@ -938,7 +922,7 @@ describe("task dispatch update — subtask operations", () => {
 
   it.each(OFF_WIRE.map(([label, fields]) => ({ label, fields })))("sends no Task request beside an applied operation for $label", async ({ fields }) => {
     const client = createMockClient();
-    client.updateSubtask.mockResolvedValue({ subtask: { id: "sub-1" } });
+    client.updateSubtask.mockResolvedValue({ subtask: makeSubtask({ id: "sub-1" }) });
     const raw = await TASK_DISPATCH_HANDLER(client, { action: "update", taskId: "task-1", subtaskId: "sub-1", subtaskTitle: "Renamed", ...fields });
 
     expect(raw.isError).toBeUndefined();
@@ -995,7 +979,7 @@ describe("task dispatch update — subtask operations", () => {
 
   it("sends one Subtask request carrying exactly the operations present", async () => {
     const client = createMockClient();
-    client.updateSubtask.mockResolvedValue({ subtask: { id: "sub-1" } });
+    client.updateSubtask.mockResolvedValue({ subtask: makeSubtask({ id: "sub-1" }) });
     const raw = await TASK_DISPATCH_HANDLER(client, {
       action: "update", taskId: "task-1", subtaskId: "sub-1",
       subtaskTitle: "Renamed", subtaskOrder: 2, subtaskAssigneeId: null, subtaskCompleted: true, deleteSubtask: false,
@@ -1011,8 +995,8 @@ describe("task dispatch update — subtask operations", () => {
 
   it("sends Task metadata beside that combined Subtask request, to the Subtask first", async () => {
     const client = createMockClient();
-    client.updateSubtask.mockResolvedValue({ subtask: { id: "sub-1" } });
-    client.updateTask.mockResolvedValue({ task: { id: "task-1", assignedAgentId: null } });
+    client.updateSubtask.mockResolvedValue({ subtask: makeSubtask({ id: "sub-1" }) });
+    client.updateTask.mockResolvedValue({ task: makeTask({ id: "task-1", assignedAgentId: null }) });
     const raw = await TASK_DISPATCH_HANDLER(client, {
       action: "update", taskId: "task-1", subtaskId: "sub-1",
       subtaskTitle: "Renamed", subtaskOrder: 2, subtaskAssigneeId: null, subtaskCompleted: true, deleteSubtask: false, title: "Task renamed",
@@ -1035,8 +1019,8 @@ describe("task dispatch update — subtask operations", () => {
 
   it.each(WITH_METADATA.map(([name, operation, request]) => ({ name, operation, request })))("sends $name with Task metadata to the Subtask first, then the Task", async ({ operation, request }) => {
     const client = createMockClient();
-    client.updateSubtask.mockResolvedValue({ subtask: { id: "sub-1" } });
-    client.updateTask.mockResolvedValue({ task: { id: "task-1", assignedAgentId: null } });
+    client.updateSubtask.mockResolvedValue({ subtask: makeSubtask({ id: "sub-1" }) });
+    client.updateTask.mockResolvedValue({ task: makeTask({ id: "task-1", assignedAgentId: null }) });
 
     const raw = await TASK_DISPATCH_HANDLER(client, sharedCall(operation));
 
@@ -1048,7 +1032,7 @@ describe("task dispatch update — subtask operations", () => {
 
   it.each(WITH_METADATA.map(([name, operation, request]) => ({ name, operation, request })))("keeps the Task update error visible and the applied $name when the Task update fails: no rollback", async ({ operation, request }) => {
     const client = createMockClient();
-    client.updateSubtask.mockResolvedValue({ subtask: { id: "sub-1" } });
+    client.updateSubtask.mockResolvedValue({ subtask: makeSubtask({ id: "sub-1" }) });
     client.updateTask.mockRejectedValue(new Error("409 VERSION_CONFLICT"));
 
     const raw = await TASK_DISPATCH_HANDLER(client, sharedCall(operation));
@@ -1062,7 +1046,7 @@ describe("task dispatch update — subtask operations", () => {
 });
 
 describe("task dispatch review decisions (approve/reject)", () => {
-  const mockTask = { id: "task-1", status: "approved" as const, assignedAgentId: null };
+  const mockTask = makeTask({ id: "task-1", status: "approved", assignedAgentId: null });
 
   it("approve calls client.approveTask (canonical POST) and returns the enriched task", async () => {
     const client = createMockClient();
@@ -1119,7 +1103,7 @@ describe("task dispatch review decisions (approve/reject)", () => {
     expect(client.approveTask).toHaveBeenCalledWith("task-1");
   });
 
-  const assignedTask = (status: "submitted" | "approved") => ({
+  const assignedTask = (status: "submitted" | "approved") => makeTask({
     id: "task-1",
     status,
     assignedAgentId: "agent-1",
@@ -1186,7 +1170,7 @@ describe("task dispatch review decisions (approve/reject)", () => {
       const committed = assignedTask("approved");
       client.approveTask.mockResolvedValue({ task: committed });
       client.getAgentById.mockResolvedValueOnce({
-        agent: { id: "agent-1", name: "Reviewer Agent" },
+        agent: makeAgent({ id: "agent-1", name: "Reviewer Agent" }),
       });
 
       const call = () =>

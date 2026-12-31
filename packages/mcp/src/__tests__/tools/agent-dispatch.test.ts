@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { toolProperties } from "../../test/builders.js";
 import * as agent from '../../tools/agent.js';
 import { AGENT_DISPATCH_TOOL, AGENT_ACTIONS } from '../../tools/agent-dispatch.js';
 
@@ -8,7 +9,7 @@ describe('AGENT_DISPATCH_TOOL', () => {
   });
 
   it('includes all 4 actions in the enum', () => {
-    const actionProp = AGENT_DISPATCH_TOOL.inputSchema.properties.action as {
+    const actionProp = toolProperties(AGENT_DISPATCH_TOOL).action as {
       enum?: string[];
     };
     expect(actionProp.enum).toEqual([
