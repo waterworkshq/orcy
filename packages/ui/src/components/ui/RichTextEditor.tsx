@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect } from 'react';
+import { useCallback, useEffect, useLayoutEffect } from 'react';
 import { useEditor, EditorContent } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import TaskList from '@tiptap/extension-task-list';
@@ -69,6 +69,16 @@ export function RichTextEditor({
   useLayoutEffect(() => {
     if (editor && editor.isEditable !== editable) editor.setEditable(editable, false);
   }, [editor, editable]);
+
+  // @tiptap/react defers destruction via a 1 ms setTimeout, which can outlive
+  // unmount and remove window listeners after jsdom teardown. Destroy
+  // synchronously on unmount so the deferred callback becomes a no-op.
+  useEffect(() => {
+    if (!editor) return;
+    return () => {
+      editor.destroy();
+    };
+  }, [editor]);
 
   const addLink = useCallback(() => {
     if (!editor) return;
