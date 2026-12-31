@@ -3,32 +3,53 @@
  * environment a child runs in, and what teardown ends.
  *
  * Every child is the Node binary running an inline script, so no child can
- * re-enter this file. Each is bounded by `timeout` or ended by `close()`, and
- * the one grandchild by a release file and its own watchdog. Every server is
- * closed before its test returns. Two cases make a directory read-only to make
- * its removal fail; root and Windows skip those.
+ * re-enter this file, and the pipe-holder scripts check an explicit role marker
+ * even when `env` is scrubbed. Each is bounded by `timeout` or ended by
+ * `close()`, and the one grandchild by a release file and its own watchdog.
+ * Every server is closed before its test returns. Two cases make a
+ * directory read-only to make its removal fail; root and Windows skip those.
  */
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { startCliWireServer, type WireChild } from "./helpers/cliWire.js";
 
+const TEST_FILE = realpathSync(import.meta.filename);
+const NODE_BIN = realpathSync(process.execPath);
+if (NODE_BIN === TEST_FILE || /\.(test|spec)\.[cm]?[jt]sx?$/.test(NODE_BIN)) {
+  throw new Error(`Refusing unsafe child target: ${NODE_BIN}`);
+}
+
+const ROLE_ENV = "ORCY_CLI_WIRE_SELFTEST_ROLE";
 /** A child that never ends on its own. */
 const FOREVER = "setInterval(() => {}, 1_000)";
-/** The grandchild's script: hold the inherited stdio until `release` exists, five seconds at most. */
+/** The grandchild's script: signal readiness, hold inherited stdio until `release` exists, five seconds at most. */
 const PIPE_HOLDER = `
-  const { existsSync } = require("node:fs");
-  const wait = () => { if (existsSync("release")) process.exit(0); setTimeout(wait, 10); };
-  setTimeout(() => process.exit(0), 5000);
+  if (process.env.${ROLE_ENV} !== "holder") process.exit(125);
+  const { existsSync, writeFileSync } = require("node:fs");
+  const watchdog = setTimeout(() => { writeFileSync("watchdog", ""); process.exit(0); }, 5000);
+  const wait = () => {
+    if (existsSync("release")) { clearTimeout(watchdog); writeFileSync("released", ""); process.exit(0); }
+    setTimeout(wait, 10);
+  };
+  writeFileSync("holder-ready", "");
   wait();
 `;
-/** A child that exits at once and leaves a grandchild running `PIPE_HOLDER` on its stdio, then says so in a file. */
+/** A child that leaves a grandchild running `PIPE_HOLDER` on inherited stdio, waits until it is ready, then exits 0. */
 const PIPES_HELD = `
+  if (process.env.${ROLE_ENV} !== "child") process.exit(125);
   const { spawn } = require("node:child_process");
-  const { writeFileSync } = require("node:fs");
-  spawn(process.execPath, ["-e", ${JSON.stringify(PIPE_HOLDER)}], { stdio: "inherit" }).unref();
-  writeFileSync("exited", "");
+  const { existsSync } = require("node:fs");
+  const holder = spawn(process.execPath, ["-e", ${JSON.stringify(PIPE_HOLDER)}], {
+    stdio: "inherit",
+    env: { ...process.env, ${ROLE_ENV}: "holder" },
+  });
+  holder.on("error", (error) => { process.stderr.write("holder spawn failed: " + String(error)); process.exit(2); });
+  holder.unref();
+  const wait = () => { if (existsSync("holder-ready")) process.exit(0); setTimeout(wait, 10); };
+  setTimeout(() => { process.stderr.write("holder readiness timed out"); process.exit(3); }, 5000);
+  wait();
 `;
 /** A directory whose removal fails everywhere but on Windows and for root: read-only, holding one subdirectory. */
 function lock(directory: string): void {
@@ -122,24 +143,73 @@ describe("cliWire server", () => {
     const server = await startCliWireServer();
     const signals = mkdtempSync(join(tmpdir(), "orcy-cli-wire-pipes-"));
     let held: Promise<WireChild> | undefined;
+    let settled = false;
+    const childExit = Promise.withResolvers<{ code: number | null; signal: NodeJS.Signals | null }>();
+    const early = Promise.withResolvers<never>();
+    early.promise.catch(() => {});
     try {
-      held = server.run(process.execPath, ["-e", PIPES_HELD], { cwd: signals, timeout: 10_000 });
-      await vi.waitFor(() => expect(existsSync(join(signals, "exited"))).toBe(true), { timeout: 5_000, interval: 10 });
-      let settled = false;
-      held.then(() => { settled = true; }, () => { settled = true; });
-      // The child has exited and its pipes are still held, so `run` has not reported yet.
+      // Keep the child's timeout strictly above the holder's 5s watchdog so an unguarded pipe wait hits the watchdog first.
+      held = server.run(NODE_BIN, ["-e", PIPES_HELD], {
+        cwd: signals,
+        env: { [ROLE_ENV]: "child" },
+        timeout: 10_000,
+        onExit: (code, signal) => childExit.resolve({ code, signal }),
+      });
+      held.then(
+        (result) => {
+          settled = true;
+          early.reject(new Error(`Child settled early with code ${result.code}${result.stderr ? `: ${result.stderr}` : ""}`));
+        },
+        (error) => {
+          settled = true;
+          early.reject(error instanceof Error ? error : new Error(String(error)));
+        },
+      );
+      let cancelled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const holderReady = new Promise<void>((resolve, reject) => {
+        const deadline = Date.now() + 5_000;
+        const poll = () => {
+          if (cancelled) return;
+          if (existsSync(join(signals, "holder-ready"))) { resolve(); return; }
+          if (Date.now() >= deadline) { reject(new Error("Timed out waiting for holder readiness")); return; }
+          timer = setTimeout(poll, 10);
+        };
+        poll();
+      });
+      try {
+        await Promise.race([holderReady, early.promise]);
+        expect(await Promise.race([childExit.promise, early.promise])).toEqual({ code: 0, signal: null });
+      } finally {
+        cancelled = true;
+        clearTimeout(timer);
+      }
+      // The child has actually exited and its pipes are still held, so `run` has not reported yet.
       await server.close();
       expect(settled).toBe(false);
-      // Let the grandchild go: `run` reports once the pipes close.
+      expect(existsSync(join(signals, "released"))).toBe(false);
+      expect(existsSync(join(signals, "watchdog"))).toBe(false);
+      expect(existsSync(server.home)).toBe(false);
+      expect(server.app.state).toBe("closed");
+      // Let the grandchild go: `run` reports once the inherited pipes close.
       writeFileSync(join(signals, "release"), "");
-      expect(await held).toMatchObject({ code: 0 });
+      expect(await held).toMatchObject({ code: 0, stdout: "", stderr: "" });
+      expect(existsSync(join(signals, "released"))).toBe(true);
+      expect(existsSync(join(signals, "watchdog"))).toBe(false);
     } finally {
-      // The holder is released even when an assertion failed, and waited for before its directory goes.
-      writeFileSync(join(signals, "release"), "");
-      await held?.catch(() => {});
-      rmSync(signals, { recursive: true, force: true });
-      await server.close();
+      // The holder is released even on early failure, and pipe closure confirms exit before its directory goes.
+      try {
+        writeFileSync(join(signals, "release"), "");
+        await held?.catch(() => {});
+      } finally {
+        try {
+          rmSync(signals, { recursive: true, force: true });
+        } finally {
+          await server.close();
+        }
+      }
     }
+    expect(existsSync(signals)).toBe(false);
   }, 20_000);
 
   it("answers a child that exits before reading its stdin with its exit status, not a crash", async () => {

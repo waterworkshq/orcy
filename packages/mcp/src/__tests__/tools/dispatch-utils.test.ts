@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
+import { toolProperties } from "../../test/builders.js";
 import {
   createDispatchTool,
   createDispatchHandler,
@@ -31,8 +32,8 @@ describe("createDispatchTool", () => {
     const tool = createDispatchTool(config);
 
     expect(tool.inputSchema).toBeDefined();
-    expect(tool.inputSchema.properties).toBeDefined();
-    expect(tool.inputSchema.properties.action).toEqual({
+    const properties = toolProperties(tool);
+    expect(properties.action).toEqual({
       type: "string",
       enum: ["claim", "submit", "complete"],
       description: "The operation to perform",
@@ -53,11 +54,11 @@ describe("createDispatchTool", () => {
 
     const tool = createDispatchTool(config);
 
-    expect(tool.inputSchema.properties.taskId).toEqual({
+    expect(toolProperties(tool).taskId).toEqual({
       type: "string",
       description: "Task UUID",
     });
-    expect(tool.inputSchema.properties.boardId).toEqual({
+    expect(toolProperties(tool).boardId).toEqual({
       type: "string",
       description: "Board UUID",
     });
@@ -72,7 +73,7 @@ describe("createDispatchTool", () => {
 
     const tool = createDispatchTool(config);
 
-    expect(Object.keys(tool.inputSchema.properties)).toEqual(["action"]);
+    expect(Object.keys(toolProperties(tool))).toEqual(["action"]);
   });
 
   it("requires action when no shared params", () => {

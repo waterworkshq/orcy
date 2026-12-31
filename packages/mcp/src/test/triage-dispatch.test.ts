@@ -481,7 +481,7 @@ describe("orcy_triage dispatch", () => {
         nextInLine: [],
         recentReleases: [],
       }),
-      getTriageOrphanInvestigation: async () => ({ open: false }),
+      getTriageOrphanInvestigation: async () => ({ open: false, targetEligible: false }),
     });
 
     const result = await triageInvestigate(client, {
@@ -546,7 +546,7 @@ describe("orcy_triage dispatch", () => {
         nextInLine: [],
         recentReleases: [],
       }),
-      getTriageOrphanInvestigation: async () => ({ open: false }),
+      getTriageOrphanInvestigation: async () => ({ open: false, targetEligible: false }),
     });
 
     const result = await triageInvestigate(client, {

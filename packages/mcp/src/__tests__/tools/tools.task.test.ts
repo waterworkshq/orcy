@@ -9,22 +9,33 @@ import {
   MISSION_DISPATCH_TOOL,
 } from "../../tools/index.js";
 import { createMockClient } from "../__fixtures__/mock-client.js";
+import {
+  makeAgent,
+  makeMission,
+  makeMissionContext,
+  makeMissionWithProgress,
+  makePublicHabitat,
+  makeReleaseResponse,
+  makeSubmitResponse,
+  makeTask,
+  makeTaskContext,
+} from "../../test/builders.js";
 import { ApiClientError } from "@orcy/shared";
 
 describe("board_list_features", () => {
   it("returns features from the API client", async () => {
     const client = createMockClient();
     const mockFeatures = [
-      {
+      makeMissionWithProgress({
         id: "feat-1",
-        boardId: "board-1",
+        habitatId: "board-1",
         columnId: "col-1",
         title: "Auth Feature",
         description: "Implement auth",
         acceptanceCriteria: "Users can log in",
-        priority: "high" as const,
+        priority: "high",
         labels: ["auth"],
-        status: "in_progress" as const,
+        status: "in_progress",
         displayOrder: 0,
         dependsOn: [],
         blocks: [],
@@ -45,8 +56,9 @@ describe("board_list_features", () => {
           done: 0,
           failed: 0,
           rejected: 0,
+          percentage: 33,
         },
-      },
+      }),
     ];
     client.listMissions.mockResolvedValue({ missions: mockFeatures, total: 1 });
 
@@ -86,16 +98,16 @@ describe("board_list_features", () => {
 describe("board_create_feature", () => {
   it("creates a feature and returns it", async () => {
     const client = createMockClient();
-    const mockFeature = {
+    const mockFeature = makeMission({
       id: "feat-new",
-      boardId: "board-1",
+      habitatId: "board-1",
       columnId: "col-1",
       title: "New Feature",
       description: "A new feature",
       acceptanceCriteria: "",
-      priority: "medium" as const,
+      priority: "medium",
       labels: [],
-      status: "not_started" as const,
+      status: "not_started",
       displayOrder: 0,
       dependsOn: [],
       blocks: [],
@@ -106,7 +118,7 @@ describe("board_create_feature", () => {
       createdAt: "2026-01-01T00:00:00Z",
       updatedAt: "2026-01-01T00:00:00Z",
       version: 1,
-    };
+    });
     client.createMission.mockResolvedValue({ mission: mockFeature });
 
     const raw = await MISSION_DISPATCH_HANDLER(client, {
@@ -132,7 +144,7 @@ describe("board_create_feature", () => {
 
   it("passes all optional parameters", async () => {
     const client = createMockClient();
-    client.createMission.mockResolvedValue({ mission: { id: "feat-1" } });
+    client.createMission.mockResolvedValue({ mission: makeMission({ id: "feat-1" }) });
 
     await MISSION_DISPATCH_HANDLER(client, {
       action: "create",
@@ -160,7 +172,7 @@ describe("board_create_feature", () => {
 
   it("forwards dueAt, slaMinutes, and blocks to client.createMission", async () => {
     const client = createMockClient();
-    client.createMission.mockResolvedValue({ mission: { id: "feat-1" } });
+    client.createMission.mockResolvedValue({ mission: makeMission({ id: "feat-1" }) });
 
     await MISSION_DISPATCH_HANDLER(client, {
       action: "create",
@@ -229,20 +241,20 @@ describe("feature_list_tasks", () => {
   it("returns tasks within a feature", async () => {
     const client = createMockClient();
     const mockTasks = [
-      {
+      makeTask({
         id: "task-1",
-        featureId: "feat-1",
+        missionId: "feat-1",
         title: "Task 1",
-        status: "pending" as const,
-        priority: "high" as const,
-      },
-      {
+        status: "pending",
+        priority: "high",
+      }),
+      makeTask({
         id: "task-2",
-        featureId: "feat-1",
+        missionId: "feat-1",
         title: "Task 2",
-        status: "in_progress" as const,
-        priority: "medium" as const,
-      },
+        status: "in_progress",
+        priority: "medium",
+      }),
     ];
     client.listTasksInMission.mockResolvedValue({ tasks: mockTasks, total: 2 });
 
@@ -261,13 +273,13 @@ describe("feature_list_tasks", () => {
 describe("feature_create_task", () => {
   it("creates a task within a feature", async () => {
     const client = createMockClient();
-    const mockTask = {
+    const mockTask = makeTask({
       id: "task-new",
-      featureId: "feat-1",
+      missionId: "feat-1",
       title: "New Task",
-      status: "pending" as const,
-      priority: "medium" as const,
-    };
+      status: "pending",
+      priority: "medium",
+    });
     client.publishTaskInMission.mockResolvedValue({
       outcome: "created",
       attemptId: "attempt-new",
@@ -302,7 +314,7 @@ describe("feature_create_task", () => {
       attemptId: "attempt-1",
       taskId: "task-1",
     });
-    client.getTask.mockResolvedValue({ task: { id: "task-1" } });
+    client.getTask.mockResolvedValue({ task: makeTask({ id: "task-1" }) });
 
     await TASK_DISPATCH_HANDLER(client, {
       action: "create-in-mission",
@@ -332,37 +344,37 @@ describe("feature_create_task", () => {
 describe("feature_get_context", () => {
   it("returns mission context with tasks", async () => {
     const client = createMockClient();
-    const mockContext = {
-      mission: {
+    const mockContext = makeMissionContext({
+      mission: makeMission({
         id: "feat-1",
-        boardId: "board-1",
+        habitatId: "board-1",
         columnId: "col-1",
         title: "Auth Feature",
         description: "Implement auth",
         acceptanceCriteria: "Users can log in",
         status: "in_progress",
-        tasks: [
-          {
-            id: "task-1",
-            title: "Task 1",
-            status: "done",
-            result: "Done",
-            artifacts: [],
-            assignedAgentId: null,
-          },
-          {
-            id: "task-2",
-            title: "Task 2",
-            status: "in_progress",
-            result: null,
-            artifacts: [],
-            assignedAgentId: "agent-1",
-          },
-        ],
-        dependencies: [],
-        blocking: [],
-      },
-    };
+      }),
+      tasks: [
+        {
+          id: "task-1",
+          title: "Task 1",
+          status: "done",
+          result: "Done",
+          artifacts: [],
+          assignedAgentId: null,
+        },
+        {
+          id: "task-2",
+          title: "Task 2",
+          status: "in_progress",
+          result: null,
+          artifacts: [],
+          assignedAgentId: "agent-1",
+        },
+      ],
+      dependencies: [],
+      blocking: [],
+    });
     client.getMissionContext.mockResolvedValue(mockContext);
 
     const raw = await MISSION_DISPATCH_HANDLER(client, {
@@ -372,7 +384,7 @@ describe("feature_get_context", () => {
     const result = JSON.parse(raw.content[0].text);
 
     expect(result.mission.title).toBe("Auth Feature");
-    expect(result.mission.tasks).toHaveLength(2);
+    expect(result.tasks).toHaveLength(2);
     expect(client.getMissionContext).toHaveBeenCalledWith("feat-1");
   });
 });
@@ -380,13 +392,13 @@ describe("feature_get_context", () => {
 describe("board_claim_task", () => {
   it("returns success with task when claim succeeds", async () => {
     const client = createMockClient();
-    const mockTask = {
+    const mockTask = makeTask({
       id: "task-1",
       title: "Test",
-      status: "claimed" as const,
+      status: "claimed",
       assignedAgentId: null,
-      featureId: "feat-1",
-    };
+      missionId: "feat-1",
+    });
     client.claimTask.mockResolvedValue({ success: true, task: mockTask });
     client.getAgentById.mockResolvedValue(null);
 
@@ -438,13 +450,13 @@ describe("board_claim_task", () => {
 
   it("returns the committed receipt with its token when the display-name lookup fails", async () => {
     const client = createMockClient();
-    const mockTask = {
+    const mockTask = makeTask({
       id: "task-1",
       title: "Test",
-      status: "claimed" as const,
+      status: "claimed",
       assignedAgentId: "agent-1",
       executionToken: "epoch-token-1",
-    };
+    });
     client.claimTask.mockResolvedValue({ success: true, task: mockTask });
     client.getAgentById.mockRejectedValue(new ApiClientError(503, "lookup unavailable"));
 
@@ -461,16 +473,16 @@ describe("board_claim_task", () => {
 describe("board_start_task", () => {
   it("calls client.startTask and returns the enriched task", async () => {
     const client = createMockClient();
-    const mockTask = {
+    const mockTask = makeTask({
       id: "task-1",
       title: "Test",
-      status: "in_progress" as const,
+      status: "in_progress",
       assignedAgentId: "agent-1",
-      featureId: "feat-1",
-    };
+      missionId: "feat-1",
+    });
     client.startTask.mockResolvedValue({ task: mockTask });
     client.getAgentById.mockResolvedValue({
-      agent: { id: "agent-1", name: "Test Agent" },
+      agent: makeAgent({ id: "agent-1", name: "Test Agent" }),
     });
 
     const raw = await TASK_DISPATCH_HANDLER(client, { action: "start", taskId: "task-1" });
@@ -485,13 +497,13 @@ describe("board_start_task", () => {
 
   it("returns the task with assignedAgentName=null when no agent is assigned", async () => {
     const client = createMockClient();
-    const mockTask = {
+    const mockTask = makeTask({
       id: "task-1",
       title: "Test",
-      status: "in_progress" as const,
+      status: "in_progress",
       assignedAgentId: null,
-      featureId: "feat-1",
-    };
+      missionId: "feat-1",
+    });
     client.startTask.mockResolvedValue({ task: mockTask });
     client.getAgentById.mockResolvedValue(null);
 
@@ -509,11 +521,11 @@ describe("board_start_task", () => {
 describe("board_submit_task", () => {
   it("submits task with result and artifacts", async () => {
     const client = createMockClient();
-    const mockResponse = {
-      success: true,
-      task: { id: "task-1", status: "submitted" as const, submittedAt: "2026-04-03T00:00:00Z" },
-      message: "Task submitted for review.",
-    };
+    const mockResponse = makeSubmitResponse({
+      id: "task-1",
+      status: "submitted",
+      submittedAt: "2026-04-03T00:00:00Z",
+    });
     client.submitTask.mockResolvedValue(mockResponse);
 
     const raw = await TASK_DISPATCH_HANDLER(client, {
@@ -534,16 +546,16 @@ describe("board_submit_task", () => {
 describe("board_get_task_context", () => {
   it("returns task context with feature and siblings", async () => {
     const client = createMockClient();
-    const mockTask = {
+    const mockTask = makeTask({
       id: "task-1",
       title: "Test",
-      status: "pending" as const,
+      status: "pending",
       assignedAgentId: null,
-      featureId: "feat-1",
-    };
-    const mockContext = {
+      missionId: "feat-1",
+    });
+    const mockContext = makeTaskContext({
       task: mockTask,
-      feature: {
+      mission: {
         id: "feat-1",
         title: "Auth Feature",
         description: "Implement auth",
@@ -555,8 +567,8 @@ describe("board_get_task_context", () => {
       dependencies: [],
       blockedBy: [],
       blocking: [],
-      boardContext: { name: "Sprint 24", columns: [{ name: "Todo", taskCount: 5 }] },
-    };
+      habitatContext: { name: "Sprint 24", columns: [{ name: "Todo", taskCount: 5 }] },
+    });
     client.getTaskContext.mockResolvedValue(mockContext);
     client.getAgentById.mockResolvedValue(null);
 
@@ -564,7 +576,7 @@ describe("board_get_task_context", () => {
     const result = JSON.parse(raw.content[0].text);
 
     expect(result.task).toEqual({ ...mockTask, assignedAgentName: null });
-    expect(result.feature.title).toBe("Auth Feature");
+    expect(result.mission.title).toBe("Auth Feature");
     expect(result.siblingTasks).toHaveLength(1);
     expect(client.getTaskContext).toHaveBeenCalledWith("task-1");
   });
@@ -573,10 +585,11 @@ describe("board_get_task_context", () => {
 describe("board_release_task", () => {
   it("releases task with reason", async () => {
     const client = createMockClient();
-    const mockResponse = {
-      success: true,
-      task: { id: "task-1", status: "pending" as const, assignedAgentId: null },
-    };
+    const mockResponse = makeReleaseResponse({
+      id: "task-1",
+      status: "pending",
+      assignedAgentId: null,
+    });
     client.releaseTask.mockResolvedValue(mockResponse);
 
     const raw = await TASK_DISPATCH_HANDLER(client, {
@@ -594,7 +607,7 @@ describe("board_release_task", () => {
 describe("board_retry_task", () => {
   it("retries a failed task", async () => {
     const client = createMockClient();
-    const mockResponse = { task: { id: "task-1", status: "pending" as const } };
+    const mockResponse = { task: makeTask({ id: "task-1", status: "pending" }) };
     client.retryTask.mockResolvedValue(mockResponse);
 
     const raw = await TASK_DISPATCH_HANDLER(client, { action: "retry", taskId: "task-1" });
@@ -609,7 +622,7 @@ describe("board_heartbeat", () => {
   it("sends heartbeat with taskId and progress", async () => {
     const client = createMockClient();
     const mockResponse = {
-      success: true,
+      success: true as const,
       agentStatus: "working" as const,
       nextCheckIn: 300,
       taskStatus: "in_progress" as const,
@@ -632,8 +645,8 @@ describe("board_list_boards", () => {
   it("returns boards from the API client", async () => {
     const client = createMockClient();
     const mockBoards = [
-      { id: "board-1", name: "Sprint 24", description: "Sprint board", columns: [] },
-      { id: "board-2", name: "Backlog", description: "Feature backlog", columns: [] },
+      makePublicHabitat({ id: "board-1", name: "Sprint 24", description: "Sprint board" }),
+      makePublicHabitat({ id: "board-2", name: "Backlog", description: "Feature backlog" }),
     ];
     client.listHabitats.mockResolvedValue({ habitats: mockBoards });
 
@@ -649,7 +662,7 @@ describe("board_find", () => {
   it("returns matching boards for partial name search", async () => {
     const client = createMockClient();
     const mockBoards = [
-      { id: "board-1", name: "Sprint 24", description: "Current sprint", columns: [] },
+      makePublicHabitat({ id: "board-1", name: "Sprint 24", description: "Current sprint" }),
     ];
     client.listHabitats.mockResolvedValue({ habitats: mockBoards });
 
@@ -680,13 +693,13 @@ describe("board_update_task", () => {
 
   it("updates task title", async () => {
     const client = createMockClient();
-    const mockTask = {
+    const mockTask = makeTask({
       id: "task-1",
       title: "Updated title",
-      status: "in_progress" as const,
+      status: "in_progress",
       assignedAgentId: null,
-      featureId: "feat-1",
-    };
+      missionId: "feat-1",
+    });
     client.updateTask.mockResolvedValue({ task: mockTask });
     client.getAgentById.mockResolvedValue(null);
 
@@ -712,14 +725,14 @@ describe("board_update_task", () => {
 
   it("supports optimistic locking with version", async () => {
     const client = createMockClient();
-    const mockTask = {
+    const mockTask = makeTask({
       id: "task-1",
       title: "Test",
-      status: "in_progress" as const,
+      status: "in_progress",
       version: 6,
       assignedAgentId: null,
-      featureId: "feat-1",
-    };
+      missionId: "feat-1",
+    });
     client.updateTask.mockResolvedValue({ task: mockTask });
     client.getAgentById.mockResolvedValue(null);
 
@@ -746,13 +759,13 @@ describe("board_update_task", () => {
 
   it("updates estimatedMinutes", async () => {
     const client = createMockClient();
-    const mockTask = {
+    const mockTask = makeTask({
       id: "task-1",
       title: "Test",
-      status: "in_progress" as const,
+      status: "in_progress",
       assignedAgentId: null,
-      featureId: "feat-1",
-    };
+      missionId: "feat-1",
+    });
     client.updateTask.mockResolvedValue({ task: mockTask });
     client.getAgentById.mockResolvedValue(null);
 
@@ -772,15 +785,15 @@ describe("board_update_task", () => {
 
   it("returns the acknowledged receipt with null display name when post-write lookup fails", async () => {
     const client = createMockClient();
-    const mockTask = {
+    const mockTask = makeTask({
       id: "task-1",
       title: "Updated title",
-      status: "in_progress" as const,
+      status: "in_progress",
       assignedAgentId: "agent-1",
       executionToken: "epoch-token-1",
-      featureId: "feat-1",
+      missionId: "feat-1",
       version: 2,
-    };
+    });
     client.updateTask.mockResolvedValue({ task: mockTask });
     client.getAgentById.mockRejectedValue(new ApiClientError(503, "lookup unavailable"));
 
@@ -801,15 +814,15 @@ describe("board_update_task", () => {
 
   it("preserves resolved and absent display names on metadata update", async () => {
     const client = createMockClient();
-    const assignedTask = {
+    const assignedTask = makeTask({
       id: "task-1",
       title: "Updated title",
-      status: "in_progress" as const,
+      status: "in_progress",
       assignedAgentId: "agent-1",
-      featureId: "feat-1",
-    };
+      missionId: "feat-1",
+    });
     client.updateTask.mockResolvedValue({ task: assignedTask });
-    client.getAgentById.mockResolvedValueOnce({ agent: { id: "agent-1", name: "Test Agent" } });
+    client.getAgentById.mockResolvedValueOnce({ agent: makeAgent({ id: "agent-1", name: "Test Agent" }) });
 
     const healthyRaw = await TASK_DISPATCH_HANDLER(client, {
       action: "update",

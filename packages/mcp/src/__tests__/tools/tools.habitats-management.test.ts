@@ -5,6 +5,7 @@ import {
   HABITAT_DISPATCH_HANDLER,
 } from '../../tools/index.js';
 import { createMockClient } from '../__fixtures__/mock-client.js';
+import { makeMissionTemplate } from '../../test/builders.js';
 
 describe('admin dispatch list-webhooks', () => {
   it('returns webhooks from the API client', async () => {
@@ -136,18 +137,17 @@ describe('admin dispatch list-templates', () => {
   it('returns templates from the API client', async () => {
     const client = createMockClient();
     const mockTemplates = [
-      {
+      makeMissionTemplate({
         id: 'tpl-1',
-        boardId: 'board-1',
+        habitatId: 'board-1',
         name: 'Bug Fix',
         titlePattern: 'Fix: {description}',
         descriptionPattern: 'Bug fix template',
-        priority: 'high' as const,
+        priority: 'high',
         labels: ['bug'],
         requiredDomain: null,
         createdAt: '2026-04-10T10:00:00Z',
-        updatedAt: '2026-04-10T10:00:00Z',
-      },
+      }),
     ];
     client.listTemplates.mockResolvedValue({ templates: mockTemplates });
 
@@ -163,18 +163,17 @@ describe('admin dispatch list-templates', () => {
 describe('admin dispatch create-template', () => {
   it('creates a template with all fields', async () => {
     const client = createMockClient();
-    const mockTemplate = {
+    const mockTemplate = makeMissionTemplate({
       id: 'tpl-1',
-      boardId: 'board-1',
+      habitatId: 'board-1',
       name: 'Feature',
       titlePattern: 'Feature: {title}',
       descriptionPattern: 'Feature description',
-      priority: 'medium' as const,
+      priority: 'medium',
       labels: ['feature'],
       requiredDomain: 'backend',
       createdAt: '2026-04-10T10:00:00Z',
-      updatedAt: '2026-04-10T10:00:00Z',
-    };
+    });
     client.createTemplate.mockResolvedValue({ template: mockTemplate });
 
     const raw = await ADMIN_DISPATCH_HANDLER(client, {
@@ -204,18 +203,17 @@ describe('admin dispatch create-template', () => {
 
   it('creates a template with only required fields', async () => {
     const client = createMockClient();
-    const mockTemplate = {
+    const mockTemplate = makeMissionTemplate({
       id: 'tpl-2',
-      boardId: 'board-1',
+      habitatId: 'board-1',
       name: 'Minimal',
       titlePattern: '',
       descriptionPattern: '',
-      priority: null,
+      priority: 'medium',
       labels: [],
-      domain: null,
+      requiredDomain: null,
       createdAt: '2026-04-10T10:00:00Z',
-      updatedAt: '2026-04-10T10:00:00Z',
-    };
+    });
     client.createTemplate.mockResolvedValue({ template: mockTemplate });
 
     const raw = await ADMIN_DISPATCH_HANDLER(client, {

@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { toolProperties } from "../../test/builders.js";
 import * as webhook from '../../tools/webhook.js';
 import * as template from '../../tools/template.js';
 import * as taskBatch from '../../tools/task-batch.js';
@@ -11,7 +12,7 @@ describe('ADMIN_DISPATCH_TOOL', () => {
   });
 
   it('includes all 18 actions in the enum', () => {
-    const actionProp = ADMIN_DISPATCH_TOOL.inputSchema.properties.action as {
+    const actionProp = toolProperties(ADMIN_DISPATCH_TOOL).action as {
       enum?: string[];
     };
     expect(actionProp.enum).toEqual([
