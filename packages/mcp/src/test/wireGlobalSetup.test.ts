@@ -30,7 +30,11 @@ import type { TestProject } from "vitest/node";
 
 vi.mock(import("node:fs"), async (importOriginal) => {
   const fs = await importOriginal();
-  return { ...fs, readFileSync: vi.fn(fs.readFileSync) };
+  const readFileSyncMock = vi.fn();
+  readFileSyncMock.mockImplementation((...args: Parameters<typeof fs.readFileSync>) =>
+    fs.readFileSync(...args),
+  );
+  return { ...fs, readFileSync: readFileSyncMock };
 });
 
 vi.mock("./wireBuild.js", async (importOriginal) => ({

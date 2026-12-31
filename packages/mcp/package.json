@@ -6,7 +6,8 @@
     "access": "public"
   },
   "files": [
-    "dist"
+    "dist",
+    "!dist/__tests__/**"
   ],
   "engines": {
     "node": ">=24.24.0 <25.0.0 || >=26.15.0 <27.0.0"

@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { toolProperties } from "../../test/builders.js";
 import * as suggest from '../../tools/suggest.js';
 import { SUGGEST_DISPATCH_TOOL, SUGGEST_ACTIONS } from '../../tools/suggest-dispatch.js';
 
@@ -8,7 +9,7 @@ describe('SUGGEST_DISPATCH_TOOL', () => {
   });
 
   it('includes suggest-next-task action in the enum', () => {
-    const actionProp = SUGGEST_DISPATCH_TOOL.inputSchema.properties.action as {
+    const actionProp = toolProperties(SUGGEST_DISPATCH_TOOL).action as {
       enum?: string[];
     };
     expect(actionProp.enum).toEqual(['suggest-next-task']);

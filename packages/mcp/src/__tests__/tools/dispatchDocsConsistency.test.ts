@@ -76,7 +76,7 @@ const LIVE_TOOL_NAMES = new Set([
   ...ALL_TOOLS.map((t) => t.name),
   ...DISPATCH_TOOLS.map(([name]) => name),
 ]);
-const TOOL_BY_NAME = new Map(DISPATCH_TOOLS);
+const TOOL_BY_NAME: Map<string, readonly string[]> = new Map(DISPATCH_TOOLS);
 
 /**
  * Extracts the actions a doc file claims `toolName` supports:

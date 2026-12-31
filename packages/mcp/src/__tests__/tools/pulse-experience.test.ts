@@ -7,14 +7,15 @@ import {
   orcyPulseInstructions,
 } from "../../tools/pulse-skill.js";
 import { createMockClient } from "../__fixtures__/mock-client.js";
+import { makePulse, makeTask } from "../../test/builders.js";
 
 describe("pulsePost — experience signalType", () => {
   let client: ReturnType<typeof createMockClient>;
 
   beforeEach(() => {
     client = createMockClient();
-    client.postPulse.mockResolvedValue({ pulse: { id: "pulse-1" } });
-    client.postHabitatPulse.mockResolvedValue({ pulse: { id: "pulse-h-1" } });
+    client.postPulse.mockResolvedValue({ pulse: makePulse({ id: "pulse-1" }) });
+    client.postHabitatPulse.mockResolvedValue({ pulse: makePulse({ id: "pulse-h-1" }) });
   });
 
   it("throws when signalType=experience but experience param missing", async () => {
@@ -49,7 +50,7 @@ describe("pulsePost — experience signalType", () => {
   });
 
   it("stamps timing=completion when task status is submitted", async () => {
-    client.getTask.mockResolvedValue({ task: { id: "t-1", status: "submitted" } });
+    client.getTask.mockResolvedValue({ task: makeTask({ id: "t-1", status: "submitted" }) });
 
     await pulsePost(client, {
       missionId: "m-1",
@@ -59,7 +60,7 @@ describe("pulsePost — experience signalType", () => {
       subject: "Feature implemented in one pass",
     });
 
-    expect(client.postPulse.mock.calls[0][1].metadata).toMatchObject({
+    expect(client.postPulse.mock.calls[0]![1].metadata).toMatchObject({
       timing: "completion",
       experience: "smooth",
     });
@@ -67,7 +68,7 @@ describe("pulsePost — experience signalType", () => {
   });
 
   it("stamps timing=mid_task when task status is in_progress", async () => {
-    client.getTask.mockResolvedValue({ task: { id: "t-1", status: "in_progress" } });
+    client.getTask.mockResolvedValue({ task: makeTask({ id: "t-1", status: "in_progress" }) });
 
     await pulsePost(client, {
       missionId: "m-1",
@@ -77,7 +78,7 @@ describe("pulsePost — experience signalType", () => {
       subject: "Requirements mention deploy but no env configured",
     });
 
-    expect(client.postPulse.mock.calls[0][1].metadata.timing).toBe("mid_task");
+    expect(client.postPulse.mock.calls[0]![1].metadata!.timing).toBe("mid_task");
   });
 
   it("defaults timing to mid_task when no taskId provided", async () => {
@@ -89,7 +90,7 @@ describe("pulsePost — experience signalType", () => {
     });
 
     expect(client.getTask).not.toHaveBeenCalled();
-    expect(client.postPulse.mock.calls[0][1].metadata.timing).toBe("mid_task");
+    expect(client.postPulse.mock.calls[0]![1].metadata!.timing).toBe("mid_task");
   });
 
   it("defaults timing to mid_task when task lookup throws", async () => {
@@ -104,7 +105,7 @@ describe("pulsePost — experience signalType", () => {
     });
 
     expect(client.getTask).toHaveBeenCalledWith("t-missing");
-    expect(client.postPulse.mock.calls[0][1].metadata.timing).toBe("mid_task");
+    expect(client.postPulse.mock.calls[0]![1].metadata!.timing).toBe("mid_task");
   });
 
   it("stamps metadata on habitat-scoped experience signals", async () => {
@@ -136,7 +137,7 @@ describe("pulsePost — experience signalType", () => {
       metadata: { customTag: "auth-module", note: "follow up later" },
     });
 
-    const meta = client.postPulse.mock.calls[0][1].metadata;
+    const meta = client.postPulse.mock.calls[0]![1].metadata;
     expect(meta).toMatchObject({
       customTag: "auth-module",
       note: "follow up later",
@@ -154,7 +155,7 @@ describe("pulsePost — experience signalType", () => {
       metadata: { kept: "as-is" },
     });
 
-    expect(client.postPulse.mock.calls[0][1].metadata).toEqual({ kept: "as-is" });
+    expect(client.postPulse.mock.calls[0]![1].metadata).toEqual({ kept: "as-is" });
   });
 
   it("accepts complete structured finding metadata", async () => {
@@ -193,7 +194,7 @@ describe("pulsePost — experience signalType", () => {
       metadata: { kept: "as-is" },
     });
 
-    expect(client.postPulse.mock.calls[0][1].metadata).toEqual({ kept: "as-is" });
+    expect(client.postPulse.mock.calls[0]![1].metadata).toEqual({ kept: "as-is" });
   });
 
   it("rejects invalid structured finding enum values before posting", async () => {
@@ -223,7 +224,7 @@ describe("pulsePost — experience signalType", () => {
 
     expect(client.postPulse).toHaveBeenCalledTimes(1);
     expect(client.postPulse.mock.calls[0][1].signalType).toBe("blocker");
-    expect(client.postPulse.mock.calls[0][1].metadata).toBeUndefined();
+    expect(client.postPulse.mock.calls[0]![1].metadata).toBeUndefined();
   });
 
   it("EXPERIENCE_CATEGORIES const contains all 7 categories", () => {

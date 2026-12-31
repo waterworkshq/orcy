@@ -24,6 +24,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { TASK_DISPATCH_HANDLER } from "../../tools/index.js";
 import { createMockClient } from "../__fixtures__/mock-client.js";
+import { makeSubtask, makeTask } from "../../test/builders.js";
 
 const require = createRequire(import.meta.url);
 
@@ -289,7 +290,7 @@ describe("usage guidance teaches the raw Subtask operation contract (#1096)", ()
     for (const [example, fields, method] of RAW_EXAMPLES) {
       expect(section, `${name} must carry the example`).toContain(example);
       const mock = createMockClient();
-      mock.updateSubtask.mockResolvedValue({ subtask: { id: "sub-uuid" } });
+      mock.updateSubtask.mockResolvedValue({ subtask: makeSubtask({ id: "sub-uuid" }) });
       const raw = await TASK_DISPATCH_HANDLER(mock, { action: "update", taskId: "uuid", subtaskId: "sub-uuid", ...fields });
 
       expect(raw.isError, `${name} example: ${example}`).toBeUndefined();
@@ -351,7 +352,7 @@ describe("update dispatch — completion forwarding (synthetic no-write client)"
 
   it("other task-update fields still update the task, never the subtask", async () => {
     const mock = createMockClient();
-    mock.updateTask.mockResolvedValue({ task: { id: "task-1", title: "Renamed" } });
+    mock.updateTask.mockResolvedValue({ task: makeTask({ id: "task-1", title: "Renamed" }) });
 
     const raw = await TASK_DISPATCH_HANDLER(mock, {
       action: "update",

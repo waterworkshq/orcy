@@ -160,8 +160,9 @@ describe("taskPublishClone — attemptKey handling", () => {
       targetMissionId: TARGET_MISSION_ID,
     });
 
-    expect(typeof result.attemptKey).toBe("string");
-    expect(result.attemptKey.length).toBeGreaterThan(0);
+    const attemptKey = result.attemptKey;
+    if (typeof attemptKey !== "string") throw new Error("expected a string attemptKey");
+    expect(attemptKey.length).toBeGreaterThan(0);
     expect(result.attemptKey).toMatch(
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
     );

@@ -27,7 +27,7 @@ describe('adminCreateScheduledTask', () => {
       name: 'New Schedule',
       scheduleType: 'cron' as const,
       cronExpression: '0 * * * *',
-      featureTitle: 'Weekly Review',
+      missionTitle: 'Weekly Review',
     };
     const result = await adminCreateScheduledTask(mockClient, input);
     expect(mockClient.createScheduledTask).toHaveBeenCalledWith('board-1', input);

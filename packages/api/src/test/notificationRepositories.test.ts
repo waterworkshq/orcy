@@ -421,10 +421,12 @@ describe("notificationDelivery repository", () => {
       recipientId: "user-2",
     });
 
-    const { total: t1 } = deliveryRepo.getActiveInbox(habitat.id, "human", "user-1");
-    const { total: t2 } = deliveryRepo.getActiveInbox(habitat.id, "human", "user-2");
+    const { deliveries: d1, total: t1 } = deliveryRepo.getActiveInbox(habitat.id, "human", "user-1");
+    const { deliveries: d2, total: t2 } = deliveryRepo.getActiveInbox(habitat.id, "human", "user-2");
     expect(t1).toBe(1);
+    expect(d1[0].recipientId).toBe("user-1");
     expect(t2).toBe(1);
+    expect(d2[0].recipientId).toBe("user-2");
   });
 });
 
