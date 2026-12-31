@@ -78,7 +78,8 @@ describe("MCP action admission over stdio", () => {
     expect(requests).toHaveLength(before);
   });
 
-  it.each([undefined, null, 12, false, [], ["list"], {}, { toString: "list" }, { constructor: "list" }])(
+  const malformedActions: unknown[] = [undefined, null, 12, false, [], ["list"], {}, { toString: "list" }, { constructor: "list" }];
+  it.each(malformedActions.map((action) => [action]))(
     "rejects malformed or missing action %# without coercion or reflecting its contents",
     async (action) => {
       const before = requests.length;

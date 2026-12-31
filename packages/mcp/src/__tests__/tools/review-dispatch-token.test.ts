@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { REVIEW_DISPATCH_HANDLER, REVIEW_DISPATCH_TOOL } from "../../tools/review-dispatch.js";
 import { createMockClient } from "../__fixtures__/mock-client.js";
+import { makeReviewRule, makeTaskReviewer } from "../../test/builders.js";
 import { KanbanApiClient } from "../../api.js";
 
 describe("orcy_review reviewerType boundary", () => {
@@ -12,7 +13,7 @@ describe("orcy_review reviewerType boundary", () => {
 
   it.each([undefined, "human", "agent"])("forwards reviewerType %s with the legacy default and CAS token", async (reviewerType) => {
     const client = createMockClient();
-    client.addTaskReviewer.mockResolvedValue({ reviewer: { id: "reviewer-row" } });
+    client.addTaskReviewer.mockResolvedValue({ reviewer: makeTaskReviewer() });
     const result = await REVIEW_DISPATCH_HANDLER(client, {
       action: "add_reviewer",
       taskId: "task-1",
@@ -194,7 +195,7 @@ describe("orcy_review expectedVersion integer boundary", () => {
 
   it("accepts a positive integer expectedVersion and passes it through", async () => {
     const client = createMockClient();
-    client.updateReviewRule.mockResolvedValue({ reviewRule: { id: "rule-1" } });
+    client.updateReviewRule.mockResolvedValue({ reviewRule: makeReviewRule() });
     const raw = await REVIEW_DISPATCH_HANDLER(client, {
       action: "update_rule",
       ruleId: "rule-1",

@@ -19,6 +19,12 @@ import {
 } from "../../tools/task-lifecycle.js";
 import { BOARD_UPDATE_TASK_TOOL, habitatUpdateTask } from "../../tools/task-crud.js";
 import { createMockClient } from "../__fixtures__/mock-client.js";
+import {
+  makeCompleteResponse,
+  makeReleaseResponse,
+  makeSubmitResponse,
+  makeTask,
+} from "../../test/builders.js";
 
 const TOKEN = "epoch-token-123";
 
@@ -51,7 +57,7 @@ describe("epoch guard — tool schemas", () => {
 describe("epoch guard — lifecycle tool handlers thread the token", () => {
   it("board_start_task passes executionToken to client.startTask", async () => {
     const client = createMockClient();
-    client.startTask.mockResolvedValue({ task: { id: "t1" } });
+    client.startTask.mockResolvedValue({ task: makeTask({ id: "t1" }) });
     client.getAgentById = client.getAgentById ?? (() => Promise.resolve(null));
     await habitatStartTask(client as never, { taskId: "t1", executionToken: TOKEN });
     expect(client.startTask).toHaveBeenCalledWith("t1", TOKEN);
@@ -59,7 +65,7 @@ describe("epoch guard — lifecycle tool handlers thread the token", () => {
 
   it("board_submit_task passes executionToken to client.submitTask", async () => {
     const client = createMockClient();
-    client.submitTask.mockResolvedValue({ success: true });
+    client.submitTask.mockResolvedValue(makeSubmitResponse());
     await habitatSubmitTask(client as never, {
       taskId: "t1",
       result: "r",
@@ -70,14 +76,14 @@ describe("epoch guard — lifecycle tool handlers thread the token", () => {
 
   it("board_release_task passes executionToken to client.releaseTask", async () => {
     const client = createMockClient();
-    client.releaseTask.mockResolvedValue({ success: true });
+    client.releaseTask.mockResolvedValue(makeReleaseResponse());
     await habitatReleaseTask(client as never, { taskId: "t1", reason: "r", executionToken: TOKEN });
     expect(client.releaseTask).toHaveBeenCalledWith("t1", "r", TOKEN);
   });
 
   it("board_fail_task passes executionToken to client.failTask", async () => {
     const client = createMockClient();
-    client.failTask.mockResolvedValue({ task: { id: "t1" } });
+    client.failTask.mockResolvedValue({ task: makeTask({ id: "t1" }) });
     client.getAgentById = client.getAgentById ?? (() => Promise.resolve(null));
     await habitatFailTask(client as never, {
       taskId: "t1",
@@ -103,7 +109,7 @@ describe("epoch guard — lifecycle tool handlers thread the token", () => {
 describe("epoch guard — task-crud alias (board_update_task) threads the token", () => {
   it("status=in_progress threads executionToken into client.startTask", async () => {
     const client = createMockClient();
-    client.startTask.mockResolvedValue({ task: { id: "t1" } });
+    client.startTask.mockResolvedValue({ task: makeTask({ id: "t1" }) });
     client.getAgentById = client.getAgentById ?? (() => Promise.resolve(null));
     await habitatUpdateTask(client as never, {
       taskId: "t1",
@@ -115,7 +121,7 @@ describe("epoch guard — task-crud alias (board_update_task) threads the token"
 
   it("status=submitted threads executionToken into client.submitTask", async () => {
     const client = createMockClient();
-    client.submitTask.mockResolvedValue({ success: true });
+    client.submitTask.mockResolvedValue(makeSubmitResponse());
     await habitatUpdateTask(client as never, {
       taskId: "t1",
       status: "submitted",
@@ -127,7 +133,7 @@ describe("epoch guard — task-crud alias (board_update_task) threads the token"
 
   it("status=failed threads executionToken into client.failTask", async () => {
     const client = createMockClient();
-    client.failTask.mockResolvedValue({ task: { id: "t1" } });
+    client.failTask.mockResolvedValue({ task: makeTask({ id: "t1" }) });
     client.getAgentById = client.getAgentById ?? (() => Promise.resolve(null));
     await habitatUpdateTask(client as never, {
       taskId: "t1",
@@ -140,8 +146,8 @@ describe("epoch guard — task-crud alias (board_update_task) threads the token"
 
   it("status=approved / done review branches do NOT touch the token (out of agent scope)", async () => {
     const client = createMockClient();
-    client.approveTask.mockResolvedValue({ task: { id: "t1" } });
-    client.completeTask.mockResolvedValue({ success: true });
+    client.approveTask.mockResolvedValue({ task: makeTask({ id: "t1" }) });
+    client.completeTask.mockResolvedValue(makeCompleteResponse());
     client.getAgentById = client.getAgentById ?? (() => Promise.resolve(null));
     await habitatUpdateTask(client as never, { taskId: "t1", status: "approved" });
     await habitatUpdateTask(client as never, { taskId: "t1", status: "done" });

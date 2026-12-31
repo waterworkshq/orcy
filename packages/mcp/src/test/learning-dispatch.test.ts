@@ -97,7 +97,7 @@ describe("orcy_learning dispatch — required params", () => {
 
 describe("orcy_learning dispatch — wire→backend mapping", () => {
   it("maps wire params to client.listAcceptedFindings with correct names", async () => {
-    const listSpy = vi.fn(async () => ({ findings: [] }));
+    const listSpy = vi.fn<KanbanApiClient["listAcceptedFindings"]>(async () => ({ findings: [] }));
     const client = createMockClient({ listAcceptedFindings: listSpy });
 
     await learningListAccepted(client, {
@@ -122,7 +122,7 @@ describe("orcy_learning dispatch — wire→backend mapping", () => {
   });
 
   it("maps wire params to client.getAcceptedFinding with correct names", async () => {
-    const getSpy = vi.fn(async () => ({ finding: { id: "f1" } }));
+    const getSpy = vi.fn<KanbanApiClient["getAcceptedFinding"]>(async () => ({ finding: { id: "f1" } }));
     const client = createMockClient({ getAcceptedFinding: getSpy });
 
     await learningGetFinding(client, {
@@ -135,7 +135,7 @@ describe("orcy_learning dispatch — wire→backend mapping", () => {
   });
 
   it("does NOT rest-spread wire params (no domain leakage to client)", async () => {
-    const listSpy = vi.fn(async () => ({ findings: [] }));
+    const listSpy = vi.fn<KanbanApiClient["listAcceptedFindings"]>(async () => ({ findings: [] }));
     const client = createMockClient({ listAcceptedFindings: listSpy });
 
     await learningListAccepted(client, {
@@ -146,7 +146,7 @@ describe("orcy_learning dispatch — wire→backend mapping", () => {
     } as Record<string, unknown>);
 
     const callArgs = listSpy.mock.calls[0];
-    const filters = callArgs?.[2] as Record<string, unknown> | undefined;
+    const filters = callArgs?.[2];
     expect(filters?.domain).toBeUndefined();
   });
 });
@@ -157,7 +157,7 @@ describe("orcy_learning dispatch — wire→backend mapping", () => {
 
 describe("orcy_learning dispatch — limit/char caps (gate 5)", () => {
   it("clamps limit to hard cap of 25", async () => {
-    const listSpy = vi.fn(async () => ({ findings: [] }));
+    const listSpy = vi.fn<KanbanApiClient["listAcceptedFindings"]>(async () => ({ findings: [] }));
     const client = createMockClient({ listAcceptedFindings: listSpy });
 
     await learningListAccepted(client, {
@@ -166,12 +166,12 @@ describe("orcy_learning dispatch — limit/char caps (gate 5)", () => {
       limit: 100,
     });
 
-    const filters = listSpy.mock.calls[0]?.[2] as { limit: number };
-    expect(filters.limit).toBe(25);
+    const filters = listSpy.mock.calls[0]?.[2];
+    expect(filters?.limit).toBe(25);
   });
 
   it("defaults limit to 10 when not specified", async () => {
-    const listSpy = vi.fn(async () => ({ findings: [] }));
+    const listSpy = vi.fn<KanbanApiClient["listAcceptedFindings"]>(async () => ({ findings: [] }));
     const client = createMockClient({ listAcceptedFindings: listSpy });
 
     await learningListAccepted(client, {
@@ -179,12 +179,12 @@ describe("orcy_learning dispatch — limit/char caps (gate 5)", () => {
       taskId: "task-1",
     });
 
-    const filters = listSpy.mock.calls[0]?.[2] as { limit: number };
-    expect(filters.limit).toBe(10);
+    const filters = listSpy.mock.calls[0]?.[2];
+    expect(filters?.limit).toBe(10);
   });
 
   it("clamps invalid limit to default", async () => {
-    const listSpy = vi.fn(async () => ({ findings: [] }));
+    const listSpy = vi.fn<KanbanApiClient["listAcceptedFindings"]>(async () => ({ findings: [] }));
     const client = createMockClient({ listAcceptedFindings: listSpy });
 
     await learningListAccepted(client, {
@@ -193,12 +193,12 @@ describe("orcy_learning dispatch — limit/char caps (gate 5)", () => {
       limit: -5,
     });
 
-    const filters = listSpy.mock.calls[0]?.[2] as { limit: number };
-    expect(filters.limit).toBe(10);
+    const filters = listSpy.mock.calls[0]?.[2];
+    expect(filters?.limit).toBe(10);
   });
 
   it("passes maxChars through to client (server applies budget)", async () => {
-    const listSpy = vi.fn(async () => ({ findings: [] }));
+    const listSpy = vi.fn<KanbanApiClient["listAcceptedFindings"]>(async () => ({ findings: [] }));
     const client = createMockClient({ listAcceptedFindings: listSpy });
 
     await learningListAccepted(client, {
@@ -207,8 +207,8 @@ describe("orcy_learning dispatch — limit/char caps (gate 5)", () => {
       maxChars: 500,
     });
 
-    const filters = listSpy.mock.calls[0]?.[2] as { maxChars: number };
-    expect(filters.maxChars).toBe(500);
+    const filters = listSpy.mock.calls[0]?.[2];
+    expect(filters?.maxChars).toBe(500);
   });
 });
 
@@ -235,7 +235,7 @@ describe("orcy_learning dispatch — production dispatch handler (gate 8)", () =
         lastSeenAt: "2026-01-02T00:00:00.000Z",
       },
     ];
-    const listSpy = vi.fn(async () => ({ findings: mockFindings }));
+    const listSpy = vi.fn<KanbanApiClient["listAcceptedFindings"]>(async () => ({ findings: mockFindings }));
     const client = createMockClient({ listAcceptedFindings: listSpy });
 
     const result = await LEARNING_DISPATCH_HANDLER(client, {
@@ -273,7 +273,7 @@ describe("orcy_learning dispatch — production dispatch handler (gate 8)", () =
       firstSeenAt: "2026-01-01T00:00:00.000Z",
       lastSeenAt: "2026-01-02T00:00:00.000Z",
     };
-    const getSpy = vi.fn(async () => ({ finding: mockFinding }));
+    const getSpy = vi.fn<KanbanApiClient["getAcceptedFinding"]>(async () => ({ finding: mockFinding }));
     const client = createMockClient({ getAcceptedFinding: getSpy });
 
     const result = await LEARNING_DISPATCH_HANDLER(client, {
@@ -293,7 +293,7 @@ describe("orcy_learning dispatch — production dispatch handler (gate 8)", () =
   });
 
   it("returns error result when get API throws (denial collapses to error)", async () => {
-    const getSpy = vi.fn(async () => {
+    const getSpy = vi.fn<KanbanApiClient["getAcceptedFinding"]>(async () => {
       throw new Error("API 404: Finding not found");
     });
     const client = createMockClient({ getAcceptedFinding: getSpy });

@@ -9,7 +9,6 @@ import { createHabitat } from "../../../api/src/repositories/habitat.js";
 import { createInsight } from "../../../api/src/repositories/insight.js";
 import { createMission } from "../../../api/src/repositories/mission.js";
 import { KanbanApiClient } from "../api.js";
-import type { InsightClient } from "../api/interfaces.js";
 import { composeMissionContext } from "../services/mission-context.js";
 
 afterEach(async () => {
@@ -52,7 +51,7 @@ it("gets the Insights items and total from Fastify through the MCP client", asyn
       });
     });
 
-    const client: InsightClient = new KanbanApiClient("http://insights.test");
+    const client = new KanbanApiClient("http://insights.test");
     const page = await client.getInsights(habitat.id, { signalType: "finding", isActive: true, limit: 1 });
     expect(page.items).toHaveLength(1);
     expect([first.id, second.id]).toContain(page.items[0].id);
@@ -75,7 +74,7 @@ it("gets the Insights items and total from Fastify through the MCP client", asyn
       { mission: client, pulse: client, insight: client, skill: client },
       mission.id,
     );
-    expect(context.projectInsights.map((insight) => insight.id)).toEqual(["m-5", "m-4", "m-3", "m-2", "m-1"]);
+    expect(context.projectInsights?.map((insight) => insight.id)).toEqual(["m-5", "m-4", "m-3", "m-2", "m-1"]);
   } finally {
     await app.close();
   }
