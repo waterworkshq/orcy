@@ -1,23 +1,26 @@
-import type { TaskEvent, EventAction, ActorType } from '../../models/index.js';
+import type { TaskEvent } from '../../models/index.js';
 
 function generateId(): string {
   return crypto.randomUUID();
 }
 
+/**
+ * In-memory TaskEvent struct builder (no DB insert; placeholder FK ids are not valid DB rows).
+ */
 export function makeTaskEvent(overrides: Partial<TaskEvent> = {}): TaskEvent {
   const id = overrides.id ?? generateId();
-  return {
+  const defaults: TaskEvent = {
     id,
     taskId: 'task-1',
-    actorType: 'system' as ActorType,
+    actorType: 'system',
     actorId: 'system',
-    action: 'created' as EventAction,
+    action: 'created',
     fromColumnId: null,
     toColumnId: null,
     fromStatus: null,
     toStatus: null,
     metadata: {},
     timestamp: new Date().toISOString(),
-    ...overrides,
-  } as TaskEvent;
+  };
+  return { ...defaults, ...overrides };
 }

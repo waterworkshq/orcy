@@ -42,6 +42,7 @@ describe('factories', () => {
       expect(task.estimationAccuracy).toBeNull();
       expect(task.createdAt).toBeDefined();
       expect(task.updatedAt).toBeDefined();
+      expect(task).toHaveProperty('lastActivityAt', null);
     });
 
     it('overrides work for each field', () => {
@@ -53,6 +54,7 @@ describe('factories', () => {
         assignedAgentId: 'agent-1',
         requiredCapabilities: ['typescript'],
         rejectedCount: 2,
+        lastActivityAt: '2026-01-02T03:04:05.000Z',
         version: 5,
       });
       expect(task.id).toBe('custom-id');
@@ -62,6 +64,7 @@ describe('factories', () => {
       expect(task.assignedAgentId).toBe('agent-1');
       expect(task.requiredCapabilities).toEqual(['typescript']);
       expect(task.rejectedCount).toBe(2);
+      expect(task.lastActivityAt).toBe('2026-01-02T03:04:05.000Z');
       expect(task.version).toBe(5);
     });
   });
@@ -74,6 +77,11 @@ describe('factories', () => {
       expect(mission.title).toBe('Test Mission');
       expect(mission.status).toBe('not_started');
       expect(mission.isArchived).toBe(false);
+      expect(mission).toHaveProperty('sprintId', null);
+      expect(mission).toHaveProperty('releaseGateType', null);
+      expect(mission).toHaveProperty('releaseGateVersion', null);
+      expect(mission).toHaveProperty('releaseDeadlineType', null);
+      expect(mission).toHaveProperty('releaseDeadlineVersion', null);
     });
 
     it('overrides work', () => {
@@ -92,12 +100,24 @@ describe('factories', () => {
       expect(habitat.teamId).toBeNull();
       expect(habitat.createdAt).toBeDefined();
       expect(habitat.updatedAt).toBeDefined();
+      expect(habitat).toHaveProperty('automationSettings', null);
+      expect(habitat).toHaveProperty('remoteGovernanceSettings', null);
+      expect(habitat).toHaveProperty('wikiSettings', null);
+      expect(habitat).toHaveProperty('triageSettings', null);
+      expect(habitat).toHaveProperty('releaseSettings', null);
+      expect(habitat).toHaveProperty('roadmapSettings', null);
+      expect(habitat).toHaveProperty('lifecycleSettings', null);
     });
 
     it('overrides work', () => {
-      const habitat = makeHabitat({ name: 'Custom Habitat', teamId: 'team-1' });
+      const habitat = makeHabitat({
+        name: 'Custom Habitat',
+        teamId: 'team-1',
+        automationSettings: { executeActions: true },
+      });
       expect(habitat.name).toBe('Custom Habitat');
       expect(habitat.teamId).toBe('team-1');
+      expect(habitat.automationSettings).toEqual({ executeActions: true });
     });
   });
 

@@ -1,23 +1,26 @@
-import type { Task, TaskPriority, TaskStatus } from '../../models/index.js';
+import type { Task } from '../../models/index.js';
 
 function generateId(): string {
   return crypto.randomUUID();
 }
 
+/**
+ * In-memory Task struct builder (no DB insert; placeholder FK ids are not valid DB rows).
+ */
 export function makeTask(overrides: Partial<Task> = {}): Task {
   const id = overrides.id ?? generateId();
   const now = new Date().toISOString();
-  return {
+  const defaults: Task = {
     id,
     missionId: 'mission-1',
     title: 'Test task',
     description: 'A test task description',
-    priority: 'medium' as TaskPriority,
+    priority: 'medium',
     assignedAgentId: null,
     delegatedToAgentId: null,
     requiredDomain: null,
     requiredCapabilities: [],
-    status: 'pending' as TaskStatus,
+    status: 'pending',
     claimedAt: null,
     startedAt: null,
     submittedAt: null,
@@ -30,6 +33,7 @@ export function makeTask(overrides: Partial<Task> = {}): Task {
     createdBy: 'test',
     createdAt: now,
     updatedAt: now,
+    lastActivityAt: null,
     version: 1,
     estimatedMinutes: null,
     retryPolicy: null,
@@ -40,6 +44,6 @@ export function makeTask(overrides: Partial<Task> = {}): Task {
     leadTimeMinutes: null,
     estimationAccuracy: null,
     labels: [],
-    ...overrides,
-  } as Task;
+  };
+  return { ...defaults, ...overrides };
 }

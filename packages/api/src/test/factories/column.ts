@@ -4,9 +4,12 @@ function generateId(): string {
   return crypto.randomUUID();
 }
 
+/**
+ * In-memory Column struct builder (no DB insert; placeholder FK ids are not valid DB rows).
+ */
 export function makeColumn(overrides: Partial<Column> = {}): Column {
   const id = overrides.id ?? generateId();
-  return {
+  const defaults: Column = {
     id,
     habitatId: 'habitat-1',
     name: 'Test Column',
@@ -16,6 +19,6 @@ export function makeColumn(overrides: Partial<Column> = {}): Column {
     requiresClaim: false,
     nextColumnId: null,
     isTerminal: false,
-    ...overrides,
-  } as Column;
+  };
+  return { ...defaults, ...overrides };
 }
