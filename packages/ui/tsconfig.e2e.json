@@ -3,6 +3,7 @@
   "compilerOptions": {
     "noEmit": true,
     "rootDir": ".",
+    "lib": ["ES2025", "DOM", "DOM.Iterable"],
     "allowImportingTsExtensions": true
   },
   "include": [
@@ -16,6 +17,9 @@
     "vite.e2e.seeded.config.ts",
     "vitest.safety.config.ts",
     "e2e/runtime/*",
+    "e2e/visual/*.ts",
+    "e2e/visual/fixtures/*.ts",
+    "e2e/visual/fixtures/*.tsx",
     "e2e/board-ux.spec.ts",
     "e2e/extraction-ux.spec.ts",
     "e2e/habitat.spec.ts",
