@@ -47,7 +47,7 @@ try {
   const journalPath = join(installed, "drizzle", "meta", "_journal.json");
   const fullJournal = JSON.parse(readFileSync(journalPath, "utf-8"));
   const indexWatermark = fullJournal.entries.find(entry => entry.tag === "0085_notification_monitor_query_indexes");
-  if (mode === "post-push-before-indexes" || mode === "upgrade-indexes") {
+  if (mode === "upgrade-indexes") {
     if (!indexWatermark) throw new Error("Missing index migration watermark in fixture journal");
     // An install from before the index migration also predates every later
     // journal entry — strip the whole tail (any count), not just 0085.

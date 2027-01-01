@@ -32,13 +32,14 @@ const LISTENING = "Server listening at ";
  */
 const PIPES_GRACE_MS = 100;
 
-/** Resolves when `promise` settles or `ms` passes, whichever comes first. Never rejects, and leaves no timer behind. */
-function within<T>(promise: Promise<T>, ms: number): Promise<void> {
-  return new Promise<void>((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    const done = () => { clearTimeout(timer); resolve(); };
-    promise.then(done, done);
-  });
+/** Resolves when `child` emits `close` or `ms` passes, whichever comes first. Leaves no listener or timer behind. */
+function withinClose(child: ChildProcess, ms: number): Promise<void> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ms);
+  return once(child, "close", { signal: controller.signal }).then(
+    () => { clearTimeout(timer); },
+    () => { clearTimeout(timer); },
+  );
 }
 
 /** How one child ended and what it printed. */
@@ -62,7 +63,9 @@ export interface CliWireServer {
   /**
    * Runs `command` once. `env` is merged over a minimal `PATH`, `HOME` and
    * `ORCY_API_URL`; `timeout` `SIGTERM`s the child; `stdin` is written and
-   * closed; `onStderr` receives its output so far.
+   * closed; `onStderr` receives its output so far; `onExit` receives the
+   * child's exit code and signal when the process exits, before inherited
+   * pipes necessarily close.
    */
   run(command: string, args: readonly string[], options: {
     cwd: string;
@@ -70,6 +73,7 @@ export interface CliWireServer {
     timeout?: number;
     stdin?: string;
     onStderr?: (output: string) => void;
+    onExit?: (code: number | null, signal: NodeJS.Signals | null) => void;
   }): Promise<WireChild>;
   /**
    * Ends children still running and waits for each to exit, removes `home`,
@@ -100,19 +104,22 @@ export async function startCliWireServer(
     for (const [child, ended] of running) {
       // `close()` ended this child; a caller that is not awaiting it must not see an unhandled rejection.
       ended.catch(() => {});
-      // A child that ignores `SIGTERM` is killed five seconds later.
-      const kill = setTimeout(() => child.kill("SIGKILL"), 5_000);
+      // A child that failed to spawn never ran: `run()` reports that, and there is nothing to wait for.
+      if (child.pid === undefined) continue;
       try {
-        child.kill();
-        // A child that failed to spawn never ran: `run()` reports that, and there is nothing to wait for.
-        if (child.pid !== undefined) {
-          if (child.exitCode === null && child.signalCode === null) await once(child, "exit");
-          await within(once(child, "close"), PIPES_GRACE_MS);
+        if (child.exitCode === null && child.signalCode === null) {
+          // A child that ignores `SIGTERM` is killed five seconds later.
+          const kill = setTimeout(() => child.kill("SIGKILL"), 5_000);
+          try {
+            child.kill();
+            if (child.exitCode === null && child.signalCode === null) await once(child, "exit");
+          } finally {
+            clearTimeout(kill);
+          }
         }
+        await withinClose(child, PIPES_GRACE_MS);
       } catch (error) {
         firstError ??= error;
-      } finally {
-        clearTimeout(kill);
       }
     }
     // The app is released even when `home` cannot be removed: one route-test app per file.
@@ -147,7 +154,7 @@ export async function startCliWireServer(
       app: handle.app,
       baseUrl: address,
       home,
-      run(command, args, { cwd, env, timeout, stdin, onStderr }) {
+      run(command, args, { cwd, env, timeout, stdin, onStderr, onExit }) {
         const { promise, resolve, reject } = Promise.withResolvers<WireChild>();
         const child = execFile(
           command,
@@ -161,6 +168,7 @@ export async function startCliWireServer(
           },
         );
         running.set(child, promise);
+        if (onExit) child.once("exit", onExit);
         if (onStderr) {
           let output = "";
           child.stderr?.on("data", (chunk: Buffer) => onStderr(output += chunk.toString()));

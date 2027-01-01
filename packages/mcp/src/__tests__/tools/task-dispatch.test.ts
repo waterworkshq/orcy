@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
+import { makeTask, toolProperties } from "../../test/builders.js";
 import * as taskLifecycle from "../../tools/task-lifecycle.js";
 import * as taskCrud from "../../tools/task-crud.js";
 import * as taskDetail from "../../tools/task-detail.js";
@@ -17,7 +18,7 @@ describe("TASK_DISPATCH_TOOL", () => {
   // (task-firewall.test.ts); here we only assert the derived set matches the
   // handler map, so the action list has a single source (`defineActions`).
   it("includes every action in the enum (derived from TASK_ACTIONS)", () => {
-    const actionProp = TASK_DISPATCH_TOOL.inputSchema.properties.action as {
+    const actionProp = toolProperties(TASK_DISPATCH_TOOL).action as {
       enum?: string[];
     };
     expect(actionProp.enum).toHaveLength(43);
@@ -25,7 +26,7 @@ describe("TASK_DISPATCH_TOOL", () => {
   });
 
   it("advertises limit, habitatId, and status only for supported actions", () => {
-    const props = TASK_DISPATCH_TOOL.inputSchema.properties as Record<string, { description?: string }>;
+    const props = toolProperties(TASK_DISPATCH_TOOL) as Record<string, { description?: string }>;
     expect(props.limit.description).toMatch(/\(action=get-events, action=get-comments\)$/);
     expect(props.habitatId.description).toMatch(/\(action=batch-assign, action=batch-set-priority, action=batch-delete\)$/);
     expect(props.status.description).toMatch(/action=update[;)]/);
@@ -377,11 +378,13 @@ describe("TASK_ACTIONS", () => {
   });
 
   it.each([
-    { action: "list-in-mission", args: { missionId: MISSION_ID, limit: 1 }, method: "listTasksInMission" as const, reply: { tasks: [{ id: "t-1" }, { id: "t-2" }], total: 2 }, expectedCall: [MISSION_ID] },
-    { action: "get-comments", args: { taskId: "t-1", limit: 1, offset: 2 }, method: "getTaskComments" as const, reply: { comments: [], total: 0 }, expectedCall: ["t-1", { limit: 1, offset: 2 }] },
-  ])("dispatch $action paging contract", async ({ action, args, method, reply, expectedCall }) => {
+    { action: "list-in-mission", args: { missionId: MISSION_ID, limit: 1 }, method: "listTasksInMission" as const, expectedCall: [MISSION_ID],
+      mock: (client: ReturnType<typeof createMockClient>) => client.listTasksInMission.mockResolvedValue({ tasks: [makeTask({ id: "t-1" }), makeTask({ id: "t-2" })], total: 2 }) },
+    { action: "get-comments", args: { taskId: "t-1", limit: 1, offset: 2 }, method: "getTaskComments" as const, expectedCall: ["t-1", { limit: 1, offset: 2 }],
+      mock: (client: ReturnType<typeof createMockClient>) => client.getTaskComments.mockResolvedValue({ comments: [], total: 0 }) },
+  ])("dispatch $action paging contract", async ({ action, args, method, expectedCall, mock }) => {
     const client = createMockClient();
-    vi.mocked(client[method]).mockResolvedValue(reply as never);
+    mock(client);
     const raw = await TASK_DISPATCH_HANDLER(client, { action, ...args });
     expect(raw.isError).toBeUndefined();
     expect(client[method]).toHaveBeenCalledWith(...expectedCall);

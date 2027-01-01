@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { toolProperties } from "../../test/builders.js";
 import * as worktree from '../../tools/worktree.js';
 import { WORKTREE_DISPATCH_TOOL, WORKTREE_ACTIONS } from '../../tools/worktree-dispatch.js';
 
@@ -8,7 +9,7 @@ describe('WORKTREE_DISPATCH_TOOL', () => {
   });
 
   it('includes get-worktree action in the enum', () => {
-    const actionProp = WORKTREE_DISPATCH_TOOL.inputSchema.properties.action as {
+    const actionProp = toolProperties(WORKTREE_DISPATCH_TOOL).action as {
       enum?: string[];
     };
     expect(actionProp.enum).toEqual(['get-worktree']);

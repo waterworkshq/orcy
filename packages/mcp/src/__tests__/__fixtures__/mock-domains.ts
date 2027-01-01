@@ -1,4 +1,4 @@
-import { vi } from "vitest";
+import { vi, type MockedObject } from "vitest";
 import type {
   TaskClient,
   MissionClient,
@@ -26,7 +26,7 @@ import type {
   WikiClient,
 } from "../../api/interfaces.js";
 
-function mockAll<T>(): T {
+function mockAll<T>(): MockedObject<T> {
   const cache = new Map<string | symbol, ReturnType<typeof vi.fn>>();
   return new Proxy(
     {},
@@ -41,101 +41,101 @@ function mockAll<T>(): T {
         return fn;
       },
     },
-  ) as T;
+  ) as MockedObject<T>;
 }
 
-export function createMockTaskClient(): TaskClient {
+export function createMockTaskClient(): MockedObject<TaskClient> {
   return mockAll<TaskClient>();
 }
 
-export function createMockMissionClient(): MissionClient {
+export function createMockMissionClient(): MockedObject<MissionClient> {
   return mockAll<MissionClient>();
 }
 
-export function createMockHabitatClient(): HabitatClient {
+export function createMockHabitatClient(): MockedObject<HabitatClient> {
   return mockAll<HabitatClient>();
 }
 
-export function createMockPulseClient(): PulseClient {
+export function createMockPulseClient(): MockedObject<PulseClient> {
   return mockAll<PulseClient>();
 }
 
-export function createMockCodeEvidenceClient(): CodeEvidenceClient {
+export function createMockCodeEvidenceClient(): MockedObject<CodeEvidenceClient> {
   return mockAll<CodeEvidenceClient>();
 }
 
-export function createMockSkillClient(): SkillClient {
+export function createMockSkillClient(): MockedObject<SkillClient> {
   return mockAll<SkillClient>();
 }
 
-export function createMockAgentClient(): AgentClient {
+export function createMockAgentClient(): MockedObject<AgentClient> {
   return mockAll<AgentClient>();
 }
 
-export function createMockSprintClient(): SprintClient {
+export function createMockSprintClient(): MockedObject<SprintClient> {
   return mockAll<SprintClient>();
 }
 
-export function createMockScheduledTaskClient(): ScheduledTaskClient {
+export function createMockScheduledTaskClient(): MockedObject<ScheduledTaskClient> {
   return mockAll<ScheduledTaskClient>();
 }
 
-export function createMockReviewClient(): ReviewClient {
+export function createMockReviewClient(): MockedObject<ReviewClient> {
   return mockAll<ReviewClient>();
 }
 
-export function createMockEffortClient(): EffortClient {
+export function createMockEffortClient(): MockedObject<EffortClient> {
   return mockAll<EffortClient>();
 }
 
-export function createMockMessageClient(): MessageClient {
+export function createMockMessageClient(): MockedObject<MessageClient> {
   return mockAll<MessageClient>();
 }
 
-export function createMockCommentClient(): CommentClient {
+export function createMockCommentClient(): MockedObject<CommentClient> {
   return mockAll<CommentClient>();
 }
 
-export function createMockAuditClient(): AuditClient {
+export function createMockAuditClient(): MockedObject<AuditClient> {
   return mockAll<AuditClient>();
 }
 
-export function createMockInsightClient(): InsightClient {
+export function createMockInsightClient(): MockedObject<InsightClient> {
   return mockAll<InsightClient>();
 }
 
-export function createMockQualityClient(): QualityClient {
+export function createMockQualityClient(): MockedObject<QualityClient> {
   return mockAll<QualityClient>();
 }
 
-export function createMockDependencyClient(): DependencyClient {
+export function createMockDependencyClient(): MockedObject<DependencyClient> {
   return mockAll<DependencyClient>();
 }
 
-export function createMockHealthClient(): HealthClient {
+export function createMockHealthClient(): MockedObject<HealthClient> {
   return mockAll<HealthClient>();
 }
 
-export function createMockDashboardClient(): DashboardClient {
+export function createMockDashboardClient(): MockedObject<DashboardClient> {
   return mockAll<DashboardClient>();
 }
 
-export function createMockWebhookClient(): WebhookClient {
+export function createMockWebhookClient(): MockedObject<WebhookClient> {
   return mockAll<WebhookClient>();
 }
 
-export function createMockTemplateClient(): TemplateClient {
+export function createMockTemplateClient(): MockedObject<TemplateClient> {
   return mockAll<TemplateClient>();
 }
 
-export function createMockTimeTrackingClient(): TimeTrackingClient {
+export function createMockTimeTrackingClient(): MockedObject<TimeTrackingClient> {
   return mockAll<TimeTrackingClient>();
 }
 
-export function createMockIntegrationClient(): IntegrationClient {
+export function createMockIntegrationClient(): MockedObject<IntegrationClient> {
   return mockAll<IntegrationClient>();
 }
 
-export function createMockWikiClient(): WikiClient {
+export function createMockWikiClient(): MockedObject<WikiClient> {
   return mockAll<WikiClient>();
 }

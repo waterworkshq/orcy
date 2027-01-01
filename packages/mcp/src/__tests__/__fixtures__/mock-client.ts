@@ -1,7 +1,7 @@
-import { vi } from "vitest";
+import { vi, type MockedObject } from "vitest";
 import type { KanbanApiClient } from "../../api.js";
 
-export function createMockClient() {
+export function createMockClient(): MockedObject<KanbanApiClient> {
   return {
     listMissions: vi.fn(),
     getMission: vi.fn(),
@@ -200,5 +200,5 @@ export function createMockClient() {
 
     getBaseUrl: vi.fn().mockReturnValue("http://localhost:3000"),
     withAuditToolContext: vi.fn(),
-  } as unknown as KanbanApiClient;
+  } as unknown as MockedObject<KanbanApiClient>;
 }
