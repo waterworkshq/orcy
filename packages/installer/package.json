@@ -23,7 +23,7 @@
   "dependencies": {
     "@clack/prompts": "^1.9.0",
     "@orcy/shared": "workspace:*",
-    "commander": "^13.1.0",
+    "commander": "^15.1.0",
     "smol-toml": "^1.9.1"
   },
   "devDependencies": {
