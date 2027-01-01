@@ -122,8 +122,10 @@ describe("HabitatPage Archived Button Removal", () => {
     });
 
     it("does not render ArchivedFeaturesPanel", () => {
-      const { container } = renderWithQC(<HabitatPage />);
-      expect(container.querySelector('[class*="ArchivedFeatures"]')).toBeNull();
+      renderWithQC(<HabitatPage />);
+      // ArchivedFeaturesPanel is an always-open Drawer, so an open dialog on mount
+      // is the remount signal. Query by role: no class name can pin this.
+      expect(screen.queryByRole("dialog")).toBeNull();
     });
   });
 });
