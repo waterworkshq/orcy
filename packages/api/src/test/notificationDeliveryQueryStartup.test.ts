@@ -27,7 +27,7 @@ interface StartupReport {
     upgradedRows: unknown[]; reopenedRows: unknown[];
   };
 }
-function runInstalled(mode: "post-push-before-indexes" | "dirty-additive-startup" | "upgrade-indexes"): StartupReport {
+function runInstalled(mode: "dirty-additive-startup" | "upgrade-indexes"): StartupReport {
   // Real copies are required: a symlink resolves back into the workspace and
   // would select its current journal instead of this installed-layout fixture.
   const installed = createInstalledApiLayout({ root: ownedDirectory }).packageDir;
@@ -48,16 +48,6 @@ function runInstalled(mode: "post-push-before-indexes" | "dirty-additive-startup
 }
 
 describe("notification query on real older production startup states", () => {
-  it("preserves the working post-push reader when the index migration is not in the installed journal", () => {
-    const report = runInstalled("post-push-before-indexes");
-    expect(report.indexes).toEqual([]);
-    expect(report.attemptColumns).toContain("destination_id");
-    expect(report.originalError, JSON.stringify(report)).toBeNull();
-    expect(report.originalRows?.map(row => row.id)).toEqual(["startup-z", "startup-a"]);
-    expect(report.currentError, JSON.stringify(report)).toBeNull();
-    expect(report.currentRows).toEqual(report.originalRows);
-  }, 60_000);
-
   it("records the inherited destination-column limit of an actually deferred dirty additive startup", () => {
     const report = runInstalled("dirty-additive-startup");
     expect(report.indexes).toEqual([]);
@@ -74,7 +64,9 @@ describe("notification query on real older production startup states", () => {
   it("installs the additive indexes on retained native history and reopens without ledger or row churn", () => {
     const report = runInstalled("upgrade-indexes");
     expect(report.indexes).toEqual([]);
+    expect(report.attemptColumns).toContain("destination_id");
     expect(report.originalError).toBeNull();
+    expect(report.originalRows?.map(row => row.id)).toEqual(["startup-z", "startup-a"]);
     expect(report.currentError).toBeNull();
     expect(report.currentRows).toEqual(report.originalRows);
     const upgrade = report.upgrade!;

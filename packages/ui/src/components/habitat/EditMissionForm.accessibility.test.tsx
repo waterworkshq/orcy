@@ -31,22 +31,81 @@ const baseMission = {
   progress: { total: 0, pending: 0, claimed: 0, inProgress: 0, submitted: 0, approved: 0, done: 0, failed: 0, rejected: 0, percentage: 0 },
 } as MissionWithProgress;
 
+type TipTapElement = HTMLElement & { editor?: { destroy(): void } };
+
+const renderedEditors = new Set<{ destroy(): void }>();
+let renderHandleIssue = false;
+
+function readEditorHandle(el: Element): { destroy(): void } | null {
+  const editor = (el as TipTapElement).editor;
+  return editor && typeof editor.destroy === "function" ? editor : null;
+}
+
 function renderForm(overrides: Partial<MissionWithProgress> = {}, onClose = vi.fn()) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
+  const view = render(
     <QueryClientProvider client={qc}>
       <EditMissionForm open onClose={onClose} mission={{ ...baseMission, ...overrides }} />
     </QueryClientProvider>,
   );
+  const nodes = view.container.querySelectorAll(".tiptap");
+  const editor = nodes.length === 1 ? readEditorHandle(nodes[0]) : null;
+  if (!editor || renderedEditors.has(editor)) renderHandleIssue = true;
+  else renderedEditors.add(editor);
+  return view;
 }
 
 describe("EditMissionForm visible labels as accessible names (#256)", () => {
   beforeEach(() => {
+    renderedEditors.clear();
+    renderHandleIssue = false;
     vi.clearAllMocks();
     mockMutateAsync.mockResolvedValue({});
     habitatMode.value = "release";
   });
-  afterEach(() => cleanup());
+  afterEach(() => {
+    // @tiptap/react defers destruction via a 1 ms setTimeout, which can outlive
+    // unmount and remove window listeners after jsdom teardown. Destroy the
+    // exact real editors captured at render synchronously here without altering
+    // RichTextEditor, and verify the live DOM matches those exact handles.
+    const nodes = Array.from(document.querySelectorAll(".tiptap"));
+    const liveEditors = new Set<{ destroy(): void }>();
+    let invalidLiveHandle = false;
+    for (const el of nodes) {
+      const editor = readEditorHandle(el);
+      if (!editor || liveEditors.has(editor)) invalidLiveHandle = true;
+      else liveEditors.add(editor);
+    }
+    const capturedCount = renderedEditors.size;
+    const mismatch =
+      renderHandleIssue ||
+      invalidLiveHandle ||
+      liveEditors.size !== capturedCount ||
+      [...renderedEditors].some((editor) => !liveEditors.has(editor));
+    const toDestroy = new Set([...renderedEditors, ...liveEditors]);
+    renderedEditors.clear();
+    renderHandleIssue = false;
+    let firstError: unknown;
+    try {
+      cleanup();
+    } catch (err) {
+      firstError = err;
+    } finally {
+      for (const editor of toDestroy) {
+        try {
+          editor.destroy();
+        } catch (err) {
+          firstError ??= err;
+        }
+      }
+    }
+    if (firstError !== undefined) throw firstError;
+    if (mismatch) {
+      throw new Error(
+        `TipTap teardown handle mismatch: captured ${capturedCount} rendered handle(s), found ${liveEditors.size} unique live handle(s) across ${nodes.length} .tiptap node(s)`,
+      );
+    }
+  });
 
   it("normal mode: standard fields and the real rich-text Description are named by their visible labels; release fields stay hidden", () => {
     habitatMode.value = "feature";
