@@ -23,9 +23,9 @@
     "@dnd-kit/sortable": "^10.0.0",
     "@dnd-kit/utilities": "^3.2.2",
     "@orcy/shared": "workspace:*",
-    "@tanstack/react-query": "^5.108.9",
-    "@tanstack/react-table": "^9.3.1",
-    "@tanstack/react-virtual": "^3.15.4",
+    "@tanstack/react-query": "^5.109.0",
+    "@tanstack/react-table": "^9.3.8",
+    "@tanstack/react-virtual": "^3.15.5",
     "@tiptap/extension-code-block-lowlight": "^3.35.3",
     "@tiptap/extension-link": "^3.35.3",
     "@tiptap/extension-placeholder": "^3.35.3",
@@ -37,7 +37,7 @@
     "@xyflow/react": "^12.12.1",
     "class-variance-authority": "^0.7.0",
     "clsx": "^2.1.1",
-    "cron-parser": "^5.10.7",
+    "cron-parser": "^5.12.1",
     "dagre": "^0.8.5",
     "dompurify": "^3.5.2",
     "lowlight": "^3.3.0",
@@ -51,7 +51,7 @@
     "remark-gfm": "^4.0.1",
     "sonner": "^2.0.8",
     "zod": "^4.6.7",
-    "zustand": "^5.1.0"
+    "zustand": "^5.1.1"
   },
   "devDependencies": {
     "@orcy/api": "workspace:*",
@@ -64,12 +64,12 @@
     "@types/node": "^24.19.5",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^6.3.1",
+    "@vitejs/plugin-react": "^6.4.0",
     "jsdom": "^31.3.0",
     "playwright": "^1.66.1",
     "tailwindcss": "^4.3.5",
     "typescript": "^7.1.2",
-    "vite": "^8.4.4",
+    "vite": "^8.4.6",
     "vitest": "^5.1.2"
   }
 }
