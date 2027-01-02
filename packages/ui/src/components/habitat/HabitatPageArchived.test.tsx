@@ -122,8 +122,11 @@ describe("HabitatPage Archived Button Removal", () => {
     });
 
     it("does not render ArchivedFeaturesPanel", () => {
-      const { container } = renderWithQC(<HabitatPage />);
-      expect(container.querySelector('[class*="ArchivedFeatures"]')).toBeNull();
+      renderWithQC(<HabitatPage />);
+      // ArchivedFeaturesPanel is an always-open Drawer named by its "Archived Features"
+      // heading. Look for that named dialog: no class name can pin this, and a dialog
+      // with another name is not this case's concern.
+      expect(screen.queryByRole("dialog", { name: "Archived Features" })).toBeNull();
     });
   });
 });
