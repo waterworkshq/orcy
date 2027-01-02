@@ -4,10 +4,13 @@ function generateId(): string {
   return crypto.randomUUID();
 }
 
+/**
+ * In-memory Habitat struct builder (no DB insert; placeholder FK ids are not valid DB rows).
+ */
 export function makeHabitat(overrides: Partial<Habitat> = {}): Habitat {
   const id = overrides.id ?? generateId();
   const now = new Date().toISOString();
-  return {
+  const defaults: Habitat = {
     id,
     name: 'Test Habitat',
     description: 'A test habitat description',
@@ -21,9 +24,16 @@ export function makeHabitat(overrides: Partial<Habitat> = {}): Habitat {
     ciCdSettings: null,
     gitWorktreeSettings: null,
     prioritizationSettings: null,
+    automationSettings: null,
+    remoteGovernanceSettings: null,
+    wikiSettings: null,
+    triageSettings: null,
+    releaseSettings: null,
+    roadmapSettings: null,
+    lifecycleSettings: null,
     eventRetentionDays: null,
     createdAt: now,
     updatedAt: now,
-    ...overrides,
-  } as Habitat;
+  };
+  return { ...defaults, ...overrides };
 }

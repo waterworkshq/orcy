@@ -679,6 +679,15 @@ describe("notificationSubscription repository", () => {
       scope: "habitat_default",
       eventType: "task.blocked",
     });
+    // An enabled personal override shares the Habitat but is not a default.
+    subscriptionRepo.createSubscription({
+      habitatId: habitat.id,
+      scope: "recipient_override",
+      recipientType: "human",
+      recipientId: "user-1",
+      eventType: "task.assigned",
+      cadence: "weekly",
+    });
 
     const defaults = subscriptionRepo.getHabitatDefaults(habitat.id);
     expect(defaults).toHaveLength(2);
@@ -706,6 +715,15 @@ describe("notificationSubscription repository", () => {
       recipientId: "user-1",
       eventType: "task.assigned",
       cadence: "weekly",
+    });
+    // Another recipient's override shares the Habitat, recipient type and event type.
+    subscriptionRepo.createSubscription({
+      habitatId: habitat.id,
+      scope: "recipient_override",
+      recipientType: "human",
+      recipientId: "user-2",
+      eventType: "task.assigned",
+      cadence: "daily",
     });
 
     const overrides = subscriptionRepo.getRecipientOverrides(habitat.id, "human", "user-1");

@@ -151,8 +151,8 @@ ORCY_VISUAL_OUTPUT_DIR="$(mktemp -d)" \
   corepack pnpm --filter @orcy/ui exec playwright test \
     --config e2e/visual/playwright.visual.config.ts surfaces.visual.ts
 
-# Typecheck the visual test files.
-corepack pnpm --filter @orcy/ui exec tsc --noEmit -p e2e/visual/tsconfig.json
+# Typecheck the visual test files (included in tsconfig.e2e.json).
+corepack pnpm --filter @orcy/ui typecheck:e2e
 
 # Demonstrate drift detection without editing production CSS or shared baselines.
 # If ORCY_VISUAL_BASELINE_DIR is set, the demo also verifies its hashes stay unchanged.
@@ -976,7 +976,7 @@ Runs `corepack pnpm -r typecheck` (`tsc --noEmit`, with installer using `-p tsco
 | --- | --- | --- |
 | `@orcy/api` | `tsc --noEmit` | **Yes** for `src/test/**/*.test.ts` (`tsconfig.json` `include` is `["src/**/*", "db/**/*"]`). |
 | `@orcy/shared` | `tsc --noEmit` | **Yes** (`include: ["src/**/*"]` covers `src/__tests__/` and `src/*.test.ts`). |
-| `@orcy/ui` | `tsc --noEmit` | **Yes** for `src/**/*` (including `.test.tsx` under `src`). **No** for `packages/ui/e2e/` or root `packages/ui/e2e.helpers.test.ts` (`rootDir` is `src`, `include` is `src/**/*`) — run `corepack pnpm --filter @orcy/ui typecheck:e2e` locally for files listed in `tsconfig.e2e.json` `include`, and `corepack pnpm --filter @orcy/ui exec tsc --noEmit -p e2e/visual/tsconfig.json` for visual files. |
+| `@orcy/ui` | `tsc --noEmit` | **Yes** for `src/**/*` (including `.test.tsx` under `src`). **No** for `packages/ui/e2e/` or root `packages/ui/e2e.helpers.test.ts` (`rootDir` is `src`, `include` is `src/**/*`) — run `corepack pnpm --filter @orcy/ui typecheck:e2e` locally for files listed in `tsconfig.e2e.json` `include` (including the `e2e/visual/` harness, config, fixtures and spec). |
 | `@orcy/installer` | `tsc --noEmit -p tsconfig.test.json` | **Yes** (`tsconfig.test.json` `include` is `["src/**/*", "test/**/*"]`). |
 | `@orcy/mcp` | `tsc --noEmit` | **Yes** for `src/**/*`, including `.test.ts` files in `src/__tests__/` and `src/test/` plus test helpers and fixtures (`tsconfig.build.json` keeps tests, `src/test/**` helpers, and `src/__tests__/**` fixtures out of the build). |
 | `@orcy/cli`, `@orcy/daemon` | `tsc --noEmit` | **No** for `test/` (`tsconfig.json` `include` is `["src/**/*"]` only). Their `test/**/*.test.ts` run in Vitest (which strips types) but are outside `tsc` in CI. |
@@ -1322,7 +1322,7 @@ Selection comes from config `testMatch`/`testIgnore` patterns over `packages/ui/
 Typecheck reach for Playwright files:
 
 - `packages/ui` `typecheck` (`tsc --noEmit`, run in CI `Typecheck (all packages)`) covers `src/**/*` only — **not** `e2e/` and not `playwright*.config.ts`.
-- `corepack pnpm --filter @orcy/ui typecheck:e2e` runs `tsc --noEmit -p tsconfig.e2e.json`. `packages/ui/tsconfig.e2e.json` has an **explicit `include` path list**, not `e2e/**/*`: it lists config files, `e2e/runtime/*` and individual spec filenames. If you add a new `.spec.ts` under `packages/ui/e2e/` (or a new top-level helper/config there), add its exact path to `tsconfig.e2e.json` `include` — otherwise `typecheck:e2e` silently skips your new file. (At the time of writing, `mobile-column-scroll.spec.ts` is also not listed in `tsconfig.e2e.json` `include` — typecheck the files you touch and flag the config omission to maintainers rather than assuming it was typechecked.) `typecheck:e2e` itself is not invoked by current CI workflows — run it locally and report it.
+- `corepack pnpm --filter @orcy/ui typecheck:e2e` runs `tsc --noEmit -p tsconfig.e2e.json`. `packages/ui/tsconfig.e2e.json` has an **explicit `include` path list**, not `e2e/**/*`: it lists config files, `e2e/runtime/*`, the `e2e/visual/` harness/config/fixtures/spec (`e2e/visual/*.ts`, `e2e/visual/fixtures/*.ts`, `e2e/visual/fixtures/*.tsx`) and individual spec filenames. If you add a new `.spec.ts` under `packages/ui/e2e/` (or a new top-level helper/config there), add its exact path to `tsconfig.e2e.json` `include` — otherwise `typecheck:e2e` silently skips your new file. (At the time of writing, `mobile-column-scroll.spec.ts` is also not listed in `tsconfig.e2e.json` `include` — typecheck the files you touch and flag the config omission to maintainers rather than assuming it was typechecked.) `typecheck:e2e` itself is not invoked by current CI workflows — run it locally and report it.
 
 Discovery commands (no browser or server boot — `--list` only collects tests and prints titles/files):
 
